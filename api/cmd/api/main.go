@@ -1,4 +1,5 @@
-// Command api is the pm-app server: `api serve` and `api admin create`.
+// Command api is the pm-app server: `api serve`, `api migrate`,
+// `api healthcheck` and the operator commands under `api admin`.
 package main
 
 import (
@@ -10,11 +11,13 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
 	"pmapp/internal/auth"
@@ -23,6 +26,7 @@ import (
 	"pmapp/internal/events"
 	"pmapp/internal/jobs"
 	"pmapp/internal/mail"
+	"pmapp/internal/members"
 	"pmapp/internal/notify"
 	"pmapp/internal/realtime"
 	"pmapp/internal/server"
@@ -38,7 +42,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: api serve | api migrate | api healthcheck | api admin create")
+		return errors.New(usage)
 	}
 	switch {
 	case args[0] == "serve":
@@ -49,9 +53,102 @@ func run(args []string) error {
 		return healthcheckCmd()
 	case args[0] == "admin" && len(args) > 1 && args[1] == "create":
 		return adminCreate(args[2:])
+	case args[0] == "admin" && len(args) > 1 && args[1] == "reset-password":
+		return adminResetPassword(args[2:])
+	case args[0] == "admin" && len(args) > 1 && args[1] == "reactivate":
+		return adminReactivate(args[2:])
+	case args[0] == "admin" && len(args) > 1 && args[1] == "after-restore":
+		return adminAfterRestore(args[2:])
 	default:
-		return fmt.Errorf("unknown command %q (usage: api serve | api migrate | api healthcheck | api admin create)", args[0])
+		return fmt.Errorf("unknown command %q (%s)", strings.Join(args, " "), usage)
 	}
+}
+
+const usage = "usage: api serve | api migrate | api healthcheck | " +
+	"api admin create | api admin reset-password | api admin reactivate | api admin after-restore"
+
+// openPool loads the config and opens the database for a one-shot command.
+func openPool(ctx context.Context) (*pgxpool.Pool, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, err
+	}
+	return db.Open(ctx, cfg.DatabaseURL)
+}
+
+// adminResetPassword sets a user's password and revokes all their sessions:
+// the recovery path when nobody can log in (no SMTP for "Lupa password").
+func adminResetPassword(args []string) error {
+	fs := flag.NewFlagSet("admin reset-password", flag.ContinueOnError)
+	email := fs.String("email", "", "user email")
+	password := fs.String("password", "", "new password (min 8 characters)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *email == "" || *password == "" {
+		return errors.New("usage: api admin reset-password --email EMAIL --password PASSWORD")
+	}
+	ctx := context.Background()
+	pool, err := openPool(ctx)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	if err := members.AdminResetPassword(ctx, pool, *email, *password); err != nil {
+		return err
+	}
+	fmt.Println("password updated; all sessions of", *email, "were revoked")
+	return nil
+}
+
+// adminReactivate lets a deactivated user log in again.
+func adminReactivate(args []string) error {
+	fs := flag.NewFlagSet("admin reactivate", flag.ContinueOnError)
+	email := fs.String("email", "", "user email")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *email == "" {
+		return errors.New("usage: api admin reactivate --email EMAIL")
+	}
+	ctx := context.Background()
+	pool, err := openPool(ctx)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	changed, err := members.Reactivate(ctx, pool, *email)
+	if err != nil {
+		return err
+	}
+	if changed {
+		fmt.Println(*email, "reactivated")
+	} else {
+		fmt.Println(*email, "was already active")
+	}
+	return nil
+}
+
+// adminAfterRestore must run once right after a database restore, before the
+// api serves clients: it pushes every project's event seq past anything a
+// client may hold, so stale clients get resync_required (see
+// events.RestoreSeqJump).
+func adminAfterRestore(args []string) error {
+	if len(args) > 0 {
+		return errors.New("usage: api admin after-restore")
+	}
+	ctx := context.Background()
+	pool, err := openPool(ctx)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	n, err := events.BumpSeqAfterRestore(ctx, pool)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("event seq of %d project(s) advanced by %d; clients will reload their boards\n", n, events.RestoreSeqJump)
+	return nil
 }
 
 func serve() error {

@@ -168,6 +168,23 @@ func (q *Queries) GetPendingPasswordReset(ctx context.Context, tokenHash []byte)
 	return user_id, err
 }
 
+const getUserByEmailAny = `-- name: GetUserByEmailAny :one
+SELECT id, (deactivated_at IS NOT NULL)::bool AS deactivated FROM users WHERE email = $1
+`
+
+type GetUserByEmailAnyRow struct {
+	ID          uuid.UUID `json:"id"`
+	Deactivated bool      `json:"deactivated"`
+}
+
+// Active or not (admin CLI).
+func (q *Queries) GetUserByEmailAny(ctx context.Context, email string) (GetUserByEmailAnyRow, error) {
+	row := q.db.QueryRow(ctx, getUserByEmailAny, email)
+	var i GetUserByEmailAnyRow
+	err := row.Scan(&i.ID, &i.Deactivated)
+	return i, err
+}
+
 const listActiveUsers = `-- name: ListActiveUsers :many
 SELECT id, name, handle, email, role, avatar_color
 FROM users WHERE deactivated_at IS NULL
@@ -275,6 +292,18 @@ func (q *Queries) PrivateProjectsSolelyHeldBy(ctx context.Context, arg PrivatePr
 		return nil, err
 	}
 	return items, nil
+}
+
+const reactivateUser = `-- name: ReactivateUser :execrows
+UPDATE users SET deactivated_at = NULL WHERE id = $1 AND deactivated_at IS NOT NULL
+`
+
+func (q *Queries) ReactivateUser(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, reactivateUser, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setUserPassword = `-- name: SetUserPassword :execrows

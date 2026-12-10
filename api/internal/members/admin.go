@@ -1,0 +1,77 @@
+package members
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"pmapp/internal/auth"
+	"pmapp/internal/db"
+	"pmapp/internal/db/dbq"
+)
+
+// Errors returned by the admin CLI helpers (`api admin reset-password`,
+// `api admin reactivate`), the account-recovery path when no admin can log in.
+var (
+	ErrUserNotFound     = errors.New("no user with that email")
+	ErrUserDeactivated  = errors.New("user is deactivated: run `api admin reactivate --email ...` first")
+	ErrPasswordTooShort = errors.New("password must be at least 8 characters")
+)
+
+func userByEmail(ctx context.Context, q *dbq.Queries, email string) (dbq.GetUserByEmailAnyRow, error) {
+	u, err := q.GetUserByEmailAny(ctx, strings.ToLower(strings.TrimSpace(email)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return u, ErrUserNotFound
+	}
+	return u, err
+}
+
+// AdminResetPassword sets an active user's password and revokes all their
+// sessions and pending reset links. Open WebSockets close at their next
+// session re-check (the CLI runs outside the api process).
+func AdminResetPassword(ctx context.Context, pool *pgxpool.Pool, email, password string) error {
+	if !auth.ValidPassword(password) {
+		return ErrPasswordTooShort
+	}
+	hash, err := auth.HashPasswordCtx(ctx, password)
+	if err != nil {
+		return err
+	}
+	return db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		q := dbq.New(tx)
+		u, err := userByEmail(ctx, q, email)
+		if err != nil {
+			return err
+		}
+		if u.Deactivated {
+			return ErrUserDeactivated
+		}
+		if _, err := q.SetUserPassword(ctx, dbq.SetUserPasswordParams{ID: u.ID, PasswordHash: hash}); err != nil {
+			return err
+		}
+		if err := q.ExpireUnusedResets(ctx, u.ID); err != nil {
+			return err
+		}
+		return auth.NewSessions(pool).RevokeAllForUser(ctx, tx, u.ID)
+	})
+}
+
+// Reactivate clears a user's deactivation. It reports false when the user
+// was already active. Project memberships were kept while deactivated.
+func Reactivate(ctx context.Context, pool *pgxpool.Pool, email string) (bool, error) {
+	var changed bool
+	err := db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		q := dbq.New(tx)
+		u, err := userByEmail(ctx, q, email)
+		if err != nil {
+			return err
+		}
+		n, err := q.ReactivateUser(ctx, u.ID)
+		changed = n > 0
+		return err
+	})
+	return changed, err
+}

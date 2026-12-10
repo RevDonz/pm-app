@@ -20,6 +20,7 @@ import (
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/mail"
+	"pmapp/internal/members"
 	"pmapp/internal/server"
 	"pmapp/internal/testutil"
 )
@@ -569,4 +570,47 @@ func TestDeactivateSoleActiveMemberOfPrivateProject409(t *testing.T) {
 	}
 	rec = e.do("DELETE", "/api/users/"+bid.String(), "", ac, "")
 	require.Equal(t, 204, rec.Code, rec.Body.String())
+}
+
+// `api admin reset-password`: sets the password and revokes every session.
+func TestAdminResetPassword(t *testing.T) {
+	e := newEnv(t)
+	e.user("b@x.test", "Budi", "rahasia123", "member")
+	bc := e.login("b@x.test", "rahasia123")
+	ctx := context.Background()
+
+	require.NoError(t, members.AdminResetPassword(ctx, e.pool, " B@X.test ", "baru-rahasia"))
+	assert.Equal(t, 401, e.do("GET", "/api/me", "", bc, "").Code, "old sessions are revoked")
+	assert.Equal(t, 401, e.do("POST", "/api/auth/login", `{"email":"b@x.test","password":"rahasia123"}`, nil, "").Code)
+	e.login("b@x.test", "baru-rahasia")
+
+	assert.ErrorIs(t, members.AdminResetPassword(ctx, e.pool, "b@x.test", "pendek"), members.ErrPasswordTooShort)
+	assert.ErrorIs(t, members.AdminResetPassword(ctx, e.pool, "nobody@x.test", "rahasia123"), members.ErrUserNotFound)
+	_, err := e.pool.Exec(ctx, `UPDATE users SET deactivated_at = now() WHERE email = 'b@x.test'`)
+	require.NoError(t, err)
+	assert.ErrorIs(t, members.AdminResetPassword(ctx, e.pool, "b@x.test", "rahasia123"), members.ErrUserDeactivated)
+}
+
+// `api admin reactivate`: a deactivated user can log in again.
+func TestAdminReactivate(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	bid := e.user("b@x.test", "Budi", "rahasia123", "member")
+	ac := e.login("a@x.test", "rahasia123")
+	require.Equal(t, 204, e.do("DELETE", "/api/users/"+bid.String(), "", ac, "").Code)
+	assert.Equal(t, 401, e.do("POST", "/api/auth/login", `{"email":"b@x.test","password":"rahasia123"}`, nil, "").Code)
+	ctx := context.Background()
+
+	changed, err := members.Reactivate(ctx, e.pool, "B@x.test")
+	require.NoError(t, err)
+	assert.True(t, changed)
+	e.login("b@x.test", "rahasia123")
+	list := e.do("GET", "/api/users", "", ac, "")
+	assert.Contains(t, list.Body.String(), "b@x.test")
+
+	changed, err = members.Reactivate(ctx, e.pool, "b@x.test")
+	require.NoError(t, err)
+	assert.False(t, changed, "already active")
+	_, err = members.Reactivate(ctx, e.pool, "nobody@x.test")
+	assert.ErrorIs(t, err, members.ErrUserNotFound)
 }

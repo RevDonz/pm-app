@@ -79,3 +79,10 @@ WHERE p.id = ANY(sqlc.arg(project_ids)::uuid[])
     WHERE m.project_id = p.id AND m.user_id <> sqlc.arg(user_id) AND u.deactivated_at IS NULL
   )
 ORDER BY p.name;
+
+-- name: GetUserByEmailAny :one
+-- Active or not (admin CLI).
+SELECT id, (deactivated_at IS NOT NULL)::bool AS deactivated FROM users WHERE email = $1;
+
+-- name: ReactivateUser :execrows
+UPDATE users SET deactivated_at = NULL WHERE id = $1 AND deactivated_at IS NOT NULL;
