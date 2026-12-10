@@ -9,7 +9,187 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const activeUserExists = `-- name: ActiveUserExists :one
+SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND deactivated_at IS NULL)
+`
+
+func (q *Queries) ActiveUserExists(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, activeUserExists, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const addProjectMember = `-- name: AddProjectMember :execrows
+INSERT INTO project_members (project_id, user_id) VALUES ($1, $2)
+ON CONFLICT DO NOTHING
+`
+
+type AddProjectMemberParams struct {
+	ProjectID uuid.UUID `json:"project_id"`
+	UserID    uuid.UUID `json:"user_id"`
+}
+
+func (q *Queries) AddProjectMember(ctx context.Context, arg AddProjectMemberParams) (int64, error) {
+	result, err := q.db.Exec(ctx, addProjectMember, arg.ProjectID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const canViewProject = `-- name: CanViewProject :one
+SELECT EXISTS (
+    SELECT 1 FROM projects p
+    WHERE p.id = $1
+      AND (NOT p.is_private
+           OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = $2))
+)
+`
+
+type CanViewProjectParams struct {
+	ProjectID uuid.UUID `json:"project_id"`
+	UserID    uuid.UUID `json:"user_id"`
+}
+
+func (q *Queries) CanViewProject(ctx context.Context, arg CanViewProjectParams) (bool, error) {
+	row := q.db.QueryRow(ctx, canViewProject, arg.ProjectID, arg.UserID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const createLabel = `-- name: CreateLabel :one
+INSERT INTO labels (id, project_id, name, color) VALUES ($1, $2, $3, $4)
+RETURNING id, project_id, name, color
+`
+
+type CreateLabelParams struct {
+	ID        uuid.UUID `json:"id"`
+	ProjectID uuid.UUID `json:"project_id"`
+	Name      string    `json:"name"`
+	Color     string    `json:"color"`
+}
+
+func (q *Queries) CreateLabel(ctx context.Context, arg CreateLabelParams) (Label, error) {
+	row := q.db.QueryRow(ctx, createLabel,
+		arg.ID,
+		arg.ProjectID,
+		arg.Name,
+		arg.Color,
+	)
+	var i Label
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Name,
+		&i.Color,
+	)
+	return i, err
+}
+
+const createProject = `-- name: CreateProject :one
+INSERT INTO projects (id, key, name, emoji, is_private, created_by)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, key, name, emoji, is_private, created_at
+`
+
+type CreateProjectParams struct {
+	ID        uuid.UUID `json:"id"`
+	Key       string    `json:"key"`
+	Name      string    `json:"name"`
+	Emoji     string    `json:"emoji"`
+	IsPrivate bool      `json:"is_private"`
+	CreatedBy uuid.UUID `json:"created_by"`
+}
+
+type CreateProjectRow struct {
+	ID        uuid.UUID          `json:"id"`
+	Key       string             `json:"key"`
+	Name      string             `json:"name"`
+	Emoji     string             `json:"emoji"`
+	IsPrivate bool               `json:"is_private"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) (CreateProjectRow, error) {
+	row := q.db.QueryRow(ctx, createProject,
+		arg.ID,
+		arg.Key,
+		arg.Name,
+		arg.Emoji,
+		arg.IsPrivate,
+		arg.CreatedBy,
+	)
+	var i CreateProjectRow
+	err := row.Scan(
+		&i.ID,
+		&i.Key,
+		&i.Name,
+		&i.Emoji,
+		&i.IsPrivate,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const deleteLabel = `-- name: DeleteLabel :execrows
+DELETE FROM labels WHERE id = $1
+`
+
+func (q *Queries) DeleteLabel(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteLabel, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const getLabel = `-- name: GetLabel :one
+SELECT id, project_id, name, color FROM labels WHERE id = $1
+`
+
+func (q *Queries) GetLabel(ctx context.Context, id uuid.UUID) (Label, error) {
+	row := q.db.QueryRow(ctx, getLabel, id)
+	var i Label
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Name,
+		&i.Color,
+	)
+	return i, err
+}
+
+const getProject = `-- name: GetProject :one
+SELECT id, key, name, emoji, is_private, created_at FROM projects WHERE id = $1
+`
+
+type GetProjectRow struct {
+	ID        uuid.UUID          `json:"id"`
+	Key       string             `json:"key"`
+	Name      string             `json:"name"`
+	Emoji     string             `json:"emoji"`
+	IsPrivate bool               `json:"is_private"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+func (q *Queries) GetProject(ctx context.Context, id uuid.UUID) (GetProjectRow, error) {
+	row := q.db.QueryRow(ctx, getProject, id)
+	var i GetProjectRow
+	err := row.Scan(
+		&i.ID,
+		&i.Key,
+		&i.Name,
+		&i.Emoji,
+		&i.IsPrivate,
+		&i.CreatedAt,
+	)
+	return i, err
+}
 
 const getProjectEventSeq = `-- name: GetProjectEventSeq :one
 SELECT event_seq FROM projects WHERE id = $1
@@ -20,4 +200,359 @@ func (q *Queries) GetProjectEventSeq(ctx context.Context, id uuid.UUID) (int64, 
 	var event_seq int64
 	err := row.Scan(&event_seq)
 	return event_seq, err
+}
+
+const insertStatus = `-- name: InsertStatus :exec
+INSERT INTO statuses (id, project_id, name, category, position, color)
+VALUES ($1, $2, $3, $4, $5, $6)
+`
+
+type InsertStatusParams struct {
+	ID        uuid.UUID `json:"id"`
+	ProjectID uuid.UUID `json:"project_id"`
+	Name      string    `json:"name"`
+	Category  string    `json:"category"`
+	Position  int32     `json:"position"`
+	Color     string    `json:"color"`
+}
+
+func (q *Queries) InsertStatus(ctx context.Context, arg InsertStatusParams) error {
+	_, err := q.db.Exec(ctx, insertStatus,
+		arg.ID,
+		arg.ProjectID,
+		arg.Name,
+		arg.Category,
+		arg.Position,
+		arg.Color,
+	)
+	return err
+}
+
+const listActiveUsersForSnapshot = `-- name: ListActiveUsersForSnapshot :many
+SELECT id, name, handle, avatar_color, role FROM users
+WHERE deactivated_at IS NULL ORDER BY name, id
+`
+
+type ListActiveUsersForSnapshotRow struct {
+	ID          uuid.UUID `json:"id"`
+	Name        string    `json:"name"`
+	Handle      string    `json:"handle"`
+	AvatarColor string    `json:"avatar_color"`
+	Role        string    `json:"role"`
+}
+
+func (q *Queries) ListActiveUsersForSnapshot(ctx context.Context) ([]ListActiveUsersForSnapshotRow, error) {
+	rows, err := q.db.Query(ctx, listActiveUsersForSnapshot)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActiveUsersForSnapshotRow
+	for rows.Next() {
+		var i ListActiveUsersForSnapshotRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Handle,
+			&i.AvatarColor,
+			&i.Role,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLabels = `-- name: ListLabels :many
+SELECT id, project_id, name, color FROM labels WHERE project_id = $1 ORDER BY name, id
+`
+
+func (q *Queries) ListLabels(ctx context.Context, projectID uuid.UUID) ([]Label, error) {
+	rows, err := q.db.Query(ctx, listLabels, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Label
+	for rows.Next() {
+		var i Label
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Name,
+			&i.Color,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProjectMemberIDs = `-- name: ListProjectMemberIDs :many
+SELECT user_id FROM project_members WHERE project_id = $1 ORDER BY user_id
+`
+
+func (q *Queries) ListProjectMemberIDs(ctx context.Context, projectID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listProjectMemberIDs, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var user_id uuid.UUID
+		if err := rows.Scan(&user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, user_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProjectMemberUsers = `-- name: ListProjectMemberUsers :many
+SELECT u.id, u.name, u.handle, u.avatar_color, u.role
+FROM project_members m JOIN users u ON u.id = m.user_id
+WHERE m.project_id = $1 AND u.deactivated_at IS NULL
+ORDER BY u.name, u.id
+`
+
+type ListProjectMemberUsersRow struct {
+	ID          uuid.UUID `json:"id"`
+	Name        string    `json:"name"`
+	Handle      string    `json:"handle"`
+	AvatarColor string    `json:"avatar_color"`
+	Role        string    `json:"role"`
+}
+
+func (q *Queries) ListProjectMemberUsers(ctx context.Context, projectID uuid.UUID) ([]ListProjectMemberUsersRow, error) {
+	rows, err := q.db.Query(ctx, listProjectMemberUsers, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProjectMemberUsersRow
+	for rows.Next() {
+		var i ListProjectMemberUsersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Handle,
+			&i.AvatarColor,
+			&i.Role,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStatuses = `-- name: ListStatuses :many
+SELECT id, name, category, position, color FROM statuses
+WHERE project_id = $1 ORDER BY position, id
+`
+
+type ListStatusesRow struct {
+	ID       uuid.UUID `json:"id"`
+	Name     string    `json:"name"`
+	Category string    `json:"category"`
+	Position int32     `json:"position"`
+	Color    string    `json:"color"`
+}
+
+func (q *Queries) ListStatuses(ctx context.Context, projectID uuid.UUID) ([]ListStatusesRow, error) {
+	rows, err := q.db.Query(ctx, listStatuses, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStatusesRow
+	for rows.Next() {
+		var i ListStatusesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Category,
+			&i.Position,
+			&i.Color,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listViewableProjects = `-- name: ListViewableProjects :many
+SELECT p.id, p.key, p.name, p.emoji, p.is_private, p.created_at
+FROM projects p
+WHERE p.archived_at IS NULL
+  AND (NOT p.is_private
+       OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = $1))
+ORDER BY p.name, p.id
+`
+
+type ListViewableProjectsRow struct {
+	ID        uuid.UUID          `json:"id"`
+	Key       string             `json:"key"`
+	Name      string             `json:"name"`
+	Emoji     string             `json:"emoji"`
+	IsPrivate bool               `json:"is_private"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+func (q *Queries) ListViewableProjects(ctx context.Context, userID uuid.UUID) ([]ListViewableProjectsRow, error) {
+	rows, err := q.db.Query(ctx, listViewableProjects, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListViewableProjectsRow
+	for rows.Next() {
+		var i ListViewableProjectsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Key,
+			&i.Name,
+			&i.Emoji,
+			&i.IsPrivate,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const removeProjectMember = `-- name: RemoveProjectMember :execrows
+DELETE FROM project_members WHERE project_id = $1 AND user_id = $2
+`
+
+type RemoveProjectMemberParams struct {
+	ProjectID uuid.UUID `json:"project_id"`
+	UserID    uuid.UUID `json:"user_id"`
+}
+
+func (q *Queries) RemoveProjectMember(ctx context.Context, arg RemoveProjectMemberParams) (int64, error) {
+	result, err := q.db.Exec(ctx, removeProjectMember, arg.ProjectID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const statusByCategory = `-- name: StatusByCategory :one
+SELECT id, project_id, name, category, position, color FROM statuses
+WHERE project_id = $1 AND category = $2
+ORDER BY position, id LIMIT 1
+`
+
+type StatusByCategoryParams struct {
+	ProjectID uuid.UUID `json:"project_id"`
+	Category  string    `json:"category"`
+}
+
+func (q *Queries) StatusByCategory(ctx context.Context, arg StatusByCategoryParams) (Status, error) {
+	row := q.db.QueryRow(ctx, statusByCategory, arg.ProjectID, arg.Category)
+	var i Status
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Name,
+		&i.Category,
+		&i.Position,
+		&i.Color,
+	)
+	return i, err
+}
+
+const updateLabel = `-- name: UpdateLabel :one
+UPDATE labels SET
+    name = COALESCE($1::text, name),
+    color = COALESCE($2::text, color)
+WHERE id = $3
+RETURNING id, project_id, name, color
+`
+
+type UpdateLabelParams struct {
+	Name  *string   `json:"name"`
+	Color *string   `json:"color"`
+	ID    uuid.UUID `json:"id"`
+}
+
+func (q *Queries) UpdateLabel(ctx context.Context, arg UpdateLabelParams) (Label, error) {
+	row := q.db.QueryRow(ctx, updateLabel, arg.Name, arg.Color, arg.ID)
+	var i Label
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Name,
+		&i.Color,
+	)
+	return i, err
+}
+
+const updateProject = `-- name: UpdateProject :one
+UPDATE projects SET
+    name = COALESCE($1::text, name),
+    emoji = COALESCE($2::text, emoji),
+    is_private = COALESCE($3::boolean, is_private)
+WHERE id = $4
+RETURNING id, key, name, emoji, is_private, created_at
+`
+
+type UpdateProjectParams struct {
+	Name      *string   `json:"name"`
+	Emoji     *string   `json:"emoji"`
+	IsPrivate *bool     `json:"is_private"`
+	ID        uuid.UUID `json:"id"`
+}
+
+type UpdateProjectRow struct {
+	ID        uuid.UUID          `json:"id"`
+	Key       string             `json:"key"`
+	Name      string             `json:"name"`
+	Emoji     string             `json:"emoji"`
+	IsPrivate bool               `json:"is_private"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+func (q *Queries) UpdateProject(ctx context.Context, arg UpdateProjectParams) (UpdateProjectRow, error) {
+	row := q.db.QueryRow(ctx, updateProject,
+		arg.Name,
+		arg.Emoji,
+		arg.IsPrivate,
+		arg.ID,
+	)
+	var i UpdateProjectRow
+	err := row.Scan(
+		&i.ID,
+		&i.Key,
+		&i.Name,
+		&i.Emoji,
+		&i.IsPrivate,
+		&i.CreatedAt,
+	)
+	return i, err
 }

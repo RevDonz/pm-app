@@ -9,9 +9,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"pmapp/internal/auth"
+	"pmapp/internal/events"
 	"pmapp/internal/httpx"
 	"pmapp/internal/mail"
 	"pmapp/internal/members"
+	"pmapp/internal/projects"
 )
 
 // Deps carries the dependencies handlers need. It grows as later tasks add packages.
@@ -22,6 +24,8 @@ type Deps struct {
 	TrustedProxies []netip.Prefix
 	Mail           *mail.Renderer       // nil: a renderer with the default app name is built
 	Disconnector   members.Disconnector // nil: no-op until the realtime hub is wired
+	Dispatcher     *events.Dispatcher   // nil: events are stored but not pushed until wired
+	Broadcaster    projects.Broadcaster // nil: no-op until the realtime hub is wired
 }
 
 func New(deps Deps) http.Handler {
@@ -39,6 +43,7 @@ func New(deps Deps) http.Handler {
 		renderer = mail.NewRenderer("pm-app", deps.BaseURL)
 	}
 	membersH := members.NewHandlers(deps.Pool, sessions, renderer, deps.Disconnector, deps.BaseURL, deps.TrustedProxies)
+	projectsH := projects.NewHandlers(deps.Pool, sessions, deps.Dispatcher, deps.Broadcaster)
 	r.Route("/api", func(r chi.Router) {
 		// Every mutating /api request must come from BASE_URL. Later routes mount here and inherit it.
 		r.Use(httpx.RequireOrigin(deps.BaseURL))
@@ -47,6 +52,7 @@ func New(deps Deps) http.Handler {
 		})
 		authH.Mount(r)
 		membersH.Mount(r)
+		projectsH.Mount(r)
 	})
 	return r
 }

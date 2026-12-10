@@ -1,0 +1,172 @@
+package projects
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"pmapp/internal/db/dbq"
+	"pmapp/internal/httpx"
+)
+
+const (
+	maxNameLen      = 100
+	maxEmojiBytes   = 16
+	maxLabelNameLen = 50
+)
+
+var (
+	keyRe   = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
+	colorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+)
+
+type defaultStatus struct{ name, category, color string }
+
+// defaultStatuses are seeded on project create, in board order.
+var defaultStatuses = []defaultStatus{
+	{"Backlog", "backlog", "#94a3b8"},
+	{"To Do", "unstarted", "#64748b"},
+	{"In Progress", "started", "#3b82f6"},
+	{"In Review", "review", "#8b5cf6"},
+	{"Menunggu Konfirmasi", "awaiting_confirmation", "#f59e0b"},
+	{"Done", "done", "#16a34a"},
+	{"Dibatalkan", "cancelled", "#ef4444"},
+}
+
+// Project is the project DTO.
+type Project struct {
+	ID        uuid.UUID `json:"id"`
+	Key       string    `json:"key"`
+	Name      string    `json:"name"`
+	Emoji     string    `json:"emoji"`
+	IsPrivate bool      `json:"is_private"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// Status is the status DTO.
+type Status struct {
+	ID       uuid.UUID `json:"id"`
+	Name     string    `json:"name"`
+	Category string    `json:"category"`
+	Position int32     `json:"position"`
+	Color    string    `json:"color"`
+}
+
+// Label is the label DTO.
+type Label struct {
+	ID        uuid.UUID `json:"id"`
+	ProjectID uuid.UUID `json:"project_id"`
+	Name      string    `json:"name"`
+	Color     string    `json:"color"`
+}
+
+// Member is a user as listed in a snapshot or a members list. No email, no hash.
+type Member struct {
+	ID          uuid.UUID `json:"id"`
+	Name        string    `json:"name"`
+	Handle      string    `json:"handle"`
+	AvatarColor string    `json:"avatar_color"`
+	Role        string    `json:"role"`
+}
+
+func apiErr(status int, code, msg string) *httpx.Error {
+	return &httpx.Error{Status: status, Code: code, Message: msg}
+}
+
+func invalidName() *httpx.Error {
+	return apiErr(http.StatusUnprocessableEntity, "invalid_name", "Nama proyek harus 1–100 karakter")
+}
+
+func invalidEmoji() *httpx.Error {
+	return apiErr(http.StatusUnprocessableEntity, "invalid_emoji", "Emoji terlalu panjang")
+}
+
+func normalizeKey(s string) (string, *httpx.Error) {
+	k := strings.ToUpper(strings.TrimSpace(s))
+	if !keyRe.MatchString(k) {
+		return "", apiErr(http.StatusUnprocessableEntity, "invalid_project_key", "Kode proyek harus 2–10 huruf/angka, diawali huruf")
+	}
+	return k, nil
+}
+
+func normalizeName(s string) (string, *httpx.Error) {
+	n := strings.TrimSpace(s)
+	if c := utf8.RuneCountInString(n); c < 1 || c > maxNameLen {
+		return "", invalidName()
+	}
+	return n, nil
+}
+
+func validEmoji(s string) bool { return len(s) <= maxEmojiBytes }
+
+func normalizeLabelName(s string) (string, *httpx.Error) {
+	n := strings.TrimSpace(s)
+	if c := utf8.RuneCountInString(n); c < 1 || c > maxLabelNameLen {
+		return "", apiErr(http.StatusUnprocessableEntity, "invalid_label_name", "Nama label harus 1–50 karakter")
+	}
+	return n, nil
+}
+
+func validColor(s string) *httpx.Error {
+	if !colorRe.MatchString(s) {
+		return apiErr(http.StatusUnprocessableEntity, "invalid_color", "Warna harus berformat #rrggbb")
+	}
+	return nil
+}
+
+func isUnique(err error, constraintPart string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == pgerrcode.UniqueViolation && strings.Contains(pgErr.ConstraintName, constraintPart)
+}
+
+func toProject(p dbq.GetProjectRow) Project {
+	return Project{ID: p.ID, Key: p.Key, Name: p.Name, Emoji: p.Emoji, IsPrivate: p.IsPrivate, CreatedAt: p.CreatedAt.Time}
+}
+
+func toLabel(l dbq.Label) Label {
+	return Label{ID: l.ID, ProjectID: l.ProjectID, Name: l.Name, Color: l.Color}
+}
+
+// StatusByCategory returns the lowest-position status of the project in category.
+func StatusByCategory(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, category string) (dbq.Status, error) {
+	r, err := q.StatusByCategory(ctx, dbq.StatusByCategoryParams{ProjectID: projectID, Category: category})
+	if err != nil {
+		return dbq.Status{}, err
+	}
+	return dbq.Status{ID: r.ID, ProjectID: r.ProjectID, Name: r.Name, Category: r.Category, Position: r.Position, Color: r.Color}, nil
+}
+
+// createProject inserts the project, seeds statuses and makes creator a member.
+func createProject(ctx context.Context, tx pgx.Tx, creator uuid.UUID, key, name, emoji string, private bool) (Project, error) {
+	q := dbq.New(tx)
+	id, err := uuid.NewV7()
+	if err != nil {
+		return Project{}, err
+	}
+	row, err := q.CreateProject(ctx, dbq.CreateProjectParams{ID: id, Key: key, Name: name, Emoji: emoji, IsPrivate: private, CreatedBy: creator})
+	if err != nil {
+		return Project{}, err
+	}
+	for i, s := range defaultStatuses {
+		sid, err := uuid.NewV7()
+		if err != nil {
+			return Project{}, err
+		}
+		if err := q.InsertStatus(ctx, dbq.InsertStatusParams{ID: sid, ProjectID: id, Name: s.name, Category: s.category, Position: int32(i), Color: s.color}); err != nil {
+			return Project{}, err
+		}
+	}
+	if _, err := q.AddProjectMember(ctx, dbq.AddProjectMemberParams{ProjectID: id, UserID: creator}); err != nil {
+		return Project{}, err
+	}
+	return toProject(dbq.GetProjectRow(row)), nil
+}
