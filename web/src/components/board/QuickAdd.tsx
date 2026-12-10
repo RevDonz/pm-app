@@ -1,0 +1,195 @@
+"use client";
+
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type Ref } from "react";
+import type { Member } from "@/lib/types";
+import { cn } from "@/components/ui/cn";
+
+const MAX_SUGGESTIONS = 5;
+
+/** The "@xyz" word at the end of the text, if any. */
+function pendingHandle(text: string): string | null {
+  const m = /(?:^|\s)@([\w.-]*)$/.exec(text);
+  return m ? m[1].toLowerCase() : null;
+}
+
+export interface QuickAddProps {
+  /** Accessible name, e.g. "Tambah task di To Do". */
+  label: string;
+  members: Member[];
+  /** Resolves to an error message (the text is kept) or null (the text is cleared). */
+  onSubmit: (text: string) => Promise<string | null>;
+  disabled?: boolean;
+  inputRef?: Ref<HTMLInputElement>;
+  className?: string;
+}
+
+/**
+ * One-line task entry. Enter submits and the input keeps focus for the next
+ * entry; "@" offers the project's members (arrow keys + Enter or Tab to pick).
+ */
+export function QuickAdd({ label, members, onSubmit, disabled = false, inputRef, className }: QuickAddProps) {
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  /** Highlighted suggestion; -1 until the arrow keys are used (then Enter still submits). */
+  const [active, setActive] = useState(-1);
+  const [dismissed, setDismissed] = useState(false);
+  const busy = useRef(false);
+  const id = useId();
+  const listId = `${id}-suggest`;
+  const errId = `${id}-error`;
+
+  const handle = pendingHandle(text);
+  const suggestions =
+    handle === null || dismissed
+      ? []
+      : members.filter((m) => m.handle.toLowerCase().startsWith(handle)).slice(0, MAX_SUGGESTIONS);
+  const open = suggestions.length > 0;
+  const activeIdx = Math.min(active, suggestions.length - 1);
+
+  function pick(m: Member) {
+    setText((t) => t.replace(/@[\w.-]*$/, `@${m.handle} `));
+    setDismissed(false);
+    setActive(-1);
+  }
+
+  async function submit() {
+    const value = text.trim();
+    if (!value || busy.current || disabled) return;
+    busy.current = true;
+    setError(null);
+    try {
+      const err = await onSubmit(value);
+      if (err) {
+        setError(err);
+      } else {
+        // Keep whatever was typed meanwhile.
+        setText((cur) => (cur.trim() === value ? "" : cur));
+      }
+    } finally {
+      busy.current = false;
+    }
+  }
+
+  function onKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.nativeEvent.isComposing) return;
+    if (open) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setActive((activeIdx + 1) % suggestions.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setActive(activeIdx <= 0 ? suggestions.length - 1 : activeIdx - 1);
+        return;
+      }
+      if (e.key === "Tab" || (e.key === "Enter" && activeIdx >= 0)) {
+        e.preventDefault();
+        pick(suggestions[Math.max(0, activeIdx)]);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setDismissed(true);
+        return;
+      }
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void submit();
+    }
+  }
+
+  return (
+    <div className={cn("relative", className)}>
+      <input
+        ref={inputRef}
+        type="text"
+        role="combobox"
+        aria-label={label}
+        aria-autocomplete="list"
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        aria-activedescendant={open && activeIdx >= 0 ? `${id}-opt-${activeIdx}` : undefined}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? errId : undefined}
+        autoComplete="off"
+        enterKeyHint="send"
+        disabled={disabled}
+        value={text}
+        placeholder="+ Tambah task…"
+        onChange={(e) => {
+          setText(e.target.value);
+          setError(null);
+          setDismissed(false);
+          setActive(-1);
+        }}
+        onKeyDown={onKeyDown}
+        className={cn(
+          "min-h-11 w-full rounded-control border bg-surface px-3 text-base text-text placeholder:text-muted md:min-h-9",
+          "transition-colors duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-60",
+          error ? "border-danger" : "border-border-strong hover:border-muted",
+        )}
+      />
+      {open && (
+        <ul
+          id={listId}
+          role="listbox"
+          aria-label="Anggota proyek"
+          className="absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden rounded-control border border-border bg-surface shadow-card"
+        >
+          {suggestions.map((m, i) => (
+            <li
+              key={m.id}
+              id={`${id}-opt-${i}`}
+              role="option"
+              aria-selected={i === activeIdx}
+              // mousedown keeps the input focused
+              onMouseDown={(e) => {
+                e.preventDefault();
+                pick(m);
+              }}
+              className={cn(
+                "flex min-h-11 cursor-pointer items-center gap-2 px-3 text-base md:min-h-9",
+                i === activeIdx ? "bg-accent/15 text-accent-text" : "hover:bg-bg",
+              )}
+            >
+              <span className="font-semibold">@{m.handle}</span>
+              <span className="truncate text-muted">{m.name}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && (
+        <p id={errId} role="alert" className="mt-1 text-xs font-semibold text-danger">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function isTyping(t: EventTarget | null): boolean {
+  if (!(t instanceof HTMLElement)) return false;
+  return t.isContentEditable || t.closest("input, textarea, select, [contenteditable='true'], [contenteditable='']") !== null;
+}
+
+/** "N" focuses the element `getTarget()` returns, except while typing somewhere or with a dialog open. */
+export function useNewTaskHotkey(getTarget: () => HTMLElement | null) {
+  const ref = useRef(getTarget);
+  useEffect(() => {
+    ref.current = getTarget;
+  });
+  useEffect(() => {
+    function onKey(e: globalThis.KeyboardEvent) {
+      if (e.key.toLowerCase() !== "n" || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+      if (isTyping(e.target) || document.querySelector("[role='dialog']")) return;
+      const el = ref.current();
+      if (!el || (el as HTMLInputElement).disabled) return;
+      e.preventDefault();
+      el.focus();
+    }
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+}

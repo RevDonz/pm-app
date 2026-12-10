@@ -118,13 +118,15 @@ export class ProjectSync {
   private _needsReload = false;
   private hasSnapshot = false;
   private everReady = false;
-  /** cmids whose echo arrived but could not be applied; confirmed by the next snapshot. */
-  private echoedBeforeSnapshot = new Set<string>();
+  /** cmid -> seq of its echo, for echoes that arrived but could not be applied; a snapshot at or after that seq confirms them. */
+  private echoedBeforeSnapshot = new Map<string, number>();
   private _lastSeq = 0;
   private subscribedSeq: number | null = null;
   private buffer: SyncEvent[] = [];
   private pending: Pending[] = [];
-  // Highest version at which an entity was deleted.
+  // Highest version at which an entity was deleted (items: also those a reload
+  // found missing, at the version last known). Kept across reloads so a late
+  // HTTP response cannot bring a deleted item back.
   private deletedItems = new Map<string, number>();
   private deletedComments = new Map<string, number>();
   private listeners = new Set<() => void>();
@@ -201,6 +203,12 @@ export class ProjectSync {
 
   setSnapshot(s: Snapshot): void {
     if (this._status === "forbidden") return;
+    // Items we knew that the snapshot no longer has were deleted meanwhile:
+    // remember the version we knew, so only a strictly newer response revives one.
+    const inSnapshot = new Set(s.items.map((it) => it.id));
+    for (const [id, it] of this.base.items) {
+      if (!inSnapshot.has(id)) this.deletedItems.set(id, Math.max(it.version, this.deletedItems.get(id) ?? 0));
+    }
     this.base = {
       project: s.project,
       statuses: s.statuses,
@@ -212,7 +220,6 @@ export class ProjectSync {
       comments: new Map(),
       activity: new Map(),
     };
-    this.deletedItems.clear();
     this.deletedComments.clear();
     this._lastSeq = s.seq;
     this.hasSnapshot = true;
@@ -224,9 +231,14 @@ export class ProjectSync {
       this._needsReload = true;
     }
     this.subscribedSeq = null;
-    // The snapshot is newer than every echo seen before it.
-    for (const cmid of this.echoedBeforeSnapshot) this.removePending(cmid);
-    this.echoedBeforeSnapshot.clear();
+    // The snapshot confirms the echoes it covers (echo seq <= snapshot seq); a
+    // later echo stays recorded until a snapshot reaches it.
+    for (const [cmid, seq] of [...this.echoedBeforeSnapshot]) {
+      if (s.seq >= seq) {
+        this.echoedBeforeSnapshot.delete(cmid);
+        this.removePending(cmid);
+      }
+    }
 
     const buffered = this.buffer;
     this.buffer = [];
@@ -331,7 +343,9 @@ export class ProjectSync {
   /** Records an echo that cannot be applied now; the next snapshot confirms it. */
   private deferEcho(e: SyncEvent): void {
     const cmid = e.client_mutation_id;
-    if (cmid && this.pending.some((x) => x.cmid === cmid)) this.echoedBeforeSnapshot.add(cmid);
+    if (cmid && this.pending.some((x) => x.cmid === cmid)) {
+      this.echoedBeforeSnapshot.set(cmid, Math.max(e.seq, this.echoedBeforeSnapshot.get(cmid) ?? 0));
+    }
   }
 
   private putItem(it: Item): boolean {
@@ -356,7 +370,12 @@ export class ProjectSync {
 
   /** Applies one in-order event to base. Returns whether anything changed. */
   private applyLive(e: SyncEvent): boolean {
-    if (e.seq <= this._lastSeq) return false; // replay: confirmed when first applied
+    if (e.seq <= this._lastSeq) {
+      // Replay: its state is already in base, but a patch still pending for its
+      // cmid (e.g. an optimistic create) would otherwise show next to the real item.
+      if (e.client_mutation_id) this.removePending(e.client_mutation_id);
+      return false;
+    }
     if (this._needsReload) {
       this.deferEcho(e); // the reload covers it
       return false;

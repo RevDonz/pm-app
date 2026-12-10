@@ -1,0 +1,85 @@
+// Pure helpers for the board and list views.
+
+import type { Item, Priority, Status, StatusCategory } from "./types";
+
+const EMOJI: Record<StatusCategory, string> = {
+  backlog: "📥",
+  unstarted: "📋",
+  started: "🚀",
+  review: "👀",
+  awaiting_confirmation: "⏳",
+  done: "✅",
+  cancelled: "🚫",
+};
+
+export function categoryEmoji(c: StatusCategory): string {
+  return EMOJI[c];
+}
+
+/** The server rejects new items in these columns (Task 10). */
+export function canQuickAdd(c: StatusCategory): boolean {
+  return c !== "awaiting_confirmation" && c !== "done" && c !== "cancelled";
+}
+
+/** Card order inside a column: sort_key, then id, by code unit like Postgres COLLATE "C". */
+export function compareItems(a: Pick<Item, "id" | "sort_key">, b: Pick<Item, "id" | "sort_key">): number {
+  if (a.sort_key !== b.sort_key) return a.sort_key < b.sort_key ? -1 : 1;
+  if (a.id !== b.id) return a.id < b.id ? -1 : 1;
+  return 0;
+}
+
+export function sortedStatuses(statuses: Status[]): Status[] {
+  return [...statuses].sort((a, b) => a.position - b.position || (a.id < b.id ? -1 : 1));
+}
+
+const DAY_MS = 86_400_000;
+
+/** Whole days left in a confirmation window, rounded up, never below 0. */
+export function daysLeft(expiresAt: string, now: number): number {
+  return Math.max(0, Math.ceil((Date.parse(expiresAt) - now) / DAY_MS));
+}
+
+export interface EmailStatus {
+  label: string;
+  tone: "neutral" | "danger";
+}
+
+/** Requester email outbox status as shown on the card. */
+export function emailStatus(status: string | undefined | null): EmailStatus | null {
+  switch (status) {
+    case "sent":
+      return { label: "terkirim", tone: "neutral" };
+    case "failed":
+      return { label: "gagal", tone: "danger" };
+    case "queued":
+    case "sending":
+      return { label: "mengirim…", tone: "neutral" };
+    default:
+      return null;
+  }
+}
+
+const dueFormat = new Intl.DateTimeFormat("id-ID", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  timeZone: "Asia/Jakarta",
+});
+
+/** "10 Des 2026" for a YYYY-MM-DD due date (or an RFC 3339 instant), in Asia/Jakarta. */
+export function formatDueDate(due: string | null | undefined): string {
+  if (!due) return "";
+  const iso = /^\d{4}-\d{2}-\d{2}$/.test(due) ? `${due}T12:00:00Z` : due; // noon UTC is the same day in Jakarta
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : dueFormat.format(d);
+}
+
+export const TYPE_LABEL = { task: "Task", bug: "🐞 Bug", feature: "✨ Fitur" } as const;
+export const PRIORITY_LABEL: Record<Priority, string> = {
+  none: "Tidak ada",
+  low: "Rendah",
+  medium: "Sedang",
+  high: "Tinggi",
+  urgent: "Mendesak",
+};
+export const PRIORITY_RANK: Record<Priority, number> = { none: 0, low: 1, medium: 2, high: 3, urgent: 4 };

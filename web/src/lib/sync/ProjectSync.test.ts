@@ -453,6 +453,61 @@ describe("ProjectSync", () => {
     expect(clients.a.pendingCount + clients.b.pendingCount).toBe(0);
   });
 
+  test("a recorded echo is dropped only by a snapshot at or after its seq", () => {
+    const s = new ProjectSync(P, ME);
+    s.applyOptimistic("m1", patchItem("i1", { title: "b" }));
+    s.onSubscribed(9);
+    s.onEvent(itemEv(10, "item.updated", item("i1", { title: "b", version: 2 }), { client_mutation_id: "m1", actor_user_id: ME }));
+    s.setSnapshot(snapshot(7, [item("i1", { title: "a" })])); // older than the subscription: reload pending
+    s.beginResync();
+    s.setSnapshot(snapshot(9, [item("i1", { title: "a" })])); // still older than the echo (seq 10)
+    expect(s.pendingCount).toBe(1);
+    expect(s.getState().items.get("i1")?.title).toBe("b");
+    s.beginResync();
+    s.setSnapshot(snapshot(10, [item("i1", { title: "b", version: 2 })]));
+    expect(s.pendingCount).toBe(0);
+  });
+
+  test("after a reload, a stale confirm does not resurrect an item deleted elsewhere", () => {
+    const s = ready([item("i1", { version: 2 }), item("i2")]);
+    s.applyOptimistic("m1", patchItem("i1", { title: "b" }));
+    s.beginResync();
+    s.setSnapshot(snapshot(20, [item("i2")])); // i1 was deleted meanwhile
+    s.confirm("m1", { item: item("i1", { title: "b", version: 2 }) });
+    expect(s.getState().items.has("i1")).toBe(false);
+    expect(s.pendingCount).toBe(0);
+    // A response that is newer than anything the snapshot knew is still taken.
+    s.confirm("m2", { item: item("i1", { title: "c", version: 3 }) });
+    expect(s.getState().items.get("i1")?.version).toBe(3);
+  });
+
+  test("a stale create response cannot bring back an item that an event deleted before the reload", () => {
+    const s = ready([item("i1", { version: 1 })]);
+    s.onEvent(ev(11, "item.deleted", { id: "i1", version: 2 }, { version: 2 }));
+    s.beginResync();
+    s.setSnapshot(snapshot(15, []));
+    s.confirm("m1", { item: item("i1", { version: 1 }) });
+    expect(s.getState().items.has("i1")).toBe(false);
+  });
+
+  test("a create response for an item the snapshot predates is taken", () => {
+    const s = ready([]);
+    s.beginResync();
+    s.setSnapshot(snapshot(20, []));
+    s.confirm("m1", { item: item("n1", { version: 1 }) });
+    expect(s.getState().items.has("n1")).toBe(true);
+  });
+
+  test("a replayed echo (seq <= lastSeq) with a pending cmid removes the patch, so a create never shows twice", () => {
+    const s = ready([item("real", { title: "Baru" })], 10);
+    const tmp = item("tmp", { title: "Baru" });
+    s.applyOptimistic("m1", (st) => ({ ...st, items: new Map(st.items).set("tmp", tmp) }));
+    expect([...s.getState().items.keys()].sort()).toEqual(["real", "tmp"]);
+    s.onEvent(itemEv(9, "item.created", item("real", { title: "Baru" }), { client_mutation_id: "m1", actor_user_id: ME }));
+    expect(s.pendingCount).toBe(0);
+    expect([...s.getState().items.keys()]).toEqual(["real"]);
+  });
+
   test("getState is referentially stable between changes", () => {
     const s = ready();
     expect(s.getState()).toBe(s.getState());

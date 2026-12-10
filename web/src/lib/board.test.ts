@@ -1,0 +1,62 @@
+import { describe, expect, test } from "vitest";
+import type { Item } from "./types";
+import { compareItems, daysLeft, emailStatus, formatDueDate, categoryEmoji, canQuickAdd } from "./board";
+
+const it = (id: string, sort_key: string) => ({ id, sort_key }) as Item;
+
+describe("compareItems", () => {
+  test("orders by sort_key with plain string comparison, then id", () => {
+    // "C" collation: uppercase sorts before lowercase, digits before letters.
+    const list = [it("2", "a1"), it("1", "Zz"), it("3", "a0V"), it("5", "a1"), it("4", "a0")];
+    list.sort(compareItems);
+    expect(list.map((x) => x.id)).toEqual(["1", "4", "3", "2", "5"]);
+  });
+  test("is not locale-aware", () => {
+    expect(compareItems(it("1", "B"), it("2", "a"))).toBeLessThan(0);
+  });
+});
+
+describe("daysLeft", () => {
+  const now = Date.parse("2026-12-10T00:00:00Z");
+  test("rounds up partial days", () => {
+    expect(daysLeft("2026-12-17T00:00:00Z", now)).toBe(7);
+    expect(daysLeft("2026-12-16T00:00:01Z", now)).toBe(7);
+    expect(daysLeft("2026-12-10T00:00:01Z", now)).toBe(1);
+  });
+  test("never negative", () => {
+    expect(daysLeft("2026-12-09T00:00:00Z", now)).toBe(0);
+  });
+});
+
+describe("emailStatus", () => {
+  test("maps outbox status to a label", () => {
+    expect(emailStatus("sent")).toEqual({ label: "terkirim", tone: "neutral" });
+    expect(emailStatus("failed")).toEqual({ label: "gagal", tone: "danger" });
+    expect(emailStatus("queued")).toEqual({ label: "mengirim…", tone: "neutral" });
+    expect(emailStatus("sending")).toEqual({ label: "mengirim…", tone: "neutral" });
+    expect(emailStatus("whatever")).toBeNull();
+    expect(emailStatus(undefined)).toBeNull();
+  });
+});
+
+describe("formatDueDate", () => {
+  test("Indonesian format in Asia/Jakarta", () => {
+    expect(formatDueDate("2026-12-10")).toBe("10 Des 2026");
+    expect(formatDueDate("2026-01-05")).toBe("5 Jan 2026");
+    expect(formatDueDate(null)).toBe("");
+  });
+});
+
+describe("categories", () => {
+  test("emoji per category", () => {
+    expect(categoryEmoji("awaiting_confirmation")).toBe("⏳");
+    expect(categoryEmoji("cancelled")).toBe("🚫");
+  });
+  test("quick-add only where the server accepts new items", () => {
+    expect(canQuickAdd("unstarted")).toBe(true);
+    expect(canQuickAdd("backlog")).toBe(true);
+    expect(canQuickAdd("awaiting_confirmation")).toBe(false);
+    expect(canQuickAdd("done")).toBe(false);
+    expect(canQuickAdd("cancelled")).toBe(false);
+  });
+});
