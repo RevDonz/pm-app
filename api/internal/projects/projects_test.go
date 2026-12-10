@@ -3,6 +3,7 @@ package projects_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -462,4 +463,29 @@ func TestRemoveLastActiveMemberOfPrivateProject409(t *testing.T) {
 	assert.Equal(t, 409, rec.Code, rec.Body.String())
 	assert.Equal(t, "last_member", errCode(t, rec))
 	assert.Equal(t, 204, e.do("DELETE", "/api/projects/"+priv.ID.String()+"/members/"+b.String(), "", ac).Code)
+}
+
+// X-Client-Mutation-Id is echoed into events: capped at 64 chars like items.
+func TestProjectMutationIDCapped(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Admin", "admin")
+	ac := e.login("a@x.test")
+	p := e.createProject(ac, "CAP", false)
+	req := httptest.NewRequest("PATCH", "/api/projects/"+p.ID.String(), strings.NewReader(`{"name":"Baru"}`))
+	req.Header.Set("Origin", baseURL)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Client-Mutation-Id", strings.Repeat("x", 65))
+	req.AddCookie(ac)
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	assert.Equal(t, 422, rec.Code, rec.Body.String())
+	assert.Equal(t, "invalid_mutation_id", errCode(t, rec))
+	_, s := e.snapshot(ac, p.ID)
+	assert.Equal(t, "Proyek CAP", s.Project.Name, "nothing changed")
+
+	req.Header.Set("X-Client-Mutation-Id", strings.Repeat("x", 64))
+	req.Body = io.NopCloser(strings.NewReader(`{"name":"Baru"}`))
+	rec = httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	assert.Equal(t, 200, rec.Code, rec.Body.String())
 }

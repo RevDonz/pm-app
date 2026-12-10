@@ -61,7 +61,14 @@ func (h *Handlers) Mount(r chi.Router) {
 }
 
 // run executes fn in a transaction and writes the *httpx.Error it returns, or 500.
+// maxMutationIDLen caps X-Client-Mutation-Id (echoed into events), as items do.
+const maxMutationIDLen = 64
+
 func (h *Handlers) run(w http.ResponseWriter, r *http.Request, fn func(ctx context.Context, tx pgx.Tx) error) bool {
+	if len(r.Header.Get("X-Client-Mutation-Id")) > maxMutationIDLen {
+		httpx.WriteError(w, apiErr(http.StatusUnprocessableEntity, "invalid_mutation_id", "X-Client-Mutation-Id maksimal 64 karakter"))
+		return false
+	}
 	err := db.WithTx(r.Context(), h.pool, fn)
 	if err == nil {
 		return true
