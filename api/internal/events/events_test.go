@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -557,4 +558,63 @@ func TestConcurrentEmitsCommitInSeqOrder(t *testing.T) {
 	d.Notify()
 	time.Sleep(1200 * time.Millisecond)
 	assert.Equal(t, seqRange(1, writers), pub.seqs(p), "exactly 1..20, in order, no duplicates")
+}
+
+// Start takes the start snapshot before Run: an event committed between Start
+// and Run (while HTTP is already serving) must still be published.
+func TestDispatcherStartSnapshotsBeforeRun(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	p := newProject(t, pool, newUser(t, pool))
+	emit(t, pool, itemEvent(p)) // history before Start: never re-published
+	pub := newFakePub()
+	d := events.NewDispatcher(pool, pub)
+	require.NoError(t, d.Start(context.Background()))
+	select {
+	case <-d.Started():
+	default:
+		t.Fatal("Start returned before the snapshot was taken")
+	}
+	emit(t, pool, itemEvent(p)) // committed after Start, before Run
+	runDispatcher(t, d)
+	d.Notify()
+	pub.waitCount(t, 1, 5*time.Second)
+	assert.Equal(t, []int64{2}, pub.seqs(p))
+}
+
+func TestDispatcherStartFailsWithoutDB(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	d := events.NewDispatcher(pool, newFakePub())
+	pool.Close()
+	require.Error(t, d.Start(context.Background()))
+}
+
+// panicPub panics on the first event, then records like fakePub.
+type panicPub struct {
+	*fakePub
+	panicked atomic.Bool
+}
+
+func (p *panicPub) PublishProject(id uuid.UUID, e events.Event) {
+	if p.panicked.CompareAndSwap(false, true) {
+		panic("boom")
+	}
+	p.fakePub.PublishProject(id, e)
+}
+
+func TestDispatcherRecoversPublisherPanic(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	p := newProject(t, pool, newUser(t, pool))
+	ctx := context.Background()
+	pub := &panicPub{fakePub: newFakePub()}
+	d := events.NewDispatcher(pool, pub)
+	require.NoError(t, d.Start(ctx))
+	for i := 0; i < 3; i++ {
+		emit(t, pool, itemEvent(p))
+	}
+	require.NoError(t, d.PollOnce(ctx))
+	assert.True(t, pub.panicked.Load())
+	assert.Equal(t, []int64{2, 3}, pub.seqs(p), "a panicking publish is skipped, the rest still go out")
+	emit(t, pool, itemEvent(p))
+	require.NoError(t, d.PollOnce(ctx))
+	assert.Equal(t, []int64{2, 3, 4}, pub.seqs(p), "nothing is re-sent")
 }

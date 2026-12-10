@@ -28,6 +28,17 @@ SELECT EXISTS (
            OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = sqlc.arg(user_id)))
 );
 
+-- name: FilterProjectViewers :many
+-- The subset of user_ids that may view the project (same rule as CanViewProject).
+SELECT u.user_id::uuid AS user_id
+FROM unnest(sqlc.arg(user_ids)::uuid[]) AS u(user_id)
+WHERE EXISTS (
+    SELECT 1 FROM projects p
+    WHERE p.id = sqlc.arg(project_id)
+      AND (NOT p.is_private
+           OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = u.user_id))
+);
+
 -- name: GetProject :one
 SELECT id, key, name, emoji, is_private, created_at FROM projects WHERE id = $1;
 

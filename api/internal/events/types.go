@@ -42,8 +42,9 @@ type Event struct {
 	CreatedAt        time.Time       `json:"created_at"`
 }
 
-// Publisher delivers committed events. Implementations must not block: the
-// Dispatcher calls them synchronously from its single goroutine.
+// Publisher delivers committed events. Implementations must not block or
+// panic: the Dispatcher calls them synchronously from its single goroutine
+// (it recovers a panic, logs it and skips that event).
 type Publisher interface {
 	PublishProject(projectID uuid.UUID, e Event)
 	PublishUser(userID uuid.UUID, msg any)

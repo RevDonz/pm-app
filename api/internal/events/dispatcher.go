@@ -41,7 +41,8 @@ type Dispatcher struct {
 	lastSent map[uuid.UUID]int64
 }
 
-// NewDispatcher returns a Dispatcher publishing to pub. Call Run once.
+// NewDispatcher returns a Dispatcher publishing to pub. Call Start, then Run
+// once.
 func NewDispatcher(pool *pgxpool.Pool, pub Publisher) *Dispatcher {
 	return &Dispatcher{
 		pool:     pool,
@@ -65,10 +66,22 @@ func (d *Dispatcher) Notify() {
 	}
 }
 
+// Start snapshots every project's current event_seq as already sent, so
+// history is not re-published on startup; projects created later start from 0.
+// Call it before serving any client: an event committed after the snapshot is
+// always published, but one committed before it never is, so a subscriber
+// accepted before Start returns could miss an event. Start is a no-op once the
+// snapshot exists. It must not run concurrently with Run.
+func (d *Dispatcher) Start(ctx context.Context) error {
+	if d.lastSent != nil {
+		return nil
+	}
+	return d.poll(ctx)
+}
+
 // Run dispatches on every Notify and every tickInterval until ctx is
-// cancelled. Its first cycle snapshots every project's current event_seq as
-// already sent, so history is not re-published on startup; projects created
-// later start from 0. Run must not be called concurrently with itself.
+// cancelled. If Start was not called, Run's first cycle takes the start
+// snapshot instead. Run must not be called concurrently with itself.
 func (d *Dispatcher) Run(ctx context.Context) {
 	t := time.NewTicker(tickInterval)
 	defer t.Stop()
@@ -135,9 +148,21 @@ func (d *Dispatcher) drain(ctx context.Context, projectID uuid.UUID, last, targe
 			slog.Warn("events: unsent events already pruned", "project_id", projectID, "from", last+1, "to", evs[0].Seq-1)
 		}
 		for _, e := range evs {
-			d.pub.PublishProject(projectID, e)
+			d.publish(projectID, e)
 			last = e.Seq
 		}
 	}
 	return last, nil
+}
+
+// publish hands e to the Publisher. A panic is logged and the event counts as
+// sent: one bad event must not kill the process or stall the project's stream
+// (a subscriber that misses it sees a seq gap and resyncs).
+func (d *Dispatcher) publish(projectID uuid.UUID, e Event) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("events: publisher panicked", "project_id", projectID, "seq", e.Seq, "panic", r)
+		}
+	}()
+	d.pub.PublishProject(projectID, e)
 }

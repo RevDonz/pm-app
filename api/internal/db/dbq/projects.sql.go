@@ -148,6 +148,43 @@ func (q *Queries) DeleteLabel(ctx context.Context, id uuid.UUID) (int64, error) 
 	return result.RowsAffected(), nil
 }
 
+const filterProjectViewers = `-- name: FilterProjectViewers :many
+SELECT u.user_id::uuid AS user_id
+FROM unnest($1::uuid[]) AS u(user_id)
+WHERE EXISTS (
+    SELECT 1 FROM projects p
+    WHERE p.id = $2
+      AND (NOT p.is_private
+           OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = u.user_id))
+)
+`
+
+type FilterProjectViewersParams struct {
+	UserIds   []uuid.UUID `json:"user_ids"`
+	ProjectID uuid.UUID   `json:"project_id"`
+}
+
+// The subset of user_ids that may view the project (same rule as CanViewProject).
+func (q *Queries) FilterProjectViewers(ctx context.Context, arg FilterProjectViewersParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, filterProjectViewers, arg.UserIds, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var user_id uuid.UUID
+		if err := rows.Scan(&user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, user_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getLabel = `-- name: GetLabel :one
 SELECT id, project_id, name, color FROM labels WHERE id = $1
 `

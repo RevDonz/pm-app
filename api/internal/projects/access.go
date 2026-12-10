@@ -59,3 +59,9 @@ func RequireWrite(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid
 	}
 	return Require(ctx, q, user, projectID)
 }
+
+// ViewersAmong returns the subset of userIDs that may view the project, by the
+// same rule as CanView, in one query. A missing project yields none.
+func ViewersAmong(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, userIDs []uuid.UUID) ([]uuid.UUID, error) {
+	return q.FilterProjectViewers(ctx, dbq.FilterProjectViewersParams{ProjectID: projectID, UserIds: userIDs})
+}

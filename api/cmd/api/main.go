@@ -19,7 +19,9 @@ import (
 	"pmapp/internal/auth"
 	"pmapp/internal/config"
 	"pmapp/internal/db"
+	"pmapp/internal/events"
 	"pmapp/internal/mail"
+	"pmapp/internal/realtime"
 	"pmapp/internal/server"
 )
 
@@ -61,6 +63,25 @@ func serve() error {
 		return err
 	}
 	defer pool.Close()
+
+	hub := realtime.NewHub(pool)
+	dispatcher := events.NewDispatcher(pool, hub)
+	// The start snapshot must precede serving: an event committed before it is
+	// treated as already sent, so a client accepted earlier could miss it.
+	if err := dispatcher.Start(ctx); err != nil {
+		return fmt.Errorf("start dispatcher: %w", err)
+	}
+	dispatchCtx, stopDispatch := context.WithCancel(ctx)
+	dispatchDone := make(chan struct{})
+	go func() {
+		dispatcher.Run(dispatchCtx)
+		close(dispatchDone)
+	}()
+	defer func() {
+		stopDispatch()
+		<-dispatchDone
+	}()
+
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: server.New(server.Deps{
@@ -69,6 +90,10 @@ func serve() error {
 			CookieSecure:   cfg.CookieSecure,
 			TrustedProxies: cfg.TrustedProxies,
 			Mail:           mail.NewRenderer(cfg.AppName, cfg.BaseURL),
+			Dispatcher:     dispatcher,
+			Broadcaster:    hub,
+			Disconnector:   hub,
+			Hub:            hub,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -81,7 +106,11 @@ func serve() error {
 	case <-ctx.Done():
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return srv.Shutdown(shutCtx)
+		// Stop accepting first, then close the (hijacked) WebSockets with
+		// 1001 so clients reconnect to the next instance.
+		err := srv.Shutdown(shutCtx)
+		hub.Shutdown(shutCtx)
+		return err
 	}
 }
 

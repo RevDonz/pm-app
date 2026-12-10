@@ -1,0 +1,975 @@
+package realtime_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"pmapp/internal/auth"
+	"pmapp/internal/db"
+	"pmapp/internal/events"
+	"pmapp/internal/realtime"
+	"pmapp/internal/server"
+	"pmapp/internal/testutil"
+)
+
+const baseURL = "http://localhost:8780"
+
+// wait is the deadline for anything that should happen "promptly".
+const wait = 5 * time.Second
+
+// quiet is how long a client must stay silent to count as "received nothing".
+const quiet = 400 * time.Millisecond
+
+// --- environment ---------------------------------------------------------------
+
+type env struct {
+	t     *testing.T
+	pool  *pgxpool.Pool
+	hub   *realtime.Hub
+	d     *events.Dispatcher
+	srv   *httptest.Server
+	wsURL string
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	pool := testutil.NewTestDB(t)
+	hub := realtime.NewHub(pool)
+	d := events.NewDispatcher(pool, hub)
+	ctx, cancel := context.WithCancel(context.Background())
+	require.NoError(t, d.Start(ctx))
+	done := make(chan struct{})
+	go func() { d.Run(ctx); close(done) }()
+	h := server.New(server.Deps{
+		Pool: pool, BaseURL: baseURL, Dispatcher: d, Hub: hub,
+		Broadcaster: hub, Disconnector: hub,
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
+	})
+	srv := httptest.NewServer(h)
+	t.Cleanup(func() {
+		sctx, scancel := context.WithTimeout(context.Background(), wait)
+		defer scancel()
+		hub.Shutdown(sctx)
+		srv.Close()
+		cancel()
+		<-done
+	})
+	return &env{t: t, pool: pool, hub: hub, d: d, srv: srv, wsURL: "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"}
+}
+
+// user creates a user and returns its id and a session cookie value.
+func (e *env) user(role string) (uuid.UUID, string) {
+	e.t.Helper()
+	ctx := context.Background()
+	email := fmt.Sprintf("u%s@x.test", strings.ReplaceAll(uuid.NewString(), "-", "")[:12])
+	var id uuid.UUID
+	require.NoError(e.t, db.WithTx(ctx, e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		id, err = auth.CreateUser(ctx, tx, auth.NewUser{Email: email, Name: "U", Password: "rahasia123", Role: role})
+		return err
+	}))
+	raw, err := auth.NewSessions(e.pool).Create(ctx, id)
+	require.NoError(e.t, err)
+	return id, raw
+}
+
+func (e *env) api(method, path, body, session string) int {
+	e.t.Helper()
+	req, err := http.NewRequest(method, e.srv.URL+path, strings.NewReader(body))
+	require.NoError(e.t, err)
+	req.Header.Set("Origin", baseURL)
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: session})
+	res, err := http.DefaultClient.Do(req)
+	require.NoError(e.t, err)
+	defer res.Body.Close()
+	return res.StatusCode
+}
+
+var keyN atomic.Int32
+
+func (e *env) project(adminSession string, private bool) uuid.UUID {
+	e.t.Helper()
+	key := fmt.Sprintf("RT%d", keyN.Add(1))
+	body, _ := json.Marshal(map[string]any{"name": "Proyek " + key, "key": key, "is_private": private})
+	req, err := http.NewRequest("POST", e.srv.URL+"/api/projects", strings.NewReader(string(body)))
+	require.NoError(e.t, err)
+	req.Header.Set("Origin", baseURL)
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: adminSession})
+	res, err := http.DefaultClient.Do(req)
+	require.NoError(e.t, err)
+	defer res.Body.Close()
+	require.Equal(e.t, http.StatusCreated, res.StatusCode)
+	var p struct{ ID uuid.UUID }
+	require.NoError(e.t, json.NewDecoder(res.Body).Decode(&p))
+	return p.ID
+}
+
+func (e *env) addMember(adminSession string, p, u uuid.UUID) {
+	e.t.Helper()
+	require.Equal(e.t, http.StatusNoContent,
+		e.api("POST", "/api/projects/"+p.String()+"/members", `{"user_id":"`+u.String()+`"}`, adminSession))
+}
+
+func (e *env) seq(p uuid.UUID) int64 {
+	e.t.Helper()
+	var s int64
+	require.NoError(e.t, e.pool.QueryRow(context.Background(), `SELECT event_seq FROM projects WHERE id = $1`, p).Scan(&s))
+	return s
+}
+
+// emitItem commits one item event and wakes the dispatcher; returns its seq.
+func (e *env) emitItem(p uuid.UUID) int64 {
+	e.t.Helper()
+	var seq int64
+	require.NoError(e.t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		seq, err = events.EmitAndNotify(ctx, tx, e.d, events.Event{
+			ProjectID: p, Type: events.ItemUpdated, EntityID: uuid.Must(uuid.NewV7()), Version: 1,
+			ClientMutationID: "cm-1", Payload: json.RawMessage(`{"title":"x"}`),
+		})
+		return err
+	}))
+	return seq
+}
+
+// --- client ----------------------------------------------------------------------
+
+type msg struct {
+	Type      string `json:"type"`
+	ProjectID string `json:"project_id"`
+	Code      string `json:"code"`
+	Seq       int64  `json:"seq"`
+	Event     *struct {
+		Seq              int64           `json:"seq"`
+		Type             string          `json:"type"`
+		EntityID         *uuid.UUID      `json:"entity_id"`
+		Version          int64           `json:"version"`
+		ClientMutationID string          `json:"client_mutation_id"`
+		ActorUserID      *uuid.UUID      `json:"actor_user_id"`
+		Payload          json.RawMessage `json:"payload"`
+	} `json:"event"`
+	Users []struct {
+		UserID uuid.UUID  `json:"user_id"`
+		ItemID *uuid.UUID `json:"item_id"`
+	} `json:"users"`
+	Raw string `json:"-"`
+}
+
+type client struct {
+	t    *testing.T
+	ws   *websocket.Conn
+	msgs chan msg
+	// closeErr is set once the read loop ends.
+	closed  chan struct{}
+	readErr error
+}
+
+func dialRaw(t *testing.T, url, origin, session string) (*websocket.Conn, *http.Response, error) {
+	h := http.Header{}
+	if origin != "" {
+		h.Set("Origin", origin)
+	}
+	if session != "" {
+		h.Set("Cookie", auth.CookieName+"="+session)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	return websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: h})
+}
+
+func (e *env) dial(session string) *client {
+	e.t.Helper()
+	ws, _, err := dialRaw(e.t, e.wsURL, baseURL, session)
+	require.NoError(e.t, err)
+	return e.startClient(ws, true)
+}
+
+// startClient starts the read loop unless read is false (a client that never
+// reads, so never answers pings).
+func (e *env) startClient(ws *websocket.Conn, read bool) *client {
+	c := &client{t: e.t, ws: ws, msgs: make(chan msg, 4096), closed: make(chan struct{})}
+	e.t.Cleanup(func() { _ = ws.CloseNow() })
+	if read {
+		go c.readLoop()
+	}
+	return c
+}
+
+func (c *client) readLoop() {
+	defer close(c.closed)
+	for {
+		_, b, err := c.ws.Read(context.Background())
+		if err != nil {
+			c.readErr = err
+			return
+		}
+		var m msg
+		if err := json.Unmarshal(b, &m); err != nil {
+			c.readErr = err
+			return
+		}
+		m.Raw = string(b)
+		c.msgs <- m
+	}
+}
+
+func (c *client) send(v any) {
+	c.t.Helper()
+	b, err := json.Marshal(v)
+	require.NoError(c.t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	require.NoError(c.t, c.ws.Write(ctx, websocket.MessageText, b))
+}
+
+func (c *client) subscribe(p uuid.UUID, since *int64) {
+	c.t.Helper()
+	c.send(map[string]any{"type": "subscribe", "project_id": p, "since": since})
+}
+
+// background reports message types tests skip unless they ask for them:
+// presence is lossy by design, projects_changed accompanies membership edits.
+func background(typ string) bool { return typ == "presence" || typ == "projects_changed" }
+
+// recv returns the next message, or false once the connection closed with
+// nothing left to read or the deadline passed. Messages read before the close
+// always win over it.
+func (c *client) recv(deadline <-chan time.Time) (msg, bool) {
+	select {
+	case m := <-c.msgs:
+		return m, true
+	default:
+	}
+	select {
+	case m := <-c.msgs:
+		return m, true
+	case <-c.closed:
+		select {
+		case m := <-c.msgs:
+			return m, true
+		default:
+			return msg{}, false
+		}
+	case <-deadline:
+		return msg{}, false
+	}
+}
+
+// next returns the next message, skipping background messages unless the
+// wanted type is one of them.
+func (c *client) next(want string) msg {
+	c.t.Helper()
+	deadline := time.After(wait)
+	for {
+		m, ok := c.recv(deadline)
+		if !ok {
+			var cause any = "timeout"
+			select {
+			case <-c.closed:
+				cause = c.readErr
+			default:
+			}
+			c.t.Fatalf("no %q message: %v", want, cause)
+		}
+		if background(m.Type) && m.Type != want {
+			continue
+		}
+		require.Equal(c.t, want, m.Type, "unexpected message %s", m.Raw)
+		return m
+	}
+}
+
+func (c *client) expectSubscribed(p uuid.UUID) int64 {
+	c.t.Helper()
+	m := c.next("subscribed")
+	assert.Equal(c.t, p.String(), m.ProjectID)
+	return m.Seq
+}
+
+func (c *client) expectEvent(p uuid.UUID, seq int64) msg {
+	c.t.Helper()
+	m := c.next("event")
+	assert.Equal(c.t, p.String(), m.ProjectID)
+	require.NotNil(c.t, m.Event, m.Raw)
+	assert.Equal(c.t, seq, m.Event.Seq, m.Raw)
+	return m
+}
+
+func (c *client) expectError(code string) msg {
+	c.t.Helper()
+	m := c.next("error")
+	assert.Equal(c.t, code, m.Code, m.Raw)
+	return m
+}
+
+// expectNothing asserts that no non-background message arrives within quiet.
+func (c *client) expectNothing() {
+	c.t.Helper()
+	deadline := time.After(quiet)
+	for {
+		select {
+		case m := <-c.msgs:
+			if background(m.Type) {
+				continue
+			}
+			c.t.Fatalf("unexpected message %s", m.Raw)
+		case <-deadline:
+			return
+		}
+	}
+}
+
+// expectClose waits for the server to close the socket and returns the code.
+func (c *client) expectClose() websocket.StatusCode {
+	c.t.Helper()
+	select {
+	case <-c.closed:
+		return websocket.CloseStatus(c.readErr)
+	case <-time.After(wait):
+		c.t.Fatal("connection not closed")
+		return 0
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// --- tests -----------------------------------------------------------------------
+
+func TestWSRejectsForeignOriginAndNoSession(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, sess := e.user("member")
+
+	for _, tc := range []struct {
+		name, origin, session string
+		status                int
+		code                  string
+	}{
+		{"foreign origin", "http://evil.test", sess, 403, "bad_origin"},
+		{"missing origin", "", sess, 403, "bad_origin"},
+		{"origin with path", baseURL + "/", sess, 403, "bad_origin"},
+		{"no session", baseURL, "", 401, "unauthenticated"},
+		{"unknown session", baseURL, "nope", 401, "unauthenticated"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws, res, err := dialRaw(t, e.wsURL, tc.origin, tc.session)
+			require.Error(t, err)
+			if ws != nil {
+				_ = ws.CloseNow()
+			}
+			require.NotNil(t, res)
+			assert.Equal(t, tc.status, res.StatusCode)
+			var body struct {
+				Error struct{ Code string } `json:"error"`
+			}
+			require.NoError(t, json.NewDecoder(res.Body).Decode(&body))
+			assert.Equal(t, tc.code, body.Error.Code)
+		})
+	}
+
+	c := e.dial(sess) // the right origin and session are accepted
+	c.send(map[string]string{"type": "ping"})
+	c.next("pong")
+}
+
+func TestSubscribeReceivesLiveEventsInOrder(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, admin := e.user("admin")
+	p := e.project(admin, false)
+	_, sess := e.user("member") // public project: any member may view
+
+	c := e.dial(sess)
+	c.subscribe(p, nil)
+	start := c.expectSubscribed(p)
+	assert.Equal(t, e.seq(p), start)
+
+	for i := 0; i < 10; i++ {
+		e.emitItem(p)
+	}
+	for s := start + 1; s <= start+10; s++ {
+		m := c.expectEvent(p, s)
+		assert.Equal(t, "item.updated", m.Event.Type)
+		assert.Equal(t, "cm-1", m.Event.ClientMutationID)
+		assert.Equal(t, int64(1), m.Event.Version)
+		assert.NotNil(t, m.Event.EntityID)
+		assert.JSONEq(t, `{"title":"x"}`, string(m.Event.Payload))
+	}
+	c.expectNothing()
+}
+
+func TestSubscribeSinceReplaysBacklogThenLive(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, admin := e.user("admin")
+	p := e.project(admin, false)
+	base := e.seq(p)
+	for i := 0; i < 5; i++ {
+		e.emitItem(p)
+	}
+	c := e.dial(admin)
+	c.subscribe(p, ptr(base+2))
+	for s := base + 3; s <= base+5; s++ {
+		c.expectEvent(p, s)
+	}
+	assert.Equal(t, base+5, c.expectSubscribed(p))
+	e.emitItem(p)
+	c.expectEvent(p, base+6)
+	c.expectNothing() // no duplicates
+
+	// since == event_seq: nothing to replay.
+	c2 := e.dial(admin)
+	c2.subscribe(p, ptr(base+6))
+	assert.Equal(t, base+6, c2.expectSubscribed(p))
+	c2.expectNothing()
+}
+
+// Events committed while a subscribe is replaying its backlog must arrive
+// exactly once, in order, after the backlog.
+func TestSubscribeSinceConcurrentWritesNoGapNoDuplicate(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, admin := e.user("admin")
+	p := e.project(admin, false)
+	base := e.seq(p)
+	for i := 0; i < 50; i++ {
+		e.emitItem(p)
+	}
+	stop := make(chan struct{})
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				e.emitItem(p)
+			}
+		}
+	}()
+	c := e.dial(admin)
+	c.subscribe(p, ptr(base))
+	time.Sleep(200 * time.Millisecond) // let the writer race the subscribe
+	close(stop)
+	<-writerDone
+	last := e.seq(p)
+	subscribedSeen := false
+	for s := base + 1; s <= last; s++ {
+		m := c.nextAny()
+		if m.Type == "subscribed" {
+			require.False(t, subscribedSeen)
+			subscribedSeen = true
+			assert.Equal(t, s-1, m.Seq, "subscribed carries the last replayed seq")
+			m = c.nextAny()
+		}
+		require.Equal(t, "event", m.Type, m.Raw)
+		require.Equal(t, s, m.Event.Seq)
+	}
+	if !subscribedSeen {
+		c.expectSubscribed(p)
+	}
+	c.expectNothing()
+}
+
+// Events published while a subscribe is between its snapshot and going live
+// are buffered and delivered after subscribed, exactly once and in order.
+func TestSubscribeBuffersEventsPublishedWhilePending(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, admin := e.user("admin")
+	p := e.project(admin, false)
+	base := e.seq(p)
+	e.emitItem(p)
+	e.emitItem(p)
+
+	live := e.dial(admin)
+	live.subscribe(p, nil)
+	live.expectSubscribed(p)
+
+	pending, release := make(chan struct{}), make(chan struct{})
+	var once atomic.Bool
+	e.hub.SetAfterSnapshot(func() {
+		if once.CompareAndSwap(false, true) {
+			close(pending)
+			<-release
+		}
+	})
+	c := e.dial(admin)
+	c.subscribe(p, ptr(base)) // snapshot at base+2, backlog base+1..base+2
+	<-pending
+	for i := 0; i < 3; i++ {
+		e.emitItem(p)
+	}
+	for s := base + 3; s <= base+5; s++ {
+		live.expectEvent(p, s) // published to the hub while c was pending
+	}
+	close(release)
+
+	c.expectEvent(p, base+1)
+	c.expectEvent(p, base+2)
+	assert.Equal(t, base+2, c.expectSubscribed(p))
+	for s := base + 3; s <= base+5; s++ {
+		c.expectEvent(p, s)
+	}
+	e.emitItem(p)
+	c.expectEvent(p, base+6)
+	c.expectNothing()
+}
+
+func (c *client) nextAny() msg {
+	c.t.Helper()
+	select {
+	case m := <-c.msgs:
+		if background(m.Type) {
+			return c.nextAny()
+		}
+		return m
+	case <-time.After(wait):
+		c.t.Fatal("timed out")
+		return msg{}
+	}
+}
+
+func TestSubscribeSinceTooOldOrAhead(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, admin := e.user("admin")
+	p := e.project(admin, false)
+	base := e.seq(p)
+	for i := 0; i < 4; i++ {
+		e.emitItem(p)
+	}
+	// Prune everything up to base+2.
+	_, err := e.pool.Exec(context.Background(),
+		`UPDATE project_events SET created_at = now() - interval '40 days' WHERE project_id = $1 AND seq <= $2`, p, base+2)
+	require.NoError(t, err)
+	_, err = events.Prune(context.Background(), e.pool, time.Now().Add(-30*24*time.Hour))
+	require.NoError(t, err)
+
+	c := e.dial(admin)
+	c.subscribe(p, ptr(base+1)) // base+2 is pruned
+	m := c.next("resync_required")
+	assert.Equal(t, p.String(), m.ProjectID)
+	c.expectNothing()
+
+	// The oldest resumable point: MinRetainedSeq-1 == base+2.
+	c.subscribe(p, ptr(base+2))
+	c.expectEvent(p, base+3)
+	c.expectEvent(p, base+4)
+	c.expectSubscribed(p)
+
+	// since ahead of the server (DB restored from backup).
+	c2 := e.dial(admin)
+	c2.subscribe(p, ptr(base+5))
+	assert.Equal(t, p.String(), c2.next("resync_required").ProjectID)
+
+	// resync_required ends the subscription: no live events until resubscribe.
+	e.emitItem(p)
+	c.expectEvent(p, base+5)
+	c2.expectNothing()
+	c2.subscribe(p, nil)
+	assert.Equal(t, base+5, c2.expectSubscribed(p))
+}
+
+func TestSubscribeSinceFarBehindResyncs(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, admin := e.user("admin")
+	p := e.project(admin, false)
+	base := e.seq(p)
+	_, err := e.pool.Exec(context.Background(), `
+		WITH bump AS (UPDATE projects SET event_seq = event_seq + 1001 WHERE id = $1)
+		INSERT INTO project_events (project_id, seq, type, payload)
+		SELECT $1, $2::bigint + g, 'item.updated', '{}' FROM generate_series(1, 1001) g`, p, base)
+	require.NoError(t, err)
+	c := e.dial(admin)
+	c.subscribe(p, ptr(base)) // 1001 behind: a snapshot reload is cheaper
+	c.next("resync_required")
+	c.subscribe(p, ptr(base+1)) // exactly 1000 behind: replayed
+	for s := base + 2; s <= base+1001; s++ {
+		c.expectEvent(p, s)
+	}
+	c.expectSubscribed(p)
+}
+
+func TestSubscribePrivateProjectForbidden(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, admin := e.user("admin")
+	p := e.project(admin, true)
+	_, other := e.user("member")
+	_, otherAdmin := e.user("admin") // admins get no bypass for private projects
+
+	for _, sess := range []string{other, otherAdmin} {
+		c := e.dial(sess)
+		c.subscribe(p, ptr(int64(0)))
+		m := c.expectError("forbidden")
+		assert.Equal(t, p.String(), m.ProjectID)
+		e.emitItem(p)
+		c.expectNothing()
+		c.send(map[string]any{"type": "presence", "project_id": p, "item_id": nil})
+		c.expectError("not_subscribed") // presence needs a subscription
+	}
+	// A missing project looks the same.
+	c := e.dial(other)
+	c.subscribe(uuid.Must(uuid.NewV7()), nil)
+	c.expectError("forbidden")
+
+	member := e.dial(admin) // the creator is a member
+	member.subscribe(p, nil)
+	member.expectSubscribed(p)
+}
+
+func TestPresenceBroadcastAndDropOnDisconnect(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	adminID, admin := e.user("admin")
+	p := e.project(admin, false)
+	bobID, bob := e.user("member")
+	item := uuid.Must(uuid.NewV7())
+
+	a := e.dial(admin)
+	a.subscribe(p, nil)
+	a.expectSubscribed(p)
+	b := e.dial(bob)
+	b.subscribe(p, nil)
+	b.expectSubscribed(p)
+
+	b.send(map[string]any{"type": "presence", "project_id": p, "item_id": item})
+	want := func(c *client, users map[uuid.UUID]*uuid.UUID) {
+		t.Helper()
+		deadline := time.After(wait)
+		for {
+			select {
+			case m := <-c.msgs:
+				if m.Type != "presence" {
+					t.Fatalf("unexpected %s", m.Raw)
+				}
+				got := map[uuid.UUID]*uuid.UUID{}
+				for _, u := range m.Users {
+					got[u.UserID] = u.ItemID
+				}
+				if fmt.Sprint(got) == fmt.Sprint(users) {
+					assert.Equal(t, p.String(), m.ProjectID)
+					return
+				}
+			case <-deadline:
+				t.Fatalf("presence %v not received", users)
+			}
+		}
+	}
+	want(a, map[uuid.UUID]*uuid.UUID{bobID: &item})
+	want(b, map[uuid.UUID]*uuid.UUID{bobID: &item})
+
+	a.send(map[string]any{"type": "presence", "project_id": p, "item_id": nil})
+	want(b, map[uuid.UUID]*uuid.UUID{bobID: &item, adminID: nil})
+
+	// A late subscriber gets the current presence after subscribed.
+	late := e.dial(admin)
+	late.subscribe(p, nil)
+	late.expectSubscribed(p)
+	want(late, map[uuid.UUID]*uuid.UUID{bobID: &item, adminID: nil})
+
+	// Invalid item_id, and presence for a project not subscribed.
+	b.send(map[string]any{"type": "presence", "project_id": p, "item_id": "not-a-uuid"})
+	b.expectError("bad_request")
+	b.send(map[string]any{"type": "presence", "project_id": uuid.Must(uuid.NewV7()), "item_id": nil})
+	b.expectError("not_subscribed")
+
+	require.NoError(t, b.ws.Close(websocket.StatusNormalClosure, ""))
+	want(a, map[uuid.UUID]*uuid.UUID{adminID: nil})
+}
+
+func TestDisconnectUserSendsSessionRevoked(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	uid, sess := e.user("member")
+	_, other := e.user("member")
+	c1, c2 := e.dial(sess), e.dial(sess)
+	o := e.dial(other)
+	for _, c := range []*client{c1, c2, o} { // make sure all three are registered
+		c.send(map[string]string{"type": "ping"})
+		c.next("pong")
+	}
+	e.hub.DisconnectUser(uid)
+	for _, c := range []*client{c1, c2} {
+		c.next("session_revoked")
+		assert.Equal(t, websocket.StatusPolicyViolation, c.expectClose())
+	}
+	o.send(map[string]string{"type": "ping"})
+	o.next("pong")
+}
+
+func TestSessionRevalidatedPeriodically(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.hub.SetTimings(time.Hour, time.Hour, 100*time.Millisecond)
+	_, sess := e.user("member")
+	c := e.dial(sess)
+	c.send(map[string]string{"type": "ping"})
+	c.next("pong")
+	// Logout in another api container: only the DB row goes away.
+	require.NoError(t, auth.NewSessions(e.pool).Revoke(context.Background(), sess))
+	c.next("session_revoked")
+	assert.Equal(t, websocket.StatusPolicyViolation, c.expectClose())
+}
+
+func TestLosingProjectAccessDropsSubscription(t *testing.T) {
+	t.Parallel()
+	t.Run("member removed", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		_, admin := e.user("admin")
+		p := e.project(admin, true)
+		bobID, bob := e.user("member")
+		e.addMember(admin, p, bobID)
+
+		a, b := e.dial(admin), e.dial(bob)
+		for _, c := range []*client{a, b} {
+			c.subscribe(p, nil)
+			c.expectSubscribed(p)
+		}
+		b.send(map[string]any{"type": "presence", "project_id": p, "item_id": nil})
+
+		require.Equal(t, http.StatusNoContent, e.api("DELETE", "/api/projects/"+p.String()+"/members/"+bobID.String(), "", admin))
+		m := b.expectError("forbidden")
+		assert.Equal(t, p.String(), m.ProjectID)
+		removal := e.seq(p)
+		a.expectEvent(p, removal) // the remaining member sees members_changed
+
+		next := e.emitItem(p)
+		a.expectEvent(p, next)
+		b.expectNothing() // the removed member never sees the next event
+
+		// Bob is no longer subscribed, so he cannot publish presence there.
+		b.send(map[string]any{"type": "presence", "project_id": p, "item_id": nil})
+		b.expectError("not_subscribed")
+	})
+	t.Run("project made private", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		_, admin := e.user("admin")
+		p := e.project(admin, false)
+		_, bob := e.user("member")
+		a, b := e.dial(admin), e.dial(bob)
+		for _, c := range []*client{a, b} {
+			c.subscribe(p, nil)
+			c.expectSubscribed(p)
+		}
+		require.Equal(t, http.StatusOK, e.api("PATCH", "/api/projects/"+p.String(), `{"is_private":true}`, admin))
+		b.expectError("forbidden")
+		// The admin (auto-added member) keeps receiving: members_changed, project.updated.
+		last := e.seq(p)
+		for {
+			m := a.next("event")
+			if m.Event.Seq == last {
+				assert.Equal(t, "project.updated", m.Event.Type)
+				break
+			}
+		}
+		e.emitItem(p)
+		a.expectEvent(p, last+1)
+		b.expectNothing()
+	})
+}
+
+func TestAccessRecheckFailureFailsClosed(t *testing.T) {
+	t.Parallel()
+	for name, f := range map[string]func(ctx context.Context, p uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error){
+		"error": func(context.Context, uuid.UUID, []uuid.UUID) ([]uuid.UUID, error) {
+			return nil, errors.New("db down")
+		},
+		"timeout": func(ctx context.Context, _ uuid.UUID, _ []uuid.UUID) ([]uuid.UUID, error) {
+			<-ctx.Done() // the hub's 2s deadline
+			return nil, ctx.Err()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t)
+			_, admin := e.user("admin")
+			p := e.project(admin, false)
+			c := e.dial(admin)
+			c.subscribe(p, nil)
+			c.expectSubscribed(p)
+			e.hub.SetViewersFunc(f)
+			require.Equal(t, http.StatusOK, e.api("PATCH", "/api/projects/"+p.String(), `{"name":"Baru"}`, admin))
+			assert.Equal(t, p.String(), c.next("resync_required").ProjectID)
+			e.emitItem(p)
+			c.expectNothing() // unsubscribed until the client resubscribes
+		})
+	}
+}
+
+// The hub tracks the last delivered seq per subscription: duplicates are
+// dropped, and a gap (e.g. pruned before dispatch) forces a resync.
+func TestLiveGapAndDuplicateDetection(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, admin := e.user("admin")
+	p := e.project(admin, false)
+	c := e.dial(admin)
+	c.subscribe(p, nil)
+	s := c.expectSubscribed(p)
+
+	ev := func(seq int64) events.Event {
+		return events.Event{ProjectID: p, Seq: seq, Type: events.ItemUpdated, Payload: json.RawMessage(`{}`)}
+	}
+	e.hub.PublishProject(p, ev(s+1))
+	c.expectEvent(p, s+1)
+	e.hub.PublishProject(p, ev(s+1)) // duplicate
+	e.hub.PublishProject(p, ev(s))   // stale
+	e.hub.PublishProject(p, ev(s+2))
+	c.expectEvent(p, s+2)
+
+	e.hub.PublishProject(p, ev(s+4)) // s+3 never arrived
+	assert.Equal(t, p.String(), c.next("resync_required").ProjectID)
+	e.hub.PublishProject(p, ev(s+5))
+	c.expectNothing()
+}
+
+func TestProtocolLimits(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, admin := e.user("admin")
+	c := e.dial(admin)
+
+	c.send(map[string]string{"type": "dance"})
+	c.expectError("bad_request")
+	require.NoError(t, c.ws.Write(context.Background(), websocket.MessageText, []byte("{not json")))
+	c.expectError("bad_request")
+	c.send(map[string]any{"type": "subscribe", "project_id": "x"})
+	c.expectError("bad_request")
+	c.send(map[string]any{"type": "subscribe", "project_id": uuid.New(), "since": -1})
+	c.expectError("bad_request")
+
+	var ps []uuid.UUID
+	for i := 0; i < 21; i++ {
+		ps = append(ps, e.project(admin, false))
+	}
+	for _, p := range ps[:20] {
+		c.subscribe(p, nil)
+		c.expectSubscribed(p)
+	}
+	c.subscribe(ps[0], nil) // re-subscribing an existing one is fine
+	c.expectSubscribed(ps[0])
+	c.subscribe(ps[20], nil)
+	assert.Equal(t, ps[20].String(), c.expectError("too_many_subscriptions").ProjectID)
+	c.send(map[string]any{"type": "unsubscribe", "project_id": ps[1]})
+	c.subscribe(ps[20], nil)
+	c.expectSubscribed(ps[20])
+	e.emitItem(ps[1])
+	c.expectNothing() // unsubscribed
+
+	// Inbound messages are capped at 8 KiB.
+	big := e.dial(admin)
+	big.send(map[string]string{"type": "ping", "pad": strings.Repeat("x", 8*1024)})
+	assert.Equal(t, websocket.StatusMessageTooBig, big.expectClose())
+}
+
+func TestSlowConsumerClosedWith1013(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, admin := e.user("admin")
+	p := e.project(admin, false)
+	ws, _, err := dialRaw(t, e.wsURL, baseURL, admin)
+	require.NoError(t, err)
+	c := e.startClient(ws, false)
+	c.send(map[string]any{"type": "subscribe", "project_id": p, "since": nil})
+	// Do not read: fill the socket buffers and then the 256-message queue.
+	payload := json.RawMessage(`{"pad":"` + strings.Repeat("x", 16*1024) + `"}`)
+	require.Eventually(t, func() bool { return e.hub.SubscriberCount(p) == 1 }, wait, 10*time.Millisecond)
+	s := e.seq(p)
+	for i := int64(1); i <= 2000; i++ {
+		e.hub.PublishProject(p, events.Event{ProjectID: p, Seq: s + i, Type: events.ItemUpdated, Payload: payload})
+	}
+	go c.readLoop()
+	for {
+		select {
+		case <-c.msgs:
+			continue
+		case <-c.closed:
+		case <-time.After(15 * time.Second):
+			t.Fatal("slow consumer not closed")
+		}
+		break
+	}
+	assert.Equal(t, websocket.StatusCode(1013), websocket.CloseStatus(c.readErr), "%v", c.readErr)
+}
+
+func TestIdleConnectionClosed(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.hub.SetTimings(50*time.Millisecond, 300*time.Millisecond, time.Hour)
+	_, admin := e.user("admin")
+
+	alive := e.dial(admin) // reads, so it answers pings
+	ws, _, err := dialRaw(t, e.wsURL, baseURL, admin)
+	require.NoError(t, err)
+	silent := e.startClient(ws, false) // never reads: no pongs
+	time.Sleep(time.Second)            // well past the idle timeout
+	go silent.readLoop()
+	silent.expectClose()
+	alive.send(map[string]string{"type": "ping"})
+	alive.next("pong")
+}
+
+func TestUserMessagesAndProjectsChanged(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	uid, sess := e.user("member")
+	_, admin := e.user("admin")
+	c1, c2 := e.dial(sess), e.dial(sess)
+	a := e.dial(admin)
+	for _, c := range []*client{c1, c2, a} {
+		c.send(map[string]string{"type": "ping"})
+		c.next("pong")
+	}
+	e.hub.PublishUser(uid, map[string]any{"type": "notification", "notification": map[string]string{"id": "n1"}})
+	for _, c := range []*client{c1, c2} {
+		m := c.next("notification")
+		assert.JSONEq(t, `{"type":"notification","notification":{"id":"n1"}}`, m.Raw)
+	}
+	a.expectNothing()
+
+	e.project(admin, false) // creating a project broadcasts projects_changed
+	for _, c := range []*client{c1, c2, a} {
+		assert.JSONEq(t, `{"type":"projects_changed"}`, c.next("projects_changed").Raw)
+	}
+}
+
+func TestShutdownClosesWith1001(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, admin := e.user("admin")
+	c := e.dial(admin)
+	c.send(map[string]string{"type": "ping"})
+	c.next("pong")
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	e.hub.Shutdown(ctx)
+	assert.Equal(t, websocket.StatusGoingAway, c.expectClose())
+	_, res, err := dialRaw(t, e.wsURL, baseURL, admin)
+	require.Error(t, err)
+	require.NotNil(t, res)
+	assert.Equal(t, http.StatusServiceUnavailable, res.StatusCode)
+}
