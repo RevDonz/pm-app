@@ -3,11 +3,14 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"runtime"
+	"strconv"
 	"strings"
 
 	"golang.org/x/crypto/argon2"
@@ -22,43 +25,79 @@ const (
 	argonKeyLen  = 32
 )
 
-var errBadHash = errors.New("auth: malformed password hash")
+var (
+	errBadHash = errors.New("auth: malformed password hash")
+	// ErrBusy means the request context ended while waiting for an argon2 slot.
+	ErrBusy = errors.New("auth: password hashing busy")
+)
 
-// HashPassword returns a PHC-style argon2id encoding of pw with a fresh random salt.
-func HashPassword(pw string) (string, error) {
+const argonParams = "m=65536,t=3,p=2" // the only parameters this app ever writes or accepts
+
+// argonSem bounds concurrent argon2 runs process-wide (each uses 64 MiB).
+var argonSem = make(chan struct{}, max(2, runtime.NumCPU()))
+
+func acquireArgon(ctx context.Context) (release func(), err error) {
+	select {
+	case argonSem <- struct{}{}:
+		return func() { <-argonSem }, nil
+	default:
+	}
+	select {
+	case argonSem <- struct{}{}:
+		return func() { <-argonSem }, nil
+	case <-ctx.Done():
+		return nil, ErrBusy
+	}
+}
+
+// HashPassword is HashPasswordCtx with a background context.
+func HashPassword(pw string) (string, error) { return HashPasswordCtx(context.Background(), pw) }
+
+// HashPasswordCtx returns a PHC-style argon2id encoding of pw with a fresh random salt.
+// It returns ErrBusy if ctx ends before an argon2 slot frees up.
+func HashPasswordCtx(ctx context.Context, pw string) (string, error) {
 	salt := make([]byte, argonSaltLen)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
+	release, err := acquireArgon(ctx)
+	if err != nil {
+		return "", err
+	}
 	key := argon2.IDKey([]byte(pw), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
-	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, argonMemory, argonTime, argonThreads,
+	release()
+	return fmt.Sprintf("$argon2id$v=%d$%s$%s$%s", argon2.Version, argonParams,
 		base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key)), nil
 }
 
-// VerifyPassword checks pw against an encoded hash in constant time. A malformed
-// encoding returns an error (never true).
+// VerifyPassword is VerifyPasswordCtx with a background context.
 func VerifyPassword(encoded, pw string) (bool, error) {
+	return VerifyPasswordCtx(context.Background(), encoded, pw)
+}
+
+// VerifyPasswordCtx checks pw against an encoded hash in constant time. The encoding
+// is parsed strictly and only the app's own parameters are accepted, so a corrupt
+// stored hash cannot force a huge allocation. A malformed encoding returns an error
+// (never true); ErrBusy means no argon2 slot was free before ctx ended.
+func VerifyPasswordCtx(ctx context.Context, encoded, pw string) (bool, error) {
 	parts := strings.Split(encoded, "$")
-	if len(parts) != 6 || parts[0] != "" || parts[1] != "argon2id" {
-		return false, errBadHash
-	}
-	var version int
-	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil || version != argon2.Version {
-		return false, errBadHash
-	}
-	var m, t uint32
-	var p uint8
-	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &m, &t, &p); err != nil || m == 0 || t == 0 || p == 0 {
+	if len(parts) != 6 || parts[0] != "" || parts[1] != "argon2id" ||
+		parts[2] != "v="+strconv.Itoa(argon2.Version) || parts[3] != argonParams {
 		return false, errBadHash
 	}
 	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
-	if err != nil || len(salt) == 0 {
+	if err != nil || len(salt) < 8 || len(salt) > 64 {
 		return false, errBadHash
 	}
 	want, err := base64.RawStdEncoding.DecodeString(parts[5])
-	if err != nil || len(want) == 0 {
+	if err != nil || len(want) < 16 || len(want) > 64 {
 		return false, errBadHash
 	}
-	got := argon2.IDKey([]byte(pw), salt, t, m, p, uint32(len(want)))
+	release, err := acquireArgon(ctx)
+	if err != nil {
+		return false, err
+	}
+	got := argon2.IDKey([]byte(pw), salt, argonTime, argonMemory, argonThreads, uint32(len(want)))
+	release()
 	return subtle.ConstantTimeCompare(got, want) == 1, nil
 }

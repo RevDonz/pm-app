@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -35,9 +36,23 @@ type User struct {
 }
 
 // Sessions stores opaque session tokens (SHA-256 hash only) in PostgreSQL.
-type Sessions struct{ pool *pgxpool.Pool }
+type Sessions struct {
+	pool         *pgxpool.Pool
+	cookieSecure bool
+}
 
 func NewSessions(pool *pgxpool.Pool) *Sessions { return &Sessions{pool: pool} }
+
+// SetCookieSecure sets the Secure attribute of cookies written by SetCookie.
+func (s *Sessions) SetCookieSecure(b bool) *Sessions { s.cookieSecure = b; return s }
+
+// SetCookie writes the pm_session cookie; maxAge -1 clears it.
+func (s *Sessions) SetCookie(w http.ResponseWriter, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name: CookieName, Value: value, Path: "/", MaxAge: maxAge,
+		HttpOnly: true, Secure: s.cookieSecure, SameSite: http.SameSiteLaxMode,
+	})
+}
 
 // Create starts a 30-day session and returns the raw token for the cookie.
 func (s *Sessions) Create(ctx context.Context, userID uuid.UUID) (string, error) {
@@ -53,28 +68,30 @@ func (s *Sessions) Create(ctx context.Context, userID uuid.UUID) (string, error)
 }
 
 // Lookup resolves a raw token to its user. When the last slide is older than a day it
-// extends expires_at to 30 days from now and bumps last_seen_at (one write per day at most).
-func (s *Sessions) Lookup(ctx context.Context, raw string) (User, error) {
+// extends expires_at to 30 days from now and bumps last_seen_at (one write per day at most);
+// slid reports that, so the caller can re-issue the cookie with a fresh Max-Age.
+func (s *Sessions) Lookup(ctx context.Context, raw string) (u User, slid bool, err error) {
 	if raw == "" {
-		return User{}, ErrUnauthenticated
+		return User{}, false, ErrUnauthenticated
 	}
 	q := dbq.New(s.pool)
 	row, err := q.GetSessionUser(ctx, token.Hash(raw))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return User{}, ErrUnauthenticated
+		return User{}, false, ErrUnauthenticated
 	}
 	if err != nil {
-		return User{}, err
+		return User{}, false, err
 	}
 	if time.Since(row.LastSeenAt.Time) > slideAfter {
 		if err := q.SlideSession(ctx, row.SessionID); err != nil {
-			return User{}, err
+			return User{}, false, err
 		}
+		slid = true
 	}
 	return User{
 		ID: row.UserID, Email: row.Email, Name: row.Name, Handle: row.Handle, Role: row.Role,
 		AvatarColor: row.AvatarColor, Theme: row.Theme, EmailNotifications: row.EmailNotifications,
-	}, nil
+	}, slid, nil
 }
 
 // Revoke deletes the session for raw. An unknown token is not an error.

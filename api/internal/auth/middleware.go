@@ -39,7 +39,7 @@ func RequireUser(s *Sessions) func(http.Handler) http.Handler {
 				httpx.WriteError(w, unauthenticated())
 				return
 			}
-			u, err := s.Lookup(r.Context(), c.Value)
+			u, slid, err := s.Lookup(r.Context(), c.Value)
 			if errors.Is(err, ErrUnauthenticated) {
 				httpx.WriteError(w, unauthenticated())
 				return
@@ -48,6 +48,9 @@ func RequireUser(s *Sessions) func(http.Handler) http.Handler {
 				slog.Error("session lookup failed", "err", err)
 				httpx.WriteError(w, internalError())
 				return
+			}
+			if slid {
+				s.SetCookie(w, c.Value, int(sessionTTL.Seconds())) // keep the cookie as fresh as the DB row
 			}
 			next.ServeHTTP(w, r.WithContext(WithUser(r.Context(), u)))
 		})

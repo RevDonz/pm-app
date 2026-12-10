@@ -3,6 +3,7 @@ package auth_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -78,7 +79,7 @@ func TestSessionCreateLookupRevoke(t *testing.T) {
 	raw, err := s.Create(ctx, uid)
 	require.NoError(t, err)
 
-	u, err := s.Lookup(ctx, raw)
+	u, _, err := s.Lookup(ctx, raw)
 	require.NoError(t, err)
 	assert.Equal(t, uid, u.ID)
 	assert.Equal(t, "a@x.test", u.Email)
@@ -90,13 +91,13 @@ func TestSessionCreateLookupRevoke(t *testing.T) {
 	assert.Zero(t, n)
 
 	require.NoError(t, s.Revoke(ctx, raw))
-	_, err = s.Lookup(ctx, raw)
+	_, _, err = s.Lookup(ctx, raw)
 	assert.ErrorIs(t, err, auth.ErrUnauthenticated)
 }
 
 func TestSessionLookupUnknownToken(t *testing.T) {
 	pool := testutil.NewTestDB(t)
-	_, err := auth.NewSessions(pool).Lookup(context.Background(), "nope")
+	_, _, err := auth.NewSessions(pool).Lookup(context.Background(), "nope")
 	assert.ErrorIs(t, err, auth.ErrUnauthenticated)
 }
 
@@ -109,7 +110,7 @@ func TestSessionExpired(t *testing.T) {
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `UPDATE sessions SET expires_at = now() - interval '1 second'`)
 	require.NoError(t, err)
-	_, err = s.Lookup(ctx, raw)
+	_, _, err = s.Lookup(ctx, raw)
 	assert.ErrorIs(t, err, auth.ErrUnauthenticated)
 }
 
@@ -128,13 +129,13 @@ func TestSessionSlidesOnlyWhenOlderThanADay(t *testing.T) {
 	}
 	before := expiry()
 
-	_, err = s.Lookup(ctx, raw) // fresh: no write
+	_, _, err = s.Lookup(ctx, raw) // fresh: no write
 	require.NoError(t, err)
 	assert.Equal(t, before, expiry())
 
 	_, err = pool.Exec(ctx, `UPDATE sessions SET last_seen_at = now() - interval '2 days', expires_at = now() + interval '10 days'`)
 	require.NoError(t, err)
-	_, err = s.Lookup(ctx, raw)
+	_, _, err = s.Lookup(ctx, raw)
 	require.NoError(t, err)
 	assert.WithinDuration(t, time.Now().Add(30*24*time.Hour), expiry(), time.Minute)
 	var seen time.Time
@@ -151,7 +152,7 @@ func TestSessionIgnoresDeactivatedUser(t *testing.T) {
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `UPDATE users SET deactivated_at = now()`)
 	require.NoError(t, err)
-	_, err = s.Lookup(ctx, raw)
+	_, _, err = s.Lookup(ctx, raw)
 	assert.ErrorIs(t, err, auth.ErrUnauthenticated)
 }
 
@@ -168,10 +169,10 @@ func TestRevokeAllForUser(t *testing.T) {
 		return s.RevokeAllForUser(ctx, tx, uid)
 	}))
 	for _, r := range []string{r1, r2} {
-		_, err := s.Lookup(ctx, r)
+		_, _, err := s.Lookup(ctx, r)
 		assert.ErrorIs(t, err, auth.ErrUnauthenticated)
 	}
-	_, err := s.Lookup(ctx, r3)
+	_, _, err := s.Lookup(ctx, r3)
 	assert.NoError(t, err)
 }
 
@@ -405,5 +406,74 @@ func TestCreateUserValidates(t *testing.T) {
 			return err
 		})
 		assert.Error(t, err, "%+v", nu)
+	}
+}
+
+func TestCookieReissuedOnlyWhenSessionSlides(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	newUser(t, pool, "a@x.test", "Ani", "rahasia123")
+	h := newServer(t, pool)
+	c := sessionCookie(login(h, "a@x.test", "rahasia123", ""))
+	require.NotNil(t, c)
+	me := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+		req.AddCookie(c)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		return rec
+	}
+	assert.Nil(t, sessionCookie(me()), "fresh session: no Set-Cookie")
+
+	_, err := pool.Exec(context.Background(), `UPDATE sessions SET last_seen_at = now() - interval '2 days'`)
+	require.NoError(t, err)
+	re := sessionCookie(me())
+	require.NotNil(t, re)
+	assert.Equal(t, 2592000, re.MaxAge)
+	assert.Equal(t, c.Value, re.Value)
+	assert.True(t, re.HttpOnly)
+	assert.Equal(t, http.SameSiteLaxMode, re.SameSite)
+	assert.Equal(t, "/", re.Path)
+	assert.Nil(t, sessionCookie(me()), "slid once, not again")
+}
+
+func TestLoginPerIPLimitAcrossEmails(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	h := newServer(t, pool)
+	for i := 0; i < 30; i++ {
+		rec := login(h, fmt.Sprintf("u%d@x.test", i), "salah", "")
+		require.Equal(t, http.StatusUnauthorized, rec.Code, "attempt %d", i+1)
+	}
+	rec := login(h, "u99@x.test", "salah", "")
+	assert.Equal(t, http.StatusTooManyRequests, rec.Code)
+	assert.Contains(t, rec.Body.String(), "rate_limited")
+	assert.Equal(t, http.StatusUnauthorized, login(h, "u1@x.test", "salah", "10.9.9.9:1").Code, "other IP unaffected")
+}
+
+func TestLoginRejectsOverlongEmail(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	h := newServer(t, pool)
+	long := strings.Repeat("a", 250) + "@x.test"
+	rec := login(h, long, "salah", "")
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.Contains(t, rec.Body.String(), "invalid_credentials")
+}
+
+func TestLoginServerBusyWhenArgonSaturated(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	newUser(t, pool, "a@x.test", "Ani", "rahasia123")
+	h := newServer(t, pool)
+	defer auth.SaturateArgon()()
+
+	body := `{"email":"a@x.test","password":"rahasia123"}`
+	for _, email := range []string{"a@x.test", "tidak@ada.test"} { // real user and dummy-hash path
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(strings.Replace(body, "a@x.test", email, 1)))
+		req.Header.Set("Origin", baseURL)
+		ctx, cancel := context.WithTimeout(req.Context(), 50*time.Millisecond)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req.WithContext(ctx))
+		cancel()
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		assert.JSONEq(t, `{"error":{"code":"server_busy","message":"Server sedang sibuk, coba lagi"}}`, rec.Body.String())
 	}
 }

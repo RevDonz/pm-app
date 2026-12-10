@@ -28,8 +28,8 @@ func New(deps Deps) http.Handler {
 	r.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteError(w, &httpx.Error{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "Metode tidak diizinkan"})
 	})
-	sessions := auth.NewSessions(deps.Pool)
-	authH := auth.NewHandlers(deps.Pool, sessions, deps.TrustedProxies, deps.CookieSecure)
+	sessions := auth.NewSessions(deps.Pool).SetCookieSecure(deps.CookieSecure)
+	authH := auth.NewHandlers(deps.Pool, sessions, deps.TrustedProxies)
 	r.Route("/api", func(r chi.Router) {
 		// Every mutating /api request must come from BASE_URL. Later routes mount here and inherit it.
 		r.Use(httpx.RequireOrigin(deps.BaseURL))

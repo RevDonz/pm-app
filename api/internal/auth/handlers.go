@@ -16,7 +16,11 @@ import (
 	"pmapp/internal/httpx"
 )
 
-const loginsPerMinute = 10
+const (
+	loginsPerMinute      = 10 // per IP+email
+	loginsPerMinutePerIP = 30 // per IP, any email
+	maxEmailLen          = 254
+)
 
 // dummyHash is verified when the email does not exist, so a miss costs the same as a
 // wrong password and response time does not reveal which emails are registered.
@@ -29,16 +33,16 @@ var dummyHash = sync.OnceValue(func() string {
 })
 
 type Handlers struct {
-	pool         *pgxpool.Pool
-	sessions     *Sessions
-	limiter      *httpx.RateLimiter
-	trusted      []netip.Prefix
-	cookieSecure bool
+	pool        *pgxpool.Pool
+	sessions    *Sessions
+	pairLimiter *httpx.RateLimiter // per IP+email
+	ipLimiter   *httpx.RateLimiter // per IP across all emails
+	trusted     []netip.Prefix
 }
 
-func NewHandlers(pool *pgxpool.Pool, sessions *Sessions, trusted []netip.Prefix, cookieSecure bool) *Handlers {
+func NewHandlers(pool *pgxpool.Pool, sessions *Sessions, trusted []netip.Prefix) *Handlers {
 	dummyHash() // warm up outside the request path
-	return &Handlers{pool: pool, sessions: sessions, limiter: httpx.NewRateLimiter(loginsPerMinute), trusted: trusted, cookieSecure: cookieSecure}
+	return &Handlers{pool: pool, sessions: sessions, pairLimiter: httpx.NewRateLimiter(loginsPerMinute), ipLimiter: httpx.NewRateLimiter(loginsPerMinutePerIP), trusted: trusted}
 }
 
 // Mount registers POST /auth/login, POST /auth/logout and GET /me on r (the /api router).
@@ -48,11 +52,8 @@ func (h *Handlers) Mount(r chi.Router) {
 	r.With(RequireUser(h.sessions)).Get("/me", h.me)
 }
 
-func (h *Handlers) setCookie(w http.ResponseWriter, value string, maxAge int) {
-	http.SetCookie(w, &http.Cookie{
-		Name: CookieName, Value: value, Path: "/", MaxAge: maxAge,
-		HttpOnly: true, Secure: h.cookieSecure, SameSite: http.SameSiteLaxMode,
-	})
+func serverBusy() *httpx.Error {
+	return &httpx.Error{Status: http.StatusServiceUnavailable, Code: "server_busy", Message: "Server sedang sibuk, coba lagi"}
 }
 
 func invalidCredentials() *httpx.Error {
@@ -69,13 +70,21 @@ func (h *Handlers) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(in.Email))
-	if !h.limiter.Allow(httpx.ClientIP(r, h.trusted) + "|" + email) {
+	if len(email) > maxEmailLen { // keeps rate-limit keys bounded
+		httpx.WriteError(w, invalidCredentials())
+		return
+	}
+	ip := httpx.ClientIP(r, h.trusted)
+	if !h.ipLimiter.Allow(ip) || !h.pairLimiter.Allow(ip+"|"+email) {
 		httpx.WriteError(w, &httpx.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "Terlalu banyak percobaan. Coba lagi sebentar lagi."})
 		return
 	}
 	row, err := dbq.New(h.pool).GetUserByEmail(r.Context(), email)
 	if errors.Is(err, pgx.ErrNoRows) {
-		_, _ = VerifyPassword(dummyHash(), in.Password)
+		if _, err := VerifyPasswordCtx(r.Context(), dummyHash(), in.Password); errors.Is(err, ErrBusy) {
+			httpx.WriteError(w, serverBusy())
+			return
+		}
 		httpx.WriteError(w, invalidCredentials())
 		return
 	}
@@ -84,7 +93,11 @@ func (h *Handlers) login(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, internalError())
 		return
 	}
-	ok, verr := VerifyPassword(row.PasswordHash, in.Password)
+	ok, verr := VerifyPasswordCtx(r.Context(), row.PasswordHash, in.Password)
+	if errors.Is(verr, ErrBusy) {
+		httpx.WriteError(w, serverBusy())
+		return
+	}
 	if verr != nil {
 		slog.Error("login: stored hash unreadable", "user_id", row.ID, "err", verr)
 	}
@@ -98,7 +111,7 @@ func (h *Handlers) login(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, internalError())
 		return
 	}
-	h.setCookie(w, raw, int(sessionTTL.Seconds()))
+	h.sessions.SetCookie(w, raw, int(sessionTTL.Seconds()))
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"user": User{
 		ID: row.ID, Email: row.Email, Name: row.Name, Handle: row.Handle, Role: row.Role,
 		AvatarColor: row.AvatarColor, Theme: row.Theme, EmailNotifications: row.EmailNotifications,
@@ -111,7 +124,7 @@ func (h *Handlers) logout(w http.ResponseWriter, r *http.Request) {
 			slog.Error("logout: revoke failed", "err", err)
 		}
 	}
-	h.setCookie(w, "", -1)
+	h.sessions.SetCookie(w, "", -1)
 	w.WriteHeader(http.StatusNoContent)
 }
 
