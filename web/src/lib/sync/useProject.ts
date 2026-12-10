@@ -6,11 +6,22 @@ import { openProject, releaseProject, retainProject, setPresence, usePresence } 
 
 /**
  * Live state of one project: the snapshot plus every event since, with
- * optimistic patches on top. `status` is "loading" until the first snapshot,
- * "forbidden" once access is gone ("Anda tidak lagi punya akses ke proyek ini").
- * Mutations go through `sync` (applyOptimistic / confirm / rollback, keyed by
- * the X-Client-Mutation-Id). `setOpenItem` reports the open detail panel as
- * presence.
+ * optimistic patches on top.
+ *
+ * Contract for the board and detail views:
+ * - `status`: "loading" until the first snapshot; "ready"; "forbidden" once
+ *   access is gone (show "Anda tidak lagi punya akses ke proyek ini");
+ *   "error" when reloading the snapshot failed 3 times in a row (show
+ *   "Gagal memuat ulang papan. Mencoba lagi…"; retries continue).
+ * - `resyncing`: a reload is in flight. The last good board stays on screen
+ *   but is not live: dim it and disable mutations until it clears.
+ * - Mutations go through `sync`: applyOptimistic(cmid, patch) before the
+ *   request (cmid = its X-Client-Mutation-Id), then confirm(cmid, {item}) with
+ *   the response DTO on success, or rollback(cmid) on failure.
+ * - `comments` / `activity` hold only what was seeded or streamed: the detail
+ *   panel seeds them with sync.seedItemDetail(itemId, …) from GET
+ *   /api/items/{id}, again whenever `resyncing` turns false (a reload clears them).
+ * - `setOpenItem(itemId | null)` reports the open detail panel as presence.
  */
 export function useProject(projectId: string) {
   const me = useUser();

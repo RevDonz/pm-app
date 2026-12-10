@@ -1,5 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { ApiError } from "@/lib/api";
 import type { Notification, Snapshot } from "@/lib/types";
 import { notificationStore } from "./notifications";
 import {
@@ -54,9 +55,19 @@ class FakeWS implements WebSocketLike {
 
 const last = () => FakeWS.all[FakeWS.all.length - 1];
 
-function snapshot(seq: number): Snapshot {
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function snapshot(seq: number, name = "Billing"): Snapshot {
   return {
-    project: { id: P, key: "BIL", name: "Billing", emoji: "💳", is_private: false, created_at: "2026-12-10T00:00:00Z" },
+    project: { id: P, key: "BIL", name, emoji: "💳", is_private: false, created_at: "2026-12-10T00:00:00Z" },
     statuses: [],
     labels: [],
     members: [],
@@ -193,6 +204,7 @@ describe("socket", () => {
 
   test("too_many_subscriptions, bad_request and not_subscribed change nothing", async () => {
     const { ws, sync } = await readyProject();
+    await vi.advanceTimersByTimeAsync(300); // initial project presence
     const n = ws.sent.length;
     for (const code of ["bad_request", "not_subscribed", "too_many_subscriptions"]) {
       ws.recv({ type: "error", code, project_id: P });
@@ -270,6 +282,112 @@ describe("socket", () => {
     expect(FakeWS.all).toHaveLength(9);
   });
 
+  test("resync_required while a snapshot fetch is in flight: the stale fetch is ignored", async () => {
+    const d1 = deferred<Snapshot>();
+    const d2 = deferred<Snapshot>();
+    fetchSnapshot.mockReturnValueOnce(d1.promise).mockReturnValueOnce(d2.promise);
+    startSocket();
+    const ws = last();
+    ws.open();
+    const sync = openProject(P, ME);
+    retainProject(P);
+    ws.recv({ type: "subscribed", project_id: P, seq: 3 });
+    ws.recv({ type: "resync_required", project_id: P });
+    ws.recv({ type: "subscribed", project_id: P, seq: 9 });
+    await flush();
+    expect(fetchSnapshot).toHaveBeenCalledTimes(2);
+    d1.resolve(snapshot(3, "old")); // resolves first, but belongs to the ended subscription
+    await flush();
+    expect(sync.ready).toBe(false);
+    d2.resolve(snapshot(9, "new"));
+    await flush();
+    expect(sync.getState().project?.name).toBe("new");
+    expect(sync.lastSeq).toBe(9);
+  });
+
+  test("error internal while a snapshot fetch is in flight: the stale fetch is ignored", async () => {
+    const d1 = deferred<Snapshot>();
+    const d2 = deferred<Snapshot>();
+    fetchSnapshot.mockReturnValueOnce(d1.promise).mockReturnValueOnce(d2.promise);
+    startSocket();
+    const ws = last();
+    ws.open();
+    const sync = openProject(P, ME);
+    retainProject(P);
+    ws.recv({ type: "subscribed", project_id: P, seq: 3 });
+    ws.recv({ type: "error", code: "internal", project_id: P });
+    d1.resolve(snapshot(3, "old"));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sync.ready).toBe(false);
+    ws.recv({ type: "subscribed", project_id: P, seq: 9 });
+    d2.resolve(snapshot(9, "new"));
+    await flush();
+    expect(sync.getState().project?.name).toBe("new");
+    expect(sync.lastSeq).toBe(9);
+  });
+
+  test("reconnect while a snapshot fetch is in flight: the stale fetch never overwrites newer state", async () => {
+    const d1 = deferred<Snapshot>();
+    const d2 = deferred<Snapshot>();
+    fetchSnapshot.mockReturnValueOnce(d1.promise).mockReturnValueOnce(d2.promise);
+    startSocket();
+    const ws = last();
+    ws.open();
+    const sync = openProject(P, ME);
+    retainProject(P);
+    ws.recv({ type: "subscribed", project_id: P, seq: 3 });
+    ws.serverClose(1001);
+    await vi.advanceTimersByTimeAsync(500);
+    const ws2 = last();
+    ws2.open();
+    expect(ws2.ofType("subscribe")).toEqual([{ type: "subscribe", project_id: P, since: null }]);
+    ws2.recv({ type: "subscribed", project_id: P, seq: 9 });
+    d2.resolve(snapshot(9, "new"));
+    await flush();
+    expect(sync.getState().project?.name).toBe("new");
+    d1.resolve(snapshot(3, "old")); // late answer to the dead connection's subscription
+    await flush();
+    expect(sync.getState().project?.name).toBe("new");
+    expect(sync.lastSeq).toBe(9);
+  });
+
+  test("three failed snapshot fetches set status error; retries continue until one succeeds", async () => {
+    const fail = () => Promise.reject(new ApiError(500, "internal", "x"));
+    fetchSnapshot.mockImplementationOnce(fail).mockImplementationOnce(fail).mockImplementationOnce(fail);
+    startSocket();
+    const ws = last();
+    ws.open();
+    const sync = openProject(P, ME);
+    retainProject(P);
+    const subscribedAgain = async (seq: number) => {
+      expect(ws.ofType("subscribe").at(-1)).toMatchObject({ since: null });
+      ws.recv({ type: "subscribed", project_id: P, seq });
+      await flush();
+    };
+    await subscribedAgain(1); // failure 1
+    expect(sync.status).toBe("loading");
+    await vi.advanceTimersByTimeAsync(500);
+    await subscribedAgain(1); // failure 2
+    expect(sync.status).toBe("loading");
+    await vi.advanceTimersByTimeAsync(1000);
+    await subscribedAgain(1); // failure 3
+    expect(sync.status).toBe("error");
+    await vi.advanceTimersByTimeAsync(2000);
+    await subscribedAgain(3); // success
+    expect(sync.status).toBe("ready");
+    expect(sync.getState().resyncing).toBe(false);
+  });
+
+  test("stopping the socket (logout) clears notifications for the next user", async () => {
+    const stop = startSocket();
+    last().open();
+    await flush();
+    last().recv({ type: "notification", notification: { id: "n1", item_id: "i1", item_key: "BIL-1", item_title: "rahasia", project_key: "BIL", kind: "assigned", actor_label: null, data: null, created_at: "", read_at: null, excerpt: null } });
+    expect(notificationStore.getSnapshot().latest).toHaveLength(1);
+    stop();
+    expect(notificationStore.getSnapshot()).toEqual({ unreadCount: 0, latest: [] });
+  });
+
   test("notification frame increments unread count", async () => {
     const { ws } = await readyProject();
     expect(notificationStore.getSnapshot().unreadCount).toBe(2);
@@ -308,6 +426,36 @@ describe("socket", () => {
 
     ws.recv({ type: "presence", project_id: P, users: [{ user_id: "u2", item_id: "i3" }] });
     expect(getPresence(P)).toEqual([{ user_id: "u2", item_id: "i3" }]);
+  });
+
+  test("project-level presence (item_id null) goes out after subscribe and after reconnect", async () => {
+    const { ws } = await readyProject();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(ws.ofType("presence")).toEqual([{ type: "presence", project_id: P, item_id: null }]);
+    ws.serverClose(1001);
+    await vi.advanceTimersByTimeAsync(500);
+    const ws2 = last();
+    ws2.open();
+    expect(ws2.ofType("presence")).toEqual([]); // never ahead of the subscribe
+    await vi.advanceTimersByTimeAsync(300);
+    expect(ws2.sent.map((m) => m.type)).toEqual(["subscribe", "presence"]);
+    expect(ws2.ofType("presence")).toEqual([{ type: "presence", project_id: P, item_id: null }]);
+  });
+
+  test("a queued presence frame never goes out ahead of a resubscribe", async () => {
+    startSocket();
+    const ws = last();
+    ws.open();
+    for (let i = 0; i < 20; i++) {
+      openProject(`p${i}`, ME);
+      retainProject(`p${i}`);
+    }
+    // Tokens are exhausted: presences queue up behind the last subscribes.
+    await vi.advanceTimersByTimeAsync(300);
+    ws.recv({ type: "resync_required", project_id: "p0" });
+    await vi.advanceTimersByTimeAsync(30_000);
+    const p0 = ws.sent.filter((m) => m.project_id === "p0").map((m) => m.type);
+    expect(p0).toEqual(["subscribe", "subscribe", "presence"]);
   });
 
   test("reconnect re-sends the open item presence", async () => {

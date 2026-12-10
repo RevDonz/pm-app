@@ -15,7 +15,14 @@
 // exactly what the user would see without that mutation, even when patches are
 // stacked or a remote event changed base in between. An event carrying a
 // pending client_mutation_id confirms that patch: the server DTO becomes base
-// and the patch is dropped, never applied twice.
+// and the patch is dropped, never applied twice. An echo that cannot be applied
+// (gap, reload pending) confirms its patch when the reload's snapshot lands,
+// since that snapshot is newer than the echo. confirm(cmid, dto) writes the
+// HTTP response into base, so success never depends on the echo at all.
+//
+// Contract for the UI (see useProject): while `resyncing` the board shows the
+// last good state but must look stale (dimmed) and refuse mutations; status
+// "error" means reloading keeps failing (retried in the background).
 
 import type { Activity, Comment, Item, Label, Member, Project, Snapshot, Status } from "@/lib/types";
 
@@ -30,20 +37,25 @@ export interface SyncEvent {
   payload: unknown;
 }
 
-export type SyncStatus = "loading" | "ready" | "forbidden";
+export type SyncStatus = "loading" | "ready" | "forbidden" | "error";
 
 export interface SyncState {
   status: SyncStatus;
+  /** A reload is in flight: the state shown is the last good one, not live. */
+  resyncing: boolean;
   project: Project | null;
   statuses: Status[];
   labels: Label[];
   members: Member[];
   items: Map<string, Item>;
-  /** Comments seen through events, by comment id. */
+  /** Comments seeded by seedItemDetail or seen through events, by comment id. Cleared by a reload. */
   comments: Map<string, Comment>;
-  /** Activity seen through events, by item id (it can precede item.created). */
+  /** Activity by item id (it can precede item.created). Cleared by a reload. */
   activity: Map<string, Activity[]>;
 }
+
+/** The server's answer to a successful mutation, for confirm(). */
+export type ConfirmedDTO = { item: Item } | { comment: Comment };
 
 /** A pure state transformer. Must not mutate entities it did not create. */
 export type Patch = (st: SyncState) => SyncState;
@@ -82,7 +94,7 @@ interface Pending {
   graceTimer: unknown;
 }
 
-type Base = Omit<SyncState, "status">;
+type Base = Omit<SyncState, "status" | "resyncing">;
 
 function emptyBase(): Base {
   return {
@@ -105,6 +117,9 @@ export class ProjectSync {
   private _status: SyncStatus = "loading";
   private _needsReload = false;
   private hasSnapshot = false;
+  private everReady = false;
+  /** cmids whose echo arrived but could not be applied; confirmed by the next snapshot. */
+  private echoedBeforeSnapshot = new Set<string>();
   private _lastSeq = 0;
   private subscribedSeq: number | null = null;
   private buffer: SyncEvent[] = [];
@@ -192,13 +207,16 @@ export class ProjectSync {
       labels: s.labels,
       members: s.members,
       items: new Map(s.items.map((it) => [it.id, it])),
-      // Not part of the snapshot: keep what events delivered (version-guarded).
-      comments: this.base.comments,
-      activity: this.base.activity,
+      // A reload is a full reset: comments and activity may have changed
+      // unseen. Open detail panels re-seed them (seedItemDetail).
+      comments: new Map(),
+      activity: new Map(),
     };
     this.deletedItems.clear();
+    this.deletedComments.clear();
     this._lastSeq = s.seq;
     this.hasSnapshot = true;
+    this.everReady = true;
     this._status = "ready";
     this._needsReload = false;
     if (this.subscribedSeq !== null && s.seq < this.subscribedSeq) {
@@ -206,6 +224,9 @@ export class ProjectSync {
       this._needsReload = true;
     }
     this.subscribedSeq = null;
+    // The snapshot is newer than every echo seen before it.
+    for (const cmid of this.echoedBeforeSnapshot) this.removePending(cmid);
+    this.echoedBeforeSnapshot.clear();
 
     const buffered = this.buffer;
     this.buffer = [];
@@ -213,7 +234,7 @@ export class ProjectSync {
     try {
       for (const e of buffered) {
         if (e.seq <= this._lastSeq) {
-          this.confirmByEcho(e); // already contained in the snapshot
+          if (e.client_mutation_id) this.removePending(e.client_mutation_id); // already in the snapshot
           continue;
         }
         this.applyLive(e);
@@ -224,13 +245,39 @@ export class ProjectSync {
     this.publish();
   }
 
-  /** Back to buffering for a reload; the last good state stays visible meanwhile. */
+  /** Back to buffering for a reload; the last good state stays visible (resyncing) meanwhile. */
   beginResync(): void {
     if (this._status === "forbidden") return;
+    // Echoes in the discarded buffer still confirm their patches at the next snapshot.
+    for (const e of this.buffer) this.deferEcho(e);
     this.hasSnapshot = false;
     this._needsReload = false;
     this.subscribedSeq = null;
     this.buffer = [];
+    this.publish();
+  }
+
+  /** Reloading keeps failing (the socket layer retries in the background). */
+  markError(): void {
+    if (this._status === "forbidden" || this.hasSnapshot) return;
+    this._status = "error";
+    this.publish();
+  }
+
+  /**
+   * Merges what GET /api/items/{id} returned for an open detail panel.
+   * Version-guarded like events, so a fetch that raced newer events (or a
+   * delete) cannot roll them back.
+   */
+  seedItemDetail(itemId: string, detail: { comments?: Comment[]; activity?: Activity[] }): void {
+    const b = this.base;
+    for (const c of detail.comments ?? []) this.putComment(c);
+    if (detail.activity) {
+      const have = b.activity.get(itemId) ?? [];
+      const ids = new Set(detail.activity.map((a) => a.id));
+      b.activity.set(itemId, [...detail.activity, ...have.filter((a) => !ids.has(a.id))]);
+    }
+    this.publish();
   }
 
   markForbidden(): void {
@@ -244,24 +291,35 @@ export class ProjectSync {
     this.publish();
   }
 
-  /** The mutation succeeded. Its patch stays until the echo replaces it (bounded by ECHO_GRACE_MS). */
-  confirm(cmid: string): void {
+  /**
+   * The mutation succeeded. With the response DTO, it becomes base (version-
+   * guarded) and the patch is dropped at once. Without one (e.g. a 204 delete),
+   * the patch stays until the echo replaces it, bounded by ECHO_GRACE_MS.
+   */
+  confirm(cmid: string, dto?: ConfirmedDTO): void {
+    if (dto) {
+      if ("item" in dto) this.putItem(dto.item);
+      else this.putComment(dto.comment);
+      if (!this.removePending(cmid)) this.publish();
+      return;
+    }
     const p = this.pending.find((x) => x.cmid === cmid);
     if (!p || p.graceTimer !== null) return;
     p.graceTimer = this.clock.setTimeout(() => {
       p.graceTimer = null;
-      this.dropPending(cmid);
+      this.removePending(cmid);
     }, ECHO_GRACE_MS);
   }
 
   /** The mutation failed: undo its patch only. */
   rollback(cmid: string): void {
-    this.dropPending(cmid);
+    this.removePending(cmid);
   }
 
   // --- internals --------------------------------------------------------------
 
-  private dropPending(cmid: string): boolean {
+  /** Drops a pending patch and publishes. Returns whether there was one. */
+  private removePending(cmid: string): boolean {
     const i = this.pending.findIndex((x) => x.cmid === cmid);
     if (i < 0) return false;
     const [p] = this.pending.splice(i, 1);
@@ -270,13 +328,24 @@ export class ProjectSync {
     return true;
   }
 
-  private confirmByEcho(e: SyncEvent): void {
+  /** Records an echo that cannot be applied now; the next snapshot confirms it. */
+  private deferEcho(e: SyncEvent): void {
     const cmid = e.client_mutation_id;
-    if (!cmid) return;
-    const i = this.pending.findIndex((x) => x.cmid === cmid);
-    if (i < 0) return;
-    const [p] = this.pending.splice(i, 1);
-    if (p.graceTimer !== null) this.clock.clearTimeout(p.graceTimer);
+    if (cmid && this.pending.some((x) => x.cmid === cmid)) this.echoedBeforeSnapshot.add(cmid);
+  }
+
+  private putItem(it: Item): boolean {
+    const local = this.base.items.get(it.id)?.version ?? 0;
+    if (it.version <= Math.max(local, this.deletedItems.get(it.id) ?? 0)) return false;
+    this.base.items.set(it.id, it);
+    return true;
+  }
+
+  private putComment(c: Comment): boolean {
+    const local = this.base.comments.get(c.id)?.version ?? 0;
+    if (c.version <= Math.max(local, this.deletedComments.get(c.id) ?? 0)) return false;
+    this.base.comments.set(c.id, c);
+    return true;
   }
 
   private markNeedsReload(): void {
@@ -287,14 +356,18 @@ export class ProjectSync {
 
   /** Applies one in-order event to base. Returns whether anything changed. */
   private applyLive(e: SyncEvent): boolean {
-    if (this._needsReload) return false; // the reload covers it
-    if (e.seq <= this._lastSeq) return false;
+    if (e.seq <= this._lastSeq) return false; // replay: confirmed when first applied
+    if (this._needsReload) {
+      this.deferEcho(e); // the reload covers it
+      return false;
+    }
     if (e.seq !== this._lastSeq + 1) {
       this._needsReload = true;
+      this.deferEcho(e);
       return true;
     }
     this._lastSeq = e.seq;
-    this.confirmByEcho(e);
+    if (e.client_mutation_id) this.removePending(e.client_mutation_id);
     const applied = this.applyToBase(e);
     if (applied && !this.flushing && e.actor_user_id !== this.myUserId && (e.type.startsWith("item.") || e.type.startsWith("comment."))) {
       for (const l of this.remoteListeners) l(e);
@@ -307,13 +380,8 @@ export class ProjectSync {
     const b = this.base;
     switch (e.type) {
       case "item.created":
-      case "item.updated": {
-        const it = e.payload as Item;
-        const local = b.items.get(it.id)?.version ?? 0;
-        if (it.version <= Math.max(local, this.deletedItems.get(it.id) ?? 0)) return false;
-        b.items.set(it.id, it);
-        return true;
-      }
+      case "item.updated":
+        return this.putItem(e.payload as Item);
       case "item.deleted": {
         const id = (e.payload as { id: string }).id;
         const v = e.version ?? 0;
@@ -324,13 +392,8 @@ export class ProjectSync {
         return true;
       }
       case "comment.created":
-      case "comment.updated": {
-        const c = e.payload as Comment;
-        const local = b.comments.get(c.id)?.version ?? 0;
-        if (c.version <= Math.max(local, this.deletedComments.get(c.id) ?? 0)) return false;
-        b.comments.set(c.id, c);
-        return true;
-      }
+      case "comment.updated":
+        return this.putComment(e.payload as Comment);
       case "comment.deleted": {
         const id = (e.payload as { id: string }).id;
         const v = e.version ?? 0;
@@ -380,6 +443,7 @@ export class ProjectSync {
     const b = this.base;
     let st: SyncState = {
       status: this._status,
+      resyncing: this.everReady && !this.hasSnapshot && this._status !== "forbidden",
       project: b.project,
       statuses: b.statuses,
       labels: b.labels,

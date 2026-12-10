@@ -307,6 +307,152 @@ describe("ProjectSync", () => {
     expect(remote.mock.calls[0][0]).toMatchObject({ seq: 11, entity_id: "i1" });
   });
 
+  test("an echo that arrives with a gap confirms its patch once the reload lands", () => {
+    const s = ready([item("i1", { title: "a" })]);
+    s.applyOptimistic("m1", patchItem("i1", { title: "b" }));
+    // seq 12 after lastSeq 10: a gap, so the echo cannot be applied.
+    s.onEvent(itemEv(12, "item.updated", item("i1", { title: "b", version: 2 }), { client_mutation_id: "m1", actor_user_id: ME }));
+    expect(s.needsReload).toBe(true);
+    expect(s.getState().items.get("i1")?.title).toBe("b"); // no snap-back while reloading
+    s.beginResync();
+    s.onSubscribed(12);
+    s.setSnapshot(snapshot(12, [item("i1", { title: "b", version: 2 })]));
+    expect(s.pendingCount).toBe(0);
+    expect(s.getState().items.get("i1")?.title).toBe("b");
+  });
+
+  test("an echo buffered during a reload that is restarted still confirms its patch", () => {
+    const s = ready([item("i1", { title: "a" })]);
+    s.applyOptimistic("m1", patchItem("i1", { title: "b" }));
+    s.beginResync();
+    s.onEvent(itemEv(11, "item.updated", item("i1", { title: "b", version: 2 }), { client_mutation_id: "m1", actor_user_id: ME }));
+    s.beginResync(); // e.g. a second resync_required: the buffer is discarded
+    s.setSnapshot(snapshot(11, [item("i1", { title: "b", version: 2 })]));
+    expect(s.pendingCount).toBe(0);
+  });
+
+  test("an echo seen after needsReload is set confirms at the next snapshot", () => {
+    const s = new ProjectSync(P, ME);
+    s.applyOptimistic("m1", patchItem("i1", { title: "b" }));
+    s.onSubscribed(9);
+    s.onEvent(itemEv(10, "item.updated", item("i1", { title: "b", version: 2 }), { client_mutation_id: "m1", actor_user_id: ME }));
+    s.setSnapshot(snapshot(7, [item("i1", { title: "a" })])); // older than subscribed: needsReload
+    expect(s.needsReload).toBe(true);
+    expect(s.pendingCount).toBe(1);
+    s.beginResync();
+    s.setSnapshot(snapshot(10, [item("i1", { title: "b", version: 2 })]));
+    expect(s.pendingCount).toBe(0);
+  });
+
+  test("HTTP success while the socket is down: confirm with the DTO never snaps back", () => {
+    vi.useFakeTimers();
+    try {
+      const s = ready([item("i1", { title: "a" })]);
+      s.applyOptimistic("m1", patchItem("i1", { title: "b" }));
+      s.confirm("m1", { item: item("i1", { title: "b", version: 2 }) });
+      expect(s.pendingCount).toBe(0);
+      expect(s.getState().items.get("i1")).toMatchObject({ title: "b", version: 2 });
+      vi.advanceTimersByTime(60_000);
+      expect(s.getState().items.get("i1")?.title).toBe("b");
+      // The echo replayed after reconnecting is a no-op.
+      s.onEvent(itemEv(11, "item.updated", item("i1", { title: "b", version: 2 }), { client_mutation_id: "m1", actor_user_id: ME }));
+      expect(s.getState().items.get("i1")).toMatchObject({ title: "b", version: 2 });
+      // A stale DTO (a newer remote change already landed) does not roll back.
+      s.onEvent(itemEv(12, "item.updated", item("i1", { title: "remote", version: 3 })));
+      s.confirm("m2", { item: item("i1", { title: "b", version: 2 }) });
+      expect(s.getState().items.get("i1")?.title).toBe("remote");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("optimistic patch held across a resync", () => {
+    const s = ready([item("i1", { title: "a", priority: "none" })]);
+    s.applyOptimistic("m1", patchItem("i1", { priority: "urgent" }));
+    s.beginResync();
+    expect(s.getState().items.get("i1")?.priority).toBe("urgent");
+    s.setSnapshot(snapshot(20, [item("i1", { title: "renamed", priority: "none", version: 5 })]));
+    expect(s.getState().items.get("i1")).toMatchObject({ title: "renamed", priority: "urgent" });
+    expect(s.pendingCount).toBe(1);
+    s.onEvent(itemEv(21, "item.updated", item("i1", { title: "renamed", priority: "urgent", version: 6 }), { client_mutation_id: "m1", actor_user_id: ME }));
+    expect(s.pendingCount).toBe(0);
+    expect(s.getState().items.get("i1")).toMatchObject({ priority: "urgent", version: 6 });
+  });
+
+  test("resyncing while a reload is in flight; markError after repeated failures", () => {
+    const s = new ProjectSync(P, ME);
+    expect(s.getState().resyncing).toBe(false); // first load is "loading", not resyncing
+    s.setSnapshot(snapshot(10, [item("i1")]));
+    expect(s.getState().resyncing).toBe(false);
+    s.beginResync();
+    expect(s.getState()).toMatchObject({ resyncing: true, status: "ready" });
+    expect(s.getState().items.has("i1")).toBe(true); // last good board stays
+    s.markError();
+    expect(s.getState()).toMatchObject({ resyncing: true, status: "error" });
+    s.setSnapshot(snapshot(12, [item("i1")]));
+    expect(s.getState()).toMatchObject({ resyncing: false, status: "ready" });
+    s.markError(); // ignored while live
+    expect(s.status).toBe("ready");
+  });
+
+  test("a reload clears comments, activity and comment tombstones; seeding is version-guarded", () => {
+    const s = ready([item("i1")]);
+    s.onEvent(ev(11, "comment.created", comment("c1", { body_text: "v3", version: 3 })));
+    s.onEvent(ev(12, "comment.created", comment("c2", { version: 1 })));
+    s.onEvent(ev(13, "comment.deleted", { id: "c2", item_id: "i1" }, { entity_id: "c2", version: 4 }));
+    s.onEvent(ev(14, "activity.created", { id: "a1", item_id: "i1", actor_user_id: OTHER, actor_label: null, kind: "x", data: null, created_at: "" }));
+    s.beginResync();
+    s.setSnapshot(snapshot(20, [item("i1")]));
+    expect(s.getState().comments.size).toBe(0);
+    expect(s.getState().activity.size).toBe(0);
+    // After a DB restore, versions can be lower than what was seen before.
+    s.onEvent(ev(21, "comment.created", comment("c2", { body_text: "back", version: 2 })));
+    s.onEvent(ev(22, "comment.updated", comment("c1", { body_text: "restored", version: 2 })));
+    expect(s.getState().comments.get("c2")?.body_text).toBe("back");
+    expect(s.getState().comments.get("c1")?.body_text).toBe("restored");
+
+    // Seeding from GET /items/{id} never rolls back newer state or resurrects a delete.
+    s.onEvent(ev(23, "comment.deleted", { id: "c2", item_id: "i1" }, { entity_id: "c2", version: 3 }));
+    const a0 = { id: "a0", item_id: "i1", actor_user_id: OTHER, actor_label: null, kind: "created", data: null, created_at: "" };
+    s.seedItemDetail("i1", {
+      comments: [comment("c1", { body_text: "old", version: 1 }), comment("c2", { version: 2 }), comment("c3", { version: 1 })],
+      activity: [a0],
+    });
+    const st = s.getState();
+    expect(st.comments.get("c1")?.body_text).toBe("restored");
+    expect(st.comments.has("c2")).toBe(false);
+    expect(st.comments.has("c3")).toBe(true);
+    expect(st.activity.get("i1")?.map((a) => a.id)).toEqual(["a0"]);
+  });
+
+  test.each([
+    ["a", "b"],
+    ["b", "a"],
+  ])("two actors move the same card concurrently: both converge to the last server version (%s commits first)", (first, second) => {
+    const col: Record<string, string> = { a: "s-a", b: "s-b" };
+    const clients = { a: new ProjectSync(P, "a"), b: new ProjectSync(P, "b") };
+    for (const c of Object.values(clients)) c.setSnapshot(snapshot(10, [item("i1", { status_id: "s-todo" })]));
+    clients.a.applyOptimistic("cm-a", patchItem("i1", { status_id: col.a }));
+    clients.b.applyOptimistic("cm-b", patchItem("i1", { status_id: col.b }));
+
+    // The server serialises: `first` gets version 2, `second` version 3.
+    const e1 = itemEv(11, "item.updated", item("i1", { status_id: col[first], version: 2 }), { client_mutation_id: `cm-${first}`, actor_user_id: first });
+    const e2 = itemEv(12, "item.updated", item("i1", { status_id: col[second], version: 3 }), { client_mutation_id: `cm-${second}`, actor_user_id: second });
+    // The first committer gets its HTTP response before any echo.
+    clients[first as "a" | "b"].confirm(`cm-${first}`, { item: e1.payload as Item });
+    for (const c of Object.values(clients)) c.onEvent(e1);
+    // In between, the second committer still sees its own pending move.
+    expect(clients[second as "a" | "b"].getState().items.get("i1")?.status_id).toBe(col[second]);
+    for (const c of Object.values(clients)) c.onEvent(e2);
+    clients[second as "a" | "b"].confirm(`cm-${second}`, { item: e2.payload as Item });
+
+    const fa = clients.a.getState().items.get("i1");
+    const fb = clients.b.getState().items.get("i1");
+    expect(fa).toEqual(fb);
+    expect(fa).toMatchObject({ status_id: col[second], version: 3 });
+    expect(clients.a.pendingCount + clients.b.pendingCount).toBe(0);
+  });
+
   test("getState is referentially stable between changes", () => {
     const s = ready();
     expect(s.getState()).toBe(s.getState());

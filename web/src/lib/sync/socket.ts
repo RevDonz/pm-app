@@ -56,6 +56,8 @@ export const BACKOFF_MAX_MS = 10_000;
 const STABLE_MS = 10_000;
 export const PRESENCE_DEBOUNCE_MS = 300;
 export const MAX_SUBSCRIPTIONS = 20;
+/** Consecutive failed snapshot fetches before the project shows status "error". */
+export const SNAPSHOT_FAILURES_BEFORE_ERROR = 3;
 // Below the server's inbound limit (burst 20, 5 msg/s; beyond it: close 1008).
 const OUT_BURST = 16;
 const OUT_PER_SEC = 4;
@@ -95,6 +97,8 @@ interface Entry {
   loadToken: number;
   retryTimer: Timer | null;
   retryAttempt: number;
+  /** Consecutive failed snapshot fetches. */
+  fetchFailures: number;
   presenceItem: string | null;
   /** What the server last got on this subscription; undefined: nothing yet. */
   presenceSent: string | null | undefined;
@@ -177,6 +181,7 @@ export function openProject(projectId: string, myUserId: string): ProjectSync {
     loadToken: 0,
     retryTimer: null,
     retryAttempt: 0,
+    fetchFailures: 0,
     presenceItem: null,
     presenceSent: undefined,
     presenceTimer: null,
@@ -354,6 +359,8 @@ function teardown() {
   sock?.close(1000, "client stopped");
   attempt = 0;
   openedOnce = false;
+  // Logout is an SPA navigation: the next user must not see these.
+  notificationStore.reset();
   for (const e of entries.values()) {
     e.subscribed = false;
     if (e.retryTimer) clearTimeout(e.retryTimer);
@@ -441,11 +448,18 @@ function subscribeEntry(e: Entry, projectId: string) {
 }
 
 function sendSubscribe(e: Entry, projectId: string, since: number | null) {
+  // Presence must never reach the server ahead of its subscription.
+  outQueue = outQueue.filter((q) => q.key !== presenceKey(projectId));
   e.subscribed = true;
   send({ type: "subscribe", project_id: projectId, since });
-  // The server keeps presence per subscription: tell it again.
+  // The server counts a connection as present only after a presence frame,
+  // and keeps it per subscription: always (re)send it, item_id null on the board.
   e.presenceSent = undefined;
-  if (e.presenceItem !== null) schedulePresence(projectId, e);
+  schedulePresence(projectId, e);
+}
+
+function presenceKey(projectId: string): string {
+  return `presence:${projectId}`;
 }
 
 /** Reload: resubscribe with since:null; the snapshot is fetched once "subscribed" arrives. */
@@ -491,13 +505,17 @@ function loadSnapshot(e: Entry, projectId: string) {
       if (token !== e.loadToken || entries.get(projectId) !== e) return;
       e.sync.setSnapshot(s);
       e.retryAttempt = 0;
+      e.fetchFailures = 0;
       afterSync(e, projectId);
     },
     (err) => {
       if (token !== e.loadToken || entries.get(projectId) !== e) return;
       if (err instanceof ApiError && err.status === 401) return halt();
       if (err instanceof ApiError && (err.status === 403 || err.status === 404)) return forbid(e, projectId);
+      e.fetchFailures++;
       scheduleRetry(e, projectId);
+      // Keep retrying, but let the UI say so ("Gagal memuat ulang papan. Mencoba lagi…").
+      if (e.fetchFailures >= SNAPSHOT_FAILURES_BEFORE_ERROR) e.sync.markError();
     },
   );
 }
@@ -512,7 +530,7 @@ function schedulePresence(projectId: string, e: Entry) {
     e.presenceTimer = null;
     if (!e.subscribed || !isOpen() || e.presenceSent === e.presenceItem) return;
     e.presenceSent = e.presenceItem;
-    send({ type: "presence", project_id: projectId, item_id: e.presenceItem }, `presence:${projectId}`);
+    send({ type: "presence", project_id: projectId, item_id: e.presenceItem }, presenceKey(projectId));
   }, PRESENCE_DEBOUNCE_MS);
 }
 
