@@ -49,8 +49,8 @@ describe("checkCloseReason", () => {
 describe("labels", () => {
   test("confirmation statuses", () => {
     expect(confirmationLabel("pending")).toBe("Menunggu");
-    expect(confirmationLabel("confirmed")).toBe("Dikonfirmasi");
-    expect(confirmationLabel("rejected")).toBe("Ditolak");
+    expect(confirmationLabel("confirmed")).toBe("Sudah sesuai");
+    expect(confirmationLabel("rejected")).toBe("Belum sesuai");
     expect(confirmationLabel("expired")).toBe("Kedaluwarsa");
     expect(confirmationLabel("cancelled")).toBe("Dibatalkan");
     expect(confirmationLabel("weird")).toBe("weird");

@@ -24,6 +24,7 @@ export function CancelDialog({ item, onResolve }: { item: Item; onResolve: (extr
             Beri tahu pemohon
           </label>
         </div>
+        <p className="-mt-2 text-sm text-muted">Pemohon akan menerima email bahwa permintaan dibatalkan.</p>
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="secondary" onClick={() => onResolve(null)}>
             Kembali

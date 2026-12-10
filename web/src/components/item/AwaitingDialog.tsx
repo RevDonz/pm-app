@@ -143,6 +143,7 @@ export function AwaitingDialog({ item, sync, onResolve, onCloseWithout }: Awaiti
             <span className="text-muted">Subjek: </span>
             <span className="break-words font-semibold">{`[${item.key}] Mohon konfirmasi: ${item.title}`}</span>
           </p>
+          <p className="text-muted">Isi email: tombol untuk membuka halaman konfirmasi, batas 7 hari.</p>
           {noteText && (
             <p className="whitespace-pre-wrap break-words border-l-4 border-border pl-3">
               <span className="block text-xs text-muted">Catatan dari developer:</span>

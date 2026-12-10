@@ -44,9 +44,9 @@ export function confirmationLabel(status: string): string {
     case "pending":
       return "Menunggu";
     case "confirmed":
-      return "Dikonfirmasi";
+      return "Sudah sesuai";
     case "rejected":
-      return "Ditolak";
+      return "Belum sesuai";
     case "expired":
       return "Kedaluwarsa";
     case "cancelled":

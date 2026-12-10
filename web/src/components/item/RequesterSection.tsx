@@ -96,8 +96,8 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
   const emailError = local.email ?? error;
 
   return (
-    <section aria-labelledby={`${id}-title`} className="flex flex-col gap-3">
-      <h3 id={`${id}-title`} className="text-sm font-semibold text-text">
+    <section aria-labelledby={`${id}-title`} className="flex flex-col gap-3 border-t border-border pt-4">
+      <h3 id={`${id}-title`} className="text-base font-bold text-text">
         Pemohon
       </h3>
       <div className="grid gap-3 sm:grid-cols-2">
