@@ -116,14 +116,21 @@ func WithTxIso(ctx context.Context, pool *pgxpool.Pool, iso pgx.TxIsoLevel, fn f
 		return err
 	}
 	col := &collector{}
+	done := false
+	defer func() {
+		if !done {
+			// Covers errors and panics: rollback with a fresh ctx so a cancelled
+			// request still releases the conn. A panic keeps propagating.
+			_ = tx.Rollback(context.WithoutCancel(ctx))
+		}
+	}()
 	if err := fn(context.WithValue(ctx, commitKey{}, col), tx); err != nil {
-		// Rollback with a fresh ctx so a cancelled request still releases the conn.
-		_ = tx.Rollback(context.WithoutCancel(ctx))
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
+	done = true
 	for _, f := range col.fns {
 		f()
 	}

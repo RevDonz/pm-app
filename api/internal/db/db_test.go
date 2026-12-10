@@ -77,7 +77,30 @@ func TestSortKeyCollationIsC(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"Zz", "a0", "a0V"}, got)
 
+	// The default collation may already be codepoint-ordered (musl), so assert
+	// the column's collation directly.
+	var coll string
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT collation_name FROM information_schema.columns
+		 WHERE table_name = 'work_items' AND column_name = 'sort_key'`).Scan(&coll))
+	assert.Equal(t, "C", coll)
+
 	seq, err := q.GetProjectEventSeq(ctx, projectID)
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), seq)
+}
+
+func TestWithTxPanicRollsBackAndReleasesConn(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	ctx := context.Background()
+	var ran bool
+	func() {
+		defer func() { assert.Equal(t, "kaboom", recover()) }()
+		_ = db.WithTx(ctx, pool, func(c context.Context, _ pgx.Tx) error {
+			db.OnCommit(c, func() { ran = true })
+			panic("kaboom")
+		})
+	}()
+	assert.False(t, ran)
+	assert.Equal(t, int32(0), pool.Stat().AcquiredConns())
 }
