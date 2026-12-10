@@ -190,7 +190,7 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 	var out Project
 	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
-		if e := Require(ctx, q, user, id); e != nil {
+		if e := RequireWrite(ctx, tx, user, id); e != nil {
 			return e
 		}
 		row, err := q.UpdateProject(ctx, dbq.UpdateProjectParams{ID: id, Name: req.Name, Emoji: req.Emoji, IsPrivate: req.IsPrivate})
@@ -199,6 +199,18 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 		}
 		out = toProject(dbq.GetProjectRow(row))
 		h.broadcastOnCommit(ctx)
+		if req.IsPrivate != nil && *req.IsPrivate {
+			// Turning private must never lock the acting admin out.
+			n, err := q.AddProjectMember(ctx, dbq.AddProjectMemberParams{ProjectID: id, UserID: user.ID})
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				if err := h.emitMembersChanged(ctx, tx, r, user, id); err != nil {
+					return err
+				}
+			}
+		}
 		return h.emit(ctx, tx, r, user, id, events.ProjectUpdated, id, out)
 	}) {
 		return
@@ -275,7 +287,7 @@ func (h *Handlers) addMember(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
-		if e := Require(ctx, q, user, id); e != nil {
+		if e := RequireWrite(ctx, tx, user, id); e != nil {
 			return e
 		}
 		exists, err := q.ActiveUserExists(ctx, req.UserID)
@@ -307,8 +319,21 @@ func (h *Handlers) removeMember(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
-		if e := Require(ctx, q, user, id); e != nil {
+		if e := RequireWrite(ctx, tx, user, id); e != nil {
 			return e
+		}
+		p, err := q.GetProject(ctx, id)
+		if err != nil {
+			return err
+		}
+		if p.IsPrivate {
+			ids, err := q.ListProjectMemberIDs(ctx, id)
+			if err != nil {
+				return err
+			}
+			if len(ids) == 1 && ids[0] == uid {
+				return apiErr(http.StatusConflict, "last_member", "Proyek privat harus punya minimal satu anggota")
+			}
 		}
 		n, err := q.RemoveProjectMember(ctx, dbq.RemoveProjectMemberParams{ProjectID: id, UserID: uid})
 		if err != nil || n == 0 {
@@ -350,7 +375,7 @@ func (h *Handlers) createLabel(w http.ResponseWriter, r *http.Request) {
 	var out Label
 	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
-		if e := Require(ctx, q, user, id); e != nil { // 404 before validation errors, so hidden projects stay hidden
+		if e := RequireWrite(ctx, tx, user, id); e != nil { // 404 before validation errors, so hidden projects stay hidden
 			return e
 		}
 		if e != nil {
@@ -385,11 +410,12 @@ func labelNotFound() *httpx.Error {
 
 // loadLabel resolves the label and its project's visibility. A label whose
 // project the user cannot view is reported as project_not_found.
-func loadLabel(ctx context.Context, q *dbq.Queries, user auth.User, r *http.Request) (dbq.Label, *httpx.Error) {
+func loadLabel(ctx context.Context, tx pgx.Tx, user auth.User, r *http.Request) (dbq.Label, *httpx.Error) {
 	lid, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		return dbq.Label{}, labelNotFound()
 	}
+	q := dbq.New(tx)
 	l, err := q.GetLabel(ctx, lid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return dbq.Label{}, labelNotFound()
@@ -397,7 +423,7 @@ func loadLabel(ctx context.Context, q *dbq.Queries, user auth.User, r *http.Requ
 	if err != nil {
 		return dbq.Label{}, internalErr()
 	}
-	if e := Require(ctx, q, user, l.ProjectID); e != nil {
+	if e := RequireWrite(ctx, tx, user, l.ProjectID); e != nil {
 		return dbq.Label{}, e
 	}
 	return l, nil
@@ -423,7 +449,7 @@ func (h *Handlers) patchLabel(w http.ResponseWriter, r *http.Request) {
 	var out Label
 	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
-		l, e := loadLabel(ctx, q, user, r)
+		l, e := loadLabel(ctx, tx, user, r)
 		if e != nil {
 			return e
 		}
@@ -452,7 +478,7 @@ func (h *Handlers) deleteLabel(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	if h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
-		l, e := loadLabel(ctx, q, user, r)
+		l, e := loadLabel(ctx, tx, user, r)
 		if e != nil {
 			return e
 		}

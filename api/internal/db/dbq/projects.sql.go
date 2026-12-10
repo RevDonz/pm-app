@@ -445,6 +445,18 @@ func (q *Queries) ListViewableProjects(ctx context.Context, userID uuid.UUID) ([
 	return items, nil
 }
 
+const lockProject = `-- name: LockProject :one
+SELECT id FROM projects WHERE id = $1 FOR NO KEY UPDATE
+`
+
+// Serialises mutations of one project; first statement of every mutating tx.
+func (q *Queries) LockProject(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockProject, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const removeProjectMember = `-- name: RemoveProjectMember :execrows
 DELETE FROM project_members WHERE project_id = $1 AND user_id = $2
 `

@@ -88,3 +88,7 @@ ORDER BY u.name, u.id;
 
 -- name: ActiveUserExists :one
 SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND deactivated_at IS NULL);
+
+-- name: LockProject :one
+-- Serialises mutations of one project; first statement of every mutating tx.
+SELECT id FROM projects WHERE id = $1 FOR NO KEY UPDATE;

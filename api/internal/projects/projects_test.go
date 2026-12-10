@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -370,4 +371,77 @@ func TestPatchProjectAndLabels(t *testing.T) {
 		types = append(types, ty)
 	}
 	assert.Equal(t, []string{"project.updated", "label.created", "label.updated", "label.deleted"}, types)
+}
+
+func TestPrivacyFlipByNonMemberAdminKeepsAdminIn(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Admin", "admin")
+	e.user("b@x.test", "Boss", "admin")
+	ac, bc := e.login("a@x.test"), e.login("b@x.test")
+	p := e.createProject(ac, "PUB", false) // b is not a member
+	rec := e.do("PATCH", "/api/projects/"+p.ID.String(), `{"is_private":true}`, bc)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	srec, s := e.snapshot(bc, p.ID)
+	require.Equal(t, 200, srec.Code)
+	assert.Len(t, s.Members, 2)
+	var types []string
+	rows, err := e.pool.Query(context.Background(), `SELECT type FROM project_events WHERE project_id=$1 ORDER BY seq`, p.ID)
+	require.NoError(t, err)
+	for rows.Next() {
+		var ty string
+		require.NoError(t, rows.Scan(&ty))
+		types = append(types, ty)
+	}
+	assert.Equal(t, []string{"project.members_changed", "project.updated"}, types)
+}
+
+func TestRemoveLastMemberOfPrivateProject409(t *testing.T) {
+	e := newEnv(t)
+	a := e.user("a@x.test", "Admin", "admin")
+	ac := e.login("a@x.test")
+	priv := e.createProject(ac, "SEC", true)
+	rec := e.do("DELETE", "/api/projects/"+priv.ID.String()+"/members/"+a.String(), "", ac)
+	assert.Equal(t, 409, rec.Code)
+	assert.Equal(t, "last_member", errCode(t, rec))
+	// public projects may drop to zero members
+	pub := e.createProject(ac, "PUB", false)
+	assert.Equal(t, 204, e.do("DELETE", "/api/projects/"+pub.ID.String()+"/members/"+a.String(), "", ac).Code)
+}
+
+func TestRequireWriteSerialisesWithMemberChanges(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Admin", "admin")
+	b := e.user("b@x.test", "Boss", "admin")
+	ac := e.login("a@x.test")
+	p := e.createProject(ac, "SEC", true)
+	require.Equal(t, 204, e.do("POST", "/api/projects/"+p.ID.String()+"/members", `{"user_id":"`+b.String()+`"}`, ac).Code)
+
+	txA, err := e.pool.Begin(context.Background())
+	require.NoError(t, err)
+	defer txA.Rollback(context.Background())
+	require.Nil(t, projects.RequireWrite(context.Background(), txA, auth.User{ID: b, Role: "admin"}, p.ID))
+
+	done := make(chan int, 1)
+	go func() {
+		done <- e.do("DELETE", "/api/projects/"+p.ID.String()+"/members/"+b.String(), "", ac).Code
+	}()
+	select {
+	case c := <-done:
+		t.Fatalf("member removal did not block on the project lock (status %d)", c)
+	case <-time.After(300 * time.Millisecond):
+	}
+	require.NoError(t, txA.Commit(context.Background()))
+	select {
+	case c := <-done:
+		assert.Equal(t, 204, c)
+	case <-time.After(5 * time.Second):
+		t.Fatal("removal did not proceed after lock release")
+	}
+	// after removal, RequireWrite for b is a 404
+	tx2, err := e.pool.Begin(context.Background())
+	require.NoError(t, err)
+	defer tx2.Rollback(context.Background())
+	he := projects.RequireWrite(context.Background(), tx2, auth.User{ID: b, Role: "admin"}, p.ID)
+	require.NotNil(t, he)
+	assert.Equal(t, "project_not_found", he.Code)
 }
