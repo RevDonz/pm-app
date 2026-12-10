@@ -26,7 +26,8 @@ services:
   caddy:
     image: caddy:2-alpine
     ports:
-      - "8780:80"
+      # Loopback only: the dev/e2e admin password is public in the Makefile.
+      - "127.0.0.1:8780:80"
     volumes:
       - ./deploy/Caddyfile.dev:/etc/caddy/Caddyfile:ro
     extra_hosts:
