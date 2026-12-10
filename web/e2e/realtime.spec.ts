@@ -1,27 +1,35 @@
-import { expect, test as base, type BrowserContext, type Page } from "@playwright/test";
+import { expect, test as base, type BrowserContext, type Page, type Route } from "@playwright/test";
+import { readFileSync } from "node:fs";
 import {
-  ADMIN,
+  ADMIN_STATE_FILE,
+  arrivedAt,
   cardIn,
   column,
+  columnOf,
   createItem,
   createMember,
   createProject,
   dragCard,
+  killApi,
   lift,
-  loginState,
+  movesOf,
   ORIGIN,
-  restartApi,
+  moveViaApi,
   snapshot,
   statusNamed,
+  trackCard,
+  trackMoves,
+  waitForNewApi,
   WIDE,
   type E2EUser,
   type StorageState,
   type TestProject,
 } from "./helpers";
 
-// Two people, two browsers. A is the admin, B a member invited through Mailpit.
-// Each user logs in once per file (the server rate-limits logins).
 const ADMIN_NAME = "Admin E2E"; // the name `admin create` gives the E2E admin
+
+// Two people, two browsers. A is the admin (cookies from global-setup, so this
+// file adds no login), B a member invited through Mailpit.
 let adminState: StorageState;
 let member: E2EUser;
 
@@ -33,18 +41,22 @@ const test = base.extend<{ a: Page; b: Page; project: TestProject }>({
   },
   a: async ({ browser }, provide) => {
     const ctx: BrowserContext = await browser.newContext({ baseURL: ORIGIN, storageState: adminState, viewport: WIDE });
-    await provide(await ctx.newPage());
+    const page = await ctx.newPage();
+    await trackMoves(page);
+    await provide(page);
     await ctx.close();
   },
   b: async ({ browser }, provide) => {
     const ctx: BrowserContext = await browser.newContext({ baseURL: ORIGIN, storageState: member.state, viewport: WIDE });
-    await provide(await ctx.newPage());
+    const page = await ctx.newPage();
+    await trackMoves(page);
+    await provide(page);
     await ctx.close();
   },
 });
 
 test.beforeAll(async ({ browser }) => {
-  adminState = await loginState(browser, ADMIN);
+  adminState = JSON.parse(readFileSync(ADMIN_STATE_FILE, "utf8"));
   member = await createMember(browser, adminState, "Budi");
 });
 
@@ -61,22 +73,25 @@ async function openBoth(a: Page, b: Page, project: TestProject, title: string) {
   await Promise.all([a.goto(`/p/${project.key}`), b.goto(`/p/${project.key}`)]);
   await Promise.all([expect(cardIn(a, "To Do", title)).toBeVisible(), expect(cardIn(b, "To Do", title)).toBeVisible()]);
   // Both clients must be live, not just showing a first snapshot.
-  await Promise.all([expect(a.getByText("Menyambung ulang…")).toHaveCount(0), expect(b.getByText("Menyambung ulang…")).toHaveCount(0)]);
+  await Promise.all([expect(a.getByText("Menyambung ulang…", { exact: true })).toHaveCount(0), expect(b.getByText("Menyambung ulang…", { exact: true })).toHaveCount(0)]);
 }
 
 test("card moved by A appears on B within 1s without reload", async ({ a, b, project }) => {
-  await seed(a, project, "Kartu realtime");
+  const item = await seed(a, project, "Kartu realtime");
   await openBoth(a, b, project, "Kartu realtime");
   await markPage(b);
+  await trackCard(b, item.id);
 
-  const moved = a.waitForResponse((r) => /\/api\/items\/[^/]+\/move$/.test(r.url()) && r.request().method() === "POST");
   await dragCard(a, cardIn(a, "To Do", "Kartu realtime"), column(a, "In Progress"));
-  expect((await moved).status()).toBe(200);
-  const t0 = Date.now();
+  await expect.poll(async () => (await movesOf(a)).length).toBe(1);
+  const [move] = await movesOf(a);
+  expect(move.status).toBe(200);
 
-  await expect(cardIn(b, "In Progress", "Kartu realtime")).toBeVisible({ timeout: 1000 });
-  const elapsed = Date.now() - t0;
-  expect(elapsed, `B saw the move ${elapsed} ms after A's response`).toBeLessThan(1000);
+  // Both times are Date.now() inside the pages: A's response arriving, B's card appearing in the column.
+  const arrived = await arrivedAt(b, "In Progress", 3000);
+  const delay = arrived - move.end;
+  console.log(`realtime: B showed the move ${delay} ms after A's response`);
+  expect(delay, `B showed the move ${delay} ms after A's response`).toBeLessThan(1000);
   await expect(cardIn(b, "To Do", "Kartu realtime")).toHaveCount(0);
   expect(await wasReloaded(b)).toBe(false);
 });
@@ -84,64 +99,78 @@ test("card moved by A appears on B within 1s without reload", async ({ a, b, pro
 test("concurrent move converges", async ({ a, b, project }) => {
   const item = await seed(a, project, "Rebutan");
   await openBoth(a, b, project, "Rebutan");
+  await Promise.all([trackCard(a, item.id), trackCard(b, item.id)]);
 
-  // Both people pick the card up and carry it to different columns, then let go
-  // at the same moment, so the two POSTs reach the server together.
+  // Hold each move request at the network until both are pending, then let them go together.
+  let pending = 0;
+  let release!: () => void;
+  const bothPending = new Promise<void>((r) => (release = r));
+  const hold = async (route: Route) => {
+    if (++pending === 2) release();
+    await Promise.race([bothPending, new Promise((r) => setTimeout(r, 10_000))]);
+    await route.continue();
+  };
+  await Promise.all([a.route("**/api/items/*/move", hold), b.route("**/api/items/*/move", hold)]);
+
+  // Both people carry the card to different columns and drop it.
   const liftA = await lift(a, cardIn(a, "To Do", "Rebutan"), column(a, "In Progress"));
   const liftB = await lift(b, cardIn(b, "To Do", "Rebutan"), column(b, "In Review"));
-  const sent = [a, b].map((p) => p.waitForResponse((r) => /\/api\/items\/[^/]+\/move$/.test(r.url()) && r.request().method() === "POST"));
   await Promise.all([liftA.drop(), liftB.drop()]);
-  const responses = await Promise.all(sent);
-  for (const r of responses) expect(r.status()).toBe(200);
+  await expect.poll(async () => (await movesOf(a)).length + (await movesOf(b)).length, { timeout: 15_000 }).toBe(2);
+  const [ma] = await movesOf(a);
+  const [mb] = await movesOf(b);
+  expect([ma.status, mb.status]).toEqual([200, 200]);
+  expect(pending, "both moves were in flight at the same time").toBe(2);
+  expect(ma.start).toBeLessThan(mb.end);
+  expect(mb.start).toBeLessThan(ma.end);
+  const later = Math.max(ma.end, mb.end);
 
-  const where = (p: Page) =>
-    p.evaluate((id) => {
-      const el = document.querySelector(`[data-item-id="${id}"]`);
-      return { count: document.querySelectorAll(`[data-item-id="${id}"]`).length, column: el?.closest("section")?.querySelector("h3")?.textContent ?? "" };
-    }, item.id);
-  const serverColumn = async () => {
-    const snap = await snapshot(a.request, project.id);
-    const st = snap.statuses.find((s) => s.id === snap.items.find((i) => i.id === item.id)?.status_id);
-    return st?.name ?? "";
-  };
+  const snap = await snapshot(a.request, project.id);
+  const winner = snap.statuses.find((s) => s.id === snap.items.find((i) => i.id === item.id)?.status_id)!.name;
+  expect(["In Progress", "In Review"]).toContain(winner);
 
-  await expect
-    .poll(
-      async () => {
-        const [pa, pb, srv] = await Promise.all([where(a), where(b), serverColumn()]);
-        const ok = pa.count === 1 && pb.count === 1 && pa.column.includes(srv) && pb.column.includes(srv);
-        return ok ? srv : `a=${pa.column}(${pa.count}) b=${pb.column}(${pb.count}) server=${srv}`;
-      },
-      { message: "both screens show the server's column", timeout: 2000, intervals: [100, 150, 250] },
-    )
-    .toMatch(/^(In Progress|In Review)$/);
+  const [ta, tb] = await Promise.all([arrivedAt(a, winner, 3000), arrivedAt(b, winner, 3000)]);
+  const delay = Math.max(ta, tb) - later;
+  console.log(`concurrent: converged on "${winner}" ${delay} ms after the later response`);
+  expect(delay, `both screens converged ${delay} ms after the later response`).toBeLessThan(1000);
+  expect(await Promise.all([columnOf(a, item.id), columnOf(b, item.id)])).toEqual([winner, winner]);
 });
 
 test("reconnect after api restart resumes without stale board", async ({ a, b, project }) => {
-  await seed(a, project, "Setelah restart");
+  const item = await seed(a, project, "Setelah restart");
+  // B's socket may only reconnect when the test lets it: the gap in which A's move happens is then certain.
+  let bSocketsAllowed = true;
+  await b.routeWebSocket("**/ws", (ws) => {
+    if (bSocketsAllowed) ws.connectToServer();
+    else void ws.close();
+  });
   await openBoth(a, b, project, "Setelah restart");
   await markPage(a);
   await markPage(b);
 
-  await restartApi();
+  bSocketsAllowed = false;
+  const old = killApi();
+  await expect(b.getByText("Menyambung ulang…", { exact: true })).toBeVisible({ timeout: 10_000 });
+  await waitForNewApi(old);
 
-  // Both sockets come back by themselves and the board is live again.
-  await expect(a.getByText("Menyambung ulang…")).toBeHidden({ timeout: 30_000 });
-  await expect(b.getByText("Menyambung ulang…")).toBeHidden({ timeout: 30_000 });
-  await expect(a.locator("[aria-busy=true]")).toHaveCount(0, { timeout: 30_000 });
-  await expect(b.locator("[aria-busy=true]")).toHaveCount(0, { timeout: 30_000 });
+  // The new api is up, B is still cut off: the move happens while B is disconnected.
+  await moveViaApi(a.request, item.id, statusNamed(await snapshot(a.request, project.id), "In Progress").id);
+  await expect(b.getByText("Menyambung ulang…", { exact: true })).toBeVisible();
+  expect(await columnOf(b, item.id)).toBe("To Do"); // B has not heard of it yet
 
-  await dragCard(a, cardIn(a, "To Do", "Setelah restart"), column(a, "In Progress"));
-  await expect(cardIn(a, "In Progress", "Setelah restart")).toBeVisible();
-  await expect(cardIn(b, "In Progress", "Setelah restart")).toBeVisible({ timeout: 2000 });
+  bSocketsAllowed = true;
+  await expect(cardIn(b, "In Progress", "Setelah restart")).toBeVisible({ timeout: 20_000 });
   await expect(cardIn(b, "To Do", "Setelah restart")).toHaveCount(0);
+  await expect(cardIn(a, "In Progress", "Setelah restart")).toBeVisible({ timeout: 20_000 });
+  await expect(b.getByText("Menyambung ulang…", { exact: true })).toBeHidden();
   expect(await wasReloaded(a)).toBe(false);
   expect(await wasReloaded(b)).toBe(false);
 
-  // B's board equals the server's.
+  // B's board equals the server's, and B is live again: a move made by A after the resume arrives too.
   const snap = await snapshot(a.request, project.id);
-  const server = snap.items.find((i) => i.title === "Setelah restart");
-  expect(server?.status_id).toBe(statusNamed(snap, "In Progress").id);
+  expect(snap.items.find((i) => i.id === item.id)?.status_id).toBe(statusNamed(snap, "In Progress").id);
+  await dragCard(a, cardIn(a, "In Progress", "Setelah restart"), column(a, "In Review"));
+  await expect(cardIn(b, "In Review", "Setelah restart")).toBeVisible({ timeout: 3000 });
 });
 
 test("toast shown on B not on A", async ({ a, b, project }) => {
@@ -166,7 +195,7 @@ test("toast shown on B not on A", async ({ a, b, project }) => {
 test("new project appears in B sidebar without reload", async ({ a, b }) => {
   await b.goto("/");
   await expect(b.getByRole("heading", { name: "Navigasi utama" })).toBeVisible();
-  await expect(b.getByText("Menyambung ulang…")).toHaveCount(0);
+  await expect(b.getByText("Menyambung ulang…", { exact: true })).toHaveCount(0);
   await markPage(b);
 
   const project = await createProject(a.request, "S");

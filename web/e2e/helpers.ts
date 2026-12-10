@@ -5,6 +5,8 @@ import { expect, type APIRequestContext, type Browser, type BrowserContext, type
 export const ORIGIN = "http://localhost:8780";
 export const MAILPIT = "http://localhost:8785";
 export const ADMIN = { email: "admin@e2e.test", password: "rahasia123" };
+/** Written by global-setup.ts: the admin's cookies from the run's single login. */
+export const ADMIN_STATE_FILE = path.resolve(__dirname, ".auth/admin.json");
 
 export type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
 
@@ -168,23 +170,119 @@ export async function dragCard(page: Page, card: Locator, target: Locator): Prom
   await drop();
 }
 
+/** Which column a card is in right now, by the column's data-testid ("" when it is on no board). */
+export async function columnOf(page: Page, itemId: string): Promise<string> {
+  const col = page.locator('[data-testid^="column:"]').filter({ has: page.locator(`[data-item-id="${itemId}"]`) });
+  if ((await col.count()) !== 1) return "";
+  return ((await col.getAttribute("data-testid")) ?? "").slice("column:".length);
+}
+
+declare global {
+  interface Window {
+    __moves?: { start: number; end: number; status: number }[];
+    __hist?: { t: number; col: string }[];
+  }
+}
+
+/**
+ * Before page.goto: records, in the page, when each move request started and
+ * when its response arrived (Date.now(), so it is comparable across pages).
+ */
+export async function trackMoves(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    window.__moves = [];
+    const orig = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
+      const isMove = /\/api\/items\/[^/]+\/move$/.test(url) && (init?.method ?? "GET") === "POST";
+      const start = Date.now();
+      const res = await orig(input, init);
+      if (isMove) window.__moves!.push({ start, end: Date.now(), status: res.status });
+      return res;
+    };
+  });
+}
+
+export const movesOf = (page: Page) => page.evaluate(() => window.__moves ?? []);
+
+/** In-page history of the column an item is shown in (a MutationObserver stamps each change). */
+export async function trackCard(page: Page, itemId: string): Promise<void> {
+  await page.evaluate((id) => {
+    window.__hist = [];
+    const read = () => document.querySelector(`[data-item-id="${id}"]`)?.closest('[data-testid^="column:"]')?.getAttribute("data-testid")?.slice(7) ?? "";
+    let last: string | null = null;
+    const check = () => {
+      const col = read();
+      if (col !== last) {
+        last = col;
+        window.__hist!.push({ t: Date.now(), col });
+      }
+    };
+    check();
+    new MutationObserver(check).observe(document.body, { subtree: true, childList: true });
+  }, itemId);
+}
+
+export const historyOf = (page: Page) => page.evaluate(() => window.__hist ?? []);
+
+/** When the card last arrived in `col` (in-page time), waiting for it to be there and stay. */
+export async function arrivedAt(page: Page, col: string, timeout = 5000): Promise<number> {
+  await expect.poll(async () => (await historyOf(page)).at(-1)?.col, { timeout }).toBe(col);
+  return (await historyOf(page)).at(-1)!.t;
+}
+
+/** The page must never scroll sideways: only the board row may. */
+export async function expectNoPageOverflow(page: Page): Promise<void> {
+  const m = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth }));
+  expect(m.scroll, `document scrollWidth ${m.scroll} vs viewport ${m.inner}`).toBeLessThanOrEqual(m.inner);
+}
+
+/** Park the pointer at the board's right edge until `target` is on screen (dnd-kit autoscroll), then drop on it. */
+export async function dragWithAutoscroll(page: Page, card: Locator, target: Locator): Promise<void> {
+  const from = await card.boundingBox();
+  if (!from) throw new Error("card is not visible");
+  const vw = page.viewportSize()!.width;
+  const sx = from.x + from.width / 2;
+  const sy = from.y + from.height / 2;
+  await page.mouse.move(sx, sy);
+  await page.mouse.down();
+  await page.mouse.move(sx + 12, sy + 12, { steps: 3 });
+  await page.mouse.move(vw - 12, sy, { steps: 12 });
+  await expect
+    .poll(
+      async () => {
+        await page.mouse.move(vw - 12, sy + 1);
+        await page.mouse.move(vw - 12, sy);
+        const box = await target.boundingBox();
+        return !!box && box.x >= 0 && box.x + box.width <= vw;
+      },
+      { message: "the board autoscrolls until the target column is on screen", timeout: 15_000, intervals: [100] },
+    )
+    .toBe(true);
+  const box = (await target.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + Math.min(box.height / 2, 40), { steps: 6 });
+  await page.mouse.move(box.x + box.width / 2 + 1, box.y + Math.min(box.height / 2, 40) + 1);
+  await page.mouse.up();
+}
+
 const PID_FILE = path.resolve(__dirname, "../../.e2e-api.pid");
 const readPid = () => Number(readFileSync(PID_FILE, "utf8").trim());
 
-/**
- * Kills the api with SIGTERM; scripts/e2e-api.sh (the supervisor `make e2e`
- * starts) brings a new one up. Resolves once the new api answers through Caddy.
- */
-export async function restartApi(): Promise<void> {
+/** SIGTERM to the running api (scripts/e2e-api.sh, started by `make e2e`, brings up a new one). Returns the old pid. */
+export function killApi(): number {
   const old = readPid();
   process.kill(old, "SIGTERM");
+  return old;
+}
+
+/** Resolves once a different api process answers through Caddy. */
+export async function waitForNewApi(old: number): Promise<void> {
   await expect
     .poll(
       async () => {
         try {
           if (readPid() === old) return false;
-          const res = await fetch(`${ORIGIN}/api/healthz`);
-          return res.ok;
+          return (await fetch(`${ORIGIN}/api/healthz`)).ok;
         } catch {
           return false;
         }

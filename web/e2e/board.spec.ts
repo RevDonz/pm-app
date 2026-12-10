@@ -1,38 +1,32 @@
 import { expect, test as base, type Page } from "@playwright/test";
-import { cardIn, column, dragCard, loginState, WIDE } from "./helpers";
+import { ADMIN_STATE_FILE, cardIn, column, createItem, dragCard, dragWithAutoscroll, expectNoPageOverflow, snapshot, statusNamed, WIDE } from "./helpers";
 
-const ADMIN = { email: "admin@e2e.test", password: "rahasia123" };
 const ORIGIN = "http://localhost:8780";
 
-// Log in once per file: the server rate-limits logins (10/min per IP+email).
-let session: Awaited<ReturnType<import("@playwright/test").BrowserContext["storageState"]>>;
-
+// The admin logged in once for the whole run (global-setup.ts): the server rate-limits logins.
 const test = base.extend({
   storageState: async ({}, provide) => {
-    await provide(session);
+    await provide(ADMIN_STATE_FILE);
   },
 });
 
-test.beforeAll(async ({ browser }) => {
-  session = await loginState(browser, ADMIN);
-});
-
 /** A fresh project per test, so specs never depend on each other. */
-async function newProject(page: Page): Promise<string> {
+async function newProjectWithId(page: Page): Promise<{ key: string; id: string }> {
   const key = "B" + Math.random().toString(36).slice(2, 8).toUpperCase().replace(/[^A-Z0-9]/g, "X");
   const res = await page.request.post("/api/projects", {
     headers: { Origin: ORIGIN },
     data: { name: `Papan ${key}`, key, emoji: "🧪", is_private: false },
   });
   expect(res.status()).toBe(201);
-  return key;
+  return { key, id: (await res.json()).id };
 }
+const newProject = async (page: Page) => (await newProjectWithId(page)).key;
 
 test("quick add creates card in under 10s", async ({ page }) => {
   const key = await newProject(page);
   await page.goto(`/p/${key}`);
 
-  await expect(page.getByText("Belum ada task. Ketik judul lalu Enter untuk mulai ✨")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Belum ada task" })).toBeVisible();
   const input = page.getByRole("combobox", { name: "Tambah task di To Do" });
   await input.fill("Invoice ganda QRIS !bug #tinggi");
   await input.press("Enter");
@@ -46,7 +40,7 @@ test("quick add creates card in under 10s", async ({ page }) => {
   await expect(input).toHaveValue("");
   await expect(input).toBeFocused();
   // The empty-project hint goes away.
-  await expect(page.getByText("Belum ada task. Ketik judul")).toBeHidden();
+  await expect(page.getByRole("heading", { name: "Belum ada task" })).toBeHidden();
 });
 
 test("no quick add on Menunggu Konfirmasi, Done, Dibatalkan columns", async ({ page }) => {
@@ -224,7 +218,7 @@ test.describe("phone", () => {
     await expect(tabs).toBeVisible();
     await expect(tabs.getByRole("tab", { name: /To Do/ })).toHaveAttribute("aria-selected", "true");
     // One column on screen; tap targets are at least 44px.
-    await expect(page.getByRole("region")).toHaveCount(1);
+    await expect(page.locator('[data-testid^="column:"]')).toHaveCount(1);
     for (const tab of await tabs.getByRole("tab").all()) expect((await tab.boundingBox())!.height).toBeGreaterThanOrEqual(44);
 
     const input = page.getByRole("combobox", { name: "Tambah task di To Do" });
@@ -276,16 +270,96 @@ test.describe("phone", () => {
     await expect(tabs.getByRole("tab", { name: /To Do/ })).toHaveAttribute("aria-selected", "true");
   });
 
-  test("the list is the default on a phone and its move menu works", async ({ page }) => {
+  test("the list is the default on a phone: stacked cards with a working move menu", async ({ page }) => {
     const key = await newProject(page);
     await page.goto(`/p/${key}`);
     const input = page.getByRole("combobox", { name: "Tambah task" });
-    await input.fill("Baris ponsel");
+    await input.fill("Baris ponsel !bug #tinggi");
     await input.press("Enter");
-    const row = page.getByRole("row", { name: /Baris ponsel/ });
-    await expect(row).toContainText("To Do");
-    await row.getByRole("button", { name: /Pindahkan .* ke…/ }).click();
+    const card = page.getByRole("listitem").filter({ hasText: "Baris ponsel" });
+    // Everything a row shows on a desktop is on the card: type, priority, status, key.
+    await expect(card).toContainText("Bug");
+    await expect(card).toContainText("Tinggi");
+    await expect(card).toContainText("To Do");
+    await expect(card).toContainText(`${key}-1`);
+    await expect(page.getByRole("table")).toHaveCount(0);
+    await card.getByRole("button", { name: /Pindahkan .* ke…/ }).click();
     await page.getByRole("menuitem", { name: /In Progress/ }).click();
-    await expect(row).toContainText("In Progress");
+    await expect(card).toContainText("In Progress");
+    await expectNoPageOverflow(page);
   });
+});
+
+test.describe("page width", () => {
+  for (const width of [390, 1440]) {
+    for (const view of ["board", "list"]) {
+      test(`${view} at ${width}px never scrolls the page sideways`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 900 });
+        const { key, id: pid } = await newProjectWithId(page);
+        const todo = statusNamed(await snapshot(page.request, pid), "To Do").id;
+        for (const t of ["Satu", "Dua", "Tiga"]) await createItem(page.request, pid, t, todo);
+        await page.goto(`/p/${key}?view=${view}`);
+        await expect(page.getByRole("link", { name: /Satu/ })).toBeVisible();
+        await expectNoPageOverflow(page);
+      });
+    }
+  }
+});
+
+test("drag to the far-right column at 1440px: the board autoscrolls, the page does not", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { key, id: pid } = await newProjectWithId(page);
+  const snap = await snapshot(page.request, pid);
+  const item = await createItem(page.request, pid, "Jauh ke kanan", statusNamed(snap, "To Do").id);
+  await page.goto(`/p/${key}`);
+  await expect(cardIn(page, "To Do", "Jauh ke kanan")).toBeVisible();
+
+  const target = column(page, "Dibatalkan");
+  const box = (await target.boundingBox())!;
+  expect(box.x + box.width, "the last column starts off screen, so autoscroll is needed").toBeGreaterThan(1440);
+
+  const moved = page.waitForResponse((r) => /\/api\/items\/[^/]+\/move$/.test(r.url()) && r.request().method() === "POST");
+  await dragWithAutoscroll(page, cardIn(page, "To Do", "Jauh ke kanan"), target);
+  expect((await moved).status()).toBe(200);
+  const after = await snapshot(page.request, pid);
+  expect(after.items.find((i) => i.id === item.id)?.status_id).toBe(statusNamed(after, "Dibatalkan").id);
+  await expectNoPageOverflow(page);
+  expect(await page.evaluate(() => window.scrollX)).toBe(0);
+});
+
+test("the empty project shows one call to action that focuses the To Do quick add", async ({ page }) => {
+  const key = await newProject(page);
+  await page.goto(`/p/${key}`);
+  await expect(page.getByText("Belum ada task")).toHaveCount(1);
+  await expect(page.getByText(/Tekan N/)).toBeVisible();
+  await page.getByRole("button", { name: "Tambah task pertama" }).click();
+  await expect(page.getByRole("combobox", { name: "Tambah task di To Do" })).toBeFocused();
+});
+
+test("a card's move button appears on hover and moves it without dragging", async ({ page }) => {
+  const key = await newProject(page);
+  await page.goto(`/p/${key}`);
+  const input = page.getByRole("combobox", { name: "Tambah task di To Do" });
+  await input.fill("Lewat menu");
+  await input.press("Enter");
+  const card = cardIn(page, "To Do", "Lewat menu");
+  const btn = page.getByRole("button", { name: /Pindahkan .* ke…/ });
+  await expect(btn).toHaveCSS("opacity", "0");
+  await card.hover();
+  await expect(btn).toHaveCSS("opacity", "1");
+  await btn.click();
+  await page.getByRole("menuitem", { name: /In Progress/ }).click();
+  await expect(cardIn(page, "In Progress", "Lewat menu")).toBeVisible();
+});
+
+test("a failed first load offers a retry card", async ({ page }) => {
+  const key = await newProject(page);
+  await page.route("**/api/projects/*/snapshot", (r) => r.abort());
+  await page.goto(`/p/${key}`);
+  await expect(page.getByRole("heading", { name: "Papan tidak bisa dimuat" })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText("Periksa koneksi Anda, lalu coba lagi.")).toBeVisible();
+  await expect(page.getByText("Gagal memuat ulang papan")).toHaveCount(0);
+  await page.unroute("**/api/projects/*/snapshot");
+  await page.getByRole("button", { name: "Coba lagi" }).click();
+  await expect(page.getByRole("combobox", { name: "Tambah task di To Do" })).toBeVisible({ timeout: 10_000 });
 });
