@@ -1,0 +1,181 @@
+package workflow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"pmapp/internal/db"
+	"pmapp/internal/db/dbq"
+	"pmapp/internal/events"
+	"pmapp/internal/items"
+	"pmapp/internal/mail"
+	"pmapp/internal/token"
+)
+
+// requesterKinds are the outbox kinds that reach the requester and show up as
+// the DTO's requester.last_email.
+var requesterKinds = []string{"awaiting_confirmation", "developer_reply", "cancelled"}
+
+var errNoRequester = errors.New("workflow: item has no requester email")
+
+// mintLink stores a new requester link for the item's current requester email
+// and returns {BaseURL}/r/{raw}. Only the hash is stored; the raw token lives
+// only in the email.
+func (s *Service) mintLink(ctx context.Context, q *dbq.Queries, item items.DTO) (string, error) {
+	raw, hash := token.New()
+	id, err := uuid.NewV7()
+	if err != nil {
+		return "", err
+	}
+	if err := q.InsertRequesterLink(ctx, dbq.InsertRequesterLinkParams{
+		ID: id, ItemID: item.ID, Email: item.Requester.Email, TokenHash: hash,
+	}); err != nil {
+		return "", fmt.Errorf("workflow: insert requester link: %w", err)
+	}
+	return s.baseURL + "/r/" + raw, nil
+}
+
+// SendAwaitingEmail mints a new link and queues the awaiting_confirmation
+// email for the confirmation round.
+func (s *Service) SendAwaitingEmail(ctx context.Context, tx pgx.Tx, item items.DTO, confirmationID uuid.UUID) error {
+	if item.Requester == nil {
+		return errNoRequester
+	}
+	q := dbq.New(tx)
+	conf, err := q.GetConfirmation(ctx, confirmationID)
+	if err != nil {
+		return fmt.Errorf("workflow: load confirmation: %w", err)
+	}
+	if conf.ItemID != item.ID {
+		return fmt.Errorf("workflow: confirmation %s belongs to another item", confirmationID)
+	}
+	link, err := s.mintLink(ctx, q, item)
+	if err != nil {
+		return err
+	}
+	note := ""
+	if conf.Note != nil {
+		note = *conf.Note
+	}
+	return mail.Enqueue(ctx, tx, s.renderer, mail.Message{
+		Kind:      "awaiting_confirmation",
+		To:        item.Requester.Email,
+		DedupeKey: fmt.Sprintf("confirmation:%s:awaiting:%s", confirmationID, item.Requester.Email),
+		ItemID:    &item.ID,
+		Data: mail.AwaitingData{
+			Key: item.Key, Title: item.Title, RequesterName: item.Requester.Name, Note: note, Link: link,
+			ExpiresAt: conf.ExpiresAt.Time,
+		},
+	})
+}
+
+// SendDeveloperReply mints a new link and queues the developer_reply email for
+// a comment marked "kirim ke pemohon". It works before any confirmation round.
+func (s *Service) SendDeveloperReply(ctx context.Context, tx pgx.Tx, item items.DTO, commentID uuid.UUID) error {
+	if item.Requester == nil {
+		return errNoRequester
+	}
+	q := dbq.New(tx)
+	text, err := q.GetCommentReplyText(ctx, dbq.GetCommentReplyTextParams{ID: commentID, ItemID: item.ID})
+	if err != nil {
+		return fmt.Errorf("workflow: load comment: %w", err)
+	}
+	link, err := s.mintLink(ctx, q, item)
+	if err != nil {
+		return err
+	}
+	return mail.Enqueue(ctx, tx, s.renderer, mail.Message{
+		Kind:      "developer_reply",
+		To:        item.Requester.Email,
+		DedupeKey: "comment:" + commentID.String(),
+		ItemID:    &item.ID,
+		Data: mail.DeveloperReplyData{
+			Key: item.Key, Title: item.Title, RequesterName: item.Requester.Name, ReplyText: text, Link: link,
+		},
+	})
+}
+
+// SendCancelled queues the cancelled email. It carries no link. item must be
+// loaded after the move so its version makes the dedupe key unique.
+func (s *Service) SendCancelled(ctx context.Context, tx pgx.Tx, item items.DTO) error {
+	if item.Requester == nil {
+		return errNoRequester
+	}
+	return mail.Enqueue(ctx, tx, s.renderer, mail.Message{
+		Kind:      "cancelled",
+		To:        item.Requester.Email,
+		DedupeKey: fmt.Sprintf("cancelled:%s:%d", item.ID, item.Version),
+		ItemID:    &item.ID,
+		Data:      mail.CancelledData{Key: item.Key, Title: item.Title, RequesterName: item.Requester.Name},
+	})
+}
+
+// EmailStatusHook returns the mail worker's onStatus callback. It runs inside
+// the worker's outcome transaction. For a requester-facing email of a live
+// item it locks the project row then the item row, logs email_failed on
+// failure, and — when the row is the item's requester.last_email — bumps the
+// version and emits item.updated so clients see the new delivery status. If
+// it errors the worker records the outcome without it, so nothing here may be
+// required for correctness.
+func (s *Service) EmailStatusHook() mail.StatusFunc {
+	return func(ctx context.Context, tx pgx.Tx, outboxID uuid.UUID, itemID *uuid.UUID, status string) error {
+		if itemID == nil {
+			return nil
+		}
+		q := dbq.New(tx)
+		info, err := q.GetOutboxInfo(ctx, outboxID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("workflow: outbox row: %w", err)
+		}
+		if !slices.Contains(requesterKinds, info.Kind) {
+			return nil
+		}
+		cur, err := lockItem(ctx, q, *itemID)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		db.OnCommit(ctx, s.dispatcher.Notify)
+		if status == "failed" {
+			if err := items.LogActivity(ctx, tx, cur.ProjectID, &cur.ID, nil, systemLabel, "email_failed",
+				map[string]any{"kind": info.Kind, "to": info.ToEmail}); err != nil {
+				return err
+			}
+		}
+		item, err := items.Load(ctx, q, cur.ID)
+		if err != nil {
+			return err
+		}
+		if item.Requester == nil || item.Requester.LastEmail == nil || item.Requester.LastEmail.OutboxID != outboxID {
+			return nil // an older email: the DTO does not change
+		}
+		_, err = bumpLoadEmit(ctx, tx, cur.ID, nil, "")
+		return err
+	}
+}
+
+// bumpLoadEmit bumps the item version and emits item.updated with the new DTO.
+func bumpLoadEmit(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, actor *uuid.UUID, cmid string) (items.DTO, error) {
+	q := dbq.New(tx)
+	if err := q.BumpItemVersion(ctx, itemID); err != nil {
+		return items.DTO{}, fmt.Errorf("workflow: bump version: %w", err)
+	}
+	item, err := items.Load(ctx, q, itemID)
+	if err != nil {
+		return items.DTO{}, err
+	}
+	if err := items.EmitItem(ctx, tx, item, events.ItemUpdated, actor, cmid); err != nil {
+		return items.DTO{}, err
+	}
+	return item, nil
+}

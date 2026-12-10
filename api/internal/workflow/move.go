@@ -1,0 +1,277 @@
+// Package workflow owns status transitions. Move is the only function that
+// changes work_items.status_id (spec §8.3): member drags, requester
+// confirm/reject and the 7-day auto-close all go through it, so the
+// requester-confirmation rules (§6.2, §6.3), the event, the activity and the
+// requester emails are written in one transaction.
+package workflow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"pmapp/internal/db"
+	"pmapp/internal/db/dbq"
+	"pmapp/internal/events"
+	"pmapp/internal/items"
+	"pmapp/internal/mail"
+	"pmapp/internal/rank"
+)
+
+var (
+	// ErrStale is returned to requester and system callers when the expected
+	// confirmation is not the item's pending one any more. They treat it as
+	// "return the current state".
+	ErrStale = errors.New("workflow: confirmation is no longer pending")
+	// ErrNotFound is returned when the item does not exist or is deleted.
+	ErrNotFound = items.ErrNotFound
+)
+
+// Status categories used by the rules.
+const (
+	catUnstarted = "unstarted"
+	catStarted   = "started"
+	catAwaiting  = "awaiting_confirmation"
+	catDone      = "done"
+	catCancelled = "cancelled"
+)
+
+// Actor kinds.
+const (
+	kindMember    = "member"
+	kindRequester = "requester"
+	kindSystem    = "system"
+)
+
+// systemLabel is the actor label of every change made by the system.
+const systemLabel = "Sistem"
+
+// Service runs transitions and sends requester emails.
+type Service struct {
+	renderer   *mail.Renderer
+	baseURL    string
+	dispatcher *events.Dispatcher // may be nil
+}
+
+// New returns a Service. baseURL is the public BASE_URL used in requester
+// links; d may be nil (events are stored but nobody is woken).
+func New(renderer *mail.Renderer, baseURL string, d *events.Dispatcher) *Service {
+	return &Service{renderer: renderer, baseURL: strings.TrimRight(baseURL, "/"), dispatcher: d}
+}
+
+// MoveInput is one requested transition.
+//
+// Member moves follow rules 1–5. Requester and system moves (rule 6) must
+// carry ExpectConfirmationID: a requester confirm targets any done status, a
+// requester reject any started or unstarted status (Move picks the column:
+// the first started status when the item has assignees, else the first
+// unstarted one), and a system expiry targets any done status.
+type MoveInput struct {
+	ItemID, ToStatusID             uuid.UUID
+	SortKey                        string // empty: keep (same column) or append after the max (new column)
+	Actor                          items.Actor
+	CompletionNote                 *string
+	CloseWithoutConfirmationReason *string
+	NotifyRequesterOnCancel        *bool // nil means true
+	ExpectConfirmationID           *uuid.UUID
+	ClientMutationID               string
+}
+
+// Move applies one transition inside tx. It reads the item's project, locks
+// the project row (FOR NO KEY UPDATE; idempotent after projects.RequireWrite in
+// the same tx) and then the item row (FOR UPDATE). Callers authorise first:
+// the HTTP handler with RequireWrite, requester and system callers through
+// their token or job. Rule violations are 422 *httpx.Error values.
+//
+// A move that lands on the item's current status is a reorder only: no
+// confirmation logic, no status_changed activity and no email; the version is
+// bumped and item.updated emitted only when the sort key changes.
+func (s *Service) Move(ctx context.Context, tx pgx.Tx, in MoveInput) (items.DTO, error) {
+	q := dbq.New(tx)
+	cur, err := lockItem(ctx, q, in.ItemID)
+	if err != nil {
+		return items.DTO{}, err
+	}
+	db.OnCommit(ctx, s.dispatcher.Notify)
+
+	from, err := q.GetStatus(ctx, cur.StatusID)
+	if err != nil {
+		return items.DTO{}, fmt.Errorf("workflow: current status: %w", err)
+	}
+	to, err := q.GetStatus(ctx, in.ToStatusID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && to.ProjectID != cur.ProjectID) {
+		return items.DTO{}, errInvalidStatus()
+	}
+	if err != nil {
+		return items.DTO{}, fmt.Errorf("workflow: target status: %w", err)
+	}
+	if in.SortKey != "" {
+		if _, err := rank.Between(in.SortKey, ""); err != nil {
+			return items.DTO{}, errInvalidSortKey()
+		}
+	}
+
+	var p plan
+	switch in.Actor.Kind {
+	case kindMember:
+		p, err = memberPlan(ctx, q, cur, from, to, in)
+	case kindRequester, kindSystem:
+		p, err = actionPlan(ctx, q, cur, from, to, in)
+	default:
+		err = fmt.Errorf("workflow: unknown actor kind %q", in.Actor.Kind)
+	}
+	if err != nil {
+		return items.DTO{}, err
+	}
+	if p.target.ID == cur.StatusID {
+		return s.reorder(ctx, tx, cur, in)
+	}
+	return s.transition(ctx, tx, cur, from, p, in)
+}
+
+// lockItem resolves the item's project with a plain read, then locks the
+// project row and the item row in that order. A deleted item is ErrNotFound.
+func lockItem(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) (dbq.WorkItem, error) {
+	pid, err := q.GetItemProjectID(ctx, itemID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return dbq.WorkItem{}, ErrNotFound
+	}
+	if err != nil {
+		return dbq.WorkItem{}, fmt.Errorf("workflow: item project: %w", err)
+	}
+	if _, err := q.LockProject(ctx, pid); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return dbq.WorkItem{}, ErrNotFound
+		}
+		return dbq.WorkItem{}, fmt.Errorf("workflow: lock project: %w", err)
+	}
+	row, err := q.LockItem(ctx, itemID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return dbq.WorkItem{}, ErrNotFound
+	}
+	if err != nil {
+		return dbq.WorkItem{}, fmt.Errorf("workflow: lock item: %w", err)
+	}
+	return row, nil
+}
+
+// reorder moves the item within its current column.
+func (s *Service) reorder(ctx context.Context, tx pgx.Tx, cur dbq.WorkItem, in MoveInput) (items.DTO, error) {
+	q := dbq.New(tx)
+	if in.SortKey == "" || in.SortKey == cur.SortKey {
+		return items.Load(ctx, q, cur.ID)
+	}
+	if err := q.SetItemSortKey(ctx, dbq.SetItemSortKeyParams{ID: cur.ID, SortKey: in.SortKey}); err != nil {
+		return items.DTO{}, fmt.Errorf("workflow: set sort key: %w", err)
+	}
+	item, err := items.Load(ctx, q, cur.ID)
+	if err != nil {
+		return items.DTO{}, err
+	}
+	if err := items.EmitItem(ctx, tx, item, events.ItemUpdated, in.Actor.UserID, in.ClientMutationID); err != nil {
+		return items.DTO{}, err
+	}
+	return item, nil
+}
+
+// transition changes the status according to p.
+func (s *Service) transition(ctx context.Context, tx pgx.Tx, cur dbq.WorkItem, from dbq.GetStatusRow, p plan, in MoveInput) (items.DTO, error) {
+	q := dbq.New(tx)
+	sortKey := in.SortKey
+	if sortKey == "" {
+		max, err := q.MaxItemSortKey(ctx, cur.ProjectID)
+		if err != nil {
+			return items.DTO{}, err
+		}
+		if sortKey, err = rank.After(max); err != nil {
+			return items.DTO{}, fmt.Errorf("workflow: next sort key: %w", err)
+		}
+	}
+	entering := p.target.Category == catAwaiting && from.Category != catAwaiting
+	leaving := from.Category == catAwaiting && p.target.Category != catAwaiting
+	var note *string
+	if entering {
+		note = p.note
+	}
+
+	switch {
+	case p.conf != nil:
+		n, err := q.ResolveConfirmation(ctx, dbq.ResolveConfirmationParams{ID: p.conf.ID, Status: p.resolve})
+		if err != nil {
+			return items.DTO{}, fmt.Errorf("workflow: resolve confirmation: %w", err)
+		}
+		if n == 0 { // cannot happen: the row is locked and was pending
+			return items.DTO{}, ErrStale
+		}
+	case leaving:
+		// Rules 3 and 4: a member takes the item out of awaiting; the
+		// requester page disables its buttons and no email is sent.
+		if err := q.CancelPendingConfirmations(ctx, cur.ID); err != nil {
+			return items.DTO{}, fmt.Errorf("workflow: cancel confirmation: %w", err)
+		}
+	}
+	if _, err := q.MoveItemStatus(ctx, dbq.MoveItemStatusParams{
+		ID: cur.ID, StatusID: p.target.ID, SortKey: sortKey, SetNote: entering, CompletionNote: note,
+	}); err != nil {
+		return items.DTO{}, fmt.Errorf("workflow: move item: %w", err)
+	}
+
+	label := in.Actor.Label
+	if in.Actor.Kind == kindSystem {
+		label = systemLabel
+	}
+	logAct := func(kind string, data any) error {
+		return items.LogActivity(ctx, tx, cur.ProjectID, &cur.ID, in.Actor.UserID, label, kind, data)
+	}
+	if err := logAct("status_changed", map[string]any{"from": statusRef(from), "to": statusRef(p.target)}); err != nil {
+		return items.DTO{}, err
+	}
+	if p.conf != nil {
+		if err := logAct(p.resolveActivity, p.activityData); err != nil {
+			return items.DTO{}, err
+		}
+	}
+	if p.closeReason != "" {
+		if err := logAct("closed_without_confirmation", map[string]any{"reason": p.closeReason}); err != nil {
+			return items.DTO{}, err
+		}
+	}
+	if entering {
+		// Rule 2: a new round with a fresh link.
+		if err := s.startRound(ctx, tx, cur.ID, note, in.Actor.UserID, label); err != nil {
+			return items.DTO{}, err
+		}
+	}
+	hasEmail := cur.RequesterEmail != nil && *cur.RequesterEmail != ""
+	notify := in.NotifyRequesterOnCancel == nil || *in.NotifyRequesterOnCancel
+	if p.target.Category == catCancelled && from.Category != catCancelled && hasEmail && notify {
+		// Rule 5. The dedupe key uses the new version, so load after the update.
+		item, err := items.Load(ctx, q, cur.ID)
+		if err != nil {
+			return items.DTO{}, err
+		}
+		if err := s.SendCancelled(ctx, tx, item); err != nil {
+			return items.DTO{}, err
+		}
+	}
+
+	// Task 12 hook point: the status_changed notification for followers
+	// (notify.Create) is added here, inside this transaction.
+
+	item, err := items.Load(ctx, q, cur.ID)
+	if err != nil {
+		return items.DTO{}, err
+	}
+	if err := items.EmitItem(ctx, tx, item, events.ItemUpdated, in.Actor.UserID, in.ClientMutationID); err != nil {
+		return items.DTO{}, err
+	}
+	return item, nil
+}
+
+func statusRef(s dbq.GetStatusRow) map[string]any {
+	return map[string]any{"id": s.ID, "name": s.Name, "category": s.Category}
+}

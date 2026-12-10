@@ -1,0 +1,577 @@
+package workflow_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"pmapp/internal/db"
+	"pmapp/internal/items"
+	"pmapp/internal/mail"
+	"pmapp/internal/rank"
+	"pmapp/internal/testutil"
+	"pmapp/internal/token"
+	"pmapp/internal/workflow"
+)
+
+var (
+	requester = items.Actor{Kind: "requester", Label: "Sari"}
+	system    = items.Actor{Kind: "system", Label: "Sistem"}
+)
+
+// awaiting creates an item with a requester and moves it to Done, which
+// routes it to Menunggu Konfirmasi.
+func (e *env) awaiting(extra string) items.DTO {
+	e.t.Helper()
+	it := e.create(`{"title":"Laporan","requester_email":"sari@kantor.id"` + extra + `}`)
+	d := e.mustMove(it.ID, e.status("done"), map[string]any{"completion_note": "Sudah diperbaiki"})
+	require.Equal(e.t, "awaiting_confirmation", e.category(d.StatusID))
+	return d
+}
+
+func (e *env) completionNote(id uuid.UUID) *string {
+	e.t.Helper()
+	var n *string
+	require.NoError(e.t, e.pool.QueryRow(context.Background(), `SELECT completion_note FROM work_items WHERE id=$1`, id).Scan(&n))
+	return n
+}
+
+// assertNoRawToken checks that raw never reaches events, activity or the DTO.
+func (e *env) assertNoRawToken(raw string, itemID uuid.UUID, bodies ...string) {
+	e.t.Helper()
+	for _, ev := range e.events() {
+		assert.NotContains(e.t, string(ev.Payload), raw, "event %s leaks the raw token", ev.Type)
+	}
+	assert.Equal(e.t, 0, e.count(`SELECT count(*) FROM activities WHERE item_id=$1 AND data::text LIKE '%'||$2||'%'`, itemID, raw))
+	dto, _ := json.Marshal(e.load(itemID))
+	assert.NotContains(e.t, string(dto), raw)
+	for _, b := range bodies {
+		assert.NotContains(e.t, b, raw)
+	}
+}
+
+func TestMoveToDoneWithRequesterGoesToAwaitingAndEmails(t *testing.T) {
+	e := newEnv(t)
+	it := e.create(`{"title":"Laporan","requester_name":"Sari","requester_email":"sari@kantor.id"}`)
+	rec, d := e.move(it.ID, e.status("done"), map[string]any{"completion_note": "  Sudah diperbaiki  "}, "X-Client-Mutation-Id", "m-1")
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+
+	assert.Equal(t, "awaiting_confirmation", e.category(d.StatusID))
+	assert.Equal(t, it.Version+1, d.Version)
+	require.NotNil(t, d.Requester)
+	require.NotNil(t, d.Requester.Confirmation)
+	conf := d.Requester.Confirmation
+	assert.Equal(t, "pending", conf.Status)
+	assert.Equal(t, int32(1), conf.Round)
+	require.NotNil(t, conf.Note)
+	assert.Equal(t, "Sudah diperbaiki", *conf.Note)
+	assert.WithinDuration(t, time.Now().Add(7*24*time.Hour), conf.ExpiresAt, time.Minute)
+	require.NotNil(t, e.completionNote(it.ID))
+	assert.Equal(t, "Sudah diperbaiki", *e.completionNote(it.ID))
+
+	ob := e.outbox(it.ID)
+	require.Len(t, ob, 1)
+	assert.Equal(t, "awaiting_confirmation", ob[0].Kind)
+	assert.Equal(t, "sari@kantor.id", ob[0].To)
+	assert.Equal(t, "confirmation:"+conf.ID.String()+":awaiting:sari@kantor.id", ob[0].DedupeKey)
+	require.NotNil(t, d.Requester.LastEmail)
+	assert.Equal(t, ob[0].ID, d.Requester.LastEmail.OutboxID)
+
+	// The email carries a fresh link whose hash is stored for the current email.
+	raw := rawToken(t, ob[0].Text)
+	assert.Contains(t, ob[0].HTML, baseURL+"/r/"+raw)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM requester_links WHERE item_id=$1 AND email='sari@kantor.id' AND token_hash=$2 AND revoked_at IS NULL`,
+		it.ID, token.Hash(raw)))
+	e.assertNoRawToken(raw, it.ID, rec.Body.String())
+
+	acts := e.activities(it.ID)
+	assert.Equal(t, []string{"created", "status_changed", "confirmation_sent"}, kinds(acts))
+	sc := findActivity(acts, "status_changed")
+	assert.Equal(t, "awaiting_confirmation", sc.Data["to"].(map[string]any)["category"])
+	assert.Equal(t, "unstarted", sc.Data["from"].(map[string]any)["category"])
+
+	upd := ofType(e.events(), "item.updated")
+	require.Len(t, upd, 1)
+	assert.Equal(t, d.Version, upd[0].Version)
+	assert.Equal(t, "m-1", upd[0].ClientMutationID)
+	var payload items.DTO
+	require.NoError(t, json.Unmarshal(upd[0].Payload, &payload))
+	assert.Equal(t, d.StatusID, payload.StatusID)
+	assert.Equal(t, ob[0].ID, payload.Requester.LastEmail.OutboxID, "event carries the queued email")
+}
+
+func TestMoveToDoneWithoutRequesterIsDone(t *testing.T) {
+	e := newEnv(t)
+	it := e.create(`{"title":"Tanpa pemohon"}`)
+	d := e.mustMove(it.ID, e.status("done"), nil)
+	assert.Equal(t, e.status("done"), d.StatusID)
+	assert.Nil(t, d.Requester)
+	assert.Empty(t, e.outbox(it.ID))
+	assert.Empty(t, e.confirmations(it.ID))
+	assert.Equal(t, []string{"created", "status_changed"}, kinds(e.activities(it.ID)))
+	assert.Greater(t, d.SortKey, it.SortKey, "a column change without sort_key appends after the max")
+}
+
+func TestMoveToAwaitingWithoutRequester422(t *testing.T) {
+	e := newEnv(t)
+	it := e.create(`{"title":"Tanpa pemohon"}`)
+	rec, _ := e.move(it.ID, e.status("awaiting_confirmation"), nil)
+	require.Equal(t, 422, rec.Code)
+	assert.Equal(t, "requester_required", errCode(t, rec))
+	assert.Contains(t, rec.Body.String(), "Isi email pemohon dulu")
+	assert.Equal(t, it.StatusID, e.load(it.ID).StatusID)
+	assert.Empty(t, ofType(e.events(), "item.updated"))
+}
+
+func TestCloseWithoutConfirmationRequiresReason(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaiting("")
+	for _, reason := range []string{"", "   \n "} {
+		rec, _ := e.move(d.ID, e.status("done"), map[string]any{"close_without_confirmation_reason": reason})
+		require.Equal(t, 422, rec.Code, rec.Body.String())
+		assert.Equal(t, "reason_required", errCode(t, rec))
+	}
+	assert.Equal(t, d.StatusID, e.load(d.ID).StatusID)
+}
+
+func TestCloseWithoutConfirmationCancelsPending(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaiting("")
+	// The reason closes to Done whatever column was dropped on.
+	got := e.mustMove(d.ID, e.status("started"), map[string]any{"close_without_confirmation_reason": "  Pemohon sudah konfirmasi lewat telepon "})
+	assert.Equal(t, e.status("done"), got.StatusID)
+	cs := e.confirmations(d.ID)
+	require.Len(t, cs, 1)
+	assert.Equal(t, "cancelled", cs[0].Status)
+	assert.Len(t, e.outbox(d.ID), 1, "no email on close without confirmation")
+	a := findActivity(e.activities(d.ID), "closed_without_confirmation")
+	require.NotNil(t, a)
+	assert.Equal(t, "Pemohon sudah konfirmasi lewat telepon", a.Data["reason"])
+	require.NotNil(t, a.ActorLabel)
+	assert.Equal(t, "Admin", *a.ActorLabel)
+}
+
+func TestAwaitingToDoneWithoutReason422(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaiting("")
+	rec, _ := e.move(d.ID, e.status("done"), nil)
+	require.Equal(t, 422, rec.Code)
+	assert.Equal(t, "confirmation_pending", errCode(t, rec))
+	assert.Contains(t, rec.Body.String(), "Tutup tanpa konfirmasi")
+	assert.Len(t, e.confirmations(d.ID), 1)
+	assert.Len(t, e.outbox(d.ID), 1)
+}
+
+func TestManualLeaveAwaitingCancelsConfirmationNoEmail(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaiting("")
+	got := e.mustMove(d.ID, e.status("started"), nil)
+	assert.Equal(t, e.status("started"), got.StatusID)
+	cs := e.confirmations(d.ID)
+	require.Len(t, cs, 1)
+	assert.Equal(t, "cancelled", cs[0].Status)
+	require.NotNil(t, got.Requester.Confirmation)
+	assert.Equal(t, "cancelled", got.Requester.Confirmation.Status)
+	assert.Len(t, e.outbox(d.ID), 1, "leaving awaiting sends no email")
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM requester_links WHERE item_id=$1 AND revoked_at IS NULL`, d.ID),
+		"the link stays valid for replies")
+}
+
+func TestCancelNotifiesRequesterByDefaultAndCanOptOut(t *testing.T) {
+	e := newEnv(t)
+	a := e.create(`{"title":"A","requester_name":"Sari","requester_email":"sari@kantor.id"}`)
+	b := e.create(`{"title":"B","requester_email":"budi@kantor.id"}`)
+	c := e.create(`{"title":"C"}`)
+
+	ga := e.mustMove(a.ID, e.status("cancelled"), nil)
+	ob := e.outbox(a.ID)
+	require.Len(t, ob, 1)
+	assert.Equal(t, "cancelled", ob[0].Kind)
+	assert.Equal(t, "sari@kantor.id", ob[0].To)
+	assert.Equal(t, "cancelled:"+a.ID.String()+":"+itoa(ga.Version), ob[0].DedupeKey)
+	assert.NotContains(t, ob[0].Text, "/r/", "a cancelled email carries no link")
+	assert.Equal(t, 0, e.count(`SELECT count(*) FROM requester_links WHERE item_id=$1`, a.ID))
+	assert.Equal(t, "cancelled", ga.Requester.LastEmail.Kind)
+
+	e.mustMove(b.ID, e.status("cancelled"), map[string]any{"notify_requester": false})
+	assert.Empty(t, e.outbox(b.ID))
+
+	e.mustMove(c.ID, e.status("cancelled"), nil)
+	assert.Empty(t, e.outbox(c.ID))
+
+	// From awaiting: the pending round is cancelled and the requester told.
+	d := e.awaiting("")
+	e.mustMove(d.ID, e.status("cancelled"), nil)
+	assert.Equal(t, "cancelled", e.confirmations(d.ID)[0].Status)
+	ob = e.outbox(d.ID)
+	require.Len(t, ob, 2)
+	assert.Equal(t, "cancelled", ob[1].Kind)
+}
+
+func itoa(v int64) string { return strconv.FormatInt(v, 10) }
+
+func TestSameStatusReorderNoRoundNoEmail(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaiting("")
+	before := len(e.events())
+
+	// Moving within the awaiting column is a reorder, not a new round.
+	key, err := rank.After(d.SortKey)
+	require.NoError(t, err)
+	got := e.mustMove(d.ID, e.status("awaiting_confirmation"), map[string]any{"sort_key": key})
+	assert.Equal(t, key, got.SortKey)
+	assert.Equal(t, d.Version+1, got.Version)
+	assert.Len(t, e.confirmations(d.ID), 1)
+	assert.Equal(t, "pending", e.confirmations(d.ID)[0].Status)
+	assert.Len(t, e.outbox(d.ID), 1)
+	assert.Equal(t, 1, countKind(e.activities(d.ID), "status_changed"))
+	evs := e.events()[before:]
+	require.Len(t, evs, 1)
+	assert.Equal(t, "item.updated", evs[0].Type)
+	assert.Equal(t, got.Version, evs[0].Version)
+
+	// Nothing changes: same DTO, no event.
+	again := e.mustMove(d.ID, e.status("awaiting_confirmation"), nil)
+	assert.Equal(t, got.Version, again.Version)
+	assert.Equal(t, key, again.SortKey)
+	assert.Len(t, e.events(), before+1)
+
+	// Plain column item: same-column reorder bumps without status_changed.
+	it := e.create(`{"title":"x"}`)
+	key2, err := rank.After(it.SortKey)
+	require.NoError(t, err)
+	r := e.mustMove(it.ID, it.StatusID, map[string]any{"sort_key": key2})
+	assert.Equal(t, it.Version+1, r.Version)
+	assert.Equal(t, 0, countKind(e.activities(it.ID), "status_changed"))
+}
+
+func countKind(acts []activity, kind string) int {
+	n := 0
+	for _, a := range acts {
+		if a.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+func TestReenterAwaitingCreatesNewRoundAndOldConfirmationStale(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaiting("")
+	round1 := d.Requester.Confirmation.ID
+	e.mustMove(d.ID, e.status("started"), nil)
+	again := e.mustMove(d.ID, e.status("done"), map[string]any{"completion_note": "Coba lagi"})
+	require.Equal(t, "awaiting_confirmation", e.category(again.StatusID))
+	round2 := again.Requester.Confirmation.ID
+	assert.NotEqual(t, round1, round2)
+	assert.Equal(t, int32(2), again.Requester.Confirmation.Round)
+
+	cs := e.confirmations(d.ID)
+	require.Len(t, cs, 2)
+	assert.Equal(t, "cancelled", cs[0].Status)
+	assert.Equal(t, "pending", cs[1].Status)
+	ob := e.outbox(d.ID)
+	require.Len(t, ob, 2)
+	assert.NotEqual(t, rawToken(t, ob[0].Text), rawToken(t, ob[1].Text), "every email mints a new link")
+	assert.Equal(t, 2, e.count(`SELECT count(*) FROM requester_links WHERE item_id=$1 AND revoked_at IS NULL`, d.ID),
+		"older links stay valid")
+
+	_, err := e.direct(workflow.MoveInput{ItemID: d.ID, ToStatusID: e.status("done"), Actor: requester, ExpectConfirmationID: &round1})
+	assert.ErrorIs(t, err, workflow.ErrStale)
+	assert.Equal(t, again.StatusID, e.load(d.ID).StatusID)
+
+	got, err := e.direct(workflow.MoveInput{ItemID: d.ID, ToStatusID: e.status("done"), Actor: requester, ExpectConfirmationID: &round2})
+	require.NoError(t, err)
+	assert.Equal(t, e.status("done"), got.StatusID)
+	assert.Equal(t, "confirmed", e.confirmations(d.ID)[1].Status)
+	a := findActivity(e.activities(d.ID), "confirmation_confirmed")
+	require.NotNil(t, a)
+	assert.Equal(t, "Sari", *a.ActorLabel)
+}
+
+func TestRequesterRejectReturnsToStartedOrUnstarted(t *testing.T) {
+	e := newEnv(t)
+	withAssignee := e.awaiting(`,"assignee_ids":["` + e.uid.String() + `"]`)
+	without := e.awaiting("")
+
+	for _, tc := range []struct {
+		item items.DTO
+		want string
+	}{{withAssignee, "started"}, {without, "unstarted"}} {
+		cid := tc.item.Requester.Confirmation.ID
+		// The requester path passes any started/unstarted status; Move applies the rule.
+		got, err := e.direct(workflow.MoveInput{ItemID: tc.item.ID, ToStatusID: e.status("unstarted"), Actor: requester, ExpectConfirmationID: &cid})
+		require.NoError(t, err)
+		assert.Equal(t, e.status(tc.want), got.StatusID, tc.want)
+		assert.Equal(t, "rejected", e.confirmations(tc.item.ID)[0].Status)
+		assert.Equal(t, tc.item.Version+1, got.Version)
+		acts := e.activities(tc.item.ID)
+		assert.Equal(t, "confirmation_rejected", acts[len(acts)-1].Kind)
+		assert.Len(t, e.outbox(tc.item.ID), 1, "a rejection sends no email")
+	}
+}
+
+func TestSystemExpireClosesAsDone(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaiting("")
+	cid := d.Requester.Confirmation.ID
+	got, err := e.direct(workflow.MoveInput{ItemID: d.ID, ToStatusID: e.status("done"), Actor: system, ExpectConfirmationID: &cid})
+	require.NoError(t, err)
+	assert.Equal(t, e.status("done"), got.StatusID)
+	assert.Equal(t, "expired", e.confirmations(d.ID)[0].Status)
+	a := findActivity(e.activities(d.ID), "confirmation_expired")
+	require.NotNil(t, a)
+	assert.Equal(t, "Sistem", *a.ActorLabel)
+	assert.Equal(t, "ditutup otomatis, tidak ada respons pemohon", a.Data["reason"])
+	upd := ofType(e.events(), "item.updated")
+	assert.Equal(t, got.Version, upd[len(upd)-1].Version)
+	assert.Nil(t, upd[len(upd)-1].ActorUserID)
+}
+
+func TestStaleRequesterActionReturnsErrStale(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaiting("")
+	cid := d.Requester.Confirmation.ID
+	in := workflow.MoveInput{ItemID: d.ID, ToStatusID: e.status("done"), Actor: requester, ExpectConfirmationID: &cid}
+	first, err := e.direct(in)
+	require.NoError(t, err)
+	evs := len(e.events())
+
+	_, err = e.direct(in)
+	assert.ErrorIs(t, err, workflow.ErrStale, "second confirm")
+	_, err = e.direct(workflow.MoveInput{ItemID: d.ID, ToStatusID: e.status("done"), Actor: system, ExpectConfirmationID: &cid})
+	assert.ErrorIs(t, err, workflow.ErrStale, "expire after confirm")
+	unknown := uuid.Must(uuid.NewV7())
+	_, err = e.direct(workflow.MoveInput{ItemID: d.ID, ToStatusID: e.status("done"), Actor: requester, ExpectConfirmationID: &unknown})
+	assert.ErrorIs(t, err, workflow.ErrStale, "unknown confirmation")
+
+	// A pending round of another item does not authorise this one.
+	other := e.awaiting("")
+	ocid := other.Requester.Confirmation.ID
+	_, err = e.direct(workflow.MoveInput{ItemID: d.ID, ToStatusID: e.status("done"), Actor: requester, ExpectConfirmationID: &ocid})
+	assert.ErrorIs(t, err, workflow.ErrStale, "confirmation of another item")
+	assert.Equal(t, "pending", e.confirmations(other.ID)[0].Status)
+
+	assert.Equal(t, first.Version, e.load(d.ID).Version)
+	for _, ev := range e.events()[evs:] {
+		assert.NotEqual(t, d.ID, ev.EntityID, "stale actions emit nothing for the item")
+	}
+}
+
+func TestMoveValidation(t *testing.T) {
+	e := newEnv(t)
+	it := e.create(`{"title":"x"}`)
+
+	rec := e.do("POST", "/api/projects", `{"name":"Lain","key":"OTH"}`, e.c)
+	require.Equal(t, 201, rec.Code)
+	var other project
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &other))
+	var foreign uuid.UUID
+	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT id FROM statuses WHERE project_id=$1 LIMIT 1`, other.ID).Scan(&foreign))
+
+	rec, _ = e.move(it.ID, foreign, nil)
+	require.Equal(t, 422, rec.Code)
+	assert.Equal(t, "invalid_status", errCode(t, rec))
+	rec, _ = e.move(it.ID, uuid.Must(uuid.NewV7()), nil)
+	assert.Equal(t, "invalid_status", errCode(t, rec))
+	rec = e.do("POST", "/api/items/"+it.ID.String()+"/move", `{}`, e.c)
+	assert.Equal(t, "invalid_status", errCode(t, rec))
+	rec, _ = e.move(it.ID, e.status("started"), map[string]any{"sort_key": "!!"})
+	require.Equal(t, 422, rec.Code)
+	assert.Equal(t, "invalid_sort_key", errCode(t, rec))
+
+	require.Equal(t, 204, e.do("DELETE", "/api/items/"+it.ID.String(), "", e.c).Code)
+	rec, _ = e.move(it.ID, e.status("started"), nil)
+	require.Equal(t, 404, rec.Code)
+	assert.Equal(t, "item_not_found", errCode(t, rec))
+	_, err := e.direct(workflow.MoveInput{ItemID: it.ID, ToStatusID: e.status("started"), Actor: items.Actor{UserID: &e.uid, Label: "Admin", Kind: "member"}})
+	assert.ErrorIs(t, err, workflow.ErrNotFound)
+
+	// A private project hides the item from non-members.
+	e.user("m@x.test", "Mia", "member")
+	mc := e.login("m@x.test")
+	rec = e.do("POST", "/api/projects", `{"name":"Rahasia","key":"SEC","is_private":true}`, e.c)
+	require.Equal(t, 201, rec.Code)
+	var sec project
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &sec))
+	rec = e.do("POST", "/api/projects/"+sec.ID.String()+"/items", `{"title":"rahasia"}`, e.c)
+	require.Equal(t, 201, rec.Code)
+	var hidden items.DTO
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &hidden))
+	rec = e.do("POST", "/api/items/"+hidden.ID.String()+"/move", `{"status_id":"`+hidden.StatusID.String()+`"}`, mc)
+	require.Equal(t, 404, rec.Code)
+	assert.Equal(t, "item_not_found", errCode(t, rec))
+}
+
+func TestRequesterEmailChangeOpensNewRoundWithNewLink(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaiting("")
+	oldRaw := rawToken(t, e.outbox(d.ID)[0].Text)
+
+	rec := e.do("PATCH", "/api/items/"+d.ID.String(), `{"requester_email":"Budi@Kantor.id"}`, e.c)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var got items.DTO
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+
+	cs := e.confirmations(d.ID)
+	require.Len(t, cs, 2)
+	assert.Equal(t, "cancelled", cs[0].Status)
+	assert.Equal(t, "pending", cs[1].Status)
+	require.NotNil(t, cs[1].Note)
+	assert.Equal(t, "Sudah diperbaiki", *cs[1].Note, "the new round keeps the note")
+	assert.Equal(t, cs[1].ID, got.Requester.Confirmation.ID)
+
+	ob := e.outbox(d.ID)
+	require.Len(t, ob, 2)
+	assert.Equal(t, "budi@kantor.id", ob[1].To)
+	assert.Equal(t, "awaiting_confirmation", ob[1].Kind)
+	assert.Equal(t, ob[1].ID, got.Requester.LastEmail.OutboxID)
+	newRaw := rawToken(t, ob[1].Text)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM requester_links WHERE token_hash=$1 AND revoked_at IS NOT NULL`, token.Hash(oldRaw)),
+		"old link revoked")
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM requester_links WHERE token_hash=$1 AND email='budi@kantor.id' AND revoked_at IS NULL`, token.Hash(newRaw)))
+	assert.Equal(t, 2, countKind(e.activities(d.ID), "confirmation_sent"))
+
+	upd := ofType(e.events(), "item.updated")
+	last := upd[len(upd)-1]
+	assert.Equal(t, got.Version, last.Version)
+	e.assertNoRawToken(newRaw, d.ID, rec.Body.String())
+	e.assertNoRawToken(oldRaw, d.ID)
+}
+
+func TestEmailStatusHookBumpsVersionAndLogsFailure(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaiting("")
+	sender := &testutil.FakeSender{}
+	w := mail.NewWorker(e.pool, sender, e.wf.EmailStatusHook())
+
+	n, err := w.RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	got := e.load(d.ID)
+	assert.Equal(t, d.Version+1, got.Version)
+	assert.Equal(t, "sent", got.Requester.LastEmail.Status)
+	upd := ofType(e.events(), "item.updated")
+	assert.Equal(t, got.Version, upd[len(upd)-1].Version)
+	var payload items.DTO
+	require.NoError(t, json.Unmarshal(upd[len(upd)-1].Payload, &payload))
+	assert.Equal(t, "sent", payload.Requester.LastEmail.Status)
+	assert.Equal(t, 0, countKind(e.activities(d.ID), "email_failed"))
+
+	// Last attempt fails: status failed, activity email_failed {kind,to}.
+	ob := e.outbox(d.ID)[0]
+	_, err = e.pool.Exec(context.Background(), `UPDATE email_outbox SET status='queued', attempts=7, next_attempt_at=now() WHERE id=$1`, ob.ID)
+	require.NoError(t, err)
+	sender.SetErr(errors.New("smtp down"))
+	_, err = w.RunOnce(context.Background())
+	require.NoError(t, err)
+	failed := e.load(d.ID)
+	assert.Equal(t, got.Version+1, failed.Version)
+	assert.Equal(t, "failed", failed.Requester.LastEmail.Status)
+	a := findActivity(e.activities(d.ID), "email_failed")
+	require.NotNil(t, a)
+	assert.Equal(t, "awaiting_confirmation", a.Data["kind"])
+	assert.Equal(t, "sari@kantor.id", a.Data["to"])
+
+	// Non-requester kinds, rows without an item and deleted items are ignored.
+	hook := e.wf.EmailStatusHook()
+	require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return hook(ctx, tx, uuid.Must(uuid.NewV7()), nil, "sent")
+	}))
+	require.Equal(t, 204, e.do("DELETE", "/api/items/"+d.ID.String(), "", e.c).Code)
+	require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return hook(ctx, tx, ob.ID, &d.ID, "failed")
+	}))
+	assert.Equal(t, 1, countKind(e.activities(d.ID), "email_failed"))
+}
+
+func TestResendRequeuesLatestFailed(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaiting("")
+	path := "/api/items/" + d.ID.String() + "/requester/resend"
+
+	rec := e.do("POST", path, "", e.c)
+	require.Equal(t, 409, rec.Code)
+	assert.Equal(t, "nothing_to_resend", errCode(t, rec))
+
+	ob := e.outbox(d.ID)[0]
+	_, err := e.pool.Exec(context.Background(), `UPDATE email_outbox SET status='failed', attempts=8, last_error='x' WHERE id=$1`, ob.ID)
+	require.NoError(t, err)
+	rec = e.do("POST", path, "", e.c, "X-Client-Mutation-Id", "m-9")
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var got items.DTO
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, d.Version+1, got.Version)
+	assert.Equal(t, "queued", got.Requester.LastEmail.Status)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE id=$1 AND status='queued' AND attempts=0`, ob.ID))
+	upd := ofType(e.events(), "item.updated")
+	assert.Equal(t, got.Version, upd[len(upd)-1].Version)
+	assert.Equal(t, "m-9", upd[len(upd)-1].ClientMutationID)
+
+	rec = e.do("POST", path, "", e.c)
+	assert.Equal(t, 409, rec.Code)
+}
+
+func TestConcurrentMovesConverge(t *testing.T) {
+	e := newEnv(t)
+	it := e.create(`{"title":"rebutan"}`)
+	targets := []uuid.UUID{e.status("started"), e.status("review")}
+	for round := 0; round < 5; round++ {
+		before := len(ofType(e.events(), "item.updated"))
+		var wg sync.WaitGroup
+		codes := make([]int, 2)
+		for i, to := range targets {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				rec, _ := e.move(it.ID, to, nil)
+				codes[i] = rec.Code
+			}()
+		}
+		wg.Wait()
+		assert.Equal(t, []int{200, 200}, codes)
+
+		upd := ofType(e.events(), "item.updated")[before:]
+		require.Len(t, upd, 2, "both moves emit")
+		assert.Less(t, upd[0].Version, upd[1].Version)
+		assert.Less(t, upd[0].Seq, upd[1].Seq)
+		var last items.DTO
+		require.NoError(t, json.Unmarshal(upd[1].Payload, &last))
+		final := e.load(it.ID)
+		assert.Equal(t, final.StatusID, last.StatusID, "DB state equals the last event")
+		assert.Equal(t, final.Version, last.Version)
+		assert.Equal(t, final.SortKey, last.SortKey)
+		// Reset to a third column so both moves change the status next round.
+		e.mustMove(it.ID, e.status("unstarted"), nil)
+	}
+}
+
+func TestSendDeveloperReplyMintsLinkWithoutRound(t *testing.T) {
+	e := newEnv(t)
+	it := e.create(`{"title":"Laporan","requester_name":"Sari","requester_email":"sari@kantor.id"}`)
+	commentID := uuid.Must(uuid.NewV7())
+	_, err := e.pool.Exec(context.Background(),
+		`INSERT INTO comments (id,item_id,kind,author_user_id,body_text,to_requester) VALUES ($1,$2,'member',$3,'Mohon kirim tangkapan layar',true)`,
+		commentID, it.ID, e.uid)
+	require.NoError(t, err)
+	require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return e.wf.SendDeveloperReply(ctx, tx, e.load(it.ID), commentID)
+	}))
+	ob := e.outbox(it.ID)
+	require.Len(t, ob, 1)
+	assert.Equal(t, "developer_reply", ob[0].Kind)
+	assert.Equal(t, "comment:"+commentID.String(), ob[0].DedupeKey)
+	assert.Contains(t, ob[0].Text, "Mohon kirim tangkapan layar")
+	raw := rawToken(t, ob[0].Text)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM requester_links WHERE item_id=$1 AND token_hash=$2 AND email='sari@kantor.id'`, it.ID, token.Hash(raw)))
+	assert.Empty(t, e.confirmations(it.ID), "no confirmation round needed")
+}

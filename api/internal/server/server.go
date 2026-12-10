@@ -16,6 +16,7 @@ import (
 	"pmapp/internal/members"
 	"pmapp/internal/projects"
 	"pmapp/internal/realtime"
+	"pmapp/internal/workflow"
 )
 
 // Deps carries the dependencies handlers need. It grows as later tasks add packages.
@@ -29,7 +30,7 @@ type Deps struct {
 	Dispatcher     *events.Dispatcher   // nil: events are stored but not pushed; main wires it
 	Broadcaster    projects.Broadcaster // nil: no-op; main wires the realtime hub
 	Hub            *realtime.Hub        // nil: GET /ws is not mounted
-	ItemHooks      items.Hooks          // nil funcs are skipped; main wires notify and workflow
+	ItemHooks      items.Hooks          // nil funcs are skipped; main wires notify. A nil OnRequesterEmailChanged gets the workflow hook.
 }
 
 func New(deps Deps) http.Handler {
@@ -48,7 +49,13 @@ func New(deps Deps) http.Handler {
 	}
 	membersH := members.NewHandlers(deps.Pool, sessions, renderer, deps.Disconnector, deps.BaseURL, deps.TrustedProxies)
 	projectsH := projects.NewHandlers(deps.Pool, sessions, deps.Dispatcher, deps.Broadcaster).WithItemLoader(items.LoadProjectAny)
-	itemsH := items.NewHandlers(deps.Pool, sessions, deps.Dispatcher, deps.ItemHooks)
+	wf := workflow.New(renderer, deps.BaseURL, deps.Dispatcher)
+	hooks := deps.ItemHooks
+	if hooks.OnRequesterEmailChanged == nil {
+		hooks.OnRequesterEmailChanged = wf.OnRequesterEmailChanged
+	}
+	itemsH := items.NewHandlers(deps.Pool, sessions, deps.Dispatcher, hooks)
+	workflowH := workflow.NewHandlers(deps.Pool, sessions, wf)
 	if deps.Hub != nil {
 		// Outside /api: the handler checks Origin itself, before the upgrade.
 		r.Method(http.MethodGet, "/ws", realtime.Handler(deps.Hub, sessions, deps.Pool, deps.BaseURL))
@@ -63,6 +70,7 @@ func New(deps Deps) http.Handler {
 		membersH.Mount(r)
 		projectsH.Mount(r)
 		itemsH.Mount(r)
+		workflowH.Mount(r)
 	})
 	return r
 }
