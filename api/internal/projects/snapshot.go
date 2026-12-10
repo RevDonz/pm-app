@@ -14,8 +14,12 @@ import (
 	"pmapp/internal/httpx"
 )
 
+// ItemLoader loads the project's items for the snapshot, inside the snapshot's
+// tx. The items package provides it (projects cannot import items).
+type ItemLoader func(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([]any, error)
+
 // Snapshot is what a board loads before applying realtime events. Items is
-// always an empty array until the items package fills it in.
+// filled by the ItemLoader, in the same tx as everything else.
 type Snapshot struct {
 	Project  Project  `json:"project"`
 	Statuses []Status `json:"statuses"`
@@ -27,7 +31,7 @@ type Snapshot struct {
 
 // LoadSnapshot reads the whole snapshot in one REPEATABLE READ transaction, so
 // seq matches the data. The private-project check runs in the same tx.
-func LoadSnapshot(ctx context.Context, pool *pgxpool.Pool, user auth.User, projectID uuid.UUID) (*Snapshot, *httpx.Error) {
+func LoadSnapshot(ctx context.Context, pool *pgxpool.Pool, user auth.User, projectID uuid.UUID, loadItems ItemLoader) (*Snapshot, *httpx.Error) {
 	var snap *Snapshot
 	err := db.WithTxIso(ctx, pool, pgx.RepeatableRead, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
@@ -54,7 +58,13 @@ func LoadSnapshot(ctx context.Context, pool *pgxpool.Pool, user auth.User, proje
 		if err != nil {
 			return err
 		}
-		s := &Snapshot{Project: toProject(p), Members: members, Items: []any{}, Seq: seq,
+		items := []any{}
+		if loadItems != nil {
+			if items, err = loadItems(ctx, q, projectID); err != nil {
+				return err
+			}
+		}
+		s := &Snapshot{Project: toProject(p), Members: members, Items: items, Seq: seq,
 			Statuses: make([]Status, len(sts)), Labels: make([]Label, len(lbs))}
 		for i, st := range sts {
 			s.Statuses[i] = Status{ID: st.ID, Name: st.Name, Category: st.Category, Position: st.Position, Color: st.Color}

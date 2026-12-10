@@ -1,0 +1,107 @@
+-- name: GetItemProjectID :one
+-- Plain read used to resolve the project before locking anything.
+SELECT project_id FROM work_items WHERE id = $1 AND deleted_at IS NULL;
+
+-- name: LockItem :one
+SELECT * FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
+
+-- name: GetItem :one
+SELECT * FROM work_items WHERE id = $1 AND deleted_at IS NULL;
+
+-- name: ListProjectItems :many
+SELECT * FROM work_items WHERE project_id = $1 AND deleted_at IS NULL ORDER BY sort_key, id;
+
+-- name: GetProjectKey :one
+SELECT key FROM projects WHERE id = $1;
+
+-- name: NextItemNumber :one
+UPDATE projects SET item_seq = item_seq + 1 WHERE id = $1 RETURNING item_seq, key;
+
+-- name: MaxItemSortKey :one
+SELECT COALESCE(max(sort_key), '')::text AS sort_key FROM work_items WHERE project_id = $1 AND deleted_at IS NULL;
+
+-- name: InsertItem :exec
+INSERT INTO work_items (id, project_id, number, type, title, description, description_text, status_id,
+                        priority, sort_key, due_date, created_by, requester_name, requester_email)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14);
+
+-- name: UpdateItemFields :exec
+UPDATE work_items SET
+    title = $2, type = $3, priority = $4, due_date = $5,
+    description = $6, description_text = $7,
+    requester_name = $8, requester_email = $9,
+    bug_severity = $10, bug_app_version = $11, bug_environment = $12, bug_steps = $13,
+    version = version + 1, updated_at = now()
+WHERE id = $1;
+
+-- name: SoftDeleteItem :one
+UPDATE work_items SET deleted_at = now(), version = version + 1, updated_at = now()
+WHERE id = $1 RETURNING version;
+
+-- name: GetStatusInfo :one
+SELECT project_id, category FROM statuses WHERE id = $1;
+
+-- name: InsertItemAssignee :exec
+INSERT INTO work_item_assignees (item_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;
+
+-- name: DeleteItemAssignees :exec
+DELETE FROM work_item_assignees WHERE item_id = $1 AND user_id = ANY(sqlc.arg(user_ids)::uuid[]);
+
+-- name: InsertItemLabel :exec
+INSERT INTO work_item_labels (item_id, label_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;
+
+-- name: DeleteItemLabels :exec
+DELETE FROM work_item_labels WHERE item_id = $1 AND label_id = ANY(sqlc.arg(label_ids)::uuid[]);
+
+-- name: InsertItemFollower :exec
+INSERT INTO work_item_followers (item_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;
+
+-- name: ListItemAssignees :many
+SELECT item_id, user_id FROM work_item_assignees
+WHERE item_id = ANY(sqlc.arg(item_ids)::uuid[]) ORDER BY item_id, user_id;
+
+-- name: ListItemLabels :many
+SELECT l.item_id, l.label_id FROM work_item_labels l
+WHERE l.item_id = ANY(sqlc.arg(item_ids)::uuid[]) ORDER BY l.item_id, l.label_id;
+
+-- name: ListLatestConfirmations :many
+SELECT DISTINCT ON (item_id) id, item_id, round, status, expires_at, note
+FROM confirmations
+WHERE item_id = ANY(sqlc.arg(item_ids)::uuid[])
+ORDER BY item_id, round DESC;
+
+-- name: ListLastRequesterEmails :many
+-- updated_at is sent_at once sent, else the row's created_at (stable across retries).
+SELECT DISTINCT ON (item_id) item_id, id AS outbox_id, kind, status,
+       COALESCE(sent_at, created_at)::timestamptz AS updated_at
+FROM email_outbox
+WHERE item_id = ANY(sqlc.arg(item_ids)::uuid[])
+  AND kind IN ('awaiting_confirmation', 'developer_reply', 'cancelled')
+ORDER BY item_id, created_at DESC, id DESC;
+
+-- name: ValidAssignees :many
+SELECT u.id FROM users u JOIN projects p ON p.id = sqlc.arg(project_id)
+WHERE u.id = ANY(sqlc.arg(user_ids)::uuid[]) AND u.deactivated_at IS NULL
+  AND (NOT p.is_private
+       OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = u.id));
+
+-- name: LabelsInProject :many
+SELECT id, name FROM labels WHERE project_id = sqlc.arg(project_id) AND id = ANY(sqlc.arg(label_ids)::uuid[]);
+
+-- name: RevokeRequesterLinks :exec
+UPDATE requester_links SET revoked_at = now() WHERE item_id = $1 AND revoked_at IS NULL;
+
+-- name: InsertActivity :one
+INSERT INTO activities (id, project_id, item_id, actor_user_id, actor_label, kind, data)
+VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING created_at;
+
+-- name: ListItemActivity :many
+-- The last 200 rows, oldest first.
+SELECT id, item_id, actor_user_id, actor_label, kind, data, created_at FROM (
+    SELECT a.id, a.item_id, a.actor_user_id, a.actor_label, a.kind, a.data, a.created_at
+    FROM activities a WHERE a.item_id = $1
+    ORDER BY a.created_at DESC, a.id DESC LIMIT 200
+) t ORDER BY created_at, id;
+
+-- name: GetUserName :one
+SELECT name FROM users WHERE id = $1;

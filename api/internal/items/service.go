@@ -1,0 +1,512 @@
+package items
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"pmapp/internal/auth"
+	"pmapp/internal/db/dbq"
+	"pmapp/internal/events"
+	"pmapp/internal/httpx"
+	"pmapp/internal/projects"
+	"pmapp/internal/rank"
+	"pmapp/internal/richtext"
+)
+
+// InsertInput is the input of Insert, the single insert path shared by the
+// create handler and the Trello importer.
+type InsertInput struct {
+	ProjectID        uuid.UUID
+	Type, Title      string
+	StatusID         *uuid.UUID
+	Priority         string
+	AssigneeIDs      []uuid.UUID
+	LabelIDs         []uuid.UUID
+	DueDate          *time.Time
+	Description      json.RawMessage
+	RequesterName    string
+	RequesterEmail   string
+	SortKey          string
+	CreatedBy        uuid.UUID
+	Imported         bool   // activity "imported", and no activity.created event
+	SkipEvent        bool   // do not emit item.created
+	ClientMutationID string // echoed in item.created
+}
+
+// Insert creates an item. The caller's tx must have started with
+// projects.RequireWrite (the project row lock serialises number allocation and
+// sort keys). It allocates the number, applies defaults, adds the creator and
+// assignees as followers, logs activity and emits item.created. Input values
+// are assumed validated by the caller, except that the requester email is
+// normalized and a default status, priority, type and sort key are filled in.
+func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
+	q := dbq.New(tx)
+	email, err := NormalizeRequesterEmail(in.RequesterEmail)
+	if err != nil {
+		return DTO{}, err
+	}
+	if in.Type == "" {
+		in.Type = "task"
+	}
+	if in.Priority == "" {
+		in.Priority = "none"
+	}
+	statusID := in.StatusID
+	if statusID == nil {
+		st, err := projects.StatusByCategory(ctx, q, in.ProjectID, "unstarted")
+		if err != nil {
+			return DTO{}, fmt.Errorf("items: default status: %w", err)
+		}
+		statusID = &st.ID
+	}
+	sortKey := in.SortKey
+	if sortKey == "" {
+		max, err := q.MaxItemSortKey(ctx, in.ProjectID)
+		if err != nil {
+			return DTO{}, err
+		}
+		if sortKey, err = rank.After(max); err != nil {
+			return DTO{}, fmt.Errorf("items: next sort key: %w", err)
+		}
+	}
+	var desc []byte
+	var descText string
+	if len(in.Description) > 0 {
+		if err := richtext.ValidateDoc(in.Description); err != nil {
+			return DTO{}, errInvalidDescription()
+		}
+		desc, descText = in.Description, richtext.PlainText(in.Description)
+	}
+	var name *string
+	var emailPtr *string
+	if email != "" {
+		n := in.RequesterName
+		if n == "" {
+			n = localPart(email)
+		}
+		name, emailPtr = &n, &email
+	}
+	num, err := q.NextItemNumber(ctx, in.ProjectID)
+	if err != nil {
+		return DTO{}, fmt.Errorf("items: next number: %w", err)
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return DTO{}, err
+	}
+	if err := q.InsertItem(ctx, dbq.InsertItemParams{
+		ID: id, ProjectID: in.ProjectID, Number: int32(num.ItemSeq), Type: in.Type, Title: in.Title,
+		Description: desc, DescriptionText: descText, StatusID: *statusID, Priority: in.Priority, SortKey: sortKey,
+		DueDate: dateOf(in.DueDate), CreatedBy: in.CreatedBy, RequesterName: name, RequesterEmail: emailPtr,
+	}); err != nil {
+		return DTO{}, fmt.Errorf("items: insert: %w", err)
+	}
+	assignees, _ := dedupeIDs(in.AssigneeIDs, "", "")
+	for _, uid := range assignees {
+		if err := q.InsertItemAssignee(ctx, dbq.InsertItemAssigneeParams{ItemID: id, UserID: uid}); err != nil {
+			return DTO{}, err
+		}
+	}
+	labels, _ := dedupeIDs(in.LabelIDs, "", "")
+	for _, lid := range labels {
+		if err := q.InsertItemLabel(ctx, dbq.InsertItemLabelParams{ItemID: id, LabelID: lid}); err != nil {
+			return DTO{}, err
+		}
+	}
+	for _, uid := range append([]uuid.UUID{in.CreatedBy}, assignees...) {
+		if err := Follow(ctx, tx, id, uid); err != nil {
+			return DTO{}, err
+		}
+	}
+	item, err := Load(ctx, q, id)
+	if err != nil {
+		return DTO{}, err
+	}
+	if !in.SkipEvent {
+		if err := EmitItem(ctx, tx, item, events.ItemCreated, &in.CreatedBy, in.ClientMutationID); err != nil {
+			return DTO{}, err
+		}
+	}
+	label, err := q.GetUserName(ctx, in.CreatedBy)
+	if err != nil {
+		return DTO{}, err
+	}
+	kind := "created"
+	if in.Imported {
+		kind = "imported"
+	}
+	if err := logActivity(ctx, tx, in.ProjectID, &id, &in.CreatedBy, label, kind, nil, !in.Imported); err != nil {
+		return DTO{}, err
+	}
+	return item, nil
+}
+
+func errInvalidDescription() *httpx.Error {
+	return unprocessable("invalid_description", "Deskripsi tidak valid")
+}
+
+// Opt is a JSON field that distinguishes absent from null.
+type Opt[T any] struct {
+	Set bool
+	Val *T // nil when the JSON value was null
+}
+
+func (o *Opt[T]) UnmarshalJSON(b []byte) error {
+	o.Set = true
+	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
+		o.Val = nil
+		return nil
+	}
+	var v T
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	o.Val = &v
+	return nil
+}
+
+// patchReq is the PATCH /api/items/{id} body. Status changes are rejected
+// (use_move) by the handler before any DB work.
+type patchReq struct {
+	Title           *string              `json:"title"`
+	Type            *string              `json:"type"`
+	Priority        *string              `json:"priority"`
+	DueDate         Opt[string]          `json:"due_date"`
+	AssigneeIDs     *[]uuid.UUID         `json:"assignee_ids"`
+	LabelIDs        *[]uuid.UUID         `json:"label_ids"`
+	Description     Opt[json.RawMessage] `json:"description"`
+	ExpectedVersion *int64               `json:"expected_version"`
+	RequesterName   Opt[string]          `json:"requester_name"`
+	RequesterEmail  Opt[string]          `json:"requester_email"`
+	Bug             Opt[bugInput]        `json:"bug"`
+	StatusID        json.RawMessage      `json:"status_id"`
+}
+
+// versionConflict carries the current DTO for the 409 body.
+type versionConflict struct{ item DTO }
+
+func (versionConflict) Error() string { return "items: version conflict" }
+
+func sameJSON(a, b []byte) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return len(a) == len(b)
+	}
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
+}
+
+func ptrEq(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func strOr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+// applyPatch applies req to the locked row cur. The tx must have started with
+// RequireWrite and cur must come from LockItem. It returns the current DTO
+// unchanged (no version bump, no event) when nothing differs.
+func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur dbq.WorkItem, req patchReq, cmid string) (DTO, error) {
+	q := dbq.New(tx)
+	if req.Description.Set {
+		if req.ExpectedVersion == nil {
+			return DTO{}, unprocessable("expected_version_required", "expected_version wajib saat mengubah deskripsi")
+		}
+		if *req.ExpectedVersion != cur.Version {
+			current, err := Load(ctx, q, cur.ID)
+			if err != nil {
+				return DTO{}, err
+			}
+			return DTO{}, versionConflict{item: current}
+		}
+	}
+
+	next := cur
+	var acts []activityEntry
+	log := func(kind string, data any) { acts = append(acts, activityEntry{kind, data}) }
+
+	if req.Title != nil {
+		t, e := normalizeTitle(*req.Title)
+		if e != nil {
+			return DTO{}, e
+		}
+		if t != cur.Title {
+			next.Title = t
+			log("title_changed", map[string]any{"from": cur.Title, "to": t})
+		}
+	}
+	if req.Type != nil {
+		if e := validType(*req.Type); e != nil {
+			return DTO{}, e
+		}
+		if *req.Type != cur.Type {
+			next.Type = *req.Type
+			log("type_changed", map[string]any{"from": cur.Type, "to": *req.Type})
+		}
+	}
+	if req.Priority != nil {
+		if e := validPriority(*req.Priority); e != nil {
+			return DTO{}, e
+		}
+		if *req.Priority != cur.Priority {
+			next.Priority = *req.Priority
+			log("priority_changed", map[string]any{"from": cur.Priority, "to": *req.Priority})
+		}
+	}
+	if req.DueDate.Set {
+		oldDue, newDue := (*string)(nil), (*string)(nil)
+		if cur.DueDate.Valid {
+			s := cur.DueDate.Time.Format(time.DateOnly)
+			oldDue = &s
+		}
+		next.DueDate = dateOf(nil)
+		if req.DueDate.Val != nil {
+			t, e := parseDueDate(*req.DueDate.Val)
+			if e != nil {
+				return DTO{}, e
+			}
+			next.DueDate = dateOf(t)
+			s := t.Format(time.DateOnly)
+			newDue = &s
+		}
+		if !ptrEq(oldDue, newDue) {
+			log("due_changed", map[string]any{"from": oldDue, "to": newDue})
+		}
+	}
+	if req.Description.Set {
+		if req.Description.Val == nil {
+			next.Description, next.DescriptionText = nil, ""
+		} else {
+			if err := richtext.ValidateDoc(*req.Description.Val); err != nil {
+				return DTO{}, errInvalidDescription()
+			}
+			if !sameJSON(cur.Description, *req.Description.Val) {
+				next.Description = *req.Description.Val
+				next.DescriptionText = richtext.PlainText(*req.Description.Val)
+			}
+		}
+	}
+	if req.Bug.Set {
+		nb := &Bug{}
+		if req.Bug.Val != nil {
+			var e *httpx.Error
+			if nb, e = req.Bug.Val.normalize(); e != nil {
+				return DTO{}, e
+			}
+		}
+		next.BugSeverity, next.BugAppVersion, next.BugEnvironment, next.BugSteps = nb.Severity, nb.AppVersion, nb.Environment, nb.Steps
+	}
+
+	// Requester.
+	oldEmail, oldName := strOr(cur.RequesterEmail), strOr(cur.RequesterName)
+	newEmail, newName := oldEmail, oldName
+	if req.RequesterEmail.Set {
+		newEmail = ""
+		if req.RequesterEmail.Val != nil {
+			n, err := NormalizeRequesterEmail(*req.RequesterEmail.Val)
+			if err != nil {
+				return DTO{}, err
+			}
+			newEmail = n
+		}
+	}
+	if req.RequesterName.Set {
+		newName = ""
+		if req.RequesterName.Val != nil {
+			n, e := normalizeRequesterName(*req.RequesterName.Val)
+			if e != nil {
+				return DTO{}, e
+			}
+			newName = n
+		}
+	}
+	st, err := q.GetStatusInfo(ctx, cur.StatusID)
+	if err != nil {
+		return DTO{}, err
+	}
+	if newEmail == "" && oldEmail != "" && st.Category == "awaiting_confirmation" {
+		return DTO{}, unprocessable("requester_required", "Item sedang menunggu konfirmasi pemohon. Pindahkan dulu ke kolom lain.")
+	}
+	if newEmail == "" {
+		newName = ""
+	} else if newName == "" {
+		newName = localPart(newEmail)
+	}
+	emailChanged := newEmail != oldEmail
+	if emailChanged || newName != oldName {
+		next.RequesterEmail, next.RequesterName = nil, nil
+		if newEmail != "" {
+			next.RequesterEmail, next.RequesterName = &newEmail, &newName
+		}
+		log("requester_changed", map[string]any{
+			"from": map[string]string{"name": oldName, "email": oldEmail},
+			"to":   map[string]string{"name": newName, "email": newEmail},
+		})
+	}
+
+	// Relations.
+	var addedAssignees, removedAssignees []uuid.UUID
+	if req.AssigneeIDs != nil {
+		want, e := dedupeIDs(*req.AssigneeIDs, "invalid_assignee", "Penerima tugas tidak valid")
+		if e != nil {
+			return DTO{}, e
+		}
+		if len(want) > 0 {
+			ok, err := q.ValidAssignees(ctx, dbq.ValidAssigneesParams{ProjectID: cur.ProjectID, UserIds: want})
+			if err != nil {
+				return DTO{}, err
+			}
+			if len(ok) != len(want) {
+				return DTO{}, unprocessable("invalid_assignee", "Penerima tugas tidak valid")
+			}
+		}
+		have, err := q.ListItemAssignees(ctx, []uuid.UUID{cur.ID})
+		if err != nil {
+			return DTO{}, err
+		}
+		haveIDs := make([]uuid.UUID, len(have))
+		for i, a := range have {
+			haveIDs[i] = a.UserID
+		}
+		addedAssignees, removedAssignees = diffIDs(haveIDs, want)
+	}
+	var addedLabels, removedLabels []uuid.UUID
+	labelNames := map[uuid.UUID]string{}
+	if req.LabelIDs != nil {
+		want, e := dedupeIDs(*req.LabelIDs, "invalid_label", "Label tidak valid")
+		if e != nil {
+			return DTO{}, e
+		}
+		if len(want) > 0 {
+			rows, err := q.LabelsInProject(ctx, dbq.LabelsInProjectParams{ProjectID: cur.ProjectID, LabelIds: want})
+			if err != nil {
+				return DTO{}, err
+			}
+			if len(rows) != len(want) {
+				return DTO{}, unprocessable("invalid_label", "Label tidak valid")
+			}
+			for _, r := range rows {
+				labelNames[r.ID] = r.Name
+			}
+		}
+		have, err := q.ListItemLabels(ctx, []uuid.UUID{cur.ID})
+		if err != nil {
+			return DTO{}, err
+		}
+		haveIDs := make([]uuid.UUID, len(have))
+		for i, l := range have {
+			haveIDs[i] = l.LabelID
+		}
+		addedLabels, removedLabels = diffIDs(haveIDs, want)
+		if len(removedLabels) > 0 {
+			// Names of removed labels for the activity text.
+			rows, err := q.LabelsInProject(ctx, dbq.LabelsInProjectParams{ProjectID: cur.ProjectID, LabelIds: removedLabels})
+			if err != nil {
+				return DTO{}, err
+			}
+			for _, r := range rows {
+				labelNames[r.ID] = r.Name
+			}
+		}
+	}
+
+	rowChanged := next.Title != cur.Title || next.Type != cur.Type || next.Priority != cur.Priority ||
+		next.DueDate.Valid != cur.DueDate.Valid || !next.DueDate.Time.Equal(cur.DueDate.Time) || !bytes.Equal(next.Description, cur.Description) ||
+		!ptrEq(next.RequesterEmail, cur.RequesterEmail) || !ptrEq(next.RequesterName, cur.RequesterName) ||
+		!ptrEq(next.BugSeverity, cur.BugSeverity) || !ptrEq(next.BugAppVersion, cur.BugAppVersion) ||
+		!ptrEq(next.BugEnvironment, cur.BugEnvironment) || !ptrEq(next.BugSteps, cur.BugSteps)
+	if !rowChanged && len(addedAssignees)+len(removedAssignees)+len(addedLabels)+len(removedLabels) == 0 {
+		return Load(ctx, q, cur.ID)
+	}
+
+	if err := q.UpdateItemFields(ctx, dbq.UpdateItemFieldsParams{
+		ID: cur.ID, Title: next.Title, Type: next.Type, Priority: next.Priority, DueDate: next.DueDate,
+		Description: next.Description, DescriptionText: next.DescriptionText,
+		RequesterName: next.RequesterName, RequesterEmail: next.RequesterEmail,
+		BugSeverity: next.BugSeverity, BugAppVersion: next.BugAppVersion, BugEnvironment: next.BugEnvironment, BugSteps: next.BugSteps,
+	}); err != nil {
+		return DTO{}, err
+	}
+	if len(removedAssignees) > 0 {
+		if err := q.DeleteItemAssignees(ctx, dbq.DeleteItemAssigneesParams{ItemID: cur.ID, UserIds: removedAssignees}); err != nil {
+			return DTO{}, err
+		}
+	}
+	for _, uid := range addedAssignees {
+		if err := q.InsertItemAssignee(ctx, dbq.InsertItemAssigneeParams{ItemID: cur.ID, UserID: uid}); err != nil {
+			return DTO{}, err
+		}
+		if err := Follow(ctx, tx, cur.ID, uid); err != nil {
+			return DTO{}, err
+		}
+		log("assignee_added", map[string]any{"user_id": uid})
+	}
+	for _, uid := range removedAssignees {
+		log("assignee_removed", map[string]any{"user_id": uid})
+	}
+	if len(removedLabels) > 0 {
+		if err := q.DeleteItemLabels(ctx, dbq.DeleteItemLabelsParams{ItemID: cur.ID, LabelIds: removedLabels}); err != nil {
+			return DTO{}, err
+		}
+	}
+	for _, lid := range addedLabels {
+		if err := q.InsertItemLabel(ctx, dbq.InsertItemLabelParams{ItemID: cur.ID, LabelID: lid}); err != nil {
+			return DTO{}, err
+		}
+		log("label_added", map[string]any{"label_id": lid, "name": labelNames[lid]})
+	}
+	for _, lid := range removedLabels {
+		log("label_removed", map[string]any{"label_id": lid, "name": labelNames[lid]})
+	}
+	if emailChanged {
+		if err := q.RevokeRequesterLinks(ctx, cur.ID); err != nil {
+			return DTO{}, err
+		}
+	}
+	actorID := user.ID
+	for _, a := range acts {
+		if err := LogActivity(ctx, tx, cur.ProjectID, &cur.ID, &actorID, user.Name, a.kind, a.data); err != nil {
+			return DTO{}, err
+		}
+	}
+	item, err := Load(ctx, q, cur.ID)
+	if err != nil {
+		return DTO{}, err
+	}
+	actor := Actor{UserID: &actorID, Label: user.Name, Kind: "member"}
+	if len(addedAssignees) > 0 && h.hooks.OnAssigned != nil {
+		if err := h.hooks.OnAssigned(ctx, tx, item, addedAssignees, actor); err != nil {
+			return DTO{}, err
+		}
+	}
+	if emailChanged && newEmail != "" && st.Category == "awaiting_confirmation" && h.hooks.OnRequesterEmailChanged != nil {
+		if err := h.hooks.OnRequesterEmailChanged(ctx, tx, item); err != nil {
+			return DTO{}, err
+		}
+	}
+	if err := EmitItem(ctx, tx, item, events.ItemUpdated, &actorID, cmid); err != nil {
+		return DTO{}, err
+	}
+	return item, nil
+}
+
+type activityEntry struct {
+	kind string
+	data any
+}

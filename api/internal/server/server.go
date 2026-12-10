@@ -11,6 +11,7 @@ import (
 	"pmapp/internal/auth"
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
+	"pmapp/internal/items"
 	"pmapp/internal/mail"
 	"pmapp/internal/members"
 	"pmapp/internal/projects"
@@ -28,6 +29,7 @@ type Deps struct {
 	Dispatcher     *events.Dispatcher   // nil: events are stored but not pushed; main wires it
 	Broadcaster    projects.Broadcaster // nil: no-op; main wires the realtime hub
 	Hub            *realtime.Hub        // nil: GET /ws is not mounted
+	ItemHooks      items.Hooks          // nil funcs are skipped; main wires notify and workflow
 }
 
 func New(deps Deps) http.Handler {
@@ -45,7 +47,8 @@ func New(deps Deps) http.Handler {
 		renderer = mail.NewRenderer("pm-app", deps.BaseURL)
 	}
 	membersH := members.NewHandlers(deps.Pool, sessions, renderer, deps.Disconnector, deps.BaseURL, deps.TrustedProxies)
-	projectsH := projects.NewHandlers(deps.Pool, sessions, deps.Dispatcher, deps.Broadcaster)
+	projectsH := projects.NewHandlers(deps.Pool, sessions, deps.Dispatcher, deps.Broadcaster).WithItemLoader(items.LoadProjectAny)
+	itemsH := items.NewHandlers(deps.Pool, sessions, deps.Dispatcher, deps.ItemHooks)
 	if deps.Hub != nil {
 		// Outside /api: the handler checks Origin itself, before the upgrade.
 		r.Method(http.MethodGet, "/ws", realtime.Handler(deps.Hub, sessions, deps.Pool, deps.BaseURL))
@@ -59,6 +62,7 @@ func New(deps Deps) http.Handler {
 		authH.Mount(r)
 		membersH.Mount(r)
 		projectsH.Mount(r)
+		itemsH.Mount(r)
 	})
 	return r
 }

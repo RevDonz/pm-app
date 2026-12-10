@@ -1,0 +1,122 @@
+// Package richtext validates TipTap/ProseMirror JSON documents and derives a
+// plain-text copy for emails and search. Item descriptions and comments share it.
+package richtext
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+)
+
+// MaxDocBytes is the largest accepted document.
+const MaxDocBytes = 256 << 10
+
+// maxDepth bounds recursion in PlainText on hostile, deeply nested documents.
+const maxDepth = 64
+
+var (
+	// ErrInvalid is returned by ValidateDoc for anything that is not a usable doc.
+	ErrInvalid = errors.New("richtext: invalid document")
+)
+
+type node struct {
+	Type    string          `json:"type"`
+	Text    string          `json:"text"`
+	Attrs   map[string]any  `json:"attrs"`
+	Content json.RawMessage `json:"content"`
+}
+
+// ValidateDoc checks that raw is a JSON object with "type":"doc" and at most
+// MaxDocBytes bytes. A non-array "content" is rejected.
+func ValidateDoc(raw json.RawMessage) error {
+	if len(raw) == 0 || len(raw) > MaxDocBytes {
+		return ErrInvalid
+	}
+	var n node
+	if err := json.Unmarshal(raw, &n); err != nil || n.Type != "doc" {
+		return ErrInvalid
+	}
+	if len(n.Content) > 0 && string(n.Content) != "null" {
+		var kids []json.RawMessage
+		if err := json.Unmarshal(n.Content, &kids); err != nil {
+			return ErrInvalid
+		}
+	}
+	return nil
+}
+
+// PlainText flattens a TipTap document to text. Text blocks (paragraphs,
+// headings, list items, ...) are separated by blank lines, hard breaks become
+// newlines and mention nodes render as "@label". Invalid input yields "".
+func PlainText(raw json.RawMessage) string {
+	var n node
+	if len(raw) == 0 || json.Unmarshal(raw, &n) != nil {
+		return ""
+	}
+	return strings.Join(blocks(n, 0), "\n\n")
+}
+
+func children(n node) []node {
+	if len(n.Content) == 0 {
+		return nil
+	}
+	var kids []node
+	if json.Unmarshal(n.Content, &kids) != nil {
+		return nil
+	}
+	return kids
+}
+
+func isInline(t string) bool { return t == "text" || t == "hardBreak" || t == "mention" }
+
+func inlineText(n node) string {
+	switch n.Type {
+	case "text":
+		return n.Text
+	case "hardBreak":
+		return "\n"
+	case "mention":
+		for _, k := range []string{"label", "id"} {
+			if s, ok := n.Attrs[k].(string); ok && s != "" {
+				return "@" + s
+			}
+		}
+		return "@"
+	}
+	return ""
+}
+
+func blocks(n node, depth int) []string {
+	if depth > maxDepth {
+		return nil
+	}
+	kids := children(n)
+	hasInline := false
+	for _, k := range kids {
+		if isInline(k.Type) {
+			hasInline = true
+			break
+		}
+	}
+	if hasInline {
+		var b strings.Builder
+		for _, k := range kids {
+			if isInline(k.Type) {
+				b.WriteString(inlineText(k))
+			} else {
+				for _, s := range blocks(k, depth+1) {
+					b.WriteString(s)
+				}
+			}
+		}
+		if s := strings.TrimSpace(b.String()); s != "" {
+			return []string{s}
+		}
+		return nil
+	}
+	var out []string
+	for _, k := range kids {
+		out = append(out, blocks(k, depth+1)...)
+	}
+	return out
+}

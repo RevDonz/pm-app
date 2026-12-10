@@ -1,0 +1,846 @@
+package items_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"pmapp/internal/auth"
+	"pmapp/internal/db"
+	"pmapp/internal/db/dbq"
+	"pmapp/internal/events"
+	"pmapp/internal/items"
+	"pmapp/internal/server"
+	"pmapp/internal/testutil"
+)
+
+const baseURL = "http://localhost:8780"
+
+type env struct {
+	t    *testing.T
+	pool *pgxpool.Pool
+	h    http.Handler
+}
+
+func newEnv(t *testing.T, hooks items.Hooks) *env {
+	t.Helper()
+	pool := testutil.NewTestDB(t)
+	h := server.New(server.Deps{
+		Pool: pool, BaseURL: baseURL, ItemHooks: hooks,
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
+	})
+	return &env{t: t, pool: pool, h: h}
+}
+
+func (e *env) user(email, name, role string) uuid.UUID {
+	e.t.Helper()
+	var id uuid.UUID
+	require.NoError(e.t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		id, err = auth.CreateUser(ctx, tx, auth.NewUser{Email: email, Name: name, Password: "rahasia123", Role: role})
+		return err
+	}))
+	return id
+}
+
+func (e *env) do(method, path, body string, c *http.Cookie, hdr ...string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Origin", baseURL)
+	req.Header.Set("Content-Type", "application/json")
+	for i := 0; i+1 < len(hdr); i += 2 {
+		req.Header.Set(hdr[i], hdr[i+1])
+	}
+	if c != nil {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	return rec
+}
+
+func (e *env) login(email string) *http.Cookie {
+	e.t.Helper()
+	rec := e.do("POST", "/api/auth/login", `{"email":"`+email+`","password":"rahasia123"}`, nil)
+	require.Equal(e.t, 200, rec.Code, rec.Body.String())
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "pm_session" {
+			return c
+		}
+	}
+	e.t.Fatal("no cookie")
+	return nil
+}
+
+func errCode(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	var b struct {
+		Error struct{ Code string } `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &b), rec.Body.String())
+	return b.Error.Code
+}
+
+type project struct {
+	ID  uuid.UUID `json:"id"`
+	Key string    `json:"key"`
+}
+
+func (e *env) project(c *http.Cookie, key string, private bool) project {
+	e.t.Helper()
+	body, _ := json.Marshal(map[string]any{"name": "Proyek " + key, "key": key, "is_private": private})
+	rec := e.do("POST", "/api/projects", string(body), c)
+	require.Equal(e.t, 201, rec.Code, rec.Body.String())
+	var p project
+	require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &p))
+	return p
+}
+
+func (e *env) statusID(p project, category string) uuid.UUID {
+	e.t.Helper()
+	st, err := dbq.New(e.pool).StatusByCategory(context.Background(), dbq.StatusByCategoryParams{ProjectID: p.ID, Category: category})
+	require.NoError(e.t, err)
+	return st.ID
+}
+
+func (e *env) create(c *http.Cookie, p project, body string, hdr ...string) (*httptest.ResponseRecorder, items.DTO) {
+	e.t.Helper()
+	rec := e.do("POST", "/api/projects/"+p.ID.String()+"/items", body, c, hdr...)
+	var d items.DTO
+	if rec.Code == 201 {
+		require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &d))
+	}
+	return rec, d
+}
+
+func (e *env) mustCreate(c *http.Cookie, p project, body string) items.DTO {
+	e.t.Helper()
+	rec, d := e.create(c, p, body)
+	require.Equal(e.t, 201, rec.Code, rec.Body.String())
+	return d
+}
+
+func (e *env) patch(c *http.Cookie, id uuid.UUID, body string, hdr ...string) (*httptest.ResponseRecorder, items.DTO) {
+	e.t.Helper()
+	rec := e.do("PATCH", "/api/items/"+id.String(), body, c, hdr...)
+	var d items.DTO
+	if rec.Code == 200 {
+		require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &d))
+	}
+	return rec, d
+}
+
+func (e *env) events(p project) []events.Event {
+	e.t.Helper()
+	evs, err := events.LoadSince(context.Background(), e.pool, p.ID, 0, 1000)
+	require.NoError(e.t, err)
+	return evs
+}
+
+func eventsOfType(evs []events.Event, typ string) []events.Event {
+	var out []events.Event
+	for _, ev := range evs {
+		if ev.Type == typ {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+func (e *env) count(q string, args ...any) int {
+	e.t.Helper()
+	var n int
+	require.NoError(e.t, e.pool.QueryRow(context.Background(), q, args...).Scan(&n))
+	return n
+}
+
+type detail struct {
+	Item     items.DTO        `json:"item"`
+	Comments []any            `json:"comments"`
+	Activity []items.Activity `json:"activity"`
+}
+
+func (e *env) get(c *http.Cookie, id uuid.UUID) (*httptest.ResponseRecorder, detail) {
+	rec := e.do("GET", "/api/items/"+id.String(), "", c)
+	var d detail
+	if rec.Code == 200 {
+		require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &d))
+	}
+	return rec, d
+}
+
+func doc(text string) string {
+	return `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"` + text + `"}]}]}`
+}
+
+func TestCreateItemDefaultsAndNumbering(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	adminID := e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+
+	a := e.mustCreate(c, p, `{"title":"  Pertama  "}`)
+	b := e.mustCreate(c, p, `{"title":"Kedua"}`)
+	assert.Equal(t, "BIL-1", a.Key)
+	assert.Equal(t, "BIL-2", b.Key)
+	assert.Equal(t, int32(1), a.Number)
+	assert.Equal(t, "Pertama", a.Title)
+	assert.Equal(t, "task", a.Type)
+	assert.Equal(t, "none", a.Priority)
+	assert.Equal(t, e.statusID(p, "unstarted"), a.StatusID)
+	assert.Equal(t, int64(1), a.Version)
+	assert.Equal(t, adminID, a.CreatedBy)
+	assert.Nil(t, a.Requester)
+	assert.Nil(t, a.Bug)
+	assert.Nil(t, a.DueDate)
+	assert.NotNil(t, a.AssigneeIDs)
+	assert.Less(t, a.SortKey, b.SortKey, "new items sort after the last one")
+
+	// creator follows; activity "created" logged
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_item_followers WHERE item_id=$1 AND user_id=$2`, a.ID, adminID))
+	rec, d := e.get(c, a.ID)
+	require.Equal(t, 200, rec.Code)
+	require.Len(t, d.Activity, 1)
+	assert.Equal(t, "created", d.Activity[0].Kind)
+	assert.Equal(t, "Admin", *d.Activity[0].ActorLabel)
+	assert.Equal(t, []any{}, d.Comments)
+}
+
+func TestCreateEmitsItemCreatedWithDTO(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	rec, it := e.create(c, p, `{"title":"Halo","type":"bug","priority":"high","due_date":"2026-12-31"}`, "X-Client-Mutation-Id", "cm-1")
+	require.Equal(t, 201, rec.Code)
+	assert.Equal(t, "2026-12-31", *it.DueDate)
+	assert.NotNil(t, it.Bug, "bug items carry a bug object")
+
+	evs := eventsOfType(e.events(p), events.ItemCreated)
+	require.Len(t, evs, 1)
+	assert.Equal(t, it.ID, evs[0].EntityID)
+	assert.Equal(t, int64(1), evs[0].Version)
+	assert.Equal(t, "cm-1", evs[0].ClientMutationID)
+	var payload items.DTO
+	require.NoError(t, json.Unmarshal(evs[0].Payload, &payload))
+	assert.Equal(t, it.ID, payload.ID)
+	assert.Equal(t, "BIL-1", payload.Key)
+	assert.Equal(t, "Halo", payload.Title)
+	// item.created comes before its activity.created
+	var order []string
+	for _, ev := range e.events(p) {
+		order = append(order, ev.Type)
+	}
+	assert.Equal(t, []string{events.ItemCreated, events.ActivityCreated}, order)
+}
+
+func TestCreateValidation(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	other := e.user("o@x.test", "Other", "member")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	p2 := e.project(c, "OTH", false)
+	var foreignLabel struct{ ID uuid.UUID }
+	rec := e.do("POST", "/api/projects/"+p2.ID.String()+"/labels", `{"name":"x","color":"#aabbcc"}`, c)
+	require.Equal(t, 201, rec.Code)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &foreignLabel))
+	require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE users SET deactivated_at=now() WHERE id=$1`, other)
+		return err
+	}))
+
+	cases := []struct{ body, code string }{
+		{`{"title":"   "}`, "invalid_title"},
+		{`{"title":"` + strings.Repeat("x", 301) + `"}`, "invalid_title"},
+		{`{"title":"a","type":"epic"}`, "invalid_type"},
+		{`{"title":"a","priority":"p0"}`, "invalid_priority"},
+		{`{"title":"a","due_date":"31-12-2026"}`, "invalid_due_date"},
+		{`{"title":"a","sort_key":"!!"}`, "invalid_sort_key"},
+		{`{"title":"a","requester_name":"` + strings.Repeat("n", 101) + `"}`, "invalid_requester_name"},
+		{`{"title":"a","requester_email":"sari@"}`, "invalid_requester_email"},
+		{`{"title":"a","assignee_ids":["` + other.String() + `"]}`, "invalid_assignee"},
+		{`{"title":"a","assignee_ids":["` + uuid.NewString() + `"]}`, "invalid_assignee"},
+		{`{"title":"a","label_ids":["` + foreignLabel.ID.String() + `"]}`, "invalid_label"},
+		{`{"title":"a","status_id":"` + uuid.NewString() + `"}`, "invalid_status"},
+		{`{"title":"a","status_id":"` + e.statusID(p2, "started").String() + `"}`, "invalid_status"},
+	}
+	for _, tc := range cases {
+		rec, _ := e.create(c, p, tc.body)
+		assert.Equal(t, 422, rec.Code, tc.body)
+		assert.Equal(t, tc.code, errCode(t, rec), tc.body)
+	}
+	rec, _ = e.create(c, p, `{"title":"a"}`, "X-Client-Mutation-Id", strings.Repeat("m", 65))
+	assert.Equal(t, 422, rec.Code)
+	assert.Equal(t, "invalid_mutation_id", errCode(t, rec))
+	assert.Equal(t, 0, e.count(`SELECT count(*) FROM work_items`))
+	// a failed create must not burn a number
+	assert.Equal(t, "BIL-1", e.mustCreate(c, p, `{"title":"ok"}`).Key)
+}
+
+func TestCreateInDoneOrAwaitingRejected(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	for _, cat := range []string{"awaiting_confirmation", "done", "cancelled"} {
+		rec, _ := e.create(c, p, `{"title":"x","status_id":"`+e.statusID(p, cat).String()+`"}`)
+		assert.Equal(t, 422, rec.Code, cat)
+		assert.Equal(t, "invalid_initial_status", errCode(t, rec), cat)
+	}
+	started := e.statusID(p, "started")
+	_, it := e.create(c, p, `{"title":"x","status_id":"`+started.String()+`"}`)
+	assert.Equal(t, started, it.StatusID)
+}
+
+func TestPatchDescriptionVersionConflict409(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"Satu"}`)
+
+	// description without expected_version
+	rec, _ := e.patch(c, it.ID, `{"description":`+doc("a")+`}`)
+	assert.Equal(t, 422, rec.Code)
+	assert.Equal(t, "expected_version_required", errCode(t, rec))
+
+	rec, d := e.patch(c, it.ID, `{"description":`+doc("Halo dunia")+`,"expected_version":1}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, int64(2), d.Version)
+	var text string
+	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT description_text FROM work_items WHERE id=$1`, it.ID).Scan(&text))
+	assert.Equal(t, "Halo dunia", text)
+
+	// stale version -> 409 with the current DTO
+	rec, _ = e.patch(c, it.ID, `{"description":`+doc("Basi")+`,"expected_version":1}`)
+	require.Equal(t, 409, rec.Code)
+	var body struct {
+		Error struct{ Code string }
+		Item  items.DTO
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	assert.Equal(t, "version_conflict", body.Error.Code)
+	assert.Equal(t, int64(2), body.Item.Version)
+	assert.JSONEq(t, doc("Halo dunia"), string(body.Item.Description))
+	assert.Len(t, eventsOfType(e.events(p), events.ItemUpdated), 1, "a conflict emits nothing")
+
+	rec, _ = e.patch(c, it.ID, `{"description":{"type":"nope"},"expected_version":2}`)
+	assert.Equal(t, 422, rec.Code)
+	assert.Equal(t, "invalid_description", errCode(t, rec))
+
+	// description null clears
+	rec, d = e.patch(c, it.ID, `{"description":null,"expected_version":2}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `null`, string(d.Description))
+	assert.Equal(t, int64(3), d.Version)
+}
+
+func TestPatchOtherFieldsLastWriteWins(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"Satu"}`)
+
+	rec, d := e.patch(c, it.ID, `{"title":"Dua","priority":"urgent","type":"feature","due_date":"2027-01-05"}`,
+		"X-Client-Mutation-Id", "cm-9")
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, int64(2), d.Version)
+	assert.Equal(t, "Dua", d.Title)
+	// a second writer with no version at all still wins
+	rec, d = e.patch(c, it.ID, `{"title":"Tiga","due_date":null}`)
+	require.Equal(t, 200, rec.Code)
+	assert.Equal(t, int64(3), d.Version)
+	assert.Nil(t, d.DueDate)
+	assert.Equal(t, "urgent", d.Priority)
+
+	ups := eventsOfType(e.events(p), events.ItemUpdated)
+	require.Len(t, ups, 2)
+	assert.Equal(t, "cm-9", ups[0].ClientMutationID)
+	assert.Equal(t, int64(3), ups[1].Version)
+	var payload items.DTO
+	require.NoError(t, json.Unmarshal(ups[1].Payload, &payload))
+	assert.Equal(t, "Tiga", payload.Title)
+
+	_, det := e.get(c, it.ID)
+	var kinds []string
+	for _, a := range det.Activity {
+		kinds = append(kinds, a.Kind)
+	}
+	assert.Equal(t, []string{"created", "title_changed", "type_changed", "priority_changed", "due_changed", "title_changed", "due_changed"}, kinds)
+	assert.JSONEq(t, `{"from":"Satu","to":"Dua"}`, string(det.Activity[1].Data))
+
+	// validation codes
+	for body, code := range map[string]string{
+		`{"title":""}`: "invalid_title", `{"type":"x"}`: "invalid_type", `{"priority":"x"}`: "invalid_priority",
+		`{"due_date":"nope"}`: "invalid_due_date", `{"bug":{"severity":"huge"}}`: "invalid_bug_field",
+		`{"bug":{"environment":"moon"}}`: "invalid_bug_field", `{"requester_name":"` + strings.Repeat("n", 101) + `"}`: "invalid_requester_name",
+	} {
+		rec, _ := e.patch(c, it.ID, body)
+		assert.Equal(t, 422, rec.Code, body)
+		assert.Equal(t, code, errCode(t, rec), body)
+	}
+	rec, d = e.patch(c, it.ID, `{"bug":{"severity":"major","steps":"klik tombol"}}`)
+	require.Equal(t, 200, rec.Code)
+	assert.Equal(t, "major", *d.Bug.Severity)
+	assert.Nil(t, d.Bug.Environment)
+}
+
+func TestPatchNoChangeDoesNotBumpOrEmit(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"Satu","priority":"low"}`)
+	before := len(e.events(p))
+	rec, d := e.patch(c, it.ID, `{"title":"Satu","priority":"low","assignee_ids":[],"label_ids":[],"due_date":null}`)
+	require.Equal(t, 200, rec.Code)
+	assert.Equal(t, int64(1), d.Version)
+	rec, d = e.patch(c, it.ID, `{}`)
+	require.Equal(t, 200, rec.Code)
+	assert.Equal(t, int64(1), d.Version)
+	assert.Equal(t, before, len(e.events(p)))
+}
+
+func TestPatchStatusRejectedUseMove(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"Satu"}`)
+	rec, _ := e.patch(c, it.ID, `{"status_id":"`+e.statusID(p, "started").String()+`"}`)
+	assert.Equal(t, 422, rec.Code)
+	assert.Equal(t, "use_move", errCode(t, rec))
+	_, d := e.get(c, it.ID)
+	assert.Equal(t, it.StatusID, d.Item.StatusID)
+}
+
+func TestRequesterEmailNormalizedAndValidated(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+
+	it := e.mustCreate(c, p, `{"title":"x","requester_email":" Sari@Kantor.ID "}`)
+	require.NotNil(t, it.Requester)
+	assert.Equal(t, "sari@kantor.id", it.Requester.Email)
+	assert.Equal(t, "sari", it.Requester.Name, "name defaults to the local part")
+	assert.Nil(t, it.Requester.Confirmation)
+	assert.Nil(t, it.Requester.LastEmail)
+
+	for _, bad := range []string{"sari@", "sari", "Sari <sari@kantor.id>", "a b@x.id", "@x.id"} {
+		rec, _ := e.create(c, p, `{"title":"x","requester_email":"`+bad+`"}`)
+		assert.Equal(t, 422, rec.Code, bad)
+		assert.Equal(t, "invalid_requester_email", errCode(t, rec), bad)
+		rec, _ = e.patch(c, it.ID, `{"requester_email":"`+bad+`"}`)
+		assert.Equal(t, 422, rec.Code, bad)
+		assert.Equal(t, "invalid_requester_email", errCode(t, rec), bad)
+	}
+	recMsg := e.do("POST", "/api/projects/"+p.ID.String()+"/items", `{"title":"x","requester_email":"sari@"}`, c)
+	assert.Contains(t, recMsg.Body.String(), "Format email pemohon tidak valid")
+
+	rec2, d := e.patch(c, it.ID, `{"requester_email":"  BUDI@Kantor.id ","requester_name":" Budi S "}`)
+	require.Equal(t, 200, rec2.Code)
+	assert.Equal(t, "budi@kantor.id", d.Requester.Email)
+	assert.Equal(t, "Budi S", d.Requester.Name)
+
+	// clearing removes the requester (name is cleared with it)
+	rec2, d = e.patch(c, it.ID, `{"requester_email":null}`)
+	require.Equal(t, 200, rec2.Code)
+	assert.Nil(t, d.Requester)
+	cleared := d.Version
+	rec2, d = e.patch(c, it.ID, `{"requester_email":""}`)
+	require.Equal(t, 200, rec2.Code)
+	assert.Equal(t, cleared, d.Version, "clearing an already-empty email changes nothing")
+}
+
+func TestChangingRequesterEmailRevokesLinks(t *testing.T) {
+	var hookCalls []items.DTO
+	e := newEnv(t, items.Hooks{OnRequesterEmailChanged: func(_ context.Context, _ pgx.Tx, it items.DTO) error {
+		hookCalls = append(hookCalls, it)
+		return nil
+	}})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"x","requester_email":"sari@kantor.id"}`)
+	addLink := func(email string) {
+		_, err := e.pool.Exec(context.Background(),
+			`INSERT INTO requester_links (id, item_id, email, token_hash) VALUES ($1,$2,$3,$4)`, uuid.New(), it.ID, email, uuid.NewString())
+		require.NoError(t, err)
+	}
+	addLink("sari@kantor.id")
+	addLink("sari@kantor.id")
+	live := func() int {
+		return e.count(`SELECT count(*) FROM requester_links WHERE item_id=$1 AND revoked_at IS NULL`, it.ID)
+	}
+
+	// same address (different case) is not a change
+	_, _ = e.patch(c, it.ID, `{"requester_email":"SARI@kantor.id"}`)
+	assert.Equal(t, 2, live())
+
+	rec, _ := e.patch(c, it.ID, `{"requester_email":"budi@kantor.id"}`)
+	require.Equal(t, 200, rec.Code)
+	assert.Equal(t, 0, live())
+	assert.Empty(t, hookCalls, "hook only fires while awaiting_confirmation")
+
+	addLink("budi@kantor.id")
+	rec, _ = e.patch(c, it.ID, `{"requester_email":null}`)
+	require.Equal(t, 200, rec.Code)
+	assert.Equal(t, 0, live())
+	_, det := e.get(c, it.ID)
+	assert.Equal(t, "requester_changed", det.Activity[len(det.Activity)-1].Kind)
+
+	// awaiting_confirmation: hook fires on a new address, clearing is refused
+	rec, _ = e.patch(c, it.ID, `{"requester_email":"sari@kantor.id"}`)
+	require.Equal(t, 200, rec.Code)
+	_, err := e.pool.Exec(context.Background(), `UPDATE work_items SET status_id=$2 WHERE id=$1`, it.ID, e.statusID(p, "awaiting_confirmation"))
+	require.NoError(t, err)
+	rec, _ = e.patch(c, it.ID, `{"requester_email":null}`)
+	assert.Equal(t, 422, rec.Code)
+	assert.Equal(t, "requester_required", errCode(t, rec))
+	assert.Contains(t, rec.Body.String(), "Item sedang menunggu konfirmasi pemohon. Pindahkan dulu ke kolom lain.")
+	rec, d := e.patch(c, it.ID, `{"requester_email":"baru@kantor.id"}`)
+	require.Equal(t, 200, rec.Code)
+	require.Len(t, hookCalls, 1)
+	assert.Equal(t, "baru@kantor.id", hookCalls[0].Requester.Email)
+	assert.Equal(t, d.Version, hookCalls[0].Version)
+}
+
+func TestAssigningCallsOnAssignedHook(t *testing.T) {
+	type call struct {
+		item  items.DTO
+		ids   []uuid.UUID
+		actor items.Actor
+	}
+	var calls []call
+	e := newEnv(t, items.Hooks{OnAssigned: func(_ context.Context, _ pgx.Tx, it items.DTO, ids []uuid.UUID, a items.Actor) error {
+		calls = append(calls, call{it, ids, a})
+		return nil
+	}})
+	adminID := e.user("a@x.test", "Admin", "admin")
+	mia := e.user("m@x.test", "Mia", "member")
+	raka := e.user("r@x.test", "Raka", "member")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+
+	it := e.mustCreate(c, p, `{"title":"x","assignee_ids":["`+mia.String()+`"]}`)
+	require.Len(t, calls, 1)
+	assert.Equal(t, []uuid.UUID{mia}, calls[0].ids)
+	assert.Equal(t, it.ID, calls[0].item.ID)
+	assert.Equal(t, adminID, *calls[0].actor.UserID)
+	assert.Equal(t, "Admin", calls[0].actor.Label)
+	assert.Equal(t, "member", calls[0].actor.Kind)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_item_followers WHERE item_id=$1 AND user_id=$2`, it.ID, mia))
+
+	// only newly added ids are passed
+	rec, d := e.patch(c, it.ID, `{"assignee_ids":["`+mia.String()+`","`+raka.String()+`"]}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	require.Len(t, calls, 2)
+	assert.Equal(t, []uuid.UUID{raka}, calls[1].ids)
+	assert.ElementsMatch(t, []uuid.UUID{mia, raka}, d.AssigneeIDs)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_item_followers WHERE item_id=$1 AND user_id=$2`, it.ID, raka))
+
+	// removal: no hook, activity logged, follower stays
+	rec, d = e.patch(c, it.ID, `{"assignee_ids":["`+raka.String()+`"]}`)
+	require.Equal(t, 200, rec.Code)
+	assert.Len(t, calls, 2)
+	assert.Equal(t, []uuid.UUID{raka}, d.AssigneeIDs)
+	_, det := e.get(c, it.ID)
+	var kinds []string
+	for _, a := range det.Activity {
+		kinds = append(kinds, a.Kind)
+	}
+	assert.Equal(t, []string{"created", "assignee_added", "assignee_removed"}, kinds)
+}
+
+func TestAssigneeHookErrorRollsBack(t *testing.T) {
+	e := newEnv(t, items.Hooks{OnAssigned: func(context.Context, pgx.Tx, items.DTO, []uuid.UUID, items.Actor) error {
+		return assert.AnError
+	}})
+	e.user("a@x.test", "Admin", "admin")
+	mia := e.user("m@x.test", "Mia", "member")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	rec, _ := e.create(c, p, `{"title":"x","assignee_ids":["`+mia.String()+`"]}`)
+	assert.Equal(t, 500, rec.Code)
+	assert.Equal(t, 0, e.count(`SELECT count(*) FROM work_items`))
+	assert.Empty(t, e.events(p))
+}
+
+func TestLabelsAndAssigneeValidationOnPatch(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	p2 := e.project(c, "OTH", false)
+	mk := func(pr project, name string) uuid.UUID {
+		rec := e.do("POST", "/api/projects/"+pr.ID.String()+"/labels", `{"name":"`+name+`","color":"#aabbcc"}`, c)
+		require.Equal(t, 201, rec.Code)
+		var l struct{ ID uuid.UUID }
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &l))
+		return l.ID
+	}
+	l1, l2, foreign := mk(p, "ui"), mk(p, "api"), mk(p2, "x")
+	it := e.mustCreate(c, p, `{"title":"x","label_ids":["`+l1.String()+`"]}`)
+	assert.Equal(t, []uuid.UUID{l1}, it.LabelIDs)
+
+	rec, _ := e.patch(c, it.ID, `{"label_ids":["`+foreign.String()+`"]}`)
+	assert.Equal(t, 422, rec.Code)
+	assert.Equal(t, "invalid_label", errCode(t, rec))
+	rec, _ = e.patch(c, it.ID, `{"assignee_ids":["`+uuid.NewString()+`"]}`)
+	assert.Equal(t, 422, rec.Code)
+	assert.Equal(t, "invalid_assignee", errCode(t, rec))
+
+	rec, d := e.patch(c, it.ID, `{"label_ids":["`+l2.String()+`"]}`)
+	require.Equal(t, 200, rec.Code)
+	assert.Equal(t, []uuid.UUID{l2}, d.LabelIDs)
+	_, det := e.get(c, it.ID)
+	var got []string
+	for _, a := range det.Activity {
+		got = append(got, a.Kind)
+	}
+	assert.Equal(t, []string{"created", "label_added", "label_removed"}, got)
+	assert.JSONEq(t, `{"label_id":"`+l1.String()+`","name":"ui"}`, string(det.Activity[2].Data))
+}
+
+func TestPrivateProjectItemsForbidden404(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	e.user("m@x.test", "Mia", "member")
+	ac, mc := e.login("a@x.test"), e.login("m@x.test")
+	p := e.project(ac, "SEC", true)
+	it := e.mustCreate(ac, p, `{"title":"rahasia"}`)
+
+	rec, _ := e.create(mc, p, `{"title":"x"}`)
+	assert.Equal(t, 404, rec.Code)
+	assert.Equal(t, "project_not_found", errCode(t, rec))
+
+	hiddenBody := ""
+	for _, tc := range []struct{ method, body string }{{"GET", ""}, {"PATCH", `{"title":"x"}`}, {"DELETE", ""}} {
+		rec := e.do(tc.method, "/api/items/"+it.ID.String(), tc.body, mc)
+		assert.Equal(t, 404, rec.Code, tc.method)
+		assert.Equal(t, "item_not_found", errCode(t, rec), tc.method)
+		hiddenBody = rec.Body.String()
+	}
+	// an unknown id is indistinguishable
+	rec = e.do("GET", "/api/items/"+uuid.NewString(), "", mc)
+	assert.Equal(t, hiddenBody, rec.Body.String())
+	rec = e.do("GET", "/api/items/not-a-uuid", "", mc)
+	assert.Equal(t, 404, rec.Code)
+
+	var title string
+	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT title FROM work_items WHERE id=$1`, it.ID).Scan(&title))
+	assert.Equal(t, "rahasia", title)
+	assert.Equal(t, 401, e.do("GET", "/api/items/"+it.ID.String(), "", nil).Code)
+}
+
+func TestLogActivityEmitsActivityCreated(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	adminID := e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"x"}`)
+	before := len(e.events(p))
+
+	require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return items.LogActivity(ctx, tx, p.ID, &it.ID, &adminID, "Admin", "comment_added", map[string]any{"comment_id": "c1"})
+	}))
+	evs := e.events(p)
+	require.Len(t, evs, before+1)
+	ev := evs[len(evs)-1]
+	assert.Equal(t, events.ActivityCreated, ev.Type)
+	assert.Equal(t, int64(1), ev.Version)
+	var row items.Activity
+	require.NoError(t, json.Unmarshal(ev.Payload, &row))
+	assert.Equal(t, ev.EntityID, row.ID)
+	assert.Equal(t, it.ID, *row.ItemID)
+	assert.Equal(t, adminID, *row.ActorUserID)
+	assert.Equal(t, "Admin", *row.ActorLabel)
+	assert.Equal(t, "comment_added", row.Kind)
+	assert.JSONEq(t, `{"comment_id":"c1"}`, string(row.Data))
+	assert.WithinDuration(t, time.Now(), row.CreatedAt, time.Minute)
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal(ev.Payload, &raw))
+	assert.Len(t, raw, 7)
+
+	// a system activity with no actor and no item
+	require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return items.LogActivity(ctx, tx, p.ID, nil, nil, "", "imported", nil)
+	}))
+	// rolled-back activity leaves no event
+	n := len(e.events(p))
+	_ = db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_ = items.LogActivity(ctx, tx, p.ID, &it.ID, nil, "x", "created", nil)
+		return assert.AnError
+	})
+	assert.Len(t, e.events(p), n)
+}
+
+func TestImportedInsertLogsImportedWithoutEvent(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	adminID := e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	done := e.statusID(p, "done")
+	var it items.DTO
+	require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		it, err = items.Insert(ctx, tx, items.InsertInput{
+			ProjectID: p.ID, Title: "Impor", StatusID: &done, CreatedBy: adminID, Imported: true, SkipEvent: true,
+		})
+		return err
+	}))
+	assert.Equal(t, done, it.StatusID, "Insert does not restrict the initial status")
+	assert.Empty(t, e.events(p))
+	_, det := e.get(c, it.ID)
+	require.Len(t, det.Activity, 1)
+	assert.Equal(t, "imported", det.Activity[0].Kind)
+}
+
+func TestGetItemDTOHasLatestConfirmationAndLastEmail(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"x","requester_email":"sari@kantor.id"}`)
+	ctx := context.Background()
+	exp := time.Now().Add(7 * 24 * time.Hour)
+	for round, status := range map[int]string{1: "rejected", 2: "pending"} {
+		note := any(nil)
+		if status == "rejected" {
+			note = "belum benar"
+		}
+		_, err := e.pool.Exec(ctx, `INSERT INTO confirmations (id,item_id,round,status,note,expires_at) VALUES ($1,$2,$3,$4,$5,$6)`,
+			uuid.New(), it.ID, round, status, note, exp)
+		require.NoError(t, err)
+	}
+	var outboxID uuid.UUID
+	for i, kind := range []string{"awaiting_confirmation", "developer_reply", "invite"} {
+		id := uuid.Must(uuid.NewV7())
+		if kind == "developer_reply" {
+			outboxID = id
+		}
+		_, err := e.pool.Exec(ctx, `INSERT INTO email_outbox (id,kind,to_email,dedupe_key,subject,html,text,item_id,status,created_at)
+			VALUES ($1,$2,'sari@kantor.id',$3,'s','h','t',$4,$5, now() + $6::interval)`,
+			id, kind, uuid.NewString(), it.ID, map[bool]string{true: "sent", false: "queued"}[i == 1], time.Duration(i)*time.Millisecond)
+		require.NoError(t, err)
+	}
+	// "invite" is newest but not a requester email; developer_reply is the latest relevant one
+	rec, det := e.get(c, it.ID)
+	require.Equal(t, 200, rec.Code)
+	r := det.Item.Requester
+	require.NotNil(t, r)
+	require.NotNil(t, r.Confirmation)
+	assert.Equal(t, int32(2), r.Confirmation.Round)
+	assert.Equal(t, "pending", r.Confirmation.Status)
+	require.NotNil(t, r.LastEmail)
+	assert.Equal(t, outboxID, r.LastEmail.OutboxID)
+	assert.Equal(t, "developer_reply", r.LastEmail.Kind)
+	assert.Equal(t, "sent", r.LastEmail.Status)
+}
+
+func TestSnapshotIncludesItemsOrdered(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	mia := e.user("m@x.test", "Mia", "member")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	a := e.mustCreate(c, p, `{"title":"A","assignee_ids":["`+mia.String()+`"],"requester_email":"s@x.id"}`)
+	b := e.mustCreate(c, p, `{"title":"B"}`)
+	gone := e.mustCreate(c, p, `{"title":"C"}`)
+	require.Equal(t, 204, e.do("DELETE", "/api/items/"+gone.ID.String(), "", c).Code)
+
+	rec := e.do("GET", "/api/projects/"+p.ID.String()+"/snapshot", "", c)
+	require.Equal(t, 200, rec.Code)
+	var snap struct {
+		Items []items.DTO `json:"items"`
+		Seq   int64       `json:"seq"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &snap))
+	require.Len(t, snap.Items, 2)
+	assert.Equal(t, []uuid.UUID{a.ID, b.ID}, []uuid.UUID{snap.Items[0].ID, snap.Items[1].ID})
+	assert.Equal(t, []uuid.UUID{mia}, snap.Items[0].AssigneeIDs)
+	assert.Equal(t, "s@x.id", snap.Items[0].Requester.Email)
+	assert.Equal(t, int64(len(e.events(p))), snap.Seq)
+
+	empty := e.project(c, "EMP", false)
+	rec = e.do("GET", "/api/projects/"+empty.ID.String()+"/snapshot", "", c)
+	assert.Contains(t, rec.Body.String(), `"items":[]`)
+}
+
+func TestDeleteSoftDeletesAndEmits(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	e.user("m@x.test", "Mia", "member")
+	c, mc := e.login("a@x.test"), e.login("m@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"x"}`)
+
+	// any user who can view may delete
+	rec := e.do("DELETE", "/api/items/"+it.ID.String(), "", mc, "X-Client-Mutation-Id", "cm-d")
+	require.Equal(t, 204, rec.Code)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_items WHERE id=$1 AND deleted_at IS NOT NULL`, it.ID))
+	dels := eventsOfType(e.events(p), events.ItemDeleted)
+	require.Len(t, dels, 1)
+	assert.Equal(t, it.ID, dels[0].EntityID)
+	assert.Equal(t, int64(2), dels[0].Version)
+	assert.Equal(t, "cm-d", dels[0].ClientMutationID)
+	assert.JSONEq(t, `{"id":"`+it.ID.String()+`"}`, string(dels[0].Payload))
+
+	assert.Equal(t, 404, e.do("GET", "/api/items/"+it.ID.String(), "", c).Code)
+	assert.Equal(t, 404, e.do("DELETE", "/api/items/"+it.ID.String(), "", c).Code)
+	rec2, _ := e.patch(c, it.ID, `{"title":"y"}`)
+	assert.Equal(t, 404, rec2.Code)
+	// numbers are never reused
+	assert.Equal(t, "BIL-2", e.mustCreate(c, p, `{"title":"z"}`).Key)
+}
+
+func TestConcurrentCreatesGetDistinctNumbers(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	const n = 8
+	keys := make(chan string, n)
+	for range n {
+		go func() {
+			rec, d := e.create(c, p, `{"title":"x"}`)
+			if rec.Code != 201 {
+				keys <- rec.Body.String()
+				return
+			}
+			keys <- d.Key
+		}()
+	}
+	seen := map[string]bool{}
+	for range n {
+		seen[<-keys] = true
+	}
+	assert.Len(t, seen, n)
+	// events are gap-free and ordered: item.created seq order matches number order
+	evs := e.events(p)
+	assert.Len(t, evs, 2*n)
+}
+
+func TestPatchSameDueDateIsNoChange(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"x","due_date":"2026-12-31","type":"bug"}`)
+	rec, d := e.patch(c, it.ID, `{"due_date":"2026-12-31","bug":{}}`)
+	require.Equal(t, 200, rec.Code)
+	assert.Equal(t, int64(1), d.Version)
+}

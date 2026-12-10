@@ -27,10 +27,17 @@ type Handlers struct {
 	sessions    *auth.Sessions
 	dispatcher  *events.Dispatcher // may be nil
 	broadcaster Broadcaster        // may be nil
+	loadItems   ItemLoader         // may be nil: snapshots carry no items
 }
 
 func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, d *events.Dispatcher, b Broadcaster) *Handlers {
 	return &Handlers{pool: pool, sessions: sessions, dispatcher: d, broadcaster: b}
+}
+
+// WithItemLoader sets the loader that fills the snapshot's items.
+func (h *Handlers) WithItemLoader(l ItemLoader) *Handlers {
+	h.loadItems = l
+	return h
 }
 
 // Mount registers the routes on r (the /api router).
@@ -224,7 +231,7 @@ func (h *Handlers) snapshot(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s, e := LoadSnapshot(r.Context(), h.pool, user, id)
+	s, e := LoadSnapshot(r.Context(), h.pool, user, id, h.loadItems)
 	if e != nil {
 		httpx.WriteError(w, e)
 		return
