@@ -1,0 +1,52 @@
+package jobs
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"pmapp/internal/events"
+	"pmapp/internal/workflow"
+)
+
+// EventRetention is how long sync events are kept.
+const EventRetention = 30 * 24 * time.Hour
+
+// PruneFunc deletes events older than the cutoff (events.Prune).
+type PruneFunc func(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time) (int64, error)
+
+// Advisory lock ids, one per job (arbitrary constants unique to pm-app).
+const (
+	lockExpire int64 = 0x706d_0001
+	lockPrune  int64 = 0x706d_0002
+)
+
+// DefaultJobs is the production schedule: auto-close every minute, event
+// pruning every 6 hours. prune nil means events.Prune.
+func DefaultJobs(pool *pgxpool.Pool, wf *workflow.Service, prune PruneFunc) []Job {
+	if prune == nil {
+		prune = events.Prune
+	}
+	return []Job{
+		{Name: "expire-confirmations", LockID: lockExpire, Interval: time.Minute, Run: func(ctx context.Context) error {
+			n, err := ExpireDue(ctx, pool, wf, time.Now())
+			if n > 0 {
+				slog.Info("jobs: confirmations auto-closed", "count", n)
+			}
+			return err
+		}},
+		{Name: "prune-events", LockID: lockPrune, Interval: 6 * time.Hour, Run: func(ctx context.Context) error {
+			n, err := prune(ctx, pool, time.Now().Add(-EventRetention))
+			if n > 0 {
+				slog.Info("jobs: events pruned", "count", n)
+			}
+			if err != nil {
+				return fmt.Errorf("prune events: %w", err)
+			}
+			return nil
+		}},
+	}
+}

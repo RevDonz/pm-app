@@ -1,0 +1,315 @@
+package jobs_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
+
+	"pmapp/internal/auth"
+	"pmapp/internal/db"
+	"pmapp/internal/db/dbq"
+	"pmapp/internal/items"
+	"pmapp/internal/jobs"
+	"pmapp/internal/mail"
+	"pmapp/internal/server"
+	"pmapp/internal/testutil"
+	"pmapp/internal/workflow"
+)
+
+const baseURL = "http://localhost:8780"
+
+type env struct {
+	t         *testing.T
+	pool      *pgxpool.Pool
+	h         http.Handler
+	wf        *workflow.Service
+	c         *http.Cookie
+	projectID uuid.UUID
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	pool := testutil.NewTestDB(t)
+	wf := workflow.New(mail.NewRenderer("pm-app", baseURL), baseURL, nil)
+	e := &env{t: t, pool: pool, wf: wf}
+	e.h = server.New(server.Deps{
+		Pool: pool, BaseURL: baseURL, Workflow: wf,
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
+	})
+	require.NoError(t, db.WithTx(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := auth.CreateUser(ctx, tx, auth.NewUser{Email: "a@x.test", Name: "Admin", Password: "rahasia123", Role: "admin"})
+		return err
+	}))
+	rec := e.do("POST", "/api/auth/login", `{"email":"a@x.test","password":"rahasia123"}`, nil)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "pm_session" {
+			e.c = c
+		}
+	}
+	require.NotNil(t, e.c)
+	rec = e.do("POST", "/api/projects", `{"name":"Billing","key":"BIL"}`, e.c)
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	var p struct{ ID uuid.UUID }
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &p))
+	e.projectID = p.ID
+	return e
+}
+
+func (e *env) do(method, path, body string, c *http.Cookie) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Origin", baseURL)
+	req.Header.Set("Content-Type", "application/json")
+	if c != nil {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	return rec
+}
+
+func (e *env) status(category string) uuid.UUID {
+	e.t.Helper()
+	st, err := dbq.New(e.pool).StatusByCategory(context.Background(), dbq.StatusByCategoryParams{ProjectID: e.projectID, Category: category})
+	require.NoError(e.t, err)
+	return st.ID
+}
+
+// awaiting creates an item with a requester and moves it to the awaiting
+// column; it returns the item and its pending confirmation id.
+func (e *env) awaiting() (items.DTO, uuid.UUID) {
+	e.t.Helper()
+	rec := e.do("POST", "/api/projects/"+e.projectID.String()+"/items", `{"title":"Cetak laporan","requester_email":"p@x.test"}`, e.c)
+	require.Equal(e.t, 201, rec.Code, rec.Body.String())
+	var d items.DTO
+	require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &d))
+	rec = e.do("POST", "/api/items/"+d.ID.String()+"/move", `{"status_id":"`+e.status("done").String()+`"}`, e.c)
+	require.Equal(e.t, 200, rec.Code, rec.Body.String())
+	var cid uuid.UUID
+	require.NoError(e.t, e.pool.QueryRow(context.Background(),
+		`SELECT id FROM confirmations WHERE item_id=$1 AND status='pending'`, d.ID).Scan(&cid))
+	return d, cid
+}
+
+func (e *env) age(confirmationID uuid.UUID, expiresIn time.Duration) {
+	e.t.Helper()
+	_, err := e.pool.Exec(context.Background(),
+		`UPDATE confirmations SET expires_at = now() + $2::interval, created_at = now() + $2::interval - interval '7 days' WHERE id=$1`,
+		confirmationID, expiresIn.String())
+	require.NoError(e.t, err)
+}
+
+func (e *env) count(q string, args ...any) int {
+	e.t.Helper()
+	var n int
+	require.NoError(e.t, e.pool.QueryRow(context.Background(), q, args...).Scan(&n))
+	return n
+}
+
+func (e *env) itemCategory(id uuid.UUID) string {
+	e.t.Helper()
+	var c string
+	require.NoError(e.t, e.pool.QueryRow(context.Background(),
+		`SELECT s.category FROM work_items i JOIN statuses s ON s.id=i.status_id WHERE i.id=$1`, id).Scan(&c))
+	return c
+}
+
+func (e *env) confStatus(id uuid.UUID) string {
+	e.t.Helper()
+	var s string
+	require.NoError(e.t, e.pool.QueryRow(context.Background(), `SELECT status FROM confirmations WHERE id=$1`, id).Scan(&s))
+	return s
+}
+
+func TestExpireDueClosesAfter7Days(t *testing.T) {
+	e := newEnv(t)
+	d, cid := e.awaiting()
+	e.age(cid, -time.Minute) // created 7d+1m ago
+
+	n, err := jobs.ExpireDue(context.Background(), e.pool, e.wf, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.Equal(t, "done", e.itemCategory(d.ID))
+	require.Equal(t, "expired", e.confStatus(cid))
+
+	var label *string
+	var raw []byte
+	require.NoError(t, e.pool.QueryRow(context.Background(),
+		`SELECT actor_label, data FROM activities WHERE item_id=$1 AND kind='confirmation_expired'`, d.ID).Scan(&label, &raw))
+	require.Equal(t, "Sistem", *label)
+	var data map[string]any
+	require.NoError(t, json.Unmarshal(raw, &data))
+	require.Equal(t, "ditutup otomatis, tidak ada respons pemohon", data["reason"])
+
+	// A second run has nothing left to do.
+	n, err = jobs.ExpireDue(context.Background(), e.pool, e.wf, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, 0, n)
+}
+
+func TestExpireDueIgnoresFresh(t *testing.T) {
+	e := newEnv(t)
+	d, cid := e.awaiting()
+	e.age(cid, time.Hour)
+
+	n, err := jobs.ExpireDue(context.Background(), e.pool, e.wf, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, 0, n)
+	require.Equal(t, "awaiting_confirmation", e.itemCategory(d.ID))
+	require.Equal(t, "pending", e.confStatus(cid))
+}
+
+func TestExpireDueSkipsDeletedItem(t *testing.T) {
+	e := newEnv(t)
+	d, cid := e.awaiting()
+	e.age(cid, -time.Minute)
+	// Soft-delete directly, leaving the confirmation pending: the job's own
+	// guard must hold even if delete's cancel were missing.
+	_, err := e.pool.Exec(context.Background(), `UPDATE work_items SET deleted_at=now() WHERE id=$1`, d.ID)
+	require.NoError(t, err)
+
+	n, err := jobs.ExpireDue(context.Background(), e.pool, e.wf, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, 0, n)
+	require.Equal(t, "pending", e.confStatus(cid))
+	require.Equal(t, 0, e.count(`SELECT count(*) FROM activities WHERE item_id=$1 AND kind='confirmation_expired'`, d.ID))
+}
+
+func TestExpireDueSkipsItemMovedOutOfAwaiting(t *testing.T) {
+	e := newEnv(t)
+	d, cid := e.awaiting()
+	e.age(cid, -time.Minute)
+	_, err := e.pool.Exec(context.Background(), `UPDATE work_items SET status_id=$2 WHERE id=$1`, d.ID, e.status("started"))
+	require.NoError(t, err)
+
+	n, err := jobs.ExpireDue(context.Background(), e.pool, e.wf, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, 0, n)
+	require.Equal(t, "started", e.itemCategory(d.ID))
+	require.Equal(t, "pending", e.confStatus(cid))
+}
+
+func TestExpireJobConcurrentRunnersSingleEffect(t *testing.T) {
+	e := newEnv(t)
+	d, cid := e.awaiting()
+	e.age(cid, -time.Minute)
+	evBefore := e.count(`SELECT count(*) FROM project_events WHERE type='item.updated' AND entity_id IS NOT NULL`)
+
+	var wg sync.WaitGroup
+	var total atomic.Int64
+	errs := make(chan error, 8)
+	start := make(chan struct{})
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			n, err := jobs.ExpireDue(context.Background(), e.pool, e.wf, time.Now())
+			total.Add(int64(n))
+			errs <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	require.EqualValues(t, 1, total.Load(), "exactly one runner makes the transition")
+	require.Equal(t, 1, e.count(`SELECT count(*) FROM activities WHERE item_id=$1 AND kind='confirmation_expired'`, d.ID))
+	require.Equal(t, 1, e.count(`SELECT count(*) FROM activities WHERE item_id=$1 AND kind='status_changed' AND data->'to'->>'category'='done'`, d.ID))
+	require.Equal(t, evBefore+1, e.count(`SELECT count(*) FROM project_events WHERE type='item.updated' AND entity_id IS NOT NULL`))
+	require.Equal(t, "expired", e.confStatus(cid))
+	require.Equal(t, "done", e.itemCategory(d.ID))
+}
+
+func TestRunnerSkipsTickWhileLockHeld(t *testing.T) {
+	e := newEnv(t)
+	var ran atomic.Int32
+	job := jobs.Job{Name: "probe", LockID: 987001, Run: func(context.Context) error { ran.Add(1); return nil }}
+	r := jobs.NewRunner(e.pool, []jobs.Job{job})
+
+	// Another "container" holds the session-level lock.
+	other, err := e.pool.Acquire(context.Background())
+	require.NoError(t, err)
+	var got bool
+	require.NoError(t, other.QueryRow(context.Background(), `SELECT pg_try_advisory_lock($1)`, job.LockID).Scan(&got))
+	require.True(t, got)
+
+	jobs.Tick(r, context.Background(), job)
+	require.EqualValues(t, 0, ran.Load(), "tick must be skipped while the lock is held elsewhere")
+
+	_, err = other.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, job.LockID)
+	require.NoError(t, err)
+	other.Release()
+
+	jobs.Tick(r, context.Background(), job)
+	require.EqualValues(t, 1, ran.Load())
+	// The lock was released after the run: it can be taken again.
+	jobs.Tick(r, context.Background(), job)
+	require.EqualValues(t, 2, ran.Load())
+}
+
+func TestRunnerRecoversFromPanicAndError(t *testing.T) {
+	e := newEnv(t)
+	var ran atomic.Int32
+	panicky := jobs.Job{Name: "panicky", LockID: 987002, Run: func(context.Context) error { ran.Add(1); panic("boom") }}
+	failing := jobs.Job{Name: "failing", LockID: 987003, Run: func(context.Context) error { ran.Add(1); return context.DeadlineExceeded }}
+	r := jobs.NewRunner(e.pool, []jobs.Job{panicky, failing})
+	require.NotPanics(t, func() {
+		jobs.Tick(r, context.Background(), panicky)
+		jobs.Tick(r, context.Background(), panicky) // lock was released despite the panic
+		jobs.Tick(r, context.Background(), failing)
+	})
+	require.EqualValues(t, 3, ran.Load())
+}
+
+func TestRunnerRunsJobsOnStartAndOnInterval(t *testing.T) {
+	e := newEnv(t)
+	var ran atomic.Int32
+	job := jobs.Job{Name: "fast", LockID: 987004, Interval: 30 * time.Millisecond, Run: func(context.Context) error { ran.Add(1); return nil }}
+	r := jobs.NewRunner(e.pool, []jobs.Job{job})
+	r.StartDelay = 5 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.Run(ctx); close(done) }()
+	require.Eventually(t, func() bool { return ran.Load() >= 3 }, 3*time.Second, 10*time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not return after cancel")
+	}
+}
+
+func TestDefaultJobsPruneCutoffIs30Days(t *testing.T) {
+	e := newEnv(t)
+	var cutoff atomic.Value
+	prune := func(_ context.Context, _ *pgxpool.Pool, olderThan time.Time) (int64, error) {
+		cutoff.Store(olderThan)
+		return 0, nil
+	}
+	js := jobs.DefaultJobs(e.pool, e.wf, prune)
+	require.Len(t, js, 2)
+	require.Equal(t, time.Minute, js[0].Interval)
+	require.Equal(t, 6*time.Hour, js[1].Interval)
+	require.NotEqual(t, js[0].LockID, js[1].LockID)
+
+	before := time.Now()
+	require.NoError(t, js[1].Run(context.Background()))
+	got := cutoff.Load().(time.Time)
+	require.WithinDuration(t, before.Add(-30*24*time.Hour), got, 5*time.Second)
+}

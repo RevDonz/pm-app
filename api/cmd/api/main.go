@@ -15,11 +15,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"pmapp/internal/auth"
 	"pmapp/internal/config"
 	"pmapp/internal/db"
 	"pmapp/internal/events"
+	"pmapp/internal/jobs"
 	"pmapp/internal/mail"
 	"pmapp/internal/notify"
 	"pmapp/internal/realtime"
@@ -73,17 +75,21 @@ func serve() error {
 	if err := dispatcher.Start(ctx); err != nil {
 		return fmt.Errorf("start dispatcher: %w", err)
 	}
-	// Not derived from the signal ctx: live events must keep flowing while
-	// the hub drains sockets on SIGTERM. Stopped after hub.Shutdown below.
+	// Background workers share one errgroup. Their contexts are not derived
+	// from the signal ctx: live events must keep flowing while the hub drains
+	// sockets on SIGTERM, so shutdown stops them explicitly, in order, below.
+	// A worker's error is logged, never fatal.
+	var workers errgroup.Group
 	dispatchCtx, stopDispatch := context.WithCancel(context.Background())
-	dispatchDone := make(chan struct{})
-	go func() {
+	workers.Go(func() error {
 		dispatcher.Run(dispatchCtx)
-		close(dispatchDone)
-	}()
+		return nil
+	})
+	workCtx, stopWork := context.WithCancel(context.Background())
 	defer func() {
 		stopDispatch()
-		<-dispatchDone
+		stopWork()
+		_ = workers.Wait() // before pool.Close (deferred above)
 	}()
 
 	renderer := mail.NewRenderer(cfg.AppName, cfg.BaseURL)
@@ -92,6 +98,24 @@ func serve() error {
 	wf := workflow.New(renderer, cfg.BaseURL, dispatcher)
 	notifier := notify.New(hub, renderer, cfg.BaseURL)
 	wf.SetNotifier(notifier)
+
+	if cfg.SMTPHost == "" {
+		slog.Warn("SMTP_HOST is empty: email delivery is disabled, emails stay queued in the outbox")
+	} else {
+		if cfg.SMTPUsername == "" && !isLocalHost(cfg.SMTPHost) {
+			slog.Warn("SMTP_USERNAME is empty for a non-local SMTP host: mail is sent unauthenticated and in plaintext", "host", cfg.SMTPHost)
+		}
+		mailWorker := mail.NewWorker(pool, mail.NewSMTPSender(cfg), wf.EmailStatusHook())
+		workers.Go(func() error {
+			mailWorker.Run(workCtx)
+			return nil
+		})
+	}
+	runner := jobs.NewRunner(pool, jobs.DefaultJobs(pool, wf, nil))
+	workers.Go(func() error {
+		runner.Run(workCtx)
+		return nil
+	})
 
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
@@ -124,8 +148,15 @@ func serve() error {
 		err := srv.Shutdown(shutCtx)
 		hub.Shutdown(shutCtx)
 		stopDispatch() // only now: the drained sockets got live events until closed
+		stopWork()
+		_ = workers.Wait()
 		return err
 	}
+}
+
+// isLocalHost reports whether an SMTP host is the local machine.
+func isLocalHost(h string) bool {
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
 func migrateCmd() error {

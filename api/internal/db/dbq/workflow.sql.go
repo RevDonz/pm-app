@@ -170,6 +170,51 @@ func (q *Queries) InsertRequesterLink(ctx context.Context, arg InsertRequesterLi
 	return err
 }
 
+const listDueConfirmations = `-- name: ListDueConfirmations :many
+SELECT c.id, c.item_id
+FROM confirmations c
+JOIN work_items i ON i.id = c.item_id AND i.deleted_at IS NULL
+JOIN statuses s ON s.id = i.status_id AND s.category = 'awaiting_confirmation'
+WHERE c.status = 'pending' AND c.expires_at <= $1::timestamptz
+  AND c.id <> ALL($2::uuid[])
+ORDER BY c.expires_at, c.id
+LIMIT 50
+`
+
+type ListDueConfirmationsParams struct {
+	Now   pgtype.Timestamptz `json:"now"`
+	Tried []uuid.UUID        `json:"tried"`
+}
+
+type ListDueConfirmationsRow struct {
+	ID     uuid.UUID `json:"id"`
+	ItemID uuid.UUID `json:"item_id"`
+}
+
+// @tried holds ids already attempted in this call so one failing row cannot starve the rest.
+// Plain read, deliberately without a row lock: workflow.Move locks project,
+// item, then confirmation, and a lock taken here first would invert that order.
+// Move rechecks under its own locks and answers ErrStale for anything stale.
+func (q *Queries) ListDueConfirmations(ctx context.Context, arg ListDueConfirmationsParams) ([]ListDueConfirmationsRow, error) {
+	rows, err := q.db.Query(ctx, listDueConfirmations, arg.Now, arg.Tried)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDueConfirmationsRow
+	for rows.Next() {
+		var i ListDueConfirmationsRow
+		if err := rows.Scan(&i.ID, &i.ItemID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockConfirmation = `-- name: LockConfirmation :one
 SELECT id, item_id, round, status, note, expires_at FROM confirmations WHERE id = $1 AND item_id = $2 FOR UPDATE
 `

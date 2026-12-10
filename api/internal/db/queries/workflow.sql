@@ -59,3 +59,17 @@ LIMIT 1;
 -- name: LockFailedEmail :one
 -- Locks an outbox row only while it is failed; the worker never claims failed rows.
 SELECT id FROM email_outbox WHERE id = $1 AND status = 'failed' FOR UPDATE;
+
+-- name: ListDueConfirmations :many
+-- @tried holds ids already attempted in this call so one failing row cannot starve the rest.
+-- Plain read, deliberately without a row lock: workflow.Move locks project,
+-- item, then confirmation, and a lock taken here first would invert that order.
+-- Move rechecks under its own locks and answers ErrStale for anything stale.
+SELECT c.id, c.item_id
+FROM confirmations c
+JOIN work_items i ON i.id = c.item_id AND i.deleted_at IS NULL
+JOIN statuses s ON s.id = i.status_id AND s.category = 'awaiting_confirmation'
+WHERE c.status = 'pending' AND c.expires_at <= @now::timestamptz
+  AND c.id <> ALL(@tried::uuid[])
+ORDER BY c.expires_at, c.id
+LIMIT 50;
