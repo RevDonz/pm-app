@@ -1,0 +1,202 @@
+// Package notify creates in-app notifications (with an optional email) for
+// item events. Create runs inside the caller's transaction; the realtime frame
+// is published only after that transaction commits.
+package notify
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"pmapp/internal/db"
+	"pmapp/internal/db/dbq"
+	"pmapp/internal/items"
+	"pmapp/internal/mail"
+	"pmapp/internal/projects"
+)
+
+// Notification kinds.
+const (
+	KindAssigned         = "assigned"
+	KindMentioned        = "mentioned"
+	KindCommented        = "commented"
+	KindRequesterReplied = "requester_replied"
+	KindStatusChanged    = "status_changed"
+)
+
+// UserPublisher pushes a frame to every live connection of a user. The
+// realtime hub implements it.
+type UserPublisher interface {
+	PublishUser(userID uuid.UUID, msg any)
+}
+
+// Service creates notifications.
+type Service struct {
+	pub      UserPublisher // may be nil
+	renderer *mail.Renderer
+	baseURL  string
+}
+
+// New returns a Service. pub may be nil (nothing is pushed).
+func New(pub UserPublisher, renderer *mail.Renderer, baseURL string) *Service {
+	return &Service{pub: pub, renderer: renderer, baseURL: strings.TrimRight(baseURL, "/")}
+}
+
+// Input describes one notification fan-out. Data is stored as JSON; for the
+// comment kinds an "excerpt" string in Data becomes the email body text.
+type Input struct {
+	UserIDs []uuid.UUID
+	ItemID  uuid.UUID
+	Kind    string
+	Actor   items.Actor
+	Data    any
+}
+
+// Notification is a row as sent to clients, in the list and in the live frame.
+type Notification struct {
+	ID         uuid.UUID       `json:"id"`
+	ItemID     uuid.UUID       `json:"item_id"`
+	ItemKey    string          `json:"item_key"`
+	ItemTitle  string          `json:"item_title"`
+	ProjectKey string          `json:"project_key"`
+	Kind       string          `json:"kind"`
+	ActorLabel *string         `json:"actor_label"`
+	Data       json.RawMessage `json:"data"`
+	CreatedAt  time.Time       `json:"created_at"`
+	ReadAt     *time.Time      `json:"read_at"`
+}
+
+type frame struct {
+	Type         string       `json:"type"`
+	Notification Notification `json:"notification"`
+}
+
+// Create inserts a notification for each recipient and queues an email for
+// those with email_notifications on. It drops the actor, deactivated users,
+// duplicates and users who cannot view the item's project. It does nothing for
+// a deleted item.
+func (s *Service) Create(ctx context.Context, tx pgx.Tx, in Input) error {
+	q := dbq.New(tx)
+	ids := make([]uuid.UUID, 0, len(in.UserIDs))
+	for _, id := range in.UserIDs {
+		if (in.Actor.UserID != nil && id == *in.Actor.UserID) || slices.Contains(ids, id) {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	item, err := q.GetNotifyItem(ctx, in.ItemID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("notify: item: %w", err)
+	}
+	viewers, err := projects.ViewersAmong(ctx, q, item.ProjectID, ids)
+	if err != nil {
+		return fmt.Errorf("notify: viewers: %w", err)
+	}
+	if len(viewers) == 0 {
+		return nil
+	}
+	users, err := q.ListActiveRecipients(ctx, viewers)
+	if err != nil {
+		return fmt.Errorf("notify: recipients: %w", err)
+	}
+	var raw json.RawMessage
+	if in.Data != nil {
+		if raw, err = json.Marshal(in.Data); err != nil {
+			return fmt.Errorf("notify: marshal data: %w", err)
+		}
+	}
+	var label *string
+	if in.Actor.Label != "" {
+		label = &in.Actor.Label
+	}
+	itemKey := fmt.Sprintf("%s-%d", item.ProjectKey, item.Number)
+	summary, text := s.summary(in, itemKey, raw)
+	link := fmt.Sprintf("%s/p/%s?item=%s", s.baseURL, url.PathEscape(item.ProjectKey), url.QueryEscape(itemKey))
+
+	var frames []struct {
+		user  uuid.UUID
+		frame frame
+	}
+	for _, u := range users {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return err
+		}
+		created, err := q.InsertNotification(ctx, dbq.InsertNotificationParams{
+			ID: id, UserID: u.ID, ItemID: item.ID, Kind: in.Kind, ActorUserID: in.Actor.UserID, ActorLabel: label, Data: raw,
+		})
+		if err != nil {
+			return fmt.Errorf("notify: insert: %w", err)
+		}
+		if u.EmailNotifications {
+			err := mail.Enqueue(ctx, tx, s.renderer, mail.Message{
+				Kind: "notification", To: u.Email, DedupeKey: "notif:" + id.String(), ItemID: &item.ID,
+				Data: mail.NotificationData{Key: itemKey, Title: item.Title, Summary: summary, Text: text, Link: link},
+			})
+			if err != nil {
+				return err
+			}
+		}
+		frames = append(frames, struct {
+			user  uuid.UUID
+			frame frame
+		}{u.ID, frame{Type: "notification", Notification: Notification{
+			ID: id, ItemID: item.ID, ItemKey: itemKey, ItemTitle: item.Title, ProjectKey: item.ProjectKey,
+			Kind: in.Kind, ActorLabel: label, Data: raw, CreatedAt: created.Time,
+		}}})
+	}
+	if s.pub != nil && len(frames) > 0 {
+		db.OnCommit(ctx, func() {
+			for _, f := range frames {
+				s.pub.PublishUser(f.user, f.frame)
+			}
+		})
+	}
+	return nil
+}
+
+// summary builds the Indonesian one-line summary and the optional body text.
+func (s *Service) summary(in Input, itemKey string, raw json.RawMessage) (summary, text string) {
+	who := in.Actor.Label
+	if who == "" {
+		who = "Seseorang"
+	}
+	var d struct {
+		Excerpt string `json:"excerpt"`
+		From    string `json:"from"`
+		To      string `json:"to"`
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &d) // non-object data just yields empty fields
+	}
+	switch in.Kind {
+	case KindAssigned:
+		return fmt.Sprintf("%s menugaskan Anda di %s", who, itemKey), ""
+	case KindMentioned:
+		return fmt.Sprintf("%s menyebut Anda di %s", who, itemKey), d.Excerpt
+	case KindCommented:
+		return fmt.Sprintf("%s berkomentar di %s", who, itemKey), d.Excerpt
+	case KindRequesterReplied:
+		return fmt.Sprintf("%s (pemohon) membalas di %s", who, itemKey), d.Excerpt
+	case KindStatusChanged:
+		if d.From != "" && d.To != "" {
+			return fmt.Sprintf("%s mengubah status %s dari %s ke %s", who, itemKey, d.From, d.To), ""
+		}
+		return fmt.Sprintf("%s mengubah status %s", who, itemKey), ""
+	}
+	return fmt.Sprintf("%s memperbarui %s", who, itemKey), ""
+}

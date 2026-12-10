@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 // MaxDocBytes is the largest accepted document.
@@ -118,5 +120,36 @@ func blocks(n node, depth int) []string {
 	for _, k := range kids {
 		out = append(out, blocks(k, depth+1)...)
 	}
+	return out
+}
+
+// ExtractMentions returns the distinct user ids of the mention nodes
+// ({"type":"mention","attrs":{"id":"<uuid>"}}) in document order. Nodes whose
+// id is not a UUID are skipped. Invalid input yields nil.
+func ExtractMentions(raw json.RawMessage) []uuid.UUID {
+	var n node
+	if len(raw) == 0 || json.Unmarshal(raw, &n) != nil {
+		return nil
+	}
+	var out []uuid.UUID
+	seen := map[uuid.UUID]bool{}
+	var walk func(n node, depth int)
+	walk = func(n node, depth int) {
+		if depth > maxDepth {
+			return
+		}
+		if n.Type == "mention" {
+			if s, ok := n.Attrs["id"].(string); ok {
+				if id, err := uuid.Parse(s); err == nil && !seen[id] {
+					seen[id] = true
+					out = append(out, id)
+				}
+			}
+		}
+		for _, k := range children(n) {
+			walk(k, depth+1)
+		}
+	}
+	walk(n, 0)
 	return out
 }

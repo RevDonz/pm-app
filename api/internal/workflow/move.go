@@ -19,6 +19,7 @@ import (
 	"pmapp/internal/events"
 	"pmapp/internal/items"
 	"pmapp/internal/mail"
+	"pmapp/internal/notify"
 	"pmapp/internal/rank"
 )
 
@@ -55,7 +56,12 @@ type Service struct {
 	renderer   *mail.Renderer
 	baseURL    string
 	dispatcher *events.Dispatcher // may be nil
+	notifier   *notify.Service    // may be nil: status_changed notifications are skipped
 }
+
+// SetNotifier makes Move notify followers of real status changes. Call it
+// before the service is shared; nil disables the notifications.
+func (s *Service) SetNotifier(n *notify.Service) { s.notifier = n }
 
 // New returns a Service. baseURL is the public BASE_URL used in requester
 // links; d may be nil (events are stored but nobody is woken).
@@ -255,8 +261,8 @@ func (s *Service) transition(ctx context.Context, tx pgx.Tx, cur dbq.WorkItem, f
 		}
 	}
 	hasEmail := cur.RequesterEmail != nil && *cur.RequesterEmail != ""
-	notify := in.NotifyRequesterOnCancel == nil || *in.NotifyRequesterOnCancel
-	if p.target.Category == catCancelled && from.Category != catCancelled && hasEmail && notify {
+	notifyReq := in.NotifyRequesterOnCancel == nil || *in.NotifyRequesterOnCancel
+	if p.target.Category == catCancelled && from.Category != catCancelled && hasEmail && notifyReq {
 		// Rule 5. The dedupe key uses the new version, so load after the update.
 		item, err := items.Load(ctx, q, cur.ID)
 		if err != nil {
@@ -267,8 +273,18 @@ func (s *Service) transition(ctx context.Context, tx pgx.Tx, cur dbq.WorkItem, f
 		}
 	}
 
-	// Task 12 hook point: the status_changed notification for followers
-	// (notify.Create) is added here, inside this transaction.
+	if s.notifier != nil {
+		followers, err := q.ListItemFollowerIDs(ctx, cur.ID)
+		if err != nil {
+			return items.DTO{}, fmt.Errorf("workflow: followers: %w", err)
+		}
+		if err := s.notifier.Create(ctx, tx, notify.Input{
+			UserIDs: followers, ItemID: cur.ID, Kind: notify.KindStatusChanged, Actor: in.Actor,
+			Data: map[string]string{"from": from.Name, "to": p.target.Name},
+		}); err != nil {
+			return items.DTO{}, err
+		}
+	}
 
 	item, err := items.Load(ctx, q, cur.ID)
 	if err != nil {

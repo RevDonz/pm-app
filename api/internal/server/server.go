@@ -2,18 +2,23 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"net/netip"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"pmapp/internal/auth"
+	"pmapp/internal/comments"
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
 	"pmapp/internal/items"
 	"pmapp/internal/mail"
 	"pmapp/internal/members"
+	"pmapp/internal/notify"
 	"pmapp/internal/projects"
 	"pmapp/internal/realtime"
 	"pmapp/internal/workflow"
@@ -32,6 +37,7 @@ type Deps struct {
 	Hub            *realtime.Hub        // nil: GET /ws is not mounted
 	ItemHooks      items.Hooks          // nil funcs are skipped; main wires notify. A nil OnRequesterEmailChanged gets Workflow's hook.
 	Workflow       *workflow.Service    // nil: built from Mail, BaseURL and Dispatcher; main passes its single instance
+	Notify         *notify.Service      // nil: built from Mail, BaseURL and Hub; main passes its single instance
 }
 
 func New(deps Deps) http.Handler {
@@ -50,15 +56,31 @@ func New(deps Deps) http.Handler {
 	}
 	membersH := members.NewHandlers(deps.Pool, sessions, renderer, deps.Disconnector, deps.BaseURL, deps.TrustedProxies)
 	projectsH := projects.NewHandlers(deps.Pool, sessions, deps.Dispatcher, deps.Broadcaster).WithItemLoader(items.LoadProjectAny)
+	notifySvc := deps.Notify
+	if notifySvc == nil {
+		var pub notify.UserPublisher // stays a nil interface without a hub
+		if deps.Hub != nil {
+			pub = deps.Hub
+		}
+		notifySvc = notify.New(pub, renderer, deps.BaseURL)
+	}
 	wf := deps.Workflow
 	if wf == nil {
 		wf = workflow.New(renderer, deps.BaseURL, deps.Dispatcher)
+		wf.SetNotifier(notifySvc) // a Workflow passed in is wired by its owner
 	}
 	hooks := deps.ItemHooks
+	if hooks.OnAssigned == nil {
+		hooks.OnAssigned = func(ctx context.Context, tx pgx.Tx, item items.DTO, userIDs []uuid.UUID, actor items.Actor) error {
+			return notifySvc.Create(ctx, tx, notify.Input{UserIDs: userIDs, ItemID: item.ID, Kind: notify.KindAssigned, Actor: actor})
+		}
+	}
 	if hooks.OnRequesterEmailChanged == nil {
 		hooks.OnRequesterEmailChanged = wf.OnRequesterEmailChanged
 	}
-	itemsH := items.NewHandlers(deps.Pool, sessions, deps.Dispatcher, hooks)
+	itemsH := items.NewHandlers(deps.Pool, sessions, deps.Dispatcher, hooks).WithCommentLoader(comments.ListAny)
+	commentsH := comments.NewHandlers(deps.Pool, sessions, comments.NewService(notifySvc, wf), deps.Dispatcher)
+	notifyH := notify.NewHandlers(deps.Pool, sessions)
 	workflowH := workflow.NewHandlers(deps.Pool, sessions, wf)
 	if deps.Hub != nil {
 		// Outside /api: the handler checks Origin itself, before the upgrade.
@@ -75,6 +97,8 @@ func New(deps Deps) http.Handler {
 		projectsH.Mount(r)
 		itemsH.Mount(r)
 		workflowH.Mount(r)
+		commentsH.Mount(r)
+		notifyH.Mount(r)
 	})
 	return r
 }

@@ -1,0 +1,332 @@
+// Package comments implements item comments: TipTap bodies, @mentions,
+// "send to requester" replies and the comment.* sync events. Every mutation
+// runs in a tx whose first statement was projects.RequireWrite (lock order:
+// project row, then item row, then the comment row) and emits its event in
+// the same tx.
+package comments
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"pmapp/internal/auth"
+	"pmapp/internal/db/dbq"
+	"pmapp/internal/events"
+	"pmapp/internal/httpx"
+	"pmapp/internal/items"
+	"pmapp/internal/notify"
+	"pmapp/internal/projects"
+	"pmapp/internal/richtext"
+)
+
+const excerptRunes = 200
+
+// Comment is the comment as sent to clients and carried in comment.* events.
+type Comment struct {
+	ID            uuid.UUID       `json:"id"`
+	ItemID        uuid.UUID       `json:"item_id"`
+	Kind          string          `json:"kind"`
+	AuthorUserID  *uuid.UUID      `json:"author_user_id"`
+	RequesterName *string         `json:"requester_name"`
+	Body          json.RawMessage `json:"body"`
+	BodyText      string          `json:"body_text"`
+	ToRequester   bool            `json:"to_requester"`
+	Version       int64           `json:"version"`
+	CreatedAt     time.Time       `json:"created_at"`
+	EditedAt      *time.Time      `json:"edited_at"`
+}
+
+func fromRow(r dbq.ListItemCommentsRow) Comment {
+	c := Comment{
+		ID: r.ID, ItemID: r.ItemID, Kind: r.Kind, AuthorUserID: r.AuthorUserID, RequesterName: r.RequesterName,
+		Body: json.RawMessage(r.Body), BodyText: r.BodyText, ToRequester: r.ToRequester, Version: r.Version, CreatedAt: r.CreatedAt.Time,
+	}
+	if r.EditedAt.Valid {
+		t := r.EditedAt.Time
+		c.EditedAt = &t
+	}
+	return c
+}
+
+// List returns the non-deleted comments of the item, oldest first.
+func List(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) ([]Comment, error) {
+	rows, err := q.ListItemComments(ctx, itemID)
+	if err != nil {
+		return nil, fmt.Errorf("comments: list: %w", err)
+	}
+	out := make([]Comment, len(rows))
+	for i, r := range rows {
+		out[i] = fromRow(r)
+	}
+	return out, nil
+}
+
+// ListAny is List for items.Handlers' comment loader.
+func ListAny(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) ([]any, error) {
+	cs, err := List(ctx, q, itemID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]any, len(cs))
+	for i, c := range cs {
+		out[i] = c
+	}
+	return out, nil
+}
+
+func emit(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, typ string, c Comment, actor *uuid.UUID, cmid string) error {
+	payload, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	_, err = events.Emit(ctx, tx, events.Event{
+		ProjectID: projectID, Type: typ, EntityID: c.ID, Version: c.Version, ClientMutationID: cmid, ActorUserID: actor, Payload: payload,
+	})
+	return err
+}
+
+func excerpt(s string) string {
+	r := []rune(s)
+	if len(r) > excerptRunes {
+		return string(r[:excerptRunes]) + "…"
+	}
+	return s
+}
+
+func unprocessable(code, msg string) *httpx.Error {
+	return &httpx.Error{Status: http.StatusUnprocessableEntity, Code: code, Message: msg}
+}
+
+// checkBody validates a TipTap body and returns its plain text.
+func checkBody(body json.RawMessage) (string, *httpx.Error) {
+	if err := richtext.ValidateDoc(body); err != nil {
+		return "", unprocessable("invalid_body", "Isi komentar tidak valid")
+	}
+	text := strings.TrimSpace(richtext.PlainText(body))
+	if text == "" {
+		return "", unprocessable("empty_comment", "Komentar tidak boleh kosong")
+	}
+	return text, nil
+}
+
+// DeveloperReplier queues the developer_reply email (workflow.Service).
+type DeveloperReplier interface {
+	SendDeveloperReply(ctx context.Context, tx pgx.Tx, item items.DTO, commentID uuid.UUID) error
+}
+
+// Service creates, edits and deletes comments.
+type Service struct {
+	notify  *notify.Service
+	replier DeveloperReplier
+}
+
+func NewService(n *notify.Service, r DeveloperReplier) *Service {
+	return &Service{notify: n, replier: r}
+}
+
+var errRequesterRequired = unprocessable("requester_required", "Item ini belum punya email pemohon")
+
+// Create adds a member comment to the locked item. The caller has already run
+// projects.RequireWrite and locked the item row.
+func (s *Service) Create(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID, body json.RawMessage, toRequester bool, cmid string) (Comment, error) {
+	text, e := checkBody(body)
+	if e != nil {
+		return Comment{}, e
+	}
+	q := dbq.New(tx)
+	item, err := items.Load(ctx, q, itemID)
+	if err != nil {
+		return Comment{}, err
+	}
+	if toRequester && item.Requester == nil {
+		return Comment{}, errRequesterRequired
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return Comment{}, err
+	}
+	label := user.Name
+	row, err := q.InsertComment(ctx, dbq.InsertCommentParams{
+		ID: id, ItemID: itemID, Kind: "member", AuthorUserID: &user.ID, AuthorLabel: &label,
+		Body: body, BodyText: text, ToRequester: toRequester,
+	})
+	if err != nil {
+		return Comment{}, fmt.Errorf("comments: insert: %w", err)
+	}
+	c := fromRow(dbq.ListItemCommentsRow(row))
+
+	if err := items.Follow(ctx, tx, itemID, user.ID); err != nil {
+		return Comment{}, err
+	}
+	mentioned, err := s.mentionedViewers(ctx, q, item.ProjectID, richtext.ExtractMentions(body))
+	if err != nil {
+		return Comment{}, err
+	}
+	for _, uid := range mentioned {
+		if err := items.Follow(ctx, tx, itemID, uid); err != nil {
+			return Comment{}, err
+		}
+	}
+	if toRequester {
+		if err := s.replier.SendDeveloperReply(ctx, tx, item, id); err != nil {
+			return Comment{}, err
+		}
+		// requester.last_email is part of the DTO, so the item changes too.
+		if err := q.BumpItemVersion(ctx, itemID); err != nil {
+			return Comment{}, fmt.Errorf("comments: bump version: %w", err)
+		}
+		updated, err := items.Load(ctx, q, itemID)
+		if err != nil {
+			return Comment{}, err
+		}
+		if err := items.EmitItem(ctx, tx, updated, events.ItemUpdated, &user.ID, cmid); err != nil {
+			return Comment{}, err
+		}
+	}
+	if err := emit(ctx, tx, item.ProjectID, events.CommentCreated, c, &user.ID, cmid); err != nil {
+		return Comment{}, err
+	}
+	if err := items.LogActivity(ctx, tx, item.ProjectID, &itemID, &user.ID, user.Name, "comment_added",
+		map[string]any{"comment_id": id, "to_requester": toRequester}); err != nil {
+		return Comment{}, err
+	}
+
+	actor := items.Actor{UserID: &user.ID, Label: user.Name, Kind: "member"}
+	data := map[string]any{"comment_id": id, "excerpt": excerpt(text)}
+	followers, err := q.ListItemFollowerIDs(ctx, itemID)
+	if err != nil {
+		return Comment{}, err
+	}
+	others := slices.DeleteFunc(slices.Clone(followers), func(f uuid.UUID) bool { return slices.Contains(mentioned, f) })
+	if err := s.notify.Create(ctx, tx, notify.Input{UserIDs: mentioned, ItemID: itemID, Kind: notify.KindMentioned, Actor: actor, Data: data}); err != nil {
+		return Comment{}, err
+	}
+	if err := s.notify.Create(ctx, tx, notify.Input{UserIDs: others, ItemID: itemID, Kind: notify.KindCommented, Actor: actor, Data: data}); err != nil {
+		return Comment{}, err
+	}
+	return c, nil
+}
+
+// mentionedViewers keeps the mentioned users who are active and may view the
+// project; the rest are ignored (no follow, no notification).
+func (s *Service) mentionedViewers(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	viewers, err := projects.ViewersAmong(ctx, q, projectID, ids)
+	if err != nil {
+		return nil, err
+	}
+	active, err := q.ListActiveRecipients(ctx, viewers)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]uuid.UUID, 0, len(active))
+	for _, id := range ids { // keep document order
+		if slices.ContainsFunc(active, func(u dbq.ListActiveRecipientsRow) bool { return u.ID == id }) {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+// Edit replaces the body of a locked comment owned by user and notifies only
+// the users the edit newly mentions.
+func (s *Service) Edit(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID, cur dbq.LockCommentRow, body json.RawMessage, cmid string) (Comment, error) {
+	text, e := checkBody(body)
+	if e != nil {
+		return Comment{}, e
+	}
+	q := dbq.New(tx)
+	row, err := q.UpdateCommentBody(ctx, dbq.UpdateCommentBodyParams{ID: cur.ID, Body: body, BodyText: text})
+	if err != nil {
+		return Comment{}, fmt.Errorf("comments: update: %w", err)
+	}
+	c := fromRow(dbq.ListItemCommentsRow(row))
+
+	old := richtext.ExtractMentions(cur.Body)
+	fresh := slices.DeleteFunc(richtext.ExtractMentions(body), func(id uuid.UUID) bool { return slices.Contains(old, id) })
+	mentioned, err := s.mentionedViewers(ctx, q, projectID, fresh)
+	if err != nil {
+		return Comment{}, err
+	}
+	for _, uid := range mentioned {
+		if err := items.Follow(ctx, tx, cur.ItemID, uid); err != nil {
+			return Comment{}, err
+		}
+	}
+	if err := emit(ctx, tx, projectID, events.CommentUpdated, c, &user.ID, cmid); err != nil {
+		return Comment{}, err
+	}
+	actor := items.Actor{UserID: &user.ID, Label: user.Name, Kind: "member"}
+	err = s.notify.Create(ctx, tx, notify.Input{
+		UserIDs: mentioned, ItemID: cur.ItemID, Kind: notify.KindMentioned, Actor: actor,
+		Data: map[string]any{"comment_id": cur.ID, "excerpt": excerpt(text)},
+	})
+	return c, err
+}
+
+// Delete soft-deletes a locked comment and emits comment.deleted.
+func (s *Service) Delete(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID, cur dbq.LockCommentRow, cmid string) error {
+	ver, err := dbq.New(tx).SoftDeleteComment(ctx, cur.ID)
+	if err != nil {
+		return fmt.Errorf("comments: delete: %w", err)
+	}
+	payload, _ := json.Marshal(map[string]uuid.UUID{"id": cur.ID, "item_id": cur.ItemID})
+	_, err = events.Emit(ctx, tx, events.Event{
+		ProjectID: projectID, Type: events.CommentDeleted, EntityID: cur.ID, Version: ver,
+		ClientMutationID: cmid, ActorUserID: &user.ID, Payload: payload,
+	})
+	return err
+}
+
+// InsertRequesterComment stores a comment written by the requester through
+// their public link and emits comment.created. The caller holds the project
+// and item locks (lock order: project, item) and wakes the dispatcher.
+func InsertRequesterComment(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, name, email, text string) (Comment, error) {
+	q := dbq.New(tx)
+	pid, err := q.GetItemProjectID(ctx, itemID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Comment{}, items.ErrNotFound
+	}
+	if err != nil {
+		return Comment{}, err
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return Comment{}, err
+	}
+	var paras []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
+		p := map[string]any{"type": "paragraph"}
+		if line = strings.TrimSpace(line); line != "" {
+			p["content"] = []map[string]any{{"type": "text", "text": line}}
+		}
+		paras = append(paras, p)
+	}
+	body, err := json.Marshal(map[string]any{"type": "doc", "content": paras})
+	if err != nil {
+		return Comment{}, err
+	}
+	row, err := q.InsertComment(ctx, dbq.InsertCommentParams{
+		ID: id, ItemID: itemID, Kind: "requester", RequesterName: &name, RequesterEmail: &email,
+		Body: body, BodyText: strings.TrimSpace(text),
+	})
+	if err != nil {
+		return Comment{}, fmt.Errorf("comments: insert requester comment: %w", err)
+	}
+	c := fromRow(dbq.ListItemCommentsRow(row))
+	if err := emit(ctx, tx, pid, events.CommentCreated, c, nil, ""); err != nil {
+		return Comment{}, err
+	}
+	return c, nil
+}

@@ -21,6 +21,7 @@ import (
 	"pmapp/internal/db"
 	"pmapp/internal/events"
 	"pmapp/internal/mail"
+	"pmapp/internal/notify"
 	"pmapp/internal/realtime"
 	"pmapp/internal/server"
 	"pmapp/internal/workflow"
@@ -89,6 +90,8 @@ func serve() error {
 	// The single workflow instance: the item hooks and the move endpoints use
 	// it, and Task 14 hands it to the mail worker and the expiry job.
 	wf := workflow.New(renderer, cfg.BaseURL, dispatcher)
+	notifier := notify.New(hub, renderer, cfg.BaseURL)
+	wf.SetNotifier(notifier)
 
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
@@ -99,6 +102,7 @@ func serve() error {
 			TrustedProxies: cfg.TrustedProxies,
 			Mail:           renderer,
 			Workflow:       wf,
+			Notify:         notifier,
 			Dispatcher:     dispatcher,
 			Broadcaster:    hub,
 			Disconnector:   hub,

@@ -26,6 +26,14 @@ type Handlers struct {
 	sessions   *auth.Sessions
 	dispatcher *events.Dispatcher // may be nil
 	hooks      Hooks
+	comments   func(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) ([]any, error) // nil: no comments
+}
+
+// WithCommentLoader sets how GET /items/{id} loads the item's comments (the
+// comments package imports items, so it is injected). It returns h.
+func (h *Handlers) WithCommentLoader(f func(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) ([]any, error)) *Handlers {
+	h.comments = f
+	return h
 }
 
 func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, d *events.Dispatcher, hooks Hooks) *Handlers {
@@ -286,6 +294,11 @@ func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		resp.Item, resp.Activity, resp.Comments = item, act, []any{}
+		if h.comments != nil {
+			if resp.Comments, err = h.comments(ctx, q, itemID); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
