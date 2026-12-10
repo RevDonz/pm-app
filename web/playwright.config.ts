@@ -11,7 +11,12 @@ export default defineConfig({
     baseURL: "http://localhost:8780",
     trace: "retain-on-failure",
   },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: [
+    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
+    // WebKit (and Firefox) serialise Origin as "null" for a same-origin POST under a
+    // no-referrer policy, which Chromium does not: the public requester page must work there.
+    { name: "webkit", testMatch: "requester.spec.ts", grep: /confirms from email|rejects with comment/, use: { ...devices["Desktop Safari"] } },
+  ],
   webServer: {
     command: "npm run dev",
     url: "http://localhost:8782",

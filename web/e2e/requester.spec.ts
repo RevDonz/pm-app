@@ -46,7 +46,11 @@ const test = base.extend<{ dev: Page; project: TestProject; requesterCtx: Browse
   },
 });
 
-test.beforeAll(() => {
+test.beforeAll(async () => {
+  // The public routes allow 30 requests a minute per IP, and the chromium run of this
+  // file just used that budget: let the window pass before the second browser starts.
+  test.setTimeout(100_000);
+  if (test.info().project.name !== "chromium") await new Promise((r) => setTimeout(r, 62_000));
   adminState = JSON.parse(readFileSync(ADMIN_STATE_FILE, "utf8"));
 });
 
@@ -124,15 +128,21 @@ test("requester confirms from email link and developer sees Done live", async ({
       return orig(input, init);
     };
   });
+  const origins: Promise<string | undefined>[] = [];
+  page.on("request", (q) => {
+    if (q.method() === "POST") origins.push(q.allHeaders().then((h) => h["origin"]));
+  });
   await page.goto(`/r/${token}`);
-  await expect(page).toHaveTitle(`${item.key} · ${item.title}`);
+  await expect(page).toHaveTitle(`${item.key} · ${item.title}`, { timeout: 20_000 }); // the first load in a browser compiles the page in dev
   await expect(page.getByRole("heading", { level: 1 })).toContainText(item.title);
   await page.getByRole("button", { name: "Sudah sesuai" }).click();
   await expect(page.getByText("Yakin sudah sesuai?")).toBeVisible();
   await page.getByRole("button", { name: "Ya, sudah sesuai" }).click();
   await expect(page.getByText("Terima kasih! Permintaan Anda ditandai selesai 🎉")).toBeVisible();
   await expect(page.getByRole("button", { name: /sesuai/ })).toHaveCount(0);
+  await expect(page.getByLabel("Status permintaan: Selesai")).toBeVisible();
 
+  expect(await Promise.all(origins), "the POST carries the real Origin, not null").toEqual([ORIGIN]);
   const arrived = await arrivedAt(dev, "Done", 3000);
   const sentAt = await page.evaluate(() => (window as unknown as { __sentAt: number }).__sentAt);
   expect(arrived - sentAt, "developer's card reached Done after the confirm click (ms)").toBeLessThan(1000);
@@ -148,20 +158,26 @@ test("requester rejects with comment, card returns to In Progress, developer get
 
   const page = await requesterCtx.newPage();
   await page.goto(`/r/${token}`);
+  await expect(page.getByText("Tim developer sudah selesai mengerjakan permintaan ini.")).toBeVisible();
+  await expect(page.getByText(/Bila tidak dijawab sampai \d+ \w+ \d{4}.*WIB, permintaan ini otomatis ditandai selesai\./)).toBeVisible();
+  await expect(page.getByLabel("Status permintaan: Menunggu konfirmasi Anda")).toBeVisible();
   await page.getByRole("button", { name: "Belum sesuai" }).click();
   const box = page.getByLabel("Tulis apa yang belum sesuai");
   await expect(box).toBeFocused();
-  await page.getByRole("button", { name: "Kirim", exact: true }).click(); // empty: nothing is sent
+  await page.getByRole("button", { name: "Kirim masukan" }).click(); // empty: nothing is sent
   await expect(page.locator("main").getByRole("alert")).toHaveText("Tulis apa yang belum sesuai");
   await box.fill("Totalnya masih salah,\nmohon dicek lagi");
   await expect(page.getByText("38/5000")).toBeVisible();
-  await page.getByRole("button", { name: "Kirim", exact: true }).click();
+  await page.getByRole("button", { name: "Kirim masukan" }).click();
 
-  await expect(page.getByText("Terima kasih, masukan Anda sudah kami terima.")).toBeVisible();
-  await expect(page.getByLabel("Balasan Anda")).toBeVisible(); // reply box, as the item is being worked on again
+  await expect(page.getByText("Terima kasih, masukan Anda sudah kami terima. Tim akan mengerjakannya lagi dan mengabari Anda lewat email.")).toBeVisible();
+  // The reply box starts collapsed behind a button.
+  await expect(page.getByLabel("Balasan Anda")).toHaveCount(0);
+  await page.getByRole("button", { name: "Tambah pesan" }).click();
+  await expect(page.getByLabel("Balasan Anda")).toBeVisible();
   await expect(page.getByRole("button", { name: "Sudah sesuai" })).toHaveCount(0);
   await expect(page.getByText("Totalnya masih salah,")).toBeVisible();
-  await expect(page.getByLabel("Status permintaan: In Progress")).toBeVisible();
+  await expect(page.getByLabel("Status permintaan: Sedang dikerjakan")).toBeVisible();
 
   const snap = await snapshot(dev.request, project.id);
   expect(snap.statuses.find((s) => s.id === (snap.items.find((i) => i.id === item.id))?.status_id)?.name).toBe("In Progress");
@@ -221,7 +237,7 @@ test("opening link twice does not change state", async ({ dev, project, requeste
 test("invalid token shows tautan tidak berlaku", async ({ requesterCtx }) => {
   const page = await requesterCtx.newPage();
   await page.goto("/r/bukan-tautan-yang-benar");
-  await expect(page.getByText("Tautan ini sudah tidak berlaku. Hubungi tim developer bila masih ada kendala.")).toBeVisible();
+  await expect(page.getByText("Tautan ini sudah tidak dapat dipakai. Mungkin permintaannya sudah ditutup atau tautannya sudah diganti. Hubungi tim developer bila masih ada kendala.")).toBeVisible();
   await expect(page.locator("main").getByRole("button")).toHaveCount(0);
 });
 
@@ -230,6 +246,8 @@ test("requester page is private: no referrer, no cache, no index, no session cal
   expect(res.headers()["referrer-policy"]).toBe("no-referrer");
   expect(res.headers()["cache-control"]).toContain("no-store");
   expect(res.headers()["x-robots-tag"]).toBe("noindex");
+  expect(res.headers()["x-frame-options"]).toBe("DENY");
+  expect(res.headers()["content-security-policy"]).toContain("frame-ancestors 'none'");
 
   const page = await requesterCtx.newPage();
   const calls: string[] = [];

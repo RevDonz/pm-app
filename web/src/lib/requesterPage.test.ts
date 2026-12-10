@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "./api";
-import { checkComment, deriveView, errorText, MSG_NETWORK, type PublicView } from "./requesterPage";
+import { checkComment, deriveView, errorText, formatDeadline, MSG_NETWORK, statusLabel, type PublicView } from "./requesterPage";
 
 const base: PublicView = {
   app_name: "pm-app", key: "BIL-1", title: "Cetak ulang", status_category: "awaiting_confirmation", status_name: "Menunggu Konfirmasi",
-  note: null, confirmation: { id: "c1", status: "pending" }, thread: [], can_reply: true,
+  note: null, confirmation: { id: "c1", status: "pending", expires_at: "2026-12-18T03:00:00Z" }, thread: [], can_reply: true,
 };
+const conf = (id: string, status: string) => ({ id, status, expires_at: "2026-12-18T03:00:00Z" });
 const with_ = (p: Partial<PublicView>): PublicView => ({ ...base, ...p });
 
 describe("deriveView", () => {
@@ -17,35 +18,35 @@ describe("deriveView", () => {
     expect(v).toEqual({ banner: null, showConfirmation: false, showReply: true });
   });
   it("a resolved confirmation does not offer the choice again", () => {
-    const v = deriveView(with_({ confirmation: { id: "c1", status: "rejected" }, status_category: "started" }), null);
+    const v = deriveView(with_({ confirmation: conf("c1", "rejected"), status_category: "started" }), null);
     expect(v.showConfirmation).toBe(false);
     expect(v.showReply).toBe(true);
   });
   it("done or cancelled is read-only", () => {
     for (const cat of ["done", "cancelled"]) {
-      const v = deriveView(with_({ status_category: cat, can_reply: false, confirmation: { id: "c1", status: "confirmed" } }), null);
+      const v = deriveView(with_({ status_category: cat, can_reply: false, confirmation: conf("c1", "confirmed") }), null);
       expect(v).toEqual({ banner: null, showConfirmation: false, showReply: false });
     }
   });
   it("thanks only when our confirmation id is confirmed", () => {
-    const done = with_({ status_category: "done", can_reply: false, confirmation: { id: "c1", status: "confirmed" } });
+    const done = with_({ status_category: "done", can_reply: false, confirmation: conf("c1", "confirmed") });
     expect(deriveView(done, { kind: "confirm", confirmationId: "c1" }).banner).toBe("thanks");
   });
   it("a stale or duplicate confirm is 'sudah dijawab', never thanks", () => {
-    const newer = with_({ confirmation: { id: "c2", status: "confirmed" }, can_reply: false, status_category: "done" });
+    const newer = with_({ confirmation: conf("c2", "confirmed"), can_reply: false, status_category: "done" });
     expect(deriveView(newer, { kind: "confirm", confirmationId: "c1" }).banner).toBe("answered");
-    const rejected = with_({ confirmation: { id: "c1", status: "rejected" }, status_category: "started" });
+    const rejected = with_({ confirmation: conf("c1", "rejected"), status_category: "started" });
     expect(deriveView(rejected, { kind: "confirm", confirmationId: "c1" }).banner).toBe("answered");
-    const expired = with_({ confirmation: { id: "c1", status: "expired" }, status_category: "started" });
+    const expired = with_({ confirmation: conf("c1", "expired"), status_category: "started" });
     expect(deriveView(expired, { kind: "confirm", confirmationId: "c1" }).banner).toBe("answered");
     expect(deriveView(with_({ confirmation: null }), { kind: "confirm", confirmationId: "c1" }).banner).toBe("answered");
   });
   it("after a reject: thank-you note and the reply box", () => {
-    const r = with_({ status_category: "started", confirmation: { id: "c1", status: "rejected" } });
+    const r = with_({ status_category: "started", confirmation: conf("c1", "rejected") });
     expect(deriveView(r, { kind: "reject", confirmationId: "c1" })).toEqual({ banner: "rejected", showConfirmation: false, showReply: true });
   });
   it("a reject that lost a race is 'sudah dijawab'", () => {
-    const r = with_({ status_category: "done", can_reply: false, confirmation: { id: "c1", status: "confirmed" } });
+    const r = with_({ status_category: "done", can_reply: false, confirmation: conf("c1", "confirmed") });
     expect(deriveView(r, { kind: "reject", confirmationId: "c1" }).banner).toBe("answered");
   });
   it("after a reply: a sent note and the box stays", () => {
@@ -72,5 +73,24 @@ describe("checkComment", () => {
     expect(checkComment("  halo \n", "Wajib")).toEqual({ ok: true, value: "halo" });
     expect(checkComment("a".repeat(5001), "Wajib").ok).toBe(false);
     expect(checkComment("😀".repeat(5000), "Wajib").ok).toBe(true);
+  });
+});
+
+describe("statusLabel", () => {
+  it("never shows internal names", () => {
+    expect(statusLabel("unstarted")).toBe("Belum dikerjakan");
+    expect(statusLabel("backlog")).toBe("Belum dikerjakan");
+    expect(statusLabel("started")).toBe("Sedang dikerjakan");
+    expect(statusLabel("review")).toBe("Sedang diperiksa");
+    expect(statusLabel("awaiting_confirmation")).toBe("Menunggu konfirmasi Anda");
+    expect(statusLabel("done")).toBe("Selesai");
+    expect(statusLabel("cancelled")).toBe("Dibatalkan");
+  });
+});
+
+describe("formatDeadline", () => {
+  it("is Asia/Jakarta with WIB", () => {
+    expect(formatDeadline("2026-12-18T03:30:00Z")).toMatch(/18 Desember 2026.*10[.:]30 WIB/);
+    expect(formatDeadline("nope")).toBe("");
   });
 });

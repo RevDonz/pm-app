@@ -8,7 +8,7 @@ export interface PublicView {
   status_category: string;
   status_name: string;
   note: string | null;
-  confirmation: { id: string; status: string } | null;
+  confirmation: { id: string; status: string; expires_at: string } | null;
   thread: { kind: "member" | "requester"; author_name: string; body_text: string; created_at: string }[];
   can_reply: boolean;
 }
@@ -18,7 +18,28 @@ export const MSG_REJECT_REQUIRED = "Tulis apa yang belum sesuai";
 export const MSG_REPLY_REQUIRED = "Tulis balasan Anda dulu";
 export const MSG_TOO_LONG = `Komentar maksimal ${COMMENT_MAX} karakter`;
 export const MSG_NETWORK = "Tidak dapat terhubung. Coba lagi.";
-export const MSG_INVALID_LINK = "Tautan ini sudah tidak berlaku. Hubungi tim developer bila masih ada kendala.";
+export const MSG_INVALID_LINK =
+  "Tautan ini sudah tidak dapat dipakai. Mungkin permintaannya sudah ditutup atau tautannya sudah diganti. Hubungi tim developer bila masih ada kendala.";
+export const MSG_REJECTED = "Terima kasih, masukan Anda sudah kami terima. Tim akan mengerjakannya lagi dan mengabari Anda lewat email.";
+
+/** What the requester sees instead of the internal status names. */
+const STATUS_LABEL: Record<string, string> = {
+  backlog: "Belum dikerjakan",
+  unstarted: "Belum dikerjakan",
+  started: "Sedang dikerjakan",
+  review: "Sedang diperiksa",
+  awaiting_confirmation: "Menunggu konfirmasi Anda",
+  done: "Selesai",
+  cancelled: "Dibatalkan",
+};
+export const statusLabel = (category: string, fallback = "Sedang diproses") => STATUS_LABEL[category] ?? fallback;
+
+const deadlineFmt = new Intl.DateTimeFormat("id-ID", { timeZone: "Asia/Jakarta", dateStyle: "long", timeStyle: "short" });
+/** "11 Desember 2026 pukul 10.30 WIB", or "" for a bad date. */
+export function formatDeadline(iso: string): string {
+  const t = Date.parse(iso);
+  return Number.isNaN(t) ? "" : `${deadlineFmt.format(new Date(t))} WIB`;
+}
 
 /** The action this visitor just took in this page view (not persisted). */
 export type LastAction = null | { kind: "confirm"; confirmationId: string } | { kind: "reject"; confirmationId: string } | { kind: "reply" };
@@ -62,16 +83,21 @@ export const isInvalidLink = (err: unknown) => err instanceof ApiError && err.st
 
 const base = (token: string) => `/api/r/${encodeURIComponent(token)}`;
 
+// The page is no-referrer, which makes some browsers send "Origin: null" on a
+// same-origin POST; the api requires Origin == BASE_URL. same-origin still
+// sends no referrer anywhere else.
+const POST_INIT = { method: "POST", referrerPolicy: "same-origin" } as const;
+
 export const fetchView = (token: string, signal?: AbortSignal) => apiFetch<PublicView>(base(token), { signal, cache: "no-store" });
 
 export const sendConfirm = (token: string, confirmationId: string) =>
-  apiFetch<PublicView>(`${base(token)}/confirm`, { method: "POST", json: { confirmation_id: confirmationId } });
+  apiFetch<PublicView>(`${base(token)}/confirm`, { ...POST_INIT, json: { confirmation_id: confirmationId } });
 
 export const sendReject = (token: string, confirmationId: string, comment: string) =>
-  apiFetch<PublicView>(`${base(token)}/reject`, { method: "POST", json: { confirmation_id: confirmationId, comment } });
+  apiFetch<PublicView>(`${base(token)}/reject`, { ...POST_INIT, json: { confirmation_id: confirmationId, comment } });
 
 export const sendReply = (token: string, comment: string) =>
-  apiFetch<PublicView>(`${base(token)}/reply`, { method: "POST", json: { comment } });
+  apiFetch<PublicView>(`${base(token)}/reply`, { ...POST_INIT, json: { comment } });
 
 /** Client-side check mirroring the server (trimmed, required, <= 5000 characters). */
 export function checkComment(raw: string, requiredMsg: string): { ok: true; value: string } | { ok: false; error: string } {

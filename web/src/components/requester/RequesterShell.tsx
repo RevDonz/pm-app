@@ -7,7 +7,7 @@ export const useSetAppName = () => useContext(Ctx);
 
 /** Minimal public frame: one 560px column, the app name in the header, nothing else. */
 export function RequesterShell({ children }: { children: ReactNode }) {
-  const [name, setName] = useState("");
+  const [name, setName] = useState("pm-app");
   return (
     <Ctx.Provider value={setName}>
       <div className="min-h-dvh">

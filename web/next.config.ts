@@ -10,6 +10,9 @@ const requesterHeaders = [
   ...noReferrer,
   { key: "Cache-Control", value: "no-store" },
   { key: "X-Robots-Tag", value: "noindex" },
+  // Nobody has a reason to frame the page: a framed "Sudah sesuai" button invites clickjacking.
+  { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+  { key: "X-Frame-Options", value: "DENY" },
 ];
 
 const nextConfig: NextConfig = {

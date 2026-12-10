@@ -13,12 +13,14 @@ interface Props {
   error: string | null;
   onSubmit: (comment: string) => void;
   onCancel?: () => void;
+  placeholder?: string;
+  hint?: string;
   autoFocus?: boolean;
   /** Changing this clears the box (after a successful send). */
   resetKey?: number;
 }
 
-export function CommentForm({ label, submitLabel, requiredMsg, busy, error, onSubmit, onCancel, autoFocus, resetKey = 0 }: Props) {
+export function CommentForm({ label, submitLabel, requiredMsg, busy, error, onSubmit, onCancel, autoFocus, placeholder, hint, resetKey = 0 }: Props) {
   const id = useId();
   const [text, setText] = useState("");
   const [local, setLocal] = useState<string | null>(null);
@@ -43,36 +45,42 @@ export function CommentForm({ label, submitLabel, requiredMsg, busy, error, onSu
         onSubmit(c.value);
       }}
     >
-      <label htmlFor={id} className="text-base font-semibold">
+      <label htmlFor={id} className="text-lg font-semibold">
         {label}
       </label>
       <textarea
         id={id}
         value={text}
         rows={4}
+        placeholder={placeholder}
         autoFocus={autoFocus}
         aria-invalid={shown ? true : undefined}
-        aria-describedby={`${id}-count${shown ? ` ${id}-err` : ""}`}
+        aria-describedby={`${hint ? `${id}-hint ` : ""}${id}-count${shown ? ` ${id}-err` : ""}`}
         onChange={(e) => {
           setText(e.target.value);
           setLocal(null);
         }}
-        className="min-h-28 w-full resize-y rounded-control border border-border-strong bg-surface px-3 py-2 text-base text-text"
+        className="min-h-28 w-full resize-y rounded-control border border-border-strong bg-surface px-3 py-2 text-lg text-text placeholder:text-muted"
       />
-      <p id={`${id}-count`} className={`text-right text-sm ${count > COMMENT_MAX ? "font-semibold text-danger" : "text-muted"}`}>
+      {hint && (
+        <p id={`${id}-hint`} className="text-base text-muted">
+          {hint}
+        </p>
+      )}
+      <p id={`${id}-count`} className={`text-right text-base ${count > COMMENT_MAX ? "font-semibold text-danger" : "text-muted"}`}>
         {count}/{COMMENT_MAX}
       </p>
       {shown && (
-        <p id={`${id}-err`} role="alert" className="rounded-control bg-danger-bg px-3 py-2 text-sm font-semibold text-danger">
+        <p id={`${id}-err`} role="alert" className="rounded-control bg-danger-bg px-3 py-2 text-base font-semibold text-danger">
           {shown}
         </p>
       )}
       <div className="flex flex-col gap-2 sm:flex-row">
-        <Button type="submit" size="lg" loading={busy} disabled={busy} className="sm:flex-1">
+        <Button type="submit" size="lg" loading={busy} disabled={busy} className="text-lg sm:flex-1">
           {submitLabel}
         </Button>
         {onCancel && (
-          <Button size="lg" variant="secondary" disabled={busy} onClick={onCancel} className="sm:flex-1">
+          <Button size="lg" variant="secondary" disabled={busy} onClick={onCancel} className="text-lg sm:flex-1">
             Batal
           </Button>
         )}
