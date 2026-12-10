@@ -9,11 +9,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"pmapp/internal/events"
+	"pmapp/internal/mail"
 	"pmapp/internal/workflow"
 )
 
 // EventRetention is how long sync events are kept.
 const EventRetention = 30 * 24 * time.Hour
+
+// SentEmailRetention is how long delivered outbox rows are kept.
+const SentEmailRetention = 30 * 24 * time.Hour
 
 // PruneFunc deletes events older than the cutoff (events.Prune).
 type PruneFunc func(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time) (int64, error)
@@ -24,8 +28,8 @@ const (
 	lockPrune  int64 = 0x706d_0002
 )
 
-// DefaultJobs is the production schedule: auto-close every minute, event
-// pruning every 6 hours. prune nil means events.Prune.
+// DefaultJobs is the production schedule: auto-close every minute, event and
+// sent-email pruning every 6 hours. prune nil means events.Prune.
 func DefaultJobs(pool *pgxpool.Pool, wf *workflow.Service, prune PruneFunc) []Job {
 	if prune == nil {
 		prune = events.Prune
@@ -45,6 +49,13 @@ func DefaultJobs(pool *pgxpool.Pool, wf *workflow.Service, prune PruneFunc) []Jo
 			}
 			if err != nil {
 				return fmt.Errorf("prune events: %w", err)
+			}
+			n, err = mail.PruneSent(ctx, pool, time.Now().Add(-SentEmailRetention))
+			if n > 0 {
+				slog.Info("jobs: sent emails pruned", "count", n)
+			}
+			if err != nil {
+				return fmt.Errorf("prune sent emails: %w", err)
 			}
 			return nil
 		}},

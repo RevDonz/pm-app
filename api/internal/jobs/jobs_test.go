@@ -362,3 +362,28 @@ func TestExpireConcurrentRunnersBlockedOnItemLock(t *testing.T) {
 	require.Equal(t, updatedBefore+1, e.count(`SELECT count(*) FROM project_events WHERE type='item.updated'`))
 	require.Equal(t, "done", e.itemCategory(d.ID))
 }
+
+// The 6-hourly prune job also deletes sent outbox rows older than 30 days,
+// keeping each item's latest requester email (it backs requester.last_email).
+func TestPruneJobDeletesOldSentEmails(t *testing.T) {
+	e := newEnv(t)
+	d, _ := e.awaiting()
+	// A second, older requester email for the same item, and an unrelated one.
+	_, err := e.pool.Exec(context.Background(), `
+		INSERT INTO email_outbox (id, kind, to_email, dedupe_key, subject, html, text, item_id, status, sent_at, created_at)
+		VALUES (gen_random_uuid(), 'awaiting_confirmation', 'p@x.test', 'older', 's', 'h', 't', $1, 'sent', now() - interval '40 days', now() - interval '40 days'),
+		       (gen_random_uuid(), 'invite', 'q@x.test', 'invite-old', 's', 'h', 't', NULL, 'sent', now() - interval '31 days', now() - interval '31 days'),
+		       (gen_random_uuid(), 'invite', 'r@x.test', 'invite-new', 's', 'h', 't', NULL, 'sent', now() - interval '29 days', now() - interval '29 days')`, d.ID)
+	require.NoError(t, err)
+	// The item's latest requester email was sent long ago too.
+	_, err = e.pool.Exec(context.Background(),
+		`UPDATE email_outbox SET status='sent', sent_at = now() - interval '35 days' WHERE item_id=$1 AND dedupe_key <> 'older'`, d.ID)
+	require.NoError(t, err)
+
+	noop := func(context.Context, *pgxpool.Pool, time.Time) (int64, error) { return 0, nil }
+	require.NoError(t, jobs.DefaultJobs(e.pool, e.wf, noop)[1].Run(context.Background()))
+
+	require.Equal(t, 0, e.count(`SELECT count(*) FROM email_outbox WHERE dedupe_key IN ('older', 'invite-old')`))
+	require.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE dedupe_key = 'invite-new'`))
+	require.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE item_id=$1`, d.ID))
+}

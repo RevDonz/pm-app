@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const claimEmails = `-- name: ClaimEmails :many
@@ -154,17 +155,57 @@ func (q *Queries) MarkEmailAttemptFailed(ctx context.Context, arg MarkEmailAttem
 
 const markEmailSent = `-- name: MarkEmailSent :execrows
 UPDATE email_outbox
-SET status = 'sent', sent_at = now(), attempts = attempts + 1, last_error = NULL, claim_token = NULL
-WHERE id = $1 AND status = 'sending' AND claim_token = $2
+SET status = 'sent', sent_at = now(), attempts = attempts + 1, last_error = NULL, claim_token = NULL,
+    html = $1::text, text = $1::text
+WHERE id = $2 AND status = 'sending' AND claim_token = $3::uuid
 `
 
 type MarkEmailSentParams struct {
-	ID         uuid.UUID  `json:"id"`
-	ClaimToken *uuid.UUID `json:"claim_token"`
+	Redacted   string    `json:"redacted"`
+	ID         uuid.UUID `json:"id"`
+	ClaimToken uuid.UUID `json:"claim_token"`
 }
 
+// A delivered body is replaced by @redacted: its links carry raw tokens (spec
+// §8.3 keeps only hashes at rest). Failed rows keep theirs so Resend works.
 func (q *Queries) MarkEmailSent(ctx context.Context, arg MarkEmailSentParams) (int64, error) {
-	result, err := q.db.Exec(ctx, markEmailSent, arg.ID, arg.ClaimToken)
+	result, err := q.db.Exec(ctx, markEmailSent, arg.Redacted, arg.ID, arg.ClaimToken)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const pruneSentEmails = `-- name: PruneSentEmails :execrows
+DELETE FROM email_outbox
+WHERE id IN (
+    SELECT o.id FROM email_outbox o
+    WHERE o.status = 'sent' AND o.sent_at < $1::timestamptz
+      AND NOT (
+        o.item_id IS NOT NULL
+        AND o.kind IN ('awaiting_confirmation', 'developer_reply', 'cancelled')
+        AND o.id = (
+            SELECT l.id FROM email_outbox l
+            WHERE l.item_id = o.item_id
+              AND l.kind IN ('awaiting_confirmation', 'developer_reply', 'cancelled')
+            ORDER BY l.created_at DESC, l.id DESC
+            LIMIT 1
+        )
+      )
+    LIMIT $2::int
+)
+`
+
+type PruneSentEmailsParams struct {
+	Cutoff    pgtype.Timestamptz `json:"cutoff"`
+	BatchSize int32              `json:"batch_size"`
+}
+
+// Deletes up to @batch_size sent rows delivered before @cutoff, except an
+// item's latest requester email: it backs the item's requester.last_email, and
+// without it an older failed row would surface there (and be resendable).
+func (q *Queries) PruneSentEmails(ctx context.Context, arg PruneSentEmailsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneSentEmails, arg.Cutoff, arg.BatchSize)
 	if err != nil {
 		return 0, err
 	}

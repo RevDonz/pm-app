@@ -23,6 +23,9 @@ const (
 	baseBackoff  = time.Minute
 	pollInterval = 5 * time.Second
 	sendTimeout  = 60 * time.Second
+	// recordTimeout bounds writing an outcome, which must outlive a cancelled
+	// ctx (shutdown mid-send): a lost outcome means a second send after the lease.
+	recordTimeout = 10 * time.Second
 )
 
 // Sender delivers one email.
@@ -104,6 +107,8 @@ type hookError struct{ error }
 // itself fails, it records the outcome again without it so a send result is
 // never lost (and a failing hook cannot cause endless resends).
 func (w *Worker) recordWithFallback(ctx context.Context, row dbq.ClaimEmailsRow, token uuid.UUID, sendErr error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	defer cancel()
 	err := w.record(ctx, row, token, sendErr, true)
 	var he hookError
 	if errors.As(err, &he) {
@@ -122,7 +127,7 @@ func (w *Worker) record(ctx context.Context, row dbq.ClaimEmailsRow, token uuid.
 		var n int64
 		var err error
 		if sendErr == nil {
-			n, err = q.MarkEmailSent(ctx, dbq.MarkEmailSentParams{ID: row.ID, ClaimToken: &token})
+			n, err = q.MarkEmailSent(ctx, dbq.MarkEmailSentParams{ID: row.ID, ClaimToken: token, Redacted: RedactedBody})
 		} else {
 			k := int(row.Attempts) + 1
 			dbStatus, delay := "queued", backoff(k)

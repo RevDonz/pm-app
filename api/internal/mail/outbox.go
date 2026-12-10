@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"pmapp/internal/db/dbq"
 )
@@ -57,4 +60,30 @@ func Resend(ctx context.Context, tx pgx.Tx, outboxID uuid.UUID) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// RedactedBody replaces the html and text of a delivered email: its links
+// carry raw tokens, and spec §8.3 keeps only token hashes at rest.
+const RedactedBody = "(isi email dihapus setelah terkirim)"
+
+const pruneBatchSize = 1000
+
+// PruneSent deletes sent rows delivered before olderThan, in short batches,
+// and returns how many it deleted. An item's latest requester email is kept
+// (its body is already redacted): it is the item's requester.last_email.
+func PruneSent(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time) (int64, error) {
+	q := dbq.New(pool)
+	var total int64
+	for {
+		n, err := q.PruneSentEmails(ctx, dbq.PruneSentEmailsParams{
+			Cutoff: pgtype.Timestamptz{Time: olderThan, Valid: true}, BatchSize: pruneBatchSize,
+		})
+		total += n
+		if err != nil {
+			return total, fmt.Errorf("mail: prune sent: %w", err)
+		}
+		if n < pruneBatchSize {
+			return total, nil
+		}
+	}
 }

@@ -374,3 +374,103 @@ func TestResend(t *testing.T) {
 		return mail.Resend(ctx, tx, uuid.New())
 	}), mail.ErrNotFound)
 }
+
+// Spec §8.3: tokens are only ever stored hashed. Once a mail is delivered its
+// body (which carries the raw link token) is replaced by a marker.
+func TestSentEmailBodyIsRedacted(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	id := enqueue(t, pool, "invite:1")
+	fake := &testutil.FakeSender{}
+	_, err := mail.NewWorker(pool, fake, nil).RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Len(t, fake.Sent(), 1)
+	require.Contains(t, fake.Sent()[0].HTML, "/invite/abc")
+
+	var subject, kind, to, status, html, text string
+	require.NoError(t, pool.QueryRow(context.Background(),
+		`SELECT subject, kind, to_email, status, html, text FROM email_outbox WHERE id=$1`, id).
+		Scan(&subject, &kind, &to, &status, &html, &text))
+	require.Equal(t, "sent", status)
+	require.Equal(t, "Undangan bergabung ke PM App", subject)
+	require.Equal(t, "invite", kind)
+	require.Equal(t, "dev@example.com", strings.ToLower(to))
+	require.NotContains(t, html, "abc")
+	require.NotContains(t, text, "abc")
+	require.Equal(t, mail.RedactedBody, html)
+	require.Equal(t, mail.RedactedBody, text)
+}
+
+func TestResendOfFailedRowSendsFullBody(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	id := enqueue(t, pool, "invite:1")
+	fake := &testutil.FakeSender{}
+	fake.SetErr(errors.New("boom"))
+	w := mail.NewWorker(pool, fake, nil)
+	for i := 0; i < 8; i++ {
+		makeDue(t, pool, id)
+		_, err := w.RunOnce(context.Background())
+		require.NoError(t, err)
+	}
+	require.Equal(t, "failed", getRow(t, pool, id).Status)
+	var html string
+	require.NoError(t, pool.QueryRow(context.Background(), `SELECT html FROM email_outbox WHERE id=$1`, id).Scan(&html))
+	require.Contains(t, html, "/invite/abc", "a failed row keeps its body so it can be resent")
+
+	require.NoError(t, db.WithTx(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return mail.Resend(ctx, tx, id)
+	}))
+	fake.SetErr(nil)
+	_, err := w.RunOnce(context.Background())
+	require.NoError(t, err)
+	sent := fake.Sent()
+	require.Len(t, sent, 1)
+	require.Contains(t, sent[0].HTML, "http://localhost:8780/invite/abc")
+	require.Contains(t, sent[0].Text, "http://localhost:8780/invite/abc")
+}
+
+func TestPruneSentDeletesOldSentRowsOnly(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	ctx := context.Background()
+	oldSent := enqueue(t, pool, "a")
+	newSent := enqueue(t, pool, "b")
+	oldFailed := enqueue(t, pool, "c")
+	queued := enqueue(t, pool, "d")
+	_, err := pool.Exec(ctx, `UPDATE email_outbox SET status='sent', sent_at = now() - interval '31 days' WHERE id=$1`, oldSent)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE email_outbox SET status='sent', sent_at = now() - interval '29 days' WHERE id=$1`, newSent)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE email_outbox SET status='failed', created_at = now() - interval '40 days' WHERE id=$1`, oldFailed)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE email_outbox SET created_at = now() - interval '40 days' WHERE id=$1`, queued)
+	require.NoError(t, err)
+
+	n, err := mail.PruneSent(ctx, pool, time.Now().Add(-30*24*time.Hour))
+	require.NoError(t, err)
+	require.Equal(t, int64(1), n)
+	var ids []uuid.UUID
+	rows, err := pool.Query(ctx, `SELECT id FROM email_outbox ORDER BY id`)
+	require.NoError(t, err)
+	for rows.Next() {
+		var id uuid.UUID
+		require.NoError(t, rows.Scan(&id))
+		ids = append(ids, id)
+	}
+	require.NoError(t, rows.Err())
+	require.ElementsMatch(t, []uuid.UUID{newSent, oldFailed, queued}, ids)
+}
+
+// A shutdown (ctx cancelled) while a mail is being sent must still record the
+// outcome: otherwise the row stays leased and is sent again after the lease.
+func TestOutcomeRecordedWhenCtxCancelledDuringSend(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	id := enqueue(t, pool, "invite:1")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fake := &testutil.FakeSender{OnSend: cancel}
+	sl := &statusLog{}
+	_, _ = mail.NewWorker(pool, fake, sl.fn).RunOnce(ctx)
+	require.Len(t, fake.Sent(), 1)
+	r := getRow(t, pool, id)
+	require.Equal(t, "sent", r.Status)
+	require.Equal(t, []string{"sent"}, sl.statuses())
+}
