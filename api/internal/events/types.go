@@ -1,0 +1,50 @@
+// Package events is the per-project sync event log. Every mutation writes one
+// event inside its own transaction (Emit); a single Dispatcher goroutine fans
+// committed events out to a Publisher in seq order. Clients resume with
+// since=<seq>, so per-project seqs are gap-free and strictly ordered.
+package events
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// Event types.
+const (
+	ItemCreated           = "item.created"
+	ItemUpdated           = "item.updated"
+	ItemDeleted           = "item.deleted"
+	CommentCreated        = "comment.created"
+	CommentUpdated        = "comment.updated"
+	CommentDeleted        = "comment.deleted"
+	LabelCreated          = "label.created"
+	LabelUpdated          = "label.updated"
+	LabelDeleted          = "label.deleted"
+	ProjectUpdated        = "project.updated"
+	ProjectMembersChanged = "project.members_changed"
+	ProjectResync         = "project.resync"
+	ActivityCreated       = "activity.created"
+)
+
+// Event is one row of project_events. Zero EntityID, Version and
+// ClientMutationID are stored as NULL and read back as zero.
+type Event struct {
+	ProjectID        uuid.UUID       `json:"project_id"`
+	Seq              int64           `json:"seq"`
+	Type             string          `json:"type"`
+	EntityID         uuid.UUID       `json:"entity_id"`
+	Version          int64           `json:"version"`
+	ClientMutationID string          `json:"client_mutation_id"`
+	ActorUserID      *uuid.UUID      `json:"actor_user_id"`
+	Payload          json.RawMessage `json:"payload"`
+	CreatedAt        time.Time       `json:"created_at"`
+}
+
+// Publisher delivers committed events. Implementations must not block: the
+// Dispatcher calls them synchronously from its single goroutine.
+type Publisher interface {
+	PublishProject(projectID uuid.UUID, e Event)
+	PublishUser(userID uuid.UUID, msg any)
+}
