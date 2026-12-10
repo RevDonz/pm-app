@@ -1,0 +1,8 @@
+{{define "content"}}<p style="margin:0 0 4px 0;font-size:12px;color:#6b6e8a;">{{.D.Key}}</p>
+<h1 style="margin:0 0 12px 0;font-size:20px;color:#1f2140;">{{.D.Title}}</h1>
+<p style="margin:0 0 16px 0;">{{if .D.RequesterName}}Halo {{.D.RequesterName}}, tim{{else}}Tim{{end}} kami sudah menyelesaikan permintaan Anda. Mohon periksa dan konfirmasi apakah sudah sesuai.</p>
+{{if .D.Note}}<div style="margin:0 0 16px 0;padding:12px 16px;background:#f7f7fb;border:1px solid #e6e6f0;border-radius:8px;">
+<div style="font-size:12px;color:#6b6e8a;margin-bottom:4px;">Catatan dari developer</div>
+<div style="white-space:pre-wrap;">{{.D.Note}}</div></div>{{end}}
+<p style="margin:0 0 16px 0;"><a href="{{.D.Link}}" style="display:inline-block;background:#5b4cf0;color:#ffffff;text-decoration:none;font-weight:600;padding:10px 20px;border-radius:8px;">Buka dan konfirmasi</a></p>
+<p style="margin:0;font-size:12px;color:#6b6e8a;">Tanpa respons sampai {{jakarta .D.ExpiresAt}}, permintaan ini ditutup otomatis sebagai selesai.<br>Atau salin tautan ini ke browser: {{.D.Link}}</p>{{end}}
