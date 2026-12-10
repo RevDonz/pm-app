@@ -11,11 +11,11 @@ const with_ = (p: Partial<PublicView>): PublicView => ({ ...base, ...p });
 
 describe("deriveView", () => {
   it("pending confirmation shows the choice and no reply box", () => {
-    expect(deriveView(base, null)).toEqual({ banner: null, showConfirmation: true, showReply: false });
+    expect(deriveView(base, null)).toEqual({ banner: null, showConfirmation: true, showReply: false, keptText: null });
   });
   it("in progress without a pending confirmation shows the reply box only", () => {
     const v = deriveView(with_({ status_category: "started", confirmation: null }), null);
-    expect(v).toEqual({ banner: null, showConfirmation: false, showReply: true });
+    expect(v).toEqual({ banner: null, showConfirmation: false, showReply: true, keptText: null });
   });
   it("a resolved confirmation does not offer the choice again", () => {
     const v = deriveView(with_({ confirmation: conf("c1", "rejected"), status_category: "started" }), null);
@@ -25,7 +25,7 @@ describe("deriveView", () => {
   it("done or cancelled is read-only", () => {
     for (const cat of ["done", "cancelled"]) {
       const v = deriveView(with_({ status_category: cat, can_reply: false, confirmation: conf("c1", "confirmed") }), null);
-      expect(v).toEqual({ banner: null, showConfirmation: false, showReply: false });
+      expect(v).toEqual({ banner: null, showConfirmation: false, showReply: false, keptText: null });
     }
   });
   it("thanks only when our confirmation id is confirmed", () => {
@@ -43,15 +43,37 @@ describe("deriveView", () => {
   });
   it("after a reject: thank-you note and the reply box", () => {
     const r = with_({ status_category: "started", confirmation: conf("c1", "rejected") });
-    expect(deriveView(r, { kind: "reject", confirmationId: "c1" })).toEqual({ banner: "rejected", showConfirmation: false, showReply: true });
+    expect(deriveView(r, { kind: "reject", confirmationId: "c1", text: "x" })).toEqual({ banner: "rejected", showConfirmation: false, showReply: true, keptText: null });
   });
   it("a reject that lost a race is 'sudah dijawab'", () => {
     const r = with_({ status_category: "done", can_reply: false, confirmation: conf("c1", "confirmed") });
-    expect(deriveView(r, { kind: "reject", confirmationId: "c1" }).banner).toBe("answered");
+    expect(deriveView(r, { kind: "reject", confirmationId: "c1", text: "x" }).banner).toBe("answered");
+  });
+  it("a reject that lost a race keeps the typed text: in the reply box while replies are open", () => {
+    // The developer moved the card back to In Progress meanwhile.
+    const moved = with_({ status_category: "started", confirmation: conf("c1", "cancelled") });
+    expect(deriveView(moved, { kind: "reject", confirmationId: "c1", text: "Totalnya salah" })).toEqual({
+      banner: "answered", showConfirmation: false, showReply: true, keptText: "Totalnya salah",
+    });
+    // A new round started meanwhile: the new choice AND the reply box with the text.
+    const newer = with_({ confirmation: conf("c2", "pending") });
+    expect(deriveView(newer, { kind: "reject", confirmationId: "c1", text: "Totalnya salah" })).toEqual({
+      banner: "answered", showConfirmation: true, showReply: true, keptText: "Totalnya salah",
+    });
+  });
+  it("a reject that lost a race on a closed request keeps the text read-only", () => {
+    const closed = with_({ status_category: "done", can_reply: false, confirmation: conf("c1", "expired") });
+    expect(deriveView(closed, { kind: "reject", confirmationId: "c1", text: "Totalnya salah" })).toEqual({
+      banner: "answered", showConfirmation: false, showReply: false, keptText: "Totalnya salah",
+    });
+  });
+  it("a successful reject keeps nothing", () => {
+    const r = with_({ status_category: "started", confirmation: conf("c1", "rejected") });
+    expect(deriveView(r, { kind: "reject", confirmationId: "c1", text: "x" }).keptText).toBeNull();
   });
   it("after a reply: a sent note and the box stays", () => {
     const r = with_({ status_category: "started", confirmation: null });
-    expect(deriveView(r, { kind: "reply" })).toEqual({ banner: "replied", showConfirmation: false, showReply: true });
+    expect(deriveView(r, { kind: "reply" })).toEqual({ banner: "replied", showConfirmation: false, showReply: true, keptText: null });
   });
 });
 

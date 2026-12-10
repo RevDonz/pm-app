@@ -18,11 +18,13 @@ interface Props {
   autoFocus?: boolean;
   /** Changing this clears the box (after a successful send). */
   resetKey?: number;
+  /** The box's text when it mounts. */
+  initialText?: string;
 }
 
-export function CommentForm({ label, submitLabel, requiredMsg, busy, error, onSubmit, onCancel, autoFocus, placeholder, hint, resetKey = 0 }: Props) {
+export function CommentForm({ label, submitLabel, requiredMsg, busy, error, onSubmit, onCancel, autoFocus, placeholder, hint, resetKey = 0, initialText = "" }: Props) {
   const id = useId();
-  const [text, setText] = useState("");
+  const [text, setText] = useState(initialText);
   const [local, setLocal] = useState<string | null>(null);
   const [seen, setSeen] = useState(resetKey);
   if (seen !== resetKey) {

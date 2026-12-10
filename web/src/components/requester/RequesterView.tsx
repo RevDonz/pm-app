@@ -9,6 +9,8 @@ import {
   fetchView,
   isInvalidLink,
   formatDeadline,
+  MSG_KEPT_CLOSED,
+  MSG_KEPT_REPLY,
   MSG_NETWORK,
   MSG_REJECT_REQUIRED,
   MSG_REPLY_REQUIRED,
@@ -123,7 +125,8 @@ export function RequesterView({ token }: { token: string }) {
   const vm = deriveView(r, last);
   const confirmationId = r.confirmation?.id ?? "";
   const deadline = r.confirmation?.status === "pending" ? formatDeadline(r.confirmation.expires_at) : "";
-  const replyCollapsed = last?.kind === "reject" && !replyOpen;
+  // After a stored reject the reply box waits behind "Tambah pesan"; a kept text opens it.
+  const replyCollapsed = vm.banner === "rejected" && !replyOpen;
   const closed = !r.can_reply && vm.banner !== "thanks";
   const cancelStep = () => {
     setStep("choose");
@@ -199,10 +202,27 @@ export function RequesterView({ token }: { token: string }) {
               autoFocus
               resetKey={sent}
               onCancel={cancelStep}
-              onSubmit={(c) => act({ kind: "reject", confirmationId }, () => sendReject(token, confirmationId, c))}
+              onSubmit={(c) => act({ kind: "reject", confirmationId, text: c }, () => sendReject(token, confirmationId, c))}
             />
           )}
           {step !== "reject" && error && errorBox(error)}
+        </section>
+      )}
+
+      {vm.keptText !== null && !vm.showReply && (
+        <section aria-labelledby="kept-h" className="flex flex-col gap-2">
+          <h2 id="kept-h" className="text-xl font-bold">
+            Pesan Anda belum terkirim
+          </h2>
+          <p>{MSG_KEPT_CLOSED}</p>
+          <textarea
+            readOnly
+            aria-labelledby="kept-h"
+            value={vm.keptText}
+            rows={4}
+            onFocus={(e) => e.currentTarget.select()}
+            className="min-h-28 w-full resize-y rounded-control border border-border-strong bg-bg px-3 py-2 text-lg text-text"
+          />
         </section>
       )}
 
@@ -217,7 +237,10 @@ export function RequesterView({ token }: { token: string }) {
               <h2 id="reply-h" className="text-xl font-bold">
                 Ada yang ingin disampaikan?
               </h2>
+              {vm.keptText !== null && <p>{MSG_KEPT_REPLY}</p>}
               <CommentForm
+                // Remount per result so a kept text is put in a fresh box.
+                key={sent}
                 label="Balasan Anda"
                 submitLabel="Kirim balasan"
                 requiredMsg={MSG_REPLY_REQUIRED}
@@ -225,6 +248,7 @@ export function RequesterView({ token }: { token: string }) {
                 error={error}
                 autoFocus={last?.kind === "reject"}
                 resetKey={sent}
+                initialText={vm.keptText ?? ""}
                 onSubmit={(c) => act({ kind: "reply" }, () => sendReply(token, c))}
               />
             </>

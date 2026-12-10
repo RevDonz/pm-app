@@ -187,6 +187,45 @@ test("requester rejects with comment, card returns to In Progress, developer get
   expect(rows.some((n) => n.item_key === item.key && n.kind === "requester_replied")).toBe(true);
 });
 
+test("a 'Belum sesuai' text survives a round that ended meanwhile", async ({ dev, project, requesterCtx }) => {
+  const text = "Totalnya masih salah, mohon dicek lagi";
+  const snap = await snapshot(dev.request, project.id);
+
+  // 1) The developer moved the card back to In Progress while the requester typed.
+  const moved = await seed(dev, project, "Laporan dipindah");
+  await askConfirmation(dev, project, moved);
+  const page = await requesterCtx.newPage();
+  await page.goto(`/r/${await linkToken(moved.requester, "Mohon konfirmasi")}`);
+  await page.getByRole("button", { name: "Belum sesuai" }).click();
+  await page.getByLabel("Tulis apa yang belum sesuai").fill(text);
+  await moveViaApi(dev.request, moved.id, statusNamed(snap, "In Progress").id);
+  await page.getByRole("button", { name: "Kirim masukan" }).click();
+  await expect(page.getByText("Konfirmasi ini sudah dijawab.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Konfirmasi ini sudah dijawab, tapi Anda masih bisa mengirim pesan ini ke tim.")).toBeVisible();
+  await expect(page.getByLabel("Balasan Anda")).toHaveValue(text);
+  await page.getByRole("button", { name: "Kirim balasan" }).click();
+  await expect(page.getByText("Balasan Anda sudah terkirim. Terima kasih!")).toBeVisible();
+  await expect(page.getByRole("listitem").filter({ hasText: text })).toBeVisible();
+
+  // 2) The round was closed (Done without confirmation): read-only, ready to copy.
+  const closed = await seed(dev, project, "Laporan ditutup");
+  await askConfirmation(dev, project, closed);
+  const page2 = await requesterCtx.newPage();
+  await page2.goto(`/r/${await linkToken(closed.requester, "Mohon konfirmasi")}`);
+  await page2.getByRole("button", { name: "Belum sesuai" }).click();
+  await page2.getByLabel("Tulis apa yang belum sesuai").fill(text);
+  const res = await dev.request.post(`/api/items/${closed.id}/move`, {
+    headers: { Origin: ORIGIN },
+    data: { status_id: statusNamed(snap, "Done").id, close_without_confirmation_reason: "Pemohon tidak bisa dihubungi" },
+  });
+  expect(res.status(), await res.text()).toBe(200);
+  await page2.getByRole("button", { name: "Kirim masukan" }).click();
+  await expect(page2.getByText("Konfirmasi ini sudah dijawab.", { exact: true })).toBeVisible();
+  await expect(page2.getByRole("heading", { name: "Pesan Anda belum terkirim" })).toBeVisible();
+  await expect(page2.getByRole("textbox", { name: "Pesan Anda belum terkirim" })).toHaveValue(text);
+  await expect(page2.getByLabel("Balasan Anda")).toHaveCount(0);
+});
+
 test("developer reply appears on requester page", async ({ dev, project, requesterCtx }) => {
   const item = await seed(dev, project, "Tambah kolom alamat");
   const res = await dev.request.post(`/api/items/${item.id}/comments`, {

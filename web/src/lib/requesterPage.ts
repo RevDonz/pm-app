@@ -42,7 +42,12 @@ export function formatDeadline(iso: string): string {
 }
 
 /** The action this visitor just took in this page view (not persisted). */
-export type LastAction = null | { kind: "confirm"; confirmationId: string } | { kind: "reject"; confirmationId: string } | { kind: "reply" };
+export type LastAction =
+  | null
+  | { kind: "confirm"; confirmationId: string }
+  /** text: what the visitor typed, kept if the round ended before it arrived. */
+  | { kind: "reject"; confirmationId: string; text: string }
+  | { kind: "reply" };
 
 export type Banner = null | "thanks" | "answered" | "rejected" | "replied";
 
@@ -53,7 +58,17 @@ export interface ViewModel {
   showConfirmation: boolean;
   /** The reply box is shown. */
   showReply: boolean;
+  /**
+   * A "Belum sesuai" text the server did not store because the round had
+   * ended meanwhile (auto-close, a developer moved the card, a new round).
+   * With showReply it pre-fills the reply box; without, it is shown read-only.
+   */
+  keptText: string | null;
 }
+
+export const MSG_KEPT_REPLY = "Konfirmasi ini sudah dijawab, tapi Anda masih bisa mengirim pesan ini ke tim.";
+export const MSG_KEPT_CLOSED =
+  "Konfirmasi ini sudah dijawab dan permintaan ini sudah ditutup, jadi pesan Anda belum terkirim. Salin pesan di bawah, lalu hubungi tim developer secara langsung.";
 
 /**
  * Pure state machine for the page. "Terima kasih" is only claimed when the
@@ -70,7 +85,15 @@ export function deriveView(r: PublicView, last: LastAction): ViewModel {
   } else if (last?.kind === "reply") {
     banner = "replied";
   }
-  return { banner, showConfirmation: pending, showReply: r.can_reply && !pending };
+  // The server drops a reject for an ended round: keep the visitor's text.
+  const keptText = last?.kind === "reject" && banner === "answered" ? last.text : null;
+  return {
+    banner,
+    showConfirmation: pending,
+    // While replies are open, the kept text goes into the reply box even next to a new round.
+    showReply: r.can_reply && (!pending || keptText !== null),
+    keptText,
+  };
 }
 
 /** Maps a failed request to the sentence the visitor sees. */
