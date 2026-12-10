@@ -13,18 +13,19 @@ import (
 )
 
 const getLatestConfirmation = `-- name: GetLatestConfirmation :one
-SELECT id, status FROM confirmations WHERE item_id = $1 ORDER BY round DESC LIMIT 1
+SELECT id, status, expires_at FROM confirmations WHERE item_id = $1 ORDER BY round DESC LIMIT 1
 `
 
 type GetLatestConfirmationRow struct {
-	ID     uuid.UUID `json:"id"`
-	Status string    `json:"status"`
+	ID        uuid.UUID          `json:"id"`
+	Status    string             `json:"status"`
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
 }
 
 func (q *Queries) GetLatestConfirmation(ctx context.Context, itemID uuid.UUID) (GetLatestConfirmationRow, error) {
 	row := q.db.QueryRow(ctx, getLatestConfirmation, itemID)
 	var i GetLatestConfirmationRow
-	err := row.Scan(&i.ID, &i.Status)
+	err := row.Scan(&i.ID, &i.Status, &i.ExpiresAt)
 	return i, err
 }
 

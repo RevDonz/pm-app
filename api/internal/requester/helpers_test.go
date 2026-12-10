@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -229,8 +230,9 @@ type view struct {
 	StatusName     string  `json:"status_name"`
 	Note           *string `json:"note"`
 	Confirmation   *struct {
-		ID     uuid.UUID `json:"id"`
-		Status string    `json:"status"`
+		ID        uuid.UUID `json:"id"`
+		Status    string    `json:"status"`
+		ExpiresAt time.Time `json:"expires_at"`
 	} `json:"confirmation"`
 	Thread []struct {
 		Kind       string `json:"kind"`

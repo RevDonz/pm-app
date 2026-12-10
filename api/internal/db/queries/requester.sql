@@ -20,7 +20,7 @@ JOIN statuses s ON s.id = w.status_id
 WHERE w.id = $1 AND w.deleted_at IS NULL;
 
 -- name: GetLatestConfirmation :one
-SELECT id, status FROM confirmations WHERE item_id = $1 ORDER BY round DESC LIMIT 1;
+SELECT id, status, expires_at FROM confirmations WHERE item_id = $1 ORDER BY round DESC LIMIT 1;
 
 -- name: ListRequesterThread :many
 -- Comments of the item's current requester (citext match, so a previous

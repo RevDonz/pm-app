@@ -71,6 +71,8 @@ type View struct {
 type Confirmation struct {
 	ID     uuid.UUID `json:"id"`
 	Status string    `json:"status"`
+	// ExpiresAt is when an unanswered round closes the item on its own.
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 // ThreadEntry is a requester comment or a member comment sent to the requester.
@@ -173,7 +175,7 @@ func (s *Service) view(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) (V
 	conf, err := q.GetLatestConfirmation(ctx, itemID)
 	switch {
 	case err == nil:
-		v.Confirmation = &Confirmation{ID: conf.ID, Status: conf.Status}
+		v.Confirmation = &Confirmation{ID: conf.ID, Status: conf.Status, ExpiresAt: conf.ExpiresAt.Time}
 	case !errors.Is(err, pgx.ErrNoRows):
 		return View{}, fmt.Errorf("requester: latest confirmation: %w", err)
 	}

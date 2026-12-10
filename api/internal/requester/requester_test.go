@@ -49,6 +49,7 @@ func TestRequesterGetBody(t *testing.T) {
 	assert.Equal(t, "Sudah diperbaiki", *v.Note)
 	require.NotNil(t, v.Confirmation)
 	assert.Equal(t, cid, v.Confirmation.ID)
+	assert.WithinDuration(t, time.Now().Add(7*24*time.Hour), v.Confirmation.ExpiresAt, time.Hour, "the 7-day window")
 	assert.NotNil(t, v.Thread)
 	assert.Empty(t, v.Thread)
 	assert.True(t, v.CanReply)
