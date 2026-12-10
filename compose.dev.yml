@@ -8,7 +8,7 @@ services:
       POSTGRES_PASSWORD: pm
       POSTGRES_DB: pm
     ports:
-      - "55432:5432"
+      - "127.0.0.1:55432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -18,10 +18,10 @@ services:
       retries: 20
 
   mailpit:
-    image: axllent/mailpit
+    image: axllent/mailpit:v1.34.1
     ports:
-      - "1785:1025"
-      - "8785:8025"
+      - "127.0.0.1:1785:1025"
+      - "127.0.0.1:8785:8025"
 
   caddy:
     image: caddy:2-alpine

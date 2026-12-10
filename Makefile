@@ -18,10 +18,8 @@ api:
 test-api:
 	cd api && TEST_DATABASE_URL='postgres://pm:pm@localhost:55432/postgres?sslmode=disable' go test ./...
 
-# sqlc.yaml arrives in Task 2; this fails until then.
 sqlc:
 	cd api && go run github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION) generate
 
-# The `migrate` subcommand arrives in Task 2 (`api serve` also migrates on start).
 migrate:
-	cd api && DATABASE_URL='$(DEV_DATABASE_URL)' go run ./cmd/api migrate
+	cd api && DATABASE_URL='$(DEV_DATABASE_URL)' BASE_URL=http://localhost:8780 go run ./cmd/api migrate

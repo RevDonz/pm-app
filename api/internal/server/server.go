@@ -5,12 +5,15 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"pmapp/internal/httpx"
 )
 
 // Deps carries the dependencies handlers need. It grows as later tasks add packages.
-type Deps struct{}
+type Deps struct {
+	Pool *pgxpool.Pool
+}
 
 func New(deps Deps) http.Handler {
 	r := chi.NewRouter()
