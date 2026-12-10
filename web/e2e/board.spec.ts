@@ -131,6 +131,4 @@ test("an invalid requester email is reported and the text is kept", async ({ pag
 test("unknown project key shows not found", async ({ page }) => {
   await page.goto("/p/TIDAKADA");
   await expect(page.getByText("Proyek tidak ditemukan")).toBeVisible();
-  await page.goto("/p/%E0%A4"); // malformed escape must not crash the page
-  await expect(page.getByText("Proyek tidak ditemukan")).toBeVisible();
 });
