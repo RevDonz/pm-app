@@ -236,6 +236,13 @@ func TestExpireJobConcurrentRunnersSingleEffect(t *testing.T) {
 	require.Equal(t, "done", e.itemCategory(d.ID))
 }
 
+// advisoryHeld counts sessions holding the advisory lock key (keys here fit
+// in 32 bits, so classid is 0 and objid is the key).
+func (e *env) advisoryHeld(key int64) int {
+	e.t.Helper()
+	return e.count(`SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND classid=0 AND objid=$1::oid AND objsubid=1`, key)
+}
+
 func TestRunnerSkipsTickWhileLockHeld(t *testing.T) {
 	e := newEnv(t)
 	var ran atomic.Int32
@@ -258,7 +265,9 @@ func TestRunnerSkipsTickWhileLockHeld(t *testing.T) {
 
 	jobs.Tick(r, context.Background(), job)
 	require.EqualValues(t, 1, ran.Load())
-	// The lock was released after the run: it can be taken again.
+	// Session locks are re-entrant and the pool reuses the idle connection, so
+	// check pg_locks: nothing may hold the key after the tick.
+	require.Equal(t, 0, e.advisoryHeld(job.LockID), "advisory lock leaked after tick")
 	jobs.Tick(r, context.Background(), job)
 	require.EqualValues(t, 2, ran.Load())
 }
@@ -275,6 +284,8 @@ func TestRunnerRecoversFromPanicAndError(t *testing.T) {
 		jobs.Tick(r, context.Background(), failing)
 	})
 	require.EqualValues(t, 3, ran.Load())
+	require.Equal(t, 0, e.advisoryHeld(panicky.LockID), "lock leaked after panic")
+	require.Equal(t, 0, e.advisoryHeld(failing.LockID), "lock leaked after error")
 }
 
 func TestRunnerRunsJobsOnStartAndOnInterval(t *testing.T) {
@@ -312,4 +323,42 @@ func TestDefaultJobsPruneCutoffIs30Days(t *testing.T) {
 	require.NoError(t, js[1].Run(context.Background()))
 	got := cutoff.Load().(time.Time)
 	require.WithinDuration(t, before.Add(-30*24*time.Hour), got, 5*time.Second)
+}
+
+// TestExpireConcurrentRunnersBlockedOnItemLock forces the overlap: both runs
+// are parked on the item lock when it is released, so both reach Move with the
+// same due round and only the pending/ErrStale recheck keeps the effect single.
+func TestExpireConcurrentRunnersBlockedOnItemLock(t *testing.T) {
+	e := newEnv(t)
+	d, cid := e.awaiting()
+	e.age(cid, -time.Minute)
+	updatedBefore := e.count(`SELECT count(*) FROM project_events WHERE type='item.updated'`)
+
+	ctx := context.Background()
+	holder, err := e.pool.Begin(ctx)
+	require.NoError(t, err)
+	_, err = holder.Exec(ctx, `SELECT id FROM work_items WHERE id=$1 FOR UPDATE`, d.ID)
+	require.NoError(t, err)
+
+	var total atomic.Int64
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() {
+			n, err := jobs.ExpireDue(ctx, e.pool, e.wf, time.Now())
+			total.Add(int64(n))
+			errs <- err
+		}()
+	}
+	require.Eventually(t, func() bool {
+		return e.count(`SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`) >= 2
+	}, 10*time.Second, 20*time.Millisecond, "both runners must be blocked on locks")
+	require.NoError(t, holder.Commit(ctx))
+	for range 2 {
+		require.NoError(t, <-errs)
+	}
+
+	require.EqualValues(t, 1, total.Load(), "exactly one transition")
+	require.Equal(t, 1, e.count(`SELECT count(*) FROM activities WHERE item_id=$1 AND kind='confirmation_expired'`, d.ID))
+	require.Equal(t, updatedBefore+1, e.count(`SELECT count(*) FROM project_events WHERE type='item.updated'`))
+	require.Equal(t, "done", e.itemCategory(d.ID))
 }

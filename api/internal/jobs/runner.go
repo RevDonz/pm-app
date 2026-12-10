@@ -73,8 +73,11 @@ func (r *Runner) tick(ctx context.Context, j Job) {
 	var got bool
 	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, j.LockID).Scan(&got); err != nil {
 		if ctx.Err() == nil {
-			slog.Error("jobs: advisory lock", "job", j.Name, "err", err)
+			slog.Error("jobs: advisory lock, discarding connection", "job", j.Name, "err", err)
 		}
+		// The lock may or may not have been taken: never return this session
+		// to the pool, or a held lock would outlive the tick.
+		_ = conn.Conn().Close(context.WithoutCancel(ctx))
 		conn.Release()
 		return
 	}
