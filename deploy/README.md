@@ -21,7 +21,7 @@ deploy/smoke.sh https://pm.example.co.id
 
 Isi `.env` yang penting:
 
-- `DOMAIN` dan `BASE_URL` harus cocok: `BASE_URL` adalah origin publik **persis** (`https://` + domain, plus `:port` bila bukan 443). API menolak (403 `bad_origin`) semua request non-GET dan sambungan `/ws` yang `Origin`-nya berbeda, jadi salah isi berarti login dan semua aksi gagal.
+- `DOMAIN` dan `BASE_URL` harus cocok: `BASE_URL` adalah origin publik **persis** (`https://` + domain, plus `:port` bila bukan 443). API menolak (403 `bad_origin`) semua request non-GET dan sambungan `/ws` yang `Origin`-nya berbeda, jadi salah isi berarti login dan semua aksi gagal. API menormalkan nilainya (huruf kecil, port bawaan `:443`/`:80` dan `/` di akhir dibuang) dan menolak start bila `BASE_URL` berisi path, query, atau fragment (mis. `https://pm.example.co.id/app`).
 - `POSTGRES_PASSWORD`: buat dengan `openssl rand -hex 24` (hex supaya aman di URL koneksi). Jangan diganti setelah database terbentuk tanpa ikut mengganti password di dalam Postgres.
 - Nilai placeholder `ganti-...` dari `.env.example` **ditolak**: api menolak start (lihat `logs api`) dan `smoke.sh` gagal. Ganti `POSTGRES_PASSWORD`, dan `SMTP_PASSWORD` bila `SMTP_USERNAME` diisi.
 - `.env` berisi rahasia dan sudah di-`.gitignore`. Jangan di-commit.
@@ -36,7 +36,7 @@ docker compose -f compose.prod.yml --env-file .env exec api \
 ```
 
 Setelah itu login di `BASE_URL`, lalu undang anggota tim dari aplikasi.
-(Password muncul di riwayat shell; ganti lewat aplikasi setelah login pertama.)
+Password ini muncul di riwayat shell. Aplikasi belum punya menu ganti password: untuk menggantinya pakai **Lupa password** di halaman login (butuh SMTP yang berfungsi) atau perintah `admin reset-password` (lihat [Operator](#operator)). Buat **minimal dua admin** supaya satu akun yang terkunci tidak mengunci semua orang.
 
 ## Konfigurasi SMTP
 
@@ -51,8 +51,23 @@ SMTP_FROM=pm-app@example.co.id
 ```
 
 - `SMTP_HOST` kosong = pengiriman email **dimatikan**; email menumpuk di antrean (outbox) dan terkirim nanti setelah SMTP diisi.
+- Bila `SMTP_HOST` diisi, `SMTP_FROM` **wajib** berupa alamat email yang valid (`pm-app@example.co.id` atau `PM App <pm-app@example.co.id>`); kalau tidak, api menolak start.
 - **`SMTP_USERNAME` kosong berarti email dikirim tanpa autentikasi dan dalam plaintext.** API mencatat peringatan di log untuk host non-lokal. Jangan dipakai untuk server SMTP di internet.
 - Setelah mengubah `.env`: `docker compose -f compose.prod.yml --env-file .env up -d api`.
+
+### Memeriksa email yang gagal terkirim
+
+Email dikirim di latar belakang (maks. 8 percobaan dengan jeda bertambah, lalu `failed`). Aplikasi **tidak** menampilkan kegagalan email undangan atau reset password: pesan "Undangan dibuat untuk …" hanya berarti undangan tersimpan. (Email ke pemohon punya status di kartu: terkirim / gagal / mengirim….) Bila seseorang tidak menerima email, periksa:
+
+```bash
+# Log api: setiap percobaan gagal dicatat sebagai "mail: send failed" beserta errornya
+docker compose -f compose.prod.yml --env-file .env logs api | grep 'mail:'
+# Antrean email: yang belum terkirim atau gagal
+docker compose -f compose.prod.yml --env-file .env exec db psql -U pm -d pm -c \
+  "SELECT created_at, kind, to_email, status, attempts, last_error FROM email_outbox WHERE status <> 'sent' ORDER BY created_at DESC LIMIT 20;"
+```
+
+Isi (html/text) email yang sudah terkirim diganti penanda `(isi email dihapus setelah terkirim)` karena tautannya membawa token rahasia; baris `sent` dihapus setelah 30 hari. Baris `failed` menyimpan isinya supaya bisa dikirim ulang.
 
 ## TRUSTED_PROXIES, jaringan, dan port api
 
@@ -99,13 +114,61 @@ docker compose -f compose.prod.yml --env-file .env exec -T db dropdb -U pm pm
 docker compose -f compose.prod.yml --env-file .env exec -T db createdb -U pm pm
 docker compose -f compose.prod.yml --env-file .env exec -T db \
   pg_restore -U pm -d pm --no-owner < backups/pm-2026-12-10.dump
+# WAJIB setelah restore, sebelum api melayani klien (lihat di bawah)
+docker compose -f compose.prod.yml --env-file .env run --rm --no-deps api admin after-restore
 # Uploads
 docker run --rm -v pm-app_uploads:/data -v "$PWD/backups:/backup" alpine:3 \
   sh -c 'rm -rf /data/* && tar xzf /backup/uploads-2026-12-10.tgz -C /data'
 docker compose -f compose.prod.yml --env-file .env up -d
 ```
 
-Nama volume `pm-app_uploads` mengikuti nama project compose (`pm-app`). Setelah restore dari backup yang lebih lama, klien yang terbuka akan otomatis memuat ulang papan (server membalas `resync_required`).
+Nama volume `pm-app_uploads` mengikuti nama project compose (`pm-app`).
+
+**`admin after-restore` jangan dilewati.** Database hasil restore "mundur" dibanding browser yang masih terbuka: perubahan baru akan memakai nomor urut event yang sama dengan perubahan yang hilang, sehingga browser lama bisa diam-diam menampilkan papan yang basi. Perintah ini menaikkan nomor urut event setiap proyek sebesar 1.000.000, sehingga setiap browser yang terbuka menerima `resync_required` dan memuat ulang papan. Jalankan sekali per restore (menjalankannya dua kali tidak merusak apa pun).
+
+## Operator
+
+Perintah darurat dijalankan di container api (`exec` saat api berjalan, `run --rm --no-deps` saat api dihentikan). Semuanya menulis langsung ke database, jadi tidak butuh login atau SMTP.
+
+```bash
+DC="docker compose -f compose.prod.yml --env-file .env"
+```
+
+**Reset password** (mis. admin lupa password dan SMTP belum jalan). Mengganti password dan mencabut semua sesi user itu; WebSocket yang masih terbuka putus pada pemeriksaan sesi berikutnya (≤ 5 menit). User yang dinonaktifkan harus diaktifkan dulu.
+
+```bash
+$DC exec api /api admin reset-password --email orang@perusahaan.co.id --password 'password-baru-min-8'
+```
+
+**Aktifkan lagi user yang dinonaktifkan.** Keanggotaan proyeknya tetap tersimpan selama nonaktif, jadi ia langsung melihat proyeknya lagi. Undangan lama yang ia kirim tetap kedaluwarsa.
+
+```bash
+$DC exec api /api admin reactivate --email orang@perusahaan.co.id
+```
+
+**Memulihkan proyek privat yang tidak bisa dibuka siapa pun.** Aplikasi mencegah keadaan ini (anggota terakhir yang aktif tidak bisa dikeluarkan atau dinonaktifkan), tetapi data lama atau restore bisa saja meninggalkannya. Proyek privat tidak punya jalan pintas admin: hanya anggota yang bisa membukanya. Cari dan tambahkan seorang admin sebagai anggota:
+
+```bash
+# Proyek privat tanpa anggota aktif
+$DC exec db psql -U pm -d pm -c "SELECT p.key, p.name FROM projects p WHERE p.is_private AND NOT EXISTS (
+  SELECT 1 FROM project_members m JOIN users u ON u.id = m.user_id WHERE m.project_id = p.id AND u.deactivated_at IS NULL);"
+# Tambahkan admin sebagai anggota proyek KEY
+$DC exec db psql -U pm -d pm -c "INSERT INTO project_members (project_id, user_id)
+  SELECT p.id, u.id FROM projects p, users u WHERE p.key = 'KEY' AND u.email = 'admin@perusahaan.co.id' AND u.deactivated_at IS NULL
+  ON CONFLICT DO NOTHING;"
+```
+
+> **Peringatan:** SQL ini melewati aturan akses aplikasi dan membuka isi proyek privat untuk orang itu. Pakai hanya untuk proyek yang benar-benar yatim, catat siapa yang melakukannya, dan beri tahu pemilik proyek. Setelah admin masuk, tambahkan anggota yang benar lewat Pengaturan proyek. Browser yang sedang terbuka baru melihat perubahan keanggotaan setelah dimuat ulang.
+
+**Setelah restore database**: `admin after-restore`, lihat [Restore](#restore).
+
+## Sebelum go-live
+
+- [ ] Buat **minimal dua admin** (`admin create`, atau undang dengan peran Admin), dan pastikan keduanya bisa login.
+- [ ] Kirim **undangan sungguhan** dan picu **email pemohon** (pindahkan task yang punya email pemohon ke Done) ke kotak surat **di luar** domain kantor (mis. Gmail). Pastikan keduanya sampai, tidak masuk spam, dan header-nya lolos **SPF dan DKIM** untuk domain `SMTP_FROM`. Bila gagal, lihat [Memeriksa email yang gagal terkirim](#memeriksa-email-yang-gagal-terkirim).
+- [ ] DNS A record mengarah ke VPS, port **80 dan 443** terbuka, lalu jalankan di VPS **tanpa `-k`**: `deploy/smoke.sh https://<domain>` (sertifikat Let's Encrypt harus valid).
+- [ ] Pasang **cron backup** (bagian Backup harian) dan **salinan off-site** (mesin lain / object storage), lalu lakukan **satu kali latihan restore** sampai selesai, termasuk `admin after-restore`, dan cek papan terbuka memuat ulang dengan benar.
+- [ ] **Uji coba impor** satu papan Trello sungguhan ke proyek percobaan dulu, periksa hasilnya (kolom, anggota, komentar), baru impor ke proyek sebenarnya. Checklist, lampiran, dan tautan kartu tidak ikut diimpor; komentar lama di papan besar bisa tidak lengkap (Trello hanya mengekspor ±1000 aktivitas terbaru).
 
 ## Melihat log
 
