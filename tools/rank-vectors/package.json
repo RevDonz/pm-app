@@ -1,0 +1,12 @@
+{
+  "name": "rank-vectors",
+  "private": true,
+  "type": "module",
+  "description": "Generates fractional-indexing test vectors shared with the Go rank package",
+  "scripts": {
+    "gen": "node gen.mjs"
+  },
+  "dependencies": {
+    "fractional-indexing": "3.4.0"
+  }
+}

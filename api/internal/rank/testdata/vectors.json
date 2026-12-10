@@ -1,0 +1,1847 @@
+[
+ {
+  "a": "",
+  "b": "",
+  "want": "a0"
+ },
+ {
+  "a": "",
+  "b": "",
+  "want": "a0"
+ },
+ {
+  "a": "a0",
+  "b": "",
+  "want": "a1"
+ },
+ {
+  "a": "a1",
+  "b": "",
+  "want": "a2"
+ },
+ {
+  "a": "a2",
+  "b": "",
+  "want": "a3"
+ },
+ {
+  "a": "a3",
+  "b": "",
+  "want": "a4"
+ },
+ {
+  "a": "a4",
+  "b": "",
+  "want": "a5"
+ },
+ {
+  "a": "a5",
+  "b": "",
+  "want": "a6"
+ },
+ {
+  "a": "a6",
+  "b": "",
+  "want": "a7"
+ },
+ {
+  "a": "a7",
+  "b": "",
+  "want": "a8"
+ },
+ {
+  "a": "a8",
+  "b": "",
+  "want": "a9"
+ },
+ {
+  "a": "a9",
+  "b": "",
+  "want": "aA"
+ },
+ {
+  "a": "aA",
+  "b": "",
+  "want": "aB"
+ },
+ {
+  "a": "aB",
+  "b": "",
+  "want": "aC"
+ },
+ {
+  "a": "aC",
+  "b": "",
+  "want": "aD"
+ },
+ {
+  "a": "aD",
+  "b": "",
+  "want": "aE"
+ },
+ {
+  "a": "aE",
+  "b": "",
+  "want": "aF"
+ },
+ {
+  "a": "aF",
+  "b": "",
+  "want": "aG"
+ },
+ {
+  "a": "aG",
+  "b": "",
+  "want": "aH"
+ },
+ {
+  "a": "aH",
+  "b": "",
+  "want": "aI"
+ },
+ {
+  "a": "aI",
+  "b": "",
+  "want": "aJ"
+ },
+ {
+  "a": "aJ",
+  "b": "",
+  "want": "aK"
+ },
+ {
+  "a": "aK",
+  "b": "",
+  "want": "aL"
+ },
+ {
+  "a": "aL",
+  "b": "",
+  "want": "aM"
+ },
+ {
+  "a": "aM",
+  "b": "",
+  "want": "aN"
+ },
+ {
+  "a": "aN",
+  "b": "",
+  "want": "aO"
+ },
+ {
+  "a": "aO",
+  "b": "",
+  "want": "aP"
+ },
+ {
+  "a": "aP",
+  "b": "",
+  "want": "aQ"
+ },
+ {
+  "a": "aQ",
+  "b": "",
+  "want": "aR"
+ },
+ {
+  "a": "aR",
+  "b": "",
+  "want": "aS"
+ },
+ {
+  "a": "aS",
+  "b": "",
+  "want": "aT"
+ },
+ {
+  "a": "aT",
+  "b": "",
+  "want": "aU"
+ },
+ {
+  "a": "aU",
+  "b": "",
+  "want": "aV"
+ },
+ {
+  "a": "aV",
+  "b": "",
+  "want": "aW"
+ },
+ {
+  "a": "aW",
+  "b": "",
+  "want": "aX"
+ },
+ {
+  "a": "aX",
+  "b": "",
+  "want": "aY"
+ },
+ {
+  "a": "aY",
+  "b": "",
+  "want": "aZ"
+ },
+ {
+  "a": "aZ",
+  "b": "",
+  "want": "aa"
+ },
+ {
+  "a": "aa",
+  "b": "",
+  "want": "ab"
+ },
+ {
+  "a": "ab",
+  "b": "",
+  "want": "ac"
+ },
+ {
+  "a": "ac",
+  "b": "",
+  "want": "ad"
+ },
+ {
+  "a": "ad",
+  "b": "",
+  "want": "ae"
+ },
+ {
+  "a": "ae",
+  "b": "",
+  "want": "af"
+ },
+ {
+  "a": "af",
+  "b": "",
+  "want": "ag"
+ },
+ {
+  "a": "ag",
+  "b": "",
+  "want": "ah"
+ },
+ {
+  "a": "ah",
+  "b": "",
+  "want": "ai"
+ },
+ {
+  "a": "ai",
+  "b": "",
+  "want": "aj"
+ },
+ {
+  "a": "aj",
+  "b": "",
+  "want": "ak"
+ },
+ {
+  "a": "ak",
+  "b": "",
+  "want": "al"
+ },
+ {
+  "a": "al",
+  "b": "",
+  "want": "am"
+ },
+ {
+  "a": "am",
+  "b": "",
+  "want": "an"
+ },
+ {
+  "a": "an",
+  "b": "",
+  "want": "ao"
+ },
+ {
+  "a": "az",
+  "b": "",
+  "want": "b00"
+ },
+ {
+  "a": "b00",
+  "b": "",
+  "want": "b01"
+ },
+ {
+  "a": "b01",
+  "b": "",
+  "want": "b02"
+ },
+ {
+  "a": "b02",
+  "b": "",
+  "want": "b03"
+ },
+ {
+  "a": "b03",
+  "b": "",
+  "want": "b04"
+ },
+ {
+  "a": "b04",
+  "b": "",
+  "want": "b05"
+ },
+ {
+  "a": "b05",
+  "b": "",
+  "want": "b06"
+ },
+ {
+  "a": "b06",
+  "b": "",
+  "want": "b07"
+ },
+ {
+  "a": "b07",
+  "b": "",
+  "want": "b08"
+ },
+ {
+  "a": "b08",
+  "b": "",
+  "want": "b09"
+ },
+ {
+  "a": "b09",
+  "b": "",
+  "want": "b0A"
+ },
+ {
+  "a": "b0A",
+  "b": "",
+  "want": "b0B"
+ },
+ {
+  "a": "b0B",
+  "b": "",
+  "want": "b0C"
+ },
+ {
+  "a": "b0C",
+  "b": "",
+  "want": "b0D"
+ },
+ {
+  "a": "b0D",
+  "b": "",
+  "want": "b0E"
+ },
+ {
+  "a": "b0E",
+  "b": "",
+  "want": "b0F"
+ },
+ {
+  "a": "b0F",
+  "b": "",
+  "want": "b0G"
+ },
+ {
+  "a": "b0G",
+  "b": "",
+  "want": "b0H"
+ },
+ {
+  "a": "b0H",
+  "b": "",
+  "want": "b0I"
+ },
+ {
+  "a": "b0I",
+  "b": "",
+  "want": "b0J"
+ },
+ {
+  "a": "b0J",
+  "b": "",
+  "want": "b0K"
+ },
+ {
+  "a": "b0K",
+  "b": "",
+  "want": "b0L"
+ },
+ {
+  "a": "b0L",
+  "b": "",
+  "want": "b0M"
+ },
+ {
+  "a": "b0M",
+  "b": "",
+  "want": "b0N"
+ },
+ {
+  "a": "b0N",
+  "b": "",
+  "want": "b0O"
+ },
+ {
+  "a": "b0O",
+  "b": "",
+  "want": "b0P"
+ },
+ {
+  "a": "b0P",
+  "b": "",
+  "want": "b0Q"
+ },
+ {
+  "a": "b0Q",
+  "b": "",
+  "want": "b0R"
+ },
+ {
+  "a": "b0R",
+  "b": "",
+  "want": "b0S"
+ },
+ {
+  "a": "b0S",
+  "b": "",
+  "want": "b0T"
+ },
+ {
+  "a": "b0T",
+  "b": "",
+  "want": "b0U"
+ },
+ {
+  "a": "b0U",
+  "b": "",
+  "want": "b0V"
+ },
+ {
+  "a": "b0V",
+  "b": "",
+  "want": "b0W"
+ },
+ {
+  "a": "b0W",
+  "b": "",
+  "want": "b0X"
+ },
+ {
+  "a": "b0X",
+  "b": "",
+  "want": "b0Y"
+ },
+ {
+  "a": "b0Y",
+  "b": "",
+  "want": "b0Z"
+ },
+ {
+  "a": "b0Z",
+  "b": "",
+  "want": "b0a"
+ },
+ {
+  "a": "b0a",
+  "b": "",
+  "want": "b0b"
+ },
+ {
+  "a": "b0b",
+  "b": "",
+  "want": "b0c"
+ },
+ {
+  "a": "b0c",
+  "b": "",
+  "want": "b0d"
+ },
+ {
+  "a": "b0d",
+  "b": "",
+  "want": "b0e"
+ },
+ {
+  "a": "b0e",
+  "b": "",
+  "want": "b0f"
+ },
+ {
+  "a": "b0f",
+  "b": "",
+  "want": "b0g"
+ },
+ {
+  "a": "b0g",
+  "b": "",
+  "want": "b0h"
+ },
+ {
+  "a": "b0h",
+  "b": "",
+  "want": "b0i"
+ },
+ {
+  "a": "b0i",
+  "b": "",
+  "want": "b0j"
+ },
+ {
+  "a": "b0j",
+  "b": "",
+  "want": "b0k"
+ },
+ {
+  "a": "b0k",
+  "b": "",
+  "want": "b0l"
+ },
+ {
+  "a": "b0l",
+  "b": "",
+  "want": "b0m"
+ },
+ {
+  "a": "b0m",
+  "b": "",
+  "want": "b0n"
+ },
+ {
+  "a": "Zy",
+  "b": "",
+  "want": "Zz"
+ },
+ {
+  "a": "Zz",
+  "b": "",
+  "want": "a0"
+ },
+ {
+  "a": "a0",
+  "b": "",
+  "want": "a1"
+ },
+ {
+  "a": "a1",
+  "b": "",
+  "want": "a2"
+ },
+ {
+  "a": "a2",
+  "b": "",
+  "want": "a3"
+ },
+ {
+  "a": "a3",
+  "b": "",
+  "want": "a4"
+ },
+ {
+  "a": "a4",
+  "b": "",
+  "want": "a5"
+ },
+ {
+  "a": "a5",
+  "b": "",
+  "want": "a6"
+ },
+ {
+  "a": "a6",
+  "b": "",
+  "want": "a7"
+ },
+ {
+  "a": "a7",
+  "b": "",
+  "want": "a8"
+ },
+ {
+  "a": "a8",
+  "b": "",
+  "want": "a9"
+ },
+ {
+  "a": "a9",
+  "b": "",
+  "want": "aA"
+ },
+ {
+  "a": "aA",
+  "b": "",
+  "want": "aB"
+ },
+ {
+  "a": "aB",
+  "b": "",
+  "want": "aC"
+ },
+ {
+  "a": "aC",
+  "b": "",
+  "want": "aD"
+ },
+ {
+  "a": "aD",
+  "b": "",
+  "want": "aE"
+ },
+ {
+  "a": "aE",
+  "b": "",
+  "want": "aF"
+ },
+ {
+  "a": "aF",
+  "b": "",
+  "want": "aG"
+ },
+ {
+  "a": "aG",
+  "b": "",
+  "want": "aH"
+ },
+ {
+  "a": "aH",
+  "b": "",
+  "want": "aI"
+ },
+ {
+  "a": "aI",
+  "b": "",
+  "want": "aJ"
+ },
+ {
+  "a": "aJ",
+  "b": "",
+  "want": "aK"
+ },
+ {
+  "a": "aK",
+  "b": "",
+  "want": "aL"
+ },
+ {
+  "a": "aL",
+  "b": "",
+  "want": "aM"
+ },
+ {
+  "a": "aM",
+  "b": "",
+  "want": "aN"
+ },
+ {
+  "a": "aN",
+  "b": "",
+  "want": "aO"
+ },
+ {
+  "a": "aO",
+  "b": "",
+  "want": "aP"
+ },
+ {
+  "a": "aP",
+  "b": "",
+  "want": "aQ"
+ },
+ {
+  "a": "aQ",
+  "b": "",
+  "want": "aR"
+ },
+ {
+  "a": "aR",
+  "b": "",
+  "want": "aS"
+ },
+ {
+  "a": "aS",
+  "b": "",
+  "want": "aT"
+ },
+ {
+  "a": "aT",
+  "b": "",
+  "want": "aU"
+ },
+ {
+  "a": "aU",
+  "b": "",
+  "want": "aV"
+ },
+ {
+  "a": "aV",
+  "b": "",
+  "want": "aW"
+ },
+ {
+  "a": "aW",
+  "b": "",
+  "want": "aX"
+ },
+ {
+  "a": "aX",
+  "b": "",
+  "want": "aY"
+ },
+ {
+  "a": "aY",
+  "b": "",
+  "want": "aZ"
+ },
+ {
+  "a": "aZ",
+  "b": "",
+  "want": "aa"
+ },
+ {
+  "a": "aa",
+  "b": "",
+  "want": "ab"
+ },
+ {
+  "a": "ab",
+  "b": "",
+  "want": "ac"
+ },
+ {
+  "a": "ac",
+  "b": "",
+  "want": "ad"
+ },
+ {
+  "a": "ad",
+  "b": "",
+  "want": "ae"
+ },
+ {
+  "a": "ae",
+  "b": "",
+  "want": "af"
+ },
+ {
+  "a": "af",
+  "b": "",
+  "want": "ag"
+ },
+ {
+  "a": "ag",
+  "b": "",
+  "want": "ah"
+ },
+ {
+  "a": "ah",
+  "b": "",
+  "want": "ai"
+ },
+ {
+  "a": "ai",
+  "b": "",
+  "want": "aj"
+ },
+ {
+  "a": "aj",
+  "b": "",
+  "want": "ak"
+ },
+ {
+  "a": "ak",
+  "b": "",
+  "want": "al"
+ },
+ {
+  "a": "al",
+  "b": "",
+  "want": "am"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzz",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzV"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzV",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzl"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzl",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzt"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzt",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzx"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzx",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzV"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzV",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzl"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzl",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzt"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzt",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzx"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzx",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzV"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzV",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzl"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzl",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzt"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzt",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzx"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzx",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzV"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzV",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzl"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzl",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzt"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzt",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzx"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzx",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzV"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzV",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzl"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzl",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzt"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzt",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzx"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzx",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzV"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzV",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzl"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzl",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzt"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzt",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzx"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzx",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzV"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzV",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzl"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzl",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzt"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzt",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzx"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzx",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzV"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzV",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzl"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzl",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzt"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzt",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzx"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzx",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzV"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzV",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzl"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzl",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzt"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzt",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzx"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzx",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzV"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzV",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzl"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzl",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzt"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzt",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzx"
+ },
+ {
+  "a": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzx",
+  "b": "",
+  "want": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+ },
+ {
+  "a": "",
+  "b": "a0",
+  "want": "Zz"
+ },
+ {
+  "a": "",
+  "b": "Zz",
+  "want": "Zy"
+ },
+ {
+  "a": "",
+  "b": "Zy",
+  "want": "Zx"
+ },
+ {
+  "a": "",
+  "b": "Zx",
+  "want": "Zw"
+ },
+ {
+  "a": "",
+  "b": "Zw",
+  "want": "Zv"
+ },
+ {
+  "a": "",
+  "b": "Zv",
+  "want": "Zu"
+ },
+ {
+  "a": "",
+  "b": "Zu",
+  "want": "Zt"
+ },
+ {
+  "a": "",
+  "b": "Zt",
+  "want": "Zs"
+ },
+ {
+  "a": "",
+  "b": "Zs",
+  "want": "Zr"
+ },
+ {
+  "a": "",
+  "b": "Zr",
+  "want": "Zq"
+ },
+ {
+  "a": "",
+  "b": "Zq",
+  "want": "Zp"
+ },
+ {
+  "a": "",
+  "b": "Zp",
+  "want": "Zo"
+ },
+ {
+  "a": "",
+  "b": "Zo",
+  "want": "Zn"
+ },
+ {
+  "a": "",
+  "b": "Zn",
+  "want": "Zm"
+ },
+ {
+  "a": "",
+  "b": "Zm",
+  "want": "Zl"
+ },
+ {
+  "a": "",
+  "b": "Zl",
+  "want": "Zk"
+ },
+ {
+  "a": "",
+  "b": "Zk",
+  "want": "Zj"
+ },
+ {
+  "a": "",
+  "b": "Zj",
+  "want": "Zi"
+ },
+ {
+  "a": "",
+  "b": "Zi",
+  "want": "Zh"
+ },
+ {
+  "a": "",
+  "b": "Zh",
+  "want": "Zg"
+ },
+ {
+  "a": "",
+  "b": "Zg",
+  "want": "Zf"
+ },
+ {
+  "a": "",
+  "b": "Zf",
+  "want": "Ze"
+ },
+ {
+  "a": "",
+  "b": "Ze",
+  "want": "Zd"
+ },
+ {
+  "a": "",
+  "b": "Zd",
+  "want": "Zc"
+ },
+ {
+  "a": "",
+  "b": "Zc",
+  "want": "Zb"
+ },
+ {
+  "a": "",
+  "b": "Zb",
+  "want": "Za"
+ },
+ {
+  "a": "",
+  "b": "Za",
+  "want": "ZZ"
+ },
+ {
+  "a": "",
+  "b": "ZZ",
+  "want": "ZY"
+ },
+ {
+  "a": "",
+  "b": "ZY",
+  "want": "ZX"
+ },
+ {
+  "a": "",
+  "b": "ZX",
+  "want": "ZW"
+ },
+ {
+  "a": "",
+  "b": "ZW",
+  "want": "ZV"
+ },
+ {
+  "a": "",
+  "b": "ZV",
+  "want": "ZU"
+ },
+ {
+  "a": "",
+  "b": "ZU",
+  "want": "ZT"
+ },
+ {
+  "a": "",
+  "b": "ZT",
+  "want": "ZS"
+ },
+ {
+  "a": "",
+  "b": "ZS",
+  "want": "ZR"
+ },
+ {
+  "a": "",
+  "b": "ZR",
+  "want": "ZQ"
+ },
+ {
+  "a": "",
+  "b": "ZQ",
+  "want": "ZP"
+ },
+ {
+  "a": "",
+  "b": "ZP",
+  "want": "ZO"
+ },
+ {
+  "a": "",
+  "b": "ZO",
+  "want": "ZN"
+ },
+ {
+  "a": "",
+  "b": "ZN",
+  "want": "ZM"
+ },
+ {
+  "a": "",
+  "b": "ZM",
+  "want": "ZL"
+ },
+ {
+  "a": "",
+  "b": "ZL",
+  "want": "ZK"
+ },
+ {
+  "a": "",
+  "b": "ZK",
+  "want": "ZJ"
+ },
+ {
+  "a": "",
+  "b": "ZJ",
+  "want": "ZI"
+ },
+ {
+  "a": "",
+  "b": "ZI",
+  "want": "ZH"
+ },
+ {
+  "a": "",
+  "b": "ZH",
+  "want": "ZG"
+ },
+ {
+  "a": "",
+  "b": "ZG",
+  "want": "ZF"
+ },
+ {
+  "a": "",
+  "b": "ZF",
+  "want": "ZE"
+ },
+ {
+  "a": "",
+  "b": "ZE",
+  "want": "ZD"
+ },
+ {
+  "a": "",
+  "b": "ZD",
+  "want": "ZC"
+ },
+ {
+  "a": "",
+  "b": "b00",
+  "want": "az"
+ },
+ {
+  "a": "",
+  "b": "az",
+  "want": "ay"
+ },
+ {
+  "a": "",
+  "b": "ay",
+  "want": "ax"
+ },
+ {
+  "a": "",
+  "b": "ax",
+  "want": "aw"
+ },
+ {
+  "a": "",
+  "b": "aw",
+  "want": "av"
+ },
+ {
+  "a": "",
+  "b": "av",
+  "want": "au"
+ },
+ {
+  "a": "",
+  "b": "au",
+  "want": "at"
+ },
+ {
+  "a": "",
+  "b": "at",
+  "want": "as"
+ },
+ {
+  "a": "",
+  "b": "as",
+  "want": "ar"
+ },
+ {
+  "a": "",
+  "b": "ar",
+  "want": "aq"
+ },
+ {
+  "a": "",
+  "b": "aq",
+  "want": "ap"
+ },
+ {
+  "a": "",
+  "b": "ap",
+  "want": "ao"
+ },
+ {
+  "a": "",
+  "b": "ao",
+  "want": "an"
+ },
+ {
+  "a": "",
+  "b": "an",
+  "want": "am"
+ },
+ {
+  "a": "",
+  "b": "am",
+  "want": "al"
+ },
+ {
+  "a": "",
+  "b": "al",
+  "want": "ak"
+ },
+ {
+  "a": "",
+  "b": "ak",
+  "want": "aj"
+ },
+ {
+  "a": "",
+  "b": "aj",
+  "want": "ai"
+ },
+ {
+  "a": "",
+  "b": "ai",
+  "want": "ah"
+ },
+ {
+  "a": "",
+  "b": "ah",
+  "want": "ag"
+ },
+ {
+  "a": "",
+  "b": "ag",
+  "want": "af"
+ },
+ {
+  "a": "",
+  "b": "af",
+  "want": "ae"
+ },
+ {
+  "a": "",
+  "b": "ae",
+  "want": "ad"
+ },
+ {
+  "a": "",
+  "b": "ad",
+  "want": "ac"
+ },
+ {
+  "a": "",
+  "b": "ac",
+  "want": "ab"
+ },
+ {
+  "a": "",
+  "b": "ab",
+  "want": "aa"
+ },
+ {
+  "a": "",
+  "b": "aa",
+  "want": "aZ"
+ },
+ {
+  "a": "",
+  "b": "aZ",
+  "want": "aY"
+ },
+ {
+  "a": "",
+  "b": "aY",
+  "want": "aX"
+ },
+ {
+  "a": "",
+  "b": "aX",
+  "want": "aW"
+ },
+ {
+  "a": "",
+  "b": "aW",
+  "want": "aV"
+ },
+ {
+  "a": "",
+  "b": "aV",
+  "want": "aU"
+ },
+ {
+  "a": "",
+  "b": "aU",
+  "want": "aT"
+ },
+ {
+  "a": "",
+  "b": "aT",
+  "want": "aS"
+ },
+ {
+  "a": "",
+  "b": "aS",
+  "want": "aR"
+ },
+ {
+  "a": "",
+  "b": "aR",
+  "want": "aQ"
+ },
+ {
+  "a": "",
+  "b": "aQ",
+  "want": "aP"
+ },
+ {
+  "a": "",
+  "b": "aP",
+  "want": "aO"
+ },
+ {
+  "a": "",
+  "b": "aO",
+  "want": "aN"
+ },
+ {
+  "a": "",
+  "b": "aN",
+  "want": "aM"
+ },
+ {
+  "a": "",
+  "b": "aM",
+  "want": "aL"
+ },
+ {
+  "a": "",
+  "b": "aL",
+  "want": "aK"
+ },
+ {
+  "a": "",
+  "b": "aK",
+  "want": "aJ"
+ },
+ {
+  "a": "",
+  "b": "aJ",
+  "want": "aI"
+ },
+ {
+  "a": "",
+  "b": "aI",
+  "want": "aH"
+ },
+ {
+  "a": "",
+  "b": "aH",
+  "want": "aG"
+ },
+ {
+  "a": "",
+  "b": "aG",
+  "want": "aF"
+ },
+ {
+  "a": "",
+  "b": "aF",
+  "want": "aE"
+ },
+ {
+  "a": "",
+  "b": "aE",
+  "want": "aD"
+ },
+ {
+  "a": "",
+  "b": "aD",
+  "want": "aC"
+ },
+ {
+  "a": "",
+  "b": "Zz",
+  "want": "Zy"
+ },
+ {
+  "a": "",
+  "b": "Zy",
+  "want": "Zx"
+ },
+ {
+  "a": "",
+  "b": "Zx",
+  "want": "Zw"
+ },
+ {
+  "a": "",
+  "b": "Zw",
+  "want": "Zv"
+ },
+ {
+  "a": "",
+  "b": "Zv",
+  "want": "Zu"
+ },
+ {
+  "a": "",
+  "b": "Zu",
+  "want": "Zt"
+ },
+ {
+  "a": "",
+  "b": "Zt",
+  "want": "Zs"
+ },
+ {
+  "a": "",
+  "b": "Zs",
+  "want": "Zr"
+ },
+ {
+  "a": "",
+  "b": "Zr",
+  "want": "Zq"
+ },
+ {
+  "a": "",
+  "b": "Zq",
+  "want": "Zp"
+ },
+ {
+  "a": "",
+  "b": "Zp",
+  "want": "Zo"
+ },
+ {
+  "a": "",
+  "b": "Zo",
+  "want": "Zn"
+ },
+ {
+  "a": "",
+  "b": "Zn",
+  "want": "Zm"
+ },
+ {
+  "a": "",
+  "b": "Zm",
+  "want": "Zl"
+ },
+ {
+  "a": "",
+  "b": "Zl",
+  "want": "Zk"
+ },
+ {
+  "a": "",
+  "b": "Zk",
+  "want": "Zj"
+ },
+ {
+  "a": "",
+  "b": "Zj",
+  "want": "Zi"
+ },
+ {
+  "a": "",
+  "b": "Zi",
+  "want": "Zh"
+ },
+ {
+  "a": "",
+  "b": "Zh",
+  "want": "Zg"
+ },
+ {
+  "a": "",
+  "b": "Zg",
+  "want": "Zf"
+ },
+ {
+  "a": "",
+  "b": "Zf",
+  "want": "Ze"
+ },
+ {
+  "a": "",
+  "b": "Ze",
+  "want": "Zd"
+ },
+ {
+  "a": "",
+  "b": "Zd",
+  "want": "Zc"
+ },
+ {
+  "a": "",
+  "b": "Zc",
+  "want": "Zb"
+ },
+ {
+  "a": "",
+  "b": "Zb",
+  "want": "Za"
+ },
+ {
+  "a": "",
+  "b": "Za",
+  "want": "ZZ"
+ },
+ {
+  "a": "",
+  "b": "ZZ",
+  "want": "ZY"
+ },
+ {
+  "a": "",
+  "b": "ZY",
+  "want": "ZX"
+ },
+ {
+  "a": "",
+  "b": "ZX",
+  "want": "ZW"
+ },
+ {
+  "a": "",
+  "b": "ZW",
+  "want": "ZV"
+ },
+ {
+  "a": "",
+  "b": "ZV",
+  "want": "ZU"
+ },
+ {
+  "a": "",
+  "b": "ZU",
+  "want": "ZT"
+ },
+ {
+  "a": "",
+  "b": "ZT",
+  "want": "ZS"
+ },
+ {
+  "a": "",
+  "b": "ZS",
+  "want": "ZR"
+ },
+ {
+  "a": "",
+  "b": "ZR",
+  "want": "ZQ"
+ },
+ {
+  "a": "",
+  "b": "ZQ",
+  "want": "ZP"
+ },
+ {
+  "a": "",
+  "b": "ZP",
+  "want": "ZO"
+ },
+ {
+  "a": "",
+  "b": "ZO",
+  "want": "ZN"
+ },
+ {
+  "a": "",
+  "b": "ZN",
+  "want": "ZM"
+ },
+ {
+  "a": "",
+  "b": "ZM",
+  "want": "ZL"
+ },
+ {
+  "a": "",
+  "b": "ZL",
+  "want": "ZK"
+ },
+ {
+  "a": "",
+  "b": "ZK",
+  "want": "ZJ"
+ },
+ {
+  "a": "",
+  "b": "ZJ",
+  "want": "ZI"
+ },
+ {
+  "a": "",
+  "b": "ZI",
+  "want": "ZH"
+ },
+ {
+  "a": "",
+  "b": "ZH",
+  "want": "ZG"
+ },
+ {
+  "a": "",
+  "b": "ZG",
+  "want": "ZF"
+ },
+ {
+  "a": "",
+  "b": "ZF",
+  "want": "ZE"
+ },
+ {
+  "a": "",
+  "b": "ZE",
+  "want": "ZD"
+ },
+ {
+  "a": "",
+  "b": "ZD",
+  "want": "ZC"
+ },
+ {
+  "a": "",
+  "b": "ZC",
+  "want": "ZB"
+ },
+ {
+  "a": "",
+  "b": "A00000000000000000000000001",
+  "want": "A00000000000000000000000000"
+ },
+ {
+  "a": "a0",
+  "b": "a0",
+  "want": "ERR"
+ },
+ {
+  "a": "a1",
+  "b": "a1",
+  "want": "ERR"
+ },
+ {
+  "a": "b00",
+  "b": "b00",
+  "want": "ERR"
+ },
+ {
+  "a": "a1V",
+  "b": "a1V",
+  "want": "ERR"
+ },
+ {
+  "a": "Zz",
+  "b": "Zz",
+  "want": "ERR"
+ },
+ {
+  "a": "a00",
+  "b": "a1",
+  "want": "ERR"
+ },
+ {
+  "a": "a1",
+  "b": "a10",
+  "want": "ERR"
+ },
+ {
+  "a": "",
+  "b": "a00",
+  "want": "ERR"
+ },
+ {
+  "a": "a00",
+  "b": "",
+  "want": "ERR"
+ },
+ {
+  "a": "!",
+  "b": "",
+  "want": "ERR"
+ },
+ {
+  "a": "",
+  "b": "0",
+  "want": "ERR"
+ },
+ {
+  "a": "a1",
+  "b": "9z",
+  "want": "ERR"
+ },
+ {
+  "a": "b0",
+  "b": "",
+  "want": "ERR"
+ },
+ {
+  "a": "",
+  "b": "c0",
+  "want": "ERR"
+ },
+ {
+  "a": "A00000000000000000000000000",
+  "b": "",
+  "want": "ERR"
+ },
+ {
+  "a": "",
+  "b": "A00000000000000000000000000",
+  "want": "ERR"
+ }
+]
