@@ -15,6 +15,7 @@ import (
 	"pmapp/internal/comments"
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
+	"pmapp/internal/importer/trello"
 	"pmapp/internal/items"
 	"pmapp/internal/mail"
 	"pmapp/internal/members"
@@ -103,6 +104,7 @@ func New(deps Deps) http.Handler {
 		workflowH.Mount(r)
 		commentsH.Mount(r)
 		notifyH.Mount(r)
+		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		requesterH.Mount(r) // public: no session
 	})
 	return r

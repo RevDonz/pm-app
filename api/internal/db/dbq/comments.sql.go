@@ -95,6 +95,37 @@ func (q *Queries) InsertComment(ctx context.Context, arg InsertCommentParams) (I
 	return i, err
 }
 
+const insertImportedComment = `-- name: InsertImportedComment :exec
+INSERT INTO comments (id, item_id, kind, author_user_id, author_label, body, body_text, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+`
+
+type InsertImportedCommentParams struct {
+	ID           uuid.UUID          `json:"id"`
+	ItemID       uuid.UUID          `json:"item_id"`
+	Kind         string             `json:"kind"`
+	AuthorUserID *uuid.UUID         `json:"author_user_id"`
+	AuthorLabel  *string            `json:"author_label"`
+	Body         []byte             `json:"body"`
+	BodyText     string             `json:"body_text"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+}
+
+// Used by the Trello importer: created_at is the original comment time.
+func (q *Queries) InsertImportedComment(ctx context.Context, arg InsertImportedCommentParams) error {
+	_, err := q.db.Exec(ctx, insertImportedComment,
+		arg.ID,
+		arg.ItemID,
+		arg.Kind,
+		arg.AuthorUserID,
+		arg.AuthorLabel,
+		arg.Body,
+		arg.BodyText,
+		arg.CreatedAt,
+	)
+	return err
+}
+
 const listCommentMentionedUsers = `-- name: ListCommentMentionedUsers :many
 SELECT DISTINCT user_id FROM notifications
 WHERE kind = 'mentioned' AND data->>'comment_id' = $1::text

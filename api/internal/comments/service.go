@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"pmapp/internal/auth"
 	"pmapp/internal/db/dbq"
@@ -344,4 +345,42 @@ func InsertRequesterComment(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, na
 		return Comment{}, err
 	}
 	return c, nil
+}
+
+// ImportedInput is one historic comment brought in by an importer.
+type ImportedInput struct {
+	ItemID       uuid.UUID
+	AuthorUserID *uuid.UUID // set: a member comment; nil: a system comment labelled AuthorLabel
+	AuthorLabel  string
+	Text         string // plain text; the body is derived with richtext.DocFromText
+	CreatedAt    time.Time
+}
+
+// InsertImported stores a comment with its original timestamp. It emits no
+// event and sends no notification: importers end with one project.resync. The
+// caller's tx must have started with projects.RequireWrite. It reports false
+// when the text is empty and nothing was stored.
+func InsertImported(ctx context.Context, tx pgx.Tx, in ImportedInput) (bool, error) {
+	body := richtext.DocFromText(in.Text)
+	if body == nil {
+		return false, nil
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return false, err
+	}
+	kind := "system"
+	var label *string
+	if in.AuthorUserID != nil {
+		kind = "member"
+	} else {
+		label = &in.AuthorLabel
+	}
+	if err := dbq.New(tx).InsertImportedComment(ctx, dbq.InsertImportedCommentParams{
+		ID: id, ItemID: in.ItemID, Kind: kind, AuthorUserID: in.AuthorUserID, AuthorLabel: label,
+		Body: body, BodyText: strings.TrimSpace(in.Text), CreatedAt: pgtype.Timestamptz{Time: in.CreatedAt, Valid: true},
+	}); err != nil {
+		return false, fmt.Errorf("comments: insert imported: %w", err)
+	}
+	return true, nil
 }

@@ -5,6 +5,7 @@ package richtext
 import (
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 
 	"github.com/google/uuid"
@@ -153,3 +154,37 @@ func ExtractMentions(raw json.RawMessage) []uuid.UUID {
 	walk(n, 0)
 	return out
 }
+
+// DocFromText builds a TipTap doc from plain text: paragraphs are separated
+// by blank lines and single newlines inside a paragraph become hardBreak
+// nodes. It returns nil when the text has no visible content.
+func DocFromText(s string) json.RawMessage {
+	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+	var paras []any
+	for _, p := range blankLineRe.Split(s, -1) {
+		var content []any
+		for _, line := range strings.Split(p, "\n") {
+			line = strings.TrimRight(line, " \t")
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			if len(content) > 0 {
+				content = append(content, map[string]any{"type": "hardBreak"})
+			}
+			content = append(content, map[string]any{"type": "text", "text": line})
+		}
+		if len(content) > 0 {
+			paras = append(paras, map[string]any{"type": "paragraph", "content": content})
+		}
+	}
+	if len(paras) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(map[string]any{"type": "doc", "content": paras})
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+var blankLineRe = regexp.MustCompile(`\n[ \t]*\n\s*`)

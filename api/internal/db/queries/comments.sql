@@ -33,3 +33,8 @@ SELECT user_id FROM work_item_followers WHERE item_id = $1 ORDER BY user_id;
 -- Users this comment already notified with kind 'mentioned' (any earlier version of the body).
 SELECT DISTINCT user_id FROM notifications
 WHERE kind = 'mentioned' AND data->>'comment_id' = sqlc.arg(comment_id)::text;
+
+-- name: InsertImportedComment :exec
+-- Used by the Trello importer: created_at is the original comment time.
+INSERT INTO comments (id, item_id, kind, author_user_id, author_label, body, body_text, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
