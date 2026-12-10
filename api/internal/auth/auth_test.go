@@ -1,0 +1,409 @@
+package auth_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"pmapp/internal/auth"
+	"pmapp/internal/db"
+	"pmapp/internal/server"
+	"pmapp/internal/testutil"
+)
+
+const baseURL = "http://localhost:8780"
+
+func newUser(t *testing.T, pool *pgxpool.Pool, email, name, password string) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	err := db.WithTx(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		id, err = auth.CreateUser(ctx, tx, auth.NewUser{Email: email, Name: name, Password: password, Role: "member"})
+		return err
+	})
+	require.NoError(t, err)
+	return id
+}
+
+func newServer(t *testing.T, pool *pgxpool.Pool) http.Handler {
+	t.Helper()
+	return server.New(server.Deps{
+		Pool:           pool,
+		BaseURL:        baseURL,
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
+	})
+}
+
+func login(h http.Handler, email, password, remote string) *httptest.ResponseRecorder {
+	body := `{"email":` + jsonStr(email) + `,"password":` + jsonStr(password) + `}`
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(body))
+	req.Header.Set("Origin", baseURL)
+	req.Header.Set("Content-Type", "application/json")
+	if remote != "" {
+		req.RemoteAddr = remote
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func jsonStr(s string) string { b, _ := json.Marshal(s); return string(b) }
+
+func sessionCookie(rec *httptest.ResponseRecorder) *http.Cookie {
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "pm_session" {
+			return c
+		}
+	}
+	return nil
+}
+
+func TestSessionCreateLookupRevoke(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	uid := newUser(t, pool, "a@x.test", "Ani", "rahasia123")
+	s := auth.NewSessions(pool)
+	ctx := context.Background()
+
+	raw, err := s.Create(ctx, uid)
+	require.NoError(t, err)
+
+	u, err := s.Lookup(ctx, raw)
+	require.NoError(t, err)
+	assert.Equal(t, uid, u.ID)
+	assert.Equal(t, "a@x.test", u.Email)
+	assert.Equal(t, "member", u.Role)
+
+	// only the hash is stored
+	var n int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM sessions WHERE token_hash = $1`, []byte(raw)).Scan(&n))
+	assert.Zero(t, n)
+
+	require.NoError(t, s.Revoke(ctx, raw))
+	_, err = s.Lookup(ctx, raw)
+	assert.ErrorIs(t, err, auth.ErrUnauthenticated)
+}
+
+func TestSessionLookupUnknownToken(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	_, err := auth.NewSessions(pool).Lookup(context.Background(), "nope")
+	assert.ErrorIs(t, err, auth.ErrUnauthenticated)
+}
+
+func TestSessionExpired(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	uid := newUser(t, pool, "a@x.test", "Ani", "rahasia123")
+	s := auth.NewSessions(pool)
+	ctx := context.Background()
+	raw, err := s.Create(ctx, uid)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE sessions SET expires_at = now() - interval '1 second'`)
+	require.NoError(t, err)
+	_, err = s.Lookup(ctx, raw)
+	assert.ErrorIs(t, err, auth.ErrUnauthenticated)
+}
+
+func TestSessionSlidesOnlyWhenOlderThanADay(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	uid := newUser(t, pool, "a@x.test", "Ani", "rahasia123")
+	s := auth.NewSessions(pool)
+	ctx := context.Background()
+	raw, err := s.Create(ctx, uid)
+	require.NoError(t, err)
+
+	expiry := func() time.Time {
+		var e time.Time
+		require.NoError(t, pool.QueryRow(ctx, `SELECT expires_at FROM sessions`).Scan(&e))
+		return e
+	}
+	before := expiry()
+
+	_, err = s.Lookup(ctx, raw) // fresh: no write
+	require.NoError(t, err)
+	assert.Equal(t, before, expiry())
+
+	_, err = pool.Exec(ctx, `UPDATE sessions SET last_seen_at = now() - interval '2 days', expires_at = now() + interval '10 days'`)
+	require.NoError(t, err)
+	_, err = s.Lookup(ctx, raw)
+	require.NoError(t, err)
+	assert.WithinDuration(t, time.Now().Add(30*24*time.Hour), expiry(), time.Minute)
+	var seen time.Time
+	require.NoError(t, pool.QueryRow(ctx, `SELECT last_seen_at FROM sessions`).Scan(&seen))
+	assert.WithinDuration(t, time.Now(), seen, time.Minute)
+}
+
+func TestSessionIgnoresDeactivatedUser(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	uid := newUser(t, pool, "a@x.test", "Ani", "rahasia123")
+	s := auth.NewSessions(pool)
+	ctx := context.Background()
+	raw, err := s.Create(ctx, uid)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE users SET deactivated_at = now()`)
+	require.NoError(t, err)
+	_, err = s.Lookup(ctx, raw)
+	assert.ErrorIs(t, err, auth.ErrUnauthenticated)
+}
+
+func TestRevokeAllForUser(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	uid := newUser(t, pool, "a@x.test", "Ani", "rahasia123")
+	other := newUser(t, pool, "b@x.test", "Budi", "rahasia123")
+	s := auth.NewSessions(pool)
+	ctx := context.Background()
+	r1, _ := s.Create(ctx, uid)
+	r2, _ := s.Create(ctx, uid)
+	r3, _ := s.Create(ctx, other)
+	require.NoError(t, db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return s.RevokeAllForUser(ctx, tx, uid)
+	}))
+	for _, r := range []string{r1, r2} {
+		_, err := s.Lookup(ctx, r)
+		assert.ErrorIs(t, err, auth.ErrUnauthenticated)
+	}
+	_, err := s.Lookup(ctx, r3)
+	assert.NoError(t, err)
+}
+
+func TestLoginSetsHttpOnlyCookie(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	newUser(t, pool, "a@x.test", "Ani", "rahasia123")
+	h := newServer(t, pool)
+
+	rec := login(h, "  A@X.test ", "rahasia123", "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	c := sessionCookie(rec)
+	require.NotNil(t, c)
+	assert.True(t, c.HttpOnly)
+	assert.Equal(t, http.SameSiteLaxMode, c.SameSite)
+	assert.Equal(t, "/", c.Path)
+	assert.False(t, c.Secure)
+	assert.Equal(t, 30*24*3600, c.MaxAge)
+	assert.NotEmpty(t, c.Value)
+	assert.NotContains(t, rec.Body.String(), "password")
+	var body struct {
+		User struct {
+			Email, Name, Handle, Role string
+		} `json:"user"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	assert.Equal(t, "a@x.test", body.User.Email)
+	assert.Equal(t, "ani", body.User.Handle)
+
+	// the cookie opens /api/me
+	req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	req.AddCookie(c)
+	me := httptest.NewRecorder()
+	h.ServeHTTP(me, req)
+	require.Equal(t, http.StatusOK, me.Code)
+	assert.Contains(t, me.Body.String(), `"email":"a@x.test"`)
+}
+
+func TestLoginCookieSecureWhenConfigured(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	newUser(t, pool, "a@x.test", "Ani", "rahasia123")
+	h := server.New(server.Deps{Pool: pool, BaseURL: baseURL, CookieSecure: true})
+	c := sessionCookie(login(h, "a@x.test", "rahasia123", ""))
+	require.NotNil(t, c)
+	assert.True(t, c.Secure)
+}
+
+func TestLoginWrongPassword401(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	newUser(t, pool, "a@x.test", "Ani", "rahasia123")
+	h := newServer(t, pool)
+	want := `{"error":{"code":"invalid_credentials","message":"Email atau password salah"}}`
+
+	rec := login(h, "a@x.test", "salah", "")
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.JSONEq(t, want, rec.Body.String())
+	assert.Nil(t, sessionCookie(rec))
+
+	// unknown email gives the identical response
+	rec = login(h, "tidak@ada.test", "salah", "")
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.JSONEq(t, want, rec.Body.String())
+}
+
+func TestLoginRateLimited(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	newUser(t, pool, "a@x.test", "Ani", "rahasia123")
+	h := newServer(t, pool)
+	for i := 0; i < 10; i++ {
+		rec := login(h, "a@x.test", "salah", "")
+		require.Equal(t, http.StatusUnauthorized, rec.Code, "attempt %d", i+1)
+	}
+	rec := login(h, "a@x.test", "rahasia123", "")
+	assert.Equal(t, http.StatusTooManyRequests, rec.Code)
+	assert.JSONEq(t, `{"error":{"code":"rate_limited","message":"Terlalu banyak percobaan. Coba lagi sebentar lagi."}}`, rec.Body.String())
+
+	// key is IP+email: another email from the same IP and the same email from another IP still work
+	assert.Equal(t, http.StatusUnauthorized, login(h, "lain@x.test", "salah", "").Code)
+	assert.Equal(t, http.StatusOK, login(h, "a@x.test", "rahasia123", "10.9.9.9:1234").Code)
+}
+
+func TestLoginRateLimitCannotBeEvadedWithSpoofedXFF(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	h := newServer(t, pool)
+	for i := 0; i < 10; i++ {
+		login(h, "a@x.test", "salah", "203.0.113.5:1000")
+	}
+	body := `{"email":"a@x.test","password":"salah"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(body))
+	req.Header.Set("Origin", baseURL)
+	req.Header.Set("X-Forwarded-For", "1.2.3.4")
+	req.RemoteAddr = "203.0.113.5:1000" // untrusted peer: XFF ignored
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusTooManyRequests, rec.Code)
+}
+
+func TestDeactivatedUserCannotLogin(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	newUser(t, pool, "a@x.test", "Ani", "rahasia123")
+	_, err := pool.Exec(context.Background(), `UPDATE users SET deactivated_at = now()`)
+	require.NoError(t, err)
+	rec := login(newServer(t, pool), "a@x.test", "rahasia123", "")
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.Contains(t, rec.Body.String(), "invalid_credentials")
+	assert.Nil(t, sessionCookie(rec))
+}
+
+func TestLoginRejectsBadInput(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	h := newServer(t, pool)
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{bad`))
+	req.Header.Set("Origin", baseURL)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestLogoutRevokesAndClearsCookie(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	newUser(t, pool, "a@x.test", "Ani", "rahasia123")
+	h := newServer(t, pool)
+	c := sessionCookie(login(h, "a@x.test", "rahasia123", ""))
+	require.NotNil(t, c)
+
+	logout := func(cookie *http.Cookie) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+		req.Header.Set("Origin", baseURL)
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := logout(c)
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+	cleared := sessionCookie(rec)
+	require.NotNil(t, cleared)
+	assert.Equal(t, -1, cleared.MaxAge)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	req.AddCookie(c)
+	me := httptest.NewRecorder()
+	h.ServeHTTP(me, req)
+	assert.Equal(t, http.StatusUnauthorized, me.Code)
+
+	// already-invalid session (and no cookie at all) still clear the cookie
+	for _, ck := range []*http.Cookie{c, nil} {
+		rec = logout(ck)
+		assert.Equal(t, http.StatusNoContent, rec.Code)
+		require.NotNil(t, sessionCookie(rec))
+		assert.Equal(t, -1, sessionCookie(rec).MaxAge)
+	}
+}
+
+func TestMeUnauthenticated(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	rec := httptest.NewRecorder()
+	newServer(t, pool).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/me", nil))
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.JSONEq(t, `{"error":{"code":"unauthenticated","message":"Silakan masuk terlebih dahulu"}}`, rec.Body.String())
+}
+
+func TestRequireAdmin(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	uid := newUser(t, pool, "a@x.test", "Ani", "rahasia123")
+	s := auth.NewSessions(pool)
+	raw, err := s.Create(context.Background(), uid)
+	require.NoError(t, err)
+
+	h := auth.RequireUser(s)(auth.RequireAdmin(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})))
+	call := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.AddCookie(&http.Cookie{Name: "pm_session", Value: raw})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := call()
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.JSONEq(t, `{"error":{"code":"forbidden","message":"Anda tidak punya akses"}}`, rec.Body.String())
+
+	_, err = pool.Exec(context.Background(), `UPDATE users SET role = 'admin'`)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, call().Code)
+}
+
+func TestDeriveHandleAndUniqueness(t *testing.T) {
+	assert.Equal(t, "budi_santoso", auth.DeriveHandle("Budi Santoso"))
+	assert.Equal(t, "a_b_c", auth.DeriveHandle("A.B-C"))
+	assert.Equal(t, "user", auth.DeriveHandle(""))
+
+	pool := testutil.NewTestDB(t)
+	newUser(t, pool, "a@x.test", "Budi Santoso", "rahasia123")
+	newUser(t, pool, "b@x.test", "Budi  Santoso", "rahasia123") // different base
+	newUser(t, pool, "c@x.test", "budi santoso", "rahasia123")  // same base -> suffix
+	rows, err := pool.Query(context.Background(), `SELECT handle FROM users ORDER BY created_at, handle`)
+	require.NoError(t, err)
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var h string
+		require.NoError(t, rows.Scan(&h))
+		got = append(got, h)
+	}
+	assert.ElementsMatch(t, []string{"budi_santoso", "budi__santoso", "budi_santoso2"}, got)
+}
+
+func TestCreateUserRejectsDuplicateEmail(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	newUser(t, pool, "a@x.test", "Ani", "rahasia123")
+	err := db.WithTx(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := auth.CreateUser(ctx, tx, auth.NewUser{Email: "A@X.test", Name: "Lain", Password: "rahasia123", Role: "member"})
+		return err
+	})
+	assert.ErrorIs(t, err, auth.ErrEmailTaken)
+}
+
+func TestCreateUserValidates(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	for _, nu := range []auth.NewUser{
+		{Email: "bukan-email", Name: "A", Password: "rahasia123", Role: "member"},
+		{Email: "a@x.test", Name: "A", Password: "pendek", Role: "member"},
+		{Email: "a@x.test", Name: " ", Password: "rahasia123", Role: "member"},
+		{Email: "a@x.test", Name: "A", Password: "rahasia123", Role: "root"},
+	} {
+		err := db.WithTx(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := auth.CreateUser(ctx, tx, nu)
+			return err
+		})
+		assert.Error(t, err, "%+v", nu)
+	}
+}

@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"pmapp/internal/auth"
 	"pmapp/internal/config"
 	"pmapp/internal/db"
 	"pmapp/internal/server"
@@ -34,7 +39,7 @@ func run(args []string) error {
 	case args[0] == "migrate":
 		return migrateCmd()
 	case args[0] == "admin" && len(args) > 1 && args[1] == "create":
-		return errors.New("admin create: not implemented")
+		return adminCreate(args[2:])
 	default:
 		return fmt.Errorf("unknown command %q (usage: api serve | api migrate | api admin create)", args[0])
 	}
@@ -56,8 +61,13 @@ func serve() error {
 	}
 	defer pool.Close()
 	srv := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           server.New(server.Deps{Pool: pool}),
+		Addr: cfg.HTTPAddr,
+		Handler: server.New(server.Deps{
+			Pool:           pool,
+			BaseURL:        cfg.BaseURL,
+			CookieSecure:   cfg.CookieSecure,
+			TrustedProxies: cfg.TrustedProxies,
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errc := make(chan error, 1)
@@ -82,5 +92,39 @@ func migrateCmd() error {
 		return err
 	}
 	slog.Info("migrations applied")
+	return nil
+}
+
+func adminCreate(args []string) error {
+	fs := flag.NewFlagSet("admin create", flag.ContinueOnError)
+	email := fs.String("email", "", "admin email")
+	name := fs.String("name", "", "display name")
+	password := fs.String("password", "", "password (min 8 characters)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *email == "" || *name == "" || *password == "" {
+		return errors.New("usage: api admin create --email EMAIL --name NAME --password PASSWORD")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	pool, err := db.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	var id uuid.UUID
+	err = db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		id, err = auth.CreateUser(ctx, tx, auth.NewUser{Email: *email, Name: *name, Password: *password, Role: "admin"})
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Println(id)
 	return nil
 }
