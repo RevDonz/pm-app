@@ -1,0 +1,44 @@
+{
+  "id": "board1",
+  "name": "Proyek Lama",
+  "someUnknownField": {"ignored": true},
+  "labels": [
+    {"id": "lab_bug", "name": "Bug", "color": "red"},
+    {"id": "lab_green", "name": "", "color": "green"}
+  ],
+  "members": [
+    {"id": "m_ani", "fullName": "Ani Wijaya", "username": "ani"},
+    {"id": "m_budi", "fullName": "Budi Santoso", "username": "budi"}
+  ],
+  "lists": [
+    {"id": "l_todo", "name": "Todo", "closed": false, "pos": 16384},
+    {"id": "l_doing", "name": "Doing", "closed": false, "pos": 8192},
+    {"id": "l_done", "name": "Selesai", "closed": false, "pos": 32768}
+  ],
+  "cards": [
+    {"id": "c1", "idList": "l_todo", "name": "  Setup server  ", "desc": "Baris 1\nBaris 2\n\nParagraf dua", "closed": false, "pos": 2048,
+     "due": "2026-03-05T18:30:00.000Z", "idMembers": ["m_ani"], "idLabels": ["lab_bug"]},
+    {"id": "c2", "idList": "l_todo", "name": "Tulis dokumen", "desc": "", "closed": false, "pos": 1024,
+     "due": null, "idMembers": [], "idLabels": ["lab_green"]},
+    {"id": "c3", "idList": "l_doing", "name": "Deploy", "desc": "", "closed": false, "pos": 1024,
+     "due": null, "idMembers": ["m_budi", "m_ani"], "idLabels": []},
+    {"id": "c4", "idList": "l_doing", "name": "Perbaiki login", "desc": "", "closed": false, "pos": 2048,
+     "due": null, "idMembers": [], "idLabels": []},
+    {"id": "c5", "idList": "l_done", "name": "Riset awal", "desc": "", "closed": false, "pos": 1024,
+     "due": null, "idMembers": [], "idLabels": []},
+    {"id": "c6", "idList": "l_todo", "name": "Kartu arsip", "desc": "", "closed": true, "pos": 512,
+     "due": null, "idMembers": [], "idLabels": []}
+  ],
+  "actions": [
+    {"id": "a0", "type": "createCard", "date": "2026-01-01T00:00:00.000Z", "data": {"card": {"id": "c1"}}},
+    {"id": "a1", "type": "commentCard", "date": "2026-02-01T03:04:05.000Z", "idMemberCreator": "m_ani",
+     "data": {"text": "Sudah dicek oleh Ani", "card": {"id": "c1"}},
+     "memberCreator": {"id": "m_ani", "fullName": "Ani Wijaya"}},
+    {"id": "a2", "type": "commentCard", "date": "2026-02-02T10:00:00.000Z", "idMemberCreator": "m_budi",
+     "data": {"text": "Catatan dari Budi\nbaris kedua", "card": {"id": "c1"}},
+     "memberCreator": {"id": "m_budi", "fullName": "Budi Santoso"}},
+    {"id": "a3", "type": "commentCard", "date": "2026-02-03T10:00:00.000Z", "idMemberCreator": "m_budi",
+     "data": {"text": "Komentar di kartu deploy", "card": {"id": "c3"}},
+     "memberCreator": {"id": "m_budi", "fullName": "Budi Santoso"}}
+  ]
+}

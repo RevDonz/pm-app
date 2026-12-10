@@ -78,6 +78,22 @@ function Settings({ project }: { project: Project }) {
 
       <General project={p} admin={admin} />
       <Members project={p} admin={admin} />
+      {admin && (
+        <section aria-labelledby="impor" className="flex flex-col gap-3">
+          <h2 id="impor" className="text-lg font-semibold">
+            Impor
+          </h2>
+          <p className="text-sm text-muted">Pindahkan kartu, label, dan komentar dari export papan Trello ke proyek ini.</p>
+          <div>
+            <Link
+              href={`/p/${encodeURIComponent(project.key)}/import`}
+              className="inline-flex min-h-11 items-center justify-center rounded-control border border-border bg-surface px-4 font-semibold hover:bg-bg md:min-h-9"
+            >
+              Impor dari Trello
+            </Link>
+          </div>
+        </section>
+      )}
       {state.status === "forbidden" ? (
         <p role="alert" className="font-semibold text-danger">
           Anda tidak lagi punya akses ke proyek ini
