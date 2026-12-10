@@ -190,11 +190,16 @@ function CommentRow({ comment: c, members, now, mine, disabled, onEditing, onEdi
     editorRef.current = ed;
   }, []);
 
+  // Only an edit box whose content differs from the stored comment counts as unsaved.
+  const [changed, setChanged] = useState(false);
   const setEditing = (on: boolean) => {
     setEditingState(on);
-    onEditing(c.id, on);
+    setChanged(false);
     setError(null);
   };
+  useEffect(() => {
+    onEditing(c.id, editing && changed);
+  }, [c.id, editing, changed, onEditing]);
   useEffect(() => () => onEditing(c.id, false), [c.id, onEditing]);
 
   const save = async () => {
@@ -242,7 +247,7 @@ function CommentRow({ comment: c, members, now, mine, disabled, onEditing, onEdi
 
       {editing ? (
         <div className="flex flex-col gap-2">
-          <CommentEditor members={members} label="Sunting komentar" initialDoc={c.body} autoFocus disabled={saving} onSubmit={() => void save()} onEditor={setEditor} />
+          <CommentEditor members={members} label="Sunting komentar" initialDoc={c.body} autoFocus disabled={saving} onSubmit={() => void save()} onChanged={setChanged} onEditor={setEditor} />
           {error && (
             <p role="alert" className="text-xs font-semibold text-danger">
               {error}

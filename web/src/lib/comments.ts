@@ -6,6 +6,7 @@ import type { Comment, Json } from "@/lib/types";
 export const COMMENT_TIMEOUT_MS = 15_000;
 export const RESYNC_MESSAGE = "Papan sedang disinkronkan, coba lagi";
 export const SEND_FAILED = "Gagal mengirim komentar";
+export const SEND_UNSURE = "Belum pasti terkirim. Periksa daftar komentar sebelum mengirim ulang.";
 const TEMP_PREFIX = "temp-comment-";
 
 export type Outcome = { ok: true } | { ok: false; message: string };
@@ -72,6 +73,8 @@ export async function sendComment(
     return { ok: true };
   } catch (err) {
     sync.rollback(cmid);
+    // A timeout may still have been applied: say so instead of inviting an immediate duplicate.
+    if (err instanceof ApiError && err.code === "timeout") return { ok: false, message: SEND_UNSURE };
     return { ok: false, message: messageOf(err, SEND_FAILED) };
   }
 }

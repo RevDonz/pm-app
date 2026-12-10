@@ -20,11 +20,13 @@ export interface CommentEditorProps {
   onSubmit: () => void;
   /** Whether the text has any content, on every change. */
   onContent?: (hasText: boolean) => void;
+  /** Whether the document differs from the one the editor started with, on every change. */
+  onChanged?: (changed: boolean) => void;
   onEditor: (editor: TipTapEditor | null) => void;
 }
 
 /** A small TipTap input with @mentions, the same extension setup and suggestion list as the description. */
-export function CommentEditor({ members, label, initialDoc, disabled = false, autoFocus = false, onSubmit, onContent, onEditor }: CommentEditorProps) {
+export function CommentEditor({ members, label, initialDoc, disabled = false, autoFocus = false, onSubmit, onContent, onChanged, onEditor }: CommentEditorProps) {
   const listId = useId();
   const [popup, setPopup] = useState<Popup | null>(null);
   const [env] = useState(() => new MentionEnv(setPopup));
@@ -34,6 +36,8 @@ export function CommentEditor({ members, label, initialDoc, disabled = false, au
   const [extensions] = useState(() => buildExtensions(env));
   const [hasText, setHasText] = useState(() => docText(initialDoc ?? null).trim() !== "");
   const submitRef = useRef(onSubmit);
+  // The document as TipTap normalised it, to tell a real edit from an untouched box.
+  const baseline = useRef<string | null>(null);
   useEffect(() => {
     submitRef.current = onSubmit;
   }, [onSubmit]);
@@ -55,7 +59,13 @@ export function CommentEditor({ members, label, initialDoc, disabled = false, au
         return false;
       },
     },
-    onUpdate: ({ editor: ed }) => setHasText(docText(ed.getJSON()).trim() !== ""),
+    onCreate: ({ editor: ed }) => {
+      baseline.current = JSON.stringify(ed.getJSON());
+    },
+    onUpdate: ({ editor: ed }) => {
+      setHasText(docText(ed.getJSON()).trim() !== "");
+      if (baseline.current !== null) onChanged?.(JSON.stringify(ed.getJSON()) !== baseline.current);
+    },
   });
 
   useEffect(() => {

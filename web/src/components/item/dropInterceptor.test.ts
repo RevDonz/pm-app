@@ -48,6 +48,13 @@ describe("dialogDropInterceptor", () => {
     }
   });
 
+  test.each<StatusCategory>(["done", "cancelled", "awaiting_confirmation"])("reordering inside %s with a requester email never opens a dialog", async (cat) => {
+    const open = vi.fn();
+    const it = item({ status_id: `s-${cat}`, requester: withEmail });
+    expect(await dialogDropInterceptor(open, () => cat)(it, mk(cat))).toEqual({});
+    expect(open).not.toHaveBeenCalled();
+  });
+
   test("a dialog that is cancelled (null) cancels the move", async () => {
     expect(await run("started", "done", true, null).result).toBeNull();
     expect(await run("awaiting_confirmation", "done", true, null).result).toBeNull();

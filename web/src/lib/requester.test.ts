@@ -33,6 +33,7 @@ describe("checkNote", () => {
     expect(checkNote("a".repeat(NOTE_MAX))).toBeNull();
     expect(checkNote("😀".repeat(NOTE_MAX))).toBeNull();
     expect(checkNote("a".repeat(NOTE_MAX + 1))).toBe("Catatan maksimal 2000 karakter");
+    expect(checkNote(`  ${"a".repeat(NOTE_MAX)}  \n`)).toBeNull(); // the server trims first
   });
 });
 

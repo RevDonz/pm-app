@@ -36,10 +36,12 @@ const (
 
 // Comment is the comment as sent to clients and carried in comment.* events.
 type Comment struct {
-	ID            uuid.UUID       `json:"id"`
-	ItemID        uuid.UUID       `json:"item_id"`
-	Kind          string          `json:"kind"`
-	AuthorUserID  *uuid.UUID      `json:"author_user_id"`
+	ID           uuid.UUID  `json:"id"`
+	ItemID       uuid.UUID  `json:"item_id"`
+	Kind         string     `json:"kind"`
+	AuthorUserID *uuid.UUID `json:"author_user_id"`
+	// AuthorLabel names the author of an imported (system) comment, e.g. "Budi (Trello)"; null otherwise.
+	AuthorLabel   *string         `json:"author_label"`
 	RequesterName *string         `json:"requester_name"`
 	Body          json.RawMessage `json:"body"`
 	BodyText      string          `json:"body_text"`
@@ -51,7 +53,7 @@ type Comment struct {
 
 func fromRow(r dbq.ListItemCommentsRow) Comment {
 	c := Comment{
-		ID: r.ID, ItemID: r.ItemID, Kind: r.Kind, AuthorUserID: r.AuthorUserID, RequesterName: r.RequesterName,
+		ID: r.ID, ItemID: r.ItemID, Kind: r.Kind, AuthorUserID: r.AuthorUserID, AuthorLabel: r.AuthorLabel, RequesterName: r.RequesterName,
 		Body: json.RawMessage(r.Body), BodyText: r.BodyText, ToRequester: r.ToRequester, Version: r.Version, CreatedAt: r.CreatedAt.Time,
 	}
 	if r.EditedAt.Valid {

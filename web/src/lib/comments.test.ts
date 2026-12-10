@@ -76,9 +76,19 @@ describe("sendComment", () => {
     expect(sync.pendingCount).toBe(0);
   });
 
-  test("a timeout or network error is a generic failure and rolls back", async () => {
+  test("a timeout says it is not certain, and rolls back", async () => {
     const sync = setup();
     mocks.apiFetch.mockRejectedValue(new ApiError(0, "timeout", "Server tidak merespons"));
+    expect(await sendComment(sync, { itemId: "i1", userId: "u-me", body: doc("halo"), toRequester: false })).toEqual({
+      ok: false,
+      message: "Belum pasti terkirim. Periksa daftar komentar sebelum mengirim ulang.",
+    });
+    expect(ids(sync)).toEqual([]);
+  });
+
+  test("a network error is a generic failure and rolls back", async () => {
+    const sync = setup();
+    mocks.apiFetch.mockRejectedValue(new ApiError(0, "network", "Tidak dapat terhubung ke server"));
     expect(await sendComment(sync, { itemId: "i1", userId: "u-me", body: doc("halo"), toRequester: false })).toEqual({ ok: false, message: "Gagal mengirim komentar" });
     expect(ids(sync)).toEqual([]);
   });

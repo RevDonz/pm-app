@@ -76,6 +76,25 @@ async function expectMail(to: string, subject: string) {
     .toContain(subject);
 }
 
+/** The confirmation link token from the awaiting email sent to `to`. */
+async function requesterToken(to: string): Promise<string> {
+  let token = "";
+  await expect
+    .poll(
+      async () => {
+        const list = await fetch(`${MAILPIT}/api/v1/messages?limit=200`).then((r) => r.json());
+        const msg = ((list.messages ?? []) as MailSummary[]).find((m) => m.To.some((t) => t.Address === to) && m.Subject.includes("Mohon konfirmasi"));
+        if (!msg) return "";
+        const full = await fetch(`${MAILPIT}/api/v1/message/${msg.ID}`).then((r) => r.json());
+        token = /\/r\/([A-Za-z0-9_-]+)/.exec(`${full.Text}\n${full.HTML}`)?.[1] ?? "";
+        return token;
+      },
+      { message: `confirmation link for ${to}`, timeout: 30_000 },
+    )
+    .not.toBe("");
+  return token;
+}
+
 async function statusOf(a: Page, project: TestProject, itemId: string) {
   const snap = await snapshot(a.request, project.id);
   const st = snap.statuses.find((s) => s.id === snap.items.find((i) => i.id === itemId)?.status_id);
@@ -256,7 +275,7 @@ test("cancel notifies requester by default", async ({ a, project }) => {
   await expectMail(requester, `[${item.key}] Permintaan dibatalkan: Batal dengan kabar`);
 });
 
-test("a requester comment is badged, a reply to the requester is marked and emailed", async ({ a, project }) => {
+test("a reply to the requester is marked and emailed, and the checkbox goes with the requester", async ({ a, project }) => {
   const requester = `pemohon-${uniq()}@e2e.test`;
   const item = await seed(a, project, "Balas pemohon", requester);
   await a.goto(`/p/${project.key}?item=${item.key}`);
@@ -277,4 +296,53 @@ test("a requester comment is badged, a reply to the requester is marked and emai
   await email.fill("");
   await email.press("Enter");
   await expect(panel(a).getByLabel("Kirim ke pemohon")).toHaveCount(0);
+});
+
+test("a requester's reply shows live with the Pemohon badge", async ({ a, b, project, request }) => {
+  const requester = `pemohon-${uniq()}@e2e.test`;
+  const item = await seed(a, project, "Pemohon membalas", requester);
+  await moveViaApi(a.request, item.id, statusNamed(await snapshot(a.request, project.id), "Menunggu Konfirmasi").id);
+  const token = await requesterToken(requester);
+
+  await b.goto(`/p/${project.key}?item=${item.key}`);
+  await expect(panel(b)).toBeVisible();
+  await live(b);
+  const list = panel(b).getByRole("list", { name: "Daftar komentar" });
+  await expect(list).toHaveCount(0); // no comments yet
+
+  // The requester answers from the public page's API (no session).
+  const res = await request.post(`/api/r/${token}/reply`, { headers: { Origin: ORIGIN }, data: { comment: "Mohon dipercepat ya" } });
+  expect(res.status(), await res.text()).toBeLessThan(300);
+
+  const row = panel(b).locator('[data-kind="requester"]').filter({ hasText: "Mohon dipercepat ya" });
+  await expect(row).toBeVisible(); // live, no reload
+  await expect(row.getByText("Pemohon", { exact: true })).toBeVisible();
+  await expect(row.getByText("Sari Pemohon")).toBeVisible();
+});
+
+test("an untouched comment edit box does not block closing, a changed one does", async ({ a, project }) => {
+  const item = await seed(a, project, "Sunting komentar");
+  await a.goto(`/p/${project.key}?item=${item.key}`);
+  await expect(panel(a)).toBeVisible();
+  await live(a);
+  await panel(a).getByRole("textbox", { name: "Komentar baru" }).click();
+  await a.keyboard.type("Komentar awal");
+  await panel(a).getByRole("button", { name: "Kirim komentar" }).click();
+  const row = panel(a).getByRole("list", { name: "Daftar komentar" }).getByRole("listitem").filter({ hasText: "Komentar awal" });
+  await expect(row).toBeVisible();
+
+  await row.getByRole("button", { name: "Sunting komentar" }).click();
+  await expect(panel(a).getByRole("textbox", { name: "Sunting komentar" })).toBeVisible();
+  await panel(a).getByRole("button", { name: "Tutup", exact: true }).click();
+  await expect(panel(a)).toBeHidden(); // nothing changed: no question
+
+  await a.goto(`/p/${project.key}?item=${item.key}`);
+  await expect(panel(a)).toBeVisible();
+  await live(a);
+  await row.getByRole("button", { name: "Sunting komentar" }).click();
+  await panel(a).getByRole("textbox", { name: "Sunting komentar" }).click();
+  await a.keyboard.press("ControlOrMeta+End");
+  await a.keyboard.type(" diubah");
+  await panel(a).getByRole("button", { name: "Tutup", exact: true }).click();
+  await expect(a.getByRole("dialog", { name: "Buang komentar yang belum dikirim?" })).toBeVisible();
 });

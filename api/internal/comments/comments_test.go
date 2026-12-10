@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -483,4 +484,42 @@ func TestEditDeleteCommentOfDeletedItem404(t *testing.T) {
 	rec := e.do("DELETE", "/api/comments/"+cm.ID.String(), "", e.adm)
 	assert.Equal(t, 404, rec.Code)
 	assert.Equal(t, "comment_not_found", errCode(t, rec))
+}
+
+func TestAuthorLabelInDTOEventAndImportedComments(t *testing.T) {
+	e := newEnv(t)
+	it := e.item(e.p, `"`)
+
+	// A member comment carries the author's name, in the response and in the event.
+	rec, cm := e.comment(e.adm, it.ID, doc("halo"), false)
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	require.NotNil(t, cm.AuthorLabel)
+	assert.NotEmpty(t, *cm.AuthorLabel)
+	var evLabel string
+	require.NoError(t, e.pool.QueryRow(context.Background(),
+		`SELECT payload->>'author_label' FROM project_events WHERE type='comment.created' AND entity_id=$1`, cm.ID).Scan(&evLabel))
+	assert.Equal(t, *cm.AuthorLabel, evLabel)
+
+	// An imported system comment shows who wrote it, in the item detail the panel is seeded from.
+	require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		ok, err := comments.InsertImported(ctx, tx, comments.ImportedInput{ItemID: it.ID, AuthorLabel: "Budi (Trello)", Text: "dari trello", CreatedAt: time.Now().Add(-time.Hour)})
+		require.True(t, ok)
+		return err
+	}))
+	rec = e.do("GET", "/api/items/"+it.ID.String(), "", e.adm)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var detail struct {
+		Comments []comments.Comment `json:"comments"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &detail))
+	var sys *comments.Comment
+	for i := range detail.Comments {
+		if detail.Comments[i].Kind == "system" {
+			sys = &detail.Comments[i]
+		}
+	}
+	require.NotNil(t, sys)
+	require.NotNil(t, sys.AuthorLabel)
+	assert.Equal(t, "Budi (Trello)", *sys.AuthorLabel)
+	assert.Nil(t, sys.AuthorUserID)
 }

@@ -21,9 +21,9 @@ export function checkName(raw: string): string | null {
   return chars(raw.trim()) > NAME_MAX ? "Nama pemohon maksimal 100 karakter" : null;
 }
 
-/** The optional note to the requester; null means fine. */
+/** The optional note to the requester (counted trimmed, like the server); null means fine. */
 export function checkNote(raw: string): string | null {
-  return chars(raw) > NOTE_MAX ? `Catatan maksimal ${NOTE_MAX} karakter` : null;
+  return chars(raw.trim()) > NOTE_MAX ? `Catatan maksimal ${NOTE_MAX} karakter` : null;
 }
 
 export const noteLength = chars;

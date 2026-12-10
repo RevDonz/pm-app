@@ -129,7 +129,7 @@ export interface Comment {
   item_id: string;
   kind: string;
   author_user_id: string | null;
-  /** Name shown for imported (system) comments, when the server sends one. */
+  /** Author of an imported (system) comment, e.g. "Budi (Trello)"; the member name on member comments. */
   author_label?: string | null;
   requester_name: string | null;
   body: Json;

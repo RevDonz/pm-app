@@ -144,7 +144,7 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
           )}
           {last && emailText && (
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <dt className="text-muted">Email {EMAIL_KIND[last.kind] ?? last.kind}:</dt>
+              <dt className="text-muted">{EMAIL_KIND[last.kind] ? `Email ${EMAIL_KIND[last.kind]}:` : "Email:"}</dt>
               <dd className={failed ? "font-semibold text-danger" : "font-semibold text-text"}>{emailText}</dd>
               {failed && (
                 <dd>

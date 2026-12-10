@@ -255,6 +255,43 @@ func TestSameStatusReorderNoRoundNoEmail(t *testing.T) {
 	assert.Equal(t, 0, countKind(e.activities(it.ID), "status_changed"))
 }
 
+func TestDoneReorderWithRequesterStartsNoRoundNoEmail(t *testing.T) {
+	e := newEnv(t)
+	it := e.create(`{"title":"Selesai","requester_email":"sari@kantor.id"}`)
+	done := e.mustMove(it.ID, e.status("done"), map[string]any{"close_without_confirmation_reason": "Sudah dibahas"})
+	require.Equal(t, "done", e.category(done.StatusID))
+	rounds, mails := len(e.confirmations(it.ID)), len(e.outbox(it.ID))
+
+	key, err := rank.After(done.SortKey)
+	require.NoError(t, err)
+	got := e.mustMove(it.ID, e.status("done"), map[string]any{"sort_key": key})
+	assert.Equal(t, "done", e.category(got.StatusID))
+	assert.Equal(t, key, got.SortKey)
+	assert.Len(t, e.confirmations(it.ID), rounds, "no new confirmation round")
+	assert.Len(t, e.outbox(it.ID), mails, "no email")
+
+	// A close reason on a same-column drop is ignored too: still a plain reorder.
+	again := e.mustMove(it.ID, e.status("done"), map[string]any{"sort_key": key, "close_without_confirmation_reason": "lagi"})
+	assert.Equal(t, got.Version, again.Version)
+	assert.Equal(t, "done", e.category(again.StatusID))
+	assert.Len(t, e.outbox(it.ID), mails)
+}
+
+func TestCancelledReorderSendsNoCancelEmail(t *testing.T) {
+	e := newEnv(t)
+	it := e.create(`{"title":"Batal","requester_email":"sari@kantor.id"}`)
+	c := e.mustMove(it.ID, e.status("cancelled"), nil)
+	mails := len(e.outbox(it.ID))
+	require.Equal(t, 1, mails)
+
+	key, err := rank.After(c.SortKey)
+	require.NoError(t, err)
+	got := e.mustMove(it.ID, e.status("cancelled"), map[string]any{"sort_key": key, "notify_requester": true})
+	assert.Equal(t, "cancelled", e.category(got.StatusID))
+	assert.Equal(t, key, got.SortKey)
+	assert.Len(t, e.outbox(it.ID), mails, "no second cancel email")
+}
+
 func countKind(acts []activity, kind string) int {
 	n := 0
 	for _, a := range acts {

@@ -35,7 +35,7 @@ func (q *Queries) GetCommentRef(ctx context.Context, id uuid.UUID) (GetCommentRe
 const insertComment = `-- name: InsertComment :one
 INSERT INTO comments (id, item_id, kind, author_user_id, author_label, requester_name, requester_email, body, body_text, to_requester)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-RETURNING id, item_id, kind, author_user_id, requester_name, body, body_text, to_requester, version, created_at, edited_at
+RETURNING id, item_id, kind, author_user_id, author_label, requester_name, body, body_text, to_requester, version, created_at, edited_at
 `
 
 type InsertCommentParams struct {
@@ -56,6 +56,7 @@ type InsertCommentRow struct {
 	ItemID        uuid.UUID          `json:"item_id"`
 	Kind          string             `json:"kind"`
 	AuthorUserID  *uuid.UUID         `json:"author_user_id"`
+	AuthorLabel   *string            `json:"author_label"`
 	RequesterName *string            `json:"requester_name"`
 	Body          []byte             `json:"body"`
 	BodyText      string             `json:"body_text"`
@@ -84,6 +85,7 @@ func (q *Queries) InsertComment(ctx context.Context, arg InsertCommentParams) (I
 		&i.ItemID,
 		&i.Kind,
 		&i.AuthorUserID,
+		&i.AuthorLabel,
 		&i.RequesterName,
 		&i.Body,
 		&i.BodyText,
@@ -153,7 +155,7 @@ func (q *Queries) ListCommentMentionedUsers(ctx context.Context, commentID strin
 }
 
 const listItemComments = `-- name: ListItemComments :many
-SELECT id, item_id, kind, author_user_id, requester_name, body, body_text, to_requester, version, created_at, edited_at
+SELECT id, item_id, kind, author_user_id, author_label, requester_name, body, body_text, to_requester, version, created_at, edited_at
 FROM comments WHERE item_id = $1 AND deleted_at IS NULL ORDER BY created_at, id
 `
 
@@ -162,6 +164,7 @@ type ListItemCommentsRow struct {
 	ItemID        uuid.UUID          `json:"item_id"`
 	Kind          string             `json:"kind"`
 	AuthorUserID  *uuid.UUID         `json:"author_user_id"`
+	AuthorLabel   *string            `json:"author_label"`
 	RequesterName *string            `json:"requester_name"`
 	Body          []byte             `json:"body"`
 	BodyText      string             `json:"body_text"`
@@ -185,6 +188,7 @@ func (q *Queries) ListItemComments(ctx context.Context, itemID uuid.UUID) ([]Lis
 			&i.ItemID,
 			&i.Kind,
 			&i.AuthorUserID,
+			&i.AuthorLabel,
 			&i.RequesterName,
 			&i.Body,
 			&i.BodyText,
@@ -228,7 +232,7 @@ func (q *Queries) ListItemFollowerIDs(ctx context.Context, itemID uuid.UUID) ([]
 }
 
 const lockComment = `-- name: LockComment :one
-SELECT c.id, c.item_id, c.kind, c.author_user_id, c.requester_name, c.body, c.body_text, c.to_requester, c.version, c.created_at, c.edited_at
+SELECT c.id, c.item_id, c.kind, c.author_user_id, c.author_label, c.requester_name, c.body, c.body_text, c.to_requester, c.version, c.created_at, c.edited_at
 FROM comments c JOIN work_items w ON w.id = c.item_id AND w.deleted_at IS NULL
 WHERE c.id = $1 AND c.deleted_at IS NULL FOR UPDATE OF c
 `
@@ -238,6 +242,7 @@ type LockCommentRow struct {
 	ItemID        uuid.UUID          `json:"item_id"`
 	Kind          string             `json:"kind"`
 	AuthorUserID  *uuid.UUID         `json:"author_user_id"`
+	AuthorLabel   *string            `json:"author_label"`
 	RequesterName *string            `json:"requester_name"`
 	Body          []byte             `json:"body"`
 	BodyText      string             `json:"body_text"`
@@ -255,6 +260,7 @@ func (q *Queries) LockComment(ctx context.Context, id uuid.UUID) (LockCommentRow
 		&i.ItemID,
 		&i.Kind,
 		&i.AuthorUserID,
+		&i.AuthorLabel,
 		&i.RequesterName,
 		&i.Body,
 		&i.BodyText,
@@ -280,7 +286,7 @@ func (q *Queries) SoftDeleteComment(ctx context.Context, id uuid.UUID) (int64, e
 const updateCommentBody = `-- name: UpdateCommentBody :one
 UPDATE comments SET body = $2, body_text = $3, version = version + 1, edited_at = now()
 WHERE id = $1
-RETURNING id, item_id, kind, author_user_id, requester_name, body, body_text, to_requester, version, created_at, edited_at
+RETURNING id, item_id, kind, author_user_id, author_label, requester_name, body, body_text, to_requester, version, created_at, edited_at
 `
 
 type UpdateCommentBodyParams struct {
@@ -294,6 +300,7 @@ type UpdateCommentBodyRow struct {
 	ItemID        uuid.UUID          `json:"item_id"`
 	Kind          string             `json:"kind"`
 	AuthorUserID  *uuid.UUID         `json:"author_user_id"`
+	AuthorLabel   *string            `json:"author_label"`
 	RequesterName *string            `json:"requester_name"`
 	Body          []byte             `json:"body"`
 	BodyText      string             `json:"body_text"`
@@ -311,6 +318,7 @@ func (q *Queries) UpdateCommentBody(ctx context.Context, arg UpdateCommentBodyPa
 		&i.ItemID,
 		&i.Kind,
 		&i.AuthorUserID,
+		&i.AuthorLabel,
 		&i.RequesterName,
 		&i.Body,
 		&i.BodyText,

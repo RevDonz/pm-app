@@ -62,6 +62,12 @@ func memberPlan(ctx context.Context, q *dbq.Queries, cur dbq.WorkItem, from, to 
 	}
 	hasEmail := cur.RequesterEmail != nil && *cur.RequesterEmail != ""
 
+	// A drop inside the item's own column is a reorder: no redirect to awaiting,
+	// no close reason, no confirmation round and no email.
+	if to.ID == cur.StatusID {
+		return p, nil
+	}
+
 	if in.CloseWithoutConfirmationReason != nil {
 		reason := strings.TrimSpace(*in.CloseWithoutConfirmationReason)
 		if reason == "" {

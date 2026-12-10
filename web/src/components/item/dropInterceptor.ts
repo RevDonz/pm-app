@@ -21,11 +21,13 @@ export type OpenDialog = (req: WorkflowDialogRequest) => Promise<MoveExtras | nu
  *  - to done from awaiting with a requester email: straight to "Tutup tanpa konfirmasi"
  *    (the server would answer 422 confirmation_pending);
  *  - to cancelled with a requester email: the cancel dialog (notify or not);
- *  - anything else moves as is.
+ *  - a drop in the item's own column (a reorder), and anything else, moves as is.
  * A cancelled dialog (null) cancels the move.
  */
 export function dialogDropInterceptor(openDialog: OpenDialog, categoryOf: (item: Item) => StatusCategory | undefined): DropInterceptor {
   return async (item, status) => {
+    // A drop inside the item's own column is a plain reorder: never a dialog.
+    if (status.id === item.status_id) return {};
     const hasEmail = !!item.requester?.email;
     const awaitingNow = categoryOf(item) === "awaiting_confirmation";
     const to = status.category;
