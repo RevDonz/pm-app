@@ -49,6 +49,12 @@ describe("apiFetch", () => {
     expect(err).toMatchObject({ status: 401, code: "invalid_credentials", message: "Email atau password salah" });
   });
 
+  it("keeps the parsed error body (a 409 carries the current item)", async () => {
+    mockFetch(Response.json({ error: { code: "version_conflict", message: "x" }, item: { id: "i1", version: 5 } }, { status: 409 }));
+    const err = (await apiFetch("/api/items/i1", { method: "PATCH", json: {} }).catch((e) => e)) as ApiError;
+    expect(err.body).toMatchObject({ item: { id: "i1", version: 5 } });
+  });
+
   it("throws a generic ApiError when the error body is not JSON", async () => {
     mockFetch(new Response("<html>bad gateway</html>", { status: 502 }));
     const err = (await apiFetch("/api/me").catch((e) => e)) as ApiError;

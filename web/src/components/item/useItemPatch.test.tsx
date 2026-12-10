@@ -1,0 +1,111 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { ApiError } from "@/lib/api";
+import { ProjectSync } from "@/lib/sync/ProjectSync";
+import type { Item, Project } from "@/lib/types";
+import { FAILED_MESSAGE, PATCH_TIMEOUT_MS, RESYNC_MESSAGE, useItemPatch } from "./useItemPatch";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const mocks = vi.hoisted(() => ({ apiFetch: vi.fn() }));
+vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: mocks.apiFetch }));
+
+const project: Project = { id: "p1", key: "BIL", name: "Billing", emoji: "💳", is_private: false, created_at: "2026-12-10T00:00:00Z" };
+const base: Item = {
+  id: "i1", project_id: "p1", number: 1, key: "BIL-1", type: "task", title: "Lama", description: null, status_id: "s1",
+  priority: "none", sort_key: "a0", due_date: null, assignee_ids: [], label_ids: [], created_by: "u-me",
+  requester: null, bug: null, version: 1, created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z",
+};
+
+function setup() {
+  const sync = new ProjectSync("p1", "u-me");
+  sync.setSnapshot({ project, statuses: [], labels: [], members: [], items: [base], seq: 1 });
+  return sync;
+}
+const title = (s: ProjectSync) => s.getState().items.get("i1")!.title;
+
+let host: HTMLDivElement;
+let root: Root;
+let hook: ReturnType<typeof useItemPatch>;
+function mount(sync: ProjectSync) {
+  function Probe() {
+    hook = useItemPatch(sync, "i1");
+    return null;
+  }
+  act(() => root.render(<Probe />));
+}
+
+beforeEach(() => {
+  mocks.apiFetch.mockReset();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+describe("useItemPatch", () => {
+  test("shows the change at once, sends it with one mutation id and a timeout, and confirms with the response", async () => {
+    const sync = setup();
+    mount(sync);
+    let finish!: (it: Item) => void;
+    mocks.apiFetch.mockReturnValue(new Promise<Item>((r) => (finish = r)));
+
+    let done!: Promise<boolean>;
+    act(() => {
+      done = hook.save("title", { title: "Baru" }, { title: "Baru" });
+    });
+    expect(title(sync)).toBe("Baru");
+    expect(sync.pendingCount).toBe(1);
+    const [path, init] = mocks.apiFetch.mock.calls[0];
+    expect(path).toBe("/api/items/i1");
+    expect(init).toMatchObject({ method: "PATCH", json: { title: "Baru" }, timeoutMs: PATCH_TIMEOUT_MS });
+    expect(init.mutationId).toMatch(/\S/);
+
+    await act(async () => {
+      finish({ ...base, title: "Baru", version: 2 });
+      expect(await done).toBe(true);
+    });
+    expect(sync.pendingCount).toBe(0);
+    expect(sync.getState().items.get("i1")).toMatchObject({ title: "Baru", version: 2 });
+  });
+
+  test("rolls back and shows the server message on an error", async () => {
+    const sync = setup();
+    mount(sync);
+    mocks.apiFetch.mockRejectedValue(new ApiError(422, "invalid_assignee", "Penerima tugas tidak valid"));
+    await act(async () => {
+      expect(await hook.save("assignees", { assignee_ids: ["x"] }, { assignee_ids: ["x"] })).toBe(false);
+    });
+    expect(sync.getState().items.get("i1")!.assignee_ids).toEqual([]);
+    expect(hook.errors.assignees).toBe("Penerima tugas tidak valid");
+    act(() => hook.clearError("assignees"));
+    expect(hook.errors.assignees).toBeUndefined();
+  });
+
+  test("a timeout is a generic failure and also rolls back", async () => {
+    const sync = setup();
+    mount(sync);
+    mocks.apiFetch.mockRejectedValue(new ApiError(0, "timeout", "Server tidak merespons"));
+    await act(async () => {
+      await hook.save("title", { title: "Baru" }, { title: "Baru" });
+    });
+    expect(title(sync)).toBe("Lama");
+    expect(hook.errors.title).toBe(FAILED_MESSAGE);
+  });
+
+  test("refuses to send while the board is resyncing", async () => {
+    const sync = setup();
+    sync.beginResync();
+    mount(sync);
+    await act(async () => {
+      expect(await hook.save("title", { title: "Baru" }, { title: "Baru" })).toBe(false);
+    });
+    expect(mocks.apiFetch).not.toHaveBeenCalled();
+    expect(hook.errors.title).toBe(RESYNC_MESSAGE);
+    expect(title(sync)).toBe("Lama");
+  });
+});

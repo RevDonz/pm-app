@@ -1,8 +1,11 @@
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
-  constructor(status: number, code: string, message: string) {
+  /** The parsed JSON error body, when there was one (a 409 carries the current `item`). */
+  readonly body?: unknown;
+  constructor(status: number, code: string, message: string, body?: unknown) {
     super(message);
+    this.body = body;
     this.name = "ApiError";
     this.status = status;
     this.code = code;
@@ -66,14 +69,16 @@ export async function apiFetch<T>(path: string, init: ApiInit = {}): Promise<T> 
   if (!res.ok) {
     let code = "http_error";
     let message = `Permintaan gagal (${res.status})`;
+    let body: unknown;
     try {
       const data = await res.json();
+      body = data;
       if (data?.error?.code) code = String(data.error.code);
       if (data?.error?.message) message = String(data.error.message);
     } catch {
       /* non-JSON error body: keep the generic message */
     }
-    throw new ApiError(res.status, code, message);
+    throw new ApiError(res.status, code, message, body);
   }
   if (res.status === 204) return undefined as T;
   try {

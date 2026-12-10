@@ -1,0 +1,151 @@
+// Indonesian sentences for the activity list of an item. Pure: the snapshot
+// (members, statuses, labels) is passed in so ids resolve to current names.
+
+import { formatDueDate, PRIORITY_LABEL, TYPE_LABEL } from "./board";
+import type { Activity, Label, Member, Status } from "./types";
+
+export interface ActivityCtx {
+  members: Member[];
+  statuses: Status[];
+  labels: Label[];
+}
+
+type Data = Record<string, unknown>;
+
+function asData(d: unknown): Data {
+  return d && typeof d === "object" && !Array.isArray(d) ? (d as Data) : {};
+}
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+
+function actorName(row: Activity, ctx: ActivityCtx): string {
+  if (row.actor_label) return row.actor_label;
+  const m = row.actor_user_id ? ctx.members.find((x) => x.id === row.actor_user_id) : undefined;
+  return m?.name ?? "Sistem";
+}
+
+function userName(id: unknown, ctx: ActivityCtx): string {
+  return ctx.members.find((m) => m.id === id)?.name ?? "seorang anggota";
+}
+
+/** A status/label ref `{id, name}`: the snapshot's current name wins, the logged one is the fallback. */
+function statusName(ref: unknown, ctx: ActivityCtx): string {
+  const r = asData(ref);
+  return ctx.statuses.find((s) => s.id === r.id)?.name ?? str(r.name);
+}
+
+function labelName(d: Data, ctx: ActivityCtx): string {
+  return ctx.labels.find((l) => l.id === d.label_id)?.name ?? str(d.name);
+}
+
+const priority = (v: unknown) => PRIORITY_LABEL[v as keyof typeof PRIORITY_LABEL] ?? str(v);
+const type = (v: unknown) => TYPE_LABEL[v as keyof typeof TYPE_LABEL] ?? str(v);
+
+function requesterPart(v: unknown): { name: string; email: string } {
+  const r = asData(v);
+  return { name: str(r.name), email: str(r.email) };
+}
+
+/** One activity row as a sentence, e.g. "Andi memindahkan ke In Progress". */
+export function activityText(row: Activity, ctx: ActivityCtx): string {
+  const who = actorName(row, ctx);
+  const d = asData(row.data);
+  switch (row.kind) {
+    case "created":
+      return `${who} membuat task ini`;
+    case "imported":
+      return `${who} mengimpor task ini`;
+    case "title_changed":
+      return `${who} mengubah judul dari "${str(d.from)}" menjadi "${str(d.to)}"`;
+    case "status_changed": {
+      const to = statusName(d.to, ctx);
+      return to ? `${who} memindahkan ke ${to}` : `${who} memindahkan task ini`;
+    }
+    case "priority_changed":
+      return `${who} mengubah prioritas dari ${priority(d.from)} menjadi ${priority(d.to)}`;
+    case "assignee_added":
+      return `${who} menambahkan ${userName(d.user_id, ctx)} sebagai penerima tugas`;
+    case "assignee_removed":
+      return `${who} menghapus ${userName(d.user_id, ctx)} dari penerima tugas`;
+    case "label_added":
+      return `${who} menambahkan label "${labelName(d, ctx)}"`;
+    case "label_removed":
+      return `${who} menghapus label "${labelName(d, ctx)}"`;
+    case "due_changed": {
+      const from = formatDueDate(str(d.from));
+      const to = formatDueDate(str(d.to));
+      if (to && from) return `${who} mengubah tenggat dari ${from} menjadi ${to}`;
+      if (to) return `${who} menetapkan tenggat ${to}`;
+      if (from) return `${who} menghapus tenggat`;
+      return `${who} mengubah tenggat`;
+    }
+    case "requester_changed": {
+      const from = requesterPart(d.from);
+      const to = requesterPart(d.to);
+      if (!to.email) return `${who} menghapus pemohon`;
+      if (!from.email) return `${who} menetapkan pemohon ${to.name} (${to.email})`;
+      return `${who} mengubah pemohon dari ${from.name} menjadi ${to.name}`;
+    }
+    case "type_changed":
+      return `${who} mengubah tipe dari ${type(d.from)} menjadi ${type(d.to)}`;
+    case "comment_added":
+      return d.to_requester === true ? `${who} berkomentar dan mengirimnya ke pemohon` : `${who} berkomentar`;
+    case "confirmation_sent": {
+      const round = typeof d.round === "number" && d.round > 1 ? ` (putaran ${d.round})` : "";
+      return `${who} meminta konfirmasi dari ${str(d.to)}${round}`;
+    }
+    case "confirmation_confirmed":
+      return `${who} mengonfirmasi pekerjaan selesai`;
+    case "confirmation_rejected":
+      return `${who} menolak konfirmasi dan meminta perbaikan`;
+    case "confirmation_expired":
+      return `${who}: ${str(d.reason) || "konfirmasi kedaluwarsa"}`;
+    case "closed_without_confirmation": {
+      const reason = str(d.reason);
+      return `${who} menutup tanpa konfirmasi pemohon${reason ? `: ${reason}` : ""}`;
+    }
+    case "email_failed":
+      return `${who}: email ke ${str(d.to)} gagal terkirim`;
+    default:
+      return `${who} mengubah task ini`;
+  }
+}
+
+/** Oldest first; ids are UUIDv7 so they break created_at ties in insertion order. */
+export function sortActivity(rows: Activity[]): Activity[] {
+  return [...rows].sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+
+const dateOnly = new Intl.DateTimeFormat("id-ID", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Jakarta" });
+
+/** "2 menit lalu"; a date once it is older than 30 days. */
+export function relativeTime(iso: string, now: number): string {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return "";
+  const age = now - t;
+  if (age < MIN) return "baru saja"; // includes a clock slightly ahead of ours
+  if (age < HOUR) return `${Math.floor(age / MIN)} menit lalu`;
+  if (age < DAY) return `${Math.floor(age / HOUR)} jam lalu`;
+  if (age < 30 * DAY) return `${Math.floor(age / DAY)} hari lalu`;
+  return dateOnly.format(t);
+}
+
+const absolute = new Intl.DateTimeFormat("id-ID", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+  timeZone: "Asia/Jakarta",
+});
+
+/** "11 Des 2026 03.05 WIB" */
+export function formatJakarta(iso: string): string {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return "";
+  return `${absolute.format(t).replace(" pukul ", " ").replace(/,/g, "")} WIB`;
+}

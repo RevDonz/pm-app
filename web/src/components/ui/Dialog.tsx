@@ -11,11 +11,15 @@ export interface DialogProps {
   title: string;
   description?: string;
   children: ReactNode;
-  /** "drawer" slides from the left edge (mobile sidebar); "modal" is centred. */
-  variant?: "modal" | "drawer";
+  /** "drawer" slides from the left edge (mobile sidebar); "modal" is centred; "sheet" is a right side panel (full screen below 768px). */
+  variant?: "modal" | "drawer" | "sheet";
   /** Hide the visible title (kept for screen readers). */
   hideTitle?: boolean;
   className?: string;
+  /** Called on Esc before the dialog closes; `preventDefault()` keeps it open (e.g. Esc belongs to an open menu or a draft). */
+  onEscapeKeyDown?: (event: KeyboardEvent) => void;
+  /** Called when focus would return to the trigger; with no trigger (URL-driven panels) the caller restores it. */
+  onCloseAutoFocus?: (event: Event) => void;
 }
 
 /** Radix dialog: focus trap, Esc to close, focus returns to the trigger. */
@@ -28,17 +32,23 @@ export function Dialog({
   variant = "modal",
   hideTitle = false,
   className,
+  onEscapeKeyDown,
+  onCloseAutoFocus,
 }: DialogProps) {
   return (
     <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
       <RadixDialog.Portal>
         <RadixDialog.Overlay className="fixed inset-0 z-40 bg-overlay transition-opacity duration-200 ease-out" />
         <RadixDialog.Content
+          onEscapeKeyDown={onEscapeKeyDown}
+          onCloseAutoFocus={onCloseAutoFocus}
           className={cn(
             "fixed z-50 border-border bg-surface text-text shadow-card",
             variant === "drawer"
               ? "inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col border-r"
-              : "left-1/2 top-1/2 w-[calc(100vw-32px)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-card border p-5",
+              : variant === "sheet"
+                ? "inset-y-0 right-0 flex w-full flex-col border-l md:w-[min(640px,50vw)] md:min-w-[26rem]"
+                : "left-1/2 top-1/2 w-[calc(100vw-32px)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-card border p-5",
             className,
           )}
         >
@@ -49,7 +59,7 @@ export function Dialog({
             <RadixDialog.Description className="sr-only">{title}</RadixDialog.Description>
           )}
           {children}
-          {variant === "modal" && (
+          {variant !== "drawer" && (
             <RadixDialog.Close
               aria-label="Tutup"
               className="absolute right-3 top-3 inline-flex size-11 items-center justify-center rounded-control text-muted hover:bg-bg md:size-9"

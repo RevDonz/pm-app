@@ -147,7 +147,9 @@ test("a click on a card still opens it (no accidental drag)", async ({ page }) =
   await input.press("Enter");
   await cardIn(page, "To Do", "Cuma diklik").click();
   await expect(page).toHaveURL(new RegExp(`item=${key}-1$`));
-  await expect(cardIn(page, "To Do", "Cuma diklik")).toBeVisible();
+  // The click opened the item panel (the board stays on screen behind it, hidden from assistive tech while the panel is modal) and did not move the card.
+  await expect(page.getByRole("dialog").getByRole("textbox", { name: "Judul" })).toHaveValue("Cuma diklik");
+  await expect(page.getByRole("region", { name: /^\S*\s*To Do\b/, includeHidden: true }).getByRole("link", { name: "Cuma diklik", includeHidden: true })).toBeVisible();
 });
 
 test("keyboard: space lifts, arrows move, space drops", async ({ page }) => {
