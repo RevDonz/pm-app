@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -84,7 +85,9 @@ func Handler(hub *Hub, sessions *auth.Sessions, pool *pgxpool.Pool, baseURL stri
 }
 
 // subscribeQueueSize bounds the subscribes waiting for a connection's
-// subscribe worker. The inbound rate limit keeps it from filling up.
+// subscribe worker. The inbound rate limit does not keep it from filling (a
+// burst of subscribes, re-subscribes included, can outpace slow snapshots);
+// when it is full the connection is closed with 1008.
 const subscribeQueueSize = 32
 
 // session runs one accepted connection.
@@ -151,8 +154,17 @@ func (s *session) readLoop(ctx context.Context) {
 	}
 }
 
-// subscribeLoop runs queued subscribes one at a time until ctx ends.
+// subscribeLoop runs queued subscribes one at a time until ctx ends. It runs
+// in its own goroutine, outside net/http's per-request recover, so it
+// recovers a panic itself: logs it and closes this connection with 1011
+// (the semaphore is released by loadSnapshotLimited's defer).
 func (s *session) subscribeLoop(ctx context.Context) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("realtime: subscribe panicked", "user_id", s.c.userID, "panic", r, "stack", string(debug.Stack()))
+			s.c.shutdown(websocket.StatusInternalError, "internal error", false)
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():

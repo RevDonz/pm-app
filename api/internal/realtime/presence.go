@@ -19,6 +19,11 @@ const maxPresenceUsers = 50
 // setPresence records which item c has open in the project (nil: none) and
 // broadcasts the change. Presence is in memory only and requires a
 // subscription to the project; it returns an error code otherwise.
+//
+// While the subscription is pending (its access check has not passed yet)
+// the entry is only recorded: presenceUsers hides it and nothing is
+// broadcast, so a non-member cannot appear to members. takePending
+// broadcasts it once the subscription goes live.
 func (h *Hub) setPresence(c *conn, projectID uuid.UUID, itemID *uuid.UUID) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -31,7 +36,9 @@ func (h *Hub) setPresence(c *conn, projectID uuid.UUID, itemID *uuid.UUID) strin
 		return ""
 	}
 	r.presence[c] = itemID
-	h.schedulePresenceLocked(projectID, r)
+	if !r.subs[c].pending {
+		h.schedulePresenceLocked(projectID, r)
+	}
 	return ""
 }
 
@@ -42,7 +49,10 @@ func equalItem(a, b *uuid.UUID) bool {
 	return *a == *b
 }
 
-// removePresenceLocked drops c's presence in the room and broadcasts the change.
+// removePresenceLocked drops c's presence in the room and broadcasts the
+// change. The broadcast also goes out for an entry that was hidden (pending):
+// its content never includes pending entries, and a re-subscribe that fails
+// must still retract the entry members saw before it.
 func (h *Hub) removePresenceLocked(projectID uuid.UUID, r *room, c *conn) {
 	if _, ok := r.presence[c]; !ok {
 		return
@@ -85,16 +95,20 @@ func (h *Hub) broadcastPresenceLocked(projectID uuid.UUID, r *room) {
 
 // sendPresenceLocked sends the room's current presence to c alone, if any.
 func (h *Hub) sendPresenceLocked(projectID uuid.UUID, r *room, c *conn) {
-	if len(r.presence) > 0 {
-		c.send(encode(presenceMsg{Type: "presence", ProjectID: projectID, Users: presenceUsers(r)}))
+	if users := presenceUsers(r); len(users) > 0 {
+		c.send(encode(presenceMsg{Type: "presence", ProjectID: projectID, Users: users}))
 	}
 }
 
-// presenceUsers lists the room's (user, item) pairs, deduplicated across a
+// presenceUsers lists the room's (user, item) pairs of live subscriptions
+// only (a pending one has not passed its access check), deduplicated across a
 // user's tabs, in a stable order, at most maxPresenceUsers of them.
 func presenceUsers(r *room) []presenceUser {
 	users := make([]presenceUser, 0, len(r.presence))
 	for c, item := range r.presence {
+		if s := r.subs[c]; s == nil || s.pending {
+			continue
+		}
 		users = append(users, presenceUser{UserID: c.userID, ItemID: item})
 	}
 	slices.SortFunc(users, func(a, b presenceUser) int {

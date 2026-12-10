@@ -20,10 +20,19 @@
 //	  {"type":"pong"}
 //
 // A subscription delivers each project event exactly once and in seq order.
-// resync_required, and an error carrying a project_id (forbidden, internal,
-// too_many_subscriptions), END that project's subscription (or refuse it):
-// after resync_required or internal the client resubscribes with since=null
-// and reloads the snapshot; after forbidden it must not retry.
+// Exactly these messages END the project's subscription (or a subscribe that
+// was in progress for it):
+//   - resync_required: resubscribe with since=null and reload the snapshot.
+//   - error internal (with project_id): same, preferably after a backoff.
+//   - error forbidden (with project_id): no access; do not retry.
+//
+// error too_many_subscriptions (with project_id) refuses that subscribe only;
+// existing subscriptions are unaffected. error bad_request (bad since or
+// item_id) and error not_subscribed (presence without a subscription) may
+// carry a project_id too, but change no subscription.
+//
+// Presence sent right after subscribe is held back until the subscription has
+// passed its access check (goes live); it is then broadcast.
 //
 // Limits: 10 sockets per user and 1000 per process (429 too_many_connections
 // before the upgrade); 20 subscriptions per socket; inbound messages at 5/s

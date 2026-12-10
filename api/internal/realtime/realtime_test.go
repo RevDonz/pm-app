@@ -1091,3 +1091,94 @@ func TestSlowSubscribeKeepsConnectionAlive(t *testing.T) {
 	c.send(map[string]string{"type": "ping"})
 	c.next("pong")
 }
+
+// presenceUntil reads c's presence frames until one satisfies ok, failing if
+// any frame lists forbidden first.
+func presenceUntil(t *testing.T, c *client, forbidden uuid.UUID, ok func(map[uuid.UUID]bool) bool) {
+	t.Helper()
+	deadline := time.After(wait)
+	for {
+		m, got := c.recv(deadline)
+		require.True(t, got, "presence condition not met")
+		if m.Type != "presence" {
+			continue
+		}
+		users := map[uuid.UUID]bool{}
+		for _, u := range m.Users {
+			users[u.UserID] = true
+		}
+		require.False(t, users[forbidden], "non-member leaked into presence: %s", m.Raw)
+		if ok(users) {
+			return
+		}
+	}
+}
+
+// Presence sent right after subscribe must not reach members before the
+// subscribe passed its access check: a non-member never appears.
+func TestPresenceHiddenUntilSubscribeAccessCheckPasses(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	adminID, admin := e.user("admin")
+	p := e.project(admin, true)
+	attackerID, attacker := e.user("member")
+	bobID, bob := e.user("member")
+	e.addMember(admin, p, bobID)
+
+	member := e.dial(admin)
+	member.subscribe(p, nil)
+	member.expectSubscribed(p)
+
+	pending, release := make(chan struct{}), make(chan struct{})
+	var once atomic.Bool
+	e.hub.SetAfterSnapshot(func() {
+		if once.CompareAndSwap(false, true) {
+			close(pending)
+			<-release
+		}
+	})
+	x := e.dial(attacker)
+	x.subscribe(p, nil)
+	x.send(map[string]any{"type": "presence", "project_id": p, "item_id": uuid.New()})
+	x.send(map[string]string{"type": "ping"})
+	x.next("pong") // the presence was processed (in read order), while pending
+	<-pending
+
+	// A member's change makes the hub broadcast; the attacker must not be in it.
+	member.send(map[string]any{"type": "presence", "project_id": p, "item_id": nil})
+	presenceUntil(t, member, attackerID, func(u map[uuid.UUID]bool) bool { return u[adminID] })
+
+	close(release)
+	x.expectError("forbidden")
+
+	// A real member sending subscribe then presence back-to-back appears once live.
+	b := e.dial(bob)
+	b.subscribe(p, nil)
+	b.send(map[string]any{"type": "presence", "project_id": p, "item_id": nil})
+	b.expectSubscribed(p)
+	presenceUntil(t, member, attackerID, func(u map[uuid.UUID]bool) bool { return u[bobID] && u[adminID] })
+	presenceUntil(t, b, attackerID, func(u map[uuid.UUID]bool) bool { return u[bobID] && u[adminID] })
+}
+
+// A panic in the subscribe worker closes only that connection (1011).
+func TestSubscribePanicClosesOnlyThatConnection(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, admin := e.user("admin")
+	p := e.project(admin, false)
+	var once atomic.Bool
+	e.hub.SetAfterSnapshot(func() {
+		if once.CompareAndSwap(false, true) {
+			panic("boom")
+		}
+	})
+	c := e.dial(admin)
+	c.subscribe(p, nil)
+	assert.Equal(t, websocket.StatusInternalError, c.expectClose())
+
+	other := e.dial(admin) // the process and the hub keep working
+	other.subscribe(p, nil)
+	other.expectSubscribed(p)
+	e.emitItem(p)
+	other.expectEvent(p, e.seq(p))
+}

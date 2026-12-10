@@ -426,7 +426,8 @@ func (h *Hub) markSubscribed(c *conn, projectID uuid.UUID, s *subscription, seq 
 
 // takePending hands out the live events buffered so far. When there are none
 // the subscription goes live atomically (later events are delivered directly)
-// and gets the project's current presence; live is then true. live is also
+// and gets the project's current presence (or, if c announced presence while
+// pending, a broadcast reveals it to all); live is then true. live is also
 // true when the subscription ended (an overflowed buffer ends it with
 // resync_required).
 func (h *Hub) takePending(c *conn, projectID uuid.UUID, s *subscription) (evs []outEvent, live bool) {
@@ -442,7 +443,13 @@ func (h *Hub) takePending(c *conn, projectID uuid.UUID, s *subscription) (evs []
 	}
 	if len(s.buf) == 0 {
 		s.pending, s.buf = false, nil
-		h.sendPresenceLocked(projectID, r, c)
+		if _, ok := r.presence[c]; ok {
+			// Presence sent while pending was hidden; reveal it to everyone
+			// (c included) now that the access check passed.
+			h.schedulePresenceLocked(projectID, r)
+		} else {
+			h.sendPresenceLocked(projectID, r, c)
+		}
 		return nil, true
 	}
 	evs, s.buf = s.buf, nil
