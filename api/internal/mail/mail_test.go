@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -222,18 +223,105 @@ func TestWorkerLeaseAndCrashRecovery(t *testing.T) {
 	require.Equal(t, 0, n)
 }
 
-func TestWorkerOnStatusErrorRollsBackOutcome(t *testing.T) {
+func TestWorkerFailingOnStatusStillRecordsOutcome(t *testing.T) {
 	pool := testutil.NewTestDB(t)
 	id := enqueue(t, pool, "invite:1")
 	fake := &testutil.FakeSender{}
 	sl := &statusLog{err: errors.New("hook failed")}
-	_, err := mail.NewWorker(pool, fake, sl.fn).RunOnce(context.Background())
+	w := mail.NewWorker(pool, fake, sl.fn)
+	n, err := w.RunOnce(context.Background())
 	require.NoError(t, err)
-	// Outcome rolled back: still leased as sending, not sent.
+	require.Equal(t, 1, n)
 	r := getRow(t, pool, id)
-	require.Equal(t, "sending", r.Status)
-	require.Equal(t, 0, r.Attempts)
-	require.Greater(t, r.DelaySecs, 200.0)
+	require.Equal(t, "sent", r.Status)
+	require.Equal(t, 1, r.Attempts)
+	require.Empty(t, sl.statuses())
+
+	// Nothing is sent again, even once the lease would have expired.
+	makeDue(t, pool, id)
+	n, err = w.RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 0, n)
+	require.Len(t, fake.Sent(), 1)
+}
+
+func TestLostLeaseTailRowIsNotSentTwice(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	id1 := enqueue(t, pool, "a")
+	id2 := enqueue(t, pool, "b")
+
+	var calls atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	fake := &testutil.FakeSender{}
+	fake.OnSend = func() {
+		if calls.Add(1) == 1 { // runner A's first send blocks
+			close(started)
+			<-release
+		}
+	}
+	ctx := context.Background()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, err := mail.NewWorker(pool, fake, nil).RunOnce(ctx)
+		require.NoError(t, err)
+	}()
+	<-started
+	// A is stuck sending row 1 and still holds row 2 (claimed, unsent). Its
+	// lease on row 2 runs out and runner B takes row 2 over.
+	_, err := pool.Exec(ctx, `UPDATE email_outbox SET next_attempt_at = now() - interval '1 second' WHERE id=$1`, id2)
+	require.NoError(t, err)
+	n, err := mail.NewWorker(pool, fake, nil).RunOnce(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	close(release)
+	<-done
+
+	require.Len(t, fake.Sent(), 2) // each row exactly once
+	for _, id := range []uuid.UUID{id1, id2} {
+		r := getRow(t, pool, id)
+		require.Equal(t, "sent", r.Status)
+		require.Equal(t, 1, r.Attempts)
+	}
+}
+
+func TestLateOutcomeFromLostWorkerIsIgnored(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	id := enqueue(t, pool, "a")
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	slow := &testutil.FakeSender{}
+	slow.OnSend = func() {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+	}
+	slow.SetErr(errors.New("late failure"))
+	ctx := context.Background()
+	done := make(chan struct{})
+	sl := &statusLog{}
+	go func() {
+		defer close(done)
+		_, _ = mail.NewWorker(pool, slow, sl.fn).RunOnce(ctx)
+	}()
+	<-started
+	// Lease expires mid-send; B re-claims and sends successfully.
+	makeDue(t, pool, id)
+	good := &testutil.FakeSender{}
+	_, err := mail.NewWorker(pool, good, nil).RunOnce(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "sent", getRow(t, pool, id).Status)
+	close(release)
+	<-done
+
+	// A's late failure must not overwrite the sent row nor count an attempt.
+	r := getRow(t, pool, id)
+	require.Equal(t, "sent", r.Status)
+	require.Equal(t, 1, r.Attempts)
+	require.Empty(t, sl.statuses())
 }
 
 func TestConcurrentRunnersSendOnce(t *testing.T) {

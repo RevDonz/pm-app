@@ -15,10 +15,16 @@ type FakeSender struct {
 	mu   sync.Mutex
 	sent []SentMail
 	err  error
+	// OnSend, if set, is called at the start of every Send before anything is
+	// recorded (it may block). Set it before the sender is used.
+	OnSend func()
 }
 
 // Send records the message, or returns the configured error without recording.
 func (f *FakeSender) Send(_ context.Context, to, subject, html, text string) error {
+	if f.OnSend != nil {
+		f.OnSend()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {

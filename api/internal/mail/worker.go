@@ -1,9 +1,12 @@
 package mail
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -53,40 +56,73 @@ func backoff(k int) time.Duration {
 }
 
 // RunOnce claims up to 20 due rows, sends them and records the outcomes. It
-// returns the number of rows processed.
+// returns the number of rows claimed.
 func (w *Worker) RunOnce(ctx context.Context) (int, error) {
+	token, err := uuid.NewV7()
+	if err != nil {
+		return 0, err
+	}
 	var claimed []dbq.ClaimEmailsRow
-	err := db.WithTx(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err = db.WithTx(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		claimed, err = dbq.New(tx).ClaimEmails(ctx)
+		claimed, err = dbq.New(tx).ClaimEmails(ctx, token)
 		return err
 	})
 	if err != nil {
 		return 0, fmt.Errorf("mail: claim: %w", err)
 	}
+	// RETURNING order is unspecified; send oldest first (UUIDv7 ids sort by creation).
+	slices.SortFunc(claimed, func(a, b dbq.ClaimEmailsRow) int { return bytes.Compare(a.ID[:], b.ID[:]) })
 	for _, row := range claimed {
 		if ctx.Err() != nil {
 			// Leased rows are re-claimed after the lease expires.
 			return len(claimed), ctx.Err()
 		}
+		// The batch lease may have run down while earlier rows were sent:
+		// re-extend, and skip the row if another worker has taken it over.
+		n, err := dbq.New(w.pool).ExtendEmailLease(ctx, dbq.ExtendEmailLeaseParams{ID: row.ID, ClaimToken: &token})
+		if err != nil {
+			slog.Error("mail: extend lease", "outbox_id", row.ID, "err", err)
+			continue
+		}
+		if n == 0 {
+			slog.Warn("mail: lost lease before send, skipping", "outbox_id", row.ID)
+			continue
+		}
 		sctx, cancel := context.WithTimeout(ctx, sendTimeout)
 		sendErr := w.sender.Send(sctx, row.ToEmail, row.Subject, row.Html, row.Text)
 		cancel()
-		if err := w.record(ctx, row, sendErr); err != nil {
-			slog.Error("mail: record outcome", "outbox_id", row.ID, "err", err)
-		}
+		w.recordWithFallback(ctx, row, token, sendErr)
 	}
 	return len(claimed), nil
 }
 
-func (w *Worker) record(ctx context.Context, row dbq.ClaimEmailsRow, sendErr error) error {
+// hookError marks an error returned by the onStatus callback.
+type hookError struct{ error }
+
+// recordWithFallback records the outcome with the onStatus hook; if the hook
+// itself fails, it records the outcome again without it so a send result is
+// never lost (and a failing hook cannot cause endless resends).
+func (w *Worker) recordWithFallback(ctx context.Context, row dbq.ClaimEmailsRow, token uuid.UUID, sendErr error) {
+	err := w.record(ctx, row, token, sendErr, true)
+	var he hookError
+	if errors.As(err, &he) {
+		slog.Error("mail: onStatus failed, recording outcome without it", "outbox_id", row.ID, "err", he.error)
+		err = w.record(ctx, row, token, sendErr, false)
+	}
+	if err != nil {
+		slog.Error("mail: record outcome", "outbox_id", row.ID, "err", err)
+	}
+}
+
+func (w *Worker) record(ctx context.Context, row dbq.ClaimEmailsRow, token uuid.UUID, sendErr error, hook bool) error {
 	return db.WithTx(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
 		status := "sent"
+		var n int64
+		var err error
 		if sendErr == nil {
-			if err := q.MarkEmailSent(ctx, row.ID); err != nil {
-				return err
-			}
+			n, err = q.MarkEmailSent(ctx, dbq.MarkEmailSentParams{ID: row.ID, ClaimToken: &token})
 		} else {
 			k := int(row.Attempts) + 1
 			dbStatus, delay := "queued", backoff(k)
@@ -95,14 +131,21 @@ func (w *Worker) record(ctx context.Context, row dbq.ClaimEmailsRow, sendErr err
 				dbStatus, delay, status = "failed", 0, "failed"
 			}
 			slog.Warn("mail: send failed", "outbox_id", row.ID, "attempt", k, "status", status, "err", sendErr)
-			if err := q.MarkEmailAttemptFailed(ctx, dbq.MarkEmailAttemptFailedParams{
-				ID: row.ID, Status: dbStatus, LastError: sendErr.Error(), DelaySeconds: delay.Seconds(),
-			}); err != nil {
-				return err
-			}
+			n, err = q.MarkEmailAttemptFailed(ctx, dbq.MarkEmailAttemptFailedParams{
+				ID: row.ID, Status: dbStatus, LastError: sendErr.Error(), DelaySeconds: delay.Seconds(), ClaimToken: token,
+			})
 		}
-		if w.onStatus != nil {
-			return w.onStatus(ctx, tx, row.ID, row.ItemID, status)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			slog.Warn("mail: lost lease before recording outcome, skipping", "outbox_id", row.ID)
+			return nil
+		}
+		if hook && w.onStatus != nil {
+			if err := w.onStatus(ctx, tx, row.ID, row.ItemID, status); err != nil {
+				return hookError{err}
+			}
 		}
 		return nil
 	})

@@ -13,7 +13,7 @@ import (
 
 const claimEmails = `-- name: ClaimEmails :many
 UPDATE email_outbox
-SET status = 'sending', next_attempt_at = now() + interval '5 minutes'
+SET status = 'sending', claim_token = $1::uuid, next_attempt_at = now() + interval '5 minutes'
 WHERE id IN (
     SELECT o.id FROM email_outbox o
     WHERE (o.status = 'queued' OR o.status = 'sending') AND o.next_attempt_at <= now()
@@ -35,9 +35,10 @@ type ClaimEmailsRow struct {
 	ItemID   *uuid.UUID `json:"item_id"`
 }
 
-// Claims due rows (queued, or sending with an expired lease) and leases them for 5 minutes.
-func (q *Queries) ClaimEmails(ctx context.Context) ([]ClaimEmailsRow, error) {
-	rows, err := q.db.Query(ctx, claimEmails)
+// Claims due rows (queued, or sending with an expired lease), stamps them with
+// claim_token and leases them for 5 minutes.
+func (q *Queries) ClaimEmails(ctx context.Context, claimToken uuid.UUID) ([]ClaimEmailsRow, error) {
+	rows, err := q.db.Query(ctx, claimEmails, claimToken)
 	if err != nil {
 		return nil, err
 	}
@@ -99,13 +100,34 @@ func (q *Queries) EnqueueEmail(ctx context.Context, arg EnqueueEmailParams) (int
 	return result.RowsAffected(), nil
 }
 
-const markEmailAttemptFailed = `-- name: MarkEmailAttemptFailed :exec
+const extendEmailLease = `-- name: ExtendEmailLease :execrows
+UPDATE email_outbox
+SET next_attempt_at = now() + interval '5 minutes'
+WHERE id = $1 AND status = 'sending' AND claim_token = $2
+`
+
+type ExtendEmailLeaseParams struct {
+	ID         uuid.UUID  `json:"id"`
+	ClaimToken *uuid.UUID `json:"claim_token"`
+}
+
+// Re-extends the lease just before sending; 0 rows means another worker owns the row now.
+func (q *Queries) ExtendEmailLease(ctx context.Context, arg ExtendEmailLeaseParams) (int64, error) {
+	result, err := q.db.Exec(ctx, extendEmailLease, arg.ID, arg.ClaimToken)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const markEmailAttemptFailed = `-- name: MarkEmailAttemptFailed :execrows
 UPDATE email_outbox
 SET status = $1::text,
     attempts = attempts + 1,
     last_error = $2::text,
-    next_attempt_at = now() + make_interval(secs => $3::float8)
-WHERE id = $4
+    next_attempt_at = now() + make_interval(secs => $3::float8),
+    claim_token = NULL
+WHERE id = $4 AND status = 'sending' AND claim_token = $5::uuid
 `
 
 type MarkEmailAttemptFailedParams struct {
@@ -113,32 +135,45 @@ type MarkEmailAttemptFailedParams struct {
 	LastError    string    `json:"last_error"`
 	DelaySeconds float64   `json:"delay_seconds"`
 	ID           uuid.UUID `json:"id"`
+	ClaimToken   uuid.UUID `json:"claim_token"`
 }
 
-func (q *Queries) MarkEmailAttemptFailed(ctx context.Context, arg MarkEmailAttemptFailedParams) error {
-	_, err := q.db.Exec(ctx, markEmailAttemptFailed,
+func (q *Queries) MarkEmailAttemptFailed(ctx context.Context, arg MarkEmailAttemptFailedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markEmailAttemptFailed,
 		arg.Status,
 		arg.LastError,
 		arg.DelaySeconds,
 		arg.ID,
+		arg.ClaimToken,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const markEmailSent = `-- name: MarkEmailSent :exec
+const markEmailSent = `-- name: MarkEmailSent :execrows
 UPDATE email_outbox
-SET status = 'sent', sent_at = now(), attempts = attempts + 1, last_error = NULL
-WHERE id = $1
+SET status = 'sent', sent_at = now(), attempts = attempts + 1, last_error = NULL, claim_token = NULL
+WHERE id = $1 AND status = 'sending' AND claim_token = $2
 `
 
-func (q *Queries) MarkEmailSent(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, markEmailSent, id)
-	return err
+type MarkEmailSentParams struct {
+	ID         uuid.UUID  `json:"id"`
+	ClaimToken *uuid.UUID `json:"claim_token"`
+}
+
+func (q *Queries) MarkEmailSent(ctx context.Context, arg MarkEmailSentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markEmailSent, arg.ID, arg.ClaimToken)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const resendEmail = `-- name: ResendEmail :execrows
 UPDATE email_outbox
-SET status = 'queued', attempts = 0, next_attempt_at = now(), last_error = NULL, sent_at = NULL
+SET status = 'queued', attempts = 0, next_attempt_at = now(), last_error = NULL, sent_at = NULL, claim_token = NULL
 WHERE id = $1
 `
 
