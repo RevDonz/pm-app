@@ -1,11 +1,31 @@
 # Production Caddyfile. DOMAIN comes from .env (compose passes it as an env var).
 # Caddy obtains and renews the Let's Encrypt certificate by itself.
 #
-# NO ACCESS LOG on purpose. There is no `log` directive, and Caddy logs no access
-# lines without one. These URLs carry secret tokens and must never reach a log file:
+# NO ACCESS LOG, and the error log never contains request URIs. There is no
+# access-log directive (Caddy logs no access lines without one). But these URLs
+# carry secret tokens, and Caddy's ERROR log (e.g. reverse_proxy "dial tcp" failures
+# during an api restart) embeds the full request, including the URI. The global
+# `log` below redacts the URI, Cookie, Authorization and Referer from every entry:
 #   /r/{token}  /api/r/{token}...  /invite/{token}  /api/invites/{token}...
 #   /reset-password/{token}  /api/auth/password-reset/{token}
-# If you add `log`, filter those paths first (see deploy/README.md).
+# Keep this filter if you ever add an access `log` to the site block.
+
+{
+	# No admin API socket: config changes need `docker compose restart caddy`.
+	admin off
+
+	log {
+		format filter {
+			wrap json
+			fields {
+				request>uri delete
+				request>headers>Cookie delete
+				request>headers>Authorization delete
+				request>headers>Referer delete
+			}
+		}
+	}
+}
 
 {$DOMAIN} {
 	encode zstd gzip

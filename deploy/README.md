@@ -23,6 +23,7 @@ Isi `.env` yang penting:
 
 - `DOMAIN` dan `BASE_URL` harus cocok: `BASE_URL` adalah origin publik **persis** (`https://` + domain, plus `:port` bila bukan 443). API menolak (403 `bad_origin`) semua request non-GET dan sambungan `/ws` yang `Origin`-nya berbeda, jadi salah isi berarti login dan semua aksi gagal.
 - `POSTGRES_PASSWORD`: buat dengan `openssl rand -hex 24` (hex supaya aman di URL koneksi). Jangan diganti setelah database terbentuk tanpa ikut mengganti password di dalam Postgres.
+- Nilai placeholder `ganti-...` dari `.env.example` **ditolak**: api menolak start (lihat `logs api`) dan `smoke.sh` gagal. Ganti `POSTGRES_PASSWORD`, dan `SMTP_PASSWORD` bila `SMTP_USERNAME` diisi.
 - `.env` berisi rahasia dan sudah di-`.gitignore`. Jangan di-commit.
 
 API menjalankan migrasi database otomatis setiap start.
@@ -53,11 +54,16 @@ SMTP_FROM=pm-app@example.co.id
 - **`SMTP_USERNAME` kosong berarti email dikirim tanpa autentikasi dan dalam plaintext.** API mencatat peringatan di log untuk host non-lokal. Jangan dipakai untuk server SMTP di internet.
 - Setelah mengubah `.env`: `docker compose -f compose.prod.yml --env-file .env up -d api`.
 
-## TRUSTED_PROXIES dan port api
+## TRUSTED_PROXIES, jaringan, dan port api
 
-API memakai header `X-Forwarded-For` untuk rate limit per IP (login 10/menit, endpoint pemohon 30/menit, dst.), tetapi **hanya dipercaya bila koneksi langsungnya datang dari CIDR di `TRUSTED_PROXIES`**. Di compose.prod.yml jaringan internal dipatok ke subnet `172.30.80.0/24` dan `TRUSTED_PROXIES` diisi subnet yang sama, sehingga hanya Caddy (satu jaringan dengan api) yang dipercaya.
+API memakai header `X-Forwarded-For` untuk rate limit per IP (login 10/menit, endpoint pemohon 30/menit, dst.), tetapi **hanya dipercaya bila koneksi langsungnya datang dari CIDR di `TRUSTED_PROXIES`**. Di `compose.prod.yml`:
 
-Karena itu **port api tidak boleh dipublikasikan** ke host (jangan tambah `ports:` pada service `api`). Kalau port api terbuka, siapa pun bisa mengirim `X-Forwarded-For` palsu dan melewati rate limit. Bila subnet bentrok dengan jaringan lain di VPS, ubah subnet **dan** `TRUSTED_PROXIES` di `compose.prod.yml` bersamaan.
+- jaringan `frontend` dipatok ke subnet `172.30.80.0/24`, dan Caddy diberi alamat tetap `172.30.80.10`; `TRUSTED_PROXIES=172.30.80.10/32`, jadi hanya Caddy yang dipercaya (bukan container lain, mis. `web`);
+- jaringan `backend` (internal) hanya berisi `db` dan `api`: `web` dan `caddy` tidak bisa menjangkau database.
+
+**Port api tidak boleh dipublikasikan** ke host (jangan tambah `ports:` pada service `api`). Kalau port api terbuka, siapa pun bisa mengirim `X-Forwarded-For` palsu dan melewati rate limit. Bila subnet bentrok dengan jaringan lain di VPS, ubah subnet, `ipv4_address` Caddy, **dan** `TRUSTED_PROXIES` bersamaan.
+
+Container `api` dan `web` berjalan dengan `no-new-privileges` dan `cap_drop: ALL`; api memakai user non-root (uid 65532) dan direktori `/data/uploads` sudah dimiliki user itu.
 
 ## Update (restart bergulir)
 
@@ -73,7 +79,7 @@ Satu container per service, jadi tiap restart ada jeda beberapa detik (Caddy mem
 
 ## Backup harian
 
-`deploy/backup.sh` membuat `backups/pm-YYYY-MM-DD.dump` (pg_dump format custom) dan `backups/uploads-YYYY-MM-DD.tgz` (volume uploads), lalu menghapus file yang lebih tua dari 14 hari. Keluar dengan status non-nol bila ada langkah yang gagal. Env opsional: `COMPOSE_PROJECT` (default `pm-app`), `COMPOSE_FILE`, `ENV_FILE`, `BACKUP_DIR`, `RETENTION_DAYS`.
+`deploy/backup.sh` (umask 077; folder `backups/` mode 700, file 600, karena dump berisi hash password dan token) membuat `backups/pm-YYYY-MM-DD.dump` (pg_dump format custom) dan `backups/uploads-YYYY-MM-DD.tgz` (volume uploads), lalu menghapus file yang lebih tua dari 14 hari. Keluar dengan status non-nol bila ada langkah yang gagal. Env opsional: `COMPOSE_PROJECT` (default `pm-app`), `COMPOSE_FILE`, `ENV_FILE`, `BACKUP_DIR` (path relatif diubah jadi absolut), `RETENTION_DAYS`.
 
 Cron (`crontab -e` sebagai user yang boleh memakai docker), jam 02:30 setiap hari:
 
@@ -109,16 +115,31 @@ docker compose -f compose.prod.yml --env-file .env logs -f --tail=100 caddy web 
 docker compose -f compose.prod.yml --env-file .env ps     # status + healthcheck
 ```
 
-## Tidak ada access log (disengaja)
+## Log: tidak ada access log, URI tidak pernah dicatat (disengaja)
 
-Caddyfile **tidak memakai direktif `log`**, sehingga Caddy tidak menulis access log. URL berikut membawa token rahasia di path-nya, dan token tidak boleh sampai ke file log:
+URL berikut membawa token rahasia di path-nya, dan token tidak boleh sampai ke file log:
 
 - `/r/{token}` dan `/api/r/{token}...` (halaman pemohon)
 - `/invite/{token}` dan `/api/invites/{token}...`
 - `/reset-password/{token}` dan `/api/auth/password-reset/{token}`
 
-Kalau suatu saat butuh access log, tambahkan `log` hanya bersama filter yang membuang path di atas (mis. `filter { request>uri delete }`, atau hanya log path `/api/*` selain yang bertoken) dan uji dengan membuka `/r/x`. Log aplikasi (`logs api`) tidak mencatat token.
+Dua lapis perlindungan di `deploy/Caddyfile`:
+
+1. Tidak ada access log (tanpa direktif `log` di blok situs, Caddy tidak mencatat request biasa).
+2. **Log error Caddy** (mis. `dial tcp ... api` saat api sedang restart dan pengguna menerima 502) secara bawaan memuat seluruh request termasuk URI. Karena itu blok global `log` memakai filter yang menghapus `request>uri`, `Cookie`, `Authorization` dan `Referer` dari setiap entri. Jangan hapus filter ini; bila menambah access log, filter yang sama harus tetap berlaku.
+
+Log aplikasi (`logs api`) tidak mencatat path rute bertoken. Semua container memakai rotasi log `json-file` (10 MB x 3 file). Karena Caddy admin API dimatikan (`admin off`), perubahan Caddyfile diterapkan dengan `docker compose ... restart caddy`.
 
 ## Pemeriksaan cepat
 
 `deploy/smoke.sh [-k] BASE_URL` memeriksa `/api/healthz`, header `Referrer-Policy: no-referrer` pada `/r/*`, HSTS, dan penolakan `Origin` asing. Pakai `-k` hanya untuk uji lokal dengan sertifikat internal Caddy.
+
+## Uji lokal (tanpa domain)
+
+Salin `.env.example` ke `.env.prodtest` (git-ignored), isi password nyata (bukan `ganti-...`), `DOMAIN=localhost`, `BASE_URL=https://localhost:18443`, `HTTP_PORT=18080`, `HTTPS_PORT=18443`, lalu:
+
+```bash
+docker compose -p pm-app-prodtest -f compose.prod.yml --env-file .env.prodtest up -d --build
+deploy/smoke.sh -k https://localhost:18443
+docker compose -p pm-app-prodtest -f compose.prod.yml --env-file .env.prodtest down -v
+```

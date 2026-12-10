@@ -112,3 +112,25 @@ func TestTrustedProxiesCustomAndInvalid(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "TRUSTED_PROXIES")
 }
+
+// .env.example ships "ganti-..." placeholders; booting with them must fail loudly.
+func TestLoadRejectsPlaceholderSecrets(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("BASE_URL", "https://pm.example.co.id")
+	t.Setenv("DATABASE_URL", "postgres://pm:ganti-dengan-password-acak@db:5432/pm")
+	_, err := config.Load()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "POSTGRES_PASSWORD")
+
+	t.Setenv("DATABASE_URL", "postgres://pm:s3cret@db:5432/pm")
+	t.Setenv("SMTP_USERNAME", "u")
+	t.Setenv("SMTP_PASSWORD", "ganti-dengan-password-smtp")
+	_, err = config.Load()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "SMTP_PASSWORD")
+
+	// Without SMTP_USERNAME the SMTP password is unused, so it is not checked.
+	t.Setenv("SMTP_USERNAME", "")
+	_, err = config.Load()
+	require.NoError(t, err)
+}

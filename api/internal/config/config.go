@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 )
+
+const placeholderPrefix = "ganti-"
 
 const defaultTrustedProxies = "127.0.0.1/32,::1/128,172.16.0.0/12"
 
@@ -60,6 +63,15 @@ func Load() (Config, error) {
 			errs = append(errs, fmt.Errorf("COOKIE_SECURE %q is not a valid bool", v))
 		}
 		c.CookieSecure = b
+	}
+	// Placeholders copied from .env.example must never run in production.
+	if u, err := url.Parse(c.DatabaseURL); err == nil && u.User != nil {
+		if pw, _ := u.User.Password(); strings.HasPrefix(pw, placeholderPrefix) {
+			errs = append(errs, errors.New("POSTGRES_PASSWORD is still the .env.example placeholder (ganti-...): set a real secret"))
+		}
+	}
+	if c.SMTPUsername != "" && strings.HasPrefix(c.SMTPPassword, placeholderPrefix) {
+		errs = append(errs, errors.New("SMTP_PASSWORD is still the .env.example placeholder (ganti-...): set a real secret"))
 	}
 	proxies, err := parseCIDRs(getenv("TRUSTED_PROXIES", defaultTrustedProxies))
 	if err != nil {

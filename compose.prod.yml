@@ -3,6 +3,16 @@
 # See deploy/README.md.
 name: pm-app
 
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-hardening: &hardening
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+
 services:
   db:
     image: postgres:17-alpine
@@ -18,13 +28,14 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
-    networks: [internal]
+    networks: [backend]
+    logging: *logging
 
   api:
     build: ./api
     restart: unless-stopped
     # No `ports:` on purpose: only Caddy (same network) may reach the api, because
-    # X-Forwarded-For is trusted from TRUSTED_PROXIES. See deploy/README.md.
+    # X-Forwarded-For is trusted only from caddy's address (TRUSTED_PROXIES). See deploy/README.md.
     depends_on:
       db:
         condition: service_healthy
@@ -40,7 +51,7 @@ services:
       SMTP_FROM: ${SMTP_FROM:-}
       COOKIE_SECURE: "true"
       UPLOAD_DIR: /data/uploads
-      TRUSTED_PROXIES: 172.30.80.0/24
+      TRUSTED_PROXIES: 172.30.80.10/32 # caddy's fixed address on `frontend`
     volumes:
       - uploads:/data/uploads
     healthcheck:
@@ -50,12 +61,16 @@ services:
       retries: 5
       start_period: 20s
     stop_grace_period: 30s
-    networks: [internal]
+    <<: *hardening
+    networks: [frontend, backend]
+    logging: *logging
 
   web:
     build: ./web
     restart: unless-stopped
-    networks: [internal]
+    <<: *hardening
+    networks: [frontend]
+    logging: *logging
 
   caddy:
     image: caddy:2-alpine
@@ -73,13 +88,20 @@ services:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
-    networks: [internal]
+    networks:
+      frontend:
+        ipv4_address: 172.30.80.10
+    logging: *logging
 
 networks:
-  internal:
+  # caddy + web + api. Pinned subnet, caddy has a fixed address (TRUSTED_PROXIES).
+  frontend:
     ipam:
       config:
         - subnet: 172.30.80.0/24
+  # db + api only: web and caddy cannot reach the database.
+  backend:
+    internal: true
 
 volumes:
   pgdata:

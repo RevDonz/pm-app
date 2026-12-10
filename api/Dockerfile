@@ -8,9 +8,13 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 RUN go build -ldflags="-s -w" -o /out/api ./cmd/api
+# distroless has no shell: pre-create the uploads dir owned by nonroot (65532) here,
+# so a fresh named volume mounted on it initialises writable.
+RUN mkdir -p /out/data/uploads
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/api /api
+COPY --from=build --chown=65532:65532 /out/data /data
 USER nonroot:nonroot
 EXPOSE 8781
 ENTRYPOINT ["/api"]
