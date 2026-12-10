@@ -524,3 +524,49 @@ func TestDeactivatedAdminInvitesExpire(t *testing.T) {
 	code, _ := errCode(t, rec)
 	assert.Equal(t, "invite_invalid", code)
 }
+
+// Deactivating the only active member of a private project would leave it
+// unreachable for everyone (no admin bypass): 409 last_private_member.
+func TestDeactivateSoleActiveMemberOfPrivateProject409(t *testing.T) {
+	e := newEnv(t)
+	aid := e.user("a@x.test", "Adi", "rahasia123", "admin")
+	bid := e.user("b@x.test", "Budi", "rahasia123", "member")
+	cid := e.user("c@x.test", "Cici", "rahasia123", "member")
+	ac := e.login("a@x.test", "rahasia123")
+	project := func(key, name string) string {
+		rec := e.do("POST", "/api/projects", `{"name":"`+name+`","key":"`+key+`","is_private":true}`, ac, "")
+		require.Equal(t, 201, rec.Code, rec.Body.String())
+		var p struct{ ID string }
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &p))
+		return p.ID
+	}
+	p1, p2 := project("SEC", "Rahasia"), project("HR", "Gaji")
+	for _, p := range []string{p1, p2} {
+		require.Equal(t, 204, e.do("POST", "/api/projects/"+p+"/members", `{"user_id":"`+bid.String()+`"}`, ac, "").Code)
+		require.Equal(t, 204, e.do("DELETE", "/api/projects/"+p+"/members/"+aid.String(), "", ac, "").Code)
+	}
+	// c is a member of p2 but deactivated: it does not count.
+	_, err := e.pool.Exec(context.Background(), `INSERT INTO project_members (project_id, user_id) VALUES ($1, $2)`, p2, cid)
+	require.NoError(t, err)
+	_, err = e.pool.Exec(context.Background(), `UPDATE users SET deactivated_at = now() WHERE id = $1`, cid)
+	require.NoError(t, err)
+
+	rec := e.do("DELETE", "/api/users/"+bid.String(), "", ac, "")
+	require.Equal(t, 409, rec.Code, rec.Body.String())
+	code, msg := errCode(t, rec)
+	assert.Equal(t, "last_private_member", code)
+	assert.Equal(t, "Pengguna ini satu-satunya anggota aktif di proyek privat: Gaji, Rahasia. Tambahkan anggota lain dulu.", msg)
+	assert.Empty(t, e.disc.ids)
+	var deactivated bool
+	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT deactivated_at IS NOT NULL FROM users WHERE id=$1`, bid).Scan(&deactivated))
+	assert.False(t, deactivated)
+
+	// Once each project has another active member, deactivation goes through.
+	did := e.user("d@x.test", "Dewi", "rahasia123", "member")
+	for _, p := range []string{p1, p2} {
+		_, err := e.pool.Exec(context.Background(), `INSERT INTO project_members (project_id, user_id) VALUES ($1, $2)`, p, did)
+		require.NoError(t, err)
+	}
+	rec = e.do("DELETE", "/api/users/"+bid.String(), "", ac, "")
+	require.Equal(t, 204, rec.Code, rec.Body.String())
+}

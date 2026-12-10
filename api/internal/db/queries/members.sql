@@ -59,3 +59,23 @@ WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now();
 -- name: ExpireInvitesBy :exec
 UPDATE invites SET expires_at = now()
 WHERE invited_by = $1 AND accepted_at IS NULL AND expires_at > now();
+
+-- name: LockPrivateProjectsOfUser :many
+-- Locks (project row first, as every mutation does) the private projects the
+-- user belongs to, in id order, so concurrent member changes serialise.
+SELECT p.id FROM projects p
+JOIN project_members m ON m.project_id = p.id AND m.user_id = sqlc.arg(user_id)
+WHERE p.is_private
+ORDER BY p.id
+FOR NO KEY UPDATE OF p;
+
+-- name: PrivateProjectsSolelyHeldBy :many
+-- Names of the private projects among @project_ids whose only active member
+-- is @user_id.
+SELECT p.name FROM projects p
+WHERE p.id = ANY(sqlc.arg(project_ids)::uuid[])
+  AND NOT EXISTS (
+    SELECT 1 FROM project_members m JOIN users u ON u.id = m.user_id
+    WHERE m.project_id = p.id AND m.user_id <> sqlc.arg(user_id) AND u.deactivated_at IS NULL
+  )
+ORDER BY p.name;

@@ -334,7 +334,9 @@ func (h *Handlers) removeMember(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if p.IsPrivate {
-			ids, err := q.ListProjectMemberIDs(ctx, id)
+			// Only active members keep a private project reachable; a
+			// deactivated member may always be removed.
+			ids, err := q.ListActiveProjectMemberIDs(ctx, id)
 			if err != nil {
 				return err
 			}

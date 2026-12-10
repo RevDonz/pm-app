@@ -210,6 +210,73 @@ func (q *Queries) ListActiveUsers(ctx context.Context) ([]ListActiveUsersRow, er
 	return items, nil
 }
 
+const lockPrivateProjectsOfUser = `-- name: LockPrivateProjectsOfUser :many
+SELECT p.id FROM projects p
+JOIN project_members m ON m.project_id = p.id AND m.user_id = $1
+WHERE p.is_private
+ORDER BY p.id
+FOR NO KEY UPDATE OF p
+`
+
+// Locks (project row first, as every mutation does) the private projects the
+// user belongs to, in id order, so concurrent member changes serialise.
+func (q *Queries) LockPrivateProjectsOfUser(ctx context.Context, userID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, lockPrivateProjectsOfUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const privateProjectsSolelyHeldBy = `-- name: PrivateProjectsSolelyHeldBy :many
+SELECT p.name FROM projects p
+WHERE p.id = ANY($1::uuid[])
+  AND NOT EXISTS (
+    SELECT 1 FROM project_members m JOIN users u ON u.id = m.user_id
+    WHERE m.project_id = p.id AND m.user_id <> $2 AND u.deactivated_at IS NULL
+  )
+ORDER BY p.name
+`
+
+type PrivateProjectsSolelyHeldByParams struct {
+	ProjectIds []uuid.UUID `json:"project_ids"`
+	UserID     uuid.UUID   `json:"user_id"`
+}
+
+// Names of the private projects among @project_ids whose only active member
+// is @user_id.
+func (q *Queries) PrivateProjectsSolelyHeldBy(ctx context.Context, arg PrivateProjectsSolelyHeldByParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, privateProjectsSolelyHeldBy, arg.ProjectIds, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setUserPassword = `-- name: SetUserPassword :execrows
 UPDATE users SET password_hash = $2 WHERE id = $1 AND deactivated_at IS NULL
 `

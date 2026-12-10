@@ -445,3 +445,21 @@ func TestRequireWriteSerialisesWithMemberChanges(t *testing.T) {
 	require.NotNil(t, he)
 	assert.Equal(t, "project_not_found", he.Code)
 }
+
+// A deactivated member does not keep a private project reachable: the last
+// ACTIVE member cannot be removed, a deactivated one can.
+func TestRemoveLastActiveMemberOfPrivateProject409(t *testing.T) {
+	e := newEnv(t)
+	a := e.user("a@x.test", "Admin", "admin")
+	b := e.user("b@x.test", "Budi", "member")
+	ac := e.login("a@x.test")
+	priv := e.createProject(ac, "SEC", true)
+	require.Equal(t, 204, e.do("POST", "/api/projects/"+priv.ID.String()+"/members", `{"user_id":"`+b.String()+`"}`, ac).Code)
+	_, err := e.pool.Exec(context.Background(), `UPDATE users SET deactivated_at = now() WHERE id = $1`, b)
+	require.NoError(t, err)
+
+	rec := e.do("DELETE", "/api/projects/"+priv.ID.String()+"/members/"+a.String(), "", ac)
+	assert.Equal(t, 409, rec.Code, rec.Body.String())
+	assert.Equal(t, "last_member", errCode(t, rec))
+	assert.Equal(t, 204, e.do("DELETE", "/api/projects/"+priv.ID.String()+"/members/"+b.String(), "", ac).Code)
+}

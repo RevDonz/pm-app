@@ -265,6 +265,32 @@ func (q *Queries) InsertStatus(ctx context.Context, arg InsertStatusParams) erro
 	return err
 }
 
+const listActiveProjectMemberIDs = `-- name: ListActiveProjectMemberIDs :many
+SELECT m.user_id FROM project_members m JOIN users u ON u.id = m.user_id
+WHERE m.project_id = $1 AND u.deactivated_at IS NULL
+ORDER BY m.user_id
+`
+
+func (q *Queries) ListActiveProjectMemberIDs(ctx context.Context, projectID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listActiveProjectMemberIDs, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var user_id uuid.UUID
+		if err := rows.Scan(&user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, user_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listActiveUsersForSnapshot = `-- name: ListActiveUsersForSnapshot :many
 SELECT id, name, handle, avatar_color, role FROM users
 WHERE deactivated_at IS NULL ORDER BY name, id

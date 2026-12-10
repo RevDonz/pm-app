@@ -20,6 +20,11 @@ DELETE FROM project_members WHERE project_id = $1 AND user_id = $2;
 -- name: ListProjectMemberIDs :many
 SELECT user_id FROM project_members WHERE project_id = $1 ORDER BY user_id;
 
+-- name: ListActiveProjectMemberIDs :many
+SELECT m.user_id FROM project_members m JOIN users u ON u.id = m.user_id
+WHERE m.project_id = $1 AND u.deactivated_at IS NULL
+ORDER BY m.user_id;
+
 -- name: CanViewProject :one
 SELECT EXISTS (
     SELECT 1 FROM projects p

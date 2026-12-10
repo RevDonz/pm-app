@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -42,6 +43,9 @@ func (h *Handlers) deactivateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = db.WithTx(r.Context(), h.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if e := guardLastPrivateMember(ctx, tx, id); e != nil {
+			return e
+		}
 		n, err := dbq.New(tx).DeactivateUser(ctx, id)
 		if err != nil {
 			return err
@@ -71,6 +75,24 @@ func (h *Handlers) deactivateUser(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// guardLastPrivateMember refuses to deactivate the only active member of a
+// private project: nobody (not even an admin) could reach it afterwards. The
+// project rows are locked first, like every member change, so two concurrent
+// deactivations or a removal cannot both pass the check.
+func guardLastPrivateMember(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
+	q := dbq.New(tx)
+	ids, err := q.LockPrivateProjectsOfUser(ctx, userID)
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	names, err := q.PrivateProjectsSolelyHeldBy(ctx, dbq.PrivateProjectsSolelyHeldByParams{ProjectIds: ids, UserID: userID})
+	if err != nil || len(names) == 0 {
+		return err
+	}
+	return apiErr(http.StatusConflict, "last_private_member",
+		"Pengguna ini satu-satunya anggota aktif di proyek privat: "+strings.Join(names, ", ")+". Tambahkan anggota lain dulu.")
 }
 
 func (h *Handlers) patchMe(w http.ResponseWriter, r *http.Request) {
