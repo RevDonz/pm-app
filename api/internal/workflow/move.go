@@ -93,11 +93,12 @@ type MoveInput struct {
 // Lock order: Move reads the item's project_id with a plain SELECT, then locks
 // the project row (FOR NO KEY UPDATE), then the item row (FOR UPDATE), then —
 // for requester and system actions — the expected confirmation row (FOR
-// UPDATE). Callers must not hold any lock beyond the project row when calling
-// Move: in particular no confirmation row and no item row, or two
-// transactions can deadlock. Holding the project row is fine (the re-lock is
-// idempotent): the HTTP handler calls projects.RequireWrite first to
-// authorise. Requester and system callers authorise through their token or
+// UPDATE). Callers may already hold the project row, and the item row when
+// it was taken in this order (project, then item, e.g. through LockItem): the
+// re-locks are idempotent. Callers must not hold a confirmation row, or any
+// lock taken outside that order, or two transactions can deadlock. The HTTP
+// handler calls projects.RequireWrite first to authorise; the public
+// requester API locks through LockItem to re-validate its link first. Requester and system callers authorise through their token or
 // job and call Move directly, e.g. the expiry job selects due confirmations
 // without locking them (or in a separate tx) and lets Move lock and recheck.
 //

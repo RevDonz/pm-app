@@ -23,12 +23,16 @@ WHERE w.id = $1 AND w.deleted_at IS NULL;
 SELECT id, status FROM confirmations WHERE item_id = $1 ORDER BY round DESC LIMIT 1;
 
 -- name: ListRequesterThread :many
--- Requester comments and member comments sent to the requester, oldest first.
-SELECT kind, requester_name, body_text, created_at
-FROM comments
-WHERE item_id = $1 AND deleted_at IS NULL
-  AND (kind = 'requester' OR (kind = 'member' AND to_requester))
-ORDER BY created_at, id;
+-- Comments of the item's current requester (citext match, so a previous
+-- requester's name and text never show) and member comments sent to the
+-- requester (they have no recipient column), oldest first.
+SELECT c.kind, c.requester_name, c.body_text, c.created_at
+FROM comments c
+JOIN work_items w ON w.id = c.item_id
+WHERE c.item_id = $1 AND c.deleted_at IS NULL
+  AND ((c.kind = 'requester' AND c.requester_email = w.requester_email)
+       OR (c.kind = 'member' AND c.to_requester))
+ORDER BY c.created_at, c.id;
 
 -- name: ListAssigneesAndFollowers :many
 -- Who hears about a requester reply: the item's assignees ∪ followers.

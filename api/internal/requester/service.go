@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -33,6 +34,7 @@ import (
 
 const (
 	maxCommentRunes = 5000
+	excerptRunes    = 200 // same as member comments
 	// memberAuthor stands in for every staff name on the public page.
 	memberAuthor = "Tim developer"
 	// fallbackLabel names a requester who has an email but no name.
@@ -104,14 +106,26 @@ func tokenHash(raw string) ([]byte, bool) {
 	return token.Hash(raw), true
 }
 
-// checkComment trims a reject or reply comment and enforces 1..5000 characters.
-func checkComment(c *string) (string, *httpx.Error) {
+// Messages for an empty comment.
+const (
+	msgRejectRequired = "Tulis apa yang belum sesuai"
+	msgReplyRequired  = "Tulis balasan Anda dulu"
+)
+
+// checkComment trims a reject or reply comment and enforces 1..5000
+// characters with no control characters other than \n, \r and \t (NUL would
+// also fail in Postgres). requiredMsg is the message for an empty comment.
+func checkComment(c *string, requiredMsg string) (string, *httpx.Error) {
 	var text string
 	if c != nil {
 		text = strings.TrimSpace(*c)
 	}
 	if text == "" {
-		return "", &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "comment_required", Message: "Tulis apa yang belum sesuai"}
+		return "", &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "comment_required", Message: requiredMsg}
+	}
+	// The untrimmed input: TrimSpace would hide a trailing U+0085 or \v.
+	if strings.ContainsFunc(*c, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' }) {
+		return "", &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "invalid_comment", Message: "Komentar berisi karakter yang tidak valid"}
 	}
 	if utf8.RuneCountInString(text) > maxCommentRunes {
 		return "", &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "comment_too_long", Message: "Komentar maksimal 5000 karakter"}
@@ -319,6 +333,14 @@ func (s *Service) addComment(ctx context.Context, tx pgx.Tx, l locked, text stri
 	}
 	return s.notify.Create(ctx, tx, notify.Input{
 		UserIDs: recipients, ItemID: l.item.ID, Kind: notify.KindRequesterReplied, Actor: l.actor,
-		Data: map[string]any{"comment_id": c.ID}, Excerpt: text,
+		Data: map[string]any{"comment_id": c.ID}, Excerpt: excerpt(text),
 	})
+}
+
+// excerpt cuts the comment for the notification email and live frame.
+func excerpt(s string) string {
+	if r := []rune(s); len(r) > excerptRunes {
+		return string(r[:excerptRunes]) + "…"
+	}
+	return s
 }

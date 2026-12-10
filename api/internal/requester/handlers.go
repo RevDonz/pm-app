@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -17,27 +18,41 @@ import (
 	"pmapp/internal/httpx"
 )
 
-// perMinute is the per-IP budget shared by all /api/r/* routes.
-const perMinute = 30
+const (
+	// perMinute is the per-IP budget shared by all /api/r/* routes.
+	perMinute = 30
+	// perLinkPerMinute is each link's budget for rejects and replies that
+	// passed validation: they add comments and notify the team.
+	perLinkPerMinute = 5
+	// pathPrefix is where Headers applies.
+	pathPrefix = "/api/r/"
+)
+
+func errRateLimited() *httpx.Error {
+	return &httpx.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "Terlalu banyak permintaan. Coba lagi sebentar lagi."}
+}
 
 // Handlers serves /api/r/{token}. It never looks at the session cookie.
 type Handlers struct {
 	pool       *pgxpool.Pool
 	svc        *Service
 	dispatcher *events.Dispatcher // may be nil
-	limiter    *httpx.RateLimiter
+	limiter    *httpx.RateLimiter // per client IP
+	perLink    *httpx.RateLimiter // per token hash
 	trusted    []netip.Prefix
 }
 
 func NewHandlers(pool *pgxpool.Pool, svc *Service, d *events.Dispatcher, trusted []netip.Prefix) *Handlers {
-	return &Handlers{pool: pool, svc: svc, dispatcher: d, limiter: httpx.NewRateLimiter(perMinute), trusted: trusted}
+	return &Handlers{pool: pool, svc: svc, dispatcher: d, limiter: httpx.NewRateLimiter(perMinute),
+		perLink: httpx.NewRateLimiter(perLinkPerMinute), trusted: trusted}
 }
 
 // Mount registers the public routes on r (the /api router, whose Origin
-// check still guards the POSTs).
+// check still guards the POSTs). The server installs Headers on /api ahead of
+// that check.
 func (h *Handlers) Mount(r chi.Router) {
 	r.Route("/r/{token}", func(r chi.Router) {
-		r.Use(noStore, h.rateLimit)
+		r.Use(h.rateLimit)
 		r.Get("/", h.get)
 		r.Post("/confirm", h.confirm)
 		r.Post("/reject", h.reject)
@@ -45,12 +60,16 @@ func (h *Handlers) Mount(r chi.Router) {
 	})
 }
 
-// noStore keeps the page out of caches and its token out of Referer headers,
-// on every response including errors.
-func noStore(next http.Handler) http.Handler {
+// Headers keeps the requester page out of caches and its token out of
+// Referer headers. It sets them on every /api/r/ response, errors included,
+// so it must run before any middleware that can answer early (the Origin
+// check, the rate limit).
+func Headers(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Cache-Control", "no-store")
+		if strings.HasPrefix(r.URL.Path, pathPrefix) {
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -58,7 +77,7 @@ func noStore(next http.Handler) http.Handler {
 func (h *Handlers) rateLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !h.limiter.Allow(httpx.ClientIP(r, h.trusted)) {
-			httpx.WriteError(w, &httpx.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "Terlalu banyak permintaan. Coba lagi sebentar lagi."})
+			httpx.WriteError(w, errRateLimited())
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -103,34 +122,50 @@ func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
 	writeResult(w, "view", v, err)
 }
 
-// actionReq is the body of every action; each action reads only its fields.
-type actionReq struct {
-	ConfirmationID *string `json:"confirmation_id"`
-	Comment        *string `json:"comment"`
-}
+// Request bodies; unknown fields are rejected.
+type (
+	confirmReq struct {
+		ConfirmationID *string `json:"confirmation_id"`
+	}
+	rejectReq struct {
+		ConfirmationID *string `json:"confirmation_id"`
+		Comment        *string `json:"comment"`
+	}
+	replyReq struct {
+		Comment *string `json:"comment"`
+	}
+)
 
-func (req actionReq) confirmationID() (uuid.UUID, *httpx.Error) {
-	if req.ConfirmationID != nil {
-		if id, err := uuid.Parse(*req.ConfirmationID); err == nil {
+func confirmationID(raw *string) (uuid.UUID, *httpx.Error) {
+	if raw != nil {
+		if id, err := uuid.Parse(*raw); err == nil {
 			return id, nil
 		}
 	}
 	return uuid.Nil, &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "invalid_confirmation_id", Message: "Id konfirmasi tidak valid"}
 }
 
-// parse reads the token and the body. It writes the error and reports false
-// when either is invalid.
-func parse(w http.ResponseWriter, r *http.Request) ([]byte, actionReq, bool) {
-	var req actionReq
+// parse reads the token and the body into dst. It writes the error and
+// reports false when either is invalid.
+func parse(w http.ResponseWriter, r *http.Request, dst any) ([]byte, bool) {
 	hash, ok := hash(w, r)
 	if !ok {
-		return nil, req, false
+		return nil, false
 	}
-	if e := httpx.DecodeJSON(r, &req); e != nil {
+	if e := httpx.DecodeJSON(r, dst); e != nil {
 		httpx.WriteError(w, e)
-		return nil, req, false
+		return nil, false
 	}
-	return hash, req, true
+	return hash, true
+}
+
+// allowLink spends one unit of the link's comment budget, or writes 429.
+func (h *Handlers) allowLink(w http.ResponseWriter, hash []byte) bool {
+	if h.perLink.Allow(string(hash)) {
+		return true
+	}
+	httpx.WriteError(w, errRateLimited())
+	return false
 }
 
 // run executes fn in a transaction that wakes the dispatcher on commit and
@@ -147,11 +182,12 @@ func (h *Handlers) run(w http.ResponseWriter, r *http.Request, action string, fn
 }
 
 func (h *Handlers) confirm(w http.ResponseWriter, r *http.Request) {
-	hash, req, ok := parse(w, r)
+	var req confirmReq
+	hash, ok := parse(w, r, &req)
 	if !ok {
 		return
 	}
-	id, e := req.confirmationID()
+	id, e := confirmationID(req.ConfirmationID)
 	if e != nil {
 		httpx.WriteError(w, e)
 		return
@@ -162,18 +198,22 @@ func (h *Handlers) confirm(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) reject(w http.ResponseWriter, r *http.Request) {
-	hash, req, ok := parse(w, r)
+	var req rejectReq
+	hash, ok := parse(w, r, &req)
 	if !ok {
 		return
 	}
-	id, e := req.confirmationID()
+	id, e := confirmationID(req.ConfirmationID)
 	if e != nil {
 		httpx.WriteError(w, e)
 		return
 	}
-	text, e := checkComment(req.Comment)
+	text, e := checkComment(req.Comment, msgRejectRequired)
 	if e != nil {
 		httpx.WriteError(w, e)
+		return
+	}
+	if !h.allowLink(w, hash) {
 		return
 	}
 	h.run(w, r, "reject", func(ctx context.Context, tx pgx.Tx) (View, error) {
@@ -182,13 +222,17 @@ func (h *Handlers) reject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) reply(w http.ResponseWriter, r *http.Request) {
-	hash, req, ok := parse(w, r)
+	var req replyReq
+	hash, ok := parse(w, r, &req)
 	if !ok {
 		return
 	}
-	text, e := checkComment(req.Comment)
+	text, e := checkComment(req.Comment, msgReplyRequired)
 	if e != nil {
 		httpx.WriteError(w, e)
+		return
+	}
+	if !h.allowLink(w, hash) {
 		return
 	}
 	h.run(w, r, "reply", func(ctx context.Context, tx pgx.Tx) (View, error) {

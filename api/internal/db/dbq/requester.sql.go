@@ -90,11 +90,13 @@ func (q *Queries) ListAssigneesAndFollowers(ctx context.Context, itemID uuid.UUI
 }
 
 const listRequesterThread = `-- name: ListRequesterThread :many
-SELECT kind, requester_name, body_text, created_at
-FROM comments
-WHERE item_id = $1 AND deleted_at IS NULL
-  AND (kind = 'requester' OR (kind = 'member' AND to_requester))
-ORDER BY created_at, id
+SELECT c.kind, c.requester_name, c.body_text, c.created_at
+FROM comments c
+JOIN work_items w ON w.id = c.item_id
+WHERE c.item_id = $1 AND c.deleted_at IS NULL
+  AND ((c.kind = 'requester' AND c.requester_email = w.requester_email)
+       OR (c.kind = 'member' AND c.to_requester))
+ORDER BY c.created_at, c.id
 `
 
 type ListRequesterThreadRow struct {
@@ -104,7 +106,9 @@ type ListRequesterThreadRow struct {
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 }
 
-// Requester comments and member comments sent to the requester, oldest first.
+// Comments of the item's current requester (citext match, so a previous
+// requester's name and text never show) and member comments sent to the
+// requester (they have no recipient column), oldest first.
 func (q *Queries) ListRequesterThread(ctx context.Context, itemID uuid.UUID) ([]ListRequesterThreadRow, error) {
 	rows, err := q.db.Query(ctx, listRequesterThread, itemID)
 	if err != nil {

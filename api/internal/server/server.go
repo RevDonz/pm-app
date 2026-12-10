@@ -90,7 +90,9 @@ func New(deps Deps) http.Handler {
 	}
 	r.Route("/api", func(r chi.Router) {
 		// Every mutating /api request must come from BASE_URL. Later routes mount here and inherit it.
-		r.Use(httpx.RequireOrigin(deps.BaseURL))
+		// requester.Headers first: the public page's no-referrer/no-store
+		// headers must be on its 403s too.
+		r.Use(requester.Headers, httpx.RequireOrigin(deps.BaseURL))
 		r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 			httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		})

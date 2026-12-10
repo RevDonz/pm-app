@@ -210,8 +210,14 @@ func TestOldConfirmationIdIsStale(t *testing.T) {
 	require.NotEqual(t, oldID, newID)
 	before := e.snapshot(d.ID)
 
-	for _, action := range []string{"confirm", "reject"} {
-		v := decodeView(t, e.post(raw, action, map[string]any{"confirmation_id": oldID, "comment": "x"}))
+	for _, body := range []struct {
+		action string
+		body   map[string]any
+	}{
+		{"confirm", map[string]any{"confirmation_id": oldID}},
+		{"reject", map[string]any{"confirmation_id": oldID, "comment": "x"}},
+	} {
+		v := decodeView(t, e.post(raw, body.action, body.body))
 		assert.Equal(t, "awaiting_confirmation", v.StatusCategory)
 		require.NotNil(t, v.Confirmation)
 		assert.Equal(t, newID, v.Confirmation.ID)
@@ -235,8 +241,12 @@ func TestRevokedOrMismatchedLink404(t *testing.T) {
 		g := e.get(raw)
 		assert.Equal(t, 404, g.Code)
 		assert.JSONEq(t, linkInvalid, g.Body.String())
-		for _, action := range []string{"confirm", "reject", "reply"} {
-			rec := e.post(raw, action, map[string]any{"confirmation_id": cid, "comment": "halo"})
+		for action, body := range map[string]map[string]any{
+			"confirm": {"confirmation_id": cid},
+			"reject":  {"confirmation_id": cid, "comment": "halo"},
+			"reply":   {"comment": "halo"},
+		} {
+			rec := e.post(raw, action, body)
 			assert.Equal(t, 404, rec.Code, action)
 			assert.JSONEq(t, linkInvalid, rec.Body.String(), action)
 		}
@@ -391,7 +401,7 @@ func TestReplyOpenItem(t *testing.T) {
 	for _, body := range []any{map[string]any{}, map[string]any{"comment": "  "}} {
 		rec := e.post(raw, "reply", body)
 		assert.Equal(t, 422, rec.Code)
-		assert.Equal(t, "comment_required", errCode(t, rec))
+		assert.JSONEq(t, errBody("comment_required", "Tulis balasan Anda dulu"), rec.Body.String())
 	}
 	rec = e.post(raw, "reply", map[string]any{"comment": strings.Repeat("x", 5001)})
 	assert.Equal(t, 422, rec.Code)
@@ -455,6 +465,8 @@ func TestReferrerPolicyHeader(t *testing.T) {
 	e.h.ServeHTTP(rec, req)
 	assert.Equal(t, 403, rec.Code)
 	assert.Equal(t, "bad_origin", errCode(t, rec))
+	check("post 403", rec)
+	check("unknown sub-route 404", e.get(raw+"/lain/lagi"))
 }
 
 func TestPublicRoutesIgnoreSession(t *testing.T) {
@@ -521,4 +533,117 @@ func TestLinkRevokedWhileWaitingForLock(t *testing.T) {
 	assert.JSONEq(t, linkInvalid, rec.Body.String())
 	assert.Equal(t, "awaiting_confirmation", e.category(d.ID))
 	assert.Equal(t, 0, e.count(`SELECT count(*) FROM activities WHERE item_id=$1 AND kind='confirmation_confirmed'`, d.ID))
+}
+
+func TestActionBodiesRejectUnknownFields(t *testing.T) {
+	e := newEnv(t)
+	d, raw, cid := e.awaiting("")
+	before := e.snapshot(d.ID)
+	for action, body := range map[string]map[string]any{
+		"confirm": {"confirmation_id": cid, "comment": "ikut terkirim"},
+		"reply":   {"confirmation_id": cid, "comment": "halo"},
+		"reject":  {"confirmation_id": cid, "comment": "halo", "extra": 1},
+	} {
+		rec := e.post(raw, action, body)
+		assert.Equal(t, 400, rec.Code, action)
+		assert.Equal(t, "invalid_json", errCode(t, rec), action)
+	}
+	assert.Equal(t, before, e.snapshot(d.ID))
+}
+
+func TestCommentControlCharacters(t *testing.T) {
+	e := newEnv(t)
+	d, raw, cid := e.awaiting("")
+	before := e.snapshot(d.ID)
+	invalid := errBody("invalid_comment", "Komentar berisi karakter yang tidak valid")
+	for _, c := range []string{"halo\x00dunia", "bel\x07", "esc\x1b[31m", "del\x7f", "c1\u0085"} {
+		text := c
+		rec := e.post(raw, "reply", map[string]any{"comment": text})
+		assert.Equal(t, 422, rec.Code, "%q", text)
+		assert.JSONEq(t, invalid, rec.Body.String())
+		rec = e.post(raw, "reject", map[string]any{"confirmation_id": cid, "comment": text})
+		assert.Equal(t, 422, rec.Code, "%q", text)
+		assert.JSONEq(t, invalid, rec.Body.String())
+	}
+	assert.Equal(t, before, e.snapshot(d.ID))
+
+	v := decodeView(t, e.post(raw, "reply", map[string]any{"comment": "baris satu\r\nbaris\tdua"}))
+	require.Len(t, v.Thread, 1)
+	assert.Contains(t, v.Thread[0].BodyText, "baris satu")
+}
+
+func TestRequesterReplyExcerptTruncated(t *testing.T) {
+	e := newEnv(t)
+	_, raw, cid := e.awaiting("")
+	long := strings.Repeat("é", 200) + "EKOR-TIDAK-TAMPIL"
+	require.Equal(t, 200, e.post(raw, "reject", map[string]any{"confirmation_id": cid, "comment": long}).Code)
+	var text string
+	require.NoError(t, e.pool.QueryRow(t.Context(),
+		`SELECT text FROM email_outbox WHERE kind='notification' AND to_email='admin@tim.test' ORDER BY created_at DESC, id DESC LIMIT 1`).Scan(&text))
+	assert.Contains(t, text, strings.Repeat("é", 200)+"…")
+	assert.NotContains(t, text, "EKOR")
+	// The stored comment is complete.
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM comments WHERE kind='requester' AND body_text=$1`, long))
+}
+
+func TestPerLinkBudget(t *testing.T) {
+	e := newEnv(t)
+	d, raw, _ := e.awaiting("")
+	other, otherRaw, _ := e.awaiting("")
+	for i := range 5 {
+		rec := e.post(raw, "reply", map[string]any{"comment": fmt.Sprintf("balasan %d", i+1)})
+		require.Equal(t, 200, rec.Code, "reply %d: %s", i+1, rec.Body.String())
+	}
+	// Validation failures do not spend the link's budget.
+	require.Equal(t, 422, e.post(raw, "reply", map[string]any{"comment": " "}).Code)
+
+	for _, rec := range []*httptest.ResponseRecorder{
+		e.post(raw, "reply", map[string]any{"comment": "keenam"}),
+		e.post(raw, "reject", map[string]any{"confirmation_id": uuid.New(), "comment": "tolak"}),
+	} {
+		assert.Equal(t, 429, rec.Code)
+		assert.Equal(t, "rate_limited", errCode(t, rec))
+		assert.Equal(t, "no-referrer", rec.Header().Get("Referrer-Policy"))
+	}
+	assert.Equal(t, 5, e.count(`SELECT count(*) FROM comments WHERE item_id=$1`, d.ID))
+	assert.Equal(t, 200, e.get(raw).Code, "reading the page is not limited per link")
+	assert.Equal(t, 200, e.post(otherRaw, "reply", map[string]any{"comment": "link lain"}).Code)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM comments WHERE item_id=$1`, other.ID))
+}
+
+// After the requester changes, the new requester's page shows no comment,
+// name or text of the previous requester.
+func TestThreadScopedToCurrentRequester(t *testing.T) {
+	e := newEnv(t)
+	it := e.create(`{"title":"Laporan","requester_name":"Sari","requester_email":"sari@kantor.id"}`)
+	devReply := func(text string) {
+		body := fmt.Sprintf(`{"body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":%q}]}]},"to_requester":true}`, text)
+		rec := e.do("POST", "/api/items/"+it.ID.String()+"/comments", body, e.c)
+		require.Equal(t, 201, rec.Code, rec.Body.String())
+	}
+	devReply("Pesan pertama")
+	sariRaw := e.lastToken(it.ID)
+	require.Equal(t, 200, e.post(sariRaw, "reply", map[string]any{"comment": "Balasan rahasia Sari"}).Code)
+
+	rec := e.do("PATCH", "/api/items/"+it.ID.String(), `{"requester_name":"Budi","requester_email":"BUDI@kantor.id"}`, e.c)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	devReply("Pesan kedua")
+	budiRaw := e.lastToken(it.ID)
+	require.NotEqual(t, sariRaw, budiRaw)
+	require.Equal(t, 200, e.post(budiRaw, "reply", map[string]any{"comment": "Balasan Budi"}).Code)
+
+	rec = e.get(budiRaw)
+	body := rec.Body.String()
+	assert.NotContains(t, body, "Sari")
+	v := decodeView(t, rec)
+	var got []string
+	for _, c := range v.Thread {
+		got = append(got, c.Kind+"|"+c.AuthorName+"|"+c.BodyText)
+	}
+	assert.Equal(t, []string{
+		"member|Tim developer|Pesan pertama", // sent to Sari; no recipient column: accepted
+		"member|Tim developer|Pesan kedua",
+		"requester|Budi|Balasan Budi",
+	}, got)
+	assert.Equal(t, 404, e.get(sariRaw).Code)
 }
