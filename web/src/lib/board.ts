@@ -28,6 +28,41 @@ export function compareItems(a: Pick<Item, "id" | "sort_key">, b: Pick<Item, "id
   return 0;
 }
 
+/** Cards a Done or Dibatalkan column renders at first, and per "Tampilkan N lainnya". */
+export const CAPPED_COLUMN_PAGE = 50;
+
+/** Columns that grow without bound (finished work); only their latest cards are rendered. */
+export const isCappedCategory = (c: StatusCategory) => c === "done" || c === "cancelled";
+
+/**
+ * The cards a column renders. A Done or Dibatalkan column longer than `limit`
+ * shows its `limit` most recently updated cards (updated_at, then id, newest
+ * first), still in column (sort_key) order; the rest stay hidden behind
+ * "Tampilkan N lainnya". A long-lived board keeps hundreds of finished cards,
+ * and rendering them all made drags and quick-add janky. Other columns are
+ * never capped.
+ */
+export function visibleCards<T extends Pick<Item, "id" | "updated_at">>(column: T[], category: StatusCategory, limit: number): { shown: T[]; hidden: number } {
+  if (!isCappedCategory(category) || column.length <= limit) return { shown: column, hidden: 0 };
+  const latest = [...column]
+    .sort((a, b) => (a.updated_at !== b.updated_at ? (a.updated_at < b.updated_at ? 1 : -1) : a.id < b.id ? 1 : -1))
+    .slice(0, limit);
+  const keep = new Set(latest.map((c) => c.id));
+  return { shown: column.filter((c) => keep.has(c.id)), hidden: column.length - limit };
+}
+
+/**
+ * Maps a drop index among the shown cards of a column to the index useMoveItem
+ * expects (in the whole column, both without the dragged card): right before
+ * the shown card it lands in front of, or null (the end) after the last one.
+ */
+export function fullIndex(shownWithout: string[], fullWithout: string[], index: number): number | null {
+  const before = shownWithout[index];
+  if (before === undefined) return null;
+  const at = fullWithout.indexOf(before);
+  return at < 0 ? null : at;
+}
+
 export function sortedStatuses(statuses: Status[]): Status[] {
   return [...statuses].sort((a, b) => a.position - b.position || (a.id < b.id ? -1 : 1));
 }

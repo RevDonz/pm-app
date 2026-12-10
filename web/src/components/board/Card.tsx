@@ -2,6 +2,7 @@
 
 import { useSortable } from "@dnd-kit/sortable";
 import Link from "next/link";
+import { memo, type ComponentProps } from "react";
 import { daysLeft, emailStatus, TYPE_LABEL } from "@/lib/board";
 import type { Item, Member, Status, StatusCategory } from "@/lib/types";
 import { Avatar } from "@/components/ui/Avatar";
@@ -92,8 +93,14 @@ export function CardPreview(props: Pick<CardProps, "item" | "category" | "member
  * keyboard. Space lifts it (dnd-kit keyboard sensor), arrows move it, Space
  * drops it; Enter still opens the panel. The link itself is the drag handle so
  * its role stays "link".
+ *
+ * Performance: useSortable re-renders every card whenever the drag context
+ * changes (each new "over" during a drag). The card is split so that only this
+ * thin wrapper runs then; the face (CardFace) is memoised and re-renders only
+ * when its own props change. Both need stable props from Column/Board
+ * (listeners are stable as long as the sensors are).
  */
-export function Card({ item, category, members, href, now, statuses, onMoveTo, locked }: CardProps) {
+export const Card = memo(function Card({ item, category, members, href, now, statuses, onMoveTo, locked }: CardProps) {
   const temp = isTempItem(item);
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } = useSortable({
     id: item.id,
@@ -102,34 +109,76 @@ export function Card({ item, category, members, href, now, statuses, onMoveTo, l
 
   return (
     <li ref={setNodeRef} data-item-id={item.id} className={cn(isDragging && "opacity-40")}>
-      {temp ? (
-        <div aria-busy="true" className={cn(cardClass, "opacity-70")}>
-          <CardBody item={item} category={category} members={members} now={now} />
-        </div>
-      ) : (
-        <div className="group relative rounded-card">
-          <Link
-            ref={setActivatorNodeRef}
-            href={href}
-            scroll={false}
-            draggable={false}
-            aria-roledescription={attributes["aria-roledescription"]}
-            aria-describedby={attributes["aria-describedby"]}
-            {...listeners}
-            className={cn(cardClass, "block space-y-2 hover:border-border-strong max-md:pr-14 md:cursor-grab md:pr-12 md:active:cursor-grabbing", "[-webkit-touch-callout:none] max-md:select-none")}
-          >
-            <CardBody item={item} category={category} members={members} now={now} />
-          </Link>
-          <MoveMenu
-            item={item}
-            statuses={statuses}
-            disabled={locked}
-            onSelect={(s) => onMoveTo(item, s)}
-            className="absolute right-1 top-1"
-            revealOnHover
-          />
-        </div>
-      )}
+      <CardFace
+        item={item}
+        category={category}
+        members={members}
+        href={href}
+        now={now}
+        statuses={statuses}
+        onMoveTo={onMoveTo}
+        locked={locked}
+        temp={temp}
+        activatorRef={setActivatorNodeRef}
+        listeners={listeners}
+        roleDescription={attributes["aria-roledescription"]}
+        describedBy={attributes["aria-describedby"]}
+      />
     </li>
   );
+});
+
+interface CardFaceProps extends CardProps {
+  temp: boolean;
+  activatorRef: (el: HTMLElement | null) => void;
+  listeners: ReturnType<typeof useSortable>["listeners"];
+  roleDescription: string | undefined;
+  describedBy: string | undefined;
 }
+
+const CardFace = memo(function CardFace({
+  item,
+  category,
+  members,
+  href,
+  now,
+  statuses,
+  onMoveTo,
+  locked,
+  temp,
+  activatorRef,
+  listeners,
+  roleDescription,
+  describedBy,
+}: CardFaceProps) {
+  if (temp)
+    return (
+      <div aria-busy="true" className={cn(cardClass, "opacity-70")}>
+        <CardBody item={item} category={category} members={members} now={now} />
+      </div>
+    );
+  return (
+    <div className="group relative rounded-card">
+      <Link
+        ref={activatorRef as ComponentProps<typeof Link>["ref"]}
+        href={href}
+        scroll={false}
+        draggable={false}
+        aria-roledescription={roleDescription}
+        aria-describedby={describedBy}
+        {...listeners}
+        className={cn(cardClass, "block space-y-2 hover:border-border-strong max-md:pr-14 md:cursor-grab md:pr-12 md:active:cursor-grabbing", "[-webkit-touch-callout:none] max-md:select-none")}
+      >
+        <CardBody item={item} category={category} members={members} now={now} />
+      </Link>
+      <MoveMenu
+        item={item}
+        statuses={statuses}
+        disabled={locked}
+        onSelect={(s) => onMoveTo(item, s)}
+        className="absolute right-1 top-1"
+        revealOnHover
+      />
+    </div>
+  );
+});

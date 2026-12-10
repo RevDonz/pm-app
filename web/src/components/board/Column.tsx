@@ -3,7 +3,8 @@
 import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, type SortingStrategy } from "@dnd-kit/sortable";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { canQuickAdd, categoryEmoji } from "@/lib/board";
+import { memo } from "react";
+import { CAPPED_COLUMN_PAGE, canQuickAdd, categoryEmoji } from "@/lib/board";
 import { columnDropId } from "@/lib/dnd";
 import type { Item, Member, Status } from "@/lib/types";
 import { cn } from "@/components/ui/cn";
@@ -21,16 +22,24 @@ function DropGhost({ height }: { height: number }) {
 
 export interface ColumnProps {
   status: Status;
+  /** The cards rendered (a long Done/Dibatalkan column shows its latest ones only). */
   items: Item[];
+  /** Cards in the column, shown or not (the header count). */
+  total: number;
+  /** Cards not rendered; > 0 shows "Tampilkan N lainnya". */
+  hidden: number;
+  onShowMore: (statusId: string) => void;
   members: Member[];
   memberMap: Map<string, Member>;
   now: number;
   hrefFor: (item: Item) => string;
   onQuickAdd: (text: string, statusId: string) => Promise<string | null>;
   quickAddDisabled: boolean;
-  quickAddRef?: (el: HTMLInputElement | null) => void;
+  /** Called with this column's quick-add input (null on unmount). */
+  quickAddRef?: (statusId: string, el: HTMLInputElement | null) => void;
   collapsed?: boolean;
-  onToggle?: () => void;
+  /** Collapsible columns (Dibatalkan on desktop) get a toggle in the header. */
+  onToggle?: (statusId: string) => void;
   /** Statuses in board order, for each card's "Pindahkan ke…" menu. */
   statuses: Status[];
   onMoveTo: (item: Item, status: Status) => void;
@@ -48,9 +57,13 @@ export interface ColumnProps {
   fullWidth?: boolean;
 }
 
-export function Column({
+/** Memoised: during a drag only the columns whose drop position changes re-render (Board passes stable props). */
+export const Column = memo(function Column({
   status,
   items,
+  total,
+  hidden,
+  onShowMore,
   members,
   memberMap,
   now,
@@ -95,8 +108,8 @@ export function Column({
     <>
       <span aria-hidden>{categoryEmoji(status.category)}</span>
       <span className="min-w-0 flex-1 truncate text-left">{status.name}</span>
-      <span role="img" aria-label={`${items.length} task`} className="rounded-chip bg-bg px-2 text-xs font-semibold leading-5 text-muted">
-        {items.length}
+      <span role="img" aria-label={`${total} task`} className="rounded-chip bg-bg px-2 text-xs font-semibold leading-5 text-muted">
+        {total}
       </span>
     </>
   );
@@ -111,14 +124,14 @@ export function Column({
         "flex flex-col gap-2 rounded-card border bg-bg/60 p-2 transition-colors duration-150 ease-out",
         dropIndex !== null ? "border-accent bg-accent/5" : "border-border",
         // Narrow columns so more fit on a laptop; an empty one is slimmer still and opens up under a drag.
-        fullWidth ? "w-full" : cn("shrink-0", collapsed || (items.length === 0 && dropIndex === null) ? "w-44" : "w-52"),
+        fullWidth ? "w-full" : cn("shrink-0", collapsed || (total === 0 && dropIndex === null) ? "w-44" : "w-52"),
       )}
     >
       <h3 id={headingId} className="text-lg font-bold">
         {onToggle ? (
           <button
             type="button"
-            onClick={onToggle}
+            onClick={() => onToggle(status.id)}
             aria-expanded={!collapsed}
             className="flex min-h-11 w-full items-center gap-2 rounded-control px-2 hover:bg-bg md:min-h-9"
           >
@@ -136,7 +149,7 @@ export function Column({
               label={`Tambah task di ${status.name}`}
               members={members}
               disabled={quickAddDisabled}
-              inputRef={quickAddRef}
+              inputRef={quickAddRef && ((el) => quickAddRef(status.id, el))}
               onSubmit={(text) => onQuickAdd(text, status.id)}
             />
           )}
@@ -156,8 +169,17 @@ export function Column({
               </ul>
             </SortableContext>
           )}
+          {hidden > 0 && (
+            <button
+              type="button"
+              onClick={() => onShowMore(status.id)}
+              className="min-h-11 rounded-control border border-dashed border-border px-3 text-sm font-semibold text-muted hover:border-border-strong hover:text-text md:min-h-9"
+            >
+              Tampilkan {Math.min(hidden, CAPPED_COLUMN_PAGE)} lainnya
+            </button>
+          )}
         </>
       )}
     </section>
   );
-}
+});

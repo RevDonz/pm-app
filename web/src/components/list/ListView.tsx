@@ -18,6 +18,9 @@ import { Chip } from "@/components/ui/Chip";
 import { cn } from "@/components/ui/cn";
 
 type SortKey = "key" | "title" | "status" | "priority" | "assignees" | "due";
+
+/** Rows rendered at first and per "Tampilkan lebih banyak": a long-lived project has thousands. */
+export const LIST_PAGE = 100;
 type Dir = "asc" | "desc";
 
 const COLUMNS: { key: SortKey; label: string }[] = [
@@ -67,6 +70,7 @@ export function ListView({
   const { move, pending, error, clearError } = useMoveItem(project, sync, dropInterceptor);
   const narrow = useMediaQuery("(max-width: 767px)");
   const [sort, setSort] = useState<{ key: SortKey; dir: Dir } | null>(null);
+  const [limit, setLimit] = useState(LIST_PAGE);
   const ordered = useMemo(() => sortedStatuses(statuses), [statuses]);
   const statusOf = useMemo(() => new Map(ordered.map((s, i) => [s.id, { s, i }])), [ordered]);
   const memberMap = useMemo(() => new Map(members.map((m) => [m.id, m])), [members]);
@@ -103,6 +107,23 @@ export function ListView({
       return sign * cmp(a, b);
     });
   }, [items, sort, statusOf, memberMap]);
+
+  const shown = rows.length > limit ? rows.slice(0, limit) : rows;
+  const more =
+    rows.length > limit ? (
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          onClick={() => setLimit((n) => n + LIST_PAGE)}
+          className="min-h-11 rounded-control border border-border bg-surface px-4 text-sm font-semibold hover:bg-bg md:min-h-9"
+        >
+          Tampilkan lebih banyak
+        </button>
+        <span className="text-sm text-muted">
+          {limit} dari {rows.length} task ditampilkan
+        </span>
+      </div>
+    ) : null;
 
   function toggle(key: SortKey) {
     setSort((cur) => (cur?.key === key ? (cur.dir === "asc" ? { key, dir: "desc" } : null) : { key, dir: "asc" }));
@@ -168,7 +189,7 @@ export function ListView({
           )}
         </div>
         <ul aria-label="Daftar task" className="flex flex-col gap-2">
-          {rows.map((it) => {
+          {shown.map((it) => {
             const temp = isTempItem(it);
             const st = statusOf.get(it.status_id)?.s;
             const due = formatDueDate(it.due_date);
@@ -209,6 +230,7 @@ export function ListView({
             );
           })}
         </ul>
+        {more}
         </>
       ) : (
         <div className="relative overflow-x-auto rounded-card border border-border bg-surface">
@@ -243,7 +265,7 @@ export function ListView({
               </tr>
             </thead>
             <tbody>
-              {rows.map((it) => {
+              {shown.map((it) => {
                 const temp = isTempItem(it);
                 const st = statusOf.get(it.status_id)?.s;
                 return (
@@ -282,6 +304,7 @@ export function ListView({
               })}
             </tbody>
           </table>
+          {more && <div className="border-t border-border p-2">{more}</div>}
         </div>
       )}
     </div>

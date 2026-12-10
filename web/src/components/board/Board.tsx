@@ -21,7 +21,7 @@ import {
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { categoryEmoji, compareItems, sortedStatuses } from "@/lib/board";
+import { CAPPED_COLUMN_PAGE, categoryEmoji, compareItems, fullIndex, sortedStatuses, visibleCards } from "@/lib/board";
 import { COLUMN_DROP_PREFIX, dropTarget, type DropTarget } from "@/lib/dnd";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Member, Project, Status } from "@/lib/types";
@@ -34,6 +34,8 @@ import { Column } from "./Column";
 import { useNewTaskHotkey } from "./QuickAdd";
 import { isTempItem } from "./useCreateItem";
 import { defaultInterceptor, useMoveItem, type DropInterceptor } from "./useMoveItem";
+
+const NO_ITEMS: Item[] = [];
 
 export interface BoardProps {
   project: Project;
@@ -66,6 +68,16 @@ const collide: CollisionDetection = (args) => {
 
 const SWIPE_MIN_PX = 60;
 
+// Module constants: useSensor memoises on its options object, and new sensors
+// would give every card new drag listeners (defeating Card's memoisation).
+const MOUSE_OPTIONS = { activationConstraint: { distance: 6 } };
+const TOUCH_OPTIONS = { activationConstraint: { delay: 250, tolerance: 8 } };
+const KEYBOARD_OPTIONS = {
+  coordinateGetter: sortableKeyboardCoordinates,
+  keyboardCodes: { start: ["Space"], cancel: ["Escape"], end: ["Space", "Enter"] },
+};
+const MEASURING = { droppable: { strategy: MeasuringStrategy.Always } };
+
 export function Board({
   project,
   sync,
@@ -93,9 +105,28 @@ export function Board({
     return m;
   }, [items]);
 
+  // Long Done/Dibatalkan columns render their latest cards only (see visibleCards);
+  // "Tampilkan N lainnya" raises a column's limit by a page.
+  const [limits, setLimits] = useState<Record<string, number>>({});
+  const showMore = useCallback(
+    (statusId: string) => setLimits((l) => ({ ...l, [statusId]: (l[statusId] ?? CAPPED_COLUMN_PAGE) + CAPPED_COLUMN_PAGE })),
+    [],
+  );
+  const shownByStatus = useMemo(() => {
+    const m = new Map<string, { shown: Item[]; hidden: number }>();
+    for (const s of ordered) m.set(s.id, visibleCards(byStatus.get(s.id) ?? [], s.category, limits[s.id] ?? CAPPED_COLUMN_PAGE));
+    return m;
+  }, [ordered, byStatus, limits]);
+
   // "Dibatalkan" starts collapsed.
   const [open, setOpen] = useState<Record<string, boolean>>({});
+  const toggleOpen = useCallback((statusId: string) => setOpen((o) => ({ ...o, [statusId]: !o[statusId] })), []);
   const inputs = useRef(new Map<string, HTMLInputElement>());
+  // Stable (memoised columns stay put): each column reports its quick-add input.
+  const setInput = useCallback((statusId: string, el: HTMLInputElement | null) => {
+    if (el) inputs.current.set(statusId, el);
+    else inputs.current.delete(statusId);
+  }, []);
   const firstUnstarted = ordered.find((s) => s.category === "unstarted");
   useNewTaskHotkey(() => (firstUnstarted ? (inputs.current.get(firstUnstarted.id) ?? null) : null));
 
@@ -116,25 +147,23 @@ export function Board({
   // --- drag and drop ---------------------------------------------------------
   const sensors = useSensors(
     // A few pixels of travel before a drag starts, so a plain click still opens the card.
-    useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(MouseSensor, MOUSE_OPTIONS),
     // Touch: press and hold 250 ms; scrolling and swiping stay free before that.
-    useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 8 } }),
+    useSensor(TouchSensor, TOUCH_OPTIONS),
     // Space lifts (Enter must keep opening the card), arrows move, Space drops, Escape cancels.
-    useSensor(KeyboardSensor, {
-      coordinateGetter: sortableKeyboardCoordinates,
-      keyboardCodes: { start: ["Space"], cancel: ["Escape"], end: ["Space", "Enter"] },
-    }),
+    useSensor(KeyboardSensor, KEYBOARD_OPTIONS),
   );
   const [activeId, setActiveId] = useState<string | null>(null);
   const [target, setTarget] = useState<DropTarget | null>(null);
   const [ghostHeight, setGhostHeight] = useState(88);
   const dragging = useRef(false);
 
+  // Drop maths run on the cards shown (a capped column's hidden cards are not targets).
   const columns = useMemo(() => {
     const m = new Map<string, string[]>();
-    for (const s of ordered) m.set(s.id, (byStatus.get(s.id) ?? []).filter((i) => !isTempItem(i)).map((i) => i.id));
+    for (const s of ordered) m.set(s.id, (shownByStatus.get(s.id)?.shown ?? []).filter((i) => !isTempItem(i)).map((i) => i.id));
     return m;
-  }, [ordered, byStatus]);
+  }, [ordered, shownByStatus]);
   const statusOf = useCallback((id: string) => items.get(id)?.status_id, [items]);
 
   const targetFrom = useCallback(
@@ -215,7 +244,14 @@ export function Board({
       focusCard(id);
       return;
     }
-    void move(id, t.statusId, t.index).then(() => focusCard(id));
+    // A capped column: turn the index among the shown cards into one in the whole column.
+    let index: number | null = t.index;
+    if ((shownByStatus.get(t.statusId)?.hidden ?? 0) > 0) {
+      const without = (ids: string[]) => ids.filter((x) => x !== id);
+      const whole = (byStatus.get(t.statusId) ?? []).filter((i) => !isTempItem(i)).map((i) => i.id);
+      index = fullIndex(without(columns.get(t.statusId) ?? []), without(whole), t.index);
+    }
+    void move(id, t.statusId, index).then(() => focusCard(id));
   }
 
   const activeItem = activeId ? items.get(activeId) : undefined;
@@ -268,23 +304,24 @@ export function Board({
 
   const renderColumn = (s: Status, mobile: boolean) => {
     const collapsible = s.category === "cancelled" && !mobile;
+    const view = shownByStatus.get(s.id);
     return (
       <Column
         key={s.id}
         status={s}
-        items={byStatus.get(s.id) ?? []}
+        items={view?.shown ?? NO_ITEMS}
+        total={byStatus.get(s.id)?.length ?? 0}
+        hidden={view?.hidden ?? 0}
+        onShowMore={showMore}
         members={members}
         memberMap={memberMap}
         now={now}
         hrefFor={hrefFor}
         onQuickAdd={onQuickAdd}
         quickAddDisabled={quickAddDisabled}
-        quickAddRef={(el) => {
-          if (el) inputs.current.set(s.id, el);
-          else inputs.current.delete(s.id);
-        }}
+        quickAddRef={setInput}
         collapsed={collapsible && !open[s.id]}
-        onToggle={collapsible ? () => setOpen((o) => ({ ...o, [s.id]: !o[s.id] })) : undefined}
+        onToggle={collapsible ? toggleOpen : undefined}
         statuses={ordered}
         onMoveTo={moveTo}
         locked={locked}
@@ -319,7 +356,7 @@ export function Board({
         sensors={sensors}
         collisionDetection={collide}
         // Empty columns resize under a drag, so rects must be re-measured as it goes.
-        measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
+        measuring={MEASURING}
         accessibility={{ announcements, screenReaderInstructions: SCREEN_READER_INSTRUCTIONS }}
         onDragStart={onDragStart}
         onDragMove={onDragMove}

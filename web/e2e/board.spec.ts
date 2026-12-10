@@ -439,3 +439,44 @@ test.describe("phone extras", () => {
     await expect(cards.first()).toContainText("Charlie");
   });
 });
+
+test("a long Done column shows its latest 50 cards; the List view pages by 100", async ({ page }) => {
+  const { key, id } = await newProjectWithId(page);
+  const snap = await snapshot(page.request, id);
+  // 120 finished cards in one request: a generated Trello export with a single list mapped to Done.
+  const board = {
+    id: "b1",
+    name: "Papan panjang",
+    labels: [],
+    members: [],
+    actions: [],
+    lists: [{ id: "l_done", name: "Selesai", closed: false, pos: 1 }],
+    cards: Array.from({ length: 120 }, (_, i) => ({
+      id: `c${i}`, idList: "l_done", name: `Selesai ${i + 1}`, desc: "", closed: false, pos: i + 1, due: null, idMembers: [], idLabels: [],
+    })),
+  };
+  const res = await page.request.post(`/api/projects/${id}/import/trello`, {
+    headers: { Origin: ORIGIN },
+    data: { board, list_map: { l_done: statusNamed(snap, "Done").id }, member_map: {}, label_mode: "skip", include_archived: false },
+  });
+  expect(res.ok(), await res.text()).toBe(true);
+
+  await page.setViewportSize(WIDE);
+  await page.goto(`/p/${key}`);
+  const done = column(page, "Done");
+  await expect(done.getByRole("img", { name: "120 task" })).toBeVisible(); // the header counts every card
+  await expect(done.getByRole("link")).toHaveCount(50);
+  await done.getByRole("button", { name: "Tampilkan 50 lainnya" }).click();
+  await expect(done.getByRole("link")).toHaveCount(100);
+  await done.getByRole("button", { name: "Tampilkan 20 lainnya" }).click();
+  await expect(done.getByRole("link")).toHaveCount(120);
+  await expect(done.getByRole("button", { name: /^Tampilkan \d+ lainnya$/ })).toHaveCount(0);
+
+  await page.goto(`/p/${key}?view=list`);
+  const table = page.getByRole("table", { name: "Daftar task" });
+  await expect(table.getByRole("row")).toHaveCount(101); // header + 100
+  await expect(page.getByText("100 dari 120 task ditampilkan")).toBeVisible();
+  await page.getByRole("button", { name: "Tampilkan lebih banyak" }).click();
+  await expect(table.getByRole("row")).toHaveCount(121);
+  await expect(page.getByRole("button", { name: "Tampilkan lebih banyak" })).toHaveCount(0);
+});

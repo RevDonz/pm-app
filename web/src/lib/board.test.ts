@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { Item } from "./types";
-import { compareItems, daysLeft, emailStatus, formatDueDate, categoryEmoji, canQuickAdd } from "./board";
+import { compareItems, daysLeft, emailStatus, formatDueDate, categoryEmoji, canQuickAdd, fullIndex, visibleCards } from "./board";
 
 const it = (id: string, sort_key: string) => ({ id, sort_key }) as Item;
 
@@ -66,5 +66,49 @@ describe("categories", () => {
     expect(canQuickAdd("awaiting_confirmation")).toBe(false);
     expect(canQuickAdd("done")).toBe(false);
     expect(canQuickAdd("cancelled")).toBe(false);
+  });
+});
+
+describe("visibleCards (long Done/Dibatalkan columns)", () => {
+  const card = (id: string, sort_key: string, updated_at: string) => ({ id, sort_key, updated_at }) as Item;
+  // Column order a..e by sort_key; updated_at decides which are "latest".
+  const col = [
+    card("a", "a0", "2026-12-01T00:00:00Z"),
+    card("b", "a1", "2026-12-05T00:00:00Z"),
+    card("c", "a2", "2026-12-02T00:00:00Z"),
+    card("d", "a3", "2026-12-04T00:00:00Z"),
+    card("e", "a4", "2026-12-03T00:00:00Z"),
+  ];
+  test("done and cancelled show the most recently updated cards, in column order", () => {
+    for (const cat of ["done", "cancelled"] as const) {
+      const v = visibleCards(col, cat, 3);
+      expect(v.shown.map((x) => x.id)).toEqual(["b", "d", "e"]);
+      expect(v.hidden).toBe(2);
+    }
+  });
+  test("other columns, and short ones, are never capped", () => {
+    expect(visibleCards(col, "started", 3)).toEqual({ shown: col, hidden: 0 });
+    expect(visibleCards(col, "done", 5)).toEqual({ shown: col, hidden: 0 });
+  });
+  test("ties on updated_at keep the higher id", () => {
+    const tie = [card("a", "a0", "2026-12-01T00:00:00Z"), card("b", "a1", "2026-12-01T00:00:00Z")];
+    expect(visibleCards(tie, "done", 1).shown.map((x) => x.id)).toEqual(["b"]);
+  });
+});
+
+describe("fullIndex (drop index on a capped column → index in the whole column)", () => {
+  // Whole column without the dragged card: a b c d e; shown: b d.
+  const full = ["a", "b", "c", "d", "e"];
+  const shown = ["b", "d"];
+  test("before a shown card lands right before it", () => {
+    expect(fullIndex(shown, full, 0)).toBe(1);
+    expect(fullIndex(shown, full, 1)).toBe(3);
+  });
+  test("after the last shown card is the end of the column", () => {
+    expect(fullIndex(shown, full, 2)).toBeNull();
+  });
+  test("an uncapped column maps 1:1", () => {
+    expect(fullIndex(full, full, 2)).toBe(2);
+    expect(fullIndex(full, full, 5)).toBeNull();
   });
 });
