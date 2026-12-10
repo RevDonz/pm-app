@@ -13,9 +13,12 @@ export default defineConfig({
   },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
-    // WebKit (and Firefox) serialise Origin as "null" for a same-origin POST under a
-    // no-referrer policy, which Chromium does not: the public requester page must work there.
-    { name: "webkit", testMatch: "requester.spec.ts", grep: /confirms from email|rejects with comment/, use: { ...devices["Desktop Safari"] } },
+    // Opt-in (E2E_WEBKIT=1, `make e2e-webkit`): needs WebKit's system libraries. WebKit and
+    // Firefox serialise Origin as "null" for some non-GET requests under a no-referrer policy;
+    // the public requester page must keep working there.
+    ...(process.env.E2E_WEBKIT
+      ? [{ name: "webkit", testMatch: "requester.spec.ts", grep: /confirms from email|rejects with comment/, use: { ...devices["Desktop Safari"] } }]
+      : []),
   ],
   webServer: {
     command: "npm run dev",

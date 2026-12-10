@@ -2,7 +2,7 @@ COMPOSE_DEV := docker compose -f compose.dev.yml
 DEV_DATABASE_URL := postgres://pm:pm@localhost:55432/pm?sslmode=disable
 SQLC_VERSION := v1.31.1
 
-.PHONY: dev-up dev-down api test-api sqlc migrate rank-vectors web test-web e2e-reset e2e
+.PHONY: dev-up dev-down api test-api sqlc migrate rank-vectors web test-web e2e-reset e2e e2e-webkit
 
 dev-up:
 	$(COMPOSE_DEV) up -d --wait
@@ -44,6 +44,13 @@ e2e-reset:
 	cd api && $(E2E_API_ENV) go run ./cmd/api admin create \
 		--email admin@e2e.test --name "Admin E2E" --password rahasia123
 
+# Chromium only. `make e2e-webkit` runs the WebKit project (the requester page's
+# confirm and reject flows) instead. WebKit needs system libraries; on this dev host
+# libavif16, libgav1-1 and libyuv0 were unpacked by hand (apt-get download + dpkg -x)
+# into ~/.cache/ms-playwright/webkit-*/minibrowser-wpe/sys/lib, as there is no sudo.
+e2e-webkit:
+	$(MAKE) e2e E2E_WEBKIT=1 PW_ARGS=--project=webkit
+
 e2e: e2e-reset
 	@if ss -ltn | grep -q ':8781 '; then \
 		echo "ERROR: port 8781 is already in use (is 'make api' running?). Stop it and retry." >&2; exit 1; fi
@@ -58,4 +65,4 @@ e2e: e2e-reset
 		sleep 1; \
 	done; \
 	curl -fsS http://localhost:8780/api/healthz >/dev/null || { echo "api not healthy via :8780"; cat .e2e-api.log; exit 1; }; \
-	cd web && npx playwright test
+	cd web && npx playwright test $(PW_ARGS)
