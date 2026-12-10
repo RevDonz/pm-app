@@ -33,7 +33,14 @@ export function useCreateItem(project: Project, sync: ProjectSync) {
         const col = [...st.items.values()].filter((i) => i.status_id === statusId).sort(compareItems);
         last = col.at(-1)?.sort_key;
       }
-      const sortKey = statusId ? between(last) : undefined;
+      let sortKey: string | undefined;
+      if (statusId) {
+        try {
+          sortKey = between(last);
+        } catch {
+          sortKey = undefined; // malformed neighbour key: let the server append
+        }
+      }
 
       const cmid = newMutationId();
       const now = new Date().toISOString();

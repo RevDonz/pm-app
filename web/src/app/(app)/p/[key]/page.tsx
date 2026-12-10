@@ -36,9 +36,15 @@ function Message({ children, tone = "plain" }: { children: React.ReactNode; tone
 
 function ProjectRoute() {
   const params = useParams<{ key: string }>();
-  const key = decodeURIComponent(params.key).toUpperCase();
+  let key: string | null;
+  try {
+    key = decodeURIComponent(params.key).toUpperCase();
+  } catch {
+    key = null; // malformed escape such as %E0%A4
+  }
   const projects = useProjects();
 
+  if (key === null) return <Message>Proyek tidak ditemukan</Message>;
   if (projects.isPending) return <BoardSkeleton />;
   if (projects.isError) {
     return (

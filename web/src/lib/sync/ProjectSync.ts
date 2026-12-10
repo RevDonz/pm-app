@@ -205,6 +205,9 @@ export class ProjectSync {
     if (this._status === "forbidden") return;
     // Items we knew that the snapshot no longer has were deleted meanwhile:
     // remember the version we knew, so only a strictly newer response revives one.
+    // Known residual gap: an item created and deleted elsewhere before this
+    // snapshot, which this client never held, leaves no tombstone, so a late
+    // create response can add it back until the next reload.
     const inSnapshot = new Set(s.items.map((it) => it.id));
     for (const [id, it] of this.base.items) {
       if (!inSnapshot.has(id)) this.deletedItems.set(id, Math.max(it.version, this.deletedItems.get(id) ?? 0));

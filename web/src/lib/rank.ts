@@ -6,5 +6,5 @@ import { generateKeyBetween } from "fractional-indexing";
  * (api/internal/rank) matches its vectors byte for byte.
  */
 export function between(a?: string | null, b?: string | null): string {
-  return generateKeyBetween(a ?? null, b ?? null);
+  return generateKeyBetween(a || null, b || null);
 }

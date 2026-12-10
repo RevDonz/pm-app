@@ -1,0 +1,162 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { ApiError } from "@/lib/api";
+import { ProjectSync, type SyncEvent } from "@/lib/sync/ProjectSync";
+import type { Item, Project, Snapshot } from "@/lib/types";
+import { isTempItem, useCreateItem } from "./useCreateItem";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const mocks = vi.hoisted(() => ({ apiFetch: vi.fn() }));
+vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: mocks.apiFetch }));
+vi.mock("@/lib/user-context", () => ({ useUser: () => ({ id: "u-me" }) }));
+
+const project: Project = { id: "p1", key: "BIL", name: "Billing", emoji: "💳", is_private: false, created_at: "2026-12-10T00:00:00Z" };
+
+function item(id: string, over: Partial<Item> = {}): Item {
+  return {
+    id, project_id: "p1", number: 1, key: "BIL-1", type: "task", title: "t", description: null, status_id: "s-todo",
+    priority: "none", sort_key: "a0", due_date: null, assignee_ids: [], label_ids: [], created_by: "u-me",
+    requester: null, bug: null, version: 1, created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z", ...over,
+  };
+}
+
+function setup(items: Item[] = []) {
+  const sync = new ProjectSync("p1", "u-me");
+  const snap: Snapshot = {
+    project,
+    statuses: [{ id: "s-todo", name: "To Do", category: "unstarted", position: 1, color: "#000" }],
+    labels: [],
+    members: [{ id: "u-rd", name: "RD", handle: "rd", avatar_color: "#000", role: "member" }],
+    items,
+    seq: 10,
+  };
+  sync.setSnapshot(snap);
+  return sync;
+}
+
+let host: HTMLDivElement;
+let root: Root;
+let create: (raw: string, statusId: string | null) => Promise<string | null>;
+
+function mount(sync: ProjectSync) {
+  function Probe() {
+    create = useCreateItem(project, sync);
+    return null;
+  }
+  act(() => root.render(<Probe />));
+}
+
+beforeEach(() => {
+  mocks.apiFetch.mockReset();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+const ids = (s: ProjectSync) => [...s.getState().items.values()].map((i) => i.id);
+
+describe("quick-add create", () => {
+  test("an API error removes the temp card, returns the message and leaves nothing pending", async () => {
+    const sync = setup();
+    mount(sync);
+    let seen = 0;
+    mocks.apiFetch.mockImplementation(async () => {
+      seen = ids(sync).filter((id) => id.startsWith("tmp-")).length; // visible while the request is in flight
+      throw new ApiError(422, "invalid_title", "Judul tidak valid");
+    });
+    expect(await create("Judul", "s-todo")).toBe("Judul tidak valid");
+    expect(seen).toBe(1);
+    expect(sync.getState().items.size).toBe(0);
+    expect(sync.pendingCount).toBe(0);
+  });
+
+  test("a 500 behaves the same", async () => {
+    const sync = setup([item("i1")]);
+    mount(sync);
+    mocks.apiFetch.mockRejectedValue(new ApiError(500, "internal", "Terjadi kesalahan"));
+    expect(await create("Judul", "s-todo")).toBe("Terjadi kesalahan");
+    expect(ids(sync)).toEqual(["i1"]);
+    expect(sync.pendingCount).toBe(0);
+  });
+
+  test("a network error rolls back with the connection message", async () => {
+    const sync = setup();
+    mount(sync);
+    mocks.apiFetch.mockRejectedValue(new ApiError(0, "network", "Tidak dapat terhubung ke server"));
+    expect(await create("Judul", "s-todo")).toBe("Tidak dapat terhubung ke server");
+    expect(sync.getState().items.size).toBe(0);
+    expect(sync.pendingCount).toBe(0);
+  });
+
+  test("a non-API failure still rolls back with a generic message", async () => {
+    const sync = setup();
+    mount(sync);
+    mocks.apiFetch.mockRejectedValue(new Error("boom"));
+    expect(await create("Judul", "s-todo")).toBe("Gagal menambah task");
+    expect(sync.pendingCount).toBe(0);
+  });
+
+  test("success swaps the temp card for the DTO, echo after the response", async () => {
+    const sync = setup();
+    mount(sync);
+    let cmid = "";
+    const dto = item("real", { title: "Judul", number: 7, key: "BIL-7", sort_key: "a0" });
+    mocks.apiFetch.mockImplementation(async (_p: string, init: { mutationId: string }) => {
+      cmid = init.mutationId;
+      return dto;
+    });
+    expect(await create("Judul", "s-todo")).toBeNull();
+    expect(ids(sync)).toEqual(["real"]);
+    expect(sync.pendingCount).toBe(0);
+    const echo: SyncEvent = { seq: 11, type: "item.created", entity_id: "real", version: 1, client_mutation_id: cmid, actor_user_id: "u-me", payload: dto };
+    sync.onEvent(echo);
+    expect(ids(sync)).toEqual(["real"]);
+  });
+
+  test("success swaps the temp card for the DTO, echo before the response", async () => {
+    const sync = setup();
+    mount(sync);
+    const dto = item("real", { title: "Judul", number: 7, key: "BIL-7" });
+    mocks.apiFetch.mockImplementation(async (_p: string, init: { mutationId: string }) => {
+      sync.onEvent({ seq: 11, type: "item.created", entity_id: "real", version: 1, client_mutation_id: init.mutationId, actor_user_id: "u-me", payload: dto });
+      return dto;
+    });
+    expect(await create("Judul", "s-todo")).toBeNull();
+    expect(ids(sync)).toEqual(["real"]);
+    expect(sync.pendingCount).toBe(0);
+  });
+
+  test("sends the parsed fields and a sort_key after the column's last card", async () => {
+    const sync = setup([item("i1", { sort_key: "a5" })]);
+    mount(sync);
+    mocks.apiFetch.mockResolvedValue(item("real", { sort_key: "a6" }));
+    await create("Cek !bug @rd #tinggi", "s-todo");
+    const [path, init] = mocks.apiFetch.mock.calls[0];
+    expect(path).toBe("/api/projects/p1/items");
+    expect(init.json).toMatchObject({ title: "Cek", type: "bug", priority: "high", assignee_ids: ["u-rd"], status_id: "s-todo", sort_key: "a6" });
+  });
+
+  test("a malformed neighbour sort_key sends no sort_key instead of throwing", async () => {
+    const sync = setup([item("i1", { sort_key: "!!bad" })]);
+    mount(sync);
+    mocks.apiFetch.mockResolvedValue(item("real"));
+    await expect(create("Judul", "s-todo")).resolves.toBeNull();
+    expect(mocks.apiFetch.mock.calls[0][1].json.sort_key).toBeUndefined();
+  });
+
+  test("a bad requester email or empty title never reaches the network", async () => {
+    const sync = setup();
+    mount(sync);
+    expect(await create("Judul req:x", "s-todo")).toBe("Format email pemohon tidak valid");
+    expect(await create("!bug", "s-todo")).toBe("Tulis judul task dulu");
+    expect(mocks.apiFetch).not.toHaveBeenCalled();
+    expect(sync.pendingCount).toBe(0);
+    expect(isTempItem({ id: "tmp-x" })).toBe(true);
+  });
+});
