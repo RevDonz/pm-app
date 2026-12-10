@@ -108,13 +108,13 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 	}); err != nil {
 		return DTO{}, fmt.Errorf("items: insert: %w", err)
 	}
-	assignees, _ := dedupeIDs(in.AssigneeIDs, "", "")
+	assignees := uniqueIDs(in.AssigneeIDs)
 	for _, uid := range assignees {
 		if err := q.InsertItemAssignee(ctx, dbq.InsertItemAssigneeParams{ItemID: id, UserID: uid}); err != nil {
 			return DTO{}, err
 		}
 	}
-	labels, _ := dedupeIDs(in.LabelIDs, "", "")
+	labels := uniqueIDs(in.LabelIDs)
 	for _, lid := range labels {
 		if err := q.InsertItemLabel(ctx, dbq.InsertItemLabelParams{ItemID: id, LabelID: lid}); err != nil {
 			return DTO{}, err
@@ -367,15 +367,6 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 		if e != nil {
 			return DTO{}, e
 		}
-		if len(want) > 0 {
-			ok, err := q.ValidAssignees(ctx, dbq.ValidAssigneesParams{ProjectID: cur.ProjectID, UserIds: want})
-			if err != nil {
-				return DTO{}, err
-			}
-			if len(ok) != len(want) {
-				return DTO{}, unprocessable("invalid_assignee", "Penerima tugas tidak valid")
-			}
-		}
 		have, err := q.ListItemAssignees(ctx, []uuid.UUID{cur.ID})
 		if err != nil {
 			return DTO{}, err
@@ -383,6 +374,18 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 		haveIDs := make([]uuid.UUID, len(have))
 		for i, a := range have {
 			haveIDs[i] = a.UserID
+		}
+		// Only newly added ids are validated: existing assignments survive
+		// deactivation and private-member removal.
+		toAdd, _ := diffIDs(haveIDs, want)
+		if len(toAdd) > 0 {
+			ok, err := q.ValidAssignees(ctx, dbq.ValidAssigneesParams{ProjectID: cur.ProjectID, UserIds: toAdd})
+			if err != nil {
+				return DTO{}, err
+			}
+			if len(ok) != len(toAdd) {
+				return DTO{}, unprocessable("invalid_assignee", "Penerima tugas tidak valid")
+			}
 		}
 		addedAssignees, removedAssignees = diffIDs(haveIDs, want)
 	}
@@ -490,13 +493,22 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 		return DTO{}, err
 	}
 	actor := Actor{UserID: &actorID, Label: user.Name, Kind: "member"}
+	hookRan := false
 	if len(addedAssignees) > 0 && h.hooks.OnAssigned != nil {
+		hookRan = true
 		if err := h.hooks.OnAssigned(ctx, tx, item, addedAssignees, actor); err != nil {
 			return DTO{}, err
 		}
 	}
 	if emailChanged && newEmail != "" && st.Category == "awaiting_confirmation" && h.hooks.OnRequesterEmailChanged != nil {
+		hookRan = true
 		if err := h.hooks.OnRequesterEmailChanged(ctx, tx, item); err != nil {
+			return DTO{}, err
+		}
+	}
+	if hookRan {
+		// Hooks may add outbox rows or confirmation rounds, which are DTO fields.
+		if item, err = Load(ctx, q, cur.ID); err != nil {
 			return DTO{}, err
 		}
 	}

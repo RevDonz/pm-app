@@ -12,6 +12,15 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const cancelPendingConfirmations = `-- name: CancelPendingConfirmations :exec
+UPDATE confirmations SET status = 'cancelled', resolved_at = now() WHERE item_id = $1 AND status = 'pending'
+`
+
+func (q *Queries) CancelPendingConfirmations(ctx context.Context, itemID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, cancelPendingConfirmations, itemID)
+	return err
+}
+
 const deleteItemAssignees = `-- name: DeleteItemAssignees :exec
 DELETE FROM work_item_assignees WHERE item_id = $1 AND user_id = ANY($2::uuid[])
 `

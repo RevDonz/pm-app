@@ -3,6 +3,7 @@ package items_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -236,12 +237,12 @@ func TestCreateEmitsItemCreatedWithDTO(t *testing.T) {
 	assert.Equal(t, it.ID, payload.ID)
 	assert.Equal(t, "BIL-1", payload.Key)
 	assert.Equal(t, "Halo", payload.Title)
-	// item.created comes before its activity.created
+	// item.created is emitted after the hooks, so after the activity row
 	var order []string
 	for _, ev := range e.events(p) {
 		order = append(order, ev.Type)
 	}
-	assert.Equal(t, []string{events.ItemCreated, events.ActivityCreated}, order)
+	assert.Equal(t, []string{events.ActivityCreated, events.ItemCreated}, order)
 }
 
 func TestCreateValidation(t *testing.T) {
@@ -843,4 +844,118 @@ func TestPatchSameDueDateIsNoChange(t *testing.T) {
 	rec, d := e.patch(c, it.ID, `{"due_date":"2026-12-31","bug":{}}`)
 	require.Equal(t, 200, rec.Code)
 	assert.Equal(t, int64(1), d.Version)
+}
+
+func TestPatchValidatesOnlyNewlyAddedAssignees(t *testing.T) {
+	var hooked [][]uuid.UUID
+	e := newEnv(t, items.Hooks{OnAssigned: func(_ context.Context, _ pgx.Tx, _ items.DTO, ids []uuid.UUID, _ items.Actor) error {
+		hooked = append(hooked, ids)
+		return nil
+	}})
+	e.user("a@x.test", "Admin", "admin")
+	mia := e.user("m@x.test", "Mia", "member")
+	raka := e.user("r@x.test", "Raka", "member")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"x","assignee_ids":["`+mia.String()+`"]}`)
+	_, err := e.pool.Exec(context.Background(), `UPDATE users SET deactivated_at=now() WHERE id=$1`, mia)
+	require.NoError(t, err)
+	hooked = nil
+
+	rec, d := e.patch(c, it.ID, `{"assignee_ids":["`+mia.String()+`","`+raka.String()+`"]}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.ElementsMatch(t, []uuid.UUID{mia, raka}, d.AssigneeIDs)
+	assert.Equal(t, [][]uuid.UUID{{raka}}, hooked)
+
+	// a deactivated user still cannot be newly added
+	nina := e.user("n@x.test", "Nina", "member")
+	_, err = e.pool.Exec(context.Background(), `UPDATE users SET deactivated_at=now() WHERE id=$1`, nina)
+	require.NoError(t, err)
+	rec, _ = e.patch(c, it.ID, `{"assignee_ids":["`+nina.String()+`"]}`)
+	assert.Equal(t, 422, rec.Code)
+}
+
+func addConfirmationHook(pool *pgxpool.Pool) items.Hooks {
+	add := func(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+		_, err := tx.Exec(ctx, `INSERT INTO confirmations (id,item_id,round,status,expires_at) VALUES ($1,$2,1,'pending',now()+interval '7 days')`, uuid.New(), id)
+		return err
+	}
+	return items.Hooks{
+		OnAssigned: func(ctx context.Context, tx pgx.Tx, it items.DTO, _ []uuid.UUID, _ items.Actor) error {
+			return add(ctx, tx, it.ID)
+		},
+		OnRequesterEmailChanged: func(ctx context.Context, tx pgx.Tx, it items.DTO) error { return add(ctx, tx, it.ID) },
+	}
+}
+
+func TestEventAndResponseReflectHookChanges(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	mia := e.user("m@x.test", "Mia", "member")
+	// rebuild the handler with a hook that inserts a confirmation row
+	e.h = server.New(server.Deps{Pool: e.pool, BaseURL: baseURL, ItemHooks: addConfirmationHook(e.pool),
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}})
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+
+	// create with an assignee and a requester: the hook adds the confirmation
+	rec, it := e.create(c, p, `{"title":"x","requester_email":"s@x.id","assignee_ids":["`+mia.String()+`"]}`)
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	require.NotNil(t, it.Requester.Confirmation, "response")
+	evs := eventsOfType(e.events(p), events.ItemCreated)
+	require.Len(t, evs, 1)
+	var pl items.DTO
+	require.NoError(t, json.Unmarshal(evs[0].Payload, &pl))
+	require.NotNil(t, pl.Requester.Confirmation, "created event")
+
+	// patch: assigning a new user runs the hook, which adds a second pending... use a fresh item
+	it2 := e.mustCreate(c, p, `{"title":"y","requester_email":"s@x.id"}`)
+	rec, d := e.patch(c, it2.ID, `{"assignee_ids":["`+mia.String()+`"]}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	require.NotNil(t, d.Requester.Confirmation, "patch response")
+	ups := eventsOfType(e.events(p), events.ItemUpdated)
+	require.Len(t, ups, 1)
+	require.NoError(t, json.Unmarshal(ups[0].Payload, &pl))
+	require.NotNil(t, pl.Requester.Confirmation, "updated event")
+}
+
+func TestDeleteClosesRequesterAccess(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"x","requester_email":"s@x.id"}`)
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		_, err := e.pool.Exec(ctx, `INSERT INTO requester_links (id,item_id,email,token_hash) VALUES ($1,$2,'s@x.id',$3)`, uuid.New(), it.ID, uuid.NewString())
+		require.NoError(t, err)
+	}
+	_, err := e.pool.Exec(ctx, `INSERT INTO confirmations (id,item_id,round,status,expires_at) VALUES ($1,$2,1,'pending',now()+interval '7 days')`, uuid.New(), it.ID)
+	require.NoError(t, err)
+	_, err = e.pool.Exec(ctx, `INSERT INTO confirmations (id,item_id,round,status,expires_at,resolved_at) VALUES ($1,$2,0,'confirmed',now(),now())`, uuid.New(), it.ID)
+	require.NoError(t, err)
+
+	require.Equal(t, 204, e.do("DELETE", "/api/items/"+it.ID.String(), "", c).Code)
+	assert.Equal(t, 0, e.count(`SELECT count(*) FROM requester_links WHERE item_id=$1 AND revoked_at IS NULL`, it.ID))
+	assert.Equal(t, 0, e.count(`SELECT count(*) FROM confirmations WHERE item_id=$1 AND status='pending'`, it.ID))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM confirmations WHERE item_id=$1 AND status='cancelled' AND resolved_at IS NOT NULL`, it.ID))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM confirmations WHERE item_id=$1 AND status='confirmed'`, it.ID), "resolved rounds untouched")
+}
+
+func TestInsertDoesNotDropManyIDs(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	adminID := e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	var ids []uuid.UUID
+	for i := 0; i < 101; i++ {
+		ids = append(ids, e.user(fmt.Sprintf("u%d@x.test", i), fmt.Sprintf("U%d", i), "member"))
+	}
+	var it items.DTO
+	require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		it, err = items.Insert(ctx, tx, items.InsertInput{ProjectID: p.ID, Title: "x", CreatedBy: adminID, AssigneeIDs: append(ids, ids[0]), SkipEvent: true})
+		return err
+	}))
+	assert.Len(t, it.AssigneeIDs, 101)
 }

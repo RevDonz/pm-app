@@ -125,13 +125,18 @@ func dedupeIDs(ids []uuid.UUID, code, msg string) ([]uuid.UUID, *httpx.Error) {
 	if len(ids) > maxRelationIDs {
 		return nil, unprocessable(code, msg)
 	}
+	return uniqueIDs(ids), nil
+}
+
+// uniqueIDs drops repeated ids keeping first-seen order, without any cap.
+func uniqueIDs(ids []uuid.UUID) []uuid.UUID {
 	out := make([]uuid.UUID, 0, len(ids))
 	for _, id := range ids {
 		if !slices.Contains(out, id) {
 			out = append(out, id)
 		}
 	}
-	return out, nil
+	return out
 }
 
 // bugInput is the PATCH "bug" object. Missing fields are cleared.

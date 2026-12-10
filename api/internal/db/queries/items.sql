@@ -105,3 +105,6 @@ SELECT id, item_id, actor_user_id, actor_label, kind, data, created_at FROM (
 
 -- name: GetUserName :one
 SELECT name FROM users WHERE id = $1;
+
+-- name: CancelPendingConfirmations :exec
+UPDATE confirmations SET status = 'cancelled', resolved_at = now() WHERE item_id = $1 AND status = 'pending';

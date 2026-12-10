@@ -232,6 +232,8 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 				return unprocessable("invalid_label", "Label tidak valid")
 			}
 		}
+		// The event is emitted after the hooks so it carries what they changed.
+		in.SkipEvent = true
 		item, err := Insert(ctx, tx, in)
 		if err != nil {
 			return err
@@ -241,6 +243,12 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 			if err := h.hooks.OnAssigned(ctx, tx, item, item.AssigneeIDs, actor); err != nil {
 				return err
 			}
+			if item, err = Load(ctx, q, item.ID); err != nil {
+				return err
+			}
+		}
+		if err := EmitItem(ctx, tx, item, events.ItemCreated, &user.ID, cmid); err != nil {
+			return err
 		}
 		out = item
 		return nil
@@ -349,8 +357,16 @@ func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
 		if _, err := lockedItem(ctx, tx, user, pid, itemID); err != nil {
 			return err
 		}
-		ver, err := dbq.New(tx).SoftDeleteItem(ctx, itemID)
+		q := dbq.New(tx)
+		ver, err := q.SoftDeleteItem(ctx, itemID)
 		if err != nil {
+			return err
+		}
+		// A deleted item must not be confirmable, auto-closed or emailed.
+		if err := q.RevokeRequesterLinks(ctx, itemID); err != nil {
+			return err
+		}
+		if err := q.CancelPendingConfirmations(ctx, itemID); err != nil {
 			return err
 		}
 		payload, _ := json.Marshal(map[string]uuid.UUID{"id": itemID})
