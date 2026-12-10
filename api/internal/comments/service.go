@@ -28,7 +28,10 @@ import (
 	"pmapp/internal/richtext"
 )
 
-const excerptRunes = 200
+const (
+	excerptRunes = 200
+	maxMentions  = 50
+)
 
 // Comment is the comment as sent to clients and carried in comment.* events.
 type Comment struct {
@@ -114,6 +117,9 @@ func checkBody(body json.RawMessage) (string, *httpx.Error) {
 	text := strings.TrimSpace(richtext.PlainText(body))
 	if text == "" {
 		return "", unprocessable("empty_comment", "Komentar tidak boleh kosong")
+	}
+	if len(richtext.ExtractMentions(body)) > maxMentions {
+		return "", unprocessable("too_many_mentions", "Maksimal 50 mention per komentar")
 	}
 	return text, nil
 }
@@ -201,16 +207,17 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, user auth.User, itemID 
 	}
 
 	actor := items.Actor{UserID: &user.ID, Label: user.Name, Kind: "member"}
-	data := map[string]any{"comment_id": id, "excerpt": excerpt(text)}
+	data := map[string]any{"comment_id": id}
+	ex := excerpt(text)
 	followers, err := q.ListItemFollowerIDs(ctx, itemID)
 	if err != nil {
 		return Comment{}, err
 	}
 	others := slices.DeleteFunc(slices.Clone(followers), func(f uuid.UUID) bool { return slices.Contains(mentioned, f) })
-	if err := s.notify.Create(ctx, tx, notify.Input{UserIDs: mentioned, ItemID: itemID, Kind: notify.KindMentioned, Actor: actor, Data: data}); err != nil {
+	if err := s.notify.Create(ctx, tx, notify.Input{UserIDs: mentioned, ItemID: itemID, Kind: notify.KindMentioned, Actor: actor, Data: data, Excerpt: ex}); err != nil {
 		return Comment{}, err
 	}
-	if err := s.notify.Create(ctx, tx, notify.Input{UserIDs: others, ItemID: itemID, Kind: notify.KindCommented, Actor: actor, Data: data}); err != nil {
+	if err := s.notify.Create(ctx, tx, notify.Input{UserIDs: others, ItemID: itemID, Kind: notify.KindCommented, Actor: actor, Data: data, Excerpt: ex}); err != nil {
 		return Comment{}, err
 	}
 	return c, nil
@@ -254,7 +261,15 @@ func (s *Service) Edit(ctx context.Context, tx pgx.Tx, user auth.User, projectID
 	c := fromRow(dbq.ListItemCommentsRow(row))
 
 	old := richtext.ExtractMentions(cur.Body)
-	fresh := slices.DeleteFunc(richtext.ExtractMentions(body), func(id uuid.UUID) bool { return slices.Contains(old, id) })
+	// Newly mentioned = not in the previous body and never notified by this
+	// comment, so toggling a mention off and on does not re-notify.
+	done, err := q.ListCommentMentionedUsers(ctx, cur.ID.String())
+	if err != nil {
+		return Comment{}, err
+	}
+	fresh := slices.DeleteFunc(richtext.ExtractMentions(body), func(id uuid.UUID) bool {
+		return slices.Contains(old, id) || slices.Contains(done, id)
+	})
 	mentioned, err := s.mentionedViewers(ctx, q, projectID, fresh)
 	if err != nil {
 		return Comment{}, err
@@ -270,7 +285,7 @@ func (s *Service) Edit(ctx context.Context, tx pgx.Tx, user auth.User, projectID
 	actor := items.Actor{UserID: &user.ID, Label: user.Name, Kind: "member"}
 	err = s.notify.Create(ctx, tx, notify.Input{
 		UserIDs: mentioned, ItemID: cur.ItemID, Kind: notify.KindMentioned, Actor: actor,
-		Data: map[string]any{"comment_id": cur.ID, "excerpt": excerpt(text)},
+		Data: map[string]any{"comment_id": cur.ID}, Excerpt: excerpt(text),
 	})
 	return c, err
 }

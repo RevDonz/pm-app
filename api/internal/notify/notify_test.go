@@ -197,7 +197,7 @@ func TestEmailNotificationRespectsPreference(t *testing.T) {
 
 	require.NoError(t, e.create(notify.Input{
 		UserIDs: []uuid.UUID{on, off, on}, ItemID: it.ID, Kind: notify.KindMentioned,
-		Actor: items.Actor{UserID: &e.admN, Label: "Andi", Kind: "member"}, Data: map[string]any{"excerpt": "cek ini"},
+		Actor: items.Actor{UserID: &e.admN, Label: "Andi", Kind: "member"}, Excerpt: "cek ini",
 	}))
 	assert.Equal(t, 1, e.count(`SELECT count(*) FROM notifications WHERE user_id=$1`, on), "duplicates collapse")
 	assert.Equal(t, 1, e.count(`SELECT count(*) FROM notifications WHERE user_id=$1`, off), "in-app regardless of the email preference")

@@ -95,6 +95,32 @@ func (q *Queries) InsertComment(ctx context.Context, arg InsertCommentParams) (I
 	return i, err
 }
 
+const listCommentMentionedUsers = `-- name: ListCommentMentionedUsers :many
+SELECT DISTINCT user_id FROM notifications
+WHERE kind = 'mentioned' AND data->>'comment_id' = $1::text
+`
+
+// Users this comment already notified with kind 'mentioned' (any earlier version of the body).
+func (q *Queries) ListCommentMentionedUsers(ctx context.Context, commentID string) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listCommentMentionedUsers, commentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var user_id uuid.UUID
+		if err := rows.Scan(&user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, user_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listItemComments = `-- name: ListItemComments :many
 SELECT id, item_id, kind, author_user_id, requester_name, body, body_text, to_requester, version, created_at, edited_at
 FROM comments WHERE item_id = $1 AND deleted_at IS NULL ORDER BY created_at, id
@@ -171,8 +197,9 @@ func (q *Queries) ListItemFollowerIDs(ctx context.Context, itemID uuid.UUID) ([]
 }
 
 const lockComment = `-- name: LockComment :one
-SELECT id, item_id, kind, author_user_id, requester_name, body, body_text, to_requester, version, created_at, edited_at
-FROM comments WHERE id = $1 AND deleted_at IS NULL FOR UPDATE
+SELECT c.id, c.item_id, c.kind, c.author_user_id, c.requester_name, c.body, c.body_text, c.to_requester, c.version, c.created_at, c.edited_at
+FROM comments c JOIN work_items w ON w.id = c.item_id AND w.deleted_at IS NULL
+WHERE c.id = $1 AND c.deleted_at IS NULL FOR UPDATE OF c
 `
 
 type LockCommentRow struct {

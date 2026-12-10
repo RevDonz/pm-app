@@ -405,3 +405,82 @@ func TestCommentInHiddenProjectIs404(t *testing.T) {
 	assert.Equal(t, 404, e.do("DELETE", "/api/comments/"+cm.ID.String(), "", outC).Code)
 	assert.Equal(t, 404, e.do("GET", "/api/items/"+it.ID.String(), "", outC).Code)
 }
+
+func (e *env) excerpts(c *http.Cookie) []any {
+	e.t.Helper()
+	rec := e.do("GET", "/api/notifications", "", c)
+	require.Equal(e.t, 200, rec.Code, rec.Body.String())
+	var b struct {
+		Notifications []map[string]any
+	}
+	require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &b))
+	var out []any
+	for _, n := range b.Notifications {
+		out = append(out, n["excerpt"])
+	}
+	return out
+}
+
+func TestNotificationExcerptFollowsLiveComment(t *testing.T) {
+	e := newEnv(t)
+	e.user("bob@x.test", "Bob", "member")
+	bobC := e.login("bob@x.test")
+	it := e.item(e.p, `"`)
+	_, cm := e.comment(bobC, it.ID, doc("teks awal"), false)
+
+	assert.Equal(t, []any{"teks awal"}, e.excerpts(e.adm))
+	assert.Equal(t, 0, e.count(`SELECT count(*) FROM notifications WHERE data ? 'excerpt'`), "excerpt is never stored")
+
+	rec := e.do("PATCH", "/api/comments/"+cm.ID.String(), `{"body":`+doc("teks baru")+`}`, bobC)
+	require.Equal(t, 200, rec.Code)
+	assert.Equal(t, []any{"teks baru"}, e.excerpts(e.adm))
+
+	require.Equal(t, 204, e.do("DELETE", "/api/comments/"+cm.ID.String(), "", bobC).Code)
+	assert.Equal(t, []any{nil}, e.excerpts(e.adm), "deleted text is not served")
+}
+
+func TestToggledMentionNotifiesOnce(t *testing.T) {
+	e := newEnv(t)
+	e.user("bob@x.test", "Bob", "member")
+	x := e.user("x@x.test", "X", "member")
+	bobC := e.login("bob@x.test")
+	it := e.item(e.p, `"`)
+	_, cm := e.comment(bobC, it.ID, doc("awal"), false)
+	path := "/api/comments/" + cm.ID.String()
+	for _, body := range []string{doc("a", x), doc("b"), doc("c", x), doc("d"), doc("e", x)} {
+		require.Equal(t, 200, e.do("PATCH", path, `{"body":`+body+`}`, bobC).Code)
+	}
+	assert.Equal(t, []string{"mentioned"}, e.kinds(x))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE to_email='x@x.test'`))
+}
+
+func TestTooManyMentions422(t *testing.T) {
+	e := newEnv(t)
+	it := e.item(e.p, `"`)
+	var ids []uuid.UUID
+	for i := 0; i < 51; i++ {
+		ids = append(ids, uuid.New())
+	}
+	rec, _ := e.comment(e.adm, it.ID, doc("banyak", ids...), false)
+	assert.Equal(t, 422, rec.Code)
+	assert.Equal(t, "too_many_mentions", errCode(t, rec))
+	rec, _ = e.comment(e.adm, it.ID, doc("pas", ids[:50]...), false)
+	assert.Equal(t, 201, rec.Code, rec.Body.String())
+}
+
+func TestEditDeleteCommentOfDeletedItem404(t *testing.T) {
+	e := newEnv(t)
+	it := e.item(e.p, `"`)
+	_, cm := e.comment(e.adm, it.ID, doc("x"), false)
+	_, err := e.pool.Exec(context.Background(), `UPDATE work_items SET deleted_at=now() WHERE id=$1`, it.ID)
+	require.NoError(t, err)
+	// Exercise the lock itself: the ref read passed before the item was deleted.
+	require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := dbq.New(tx).LockComment(ctx, cm.ID)
+		assert.ErrorIs(t, err, pgx.ErrNoRows)
+		return nil
+	}))
+	rec := e.do("DELETE", "/api/comments/"+cm.ID.String(), "", e.adm)
+	assert.Equal(t, 404, rec.Code)
+	assert.Equal(t, "comment_not_found", errCode(t, rec))
+}

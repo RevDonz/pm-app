@@ -15,10 +15,13 @@ RETURNING created_at;
 -- name: ListNotifications :many
 -- Own rows only; rows of deleted items or of projects the user can no longer view are hidden.
 SELECT n.id, n.item_id, w.number AS item_number, w.title AS item_title, p.key AS project_key,
-       n.kind, n.actor_label, n.data, n.created_at, n.read_at
+       n.kind, n.actor_label, n.data, n.created_at, n.read_at,
+       COALESCE(left(c.body_text, 200), '')::text AS excerpt
 FROM notifications n
 JOIN work_items w ON w.id = n.item_id AND w.deleted_at IS NULL
 JOIN projects p ON p.id = w.project_id
+LEFT JOIN comments c ON c.id = CASE WHEN n.data->>'comment_id' ~ '^[0-9a-f-]{36}$' THEN (n.data->>'comment_id')::uuid END
+                    AND c.deleted_at IS NULL
 WHERE n.user_id = sqlc.arg(user_id)
   AND (NOT p.is_private OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = n.user_id))
   AND (NOT sqlc.arg(unread_only)::boolean OR n.read_at IS NULL)

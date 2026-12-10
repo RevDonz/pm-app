@@ -50,9 +50,11 @@ func New(pub UserPublisher, renderer *mail.Renderer, baseURL string) *Service {
 	return &Service{pub: pub, renderer: renderer, baseURL: strings.TrimRight(baseURL, "/")}
 }
 
-// Input describes one notification fan-out. Data is stored as JSON; for the
-// comment kinds an "excerpt" string in Data becomes the email body text.
+// Input describes one notification fan-out. Data is stored as JSON. Excerpt is
+// only the email body text and the live frame's excerpt: it is never stored,
+// so a deleted or edited comment is not served from old notifications.
 type Input struct {
+	Excerpt string
 	UserIDs []uuid.UUID
 	ItemID  uuid.UUID
 	Kind    string
@@ -72,6 +74,9 @@ type Notification struct {
 	Data       json.RawMessage `json:"data"`
 	CreatedAt  time.Time       `json:"created_at"`
 	ReadAt     *time.Time      `json:"read_at"`
+	// Excerpt is the current start of the comment behind the notification; nil
+	// when there is none or the comment was deleted.
+	Excerpt *string `json:"excerpt"`
 }
 
 type frame struct {
@@ -125,6 +130,10 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, in Input) error {
 	}
 	itemKey := fmt.Sprintf("%s-%d", item.ProjectKey, item.Number)
 	summary, text := s.summary(in, itemKey, raw)
+	var liveExcerpt *string
+	if in.Excerpt != "" {
+		liveExcerpt = &in.Excerpt
+	}
 	link := fmt.Sprintf("%s/p/%s?item=%s", s.baseURL, url.PathEscape(item.ProjectKey), url.QueryEscape(itemKey))
 
 	var frames []struct {
@@ -156,7 +165,7 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, in Input) error {
 			frame frame
 		}{u.ID, frame{Type: "notification", Notification: Notification{
 			ID: id, ItemID: item.ID, ItemKey: itemKey, ItemTitle: item.Title, ProjectKey: item.ProjectKey,
-			Kind: in.Kind, ActorLabel: label, Data: raw, CreatedAt: created.Time,
+			Kind: in.Kind, ActorLabel: label, Data: raw, CreatedAt: created.Time, Excerpt: liveExcerpt,
 		}}})
 	}
 	if s.pub != nil && len(frames) > 0 {
@@ -176,9 +185,8 @@ func (s *Service) summary(in Input, itemKey string, raw json.RawMessage) (summar
 		who = "Seseorang"
 	}
 	var d struct {
-		Excerpt string `json:"excerpt"`
-		From    string `json:"from"`
-		To      string `json:"to"`
+		From string `json:"from"`
+		To   string `json:"to"`
 	}
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &d) // non-object data just yields empty fields
@@ -187,11 +195,11 @@ func (s *Service) summary(in Input, itemKey string, raw json.RawMessage) (summar
 	case KindAssigned:
 		return fmt.Sprintf("%s menugaskan Anda di %s", who, itemKey), ""
 	case KindMentioned:
-		return fmt.Sprintf("%s menyebut Anda di %s", who, itemKey), d.Excerpt
+		return fmt.Sprintf("%s menyebut Anda di %s", who, itemKey), in.Excerpt
 	case KindCommented:
-		return fmt.Sprintf("%s berkomentar di %s", who, itemKey), d.Excerpt
+		return fmt.Sprintf("%s berkomentar di %s", who, itemKey), in.Excerpt
 	case KindRequesterReplied:
-		return fmt.Sprintf("%s (pemohon) membalas di %s", who, itemKey), d.Excerpt
+		return fmt.Sprintf("%s (pemohon) membalas di %s", who, itemKey), in.Excerpt
 	case KindStatusChanged:
 		if d.From != "" && d.To != "" {
 			return fmt.Sprintf("%s mengubah status %s dari %s ke %s", who, itemKey, d.From, d.To), ""

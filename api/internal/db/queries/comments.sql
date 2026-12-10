@@ -14,8 +14,9 @@ FROM comments c JOIN work_items w ON w.id = c.item_id
 WHERE c.id = $1 AND c.deleted_at IS NULL AND w.deleted_at IS NULL;
 
 -- name: LockComment :one
-SELECT id, item_id, kind, author_user_id, requester_name, body, body_text, to_requester, version, created_at, edited_at
-FROM comments WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
+SELECT c.id, c.item_id, c.kind, c.author_user_id, c.requester_name, c.body, c.body_text, c.to_requester, c.version, c.created_at, c.edited_at
+FROM comments c JOIN work_items w ON w.id = c.item_id AND w.deleted_at IS NULL
+WHERE c.id = $1 AND c.deleted_at IS NULL FOR UPDATE OF c;
 
 -- name: UpdateCommentBody :one
 UPDATE comments SET body = $2, body_text = $3, version = version + 1, edited_at = now()
@@ -27,3 +28,8 @@ UPDATE comments SET deleted_at = now(), version = version + 1 WHERE id = $1 RETU
 
 -- name: ListItemFollowerIDs :many
 SELECT user_id FROM work_item_followers WHERE item_id = $1 ORDER BY user_id;
+
+-- name: ListCommentMentionedUsers :many
+-- Users this comment already notified with kind 'mentioned' (any earlier version of the body).
+SELECT DISTINCT user_id FROM notifications
+WHERE kind = 'mentioned' AND data->>'comment_id' = sqlc.arg(comment_id)::text;

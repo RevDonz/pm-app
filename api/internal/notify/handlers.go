@@ -87,6 +87,10 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 			ID: n.ID, ItemID: n.ItemID, ItemKey: n.ProjectKey + "-" + strconv.Itoa(int(n.ItemNumber)), ItemTitle: n.ItemTitle,
 			ProjectKey: n.ProjectKey, Kind: n.Kind, ActorLabel: n.ActorLabel, Data: json.RawMessage(n.Data), CreatedAt: n.CreatedAt.Time,
 		}
+		if n.Excerpt != "" {
+			ex := n.Excerpt
+			out[i].Excerpt = &ex
+		}
 		if n.ReadAt.Valid {
 			t := n.ReadAt.Time
 			out[i].ReadAt = &t

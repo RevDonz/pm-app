@@ -118,10 +118,13 @@ func (q *Queries) ListActiveRecipients(ctx context.Context, userIds []uuid.UUID)
 
 const listNotifications = `-- name: ListNotifications :many
 SELECT n.id, n.item_id, w.number AS item_number, w.title AS item_title, p.key AS project_key,
-       n.kind, n.actor_label, n.data, n.created_at, n.read_at
+       n.kind, n.actor_label, n.data, n.created_at, n.read_at,
+       COALESCE(left(c.body_text, 200), '')::text AS excerpt
 FROM notifications n
 JOIN work_items w ON w.id = n.item_id AND w.deleted_at IS NULL
 JOIN projects p ON p.id = w.project_id
+LEFT JOIN comments c ON c.id = CASE WHEN n.data->>'comment_id' ~ '^[0-9a-f-]{36}$' THEN (n.data->>'comment_id')::uuid END
+                    AND c.deleted_at IS NULL
 WHERE n.user_id = $1
   AND (NOT p.is_private OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = n.user_id))
   AND (NOT $2::boolean OR n.read_at IS NULL)
@@ -148,6 +151,7 @@ type ListNotificationsRow struct {
 	Data       []byte             `json:"data"`
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 	ReadAt     pgtype.Timestamptz `json:"read_at"`
+	Excerpt    string             `json:"excerpt"`
 }
 
 // Own rows only; rows of deleted items or of projects the user can no longer view are hidden.
@@ -176,6 +180,7 @@ func (q *Queries) ListNotifications(ctx context.Context, arg ListNotificationsPa
 			&i.Data,
 			&i.CreatedAt,
 			&i.ReadAt,
+			&i.Excerpt,
 		); err != nil {
 			return nil, err
 		}
