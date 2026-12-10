@@ -1,11 +1,13 @@
 "use client";
 
+import { useSortable } from "@dnd-kit/sortable";
 import Link from "next/link";
 import { daysLeft, emailStatus, TYPE_LABEL } from "@/lib/board";
-import type { Item, Member, StatusCategory } from "@/lib/types";
+import type { Item, Member, Status, StatusCategory } from "@/lib/types";
 import { Avatar } from "@/components/ui/Avatar";
 import { Chip } from "@/components/ui/Chip";
 import { cn } from "@/components/ui/cn";
+import { MoveMenu } from "./MoveMenu";
 import { isTempItem } from "./useCreateItem";
 
 const MAX_AVATARS = 3;
@@ -37,17 +39,24 @@ export interface CardProps {
   /** Link to the detail panel (?item=KEY-N). */
   href: string;
   now: number;
+  /** Board order, for the "Pindahkan ke…" menu. */
+  statuses: Status[];
+  onMoveTo: (item: Item, status: Status) => void;
+  /** No dragging or moving: a resync is running or this card has a move in flight. */
+  locked: boolean;
 }
 
-/** A card on the board: a link to the detail panel, reachable and activatable by keyboard. */
-export function Card({ item, category, members, href, now }: CardProps) {
-  const temp = isTempItem(item);
+const cardClass = cn(
+  "flex flex-col gap-2 rounded-card border border-border bg-surface p-3 shadow-card",
+  "transition-colors duration-150 ease-out",
+);
+
+function CardBody({ item, category, members, now }: Pick<CardProps, "item" | "category" | "members" | "now">) {
   const req = item.requester;
   const awaiting = category === "awaiting_confirmation";
   const expires = awaiting ? req?.confirmation?.expires_at : undefined;
   const mail = awaiting ? emailStatus(req?.last_email?.status) : null;
-
-  const body = (
+  return (
     <>
       <span className="flex flex-wrap items-center gap-1">
         <Chip tone={item.type === "bug" ? "bug" : item.type === "feature" ? "feature" : "neutral"}>{TYPE_LABEL[item.type]}</Chip>
@@ -69,22 +78,58 @@ export function Card({ item, category, members, href, now }: CardProps) {
       </span>
     </>
   );
+}
 
-  const cls = cn(
-    "flex flex-col gap-2 rounded-card border border-border bg-surface p-3 shadow-card",
-    "transition-colors duration-150 ease-out",
+/** What follows the pointer while dragging (DragOverlay). Not interactive. */
+export function CardPreview(props: Pick<CardProps, "item" | "category" | "members" | "now">) {
+  return (
+    <div className={cn(cardClass, "rotate-2 cursor-grabbing border-accent shadow-lg ring-2 ring-accent/30")}>
+      <CardBody {...props} />
+    </div>
   );
+}
+
+/**
+ * A card on the board: a link to the detail panel, reachable and activatable by
+ * keyboard. Space lifts it (dnd-kit keyboard sensor), arrows move it, Space
+ * drops it; Enter still opens the panel. The link itself is the drag handle so
+ * its role stays "link".
+ */
+export function Card({ item, category, members, href, now, statuses, onMoveTo, locked }: CardProps) {
+  const temp = isTempItem(item);
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } = useSortable({
+    id: item.id,
+    disabled: temp || locked,
+  });
 
   return (
-    <li data-item-id={item.id}>
+    <li ref={setNodeRef} data-item-id={item.id} className={cn(isDragging && "opacity-40")}>
       {temp ? (
-        <div aria-busy="true" className={cn(cls, "opacity-70")}>
-          {body}
+        <div aria-busy="true" className={cn(cardClass, "opacity-70")}>
+          <CardBody item={item} category={category} members={members} now={now} />
         </div>
       ) : (
-        <Link href={href} scroll={false} className={cn(cls, "block space-y-2 hover:border-border-strong")}>
-          {body}
-        </Link>
+        <div className="relative rounded-card">
+          <Link
+            ref={setActivatorNodeRef}
+            href={href}
+            scroll={false}
+            draggable={false}
+            aria-roledescription={attributes["aria-roledescription"]}
+            aria-describedby={attributes["aria-describedby"]}
+            {...listeners}
+            className={cn(cardClass, "block space-y-2 hover:border-border-strong max-md:pr-14", "[-webkit-touch-callout:none] max-md:select-none")}
+          >
+            <CardBody item={item} category={category} members={members} now={now} />
+          </Link>
+          <MoveMenu
+            item={item}
+            statuses={statuses}
+            disabled={locked}
+            onSelect={(s) => onMoveTo(item, s)}
+            className="absolute right-1 top-1 md:hidden"
+          />
+        </div>
       )}
     </li>
   );

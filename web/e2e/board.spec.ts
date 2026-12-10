@@ -1,4 +1,5 @@
 import { expect, test as base, type Page } from "@playwright/test";
+import { cardIn, column, dragCard, loginState, WIDE } from "./helpers";
 
 const ADMIN = { email: "admin@e2e.test", password: "rahasia123" };
 const ORIGIN = "http://localhost:8780";
@@ -13,15 +14,7 @@ const test = base.extend({
 });
 
 test.beforeAll(async ({ browser }) => {
-  const ctx = await browser.newContext({ baseURL: "http://localhost:8780" });
-  const page = await ctx.newPage();
-  await page.goto("/login");
-  await page.getByLabel("Email").fill(ADMIN.email);
-  await page.getByLabel("Password").fill(ADMIN.password);
-  await page.getByRole("button", { name: "Masuk" }).click();
-  await expect(page.getByRole("heading", { name: "Navigasi utama" })).toBeVisible();
-  session = await ctx.storageState();
-  await ctx.close();
+  session = await loginState(browser, ADMIN);
 });
 
 /** A fresh project per test, so specs never depend on each other. */
@@ -131,4 +124,168 @@ test("an invalid requester email is reported and the text is kept", async ({ pag
 test("unknown project key shows not found", async ({ page }) => {
   await page.goto("/p/TIDAKADA");
   await expect(page.getByText("Proyek tidak ditemukan")).toBeVisible();
+});
+
+test("drag card to In Progress persists after reload", async ({ page }) => {
+  const key = await newProject(page);
+  await page.goto(`/p/${key}`);
+  const input = page.getByRole("combobox", { name: "Tambah task di To Do" });
+  await input.fill("Pindah lewat drag");
+  await input.press("Enter");
+  await expect(cardIn(page, "To Do", "Pindah lewat drag")).toBeVisible();
+
+  const moved = page.waitForResponse((r) => /\/api\/items\/[^/]+\/move$/.test(r.url()) && r.request().method() === "POST");
+  await dragCard(page, cardIn(page, "To Do", "Pindah lewat drag"), column(page, "In Progress"));
+  expect((await moved).status()).toBe(200);
+  await expect(cardIn(page, "In Progress", "Pindah lewat drag")).toBeVisible();
+  await expect(cardIn(page, "To Do", "Pindah lewat drag")).toHaveCount(0);
+
+  await page.reload();
+  await expect(cardIn(page, "In Progress", "Pindah lewat drag")).toBeVisible();
+  await expect(cardIn(page, "To Do", "Pindah lewat drag")).toHaveCount(0);
+});
+
+test("a click on a card still opens it (no accidental drag)", async ({ page }) => {
+  const key = await newProject(page);
+  await page.goto(`/p/${key}`);
+  const input = page.getByRole("combobox", { name: "Tambah task di To Do" });
+  await input.fill("Cuma diklik");
+  await input.press("Enter");
+  await cardIn(page, "To Do", "Cuma diklik").click();
+  await expect(page).toHaveURL(new RegExp(`item=${key}-1$`));
+  await expect(cardIn(page, "To Do", "Cuma diklik")).toBeVisible();
+});
+
+test("keyboard: space lifts, arrows move, space drops", async ({ page }) => {
+  const key = await newProject(page);
+  await page.goto(`/p/${key}`);
+  const input = page.getByRole("combobox", { name: "Tambah task di To Do" });
+  await input.fill("Dengan keyboard");
+  await input.press("Enter");
+  const card = cardIn(page, "To Do", "Dengan keyboard");
+  await expect(card).toBeVisible();
+
+  await card.focus();
+  const moved = page.waitForResponse((r) => /\/api\/items\/[^/]+\/move$/.test(r.url()) && r.request().method() === "POST");
+  await page.keyboard.press("Space");
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByText(/Dengan keyboard di kolom In Progress, posisi 1 dari 1/)).toBeAttached();
+  await page.keyboard.press("Space");
+  expect((await moved).status()).toBe(200);
+
+  await expect(cardIn(page, "In Progress", "Dengan keyboard")).toBeVisible();
+  await expect(page.getByText(/Dengan keyboard dijatuhkan di kolom In Progress/)).toBeAttached();
+  // Focus returns to the card in its new column, so the keyboard user keeps their place.
+  await expect(cardIn(page, "In Progress", "Dengan keyboard")).toBeFocused();
+  await page.reload();
+  await expect(cardIn(page, "In Progress", "Dengan keyboard")).toBeVisible();
+});
+
+test("keyboard: Escape cancels a lifted card", async ({ page }) => {
+  const key = await newProject(page);
+  await page.goto(`/p/${key}`);
+  const input = page.getByRole("combobox", { name: "Tambah task di To Do" });
+  await input.fill("Batal angkat");
+  await input.press("Enter");
+  const card = cardIn(page, "To Do", "Batal angkat");
+  await card.focus();
+  await page.keyboard.press("Space");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Escape");
+  await expect(page.getByText(/Pemindahan .*Batal angkat dibatalkan/)).toBeAttached();
+  await expect(card).toBeVisible();
+  await expect(cardIn(page, "In Progress", "Batal angkat")).toHaveCount(0);
+});
+
+test("a move the server refuses rolls back and says why", async ({ page }) => {
+  await page.setViewportSize(WIDE); // Menunggu Konfirmasi must be on screen to drop on it
+  const key = await newProject(page);
+  await page.goto(`/p/${key}`);
+  const input = page.getByRole("combobox", { name: "Tambah task di To Do" });
+  await input.fill("Tanpa pemohon");
+  await input.press("Enter");
+  await expect(cardIn(page, "To Do", "Tanpa pemohon")).toBeVisible();
+
+  // No requester email, so Menunggu Konfirmasi is refused (422 requester_required).
+  await dragCard(page, cardIn(page, "To Do", "Tanpa pemohon"), column(page, "Menunggu Konfirmasi"));
+  await expect(page.getByRole("alert").filter({ hasText: "email pemohon" })).toBeVisible();
+  await expect(cardIn(page, "To Do", "Tanpa pemohon")).toBeVisible();
+  await expect(cardIn(page, "Menunggu Konfirmasi", "Tanpa pemohon")).toHaveCount(0);
+});
+
+test.describe("phone", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("board shows one column at a time with tabs; the move menu changes a card's column", async ({ page }) => {
+    const key = await newProject(page);
+    await page.goto(`/p/${key}?view=board`);
+
+    const tabs = page.getByRole("tablist", { name: "Kolom papan" });
+    await expect(tabs).toBeVisible();
+    await expect(tabs.getByRole("tab", { name: /To Do/ })).toHaveAttribute("aria-selected", "true");
+    // One column on screen; tap targets are at least 44px.
+    await expect(page.getByRole("region")).toHaveCount(1);
+    for (const tab of await tabs.getByRole("tab").all()) expect((await tab.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+
+    const input = page.getByRole("combobox", { name: "Tambah task di To Do" });
+    await input.fill("Kartu ponsel");
+    await input.press("Enter");
+    await expect(page.getByRole("link", { name: /Kartu ponsel/ })).toBeVisible();
+    await expect(tabs.getByRole("tab", { name: /To Do.*1/ })).toBeVisible();
+
+    const menu = page.getByRole("button", { name: /Pindahkan .* ke…/ });
+    expect((await menu.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect((await menu.boundingBox())!.width).toBeGreaterThanOrEqual(44);
+    await menu.click();
+    await page.getByRole("menuitem", { name: /In Progress/ }).click();
+    await expect(page.getByRole("link", { name: /Kartu ponsel/ })).toHaveCount(0);
+    await expect(tabs.getByRole("tab", { name: /In Progress.*1/ })).toBeVisible();
+    await tabs.getByRole("tab", { name: /In Progress/ }).click();
+    await expect(page.getByRole("link", { name: /Kartu ponsel/ })).toBeVisible();
+  });
+
+  test("swiping the board moves to the next column", async ({ page }) => {
+    const key = await newProject(page);
+    await page.goto(`/p/${key}?view=board`);
+    const tabs = page.getByRole("tablist", { name: "Kolom papan" });
+    await expect(tabs.getByRole("tab", { name: /To Do/ })).toHaveAttribute("aria-selected", "true");
+
+    const panel = page.getByRole("tabpanel");
+    const swipe = async (dx: number) =>
+      panel.evaluate(async (el, d) => {
+        const r = el.getBoundingClientRect();
+        const x = r.left + r.width / 2;
+        const y = r.top + 60;
+        const mk = (type: string, cx: number) =>
+          new TouchEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            touches: type === "touchend" ? [] : [new Touch({ identifier: 1, target: el, clientX: cx, clientY: y })],
+            changedTouches: [new Touch({ identifier: 1, target: el, clientX: cx, clientY: y })],
+          });
+        el.dispatchEvent(mk("touchstart", x));
+        el.dispatchEvent(mk("touchmove", x + d / 2));
+        el.dispatchEvent(mk("touchend", x + d));
+      }, dx);
+
+    await swipe(-120);
+    await expect(tabs.getByRole("tab", { name: /In Progress/ })).toHaveAttribute("aria-selected", "true");
+    await swipe(120);
+    await expect(tabs.getByRole("tab", { name: /To Do/ })).toHaveAttribute("aria-selected", "true");
+    await swipe(20); // too short: stays
+    await expect(tabs.getByRole("tab", { name: /To Do/ })).toHaveAttribute("aria-selected", "true");
+  });
+
+  test("the list is the default on a phone and its move menu works", async ({ page }) => {
+    const key = await newProject(page);
+    await page.goto(`/p/${key}`);
+    const input = page.getByRole("combobox", { name: "Tambah task" });
+    await input.fill("Baris ponsel");
+    await input.press("Enter");
+    const row = page.getByRole("row", { name: /Baris ponsel/ });
+    await expect(row).toContainText("To Do");
+    await row.getByRole("button", { name: /Pindahkan .* ke…/ }).click();
+    await page.getByRole("menuitem", { name: /In Progress/ }).click();
+    await expect(row).toContainText("In Progress");
+  });
 });

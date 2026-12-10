@@ -1,0 +1,59 @@
+"use client";
+
+import * as Menu from "@radix-ui/react-dropdown-menu";
+import { ArrowRightLeft } from "lucide-react";
+import { categoryEmoji } from "@/lib/board";
+import type { Item, Status } from "@/lib/types";
+import { cn } from "@/components/ui/cn";
+
+export interface MoveMenuProps {
+  item: Item;
+  /** In board order. */
+  statuses: Status[];
+  disabled?: boolean;
+  onSelect: (status: Status) => void;
+  className?: string;
+}
+
+/**
+ * "Pindahkan ke…": moving a card without dragging (touch screens, or anyone who
+ * prefers a menu). It goes through the same interceptor and move path as a drop.
+ */
+export function MoveMenu({ item, statuses, disabled, onSelect, className }: MoveMenuProps) {
+  return (
+    <Menu.Root>
+      <Menu.Trigger
+        disabled={disabled}
+        aria-label={`Pindahkan ${item.key} ke…`}
+        className={cn(
+          "inline-flex size-11 items-center justify-center rounded-control text-muted transition-colors duration-150 ease-out",
+          "hover:bg-bg hover:text-text disabled:opacity-50 md:size-9",
+          className,
+        )}
+      >
+        <ArrowRightLeft aria-hidden className="size-4" />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Content align="end" sideOffset={4} className="z-[60] min-w-52 rounded-card border border-border bg-surface p-1 shadow-card">
+          <Menu.Label className="px-3 py-1 text-xs font-semibold uppercase tracking-wide text-muted">Pindahkan ke…</Menu.Label>
+          {statuses.map((s) => {
+            const here = s.id === item.status_id;
+            return (
+              <Menu.Item
+                key={s.id}
+                disabled={here}
+                onSelect={() => onSelect(s)}
+                aria-current={here || undefined}
+                className="flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-3 text-sm outline-none data-[disabled]:cursor-default data-[disabled]:text-muted data-[highlighted]:bg-bg md:min-h-9"
+              >
+                <span aria-hidden>{categoryEmoji(s.category)}</span>
+                <span className="flex-1">{s.name}</span>
+                {here && <span className="text-xs text-muted">sekarang</span>}
+              </Menu.Item>
+            );
+          })}
+        </Menu.Content>
+      </Menu.Portal>
+    </Menu.Root>
+  );
+}

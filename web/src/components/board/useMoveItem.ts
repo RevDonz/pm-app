@@ -1,0 +1,111 @@
+"use client";
+
+import { useCallback, useRef, useState } from "react";
+import { ApiError, apiFetch, newMutationId } from "@/lib/api";
+import { compareItems } from "@/lib/board";
+import { celebrateIfAllowed } from "@/lib/confetti";
+import { between } from "@/lib/rank";
+import type { ProjectSync } from "@/lib/sync/ProjectSync";
+import type { Item, Project, Status } from "@/lib/types";
+import { isTempItem } from "./useCreateItem";
+
+/** Extra fields of POST /api/items/{id}/move that a dialog can collect (Task 19b). */
+export interface MoveExtras {
+  completion_note?: string;
+  close_without_confirmation_reason?: string;
+  notify_requester?: boolean;
+}
+
+/** Runs before a move is sent. `null` cancels it. */
+export type DropInterceptor = (item: Item, toStatus: Status) => Promise<MoveExtras | null>;
+
+export const defaultInterceptor: DropInterceptor = async () => ({});
+
+export interface MoveItem {
+  /**
+   * Moves a card to `toStatusId`. `index` is its place in the target column
+   * without the card itself (null = the end).
+   */
+  move(itemId: string, toStatusId: string, index: number | null): Promise<void>;
+  /** Cards with a move in flight (or waiting on the interceptor). */
+  pending: ReadonlySet<string>;
+  /** Message of the last failed move, for an inline alert. */
+  error: string | null;
+  clearError(): void;
+}
+
+/**
+ * Optimistic move, modelled on useCreateItem: applyOptimistic(cmid) → POST with
+ * the same mutation id → confirm(cmid, {item}) with the response DTO, or
+ * rollback on error. The response is the truth: a move to Done on a card with
+ * a requester comes back in "Menunggu Konfirmasi".
+ */
+export function useMoveItem(project: Project, sync: ProjectSync, interceptor: DropInterceptor = defaultInterceptor): MoveItem {
+  void project; // the id travels in the path; kept so callers read like useCreateItem(project, sync)
+  const inflight = useRef(new Set<string>());
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+  const [error, setError] = useState<string | null>(null);
+
+  const release = useCallback((id: string) => {
+    inflight.current.delete(id);
+    setPending(new Set(inflight.current));
+  }, []);
+
+  const move = useCallback(
+    async (itemId: string, toStatusId: string, index: number | null) => {
+      const first = sync.getState();
+      const item = first.items.get(itemId);
+      const to = first.statuses.find((s) => s.id === toStatusId);
+      if (!item || !to || isTempItem(item) || first.resyncing || inflight.current.has(itemId)) return;
+
+      inflight.current.add(itemId);
+      setPending(new Set(inflight.current));
+      setError(null);
+      try {
+        const extras = await interceptor(item, to);
+        if (!extras) return;
+
+        // Neighbours are read after the interceptor: a dialog can take a while.
+        const st = sync.getState();
+        const cur = st.items.get(itemId);
+        if (!cur || st.resyncing) return;
+        const col = [...st.items.values()]
+          .filter((i) => i.status_id === toStatusId && i.id !== itemId && !isTempItem(i))
+          .sort(compareItems);
+        const at = index === null ? col.length : Math.max(0, Math.min(index, col.length));
+        let sortKey: string | undefined;
+        try {
+          sortKey = between(col[at - 1]?.sort_key, col[at]?.sort_key);
+        } catch {
+          sortKey = undefined; // malformed neighbour key: let the server place the card
+        }
+
+        const cmid = newMutationId();
+        sync.applyOptimistic(cmid, (s) => {
+          const c = s.items.get(itemId);
+          if (!c) return s;
+          return { ...s, items: new Map(s.items).set(itemId, { ...c, status_id: toStatusId, sort_key: sortKey ?? c.sort_key }) };
+        });
+        try {
+          const dto = await apiFetch<Item>(`/api/items/${encodeURIComponent(itemId)}/move`, {
+            method: "POST",
+            mutationId: cmid,
+            json: { status_id: toStatusId, sort_key: sortKey, ...extras },
+          });
+          sync.confirm(cmid, { item: dto });
+          const landed = sync.getState().statuses.find((s) => s.id === dto.status_id);
+          if (landed?.category === "done" && cur.status_id !== dto.status_id) celebrateIfAllowed();
+        } catch (err) {
+          sync.rollback(cmid);
+          setError(err instanceof ApiError ? err.message : "Gagal memindahkan task");
+        }
+      } finally {
+        release(itemId);
+      }
+    },
+    [interceptor, release, sync],
+  );
+
+  const clearError = useCallback(() => setError(null), []);
+  return { move, pending, error, clearError };
+}

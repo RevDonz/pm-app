@@ -1,25 +1,85 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
-import { compareItems, sortedStatuses } from "@/lib/board";
-import type { Item, Member, Status } from "@/lib/types";
+import {
+  closestCorners,
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  MouseSensor,
+  pointerWithin,
+  TouchSensor,
+  useSensor,
+  useSensors,
+  type Announcements,
+  type CollisionDetection,
+  type DragEndEvent,
+  type DragMoveEvent,
+  type DragStartEvent,
+  type ScreenReaderInstructions,
+} from "@dnd-kit/core";
+import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
+import { X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { categoryEmoji, compareItems, sortedStatuses } from "@/lib/board";
+import { COLUMN_DROP_PREFIX, dropTarget, type DropTarget } from "@/lib/dnd";
+import type { ProjectSync } from "@/lib/sync/ProjectSync";
+import type { Item, Member, Project, Status } from "@/lib/types";
+import { useMediaQuery } from "@/lib/useMediaQuery";
 import { useNow } from "@/lib/useNow";
+import { cn } from "@/components/ui/cn";
+import { CardPreview } from "./Card";
 import { Column } from "./Column";
 import { useNewTaskHotkey } from "./QuickAdd";
+import { isTempItem } from "./useCreateItem";
+import { defaultInterceptor, useMoveItem, type DropInterceptor } from "./useMoveItem";
 
 export interface BoardProps {
+  project: Project;
+  sync: ProjectSync;
   statuses: Status[];
   items: Map<string, Item>;
   members: Member[];
   hrefFor: (item: Item) => string;
   onQuickAdd: (text: string, statusId: string) => Promise<string | null>;
   quickAddDisabled: boolean;
+  /** A reload is in flight: the board is not live, so nothing can be moved. */
+  resyncing?: boolean;
+  /** Runs before a move is sent; `null` cancels it. Default: no extras (server defaults apply). */
+  dropInterceptor?: DropInterceptor;
 }
 
 export const EMPTY_PROJECT_TEXT = "Belum ada task. Ketik judul lalu Enter untuk mulai ✨";
 
-export function Board({ statuses, items, members, hrefFor, onQuickAdd, quickAddDisabled }: BoardProps) {
+const SCREEN_READER_INSTRUCTIONS: ScreenReaderInstructions = {
+  draggable:
+    "Untuk memindahkan task, tekan spasi. Lalu pakai tombol panah untuk memilih posisi atau kolom, spasi untuk menjatuhkan, atau Escape untuk membatalkan. Tekan Enter untuk membuka detail.",
+};
+
+// Pointer position first (mouse and touch), where a card under the pointer beats
+// its column. The keyboard has no pointer, so it takes the nearest corner.
+const collide: CollisionDetection = (args) => {
+  const hits = pointerWithin(args);
+  if (hits.length === 0) return closestCorners(args);
+  const cards = hits.filter((c) => !String(c.id).startsWith(COLUMN_DROP_PREFIX));
+  return cards.length ? cards : hits;
+};
+
+const SWIPE_MIN_PX = 60;
+
+export function Board({
+  project,
+  sync,
+  statuses,
+  items,
+  members,
+  hrefFor,
+  onQuickAdd,
+  quickAddDisabled,
+  resyncing = false,
+  dropInterceptor = defaultInterceptor,
+}: BoardProps) {
   const now = useNow();
+  const narrow = useMediaQuery("(max-width: 767px)");
   const ordered = useMemo(() => sortedStatuses(statuses), [statuses]);
   const memberMap = useMemo(() => new Map(members.map((m) => [m.id, m])), [members]);
   const byStatus = useMemo(() => {
@@ -40,37 +100,259 @@ export function Board({ statuses, items, members, hrefFor, onQuickAdd, quickAddD
   useNewTaskHotkey(() => (firstUnstarted ? (inputs.current.get(firstUnstarted.id) ?? null) : null));
 
   const projectEmpty = items.size === 0;
+  const { move, pending, error, clearError } = useMoveItem(project, sync, dropInterceptor);
+
+  // --- drag and drop ---------------------------------------------------------
+  const sensors = useSensors(
+    // A few pixels of travel before a drag starts, so a plain click still opens the card.
+    useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
+    // Touch: press and hold 250 ms; scrolling and swiping stay free before that.
+    useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 8 } }),
+    // Space lifts (Enter must keep opening the card), arrows move, Space drops, Escape cancels.
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+      keyboardCodes: { start: ["Space"], cancel: ["Escape"], end: ["Space", "Enter"] },
+    }),
+  );
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [target, setTarget] = useState<DropTarget | null>(null);
+  const dragging = useRef(false);
+
+  const columns = useMemo(() => {
+    const m = new Map<string, string[]>();
+    for (const s of ordered) m.set(s.id, (byStatus.get(s.id) ?? []).filter((i) => !isTempItem(i)).map((i) => i.id));
+    return m;
+  }, [ordered, byStatus]);
+  const statusOf = useCallback((id: string) => items.get(id)?.status_id, [items]);
+
+  const targetFrom = useCallback(
+    (e: Pick<DragMoveEvent, "active" | "over">): DropTarget | null => {
+      if (!e.over) return null;
+      const a = e.active.rect.current.translated;
+      const below = a ? a.top + a.height / 2 > e.over.rect.top + e.over.rect.height / 2 : false;
+      return dropTarget({ activeId: String(e.active.id), overId: String(e.over.id), below, columns, statusOf });
+    },
+    [columns, statusOf],
+  );
+
+  const focusCard = useCallback((id: string) => {
+    // The card may re-mount in its new column; look once the move has rendered.
+    setTimeout(() => document.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"] a`)?.focus({ preventScroll: false }), 60);
+  }, []);
+
+  const moveTo = useCallback((item: Item, status: Status) => void move(item.id, status.id, null), [move]);
+  const locked = resyncing;
+
+  const where = useCallback(
+    (t: DropTarget | null) => {
+      if (!t) return null;
+      const st = ordered.find((s) => s.id === t.statusId);
+      const total = (columns.get(t.statusId) ?? []).filter((id) => id !== activeId).length + 1;
+      return st ? `kolom ${st.name}, posisi ${t.index + 1} dari ${total}` : null;
+    },
+    [activeId, columns, ordered],
+  );
+  const label = useCallback((id: string | number) => {
+    const it = items.get(String(id));
+    return it ? `${it.key} ${it.title}` : "task";
+  }, [items]);
+
+  const announcements: Announcements = useMemo(
+    () => ({
+      onDragStart: ({ active }) => `Mengangkat ${label(active.id)}.`,
+      onDragOver: (e) => {
+        const w = where(targetFrom(e));
+        return w ? `${label(e.active.id)} di ${w}.` : undefined;
+      },
+      onDragEnd: (e) => {
+        const w = where(targetFrom(e));
+        return w ? `${label(e.active.id)} dijatuhkan di ${w}.` : `${label(e.active.id)} dikembalikan ke tempat semula.`;
+      },
+      onDragCancel: ({ active }) => `Pemindahan ${label(active.id)} dibatalkan.`,
+    }),
+    [label, targetFrom, where],
+  );
+
+  function onDragStart(e: DragStartEvent) {
+    dragging.current = true;
+    setActiveId(String(e.active.id));
+  }
+  function onDragMove(e: DragMoveEvent) {
+    const t = targetFrom(e);
+    setTarget((cur) => (cur?.statusId === t?.statusId && cur?.index === t?.index ? cur : t));
+  }
+  function finish() {
+    setActiveId(null);
+    setTarget(null);
+    setTimeout(() => (dragging.current = false), 0); // a touch drag ends with a touchend that must not swipe
+  }
+  function onDragEnd(e: DragEndEvent) {
+    const t = targetFrom(e);
+    const id = String(e.active.id);
+    const from = items.get(id);
+    finish();
+    if (!t || !from) return;
+    const here = columns.get(from.status_id)?.indexOf(id) ?? -1;
+    if (t.statusId === from.status_id && t.index === here) {
+      focusCard(id);
+      return;
+    }
+    void move(id, t.statusId, t.index).then(() => focusCard(id));
+  }
+
+  const activeItem = activeId ? items.get(activeId) : undefined;
+  const activeCategory = activeItem ? ordered.find((s) => s.id === activeItem.status_id)?.category : undefined;
+
+  // --- mobile: one column at a time -----------------------------------------
+  const [picked, setPicked] = useState<string | null>(null);
+  const current = ordered.find((s) => s.id === picked) ?? firstUnstarted ?? ordered[0];
+  const swipe = useRef<{ x: number; y: number } | null>(null);
+  const tabs = useRef(new Map<string, HTMLButtonElement>());
+  useEffect(() => {
+    if (narrow && current) tabs.current.get(current.id)?.scrollIntoView?.({ inline: "center", block: "nearest" });
+  }, [narrow, current]);
+
+  function step(by: number, focus = false) {
+    const i = ordered.findIndex((s) => s.id === current?.id);
+    const next = ordered[i + by];
+    if (!next) return;
+    setPicked(next.id);
+    if (focus) tabs.current.get(next.id)?.focus();
+  }
+
+  const renderColumn = (s: Status, mobile: boolean) => {
+    const collapsible = s.category === "cancelled" && !mobile;
+    return (
+      <Column
+        key={s.id}
+        status={s}
+        items={byStatus.get(s.id) ?? []}
+        members={members}
+        memberMap={memberMap}
+        now={now}
+        hrefFor={hrefFor}
+        onQuickAdd={onQuickAdd}
+        quickAddDisabled={quickAddDisabled}
+        quickAddRef={(el) => {
+          if (el) inputs.current.set(s.id, el);
+          else inputs.current.delete(s.id);
+        }}
+        collapsed={collapsible && !open[s.id]}
+        onToggle={collapsible ? () => setOpen((o) => ({ ...o, [s.id]: !o[s.id] })) : undefined}
+        statuses={ordered}
+        onMoveTo={moveTo}
+        locked={locked}
+        pending={pending}
+        activeId={activeId}
+        dropIndex={target?.statusId === s.id ? target.index : null}
+        fullWidth={mobile}
+      />
+    );
+  };
 
   return (
     <div className="flex flex-col gap-3">
       {projectEmpty && (
         <p className="rounded-card border border-dashed border-border-strong bg-surface px-4 py-3 text-base text-text">{EMPTY_PROJECT_TEXT}</p>
       )}
-      <div className="flex items-start gap-3 overflow-x-auto pb-4">
-        {ordered.map((s) => {
-          const collapsible = s.category === "cancelled";
-          const collapsed = collapsible && !open[s.id];
-          return (
-            <Column
-              key={s.id}
-              status={s}
-              items={byStatus.get(s.id) ?? []}
-              members={members}
-              memberMap={memberMap}
-              now={now}
-              hrefFor={hrefFor}
-              onQuickAdd={onQuickAdd}
-              quickAddDisabled={quickAddDisabled}
-              quickAddRef={(el) => {
-                if (el) inputs.current.set(s.id, el);
-                else inputs.current.delete(s.id);
+      {error && (
+        <p role="alert" className="flex items-start gap-2 rounded-control bg-danger-bg py-1 pl-3 pr-1 text-sm font-semibold text-danger">
+          <span className="min-w-0 flex-1 py-2">{error}</span>
+          <button
+            type="button"
+            aria-label="Tutup pesan"
+            onClick={clearError}
+            className="inline-flex size-11 shrink-0 items-center justify-center rounded-control hover:bg-danger/10 md:size-9"
+          >
+            <X aria-hidden className="size-4" />
+          </button>
+        </p>
+      )}
+      <DndContext
+        sensors={sensors}
+        collisionDetection={collide}
+        accessibility={{ announcements, screenReaderInstructions: SCREEN_READER_INSTRUCTIONS }}
+        onDragStart={onDragStart}
+        onDragMove={onDragMove}
+        onDragEnd={onDragEnd}
+        onDragCancel={finish}
+      >
+        {narrow && current ? (
+          <div className="flex flex-col gap-2">
+            <div
+              role="tablist"
+              aria-label="Kolom papan"
+              className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1"
+              onKeyDown={(e) => {
+                if (e.key === "ArrowRight") {
+                  e.preventDefault();
+                  step(1, true);
+                } else if (e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  step(-1, true);
+                }
               }}
-              collapsed={collapsed}
-              onToggle={collapsible ? () => setOpen((o) => ({ ...o, [s.id]: !o[s.id] })) : undefined}
-            />
-          );
-        })}
-      </div>
+            >
+              {ordered.map((s) => {
+                const selected = s.id === current.id;
+                const count = (byStatus.get(s.id) ?? []).length;
+                return (
+                  <button
+                    key={s.id}
+                    ref={(el) => {
+                      if (el) tabs.current.set(s.id, el);
+                      else tabs.current.delete(s.id);
+                    }}
+                    type="button"
+                    role="tab"
+                    id={`tab-${s.id}`}
+                    aria-selected={selected}
+                    aria-controls="board-panel"
+                    tabIndex={selected ? 0 : -1}
+                    onClick={() => setPicked(s.id)}
+                    className={cn(
+                      "flex min-h-11 shrink-0 items-center gap-1.5 rounded-control border px-3 text-sm font-semibold transition-colors duration-150 ease-out",
+                      selected ? "border-accent bg-accent/15 text-accent-text" : "border-border bg-surface text-muted hover:text-text",
+                    )}
+                  >
+                    <span aria-hidden>{categoryEmoji(s.category)}</span>
+                    <span className="whitespace-nowrap">{s.name}</span>
+                    <span className="rounded-chip bg-bg px-2 text-xs leading-5">
+                      {count}
+                      <span className="sr-only"> task</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <div
+              role="tabpanel"
+              id="board-panel"
+              aria-labelledby={`tab-${current.id}`}
+              onTouchStart={(e) => {
+                const t = e.touches[0];
+                swipe.current = e.touches.length === 1 ? { x: t.clientX, y: t.clientY } : null;
+              }}
+              onTouchEnd={(e) => {
+                const from = swipe.current;
+                swipe.current = null;
+                if (!from || dragging.current) return;
+                const t = e.changedTouches[0];
+                const dx = t.clientX - from.x;
+                if (Math.abs(dx) >= SWIPE_MIN_PX && Math.abs(dx) > 1.5 * Math.abs(t.clientY - from.y)) step(dx < 0 ? 1 : -1);
+              }}
+              onTouchCancel={() => (swipe.current = null)}
+            >
+              {renderColumn(current, true)}
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-start gap-3 overflow-x-auto pb-4">{ordered.map((s) => renderColumn(s, false))}</div>
+        )}
+        <DragOverlay dropAnimation={null}>
+          {activeItem && activeCategory ? <CardPreview item={activeItem} category={activeCategory} members={memberMap} now={now} /> : null}
+        </DragOverlay>
+      </DndContext>
     </div>
   );
 }

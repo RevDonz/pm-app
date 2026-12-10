@@ -47,13 +47,14 @@ e2e-reset:
 e2e: e2e-reset
 	@if ss -ltn | grep -q ':8781 '; then \
 		echo "ERROR: port 8781 is already in use (is 'make api' running?). Stop it and retry." >&2; exit 1; fi
-	@set -e; \
+	@set -e; ROOT=$$PWD; \
 	cd api && go build -o ../.e2e-api ./cmd/api && cd ..; \
-	$(E2E_API_ENV) ./.e2e-api serve > .e2e-api.log 2>&1 & API_PID=$$!; \
-	trap 'kill $$API_PID 2>/dev/null; rm -f .e2e-api' EXIT INT TERM; \
+	rm -f .e2e-api.pid .e2e-api.stop; \
+	$(E2E_API_ENV) ./scripts/e2e-api.sh ./.e2e-api .e2e-api.pid .e2e-api.stop > .e2e-api.log 2>&1 & SUP_PID=$$!; \
+	trap 'cd "$$ROOT"; touch .e2e-api.stop; kill $$SUP_PID 2>/dev/null || true; wait $$SUP_PID 2>/dev/null || true; rm -f .e2e-api .e2e-api.pid .e2e-api.stop' EXIT INT TERM; \
 	for i in $$(seq 1 60); do \
 		curl -fsS http://localhost:8780/api/healthz >/dev/null 2>&1 && break; \
-		kill -0 $$API_PID 2>/dev/null || { echo "api exited early:"; cat .e2e-api.log; exit 1; }; \
+		kill -0 $$SUP_PID 2>/dev/null || { echo "api supervisor exited early:"; cat .e2e-api.log; exit 1; }; \
 		sleep 1; \
 	done; \
 	curl -fsS http://localhost:8780/api/healthz >/dev/null || { echo "api not healthy via :8780"; cat .e2e-api.log; exit 1; }; \

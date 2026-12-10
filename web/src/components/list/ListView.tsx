@@ -1,13 +1,16 @@
 "use client";
 
-import { ArrowDown, ArrowUp } from "lucide-react";
+import { ArrowDown, ArrowUp, X } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useRef, useState } from "react";
 import { compareItems, formatDueDate, PRIORITY_LABEL, PRIORITY_RANK, sortedStatuses, TYPE_LABEL } from "@/lib/board";
-import type { Item, Member, Status } from "@/lib/types";
+import type { ProjectSync } from "@/lib/sync/ProjectSync";
+import type { Item, Member, Project, Status } from "@/lib/types";
 import { AssigneeAvatars } from "@/components/board/Card";
 import { QuickAdd, useNewTaskHotkey } from "@/components/board/QuickAdd";
+import { MoveMenu } from "@/components/board/MoveMenu";
 import { isTempItem } from "@/components/board/useCreateItem";
+import { defaultInterceptor, useMoveItem, type DropInterceptor } from "@/components/board/useMoveItem";
 import { EMPTY_PROJECT_TEXT } from "@/components/board/Board";
 import { Chip } from "@/components/ui/Chip";
 import { cn } from "@/components/ui/cn";
@@ -25,15 +28,32 @@ const COLUMNS: { key: SortKey; label: string }[] = [
 ];
 
 export interface ListViewProps {
+  project: Project;
+  sync: ProjectSync;
   statuses: Status[];
   items: Map<string, Item>;
   members: Member[];
   hrefFor: (item: Item) => string;
   onQuickAdd: (text: string, statusId: string | null) => Promise<string | null>;
   quickAddDisabled: boolean;
+  /** A reload is in flight: nothing can be moved. */
+  resyncing?: boolean;
+  dropInterceptor?: DropInterceptor;
 }
 
-export function ListView({ statuses, items, members, hrefFor, onQuickAdd, quickAddDisabled }: ListViewProps) {
+export function ListView({
+  project,
+  sync,
+  statuses,
+  items,
+  members,
+  hrefFor,
+  onQuickAdd,
+  quickAddDisabled,
+  resyncing = false,
+  dropInterceptor = defaultInterceptor,
+}: ListViewProps) {
+  const { move, pending, error, clearError } = useMoveItem(project, sync, dropInterceptor);
   const [sort, setSort] = useState<{ key: SortKey; dir: Dir } | null>(null);
   const ordered = useMemo(() => sortedStatuses(statuses), [statuses]);
   const statusOf = useMemo(() => new Map(ordered.map((s, i) => [s.id, { s, i }])), [ordered]);
@@ -89,11 +109,25 @@ export function ListView({ statuses, items, members, hrefFor, onQuickAdd, quickA
         {target && <p className="mt-1 text-xs text-muted">Masuk ke {target.name}. Token: !bug !fitur @nama #tinggi req:email</p>}
       </div>
 
+      {error && (
+        <p role="alert" className="flex items-start gap-2 rounded-control bg-danger-bg py-1 pl-3 pr-1 text-sm font-semibold text-danger">
+          <span className="min-w-0 flex-1 py-2">{error}</span>
+          <button
+            type="button"
+            aria-label="Tutup pesan"
+            onClick={clearError}
+            className="inline-flex size-11 shrink-0 items-center justify-center rounded-control hover:bg-danger/10 md:size-9"
+          >
+            <X aria-hidden className="size-4" />
+          </button>
+        </p>
+      )}
+
       {items.size === 0 ? (
         <p className="rounded-card border border-dashed border-border-strong bg-surface px-4 py-3 text-base">{EMPTY_PROJECT_TEXT}</p>
       ) : (
         <div className="overflow-x-auto rounded-card border border-border bg-surface">
-          <table className="w-full min-w-[40rem] border-collapse text-left text-base">
+          <table className="w-full min-w-[44rem] border-collapse text-left text-base">
             <caption className="sr-only">Daftar task</caption>
             <thead>
               <tr className="border-b border-border">
@@ -118,6 +152,9 @@ export function ListView({ statuses, items, members, hrefFor, onQuickAdd, quickA
                     </th>
                   );
                 })}
+                <th scope="col" className="px-3 py-1">
+                  <span className="sr-only">Aksi</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -145,6 +182,16 @@ export function ListView({ statuses, items, members, hrefFor, onQuickAdd, quickA
                       <AssigneeAvatars ids={it.assignee_ids} members={memberMap} />
                     </td>
                     <td className="whitespace-nowrap px-3 py-2">{formatDueDate(it.due_date) || <span className="text-muted">–</span>}</td>
+                    <td className="px-1 py-1">
+                      {!temp && (
+                        <MoveMenu
+                          item={it}
+                          statuses={ordered}
+                          disabled={resyncing || pending.has(it.id)}
+                          onSelect={(to) => void move(it.id, to.id, null)}
+                        />
+                      )}
+                    </td>
                   </tr>
                 );
               })}

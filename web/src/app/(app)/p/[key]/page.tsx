@@ -142,6 +142,9 @@ function ProjectScreen({ project }: { project: Project }) {
         <div ref={content} aria-busy={state.resyncing || undefined} className={cn("transition-opacity duration-150 ease-out", state.resyncing && "opacity-60")}>
           {view === "list" ? (
             <ListView
+              project={project}
+              sync={sync}
+              resyncing={state.resyncing}
               statuses={state.statuses}
               items={state.items}
               members={state.members}
@@ -151,6 +154,9 @@ function ProjectScreen({ project }: { project: Project }) {
             />
           ) : (
             <Board
+              project={project}
+              sync={sync}
+              resyncing={state.resyncing}
               statuses={state.statuses}
               items={state.items}
               members={state.members}
