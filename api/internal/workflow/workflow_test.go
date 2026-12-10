@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"strconv"
 	"sync"
 	"testing"
@@ -627,4 +628,40 @@ func TestServerUsesInjectedWorkflow(t *testing.T) {
 	ob := e.outbox(d.ID)
 	require.Len(t, ob, 2)
 	assert.Contains(t, ob[1].Text, other+"/r/", "OnRequesterEmailChanged comes from the same instance")
+}
+
+func TestResendDoesNotWaitOnWorkerLockedRow(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaiting("")
+	row := e.outbox(d.ID)[0]
+	ctx := context.Background()
+	_, err := e.pool.Exec(ctx, `UPDATE email_outbox SET status='sending' WHERE id=$1`, row.ID)
+	require.NoError(t, err)
+
+	// Simulate the worker's outcome tx: it holds the outbox row lock (and
+	// would next take the project and item locks in EmailStatusHook).
+	worker, err := e.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = worker.Rollback(ctx) }()
+	_, err = worker.Exec(ctx, `UPDATE email_outbox SET attempts = attempts + 1 WHERE id=$1`, row.ID)
+	require.NoError(t, err)
+
+	rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req := httptest.NewRequest("POST", "/api/items/"+d.ID.String()+"/requester/resend", nil).WithContext(rctx)
+	req.Header.Set("Origin", baseURL)
+	req.AddCookie(e.c)
+	rec := httptest.NewRecorder()
+	start := time.Now()
+	e.h.ServeHTTP(rec, req)
+	assert.Less(t, time.Since(start), 2*time.Second, "resend must not block on a row the worker holds")
+	require.Equal(t, 409, rec.Code, rec.Body.String())
+	assert.Equal(t, "nothing_to_resend", errCode(t, rec))
+
+	// The worker can still take the project and item locks and commit.
+	_, err = worker.Exec(ctx, `SELECT id FROM projects WHERE id=$1 FOR NO KEY UPDATE`, e.p.ID)
+	require.NoError(t, err)
+	_, err = worker.Exec(ctx, `SELECT id FROM work_items WHERE id=$1 FOR UPDATE`, d.ID)
+	require.NoError(t, err)
+	require.NoError(t, worker.Commit(ctx))
 }

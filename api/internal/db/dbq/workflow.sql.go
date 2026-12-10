@@ -64,6 +64,30 @@ func (q *Queries) GetConfirmation(ctx context.Context, id uuid.UUID) (GetConfirm
 	return i, err
 }
 
+const getLastRequesterEmail = `-- name: GetLastRequesterEmail :one
+SELECT id, status, to_email FROM email_outbox
+WHERE item_id = $1
+  AND kind IN ('awaiting_confirmation', 'developer_reply', 'cancelled')
+ORDER BY created_at DESC, id DESC
+LIMIT 1
+`
+
+type GetLastRequesterEmailRow struct {
+	ID      uuid.UUID `json:"id"`
+	Status  string    `json:"status"`
+	ToEmail string    `json:"to_email"`
+}
+
+// The item's requester.last_email row (same ordering as ListLastRequesterEmails).
+// Deliberately unlocked: the mail worker locks a sending row before taking the
+// project and item locks, so locking it here (after them) could deadlock.
+func (q *Queries) GetLastRequesterEmail(ctx context.Context, itemID *uuid.UUID) (GetLastRequesterEmailRow, error) {
+	row := q.db.QueryRow(ctx, getLastRequesterEmail, itemID)
+	var i GetLastRequesterEmailRow
+	err := row.Scan(&i.ID, &i.Status, &i.ToEmail)
+	return i, err
+}
+
 const getOutboxInfo = `-- name: GetOutboxInfo :one
 SELECT kind, to_email FROM email_outbox WHERE id = $1
 `
@@ -179,27 +203,16 @@ func (q *Queries) LockConfirmation(ctx context.Context, arg LockConfirmationPara
 	return i, err
 }
 
-const lockLastRequesterEmail = `-- name: LockLastRequesterEmail :one
-SELECT id, status, to_email FROM email_outbox
-WHERE item_id = $1
-  AND kind IN ('awaiting_confirmation', 'developer_reply', 'cancelled')
-ORDER BY created_at DESC, id DESC
-LIMIT 1
-FOR UPDATE
+const lockFailedEmail = `-- name: LockFailedEmail :one
+SELECT id FROM email_outbox WHERE id = $1 AND status = 'failed' FOR UPDATE
 `
 
-type LockLastRequesterEmailRow struct {
-	ID      uuid.UUID `json:"id"`
-	Status  string    `json:"status"`
-	ToEmail string    `json:"to_email"`
-}
-
-// The item's requester.last_email row (same ordering as ListLastRequesterEmails), locked.
-func (q *Queries) LockLastRequesterEmail(ctx context.Context, itemID *uuid.UUID) (LockLastRequesterEmailRow, error) {
-	row := q.db.QueryRow(ctx, lockLastRequesterEmail, itemID)
-	var i LockLastRequesterEmailRow
-	err := row.Scan(&i.ID, &i.Status, &i.ToEmail)
-	return i, err
+// Locks an outbox row only while it is failed; the worker never claims failed rows.
+func (q *Queries) LockFailedEmail(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockFailedEmail, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
 }
 
 const moveItemStatus = `-- name: MoveItemStatus :one

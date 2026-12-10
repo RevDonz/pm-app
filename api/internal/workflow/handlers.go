@@ -172,7 +172,9 @@ func (h *Handlers) resend(w http.ResponseWriter, r *http.Request) {
 		if cur.RequesterEmail == nil || *cur.RequesterEmail == "" {
 			return nothing
 		}
-		last, err := q.LockLastRequesterEmail(ctx, &itemID)
+		// Plain read first: the worker locks a queued/sending row before the
+		// project and item rows, so only a failed row may be locked here.
+		last, err := q.GetLastRequesterEmail(ctx, &itemID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nothing
 		}
@@ -183,6 +185,12 @@ func (h *Handlers) resend(w http.ResponseWriter, r *http.Request) {
 		// (a later round, reply or cancellation) and must not be re-sent.
 		if last.Status != "failed" || last.ToEmail != *cur.RequesterEmail {
 			return nothing
+		}
+		if _, err := q.LockFailedEmail(ctx, last.ID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nothing
+			}
+			return err
 		}
 		if err := mail.Resend(ctx, tx, last.ID); err != nil {
 			return err

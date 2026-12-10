@@ -122,6 +122,12 @@ func (s *Service) SendCancelled(ctx context.Context, tx pgx.Tx, item items.DTO) 
 // version and emits item.updated so clients see the new delivery status. If
 // it errors the worker records the outcome without it, so nothing here may be
 // required for correctness.
+//
+// Lock order here is the worker's: outbox row (locked by MarkEmailSent /
+// MarkEmailAttemptFailed) → project → item. That is safe because nothing
+// locks a queued or sending outbox row after taking a project lock: resend
+// reads the row unlocked and only locks it while it is failed, which the
+// worker never claims, and Move only inserts outbox rows with fresh dedupe keys.
 func (s *Service) EmailStatusHook() mail.StatusFunc {
 	return func(ctx context.Context, tx pgx.Tx, outboxID uuid.UUID, itemID *uuid.UUID, status string) error {
 		if itemID == nil {
