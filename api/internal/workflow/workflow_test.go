@@ -703,3 +703,36 @@ func TestResendDoesNotWaitOnWorkerLockedRow(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, worker.Commit(ctx))
 }
+
+// Deleting a task revokes its requester links; its unsent requester emails
+// (which carry such a link) are cancelled in the same tx so none goes out.
+func TestDeleteItemCancelsUnsentRequesterEmails(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaiting("")
+	ctx := context.Background()
+	_, err := e.pool.Exec(ctx, `
+		INSERT INTO email_outbox (id, kind, to_email, dedupe_key, subject, html, text, item_id, status, sent_at)
+		VALUES (gen_random_uuid(), 'developer_reply', 'sari@kantor.id', 'k-sending', 's', 'h', 't', $1, 'sending', NULL),
+		       (gen_random_uuid(), 'cancelled', 'sari@kantor.id', 'k-sent', 's', 'h', 't', $1, 'sent', now()),
+		       (gen_random_uuid(), 'notification', 'a@x.test', 'k-notif', 's', 'h', 't', $1, 'queued', NULL)`, d.ID)
+	require.NoError(t, err)
+
+	require.Equal(t, 204, e.do("DELETE", "/api/items/"+d.ID.String(), "", e.c).Code)
+
+	got := map[string]string{}
+	rows, err := e.pool.Query(ctx, `SELECT kind, status, coalesce(last_error, '') FROM email_outbox WHERE item_id=$1`, d.ID)
+	require.NoError(t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var kind, status, lastErr string
+		require.NoError(t, rows.Scan(&kind, &status, &lastErr))
+		got[kind] = status + "|" + lastErr
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, map[string]string{
+		"awaiting_confirmation": "failed|dibatalkan: task dihapus",
+		"developer_reply":       "failed|dibatalkan: task dihapus",
+		"cancelled":             "sent|",
+		"notification":          "queued|",
+	}, got)
+}

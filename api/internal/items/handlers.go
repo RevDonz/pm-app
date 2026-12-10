@@ -382,6 +382,9 @@ func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
 		if err := q.CancelPendingConfirmations(ctx, itemID); err != nil {
 			return err
 		}
+		if err := q.CancelUnsentRequesterEmails(ctx, &itemID); err != nil {
+			return err
+		}
 		payload, _ := json.Marshal(map[string]uuid.UUID{"id": itemID})
 		_, err = events.Emit(ctx, tx, events.Event{
 			ProjectID: pid, Type: events.ItemDeleted, EntityID: itemID, Version: ver,

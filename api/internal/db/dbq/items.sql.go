@@ -21,6 +21,29 @@ func (q *Queries) CancelPendingConfirmations(ctx context.Context, itemID uuid.UU
 	return err
 }
 
+const cancelUnsentRequesterEmails = `-- name: CancelUnsentRequesterEmails :exec
+UPDATE email_outbox
+SET status = 'failed', last_error = 'dibatalkan: task dihapus', claim_token = NULL
+WHERE id IN (
+    SELECT o.id FROM email_outbox o
+    WHERE o.item_id = $1
+      AND o.status IN ('queued', 'sending')
+      AND o.kind IN ('awaiting_confirmation', 'developer_reply', 'cancelled')
+    FOR UPDATE SKIP LOCKED
+)
+`
+
+// Run when a task is deleted: its queued/sending requester emails carry a
+// link that was just revoked. SKIP LOCKED: the mail worker locks a sending row
+// BEFORE the project and item rows (outcome tx), so waiting on it here, after
+// them, could deadlock; a row it holds is being recorded as already sent.
+// A sending row mid-SMTP is not locked: marking it failed makes the worker's
+// lease checks fail, so it is skipped or its late outcome ignored.
+func (q *Queries) CancelUnsentRequesterEmails(ctx context.Context, itemID *uuid.UUID) error {
+	_, err := q.db.Exec(ctx, cancelUnsentRequesterEmails, itemID)
+	return err
+}
+
 const deleteItemAssignees = `-- name: DeleteItemAssignees :exec
 DELETE FROM work_item_assignees WHERE item_id = $1 AND user_id = ANY($2::uuid[])
 `
