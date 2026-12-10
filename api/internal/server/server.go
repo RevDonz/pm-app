@@ -21,6 +21,7 @@ import (
 	"pmapp/internal/notify"
 	"pmapp/internal/projects"
 	"pmapp/internal/realtime"
+	"pmapp/internal/requester"
 	"pmapp/internal/workflow"
 )
 
@@ -82,6 +83,7 @@ func New(deps Deps) http.Handler {
 	commentsH := comments.NewHandlers(deps.Pool, sessions, comments.NewService(notifySvc, wf), deps.Dispatcher)
 	notifyH := notify.NewHandlers(deps.Pool, sessions)
 	workflowH := workflow.NewHandlers(deps.Pool, sessions, wf)
+	requesterH := requester.NewHandlers(deps.Pool, requester.NewService(wf, notifySvc, renderer.AppName()), deps.Dispatcher, deps.TrustedProxies)
 	if deps.Hub != nil {
 		// Outside /api: the handler checks Origin itself, before the upgrade.
 		r.Method(http.MethodGet, "/ws", realtime.Handler(deps.Hub, sessions, deps.Pool, deps.BaseURL))
@@ -99,6 +101,7 @@ func New(deps Deps) http.Handler {
 		workflowH.Mount(r)
 		commentsH.Mount(r)
 		notifyH.Mount(r)
+		requesterH.Mount(r) // public: no session
 	})
 	return r
 }

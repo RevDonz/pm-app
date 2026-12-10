@@ -147,6 +147,15 @@ func (s *Service) Move(ctx context.Context, tx pgx.Tx, in MoveInput) (items.DTO,
 	return s.transition(ctx, tx, cur, from, p, in)
 }
 
+// LockItem locks the item's project row and then the item row, in Move's lock
+// order, and returns the locked item. It is for callers without a session
+// (the public requester API) that must re-check their own preconditions under
+// the item lock before calling Move; Move's re-lock is idempotent. A deleted
+// item is ErrNotFound.
+func LockItem(ctx context.Context, tx pgx.Tx, itemID uuid.UUID) (dbq.WorkItem, error) {
+	return lockItem(ctx, dbq.New(tx), itemID)
+}
+
 // lockItem resolves the item's project with a plain read, then locks the
 // project row and the item row in that order. A deleted item is ErrNotFound.
 func lockItem(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) (dbq.WorkItem, error) {

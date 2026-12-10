@@ -155,6 +155,9 @@ func NewRenderer(appName, baseURL string) *Renderer {
 	return r
 }
 
+// AppName is the APP_NAME shown in emails and on the public requester page.
+func (r *Renderer) AppName() string { return r.appName }
+
 // Render returns subject, HTML and text for kind. data must be the matching
 // typed struct; any mismatch is an error.
 func (r *Renderer) Render(kind string, data any) (subject, html, text string, err error) {
