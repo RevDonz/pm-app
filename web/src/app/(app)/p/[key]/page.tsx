@@ -1,6 +1,6 @@
 "use client";
 
-import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef } from "react";
 import { Board } from "@/components/board/Board";
 import { BoardSkeleton } from "@/components/board/BoardSkeleton";
@@ -68,6 +68,7 @@ function ProjectScreen({ project }: { project: Project }) {
   const { sync } = state;
   const search = useSearchParams();
   const router = useRouter();
+  const pathname = usePathname();
   const narrow = useMediaQuery("(max-width: 767px)");
   const asked = search.get("view");
   const view: View = asked === "list" || asked === "board" ? asked : narrow ? "list" : "board";
@@ -87,8 +88,16 @@ function ProjectScreen({ project }: { project: Project }) {
     const q = new URLSearchParams(search.toString());
     q.delete("item");
     const qs = q.toString();
-    router.replace(qs ? `?${qs}` : "?", { scroll: false });
-  }, [router, search]);
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  }, [router, search, pathname]);
+  const openKey = useCallback(
+    (key: string) => {
+      const q = new URLSearchParams(search.toString());
+      q.set("item", key);
+      router.replace(`${pathname}?${q.toString()}`, { scroll: false });
+    },
+    [router, search, pathname],
+  );
   const itemHref = useCallback((it: Item) => hrefWith({ item: it.key }), [hrefWith]);
 
   // Someone else's change: flash the card if it is on screen, otherwise a toast.
@@ -192,7 +201,7 @@ function ProjectScreen({ project }: { project: Project }) {
           )}
         </div>
       )}
-      {loaded && itemKey && <ItemPanel key={itemKey} itemKey={itemKey} project={state} onClose={closePanel} />}
+      {loaded && itemKey && <ItemPanel itemKey={itemKey} project={state} onClose={closePanel} onOpenKey={openKey} />}
     </div>
   );
 }

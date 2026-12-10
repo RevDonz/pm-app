@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { presenceText, suggestMembers, validateTitle } from "./itemFields";
+import { parseDueInput, presenceText, suggestMembers, validateTitle } from "./itemFields";
 
 describe("validateTitle", () => {
   it("accepts 1..300 characters after trimming and returns the trimmed title", () => {
@@ -43,5 +43,19 @@ describe("suggestMembers", () => {
   it("is case-insensitive and empty when nothing matches", () => {
     expect(suggestMembers(members, "ANDI")).toHaveLength(1);
     expect(suggestMembers(members, "zzz")).toEqual([]);
+  });
+});
+
+describe("parseDueInput", () => {
+  it("accepts a complete plausible date and an empty value (clear)", () => {
+    expect(parseDueInput("2026-12-25")).toEqual({ ok: true, value: "2026-12-25" });
+    expect(parseDueInput("")).toEqual({ ok: true, value: null });
+    expect(parseDueInput("2028-02-29")).toEqual({ ok: true, value: "2028-02-29" });
+  });
+  it("ignores the half-typed years Chromium reports one digit at a time", () => {
+    for (const v of ["0002-12-25", "0020-12-25", "0202-12-25", "1899-12-25"]) expect(parseDueInput(v)).toEqual({ ok: false });
+  });
+  it("ignores malformed and impossible dates", () => {
+    for (const v of ["2026-13-01", "2026-02-30", "2027-02-29", "12/25/2026", "2026-12"]) expect(parseDueInput(v)).toEqual({ ok: false });
   });
 });

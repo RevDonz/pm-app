@@ -105,13 +105,15 @@ export interface DescriptionEditorProps {
   /** Name of whoever last changed this item from another session, for the notices. */
   remoteName: string | null;
   disabled?: boolean;
+  /** Reports unsaved edits, so the panel can guard every way of closing. */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 /**
  * TipTap description with @mentions. Saved explicitly (Simpan or Ctrl/Cmd+Enter)
  * with `expected_version`; unsaved edits are never replaced by a remote change.
  */
-export function DescriptionEditor({ item, members, sync, remoteName, disabled = false }: DescriptionEditorProps) {
+export function DescriptionEditor({ item, members, sync, remoteName, disabled = false, onDirtyChange }: DescriptionEditorProps) {
   const listId = useId();
   const [popup, setPopup] = useState<Popup | null>(null);
   const [env] = useState(() => new MentionEnv(setPopup));
@@ -127,6 +129,7 @@ export function DescriptionEditor({ item, members, sync, remoteName, disabled = 
   // What the editor was loaded from (the server's version and document) and what it looked like then.
   const loaded = useRef({ version: item.version, doc: item.description as Json | null, baseline: "" });
   const dirtyRef = useRef(false);
+  const savingRef = useRef(false);
   const saveRef = useRef<(overwrite: boolean) => void>(() => {});
 
   const [extensions] = useState(() => buildExtensions(env));
@@ -147,8 +150,13 @@ export function DescriptionEditor({ item, members, sync, remoteName, disabled = 
         return false;
       },
     },
+    onCreate: ({ editor: ed }) => {
+      // The document as TipTap normalised it is the clean state.
+      loaded.current.baseline = JSON.stringify(ed.getJSON());
+    },
     onUpdate: ({ editor: ed }) => {
-      const d = JSON.stringify(ed.getJSON()) !== loaded.current.baseline;
+      const base = loaded.current.baseline;
+      const d = base !== "" && JSON.stringify(ed.getJSON()) !== base;
       dirtyRef.current = d;
       setDirty(d);
     },
@@ -204,7 +212,10 @@ export function DescriptionEditor({ item, members, sync, remoteName, disabled = 
 
   const save = useCallback(
     async (overwrite: boolean) => {
-      if (!editor || saving || sync.getState().resyncing) return;
+      // Same gates as the Simpan button, whichever way it is triggered; the ref stops a second call in the same frame.
+      if (!editor || savingRef.current || sync.getState().resyncing) return;
+      if (overwrite ? !conflict : !dirty || conflict) return;
+      savingRef.current = true;
       const target = overwrite ? conflict : null;
       setSaving(true);
       setError(null);
@@ -240,10 +251,11 @@ export function DescriptionEditor({ item, members, sync, remoteName, disabled = 
       } catch (err) {
         setError(err instanceof ApiError ? err.message : "Gagal menyimpan deskripsi");
       } finally {
+        savingRef.current = false;
         setSaving(false);
       }
     },
-    [conflict, editor, saving, send, sync],
+    [conflict, dirty, editor, send, sync],
   );
   useEffect(() => {
     saveRef.current = (overwrite) => void save(overwrite);
@@ -251,7 +263,9 @@ export function DescriptionEditor({ item, members, sync, remoteName, disabled = 
 
   const loadLatest = () => {
     if (!editor || !conflict) return;
-    load(editor, conflict);
+    // The 409 body is only as new as that response; the live item may be newer.
+    const latest = sync.getState().items.get(item.id) ?? conflict;
+    load(editor, latest.version >= conflict.version ? latest : conflict);
     sync.confirm(newMutationId(), { item: conflict });
   };
 
@@ -259,12 +273,18 @@ export function DescriptionEditor({ item, members, sync, remoteName, disabled = 
   useEffect(() => {
     if (!editor) return;
     const dom = editor.view.dom;
-    if (popup) dom.setAttribute("data-esc-scope", "");
+    // Esc closes the list, or does nothing while there are unsaved edits (closing asks first).
+    if (popup || dirty) dom.setAttribute("data-esc-scope", "");
     else dom.removeAttribute("data-esc-scope");
     dom.setAttribute("aria-controls", popup ? listId : "");
     dom.setAttribute("aria-expanded", String(!!popup));
     dom.setAttribute("aria-activedescendant", popup ? `${listId}-${popup.index}` : "");
-  }, [editor, popup, listId]);
+  }, [editor, popup, dirty, listId]);
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
   return (
     <section aria-labelledby={`${listId}-title`} className="flex flex-col gap-2">
@@ -309,7 +329,7 @@ export function DescriptionEditor({ item, members, sync, remoteName, disabled = 
                   e.preventDefault();
                   popup.pick(m);
                 }}
-                className={cn("flex cursor-pointer items-baseline gap-2 rounded-control px-2 py-1.5 text-sm", i === popup.index && "bg-accent/15")}
+                className={cn("flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-2 py-1.5 text-sm md:min-h-0", i === popup.index && "bg-accent/15")}
               >
                 <span className="font-semibold text-text">@{m.label}</span>
                 <span className="truncate text-muted">{m.name}</span>

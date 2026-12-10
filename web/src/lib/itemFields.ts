@@ -42,3 +42,19 @@ export function suggestMembers(members: Member[], query: string): MentionItem[] 
     .slice(0, MAX_SUGGESTIONS)
     .map((m) => ({ id: m.id, label: m.handle, name: m.name }));
 }
+
+export type DueCheck = { ok: true; value: string | null } | { ok: false };
+
+/**
+ * A date input's value for saving: "" clears the due date, a complete
+ * YYYY-MM-DD with a plausible year (1900..9999) is a date, anything else
+ * (a half-typed year such as 0002-12-25 or 0020-12-25) is ignored.
+ */
+export function parseDueInput(raw: string): DueCheck {
+  if (raw === "") return { ok: true, value: null };
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (!m) return { ok: false };
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (y < 1900 || mo < 1 || mo > 12 || d < 1 || d > new Date(Date.UTC(y, mo, 0)).getUTCDate()) return { ok: false };
+  return { ok: true, value: raw };
+}

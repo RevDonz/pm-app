@@ -4,7 +4,7 @@ import * as Menu from "@radix-ui/react-dropdown-menu";
 import { Check, ChevronDown } from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
 import { formatDueDate, PRIORITY_LABEL, TYPE_LABEL } from "@/lib/board";
-import { validateTitle } from "@/lib/itemFields";
+import { parseDueInput, validateTitle } from "@/lib/itemFields";
 import type { Item, ItemType, Label, Member, Priority } from "@/lib/types";
 import { Avatar } from "@/components/ui/Avatar";
 import { cn } from "@/components/ui/cn";
@@ -185,6 +185,19 @@ export function Fields({ item, members, labels, current, save, errors, disabled 
   const priorityId = useId();
   const dueId = useId();
   const due = item.due_date ? item.due_date.slice(0, 10) : "";
+  // The native input fires change per typed digit: keep a draft and save once, on blur or Enter.
+  const [dueDraft, setDueDraft] = useState<string | null>(null);
+  const [dueBad, setDueBad] = useState(false);
+  const commitDue = () => {
+    const draft = dueDraft;
+    const bad = dueBad;
+    setDueDraft(null);
+    setDueBad(false);
+    if (draft === null || bad) return;
+    const c = parseDueInput(draft);
+    if (!c.ok || c.value === (due || null)) return;
+    void save("due_date", { due_date: c.value }, { due_date: c.value });
+  };
   const assignees = item.assignee_ids.map((id) => members.find((m) => m.id === id)).filter((m): m is Member => !!m);
   const chosenLabels = item.label_ids.map((id) => labels.find((l) => l.id === id)).filter((l): l is Label => !!l);
 
@@ -284,11 +297,18 @@ export function Fields({ item, members, labels, current, save, errors, disabled 
           <input
             id={dueId}
             type="date"
-            value={due}
+            value={dueDraft ?? due}
             disabled={disabled}
             onChange={(e) => {
-              const v = e.target.value || null;
-              void save("due_date", { due_date: v }, { due_date: v });
+              setDueDraft(e.target.value);
+              setDueBad(e.target.validity.badInput);
+            }}
+            onBlur={commitDue}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commitDue();
+              }
             }}
             className={control}
           />

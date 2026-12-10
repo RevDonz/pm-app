@@ -20,6 +20,8 @@ export interface DialogProps {
   onEscapeKeyDown?: (event: KeyboardEvent) => void;
   /** Called when focus would return to the trigger; with no trigger (URL-driven panels) the caller restores it. */
   onCloseAutoFocus?: (event: Event) => void;
+  /** Called when focus moves into the dialog; `preventDefault()` to place it yourself. */
+  onOpenAutoFocus?: (event: Event) => void;
 }
 
 /** Radix dialog: focus trap, Esc to close, focus returns to the trigger. */
@@ -34,6 +36,7 @@ export function Dialog({
   className,
   onEscapeKeyDown,
   onCloseAutoFocus,
+  onOpenAutoFocus,
 }: DialogProps) {
   return (
     <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
@@ -42,6 +45,7 @@ export function Dialog({
         <RadixDialog.Content
           onEscapeKeyDown={onEscapeKeyDown}
           onCloseAutoFocus={onCloseAutoFocus}
+          onOpenAutoFocus={onOpenAutoFocus}
           className={cn(
             "fixed z-50 border-border bg-surface text-text shadow-card",
             variant === "drawer"

@@ -60,6 +60,7 @@ async function openPanel(p: Page, project: TestProject, title: string) {
   await expect(p).toHaveURL(new RegExp(`item=${project.key}-1$`));
   await expect(panel(p)).toBeVisible();
   await expect(editorOf(p)).toBeVisible();
+  await expect(panel(p).getByRole("button", { name: "Simpan" })).toBeDisabled(); // a clean editor has nothing to save
   await live(p);
 }
 
@@ -104,7 +105,7 @@ test("edit title and description persists", async ({ a, project }) => {
   await expect(editorOf(a)).toContainText("tolong cek");
   await expect(editorOf(a).getByText(`@${me.handle}`)).toBeVisible();
 
-  // Esc closes the panel and keeps the board.
+  // Esc closes the panel (the description is saved) and keeps the board.
   await a.keyboard.press("Escape");
   await expect(panel(a)).toBeHidden();
   await expect(a).not.toHaveURL(/item=/);
@@ -243,4 +244,49 @@ test("unknown key says not found, and the panel is full screen on a phone", asyn
   await panel(p).getByRole("button", { name: "Tutup" }).click();
   await expect(panel(p)).toBeHidden();
   await ctx.close();
+});
+
+test("unsaved description is never dropped silently", async ({ a, project }) => {
+  await seed(a, project, "Draf penting");
+  await openPanel(a, project, "Draf penting");
+  await typeInEditor(a, "Jangan hilang");
+
+  // Esc inside the editor keeps the panel and the text.
+  await a.keyboard.press("Escape");
+  await expect(panel(a)).toBeVisible();
+  await expect(editorOf(a)).toContainText("Jangan hilang");
+
+  // Closing asks first; "Lanjut menyunting" returns to the text.
+  await panel(a).getByRole("button", { name: "Tutup" }).click();
+  const confirm = a.getByRole("dialog", { name: "Buang perubahan deskripsi?" });
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole("button", { name: "Lanjut menyunting" }).click();
+  await expect(confirm).toBeHidden();
+  await expect(a).toHaveURL(/item=/);
+  await expect(editorOf(a)).toContainText("Jangan hilang");
+
+  // Esc from outside the editor asks too; "Buang" closes, and the URL has no dangling "?".
+  await panel(a).getByRole("textbox", { name: "Judul" }).focus();
+  await a.keyboard.press("Escape");
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole("button", { name: "Buang" }).click();
+  await expect(panel(a)).toBeHidden();
+  expect(new URL(a.url()).search).toBe("");
+  expect(a.url().endsWith("?")).toBe(false);
+});
+
+test("due date saves once, on Enter, not per typed digit", async ({ a, project }) => {
+  const item = await seed(a, project, "Tenggat");
+  await openPanel(a, project, "Tenggat");
+  const due = panel(a).getByLabel("Tenggat");
+  await due.focus();
+  await a.keyboard.type("12252026"); // mm/dd/yyyy: the year arrives one digit at a time
+  const log = panel(a).getByRole("list", { name: "Daftar aktivitas" });
+  await expect(log.getByText(/tenggat/)).toHaveCount(0);
+  await a.keyboard.press("Enter");
+  await expect(log.getByText(`${ADMIN_NAME} menetapkan tenggat 25 Des 2026`)).toBeVisible();
+
+  const stored = await (await a.request.get(`/api/items/${item.id}`)).json();
+  expect(stored.item.due_date.slice(0, 10)).toBe("2026-12-25");
+  expect(stored.activity.filter((r: { kind: string }) => r.kind === "due_changed")).toHaveLength(1);
 });

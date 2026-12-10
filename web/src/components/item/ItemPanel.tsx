@@ -25,50 +25,93 @@ export interface ItemPanelProps {
   itemKey: string;
   project: ProjectState;
   onClose: () => void;
+  /** Points the URL back at another item (when a switch is declined). */
+  onOpenKey: (key: string) => void;
 }
 
 /**
  * Detail panel of one item: a right sheet on desktop, full screen on phones.
  * Resolved from the live snapshot by key; everything it edits goes through the
- * same optimistic path as the board.
+ * same optimistic path as the board. Unsaved description text is never dropped
+ * silently: every way out (Esc, overlay, close button, another ?item=) asks first.
  */
-export function ItemPanel({ itemKey, project, onClose }: ItemPanelProps) {
+export function ItemPanel({ itemKey, project, onClose, onOpenKey }: ItemPanelProps) {
+  // The key being shown. It follows the URL, except that a dirty editor holds on until the user decides.
+  const [shownKey, setShownKey] = useState(itemKey);
+  const [dirty, setDirty] = useState(false);
+  const [closing, setClosing] = useState(false);
+  if (itemKey !== shownKey && !dirty) setShownKey(itemKey);
+  const switching = itemKey !== shownKey && dirty;
+
   const item = useMemo(() => {
-    for (const it of project.items.values()) if (it.key === itemKey) return it;
+    for (const it of project.items.values()) if (it.key === shownKey) return it;
     return undefined;
-  }, [project.items, itemKey]);
+  }, [project.items, shownKey]);
 
   // The panel is driven by the URL, so Radix has no trigger to give focus back to: remember the opener.
   const [opener] = useState(() => (typeof document === "undefined" ? null : document.activeElement));
   const itemId = item?.id;
 
+  const requestClose = () => (dirty ? setClosing(true) : onClose());
+  const discard = () => {
+    setDirty(false);
+    if (switching) setShownKey(itemKey);
+    else {
+      setClosing(false);
+      onClose();
+    }
+  };
+  const keepEditing = () => {
+    setClosing(false);
+    if (switching) onOpenKey(shownKey);
+  };
+
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => !open && onClose()}
-      title={item ? `${item.key} ${item.title}` : itemKey}
-      hideTitle
-      variant="sheet"
-      className="overflow-y-auto"
-      onCloseAutoFocus={(e) => {
-        e.preventDefault();
-        const card = itemId ? document.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(itemId)}"] a`) : null;
-        const target = opener instanceof HTMLElement && opener.isConnected && opener !== document.body ? opener : card;
-        target?.focus();
-      }}
-      onEscapeKeyDown={(e) => {
-        // Esc belongs to an open mention list or a title being edited, not to the panel.
-        if ((e.target as HTMLElement | null)?.closest?.("[data-esc-scope]")) e.preventDefault();
-      }}
-    >
-      {item ? (
-        <PanelBody key={item.id} item={item} project={project} />
-      ) : (
-        <p role="status" className="mt-16 text-center text-lg font-semibold">
-          Task tidak ditemukan
-        </p>
-      )}
-    </Dialog>
+    <>
+      <Dialog
+        open
+        onOpenChange={(open) => !open && requestClose()}
+        title={item ? `${item.key} ${item.title}` : shownKey}
+        hideTitle
+        variant="sheet"
+        className="overflow-y-auto"
+        onOpenAutoFocus={(e) => {
+          // A phone keyboard must not pop up on every open: land on the heading instead.
+          if (window.matchMedia("(max-width: 767px)").matches) {
+            e.preventDefault();
+            document.querySelector<HTMLElement>("[data-panel-heading]")?.focus();
+          }
+        }}
+        onCloseAutoFocus={(e) => {
+          e.preventDefault();
+          const card = itemId ? document.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(itemId)}"] a`) : null;
+          const target = opener instanceof HTMLElement && opener.isConnected && opener !== document.body ? opener : card;
+          target?.focus();
+        }}
+        onEscapeKeyDown={(e) => {
+          // Esc belongs to an open mention list, a title being edited or unsaved description text, not to the panel.
+          if ((e.target as HTMLElement | null)?.closest?.("[data-esc-scope]")) e.preventDefault();
+        }}
+      >
+        {item ? (
+          <PanelBody key={item.id} item={item} project={project} onDirtyChange={setDirty} />
+        ) : (
+          <p role="status" className="mt-16 text-center text-lg font-semibold">
+            Task tidak ditemukan
+          </p>
+        )}
+      </Dialog>
+      <Dialog open={closing || switching} onOpenChange={(open) => !open && keepEditing()} title="Buang perubahan deskripsi?" description="Deskripsi yang belum disimpan akan hilang.">
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
+          <Button variant="secondary" onClick={keepEditing}>
+            Lanjut menyunting
+          </Button>
+          <Button variant="danger" onClick={discard}>
+            Buang
+          </Button>
+        </div>
+      </Dialog>
+    </>
   );
 }
 
@@ -102,7 +145,7 @@ function useSeedDetail(project: ProjectState, itemId: string) {
   return { seeded, failed, retry: useCallback(() => setAttempt((n) => n + 1), []) };
 }
 
-function PanelBody({ item, project }: { item: Item; project: ProjectState }) {
+function PanelBody({ item, project, onDirtyChange }: { item: Item; project: ProjectState; onDirtyChange: (dirty: boolean) => void }) {
   const me = useUser();
   const { sync, members, labels, statuses, resyncing, presence, setOpenItem } = project;
   const patch = useItemPatch(sync, item.id);
@@ -147,7 +190,9 @@ function PanelBody({ item, project }: { item: Item; project: ProjectState }) {
     <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4 pr-14 md:p-6 md:pr-14" aria-busy={resyncing || undefined}>
       <header className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2 text-sm text-muted">
-          <span className="font-semibold">{item.key}</span>
+          <h2 tabIndex={-1} data-panel-heading className="font-semibold outline-none">
+            {item.key}
+          </h2>
           {status && <Chip>{status.name}</Chip>}
         </div>
         <TitleField item={item} save={patch.save} error={patch.errors.title} disabled={resyncing} />
@@ -165,7 +210,7 @@ function PanelBody({ item, project }: { item: Item; project: ProjectState }) {
 
       <Fields item={item} members={members} labels={labels} current={current} save={patch.save} errors={patch.errors} disabled={resyncing} />
       {item.type === "bug" && <BugFields item={item} save={patch.save} error={patch.errors.bug} disabled={resyncing} />}
-      <DescriptionEditor item={item} members={members} sync={sync} remoteName={remoteName} disabled={resyncing} />
+      <DescriptionEditor item={item} members={members} sync={sync} remoteName={remoteName} disabled={resyncing} onDirtyChange={onDirtyChange} />
 
       {seed.failed ? (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-control bg-danger-bg px-3 py-2 text-sm text-danger">
