@@ -85,6 +85,15 @@ func (h *Handlers) consumeReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tokHash := token.Hash(tokenParam(r))
+	// Cheap early exit so garbage tokens never cost an argon2 run.
+	if _, err := dbq.New(h.pool).GetPendingPasswordReset(r.Context(), tokHash); errors.Is(err, pgx.ErrNoRows) {
+		httpx.WriteError(w, errResetInvalid)
+		return
+	} else if err != nil {
+		slog.Error("password reset: lookup failed", "err", err)
+		httpx.WriteError(w, internalErr())
+		return
+	}
 	pwHash, err := auth.HashPasswordCtx(r.Context(), in.Password)
 	if err != nil {
 		httpx.WriteError(w, hashErr("password reset", err))
@@ -106,7 +115,13 @@ func (h *Handlers) consumeReset(w http.ResponseWriter, r *http.Request) {
 		if n == 0 { // user was deactivated after requesting the reset
 			return errResetInvalid
 		}
-		return h.sessions.RevokeAllForUser(ctx, tx, uid)
+		if err := h.sessions.RevokeAllForUser(ctx, tx, uid); err != nil {
+			return err
+		}
+		if h.disconnector != nil {
+			db.OnCommit(ctx, func() { h.disconnector.DisconnectUser(uid) })
+		}
+		return nil
 	})
 	switch {
 	case errors.Is(err, errResetInvalid):

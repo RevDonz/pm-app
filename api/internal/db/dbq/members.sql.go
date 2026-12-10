@@ -94,6 +94,16 @@ func (q *Queries) DeactivateUser(ctx context.Context, id uuid.UUID) (int64, erro
 	return result.RowsAffected(), nil
 }
 
+const expireInvitesBy = `-- name: ExpireInvitesBy :exec
+UPDATE invites SET expires_at = now()
+WHERE invited_by = $1 AND accepted_at IS NULL AND expires_at > now()
+`
+
+func (q *Queries) ExpireInvitesBy(ctx context.Context, invitedBy uuid.UUID) error {
+	_, err := q.db.Exec(ctx, expireInvitesBy, invitedBy)
+	return err
+}
+
 const expirePendingInvites = `-- name: ExpirePendingInvites :exec
 UPDATE invites SET expires_at = now()
 WHERE email = $1 AND accepted_at IS NULL AND expires_at > now()
@@ -144,6 +154,18 @@ func (q *Queries) GetPendingInvite(ctx context.Context, tokenHash []byte) (GetPe
 	var i GetPendingInviteRow
 	err := row.Scan(&i.Email, &i.Role)
 	return i, err
+}
+
+const getPendingPasswordReset = `-- name: GetPendingPasswordReset :one
+SELECT user_id FROM password_resets
+WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()
+`
+
+func (q *Queries) GetPendingPasswordReset(ctx context.Context, tokenHash []byte) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getPendingPasswordReset, tokenHash)
+	var user_id uuid.UUID
+	err := row.Scan(&user_id)
+	return user_id, err
 }
 
 const listActiveUsers = `-- name: ListActiveUsers :many

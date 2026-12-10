@@ -489,3 +489,38 @@ func TestPatchMePreferences(t *testing.T) {
 	}
 	assert.Equal(t, 401, e.do("PATCH", "/api/me", `{"theme":"dark"}`, nil, "").Code)
 }
+
+func TestResetGarbageTokenDoesNotHash(t *testing.T) {
+	e := newEnv(t)
+	auth.SaturateArgonForTest(t)
+	rec := e.do("POST", "/api/auth/password-reset/garbage", `{"password":"rahasia123"}`, nil, "")
+	assert.Equal(t, 404, rec.Code)
+	code, _ := errCode(t, rec)
+	assert.Equal(t, "reset_invalid", code)
+}
+
+func TestResetDisconnectsUser(t *testing.T) {
+	e := newEnv(t)
+	id := e.user("a@x.test", "Adi", "rahasia123", "member")
+	e.do("POST", "/api/auth/password-reset", `{"email":"a@x.test"}`, nil, "")
+	raw := e.lastLinkToken("password_reset", "a@x.test")
+	require.Equal(t, 204, e.do("POST", "/api/auth/password-reset/"+raw, `{"password":"passwordbaru"}`, nil, "").Code)
+	assert.Equal(t, []uuid.UUID{id}, e.disc.ids)
+	// A failed consume must not disconnect.
+	e.do("POST", "/api/auth/password-reset/"+raw, `{"password":"passwordlain"}`, nil, "")
+	assert.Len(t, e.disc.ids, 1)
+}
+
+func TestDeactivatedAdminInvitesExpire(t *testing.T) {
+	e := newEnv(t)
+	aid := e.user("a@x.test", "Adi", "rahasia123", "admin")
+	e.user("b@x.test", "Budi", "rahasia123", "admin")
+	ac := e.login("a@x.test", "rahasia123")
+	bc := e.login("b@x.test", "rahasia123")
+	raw := e.invite(ac, "n@x.test", "admin")
+	require.Equal(t, 204, e.do("DELETE", "/api/users/"+aid.String(), "", bc, "").Code)
+	rec := e.do("POST", "/api/invites/"+raw+"/accept", `{"name":"N","password":"rahasia123"}`, nil, "")
+	assert.Equal(t, 404, rec.Code)
+	code, _ := errCode(t, rec)
+	assert.Equal(t, "invite_invalid", code)
+}

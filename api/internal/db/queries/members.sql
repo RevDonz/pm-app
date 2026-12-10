@@ -51,3 +51,11 @@ UPDATE users SET
     email_notifications = COALESCE(sqlc.narg('email_notifications'), email_notifications)
 WHERE id = sqlc.arg('id')
 RETURNING id, email, name, handle, role, avatar_color, theme, email_notifications;
+
+-- name: GetPendingPasswordReset :one
+SELECT user_id FROM password_resets
+WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now();
+
+-- name: ExpireInvitesBy :exec
+UPDATE invites SET expires_at = now()
+WHERE invited_by = $1 AND accepted_at IS NULL AND expires_at > now();

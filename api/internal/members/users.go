@@ -52,6 +52,10 @@ func (h *Handlers) deactivateUser(w http.ResponseWriter, r *http.Request) {
 		if err := h.sessions.RevokeAllForUser(ctx, tx, id); err != nil {
 			return err
 		}
+		// Pending invites from a deactivated admin must not stay usable.
+		if err := dbq.New(tx).ExpireInvitesBy(ctx, id); err != nil {
+			return err
+		}
 		if h.disconnector != nil {
 			db.OnCommit(ctx, func() { h.disconnector.DisconnectUser(id) })
 		}
