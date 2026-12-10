@@ -20,3 +20,14 @@ export function useProjects(enabled = true) {
     enabled,
   });
 }
+
+export const usersKey = ["users"] as const;
+
+/** Active users (GET /api/users). */
+export function useUsers(enabled = true) {
+  return useQuery({
+    queryKey: usersKey,
+    queryFn: () => apiFetch<User[]>("/api/users"),
+    enabled,
+  });
+}

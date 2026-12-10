@@ -1,5 +1,7 @@
 "use client";
 
+import { Settings } from "lucide-react";
+import Link from "next/link";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef } from "react";
 import { Board } from "@/components/board/Board";
@@ -147,6 +149,14 @@ function ProjectScreen({ project }: { project: Project }) {
         </h1>
         <div className="flex items-center gap-3">
           <Presence projectId={project.id} members={state.members} />
+          <Link
+            href={`/p/${encodeURIComponent(project.key)}/settings`}
+            aria-label="Pengaturan proyek"
+            title="Pengaturan proyek"
+            className="inline-flex size-11 items-center justify-center rounded-control text-muted hover:bg-bg hover:text-text md:size-9"
+          >
+            <Settings aria-hidden className="size-5" />
+          </Link>
           <ViewToggle view={view} hrefFor={(v) => hrefWith({ view: v })} />
         </div>
       </header>

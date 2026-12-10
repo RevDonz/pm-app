@@ -1,0 +1,63 @@
+// Pure helpers for the inbox page (spec §6.5 "Inbox notifikasi").
+
+import type { Notification } from "@/lib/types";
+
+/** One Indonesian sentence per notification kind. The excerpt is shown separately. */
+export function notificationText(n: Notification): string {
+  const who = n.actor_label?.trim() || "Seseorang";
+  switch (n.kind) {
+    case "assigned":
+      return `${who} menugaskan Anda`;
+    case "mentioned":
+      return `${who} menyebut Anda`;
+    case "commented":
+      return `${who} mengomentari`;
+    case "requester_replied":
+      return "Pemohon membalas";
+    case "status_changed": {
+      const to = (n.data as { to?: unknown } | null)?.to;
+      return typeof to === "string" && to !== "" ? `${who} memindahkan ke ${to}` : `${who} mengubah status`;
+    }
+    default:
+      return `${who} memperbarui`;
+  }
+}
+
+export interface NotificationGroup {
+  /** `${projectKey}/${itemKey}` */
+  id: string;
+  projectKey: string;
+  itemKey: string;
+  title: string;
+  /** Newest first. */
+  rows: Notification[];
+}
+
+/** Groups a newest-first list by item. Groups are ordered by their newest row. */
+export function groupByItem(list: Notification[]): NotificationGroup[] {
+  const byId = new Map<string, NotificationGroup>();
+  for (const n of list) {
+    const id = `${n.project_key}/${n.item_key}`;
+    let g = byId.get(id);
+    if (!g) {
+      g = { id, projectKey: n.project_key, itemKey: n.item_key, title: n.item_title, rows: [] };
+      byId.set(id, g);
+    }
+    g.rows.push(n);
+  }
+  return [...byId.values()];
+}
+
+/** Puts live notifications that are not in the fetched list yet in front of it (newest first). */
+export function mergeLive(list: Notification[], live: Notification[]): Notification[] {
+  const have = new Set(list.map((n) => n.id));
+  const fresh = live.filter((n) => !have.has(n.id));
+  return fresh.length === 0 ? list : [...fresh, ...list];
+}
+
+const when = new Intl.DateTimeFormat("id-ID", { timeZone: "Asia/Jakarta", dateStyle: "medium", timeStyle: "short" });
+
+export function formatWhen(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : when.format(d);
+}

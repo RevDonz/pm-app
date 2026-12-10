@@ -1,13 +1,14 @@
 "use client";
 
-import { Inbox, Settings, Shield, X } from "lucide-react";
+import { Inbox, Plus, Settings, Shield, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import type { ComponentType, ReactNode } from "react";
+import { useState, type ComponentType, type ReactNode } from "react";
 import { useProjects } from "@/lib/queries";
 import { useNotifications } from "@/lib/sync/notifications";
 import { useUser } from "@/lib/user-context";
 import { cn } from "@/components/ui/cn";
+import { NewProjectDialog } from "./NewProjectDialog";
 import { ThemeToggle } from "./ThemeToggle";
 import { UserMenu } from "./UserMenu";
 
@@ -51,6 +52,7 @@ export function Sidebar({ onNavigate, onClose }: { onNavigate?: () => void; onCl
   const user = useUser();
   const projects = useProjects();
   const count = useNotifications().unreadCount; // live over the socket
+  const [newProject, setNewProject] = useState(false);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -109,6 +111,19 @@ export function Sidebar({ onNavigate, onClose }: { onNavigate?: () => void; onCl
               </li>
             ))}
           </ul>
+          {user.role === "admin" && (
+            <>
+              <button
+                type="button"
+                onClick={() => setNewProject(true)}
+                className="mt-1 flex min-h-11 w-full items-center gap-2 rounded-control px-3 text-base text-muted hover:bg-bg hover:text-text md:min-h-9"
+              >
+                <Plus aria-hidden className="size-4 shrink-0" />
+                Proyek baru
+              </button>
+              <NewProjectDialog open={newProject} onOpenChange={setNewProject} onCreated={onNavigate} />
+            </>
+          )}
         </section>
 
         <ul className="flex flex-col gap-0.5">
