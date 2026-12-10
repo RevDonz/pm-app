@@ -481,7 +481,7 @@ func TestLoginServerBusyWhenArgonSaturated(t *testing.T) {
 
 func TestCreateUserHandleRaceRetries(t *testing.T) {
 	pool := testutil.NewTestDB(t)
-	const n = 8
+	const n = 16
 	ids := make([]uuid.UUID, n)
 	errs := make([]error, n)
 	var wg sync.WaitGroup

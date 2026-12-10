@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -106,8 +107,13 @@ func CreateUser(ctx context.Context, tx pgx.Tx, nu NewUser) (uuid.UUID, error) {
 	n := 1 // suffix counter; 1 means no suffix
 	for attempt := 0; attempt < maxHandleAttempts; attempt++ {
 		var handle string
-		handle, n, err = nextFreeHandle(ctx, tx, base, n)
-		if err != nil {
+		if attempt < sequentialHandleAttempts {
+			handle, n, err = nextFreeHandle(ctx, tx, base, n)
+			if err != nil {
+				return uuid.Nil, err
+			}
+		} else if handle, err = randomHandle(base); err != nil {
+			// Contenders keep recomputing the same "next free" suffix; a random one avoids that.
 			return uuid.Nil, err
 		}
 		err = insertUser(ctx, tx, dbq.CreateUserParams{
@@ -128,7 +134,25 @@ func CreateUser(ctx context.Context, tx pgx.Tx, nu NewUser) (uuid.UUID, error) {
 	return uuid.Nil, errors.New("auth: could not allocate a unique handle")
 }
 
-const maxHandleAttempts = 5
+const (
+	// sequentialHandleAttempts is how many tries use readable base, base2, base3...
+	// Later tries append a random suffix so concurrent contenders stop colliding.
+	sequentialHandleAttempts = 2
+	maxHandleAttempts        = 8
+)
+
+// randomHandle returns base plus "_" and 4 random lowercase base36 characters.
+func randomHandle(base string) (string, error) {
+	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz"
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	for i := range b {
+		b[i] = alphabet[int(b[i])%len(alphabet)]
+	}
+	return base + "_" + string(b[:]), nil
+}
 
 // nextFreeHandle returns the first unused handle at or after suffix n (1 = bare base)
 // and the suffix it used.
