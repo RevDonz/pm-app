@@ -12,7 +12,8 @@ const OUT = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../api/internal/rank/testdata/vectors.json",
 );
-const VALID_TOTAL = 300;
+// Random-phase iterations, independent of how many chain cases exist.
+const RANDOM_CASES = 400;
 
 function mulberry32(seed) {
   let s = seed >>> 0;
@@ -67,7 +68,7 @@ for (const start of ["a0", "b00", "Zz", minNext]) {
 
 // random pairs between existing keys (and one-sided bounds), growing the pool
 const sortedPool = () => [...pool].sort();
-while (cases.length < VALID_TOTAL) {
+for (let n = 0; n < RANDOM_CASES; n++) {
   const keys = sortedPool();
   const r = rnd();
   if (r < 0.1) {
