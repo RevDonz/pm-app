@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, apiFetch } from "@/lib/api";
 import { commentsOf } from "@/lib/comments";
+import { deleteItem } from "@/lib/deleteItem";
 import { presenceText } from "@/lib/itemFields";
 import type { SyncEvent } from "@/lib/sync/ProjectSync";
 import type { useProject } from "@/lib/sync/useProject";
@@ -16,6 +17,7 @@ import { BugFields } from "./BugFields";
 import { Comments } from "./Comments";
 import { DescriptionEditor } from "./Editor";
 import { Fields, TitleField } from "./Fields";
+import { ItemActionsMenu } from "./ItemActionsMenu";
 import { RequesterSection } from "./RequesterSection";
 import { useItemPatch } from "./useItemPatch";
 
@@ -49,6 +51,8 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey }: ItemPanelPro
     [],
   );
   const [closing, setClosing] = useState(false);
+  // "Hapus task": the item being confirmed, then deleted (optimistic: it leaves the board at once).
+  const [deleting, setDeleting] = useState<{ item: Item; busy: boolean; error: string | null } | null>(null);
   if (itemKey !== shownKey && !dirty) setShownKey(itemKey);
   const switching = itemKey !== shownKey && dirty;
 
@@ -73,6 +77,18 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey }: ItemPanelPro
   const keepEditing = () => {
     setClosing(false);
     if (switching) onOpenKey(shownKey);
+  };
+  const confirmDelete = async () => {
+    if (!deleting || deleting.busy) return;
+    setDeleting({ ...deleting, busy: true, error: null });
+    const res = await deleteItem(project.sync, deleting.item.id);
+    if (res.ok) {
+      setDeleting(null);
+      setDirtyKinds({ description: false, comment: false });
+      onClose();
+    } else {
+      setDeleting((cur) => cur && { ...cur, busy: false, error: res.message });
+    }
   };
 
   return (
@@ -103,12 +119,36 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey }: ItemPanelPro
         }}
       >
         {item ? (
-          <PanelBody key={item.id} item={item} project={project} onDirtyChange={setKindDirty} />
+          <PanelBody key={item.id} item={item} project={project} onDirtyChange={setKindDirty} onDelete={() => setDeleting({ item, busy: false, error: null })} />
+        ) : deleting?.busy ? (
+          <p role="status" className="mt-16 text-center text-lg font-semibold">
+            Menghapus {deleting.item.key}…
+          </p>
         ) : (
           <p role="status" className="mt-16 text-center text-lg font-semibold">
             Task tidak ditemukan
           </p>
         )}
+      </Dialog>
+      <Dialog
+        open={deleting !== null}
+        onOpenChange={(open) => !open && !deleting?.busy && setDeleting(null)}
+        title={deleting ? `Hapus ${deleting.item.key}?` : "Hapus task?"}
+        description="Task akan hilang dari papan untuk semua orang."
+      >
+        {deleting?.error && (
+          <p role="alert" className="mt-3 rounded-control bg-danger-bg px-3 py-2 text-sm font-semibold text-danger">
+            {deleting.error}
+          </p>
+        )}
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
+          <Button variant="secondary" disabled={deleting?.busy} onClick={() => setDeleting(null)}>
+            Batal
+          </Button>
+          <Button variant="danger" loading={deleting?.busy} onClick={() => void confirmDelete()}>
+            Hapus
+          </Button>
+        </div>
       </Dialog>
       <Dialog open={closing || switching} onOpenChange={(open) => !open && keepEditing()} title={discardTitle(dirtyKinds)} description={discardText(dirtyKinds)}>
         <div className="mt-4 flex flex-wrap justify-end gap-2">
@@ -164,7 +204,17 @@ function useSeedDetail(project: ProjectState, itemId: string) {
   return { seeded, failed, retry: useCallback(() => setAttempt((n) => n + 1), []) };
 }
 
-function PanelBody({ item, project, onDirtyChange }: { item: Item; project: ProjectState; onDirtyChange: (kind: "description" | "comment", dirty: boolean) => void }) {
+function PanelBody({
+  item,
+  project,
+  onDirtyChange,
+  onDelete,
+}: {
+  item: Item;
+  project: ProjectState;
+  onDirtyChange: (kind: "description" | "comment", dirty: boolean) => void;
+  onDelete: () => void;
+}) {
   const me = useUser();
   const { sync, members, labels, statuses, resyncing, presence, setOpenItem } = project;
   const patch = useItemPatch(sync, item.id);
@@ -216,6 +266,9 @@ function PanelBody({ item, project, onDirtyChange }: { item: Item; project: Proj
             {item.key}
           </h2>
           {status && <Chip>{status.name}</Chip>}
+          <div className="ml-auto">
+            <ItemActionsMenu itemKey={item.key} disabled={resyncing} onDelete={onDelete} />
+          </div>
         </div>
         <TitleField item={item} save={patch.save} error={patch.errors.title} disabled={resyncing} />
         {presenceLine && (

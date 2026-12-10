@@ -88,6 +88,16 @@ export function patchItem(id: string, fields: Partial<Item>): Patch {
   };
 }
 
+/** Patch helper: hides an item (optimistic delete). */
+export function removeItem(id: string): Patch {
+  return (st) => {
+    if (!st.items.has(id)) return st;
+    const items = new Map(st.items);
+    items.delete(id);
+    return { ...st, items };
+  };
+}
+
 /** Patch helper: shows a (temporary) comment. The real one replaces it when the response or echo confirms the mutation. */
 export function addComment(c: Comment): Patch {
   return (st) => ({ ...st, comments: new Map(st.comments).set(c.id, c) });

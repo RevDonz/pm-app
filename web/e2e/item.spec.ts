@@ -293,3 +293,51 @@ test("due date saves once, on Enter, not per typed digit", async ({ a, project }
   expect(stored.item.due_date.slice(0, 10)).toBe("2026-12-25");
   expect(stored.activity.filter((r: { kind: string }) => r.kind === "due_changed")).toHaveLength(1);
 });
+
+test("delete a task from the panel: it leaves both boards live", async ({ a, b, project }) => {
+  const item = await seed(a, project, "Tugas yang dihapus");
+  // b is a member of the (public) project and watches the board.
+  await b.goto(`/p/${project.key}`);
+  await expect(cardIn(b, "To Do", "Tugas yang dihapus")).toBeVisible();
+  await live(b);
+
+  await openPanel(a, project, "Tugas yang dihapus");
+  await panel(a).getByRole("button", { name: `Aksi lain untuk ${item.key}` }).click();
+  await a.getByRole("menuitem", { name: "Hapus task" }).click();
+  const confirm = a.getByRole("dialog", { name: `Hapus ${item.key}?` });
+  await expect(confirm).toBeVisible();
+  await expect(confirm).toContainText("Task akan hilang dari papan untuk semua orang.");
+  // Batal keeps everything.
+  await confirm.getByRole("button", { name: "Batal" }).click();
+  await expect(confirm).toBeHidden();
+  await expect(editorOf(a)).toBeVisible();
+
+  await panel(a).getByRole("button", { name: `Aksi lain untuk ${item.key}` }).click();
+  await a.getByRole("menuitem", { name: "Hapus task" }).click();
+  await a.getByRole("dialog", { name: `Hapus ${item.key}?` }).getByRole("button", { name: "Hapus", exact: true }).click();
+
+  await expect(a.getByRole("dialog")).toHaveCount(0); // the panel closed
+  await expect(a).not.toHaveURL(/item=/);
+  await expect(cardIn(a, "To Do", "Tugas yang dihapus")).toHaveCount(0);
+  await expect(cardIn(b, "To Do", "Tugas yang dihapus")).toHaveCount(0);
+  expect((await a.request.get(`/api/items/${item.id}`)).status()).toBe(404);
+});
+
+test("a failed delete puts the card back and says why", async ({ a, project }) => {
+  const item = await seed(a, project, "Tugas gagal dihapus");
+  await openPanel(a, project, "Tugas gagal dihapus");
+  await a.route(`**/api/items/${item.id}`, (route) =>
+    route.request().method() === "DELETE"
+      ? route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: { code: "internal", message: "Terjadi kesalahan" } }) })
+      : route.fallback(),
+  );
+  await panel(a).getByRole("button", { name: `Aksi lain untuk ${item.key}` }).click();
+  await a.getByRole("menuitem", { name: "Hapus task" }).click();
+  const confirm = a.getByRole("dialog", { name: `Hapus ${item.key}?` });
+  await confirm.getByRole("button", { name: "Hapus", exact: true }).click();
+  await expect(confirm.getByRole("alert")).toHaveText("Terjadi kesalahan");
+  await confirm.getByRole("button", { name: "Batal" }).click();
+  await expect(editorOf(a)).toBeVisible();
+  await a.keyboard.press("Escape");
+  await expect(cardIn(a, "To Do", "Tugas gagal dihapus")).toBeVisible();
+});
