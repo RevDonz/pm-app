@@ -1,0 +1,599 @@
+// The one shared WebSocket to /ws (protocol: api/internal/realtime/protocol.go).
+//
+// Responsibilities:
+//   - connect, and reconnect with backoff 0.5s × 2^n capped at 10s, with jitter;
+//   - per open project, drive its ProjectSync: subscribe with since:null, fetch
+//     the snapshot only after "subscribed" (so snapshot.seq >= subscribed.seq),
+//     resume with since=lastSeq after a reconnect, reload on resync_required /
+//     error internal / a client-detected gap, stop on error forbidden;
+//   - presence (debounced), notifications, projects_changed, session_revoked;
+//   - keep outbound frames under the server's inbound limit (burst 20, 5/s).
+//
+// Browsers hide the HTTP status of a refused upgrade (401, 429): a socket that
+// closes without ever opening is probed with GET /api/me; 401 → /login,
+// anything else → backoff.
+
+import type { QueryClient } from "@tanstack/react-query";
+import { useSyncExternalStore } from "react";
+import { ApiError, apiFetch } from "@/lib/api";
+import { projectsKey } from "@/lib/queries";
+import type { Notification, Snapshot, UnreadCount } from "@/lib/types";
+import { ProjectSync, type SyncEvent } from "./ProjectSync";
+import { notificationStore } from "./notifications";
+
+export type SocketStatus = "connecting" | "connected" | "reconnecting";
+
+export interface PresenceUser {
+  user_id: string;
+  item_id: string | null;
+}
+
+/** The part of the browser WebSocket this module uses (injectable for tests). */
+export interface WebSocketLike {
+  readonly readyState: number;
+  onopen: (() => void) | null;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  onclose: ((ev: { code: number }) => void) | null;
+  onerror: (() => void) | null;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+}
+
+export interface SocketDeps {
+  createWebSocket(url: string): WebSocketLike;
+  url(): string;
+  fetchSnapshot(projectId: string): Promise<Snapshot>;
+  fetchUnreadCount(): Promise<number>;
+  /** false only when the session is gone (401). */
+  isAuthenticated(): Promise<boolean>;
+  redirect(url: string): void;
+  random(): number;
+}
+
+export const BACKOFF_BASE_MS = 500;
+export const BACKOFF_MAX_MS = 10_000;
+/** A connection that stayed open this long resets the backoff. */
+const STABLE_MS = 10_000;
+export const PRESENCE_DEBOUNCE_MS = 300;
+export const MAX_SUBSCRIPTIONS = 20;
+// Below the server's inbound limit (burst 20, 5 msg/s; beyond it: close 1008).
+const OUT_BURST = 16;
+const OUT_PER_SEC = 4;
+/** An unused project stays subscribed this long (navigation back and forth, StrictMode). */
+const RELEASE_DELAY_MS = 2000;
+const OPEN = 1;
+
+type Timer = ReturnType<typeof setTimeout>;
+
+function defaultDeps(): SocketDeps {
+  return {
+    createWebSocket: (url) => new WebSocket(url) as unknown as WebSocketLike,
+    url: () => `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/ws`,
+    fetchSnapshot: (id) => apiFetch<Snapshot>(`/api/projects/${encodeURIComponent(id)}/snapshot`),
+    fetchUnreadCount: async () => (await apiFetch<UnreadCount>("/api/notifications/unread-count")).unread_count,
+    isAuthenticated: async () => {
+      try {
+        await apiFetch("/api/me");
+        return true;
+      } catch (err) {
+        return !(err instanceof ApiError && err.status === 401);
+      }
+    },
+    redirect: (url) => window.location.assign(url),
+    random: Math.random,
+  };
+}
+
+interface Entry {
+  sync: ProjectSync;
+  refs: number;
+  releaseTimer: Timer | null;
+  /** A subscribe was sent on the current socket and the subscription has not ended. */
+  subscribed: boolean;
+  forbidden: boolean;
+  /** Bumped to discard an in-flight snapshot fetch. */
+  loadToken: number;
+  retryTimer: Timer | null;
+  retryAttempt: number;
+  presenceItem: string | null;
+  /** What the server last got on this subscription; undefined: nothing yet. */
+  presenceSent: string | null | undefined;
+  presenceTimer: Timer | null;
+}
+
+let deps: SocketDeps = defaultDeps();
+let ws: WebSocketLike | null = null;
+let status: SocketStatus = "connecting";
+let starts = 0;
+let queryClient: QueryClient | null = null;
+let attempt = 0;
+let reconnectTimer: Timer | null = null;
+let openedAt: number | null = null;
+/** A connection opened since start: later opens are reconnects. */
+let openedOnce = false;
+/** Session revoked or gone: never reconnect (we are navigating to /login). */
+let halted = false;
+
+const entries = new Map<string, Entry>();
+const statusListeners = new Set<() => void>();
+const presence = new Map<string, PresenceUser[]>();
+const presenceListeners = new Set<() => void>();
+const NO_PRESENCE: PresenceUser[] = [];
+
+// Outbound token bucket. Presence frames coalesce per project while queued.
+let tokens = OUT_BURST;
+let tokensAt = 0;
+let outQueue: Array<{ key: string | null; frame: unknown }> = [];
+let outTimer: Timer | null = null;
+
+// --- public API -----------------------------------------------------------------
+
+/** Replaces dependencies (tests; defaults use the browser and apiFetch). */
+export function configureSocket(d: Partial<SocketDeps>): void {
+  deps = { ...deps, ...d };
+}
+
+/** Starts the shared socket (ref-counted). Returns the matching stop function. */
+export function startSocket(opts: { queryClient?: QueryClient } = {}): () => void {
+  if (opts.queryClient) queryClient = opts.queryClient;
+  starts++;
+  if (starts === 1 && !halted) refreshUnread(); // initial count, even if /ws is unreachable
+  if (!ws && !reconnectTimer && !halted) connect();
+  let stopped = false;
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    starts--;
+    if (starts === 0) teardown();
+  };
+}
+
+export function getSocketStatus(): SocketStatus {
+  return status;
+}
+
+export function subscribeSocketStatus(listener: () => void): () => void {
+  statusListeners.add(listener);
+  return () => {
+    statusListeners.delete(listener);
+  };
+}
+
+export function useSocketStatus(): SocketStatus {
+  return useSyncExternalStore(subscribeSocketStatus, getSocketStatus, () => "connecting");
+}
+
+/** Gets or creates the ProjectSync of a project. Pair with retainProject/releaseProject. */
+export function openProject(projectId: string, myUserId: string): ProjectSync {
+  const cur = entries.get(projectId);
+  if (cur && cur.sync.myUserId === myUserId) return cur.sync;
+  if (cur) dispose(projectId, cur);
+  const e: Entry = {
+    sync: new ProjectSync(projectId, myUserId),
+    refs: 0,
+    releaseTimer: null,
+    subscribed: false,
+    forbidden: false,
+    loadToken: 0,
+    retryTimer: null,
+    retryAttempt: 0,
+    presenceItem: null,
+    presenceSent: undefined,
+    presenceTimer: null,
+  };
+  entries.set(projectId, e);
+  scheduleRelease(projectId, e); // dropped unless retained (render without commit)
+  return e.sync;
+}
+
+export function retainProject(projectId: string): void {
+  const e = entries.get(projectId);
+  if (!e) return;
+  e.refs++;
+  if (e.releaseTimer) {
+    clearTimeout(e.releaseTimer);
+    e.releaseTimer = null;
+  }
+  subscribeEntry(e, projectId);
+}
+
+export function releaseProject(projectId: string): void {
+  const e = entries.get(projectId);
+  if (!e) return;
+  e.refs = Math.max(0, e.refs - 1);
+  if (e.refs === 0) scheduleRelease(projectId, e);
+}
+
+/** The item whose detail panel is open in the project (null: none). Debounced. */
+export function setPresence(projectId: string, itemId: string | null): void {
+  const e = entries.get(projectId);
+  if (!e) return;
+  e.presenceItem = itemId;
+  schedulePresence(projectId, e);
+}
+
+export function getPresence(projectId: string): PresenceUser[] {
+  return presence.get(projectId) ?? NO_PRESENCE;
+}
+
+export function subscribePresence(listener: () => void): () => void {
+  presenceListeners.add(listener);
+  return () => {
+    presenceListeners.delete(listener);
+  };
+}
+
+export function usePresence(projectId: string): PresenceUser[] {
+  return useSyncExternalStore(
+    subscribePresence,
+    () => getPresence(projectId),
+    () => NO_PRESENCE,
+  );
+}
+
+/** Closes everything and restores defaults. Tests only. */
+export function _resetSocketForTests(): void {
+  teardown();
+  for (const [id, e] of entries) dispose(id, e);
+  entries.clear();
+  presence.clear();
+  starts = 0;
+  halted = false;
+  queryClient = null;
+  deps = defaultDeps();
+  notificationStore.reset();
+}
+
+// --- connection -----------------------------------------------------------------
+
+function setStatus(s: SocketStatus) {
+  if (s === status) return;
+  status = s;
+  statusListeners.forEach((l) => l());
+}
+
+function isOpen(): boolean {
+  return ws !== null && ws.readyState === OPEN;
+}
+
+function backoff(n: number): number {
+  return Math.min(BACKOFF_BASE_MS * 2 ** n, BACKOFF_MAX_MS) * (0.5 + 0.5 * deps.random());
+}
+
+function connect() {
+  reconnectTimer = null;
+  openedAt = null;
+  let opened = false;
+  const sock = deps.createWebSocket(deps.url());
+  ws = sock;
+  sock.onopen = () => {
+    if (ws !== sock) return;
+    opened = true;
+    onOpen();
+  };
+  sock.onmessage = (ev) => {
+    if (ws === sock) handleFrame(ev.data);
+  };
+  sock.onclose = () => {
+    if (ws === sock) onClose(opened);
+  };
+  sock.onerror = null; // always followed by close
+}
+
+function onOpen() {
+  openedAt = Date.now();
+  tokens = OUT_BURST;
+  tokensAt = openedAt;
+  setStatus("connected");
+  for (const [id, e] of entries) {
+    e.subscribed = false;
+    e.presenceSent = undefined;
+    if (e.refs > 0) subscribeEntry(e, id);
+  }
+  // Notifications sent while we were away were missed: refetch the count.
+  if (openedOnce) refreshUnread();
+  openedOnce = true;
+}
+
+function refreshUnread() {
+  deps
+    .fetchUnreadCount()
+    .then((n) => notificationStore.setUnreadCount(n))
+    .catch(() => {
+      /* the badge keeps its last value; the next reconnect retries */
+    });
+}
+
+function onClose(opened: boolean) {
+  ws = null;
+  clearOutbound();
+  for (const e of entries.values()) e.subscribed = false;
+  if (halted || starts === 0) return;
+  setStatus("reconnecting");
+  if (opened) {
+    scheduleReconnect();
+    return;
+  }
+  // Never opened: maybe a 401 the browser does not show us.
+  deps.isAuthenticated().then(
+    (ok) => {
+      if (halted || starts === 0 || ws || reconnectTimer) return;
+      if (ok) scheduleReconnect();
+      else halt();
+    },
+    () => {
+      if (!halted && starts > 0 && !ws && !reconnectTimer) scheduleReconnect();
+    },
+  );
+}
+
+function scheduleReconnect() {
+  if (openedAt !== null && Date.now() - openedAt >= STABLE_MS) attempt = 0;
+  const delay = backoff(attempt);
+  attempt++;
+  reconnectTimer = setTimeout(connect, delay);
+}
+
+function halt() {
+  halted = true;
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  const sock = ws;
+  ws = null;
+  clearOutbound();
+  sock?.close();
+  deps.redirect("/login");
+}
+
+function teardown() {
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  const sock = ws;
+  ws = null;
+  clearOutbound();
+  sock?.close(1000, "client stopped");
+  attempt = 0;
+  openedOnce = false;
+  for (const e of entries.values()) {
+    e.subscribed = false;
+    if (e.retryTimer) clearTimeout(e.retryTimer);
+    e.retryTimer = null;
+    if (e.presenceTimer) clearTimeout(e.presenceTimer);
+    e.presenceTimer = null;
+  }
+  setStatus("connecting");
+}
+
+// --- outbound -------------------------------------------------------------------
+
+function send(frame: unknown, key: string | null = null) {
+  if (!isOpen()) return;
+  const queued = key === null ? -1 : outQueue.findIndex((q) => q.key === key);
+  if (queued >= 0) outQueue[queued] = { key, frame };
+  else outQueue.push({ key, frame });
+  drain();
+}
+
+function drain() {
+  const now = Date.now();
+  tokens = Math.min(OUT_BURST, tokens + ((now - tokensAt) * OUT_PER_SEC) / 1000);
+  tokensAt = now;
+  while (outQueue.length > 0 && tokens >= 1 && ws && isOpen()) {
+    tokens--;
+    ws.send(JSON.stringify(outQueue.shift()!.frame));
+  }
+  if (outQueue.length > 0 && !outTimer) {
+    outTimer = setTimeout(
+      () => {
+        outTimer = null;
+        drain();
+      },
+      Math.ceil(((1 - tokens) * 1000) / OUT_PER_SEC),
+    );
+  }
+}
+
+function clearOutbound() {
+  outQueue = [];
+  if (outTimer) clearTimeout(outTimer);
+  outTimer = null;
+}
+
+// --- per project ----------------------------------------------------------------
+
+function scheduleRelease(projectId: string, e: Entry) {
+  if (e.releaseTimer) clearTimeout(e.releaseTimer);
+  e.releaseTimer = setTimeout(() => {
+    e.releaseTimer = null;
+    if (e.refs === 0) dispose(projectId, e);
+  }, RELEASE_DELAY_MS);
+}
+
+function dispose(projectId: string, e: Entry) {
+  if (entries.get(projectId) !== e) return;
+  if (e.subscribed) send({ type: "unsubscribe", project_id: projectId });
+  for (const t of [e.releaseTimer, e.retryTimer, e.presenceTimer]) if (t) clearTimeout(t);
+  e.subscribed = false;
+  e.loadToken++;
+  entries.delete(projectId);
+  if (presence.delete(projectId)) presenceListeners.forEach((l) => l());
+  // A slot may have freed up for a project waiting on the subscription cap.
+  for (const [id, other] of entries) if (other.refs > 0) subscribeEntry(other, id);
+}
+
+function subscribedCount(): number {
+  let n = 0;
+  for (const e of entries.values()) if (e.subscribed) n++;
+  return n;
+}
+
+/** Subscribes a retained project that is not subscribed on this socket yet. */
+function subscribeEntry(e: Entry, projectId: string) {
+  if (e.forbidden || e.subscribed || !isOpen() || e.retryTimer) return;
+  if (subscribedCount() >= MAX_SUBSCRIPTIONS) return;
+  let since: number | null = null;
+  if (e.sync.ready) since = e.sync.lastSeq;
+  else {
+    e.sync.beginResync();
+    e.loadToken++;
+  }
+  sendSubscribe(e, projectId, since);
+}
+
+function sendSubscribe(e: Entry, projectId: string, since: number | null) {
+  e.subscribed = true;
+  send({ type: "subscribe", project_id: projectId, since });
+  // The server keeps presence per subscription: tell it again.
+  e.presenceSent = undefined;
+  if (e.presenceItem !== null) schedulePresence(projectId, e);
+}
+
+/** Reload: resubscribe with since:null; the snapshot is fetched once "subscribed" arrives. */
+function resync(e: Entry, projectId: string) {
+  if (e.retryTimer) clearTimeout(e.retryTimer);
+  e.retryTimer = null;
+  if (e.forbidden) return;
+  e.sync.beginResync();
+  e.loadToken++;
+  if (!isOpen()) {
+    e.subscribed = false; // the next open subscribes with since:null
+    return;
+  }
+  if (!e.subscribed && subscribedCount() >= MAX_SUBSCRIPTIONS) return;
+  sendSubscribe(e, projectId, null);
+}
+
+function scheduleRetry(e: Entry, projectId: string) {
+  if (e.retryTimer) clearTimeout(e.retryTimer);
+  e.sync.beginResync(); // keep showing the last good board, but stop applying
+  e.loadToken++;
+  e.retryTimer = setTimeout(() => {
+    e.retryTimer = null;
+    resync(e, projectId);
+  }, backoff(e.retryAttempt++));
+}
+
+function forbid(e: Entry, projectId: string) {
+  if (e.subscribed) send({ type: "unsubscribe", project_id: projectId });
+  e.forbidden = true;
+  e.subscribed = false;
+  e.loadToken++;
+  if (e.retryTimer) clearTimeout(e.retryTimer);
+  e.retryTimer = null;
+  e.sync.markForbidden();
+  invalidateProjects();
+}
+
+function loadSnapshot(e: Entry, projectId: string) {
+  const token = ++e.loadToken;
+  deps.fetchSnapshot(projectId).then(
+    (s) => {
+      if (token !== e.loadToken || entries.get(projectId) !== e) return;
+      e.sync.setSnapshot(s);
+      e.retryAttempt = 0;
+      afterSync(e, projectId);
+    },
+    (err) => {
+      if (token !== e.loadToken || entries.get(projectId) !== e) return;
+      if (err instanceof ApiError && err.status === 401) return halt();
+      if (err instanceof ApiError && (err.status === 403 || err.status === 404)) return forbid(e, projectId);
+      scheduleRetry(e, projectId);
+    },
+  );
+}
+
+function afterSync(e: Entry, projectId: string) {
+  if (e.sync.needsReload) resync(e, projectId);
+}
+
+function schedulePresence(projectId: string, e: Entry) {
+  if (e.presenceTimer) clearTimeout(e.presenceTimer);
+  e.presenceTimer = setTimeout(() => {
+    e.presenceTimer = null;
+    if (!e.subscribed || !isOpen() || e.presenceSent === e.presenceItem) return;
+    e.presenceSent = e.presenceItem;
+    send({ type: "presence", project_id: projectId, item_id: e.presenceItem }, `presence:${projectId}`);
+  }, PRESENCE_DEBOUNCE_MS);
+}
+
+function invalidateProjects() {
+  void queryClient?.invalidateQueries({ queryKey: projectsKey });
+}
+
+// --- inbound --------------------------------------------------------------------
+
+type Frame =
+  | { type: "subscribed"; project_id: string; seq: number }
+  | { type: "event"; project_id: string; event: SyncEvent }
+  | { type: "resync_required"; project_id: string }
+  | { type: "presence"; project_id: string; users: PresenceUser[] | null }
+  | { type: "notification"; notification: Notification }
+  | { type: "session_revoked" }
+  | { type: "error"; code: string; project_id?: string }
+  | { type: "projects_changed" }
+  | { type: "pong" };
+
+function handleFrame(data: unknown) {
+  let f: Frame;
+  try {
+    f = JSON.parse(String(data)) as Frame;
+  } catch {
+    return;
+  }
+  switch (f.type) {
+    case "subscribed": {
+      const e = entries.get(f.project_id);
+      if (!e?.subscribed) return;
+      e.sync.onSubscribed(f.seq);
+      if (!e.sync.ready) loadSnapshot(e, f.project_id);
+      afterSync(e, f.project_id);
+      return;
+    }
+    case "event": {
+      const e = entries.get(f.project_id);
+      if (!e?.subscribed) return;
+      e.sync.onEvent(f.event);
+      afterSync(e, f.project_id);
+      return;
+    }
+    case "resync_required": {
+      const e = entries.get(f.project_id);
+      if (!e) return;
+      e.subscribed = false; // ended by the server
+      resync(e, f.project_id);
+      return;
+    }
+    case "error": {
+      const e = f.project_id ? entries.get(f.project_id) : undefined;
+      if (!e || !f.project_id) return;
+      if (f.code === "forbidden") {
+        e.subscribed = false; // ended by the server
+        forbid(e, f.project_id);
+      } else if (f.code === "internal") {
+        e.subscribed = false; // ended by the server; retry after a backoff
+        scheduleRetry(e, f.project_id);
+      } else if (f.code === "too_many_subscriptions") {
+        e.subscribed = false; // refused; retried on the next connection
+      }
+      // bad_request, not_subscribed: no subscription changed.
+      return;
+    }
+    case "presence": {
+      if (!entries.has(f.project_id)) return;
+      presence.set(f.project_id, f.users ?? NO_PRESENCE);
+      presenceListeners.forEach((l) => l());
+      return;
+    }
+    case "notification":
+      notificationStore.push(f.notification);
+      return;
+    case "projects_changed":
+      invalidateProjects();
+      return;
+    case "session_revoked":
+      halt();
+      return;
+    default:
+      return; // pong
+  }
+}

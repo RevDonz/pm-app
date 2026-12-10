@@ -1,14 +1,29 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import { Menu } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
+import { startSocket, useSocketStatus } from "@/lib/sync/socket";
+import { toastQueue } from "@/lib/toasts";
+import { useUser } from "@/lib/user-context";
 import { Dialog } from "@/components/ui/Dialog";
 import { TooltipProvider } from "@/components/ui/Tooltip";
 import { ReconnectBanner } from "./ReconnectBanner";
 import { Sidebar } from "./Sidebar";
+import { Toasts } from "./Toasts";
 
-export function AppShell({ children, reconnecting = false }: { children: ReactNode; reconnecting?: boolean }) {
+export function AppShell({ children }: { children: ReactNode }) {
   const [drawer, setDrawer] = useState(false);
+  const queryClient = useQueryClient();
+  const user = useUser();
+  const socket = useSocketStatus();
+
+  // One realtime connection for the signed-in app.
+  useEffect(() => startSocket({ queryClient }), [queryClient]);
+  useEffect(() => {
+    toastQueue.setSelf(user.id); // never toast your own actions
+    return () => toastQueue.setSelf(null);
+  }, [user.id]);
 
   // Leaving the mobile breakpoint with the drawer open would strand a modal overlay.
   useEffect(() => {
@@ -26,7 +41,7 @@ export function AppShell({ children, reconnecting = false }: { children: ReactNo
         </aside>
 
         <div className="flex min-w-0 flex-1 flex-col">
-          <ReconnectBanner show={reconnecting} />
+          <ReconnectBanner show={socket === "reconnecting"} />
           <header className="flex items-center gap-2 border-b border-border bg-surface px-2 py-1 md:hidden">
             <button
               type="button"
@@ -40,6 +55,8 @@ export function AppShell({ children, reconnecting = false }: { children: ReactNo
           </header>
           <main className="min-w-0 flex-1 p-4 md:p-6">{children}</main>
         </div>
+
+        <Toasts />
 
         <Dialog open={drawer} onOpenChange={setDrawer} title="Menu" variant="drawer" hideTitle className="md:hidden">
           <Sidebar onNavigate={() => setDrawer(false)} onClose={() => setDrawer(false)} />

@@ -1,4 +1,4 @@
-/** Top banner shown while the realtime connection is down. Driven by a prop; Task 17 wires it. */
+/** Top banner shown while the realtime connection is down (AppShell passes the socket status). */
 export function ReconnectBanner({ show }: { show: boolean }) {
   return (
     <div role="status" aria-live="polite">

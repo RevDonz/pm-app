@@ -4,7 +4,8 @@ import { Inbox, Settings, Shield, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ComponentType, ReactNode } from "react";
-import { useProjects, useUnreadCount } from "@/lib/queries";
+import { useProjects } from "@/lib/queries";
+import { useNotifications } from "@/lib/sync/notifications";
 import { useUser } from "@/lib/user-context";
 import { cn } from "@/components/ui/cn";
 import { ThemeToggle } from "./ThemeToggle";
@@ -49,8 +50,7 @@ function IconLabel({ Icon, children }: { Icon: ComponentType<{ className?: strin
 export function Sidebar({ onNavigate, onClose }: { onNavigate?: () => void; onClose?: () => void }) {
   const user = useUser();
   const projects = useProjects();
-  const unread = useUnreadCount();
-  const count = unread.data ?? 0;
+  const count = useNotifications().unreadCount; // live over the socket
 
   return (
     <div className="flex h-full min-h-0 flex-col">

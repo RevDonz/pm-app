@@ -17,3 +17,27 @@ body {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* A card changed by someone else (lib/remoteFlash.ts): 1.5 s accent outline. */
+@keyframes remote-flash {
+  0%,
+  70% {
+    outline-color: var(--accent);
+  }
+  100% {
+    outline-color: transparent;
+  }
+}
+
+.remote-flash {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  animation: remote-flash 1.5s cubic-bezier(0, 0, 0.2, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .remote-flash {
+    outline: none;
+    animation: none;
+  }
+}
