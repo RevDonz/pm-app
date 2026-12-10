@@ -16,7 +16,7 @@ import { PATCH_TIMEOUT_MS } from "./useItemPatch";
 
 const EMPTY_DOC = { type: "doc", content: [{ type: "paragraph" }] };
 
-interface Popup {
+export interface Popup {
   items: MentionItem[];
   index: number;
   left: number;
@@ -25,7 +25,7 @@ interface Popup {
 }
 
 /** What the (create-once) mention extension reads from the component, kept current by effects. */
-class MentionEnv {
+export class MentionEnv {
   members: Member[] = [];
   /** The editor box, to place the list under the caret. */
   box: HTMLElement | null = null;
@@ -38,7 +38,7 @@ class MentionEnv {
   }
 }
 
-function buildExtensions(env: MentionEnv) {
+export function buildExtensions(env: MentionEnv) {
   return [
     StarterKit,
     Mention.configure({
@@ -96,6 +96,36 @@ function buildExtensions(env: MentionEnv) {
       },
     }),
   ];
+}
+
+/** The @mention suggestion list under the caret. Rows are 44px tall on touch screens. */
+export function MentionListbox({ popup, id }: { popup: Popup; id: string }) {
+  return (
+    <ul
+      id={id}
+      role="listbox"
+      aria-label="Sebut anggota"
+      style={{ left: popup.left, top: popup.top }}
+      className="absolute z-10 w-60 rounded-card border border-border bg-surface p-1 shadow-card"
+    >
+      {popup.items.map((m, i) => (
+        <li
+          key={m.id}
+          id={`${id}-${i}`}
+          role="option"
+          aria-selected={i === popup.index}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            popup.pick(m);
+          }}
+          className={cn("flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-2 py-1.5 text-sm md:min-h-0", i === popup.index && "bg-accent/15")}
+        >
+          <span className="font-semibold text-text">@{m.label}</span>
+          <span className="truncate text-muted">{m.name}</span>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 export interface DescriptionEditorProps {
@@ -311,32 +341,7 @@ export function DescriptionEditor({ item, members, sync, remoteName, disabled = 
         >
           <EditorContent editor={editor} />
         </div>
-        {popup && (
-          <ul
-            id={listId}
-            role="listbox"
-            aria-label="Sebut anggota"
-            style={{ left: popup.left, top: popup.top }}
-            className="absolute z-10 w-60 rounded-card border border-border bg-surface p-1 shadow-card"
-          >
-            {popup.items.map((m, i) => (
-              <li
-                key={m.id}
-                id={`${listId}-${i}`}
-                role="option"
-                aria-selected={i === popup.index}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  popup.pick(m);
-                }}
-                className={cn("flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-2 py-1.5 text-sm md:min-h-0", i === popup.index && "bg-accent/15")}
-              >
-                <span className="font-semibold text-text">@{m.label}</span>
-                <span className="truncate text-muted">{m.name}</span>
-              </li>
-            ))}
-          </ul>
-        )}
+        {popup && <MentionListbox popup={popup} id={listId} />}
       </div>
 
       {notice && !conflict && (

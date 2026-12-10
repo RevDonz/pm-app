@@ -1,0 +1,170 @@
+"use client";
+
+import { useId, useState } from "react";
+import { Button } from "@/components/ui/Button";
+import { Dialog } from "@/components/ui/Dialog";
+import { Input } from "@/components/ui/Input";
+import type { MoveExtras } from "@/components/board/useMoveItem";
+import { checkName, checkNote, checkRequesterEmail, noteLength, NOTE_MAX } from "@/lib/requester";
+import type { ProjectSync } from "@/lib/sync/ProjectSync";
+import type { Item } from "@/lib/types";
+import { useItemPatch } from "./useItemPatch";
+
+export interface AwaitingDialogProps {
+  item: Item;
+  sync: ProjectSync;
+  onResolve: (extras: MoveExtras | null) => void;
+  /** Opens CloseWithoutConfirmationDialog over this one. */
+  onCloseWithout: () => void;
+}
+
+/**
+ * "Kirim konfirmasi ke pemohon": previews the email the requester gets, takes an
+ * optional note and, when the item has no requester email yet, asks for one
+ * (saved on the item before the move is sent).
+ */
+export function AwaitingDialog({ item, sync, onResolve, onCloseWithout }: AwaitingDialogProps) {
+  const id = useId();
+  const patch = useItemPatch(sync, item.id);
+  const known = item.requester?.email ?? "";
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [note, setNote] = useState("");
+  const [errors, setErrors] = useState<{ name?: string; email?: string; note?: string }>({});
+  const [busy, setBusy] = useState(false);
+
+  const recipient = known || email.trim().toLowerCase();
+  const noteText = note.trim();
+
+  const submit = async () => {
+    if (busy) return;
+    const next: typeof errors = {};
+    const noteErr = checkNote(note);
+    if (noteErr) next.note = noteErr;
+    let cleanEmail = "";
+    if (!known) {
+      const e = checkRequesterEmail(email, { required: true });
+      if (!e.ok) next.email = e.error;
+      else cleanEmail = e.value;
+      const n = checkName(name);
+      if (n) next.name = n;
+    }
+    setErrors(next);
+    if (Object.keys(next).length > 0) return;
+
+    if (!known) {
+      setBusy(true);
+      const cleanName = name.trim();
+      const saved = await patch.save(
+        "requester",
+        { requester_name: cleanName, requester_email: cleanEmail },
+        { requester: { name: cleanName || cleanEmail.split("@")[0], email: cleanEmail, confirmation: null, last_email: null } },
+      );
+      setBusy(false);
+      if (!saved) return; // the server's message is in patch.errors.requester
+    }
+    onResolve(noteText ? { completion_note: noteText } : {});
+  };
+
+  const serverError = patch.errors.requester;
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => !open && onResolve(null)}
+      title="Kirim konfirmasi ke pemohon"
+      description={`Pemohon diminta memeriksa dan mengonfirmasi ${item.key}. Tanpa respons dalam 7 hari, task ditutup otomatis.`}
+      className="max-h-[calc(100dvh-32px)] overflow-y-auto"
+    >
+      <form
+        noValidate
+        className="mt-4 flex flex-col gap-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
+        {!known && (
+          <div className="flex flex-col gap-3">
+            <Input label="Nama pemohon" value={name} autoComplete="off" error={errors.name} onChange={(e) => setName(e.target.value)} />
+            <Input
+              label="Email pemohon"
+              type="email"
+              inputMode="email"
+              autoComplete="off"
+              value={email}
+              error={errors.email ?? serverError}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                setErrors((cur) => ({ ...cur, email: undefined }));
+                patch.clearError("requester");
+              }}
+            />
+          </div>
+        )}
+
+        <div className="flex flex-col gap-1">
+          <label htmlFor={`${id}-note`} className="text-sm font-semibold text-text">
+            Catatan untuk pemohon
+          </label>
+          <textarea
+            id={`${id}-note`}
+            value={note}
+            rows={3}
+            aria-invalid={errors.note ? true : undefined}
+            aria-describedby={`${id}-note-meta`}
+            onChange={(e) => {
+              setNote(e.target.value);
+              setErrors((cur) => ({ ...cur, note: undefined }));
+            }}
+            className="min-h-20 w-full rounded-control border border-border-strong bg-surface px-3 py-2 text-base text-text"
+          />
+          <div id={`${id}-note-meta`} className="flex justify-between gap-2 text-xs">
+            {errors.note ? (
+              <p role="alert" className="font-semibold text-danger">
+                {errors.note}
+              </p>
+            ) : (
+              <span className="text-muted">Opsional. Muncul di email dan halaman konfirmasi.</span>
+            )}
+            <span className={noteLength(note) > NOTE_MAX ? "font-semibold text-danger" : "text-muted"}>
+              {noteLength(note)}/{NOTE_MAX}
+            </span>
+          </div>
+        </div>
+
+        <section aria-label="Pratinjau email" className="flex flex-col gap-1 rounded-control border border-border bg-bg p-3 text-sm">
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted">Pratinjau email</p>
+          <p>
+            <span className="text-muted">Kepada: </span>
+            <span className="break-all">{recipient || "(isi email pemohon)"}</span>
+          </p>
+          <p>
+            <span className="text-muted">Subjek: </span>
+            <span className="break-words font-semibold">{`[${item.key}] Mohon konfirmasi: ${item.title}`}</span>
+          </p>
+          {noteText && (
+            <p className="whitespace-pre-wrap break-words border-l-4 border-border pl-3">
+              <span className="block text-xs text-muted">Catatan dari developer:</span>
+              {noteText}
+            </p>
+          )}
+        </section>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Button variant="ghost" onClick={onCloseWithout} disabled={busy}>
+            Tutup tanpa konfirmasi…
+          </Button>
+          <div className="flex gap-2">
+            <Button variant="secondary" onClick={() => onResolve(null)} disabled={busy}>
+              Batal
+            </Button>
+            <Button type="submit" loading={busy}>
+              Kirim
+            </Button>
+          </div>
+        </div>
+      </form>
+    </Dialog>
+  );
+}

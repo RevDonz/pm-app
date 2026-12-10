@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import type { Activity, Comment, Item, Snapshot } from "@/lib/types";
-import { ProjectSync, patchItem, type SyncEvent } from "./ProjectSync";
+import { ProjectSync, addComment, patchItem, removeComment, type SyncEvent } from "./ProjectSync";
 
 const P = "p1";
 const ME = "u-me";
@@ -511,5 +511,37 @@ describe("ProjectSync", () => {
   test("getState is referentially stable between changes", () => {
     const s = ready();
     expect(s.getState()).toBe(s.getState());
+  });
+});
+
+describe("comment patches", () => {
+  const snap: Snapshot = { project: { id: P, key: "BIL", name: "B", emoji: "x", is_private: false, created_at: "2026-12-10T00:00:00Z" }, statuses: [], labels: [], members: [], items: [item("i1")], seq: 10 };
+
+  test("addComment shows a temp comment until its echo or response replaces it, rollback drops it", () => {
+    const s = new ProjectSync(P, ME);
+    s.setSnapshot(snap);
+    s.applyOptimistic("m1", addComment(comment("temp-m1", { version: 0 })));
+    expect(s.getState().comments.has("temp-m1")).toBe(true);
+    s.confirm("m1", { comment: comment("c1") });
+    expect([...s.getState().comments.keys()]).toEqual(["c1"]);
+
+    s.applyOptimistic("m2", addComment(comment("temp-m2", { version: 0 })));
+    s.rollback("m2");
+    expect([...s.getState().comments.keys()]).toEqual(["c1"]);
+
+    // The echo (same mutation id) arriving before the response also swaps it.
+    s.applyOptimistic("m3", addComment(comment("temp-m3", { version: 0 })));
+    s.onEvent({ seq: 11, type: "comment.created", entity_id: "c3", version: 1, client_mutation_id: "m3", actor_user_id: ME, payload: comment("c3") });
+    expect([...s.getState().comments.keys()].sort()).toEqual(["c1", "c3"]);
+  });
+
+  test("removeComment hides a comment optimistically and rolls back", () => {
+    const s = new ProjectSync(P, ME);
+    s.setSnapshot(snap);
+    s.seedItemDetail("i1", { comments: [comment("c1")] });
+    s.applyOptimistic("d1", removeComment("c1"));
+    expect(s.getState().comments.has("c1")).toBe(false);
+    s.rollback("d1");
+    expect(s.getState().comments.has("c1")).toBe(true);
   });
 });

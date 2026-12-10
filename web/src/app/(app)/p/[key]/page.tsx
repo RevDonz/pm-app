@@ -6,6 +6,7 @@ import { Board } from "@/components/board/Board";
 import { BoardSkeleton } from "@/components/board/BoardSkeleton";
 import { useCreateItem } from "@/components/board/useCreateItem";
 import { ItemPanel } from "@/components/item/ItemPanel";
+import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
 import { ViewToggle, type View } from "@/components/board/ViewToggle";
 import { ListView } from "@/components/list/ListView";
 import { Presence } from "@/components/shell/Presence";
@@ -73,6 +74,7 @@ function ProjectScreen({ project }: { project: Project }) {
   const asked = search.get("view");
   const view: View = asked === "list" || asked === "board" ? asked : narrow ? "list" : "board";
   const createItem = useCreateItem(project, sync);
+  const workflow = useWorkflowDialogs(sync, state.statuses);
   const content = useRef<HTMLDivElement>(null);
 
   const hrefWith = useCallback(
@@ -185,6 +187,7 @@ function ProjectScreen({ project }: { project: Project }) {
               hrefFor={itemHref}
               onQuickAdd={createItem}
               quickAddDisabled={state.resyncing}
+              dropInterceptor={workflow.interceptor}
             />
           ) : (
             <Board
@@ -197,10 +200,12 @@ function ProjectScreen({ project }: { project: Project }) {
               hrefFor={itemHref}
               onQuickAdd={createItem}
               quickAddDisabled={state.resyncing}
+              dropInterceptor={workflow.interceptor}
             />
           )}
         </div>
       )}
+      {workflow.dialogs}
       {loaded && itemKey && <ItemPanel itemKey={itemKey} project={state} onClose={closePanel} onOpenKey={openKey} />}
     </div>
   );

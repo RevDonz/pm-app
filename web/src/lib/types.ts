@@ -129,6 +129,8 @@ export interface Comment {
   item_id: string;
   kind: string;
   author_user_id: string | null;
+  /** Name shown for imported (system) comments, when the server sends one. */
+  author_label?: string | null;
   requester_name: string | null;
   body: Json;
   body_text: string;

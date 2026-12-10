@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, apiFetch } from "@/lib/api";
+import { commentsOf } from "@/lib/comments";
 import { presenceText } from "@/lib/itemFields";
 import type { SyncEvent } from "@/lib/sync/ProjectSync";
 import type { useProject } from "@/lib/sync/useProject";
@@ -12,8 +13,10 @@ import { Chip } from "@/components/ui/Chip";
 import { Dialog } from "@/components/ui/Dialog";
 import { Activity } from "./Activity";
 import { BugFields } from "./BugFields";
+import { Comments } from "./Comments";
 import { DescriptionEditor } from "./Editor";
 import { Fields, TitleField } from "./Fields";
+import { RequesterSection } from "./RequesterSection";
 import { useItemPatch } from "./useItemPatch";
 
 type ProjectState = ReturnType<typeof useProject>;
@@ -34,11 +37,17 @@ export interface ItemPanelProps {
  * Resolved from the live snapshot by key; everything it edits goes through the
  * same optimistic path as the board. Unsaved description text is never dropped
  * silently: every way out (Esc, overlay, close button, another ?item=) asks first.
+ * The same goes for a comment that was typed but not sent.
  */
 export function ItemPanel({ itemKey, project, onClose, onOpenKey }: ItemPanelProps) {
   // The key being shown. It follows the URL, except that a dirty editor holds on until the user decides.
   const [shownKey, setShownKey] = useState(itemKey);
-  const [dirty, setDirty] = useState(false);
+  const [dirtyKinds, setDirtyKinds] = useState<{ description: boolean; comment: boolean }>({ description: false, comment: false });
+  const dirty = dirtyKinds.description || dirtyKinds.comment;
+  const setKindDirty = useCallback(
+    (kind: "description" | "comment", on: boolean) => setDirtyKinds((cur) => (cur[kind] === on ? cur : { ...cur, [kind]: on })),
+    [],
+  );
   const [closing, setClosing] = useState(false);
   if (itemKey !== shownKey && !dirty) setShownKey(itemKey);
   const switching = itemKey !== shownKey && dirty;
@@ -54,7 +63,7 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey }: ItemPanelPro
 
   const requestClose = () => (dirty ? setClosing(true) : onClose());
   const discard = () => {
-    setDirty(false);
+    setDirtyKinds({ description: false, comment: false });
     if (switching) setShownKey(itemKey);
     else {
       setClosing(false);
@@ -94,14 +103,14 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey }: ItemPanelPro
         }}
       >
         {item ? (
-          <PanelBody key={item.id} item={item} project={project} onDirtyChange={setDirty} />
+          <PanelBody key={item.id} item={item} project={project} onDirtyChange={setKindDirty} />
         ) : (
           <p role="status" className="mt-16 text-center text-lg font-semibold">
             Task tidak ditemukan
           </p>
         )}
       </Dialog>
-      <Dialog open={closing || switching} onOpenChange={(open) => !open && keepEditing()} title="Buang perubahan deskripsi?" description="Deskripsi yang belum disimpan akan hilang.">
+      <Dialog open={closing || switching} onOpenChange={(open) => !open && keepEditing()} title={discardTitle(dirtyKinds)} description={discardText(dirtyKinds)}>
         <div className="mt-4 flex flex-wrap justify-end gap-2">
           <Button variant="secondary" onClick={keepEditing}>
             Lanjut menyunting
@@ -113,6 +122,16 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey }: ItemPanelPro
       </Dialog>
     </>
   );
+}
+
+function discardTitle(k: { description: boolean; comment: boolean }): string {
+  if (k.description && k.comment) return "Buang perubahan?";
+  return k.comment ? "Buang komentar yang belum dikirim?" : "Buang perubahan deskripsi?";
+}
+
+function discardText(k: { description: boolean; comment: boolean }): string {
+  if (k.description && k.comment) return "Deskripsi yang belum disimpan dan komentar yang belum dikirim akan hilang.";
+  return k.comment ? "Komentar yang belum dikirim akan hilang." : "Deskripsi yang belum disimpan akan hilang.";
 }
 
 /** Fetches GET /api/items/{id} and seeds comments and activity, again after every resync. */
@@ -145,7 +164,7 @@ function useSeedDetail(project: ProjectState, itemId: string) {
   return { seeded, failed, retry: useCallback(() => setAttempt((n) => n + 1), []) };
 }
 
-function PanelBody({ item, project, onDirtyChange }: { item: Item; project: ProjectState; onDirtyChange: (dirty: boolean) => void }) {
+function PanelBody({ item, project, onDirtyChange }: { item: Item; project: ProjectState; onDirtyChange: (kind: "description" | "comment", dirty: boolean) => void }) {
   const me = useUser();
   const { sync, members, labels, statuses, resyncing, presence, setOpenItem } = project;
   const patch = useItemPatch(sync, item.id);
@@ -184,6 +203,9 @@ function PanelBody({ item, project, onDirtyChange }: { item: Item; project: Proj
 
   const current = useCallback(() => sync.getState().items.get(item.id), [sync, item.id]);
   const activity = project.activity.get(item.id) ?? NO_ACTIVITY;
+  const comments = useMemo(() => commentsOf(project.comments, item.id), [project.comments, item.id]);
+  const onDescriptionDirty = useCallback((d: boolean) => onDirtyChange("description", d), [onDirtyChange]);
+  const onCommentDirty = useCallback((d: boolean) => onDirtyChange("comment", d), [onDirtyChange]);
   const ctx = useMemo(() => ({ members, statuses, labels }), [members, statuses, labels]);
 
   return (
@@ -210,7 +232,9 @@ function PanelBody({ item, project, onDirtyChange }: { item: Item; project: Proj
 
       <Fields item={item} members={members} labels={labels} current={current} save={patch.save} errors={patch.errors} disabled={resyncing} />
       {item.type === "bug" && <BugFields item={item} save={patch.save} error={patch.errors.bug} disabled={resyncing} />}
-      <DescriptionEditor item={item} members={members} sync={sync} remoteName={remoteName} disabled={resyncing} onDirtyChange={onDirtyChange} />
+      <RequesterSection item={item} sync={sync} save={patch.save} error={patch.errors.requester} clearError={patch.clearError} disabled={resyncing} />
+      <DescriptionEditor item={item} members={members} sync={sync} remoteName={remoteName} disabled={resyncing} onDirtyChange={onDescriptionDirty} />
+      <Comments item={item} members={members} sync={sync} comments={comments} loading={!seed.seeded} disabled={resyncing} onDirtyChange={onCommentDirty} />
 
       {seed.failed ? (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-control bg-danger-bg px-3 py-2 text-sm text-danger">

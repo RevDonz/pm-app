@@ -1,0 +1,167 @@
+"use client";
+
+import { useId, useState } from "react";
+import { ApiError, apiFetch, newMutationId } from "@/lib/api";
+import { daysLeft } from "@/lib/board";
+import { checkName, checkRequesterEmail, confirmationLabel, emailStatusText } from "@/lib/requester";
+import type { ProjectSync } from "@/lib/sync/ProjectSync";
+import type { Item, Requester } from "@/lib/types";
+import { useNow } from "@/lib/useNow";
+import { Button } from "@/components/ui/Button";
+import { Input } from "@/components/ui/Input";
+import { PATCH_TIMEOUT_MS, type FieldName } from "./useItemPatch";
+
+const EMAIL_KIND: Record<string, string> = {
+  awaiting_confirmation: "konfirmasi",
+  developer_reply: "balasan",
+  cancelled: "pembatalan",
+};
+
+export interface RequesterSectionProps {
+  item: Item;
+  sync: ProjectSync;
+  save: (field: FieldName, body: Record<string, unknown>, optimistic: Partial<Item>) => Promise<boolean>;
+  error?: string;
+  clearError: (field: FieldName) => void;
+  disabled: boolean;
+}
+
+/** Who asked for this task, how their confirmation stands and whether the last email reached them. */
+export function RequesterSection({ item, sync, save, error, clearError, disabled }: RequesterSectionProps) {
+  const id = useId();
+  const now = useNow(60_000);
+  const r = item.requester;
+  // What is typed but not saved yet (null = show the saved value).
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
+  const [emailDraft, setEmailDraft] = useState<string | null>(null);
+  const [local, setLocal] = useState<{ name?: string; email?: string }>({});
+  const [resending, setResending] = useState(false);
+  const [resendMsg, setResendMsg] = useState<string | null>(null);
+
+  const commitEmail = async () => {
+    if (emailDraft === null) return;
+    const draft = emailDraft;
+    const c = checkRequesterEmail(draft, { required: false });
+    if (!c.ok) return setLocal((l) => ({ ...l, email: c.error }));
+    setEmailDraft(null);
+    setLocal((l) => ({ ...l, email: undefined }));
+    if (c.value === (r?.email ?? "")) return clearError("requester");
+    const optimistic: Requester | null = c.value
+      ? { name: r?.name || c.value.split("@")[0], email: c.value, confirmation: r?.confirmation ?? null, last_email: r?.last_email ?? null }
+      : null;
+    const ok = await save("requester", { requester_email: c.value === "" ? null : c.value }, { requester: optimistic });
+    if (!ok) setEmailDraft(draft); // keep what was typed, the message says what is wrong
+  };
+
+  const commitName = async () => {
+    if (nameDraft === null || !r) return;
+    const draft = nameDraft;
+    const bad = checkName(draft);
+    if (bad) return setLocal((l) => ({ ...l, name: bad }));
+    setNameDraft(null);
+    setLocal((l) => ({ ...l, name: undefined }));
+    const clean = draft.trim();
+    if (clean === r.name) return;
+    const ok = await save("requester", { requester_name: clean }, { requester: { ...r, name: clean || r.email.split("@")[0] } });
+    if (!ok) setNameDraft(draft);
+  };
+
+  const resend = async () => {
+    if (resending) return;
+    if (sync.getState().resyncing) return setResendMsg("Papan sedang disinkronkan, coba lagi");
+    setResending(true);
+    setResendMsg(null);
+    const cmid = newMutationId();
+    try {
+      const dto = await apiFetch<Item>(`/api/items/${encodeURIComponent(item.id)}/requester/resend`, { method: "POST", mutationId: cmid, timeoutMs: PATCH_TIMEOUT_MS });
+      sync.confirm(cmid, { item: dto });
+    } catch (err) {
+      setResendMsg(err instanceof ApiError && err.code !== "timeout" ? err.message : "Gagal mengirim ulang email");
+    } finally {
+      setResending(false);
+    }
+  };
+
+  const enter = (commit: () => void) => (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commit();
+    }
+  };
+
+  const conf = r?.confirmation ?? null;
+  const last = r?.last_email ?? null;
+  const emailText = emailStatusText(last?.status);
+  const failed = last?.status === "failed";
+  const emailError = local.email ?? error;
+
+  return (
+    <section aria-labelledby={`${id}-title`} className="flex flex-col gap-3">
+      <h3 id={`${id}-title`} className="text-sm font-semibold text-text">
+        Pemohon
+      </h3>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Input
+          label="Nama pemohon"
+          value={nameDraft ?? r?.name ?? ""}
+          disabled={disabled || !r}
+          autoComplete="off"
+          error={local.name}
+          hint={r ? undefined : "Isi email dulu"}
+          onChange={(e) => setNameDraft(e.target.value)}
+          onBlur={() => void commitName()}
+          onKeyDown={enter(() => void commitName())}
+        />
+        <Input
+          label="Email pemohon"
+          type="email"
+          inputMode="email"
+          autoComplete="off"
+          value={emailDraft ?? r?.email ?? ""}
+          disabled={disabled}
+          error={emailError}
+          onChange={(e) => {
+            setEmailDraft(e.target.value);
+            setLocal((l) => ({ ...l, email: undefined }));
+            clearError("requester");
+          }}
+          onBlur={() => void commitEmail()}
+          onKeyDown={enter(() => void commitEmail())}
+        />
+      </div>
+
+      {(conf || last) && (
+        <dl className="flex flex-col gap-1 text-sm">
+          {conf && (
+            <div className="flex flex-wrap gap-x-2">
+              <dt className="text-muted">Konfirmasi:</dt>
+              <dd className="font-semibold text-text">
+                {confirmationLabel(conf.status)}
+                {conf.status === "pending" && <span className="font-normal text-muted"> · sisa {daysLeft(conf.expires_at, now)} hari</span>}
+              </dd>
+              {conf.note && <dd className="w-full whitespace-pre-wrap break-words text-xs text-muted">Catatan: {conf.note}</dd>}
+            </div>
+          )}
+          {last && emailText && (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <dt className="text-muted">Email {EMAIL_KIND[last.kind] ?? last.kind}:</dt>
+              <dd className={failed ? "font-semibold text-danger" : "font-semibold text-text"}>{emailText}</dd>
+              {failed && (
+                <dd>
+                  <Button variant="secondary" onClick={() => void resend()} loading={resending} disabled={disabled}>
+                    Kirim ulang
+                  </Button>
+                </dd>
+              )}
+            </div>
+          )}
+        </dl>
+      )}
+      {resendMsg && (
+        <p role="alert" className="text-xs font-semibold text-danger">
+          {resendMsg}
+        </p>
+      )}
+    </section>
+  );
+}

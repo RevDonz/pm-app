@@ -16,7 +16,7 @@ const PRIORITIES: Record<string, Priority> = {
   "#tinggi": "high",
   "#mendesak": "urgent",
 };
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
  * Parses the quick-add line: `!bug` `!fitur` `!task`, `@handle` (members only,

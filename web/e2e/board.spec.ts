@@ -194,7 +194,7 @@ test("keyboard: Escape cancels a lifted card", async ({ page }) => {
 });
 
 test("a move the server refuses rolls back and says why", async ({ page }) => {
-  await page.setViewportSize(WIDE); // Menunggu Konfirmasi must be on screen to drop on it
+  await page.setViewportSize(WIDE); // the target column must be on screen to drop on it
   const key = await newProject(page);
   await page.goto(`/p/${key}`);
   const input = page.getByRole("combobox", { name: "Tambah task di To Do" });
@@ -202,11 +202,19 @@ test("a move the server refuses rolls back and says why", async ({ page }) => {
   await input.press("Enter");
   await expect(cardIn(page, "To Do", "Tanpa pemohon")).toBeVisible();
 
-  // No requester email, so Menunggu Konfirmasi is refused (422 requester_required).
-  await dragCard(page, cardIn(page, "To Do", "Tanpa pemohon"), column(page, "Menunggu Konfirmasi"));
+  // Dropping on Menunggu Konfirmasi opens the confirmation dialog now (19b), so the refusal is simulated:
+  // the server answers 422 requester_required, exactly as it does for a move that skips the dialog.
+  await page.route("**/api/items/*/move", (route) =>
+    route.fulfill({
+      status: 422,
+      contentType: "application/json",
+      body: JSON.stringify({ error: { code: "requester_required", message: "Item ini belum punya email pemohon" } }),
+    }),
+  );
+  await dragCard(page, cardIn(page, "To Do", "Tanpa pemohon"), column(page, "In Progress"));
   await expect(page.getByRole("alert").filter({ hasText: "email pemohon" })).toBeVisible();
   await expect(cardIn(page, "To Do", "Tanpa pemohon")).toBeVisible();
-  await expect(cardIn(page, "Menunggu Konfirmasi", "Tanpa pemohon")).toHaveCount(0);
+  await expect(cardIn(page, "In Progress", "Tanpa pemohon")).toHaveCount(0);
 });
 
 test.describe("phone", () => {

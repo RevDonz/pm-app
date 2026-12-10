@@ -10,7 +10,7 @@ export const PATCH_TIMEOUT_MS = 15_000;
 export const RESYNC_MESSAGE = "Papan sedang disinkronkan, coba lagi";
 export const FAILED_MESSAGE = "Gagal menyimpan perubahan";
 
-export type FieldName = "title" | "type" | "priority" | "due_date" | "assignees" | "labels" | "bug" | "description";
+export type FieldName = "title" | "type" | "priority" | "due_date" | "assignees" | "labels" | "bug" | "description" | "requester";
 
 /**
  * Optimistic last-write-wins PATCH of item fields: applyOptimistic(cmid) → PATCH

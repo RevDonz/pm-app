@@ -199,6 +199,9 @@ test("activity appears live on second user's open panel", async ({ a, b, project
 
   // Relative time with the absolute Jakarta time in a tooltip.
   await expect(log.getByRole("listitem").last().locator("time")).toHaveText(/baru saja|menit lalu/);
+  // The panel now scrolls (requester and comments sections): bring the row into view first, since a scroll closes a tooltip.
+  await log.getByRole("listitem").last().locator("time").scrollIntoViewIfNeeded();
+  await b.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))); // scroll events arrive a frame later
   await log.getByRole("listitem").last().locator("time").focus();
   await expect(b.getByRole("tooltip")).toContainText(/WIB$/);
 
