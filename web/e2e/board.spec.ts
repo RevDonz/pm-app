@@ -1,5 +1,5 @@
 import { expect, test as base, type Page } from "@playwright/test";
-import { ADMIN_STATE_FILE, cardIn, column, createItem, dragCard, dragWithAutoscroll, expectNoPageOverflow, snapshot, statusNamed, WIDE } from "./helpers";
+import { ADMIN_STATE_FILE, cardIn, column, createItem, dragCard, moveViaApi, dragWithAutoscroll, expectNoPageOverflow, snapshot, statusNamed, WIDE } from "./helpers";
 
 const ORIGIN = "http://localhost:8780";
 
@@ -362,4 +362,70 @@ test("a failed first load offers a retry card", async ({ page }) => {
   await page.unroute("**/api/projects/*/snapshot");
   await page.getByRole("button", { name: "Coba lagi" }).click();
   await expect(page.getByRole("combobox", { name: "Tambah task di To Do" })).toBeVisible({ timeout: 10_000 });
+});
+
+test("1440px: Backlog to Menunggu Konfirmasi are fully visible with cards in all five, and cards stay readable", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { key, id: pid } = await newProjectWithId(page);
+  const snap = await snapshot(page.request, pid);
+  const long = "Judul yang sangat panjang supaya harus membungkus ke beberapa baris di kolom sempit";
+  const post = async (title: string, status: string, extra: object = {}) => {
+    const res = await page.request.post(`/api/projects/${pid}/items`, {
+      headers: { Origin: ORIGIN },
+      data: { title, status_id: statusNamed(snap, status).id, ...extra },
+    });
+    expect(res.status(), await res.text()).toBe(201);
+    return res.json();
+  };
+  await post(long, "Backlog", { type: "bug", priority: "urgent" });
+  await post("Satu", "To Do");
+  await post("Dua", "In Progress");
+  await post("Tiga", "In Review");
+  const waiting = await post("Empat", "To Do", { requester_email: "pemohon@e2e.test" });
+  await moveViaApi(page.request, waiting.id, statusNamed(snap, "Menunggu Konfirmasi").id);
+  await page.goto(`/p/${key}`);
+  await expect(cardIn(page, "Menunggu Konfirmasi", "Empat")).toBeVisible();
+
+  const row = page.locator('[data-testid^="column:"]').first().locator("..");
+  const area = (await row.boundingBox())!;
+  const col = (await column(page, "Menunggu Konfirmasi").boundingBox())!;
+  expect(col.x).toBeGreaterThanOrEqual(area.x);
+  expect(col.x + col.width, "Menunggu Konfirmasi ends inside the board area").toBeLessThanOrEqual(area.x + area.width);
+
+  // Readable: the long title wraps, chips stay inside the card, the urgent chip has text and no emoji.
+  const card = cardIn(page, "Backlog", /Judul yang sangat panjang/);
+  await expect(card).toContainText("Mendesak");
+  await expect(card).not.toContainText("🔥");
+  const overflow = await card.evaluate((el) => [el, ...el.querySelectorAll("*")].filter((n) => n.scrollWidth > (el as HTMLElement).clientWidth + 1).length);
+  expect(overflow).toBe(0);
+  await expectNoPageOverflow(page);
+});
+
+test.describe("phone extras", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("the empty-project button works from another column's tab", async ({ page }) => {
+    const key = await newProject(page);
+    await page.goto(`/p/${key}?view=board`);
+    const tabs = page.getByRole("tablist", { name: "Kolom papan" });
+    await tabs.getByRole("tab", { name: /In Progress/ }).click();
+    await expect(page.getByRole("combobox", { name: "Tambah task di To Do" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Tambah task pertama" }).click();
+    await expect(tabs.getByRole("tab", { name: /To Do/ })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("combobox", { name: "Tambah task di To Do" })).toBeFocused();
+  });
+
+  test("the phone list can be sorted with a select", async ({ page }) => {
+    const { key, id: pid } = await newProjectWithId(page);
+    const todo = statusNamed(await snapshot(page.request, pid), "To Do").id;
+    for (const t of ["Bravo", "Alpha", "Charlie"]) await createItem(page.request, pid, t, todo);
+    await page.goto(`/p/${key}`);
+    const cards = page.getByRole("list", { name: "Daftar task" }).getByRole("listitem");
+    await expect(cards).toHaveCount(3);
+    await expect(cards.first()).toContainText("Bravo");
+    await page.getByLabel("Urutkan").selectOption("title");
+    await expect(cards.first()).toContainText("Alpha");
+    await page.getByRole("button", { name: /Urutan naik/ }).click();
+    await expect(cards.first()).toContainText("Charlie");
+  });
 });

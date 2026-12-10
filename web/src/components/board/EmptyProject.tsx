@@ -12,7 +12,10 @@ export function EmptyProject({ onAdd }: { onAdd: () => void }) {
       <h2 id="empty-project-title" className="text-lg font-bold">
         Belum ada task
       </h2>
-      <p className="text-base text-text">Ketik judul lalu tekan Enter untuk mulai. Tekan N kapan saja untuk langsung mengetik.</p>
+      <p className="text-base text-text">
+        Ketik judul lalu tekan Enter untuk mulai.
+        <span className="[@media(hover:none)]:hidden"> Tekan N kapan saja untuk langsung mengetik.</span>
+      </p>
       <p className="text-sm text-muted">Token cepat: !bug !fitur @nama #tinggi req:email</p>
       <Button onClick={onAdd}>Tambah task pertama</Button>
     </section>

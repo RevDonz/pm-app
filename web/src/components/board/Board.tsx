@@ -5,6 +5,7 @@ import {
   DndContext,
   DragOverlay,
   KeyboardSensor,
+  MeasuringStrategy,
   MouseSensor,
   pointerWithin,
   TouchSensor,
@@ -99,6 +100,17 @@ export function Board({
   useNewTaskHotkey(() => (firstUnstarted ? (inputs.current.get(firstUnstarted.id) ?? null) : null));
 
   const projectEmpty = items.size === 0;
+  // On a phone only the picked column is mounted: show To Do first, then focus its input.
+  const [pendingFocus, setPendingFocus] = useState(false);
+  const addFirst = () => {
+    if (!firstUnstarted) return;
+    const input = inputs.current.get(firstUnstarted.id);
+    if (input) input.focus();
+    else {
+      setPicked(firstUnstarted.id);
+      setPendingFocus(true);
+    }
+  };
   const { move, pending, error, clearError } = useMoveItem(project, sync, dropInterceptor);
 
   // --- drag and drop ---------------------------------------------------------
@@ -232,6 +244,14 @@ export function Board({
   // --- mobile: one column at a time -----------------------------------------
   const [picked, setPicked] = useState<string | null>(null);
   const current = ordered.find((s) => s.id === picked) ?? firstUnstarted ?? ordered[0];
+  useEffect(() => {
+    if (!pendingFocus || !firstUnstarted) return;
+    const input = inputs.current.get(firstUnstarted.id);
+    if (input) {
+      input.focus();
+      setPendingFocus(false);
+    }
+  }, [pendingFocus, firstUnstarted, current]);
   const swipe = useRef<{ x: number; y: number } | null>(null);
   const tabs = useRef(new Map<string, HTMLButtonElement>());
   useEffect(() => {
@@ -280,7 +300,7 @@ export function Board({
   return (
     <div className="flex flex-col gap-3">
       {projectEmpty && (
-        <EmptyProject onAdd={() => (firstUnstarted ? inputs.current.get(firstUnstarted.id) : undefined)?.focus()} />
+        <EmptyProject onAdd={addFirst} />
       )}
       {error && (
         <p role="alert" className="flex items-start gap-2 rounded-control bg-danger-bg py-1 pl-3 pr-1 text-sm font-semibold text-danger">
@@ -298,6 +318,8 @@ export function Board({
       <DndContext
         sensors={sensors}
         collisionDetection={collide}
+        // Empty columns resize under a drag, so rects must be re-measured as it goes.
+        measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
         accessibility={{ announcements, screenReaderInstructions: SCREEN_READER_INSTRUCTIONS }}
         onDragStart={onDragStart}
         onDragMove={onDragMove}

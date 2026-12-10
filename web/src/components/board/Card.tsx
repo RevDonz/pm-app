@@ -8,6 +8,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import { Chip } from "@/components/ui/Chip";
 import { cn } from "@/components/ui/cn";
 import { MoveMenu } from "./MoveMenu";
+import { PriorityChip } from "./PriorityChip";
 import { isTempItem } from "./useCreateItem";
 
 const MAX_AVATARS = 3;
@@ -59,9 +60,7 @@ function CardBody({ item, category, members, now }: Pick<CardProps, "item" | "ca
     <>
       <span className="flex flex-wrap items-center gap-1">
         <Chip tone={item.type === "bug" ? "bug" : item.type === "feature" ? "feature" : "neutral"}>{TYPE_LABEL[item.type]}</Chip>
-        {(item.priority === "high" || item.priority === "urgent") && (
-          <Chip tone={item.priority === "urgent" ? "bug" : "high"}>{item.priority === "urgent" ? "🔥 Mendesak" : "⬆ Tinggi"}</Chip>
-        )}
+        <PriorityChip priority={item.priority} />
       </span>
       <span className="block break-words text-base font-semibold text-text">{item.title}</span>
       {req && (

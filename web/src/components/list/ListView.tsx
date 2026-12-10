@@ -9,6 +9,7 @@ import type { Item, Member, Project, Status } from "@/lib/types";
 import { AssigneeAvatars } from "@/components/board/Card";
 import { QuickAdd, useNewTaskHotkey } from "@/components/board/QuickAdd";
 import { MoveMenu } from "@/components/board/MoveMenu";
+import { PriorityChip } from "@/components/board/PriorityChip";
 import { isTempItem } from "@/components/board/useCreateItem";
 import { defaultInterceptor, useMoveItem, type DropInterceptor } from "@/components/board/useMoveItem";
 import { EmptyProject } from "@/components/board/EmptyProject";
@@ -25,6 +26,15 @@ const COLUMNS: { key: SortKey; label: string }[] = [
   { key: "status", label: "Status" },
   { key: "priority", label: "Prioritas" },
   { key: "assignees", label: "Penanggung jawab" },
+  { key: "due", label: "Tenggat" },
+];
+
+/** The phone's sort select: the table's headers minus the ones that are not worth sorting by. */
+const SORT_OPTIONS: { key: SortKey; label: string }[] = [
+  { key: "key", label: "Kode" },
+  { key: "title", label: "Judul" },
+  { key: "status", label: "Status" },
+  { key: "priority", label: "Prioritas" },
   { key: "due", label: "Tenggat" },
 ];
 
@@ -128,6 +138,35 @@ export function ListView({
       {items.size === 0 ? (
         <EmptyProject onAdd={() => input.current?.focus()} />
       ) : narrow ? (
+        <>
+        <div className="flex items-center gap-2">
+          <label htmlFor="list-sort" className="text-sm font-semibold text-muted">
+            Urutkan
+          </label>
+          <select
+            id="list-sort"
+            value={sort?.key ?? ""}
+            onChange={(e) => setSort(e.target.value ? { key: e.target.value as SortKey, dir: "asc" } : null)}
+            className="min-h-11 rounded-control border border-border bg-surface px-3 text-base"
+          >
+            <option value="">Urutan papan</option>
+            {SORT_OPTIONS.map((o) => (
+              <option key={o.key} value={o.key}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+          {sort && (
+            <button
+              type="button"
+              onClick={() => setSort({ key: sort.key, dir: sort.dir === "asc" ? "desc" : "asc" })}
+              aria-label={sort.dir === "asc" ? "Urutan naik, ketuk untuk membalik" : "Urutan turun, ketuk untuk membalik"}
+              className="inline-flex size-11 items-center justify-center rounded-control border border-border bg-surface"
+            >
+              {sort.dir === "asc" ? <ArrowUp aria-hidden className="size-4" /> : <ArrowDown aria-hidden className="size-4" />}
+            </button>
+          )}
+        </div>
         <ul aria-label="Daftar task" className="flex flex-col gap-2">
           {rows.map((it) => {
             const temp = isTempItem(it);
@@ -142,10 +181,7 @@ export function ListView({
               >
                 <span className="flex flex-wrap items-center gap-1">
                   <Chip tone={it.type === "bug" ? "bug" : it.type === "feature" ? "feature" : "neutral"}>{TYPE_LABEL[it.type]}</Chip>
-                  {(it.priority === "high" || it.priority === "urgent") && (
-                    <Chip tone={it.priority === "urgent" ? "bug" : "high"}>{it.priority === "urgent" ? "🔥 Mendesak" : "⬆ Tinggi"}</Chip>
-                  )}
-                  {it.priority !== "none" && it.priority !== "high" && it.priority !== "urgent" && <Chip>{PRIORITY_LABEL[it.priority]}</Chip>}
+                  <PriorityChip priority={it.priority} all />
                   {st && <Chip tone="accent">{st.name}</Chip>}
                 </span>
                 {temp ? (
@@ -173,6 +209,7 @@ export function ListView({
             );
           })}
         </ul>
+        </>
       ) : (
         <div className="relative overflow-x-auto rounded-card border border-border bg-surface">
           <table className="w-full min-w-[44rem] border-collapse text-left text-base">

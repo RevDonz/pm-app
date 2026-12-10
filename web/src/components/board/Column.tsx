@@ -111,7 +111,7 @@ export function Column({
         "flex flex-col gap-2 rounded-card border bg-bg/60 p-2 transition-colors duration-150 ease-out",
         dropIndex !== null ? "border-accent bg-accent/5" : "border-border",
         // Narrow columns so more fit on a laptop; an empty one is slimmer still and opens up under a drag.
-        fullWidth ? "w-full" : cn("shrink-0", collapsed || (items.length === 0 && dropIndex === null) ? "w-44" : "w-60"),
+        fullWidth ? "w-full" : cn("shrink-0", collapsed || (items.length === 0 && dropIndex === null) ? "w-44" : "w-52"),
       )}
     >
       <h3 id={headingId} className="text-lg font-bold">
