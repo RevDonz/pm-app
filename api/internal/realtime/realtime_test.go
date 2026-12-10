@@ -850,6 +850,7 @@ func TestLiveGapAndDuplicateDetection(t *testing.T) {
 func TestProtocolLimits(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
+	e.hub.SetLimits(10, 1000, 1000, 1000) // this test sends more than the default burst
 	_, admin := e.user("admin")
 	c := e.dial(admin)
 
@@ -972,4 +973,121 @@ func TestShutdownClosesWith1001(t *testing.T) {
 	require.Error(t, err)
 	require.NotNil(t, res)
 	assert.Equal(t, http.StatusServiceUnavailable, res.StatusCode)
+}
+
+func TestConnectionCapPerUser(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, sess := e.user("member")
+	var cs []*client
+	for i := 0; i < 10; i++ {
+		cs = append(cs, e.dial(sess))
+	}
+	ws, res, err := dialRaw(t, e.wsURL, baseURL, sess)
+	require.Error(t, err, "11th connection must be refused")
+	if ws != nil {
+		_ = ws.CloseNow()
+	}
+	require.NotNil(t, res)
+	assert.Equal(t, http.StatusTooManyRequests, res.StatusCode)
+	var body struct {
+		Error struct{ Code string } `json:"error"`
+	}
+	require.NoError(t, json.NewDecoder(res.Body).Decode(&body))
+	assert.Equal(t, "too_many_connections", body.Error.Code)
+
+	_, other := e.user("member") // the cap is per user
+	e.dial(other)
+
+	// Closing one frees a slot.
+	require.NoError(t, cs[0].ws.Close(websocket.StatusNormalClosure, ""))
+	require.Eventually(t, func() bool {
+		ws, _, err := dialRaw(t, e.wsURL, baseURL, sess)
+		if err != nil {
+			return false
+		}
+		_ = ws.CloseNow()
+		return true
+	}, wait, 20*time.Millisecond)
+}
+
+func TestConnectionCapGlobal(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.hub.SetLimits(10, 2, 5, 20)
+	_, a := e.user("member")
+	_, b := e.user("member")
+	e.dial(a)
+	e.dial(b)
+	_, res, err := dialRaw(t, e.wsURL, baseURL, a)
+	require.Error(t, err)
+	require.NotNil(t, res)
+	assert.Equal(t, http.StatusTooManyRequests, res.StatusCode)
+}
+
+func TestInboundFloodClosedWith1008(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, sess := e.user("member")
+	c := e.dial(sess)
+	ping := []byte(`{"type":"ping"}`)
+	for i := 0; i < 60; i++ {
+		if c.ws.Write(context.Background(), websocket.MessageText, ping) != nil {
+			break // already closed
+		}
+	}
+	for { // drain whatever was answered before the close
+		if _, ok := c.recv(time.After(wait)); !ok {
+			break
+		}
+	}
+	assert.Equal(t, websocket.StatusPolicyViolation, c.expectClose())
+}
+
+// A pending buffer larger than the send queue is flushed paced, not burst
+// into the queue (which would close the socket with 1013).
+func TestPendingFlushLargerThanSendQueue(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, admin := e.user("admin")
+	p := e.project(admin, false)
+	base := e.seq(p)
+
+	pending, release := make(chan struct{}), make(chan struct{})
+	var once atomic.Bool
+	e.hub.SetAfterSnapshot(func() {
+		if once.CompareAndSwap(false, true) {
+			close(pending)
+			<-release
+		}
+	})
+	c := e.dial(admin)
+	c.subscribe(p, nil)
+	<-pending
+	const n = 1000 // four times the send queue
+	for i := int64(1); i <= n; i++ {
+		e.hub.PublishProject(p, events.Event{ProjectID: p, Seq: base + i, Type: events.ItemUpdated, Payload: json.RawMessage(`{}`)})
+	}
+	close(release)
+	assert.Equal(t, base, c.expectSubscribed(p))
+	for i := int64(1); i <= n; i++ {
+		c.expectEvent(p, base+i)
+	}
+	c.expectNothing()
+}
+
+// A subscribe that takes longer than the idle timeout must not get a healthy
+// client closed: pongs are still read while the subscribe runs.
+func TestSlowSubscribeKeepsConnectionAlive(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.hub.SetTimings(50*time.Millisecond, 300*time.Millisecond, time.Hour)
+	_, admin := e.user("admin")
+	p := e.project(admin, false)
+	e.hub.SetAfterSnapshot(func() { time.Sleep(time.Second) })
+	c := e.dial(admin)
+	c.subscribe(p, nil)
+	c.expectSubscribed(p)
+	c.send(map[string]string{"type": "ping"})
+	c.next("pong")
 }

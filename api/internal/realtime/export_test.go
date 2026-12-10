@@ -44,3 +44,11 @@ func (h *Hub) SetAfterSnapshot(f func()) {
 	defer h.mu.Unlock()
 	h.afterSnapshot = f
 }
+
+// SetLimits overrides the connection and inbound-rate limits for connections
+// accepted afterwards.
+func (h *Hub) SetLimits(connsPerUser, conns int, msgRate float64, msgBurst int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.limits = limits{connsPerUser: connsPerUser, conns: conns, msgRate: msgRate, msgBurst: msgBurst}
+}

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
@@ -49,14 +50,18 @@ func Handler(hub *Hub, sessions *auth.Sessions, pool *pgxpool.Pool, baseURL stri
 			httpx.WriteError(w, &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan pada server"})
 			return
 		}
-		if hub.isClosing() {
+		c := newConn(user.ID, raw, hub.connConfig())
+		switch hub.register(c) {
+		case errShuttingDown:
 			httpx.WriteError(w, &httpx.Error{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "Server sedang dimulai ulang"})
+			return
+		case errTooManyConnections:
+			httpx.WriteError(w, &httpx.Error{Status: http.StatusTooManyRequests, Code: "too_many_connections", Message: "Terlalu banyak koneksi terbuka"})
 			return
 		}
 		if slid {
 			sessions.SetCookie(w, raw, auth.SessionMaxAge)
 		}
-		c := newConn(user.ID, raw, hub.connTimings())
 		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 			// The library's own origin check is skipped on purpose: the exact
 			// match against BASE_URL above is stricter (scheme included).
@@ -64,24 +69,39 @@ func Handler(hub *Hub, sessions *auth.Sessions, pool *pgxpool.Pool, baseURL stri
 			OnPongReceived:     func(context.Context, []byte) { c.touch() },
 		})
 		if err != nil {
-			return // Accept already wrote the error response
-		}
-		c.ws = ws
-		ws.SetReadLimit(maxMessageSize)
-		if !hub.register(c) {
-			_ = ws.Close(websocket.StatusGoingAway, "server shutting down")
+			// Accept already wrote the error response.
+			hub.unregister(c)
+			hub.finished()
 			return
 		}
-		s := &session{hub: hub, pool: pool, c: c}
+		// Anything the hub queued before this point is written by the writer
+		// started in serve; the hub itself never touches c.ws.
+		c.ws = ws
+		ws.SetReadLimit(maxMessageSize)
+		s := &session{hub: hub, pool: pool, c: c, subq: make(chan subscribeReq, subscribeQueueSize)}
 		s.serve(r.Context(), sessions)
 	})
 }
+
+// subscribeQueueSize bounds the subscribes waiting for a connection's
+// subscribe worker. The inbound rate limit keeps it from filling up.
+const subscribeQueueSize = 32
 
 // session runs one accepted connection.
 type session struct {
 	hub  *Hub
 	pool *pgxpool.Pool
 	c    *conn
+	// subq feeds the subscribe worker. Subscribes run off the read goroutine
+	// (one at a time per connection), so pongs and other messages are still
+	// read while a snapshot is loaded or a backlog is replayed.
+	subq chan subscribeReq
+}
+
+type subscribeReq struct {
+	projectID uuid.UUID
+	since     *int64
+	sub       *subscription
 }
 
 func (s *session) serve(parent context.Context, sessions *auth.Sessions) {
@@ -91,6 +111,11 @@ func (s *session) serve(parent context.Context, sessions *auth.Sessions) {
 		s.c.writeLoop(ctx)
 		close(writerDone)
 	}()
+	workerDone := make(chan struct{})
+	go func() {
+		s.subscribeLoop(ctx)
+		close(workerDone)
+	}()
 	go s.c.keepalive(ctx, sessions)
 
 	s.readLoop(ctx)
@@ -99,27 +124,46 @@ func (s *session) serve(parent context.Context, sessions *auth.Sessions) {
 	s.c.shutdown(websocket.StatusNormalClosure, "", false) // no-op if already closing
 	<-writerDone
 	cancel()
+	<-workerDone
 	_ = s.c.ws.CloseNow()
 	s.hub.finished()
 }
 
-// readLoop handles inbound messages until the socket fails or closes.
+// readLoop handles inbound messages until the socket fails or closes, or the
+// client exceeds the inbound rate limit (closed with 1008).
 func (s *session) readLoop(ctx context.Context) {
+	bucket := newTokenBucket(s.c.l.msgRate, s.c.l.msgBurst)
 	for {
 		typ, b, err := s.c.ws.Read(ctx)
 		if err != nil {
 			return
 		}
 		s.c.touch()
+		if !bucket.allow(time.Now()) {
+			s.c.shutdown(websocket.StatusPolicyViolation, "rate limit exceeded", false)
+			return
+		}
 		if typ != websocket.MessageText {
 			s.c.send(errMsg(errBadRequest, uuid.Nil))
 			continue
 		}
-		s.handle(ctx, b)
+		s.handle(b)
 	}
 }
 
-func (s *session) handle(ctx context.Context, b []byte) {
+// subscribeLoop runs queued subscribes one at a time until ctx ends.
+func (s *session) subscribeLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case req := <-s.subq:
+			s.subscribe(ctx, req)
+		}
+	}
+}
+
+func (s *session) handle(b []byte) {
 	var m inbound
 	if err := json.Unmarshal(b, &m); err != nil {
 		s.c.send(errMsg(errBadRequest, uuid.Nil))
@@ -148,7 +192,19 @@ func (s *session) handle(ctx context.Context, b []byte) {
 			s.c.send(errMsg(errBadRequest, projectID))
 			return
 		}
-		s.subscribe(ctx, projectID, m.Since)
+		// Registering the pending listener here, in read order, means a
+		// presence or unsubscribe sent right after this subscribe sees it.
+		sub, code := s.hub.beginSubscribe(s.c, projectID)
+		if code != "" {
+			s.c.send(errMsg(code, projectID))
+			return
+		}
+		select {
+		case s.subq <- subscribeReq{projectID: projectID, since: m.Since, sub: sub}:
+		default:
+			s.hub.abortSubscribe(s.c, projectID, sub, nil)
+			s.c.shutdown(websocket.StatusPolicyViolation, "too many pending subscribes", false)
+		}
 	case inUnsubscribe:
 		s.hub.unsubscribe(s.c, projectID)
 	case inPresence:
@@ -214,16 +270,17 @@ func (s *session) loadSnapshot(ctx context.Context, projectID uuid.UUID, since *
 	return snap, err
 }
 
-// subscribe implements: register as a live listener (buffering), read the
-// access check, seq and backlog in one snapshot, replay the backlog, send
-// subscribed, then flush the buffered live events after the snapshot seq.
-func (s *session) subscribe(ctx context.Context, projectID uuid.UUID, since *int64) {
-	sub, code := s.hub.beginSubscribe(s.c, projectID)
-	if code != "" {
-		s.c.send(errMsg(code, projectID))
-		return
+// subscribe implements, for a listener beginSubscribe already registered
+// (buffering live events): read the access check, seq and backlog in one
+// snapshot, replay the backlog, send subscribed, then flush the buffered live
+// events after the snapshot seq. Replay and flush are paced by the send queue,
+// so neither can overflow it.
+func (s *session) subscribe(ctx context.Context, req subscribeReq) {
+	projectID, sub := req.projectID, req.sub
+	if !s.hub.isCurrent(s.c, projectID, sub) {
+		return // unsubscribed or replaced while queued
 	}
-	snap, err := s.loadSnapshot(ctx, projectID, since)
+	snap, err := s.loadSnapshotLimited(ctx, projectID, req.since)
 	if f := s.hub.afterSnapshotHook(); f != nil {
 		f()
 	}
@@ -252,5 +309,30 @@ func (s *session) subscribe(ctx context.Context, projectID uuid.UUID, since *int
 			return // the subscription or the connection ended meanwhile
 		}
 	}
-	s.hub.finishSubscribe(s.c, projectID, sub, snap.seq)
+	if !s.hub.markSubscribed(s.c, projectID, sub, snap.seq) {
+		return
+	}
+	for {
+		evs, live := s.hub.takePending(s.c, projectID, sub)
+		if live {
+			return
+		}
+		for _, ev := range evs {
+			if err := s.hub.sendPending(ctx, s.c, projectID, sub, ev); err != nil {
+				return
+			}
+		}
+	}
+}
+
+// loadSnapshotLimited is loadSnapshot behind the hub's process-wide
+// semaphore, so subscribe storms cannot take over the shared DB pool.
+func (s *session) loadSnapshotLimited(ctx context.Context, projectID uuid.UUID, since *int64) (snapshot, error) {
+	select {
+	case s.hub.snapSem <- struct{}{}:
+	case <-ctx.Done():
+		return snapshot{}, ctx.Err()
+	}
+	defer func() { <-s.hub.snapSem }()
+	return s.loadSnapshot(ctx, projectID, since)
 }

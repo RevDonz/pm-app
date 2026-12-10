@@ -3,6 +3,7 @@ package realtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -21,7 +22,12 @@ const (
 	maxSubscriptions = 20
 	// pendingBufferSize caps the live events held for a subscription while its
 	// snapshot and backlog are read; overflowing it turns into resync_required.
+	// The buffer is flushed paced by the send queue (like the backlog), so its
+	// size is independent of sendQueueSize.
 	pendingBufferSize = 4096
+	// snapshotSlots bounds concurrent subscribe snapshot transactions in the
+	// process, so subscribe storms leave the DB pool to the HTTP API.
+	snapshotSlots = 8
 	// recheckTimeout bounds the access re-check the dispatcher waits for.
 	recheckTimeout = 2 * time.Second
 )
@@ -41,7 +47,9 @@ type Hub struct {
 	byUser  map[uuid.UUID]map[*conn]struct{}
 	rooms   map[uuid.UUID]*room
 	timings timings
+	limits  limits
 	viewers viewersFunc
+	snapSem chan struct{} // snapshotSlots tokens
 	// afterSnapshot, if set (tests only), runs after a subscribe read its
 	// snapshot, while the subscription is still pending.
 	afterSnapshot func()
@@ -80,6 +88,8 @@ func NewHub(pool *pgxpool.Pool) *Hub {
 		byUser:  make(map[uuid.UUID]map[*conn]struct{}),
 		rooms:   make(map[uuid.UUID]*room),
 		timings: defaultTimings,
+		limits:  defaultLimits,
+		snapSem: make(chan struct{}, snapshotSlots),
 		viewers: func(ctx context.Context, projectID uuid.UUID, userIDs []uuid.UUID) ([]uuid.UUID, error) {
 			return projects.ViewersAmong(ctx, dbq.New(pool), projectID, userIDs)
 		},
@@ -88,25 +98,29 @@ func NewHub(pool *pgxpool.Pool) *Hub {
 
 // --- connections -------------------------------------------------------------
 
-func (h *Hub) connTimings() timings {
+func (h *Hub) connConfig() connConfig {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.timings
+	return connConfig{t: h.timings, l: h.limits}
 }
 
-func (h *Hub) isClosing() bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.closing
-}
+// register errors.
+var (
+	errShuttingDown       = errors.New("realtime: shutting down")
+	errTooManyConnections = errors.New("realtime: too many connections")
+)
 
-// register adds c, or reports false once Shutdown has begun. On true the
-// caller must call unregister, then finished once the socket is closed.
-func (h *Hub) register(c *conn) bool {
+// register adds c before the upgrade, or fails once Shutdown has begun or a
+// connection cap (per user, per process) is reached. On success the caller
+// must call unregister, then finished once the socket is closed.
+func (h *Hub) register(c *conn) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closing {
-		return false
+		return errShuttingDown
+	}
+	if len(h.conns) >= h.limits.conns || len(h.byUser[c.userID]) >= h.limits.connsPerUser {
+		return errTooManyConnections
 	}
 	h.active.Add(1)
 	h.conns[c] = struct{}{}
@@ -114,7 +128,7 @@ func (h *Hub) register(c *conn) bool {
 		h.byUser[c.userID] = make(map[*conn]struct{})
 	}
 	h.byUser[c.userID][c] = struct{}{}
-	return true
+	return nil
 }
 
 // unregister drops c with its subscriptions and presence.
@@ -383,33 +397,76 @@ func (h *Hub) sendBacklog(ctx context.Context, c *conn, projectID uuid.UUID, s *
 	return nil
 }
 
-// finishSubscribe makes a pending subscription live at seq: it sends
-// subscribed, then the buffered live events after seq, then the project's
-// current presence.
-func (h *Hub) finishSubscribe(c *conn, projectID uuid.UUID, s *subscription, seq int64) {
+// isCurrent is currentLocked under the lock.
+func (h *Hub) isCurrent(c *conn, projectID uuid.UUID, s *subscription) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, ok := h.currentLocked(c, projectID, s)
+	return ok
+}
+
+// markSubscribed sends subscribed for a pending subscription whose backlog
+// was replayed up to seq. It stays pending until takePending finds its buffer
+// empty. It reports false if the subscription ended.
+func (h *Hub) markSubscribed(c *conn, projectID uuid.UUID, s *subscription, seq int64) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	r, ok := h.currentLocked(c, projectID, s)
 	if !ok {
-		return
+		return false
 	}
 	if s.overflow {
 		h.dropLocked(projectID, r, c, resyncMsg(projectID))
-		return
+		return false
 	}
-	s.pending, s.lastSeq = false, seq
+	s.lastSeq = seq
 	c.send(encode(subscribedMsg{Type: "subscribed", ProjectID: projectID, Seq: seq}))
-	buf := s.buf
-	s.buf = nil
-	for _, ev := range buf {
-		if _, ok := h.currentLocked(c, projectID, s); !ok {
-			return
-		}
-		h.deliverLocked(projectID, r, c, s, ev)
+	return true
+}
+
+// takePending hands out the live events buffered so far. When there are none
+// the subscription goes live atomically (later events are delivered directly)
+// and gets the project's current presence; live is then true. live is also
+// true when the subscription ended (an overflowed buffer ends it with
+// resync_required).
+func (h *Hub) takePending(c *conn, projectID uuid.UUID, s *subscription) (evs []outEvent, live bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r, ok := h.currentLocked(c, projectID, s)
+	if !ok {
+		return nil, true
 	}
-	if _, ok := h.currentLocked(c, projectID, s); ok {
+	if s.overflow {
+		h.dropLocked(projectID, r, c, resyncMsg(projectID))
+		return nil, true
+	}
+	if len(s.buf) == 0 {
+		s.pending, s.buf = false, nil
 		h.sendPresenceLocked(projectID, r, c)
+		return nil, true
 	}
+	evs, s.buf = s.buf, nil
+	return evs, false
+}
+
+// sendPending delivers one buffered event (same duplicate and gap rules as a
+// live event) once c's queue has room. It fails with errClosed if the
+// subscription ended, including by a gap.
+func (h *Hub) sendPending(ctx context.Context, c *conn, projectID uuid.UUID, s *subscription, ev outEvent) error {
+	if err := c.waitRoom(ctx); err != nil {
+		return err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r, ok := h.currentLocked(c, projectID, s)
+	if !ok {
+		return errClosed
+	}
+	h.deliverLocked(projectID, r, c, s, ev)
+	if _, ok := h.currentLocked(c, projectID, s); !ok {
+		return errClosed
+	}
+	return nil
 }
 
 // unsubscribe ends c's subscription to the project, if any.

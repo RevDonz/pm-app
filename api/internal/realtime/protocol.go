@@ -20,8 +20,15 @@
 //	  {"type":"pong"}
 //
 // A subscription delivers each project event exactly once and in seq order.
-// resync_required and error forbidden both END the subscription: the client
-// must resubscribe (since=null after resync_required) and reload the snapshot.
+// resync_required, and an error carrying a project_id (forbidden, internal,
+// too_many_subscriptions), END that project's subscription (or refuse it):
+// after resync_required or internal the client resubscribes with since=null
+// and reloads the snapshot; after forbidden it must not retry.
+//
+// Limits: 10 sockets per user and 1000 per process (429 too_many_connections
+// before the upgrade); 20 subscriptions per socket; inbound messages at 5/s
+// with a burst of 20, beyond which the socket is closed with 1008; a send
+// queue of 256, beyond which it is closed with 1013.
 package realtime
 
 import (

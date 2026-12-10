@@ -35,6 +35,44 @@ type timings struct {
 
 var defaultTimings = timings{ping: 25 * time.Second, idle: 60 * time.Second, sessionCheck: 5 * time.Minute}
 
+// limits cap what one user, and the whole process, may open and send.
+type limits struct {
+	connsPerUser int     // open sockets per user
+	conns        int     // open sockets in this process
+	msgRate      float64 // inbound messages per second, sustained
+	msgBurst     int     // inbound messages allowed in a burst
+}
+
+var defaultLimits = limits{connsPerUser: 10, conns: 1000, msgRate: 5, msgBurst: 20}
+
+// connConfig is what a new connection copies from the hub.
+type connConfig struct {
+	t timings
+	l limits
+}
+
+// tokenBucket is a per-connection inbound rate limiter; it is used only by
+// the connection's read goroutine.
+type tokenBucket struct {
+	rate, burst, tokens float64
+	last                time.Time
+}
+
+func newTokenBucket(rate float64, burst int) *tokenBucket {
+	return &tokenBucket{rate: rate, burst: float64(burst), tokens: float64(burst), last: time.Now()}
+}
+
+// allow takes one token, refilling at rate since the last call.
+func (b *tokenBucket) allow(now time.Time) bool {
+	b.tokens = min(b.burst, b.tokens+now.Sub(b.last).Seconds()*b.rate)
+	b.last = now
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
+}
+
 // errClosed is returned by waitRoom once the connection is shutting down.
 var errClosed = errors.New("realtime: connection closed")
 
@@ -46,6 +84,7 @@ type conn struct {
 	userID  uuid.UUID
 	session string // raw session token, for re-validation
 	t       timings
+	l       limits
 
 	lastSeen atomic.Int64 // unix nanos of the last inbound frame or pong
 
@@ -65,9 +104,9 @@ type conn struct {
 	done  chan struct{} // closed by shutdown
 }
 
-func newConn(userID uuid.UUID, session string, t timings) *conn {
+func newConn(userID uuid.UUID, session string, cfg connConfig) *conn {
 	c := &conn{
-		userID: userID, session: session, t: t,
+		userID: userID, session: session, t: cfg.t, l: cfg.l,
 		subs:  make(map[uuid.UUID]struct{}),
 		wake:  make(chan struct{}, 1),
 		space: make(chan struct{}, 1),

@@ -13,6 +13,9 @@ import (
 // state, so a client flipping item_id cannot flood other subscribers' queues.
 const presenceInterval = 100 * time.Millisecond
 
+// maxPresenceUsers caps the users list of one presence frame.
+const maxPresenceUsers = 50
+
 // setPresence records which item c has open in the project (nil: none) and
 // broadcasts the change. Presence is in memory only and requires a
 // subscription to the project; it returns an error code otherwise.
@@ -88,7 +91,7 @@ func (h *Hub) sendPresenceLocked(projectID uuid.UUID, r *room, c *conn) {
 }
 
 // presenceUsers lists the room's (user, item) pairs, deduplicated across a
-// user's tabs, in a stable order.
+// user's tabs, in a stable order, at most maxPresenceUsers of them.
 func presenceUsers(r *room) []presenceUser {
 	users := make([]presenceUser, 0, len(r.presence))
 	for c, item := range r.presence {
@@ -108,7 +111,8 @@ func presenceUsers(r *room) []presenceUser {
 		}
 		return bytes.Compare(a.ItemID[:], b.ItemID[:])
 	})
-	return slices.CompactFunc(users, func(a, b presenceUser) bool {
+	users = slices.CompactFunc(users, func(a, b presenceUser) bool {
 		return a.UserID == b.UserID && equalItem(a.ItemID, b.ItemID)
 	})
+	return users[:min(len(users), maxPresenceUsers)]
 }

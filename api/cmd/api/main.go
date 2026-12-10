@@ -71,7 +71,9 @@ func serve() error {
 	if err := dispatcher.Start(ctx); err != nil {
 		return fmt.Errorf("start dispatcher: %w", err)
 	}
-	dispatchCtx, stopDispatch := context.WithCancel(ctx)
+	// Not derived from the signal ctx: live events must keep flowing while
+	// the hub drains sockets on SIGTERM. Stopped after hub.Shutdown below.
+	dispatchCtx, stopDispatch := context.WithCancel(context.Background())
 	dispatchDone := make(chan struct{})
 	go func() {
 		dispatcher.Run(dispatchCtx)
@@ -110,6 +112,7 @@ func serve() error {
 		// 1001 so clients reconnect to the next instance.
 		err := srv.Shutdown(shutCtx)
 		hub.Shutdown(shutCtx)
+		stopDispatch() // only now: the drained sockets got live events until closed
 		return err
 	}
 }
