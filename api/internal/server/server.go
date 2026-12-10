@@ -30,7 +30,8 @@ type Deps struct {
 	Dispatcher     *events.Dispatcher   // nil: events are stored but not pushed; main wires it
 	Broadcaster    projects.Broadcaster // nil: no-op; main wires the realtime hub
 	Hub            *realtime.Hub        // nil: GET /ws is not mounted
-	ItemHooks      items.Hooks          // nil funcs are skipped; main wires notify. A nil OnRequesterEmailChanged gets the workflow hook.
+	ItemHooks      items.Hooks          // nil funcs are skipped; main wires notify. A nil OnRequesterEmailChanged gets Workflow's hook.
+	Workflow       *workflow.Service    // nil: built from Mail, BaseURL and Dispatcher; main passes its single instance
 }
 
 func New(deps Deps) http.Handler {
@@ -49,7 +50,10 @@ func New(deps Deps) http.Handler {
 	}
 	membersH := members.NewHandlers(deps.Pool, sessions, renderer, deps.Disconnector, deps.BaseURL, deps.TrustedProxies)
 	projectsH := projects.NewHandlers(deps.Pool, sessions, deps.Dispatcher, deps.Broadcaster).WithItemLoader(items.LoadProjectAny)
-	wf := workflow.New(renderer, deps.BaseURL, deps.Dispatcher)
+	wf := deps.Workflow
+	if wf == nil {
+		wf = workflow.New(renderer, deps.BaseURL, deps.Dispatcher)
+	}
 	hooks := deps.ItemHooks
 	if hooks.OnRequesterEmailChanged == nil {
 		hooks.OnRequesterEmailChanged = wf.OnRequesterEmailChanged

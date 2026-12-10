@@ -23,6 +23,7 @@ import (
 	"pmapp/internal/mail"
 	"pmapp/internal/realtime"
 	"pmapp/internal/server"
+	"pmapp/internal/workflow"
 )
 
 func main() {
@@ -84,6 +85,11 @@ func serve() error {
 		<-dispatchDone
 	}()
 
+	renderer := mail.NewRenderer(cfg.AppName, cfg.BaseURL)
+	// The single workflow instance: the item hooks and the move endpoints use
+	// it, and Task 14 hands it to the mail worker and the expiry job.
+	wf := workflow.New(renderer, cfg.BaseURL, dispatcher)
+
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: server.New(server.Deps{
@@ -91,7 +97,8 @@ func serve() error {
 			BaseURL:        cfg.BaseURL,
 			CookieSecure:   cfg.CookieSecure,
 			TrustedProxies: cfg.TrustedProxies,
-			Mail:           mail.NewRenderer(cfg.AppName, cfg.BaseURL),
+			Mail:           renderer,
+			Workflow:       wf,
 			Dispatcher:     dispatcher,
 			Broadcaster:    hub,
 			Disconnector:   hub,

@@ -575,3 +575,56 @@ func TestSendDeveloperReplyMintsLinkWithoutRound(t *testing.T) {
 	assert.Equal(t, 1, e.count(`SELECT count(*) FROM requester_links WHERE item_id=$1 AND token_hash=$2 AND email='sari@kantor.id'`, it.ID, token.Hash(raw)))
 	assert.Empty(t, e.confirmations(it.ID), "no confirmation round needed")
 }
+
+func TestResendIgnoresSupersededFailedEmail(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		later func(e *env, d items.DTO)
+	}{
+		{"new round", func(e *env, d items.DTO) {
+			e.mustMove(d.ID, e.status("started"), nil)
+			e.mustMove(d.ID, e.status("done"), nil)
+		}},
+		{"cancelled", func(e *env, d items.DTO) {
+			e.mustMove(d.ID, e.status("cancelled"), nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			d := e.awaiting("")
+			round1 := e.outbox(d.ID)[0]
+			_, err := e.pool.Exec(context.Background(), `UPDATE email_outbox SET status='failed', attempts=8 WHERE id=$1`, round1.ID)
+			require.NoError(t, err)
+			tc.later(e, d)
+			ob := e.outbox(d.ID)
+			require.Len(t, ob, 2)
+			// The later email is delivered; the failed round-1 email is superseded.
+			_, err = e.pool.Exec(context.Background(), `UPDATE email_outbox SET status='sent', sent_at=now() WHERE id=$1`, ob[1].ID)
+			require.NoError(t, err)
+			version := e.load(d.ID).Version
+			evs := len(e.events())
+
+			rec := e.do("POST", "/api/items/"+d.ID.String()+"/requester/resend", "", e.c)
+			require.Equal(t, 409, rec.Code, rec.Body.String())
+			assert.Equal(t, "nothing_to_resend", errCode(t, rec))
+			assert.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE id=$1 AND status='failed'`, round1.ID))
+			assert.Equal(t, version, e.load(d.ID).Version)
+			assert.Len(t, e.events(), evs)
+		})
+	}
+}
+
+func TestServerUsesInjectedWorkflow(t *testing.T) {
+	// A distinct BaseURL shows which instance built the links.
+	const other = "http://wf.example"
+	e := newEnvWith(t, workflow.New(mail.NewRenderer("pm-app", other), other, nil))
+	d := e.awaiting("")
+	require.NotEqual(t, uuid.Nil, d.ID)
+	assert.Contains(t, e.outbox(d.ID)[0].Text, other+"/r/", "move endpoint uses Deps.Workflow")
+
+	rec := e.do("PATCH", "/api/items/"+d.ID.String(), `{"requester_email":"budi@kantor.id"}`, e.c)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	ob := e.outbox(d.ID)
+	require.Len(t, ob, 2)
+	assert.Contains(t, ob[1].Text, other+"/r/", "OnRequesterEmailChanged comes from the same instance")
+}

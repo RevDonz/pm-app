@@ -46,11 +46,11 @@ SELECT body_text FROM comments WHERE id = $1 AND item_id = $2 AND deleted_at IS 
 -- name: GetOutboxInfo :one
 SELECT kind, to_email FROM email_outbox WHERE id = $1;
 
--- name: LockLatestFailedRequesterEmail :one
--- The newest failed requester-facing email of the item sent to its current requester address.
-SELECT id FROM email_outbox
-WHERE item_id = sqlc.arg(item_id) AND to_email = sqlc.arg(to_email)
-  AND kind IN ('awaiting_confirmation', 'developer_reply', 'cancelled') AND status = 'failed'
+-- name: LockLastRequesterEmail :one
+-- The item's requester.last_email row (same ordering as ListLastRequesterEmails), locked.
+SELECT id, status, to_email FROM email_outbox
+WHERE item_id = sqlc.arg(item_id)
+  AND kind IN ('awaiting_confirmation', 'developer_reply', 'cancelled')
 ORDER BY created_at DESC, id DESC
 LIMIT 1
 FOR UPDATE;

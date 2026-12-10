@@ -81,11 +81,19 @@ type MoveInput struct {
 	ClientMutationID               string
 }
 
-// Move applies one transition inside tx. It reads the item's project, locks
-// the project row (FOR NO KEY UPDATE; idempotent after projects.RequireWrite in
-// the same tx) and then the item row (FOR UPDATE). Callers authorise first:
-// the HTTP handler with RequireWrite, requester and system callers through
-// their token or job. Rule violations are 422 *httpx.Error values.
+// Move applies one transition inside tx. Rule violations are 422
+// *httpx.Error values.
+//
+// Lock order: Move reads the item's project_id with a plain SELECT, then locks
+// the project row (FOR NO KEY UPDATE), then the item row (FOR UPDATE), then —
+// for requester and system actions — the expected confirmation row (FOR
+// UPDATE). Callers must not hold any lock beyond the project row when calling
+// Move: in particular no confirmation row and no item row, or two
+// transactions can deadlock. Holding the project row is fine (the re-lock is
+// idempotent): the HTTP handler calls projects.RequireWrite first to
+// authorise. Requester and system callers authorise through their token or
+// job and call Move directly, e.g. the expiry job selects due confirmations
+// without locking them (or in a separate tx) and lets Move lock and recheck.
 //
 // A move that lands on the item's current status is a reorder only: no
 // confirmation logic, no status_changed activity and no email; the version is

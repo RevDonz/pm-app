@@ -147,8 +147,8 @@ func (h *Handlers) move(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
-// resend requeues the newest failed requester email of the item that went to
-// its current requester address.
+// resend requeues the item's requester.last_email when it failed and went to
+// the current requester address; anything else is 409 nothing_to_resend.
 func (h *Handlers) resend(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	itemID, cmid, ok := params(w, r)
@@ -172,14 +172,19 @@ func (h *Handlers) resend(w http.ResponseWriter, r *http.Request) {
 		if cur.RequesterEmail == nil || *cur.RequesterEmail == "" {
 			return nothing
 		}
-		outboxID, err := q.LockLatestFailedRequesterEmail(ctx, dbq.LockLatestFailedRequesterEmailParams{ItemID: &itemID, ToEmail: *cur.RequesterEmail})
+		last, err := q.LockLastRequesterEmail(ctx, &itemID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nothing
 		}
 		if err != nil {
 			return err
 		}
-		if err := mail.Resend(ctx, tx, outboxID); err != nil {
+		// Only the current last_email: an older failed email was superseded
+		// (a later round, reply or cancellation) and must not be re-sent.
+		if last.Status != "failed" || last.ToEmail != *cur.RequesterEmail {
+			return nothing
+		}
+		if err := mail.Resend(ctx, tx, last.ID); err != nil {
 			return err
 		}
 		out, err = bumpLoadEmit(ctx, tx, itemID, &user.ID, cmid)

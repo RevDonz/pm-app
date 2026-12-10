@@ -44,15 +44,21 @@ type project struct {
 }
 
 // newEnv starts a server on a fresh DB, logs in an admin and creates project BIL.
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T) *env { return newEnvWith(t, nil) }
+
+// newEnvWith is newEnv with wf passed as server.Deps.Workflow (nil: the
+// server builds its own and the test gets an equivalent instance).
+func newEnvWith(t *testing.T, wf *workflow.Service) *env {
 	t.Helper()
 	pool := testutil.NewTestDB(t)
-	e := &env{t: t, pool: pool}
+	e := &env{t: t, pool: pool, wf: wf}
 	e.h = server.New(server.Deps{
-		Pool: pool, BaseURL: baseURL,
+		Pool: pool, BaseURL: baseURL, Workflow: wf,
 		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
 	})
-	e.wf = workflow.New(mail.NewRenderer("pm-app", baseURL), baseURL, nil)
+	if e.wf == nil {
+		e.wf = workflow.New(mail.NewRenderer("pm-app", baseURL), baseURL, nil)
+	}
 	e.uid = e.user("a@x.test", "Admin", "admin")
 	e.c = e.login("a@x.test")
 	rec := e.do("POST", "/api/projects", `{"name":"Billing","key":"BIL"}`, e.c)

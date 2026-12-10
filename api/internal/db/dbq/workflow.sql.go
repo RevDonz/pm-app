@@ -179,26 +179,27 @@ func (q *Queries) LockConfirmation(ctx context.Context, arg LockConfirmationPara
 	return i, err
 }
 
-const lockLatestFailedRequesterEmail = `-- name: LockLatestFailedRequesterEmail :one
-SELECT id FROM email_outbox
-WHERE item_id = $1 AND to_email = $2
-  AND kind IN ('awaiting_confirmation', 'developer_reply', 'cancelled') AND status = 'failed'
+const lockLastRequesterEmail = `-- name: LockLastRequesterEmail :one
+SELECT id, status, to_email FROM email_outbox
+WHERE item_id = $1
+  AND kind IN ('awaiting_confirmation', 'developer_reply', 'cancelled')
 ORDER BY created_at DESC, id DESC
 LIMIT 1
 FOR UPDATE
 `
 
-type LockLatestFailedRequesterEmailParams struct {
-	ItemID  *uuid.UUID `json:"item_id"`
-	ToEmail string     `json:"to_email"`
+type LockLastRequesterEmailRow struct {
+	ID      uuid.UUID `json:"id"`
+	Status  string    `json:"status"`
+	ToEmail string    `json:"to_email"`
 }
 
-// The newest failed requester-facing email of the item sent to its current requester address.
-func (q *Queries) LockLatestFailedRequesterEmail(ctx context.Context, arg LockLatestFailedRequesterEmailParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, lockLatestFailedRequesterEmail, arg.ItemID, arg.ToEmail)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
+// The item's requester.last_email row (same ordering as ListLastRequesterEmails), locked.
+func (q *Queries) LockLastRequesterEmail(ctx context.Context, itemID *uuid.UUID) (LockLastRequesterEmailRow, error) {
+	row := q.db.QueryRow(ctx, lockLastRequesterEmail, itemID)
+	var i LockLastRequesterEmailRow
+	err := row.Scan(&i.ID, &i.Status, &i.ToEmail)
+	return i, err
 }
 
 const moveItemStatus = `-- name: MoveItemStatus :one
