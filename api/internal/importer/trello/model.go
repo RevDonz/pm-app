@@ -4,6 +4,7 @@
 package trello
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 
@@ -94,11 +95,88 @@ type Action struct {
 	} `json:"memberCreator"`
 }
 
-// parseBoard decodes the export and checks that it looks like one.
+var errTooLarge = errors.New("trello: board too large")
+
+// Element caps, checked while streaming so an oversized array is rejected
+// before its elements are allocated.
+const (
+	maxLists   = 1000
+	maxLabels  = 1000
+	maxMembers = 1000
+	maxActions = 50000
+	maxPerCard = 1000 // comments imported per card; extras are dropped
+)
+
+// parseBoard stream-decodes the export, checks that it looks like one and
+// enforces the element caps (errTooLarge). Memory stays bounded by the caps
+// plus the raw body, never by the number of elements in the input.
 func parseBoard(raw json.RawMessage) (Board, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return Board{}, errNotTrello
+	}
 	var b Board
-	if err := json.Unmarshal(raw, &b); err != nil || b.Lists == nil || b.Cards == nil {
+	for dec.More() {
+		tok, err := dec.Token()
+		key, ok := tok.(string)
+		if err != nil || !ok {
+			return Board{}, errNotTrello
+		}
+		switch key {
+		case "lists":
+			err = decodeArray(dec, &b.Lists, maxLists)
+		case "cards":
+			err = decodeArray(dec, &b.Cards, MaxCards)
+		case "labels":
+			err = decodeArray(dec, &b.Labels, maxLabels)
+		case "members":
+			err = decodeArray(dec, &b.Members, maxMembers)
+		case "actions":
+			err = decodeArray(dec, &b.Actions, maxActions)
+		default:
+			var skip json.RawMessage
+			err = dec.Decode(&skip)
+		}
+		if err != nil {
+			if errors.Is(err, errTooLarge) {
+				return Board{}, err
+			}
+			return Board{}, errNotTrello
+		}
+	}
+	if b.Lists == nil || b.Cards == nil {
 		return Board{}, errNotTrello
 	}
 	return b, nil
+}
+
+// decodeArray reads a JSON array (or null, which leaves *dst nil) element by
+// element, failing with errTooLarge as soon as it holds more than limit.
+func decodeArray[T any](dec *json.Decoder, dst *[]T, limit int) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if tok == nil {
+		return nil
+	}
+	if tok != json.Delim('[') {
+		return errNotTrello
+	}
+	out := []T{}
+	for dec.More() {
+		if len(out) >= limit {
+			return errTooLarge
+		}
+		var v T
+		if err := dec.Decode(&v); err != nil {
+			return err
+		}
+		out = append(out, v)
+	}
+	if _, err := dec.Token(); err != nil {
+		return err
+	}
+	*dst = out
+	return nil
 }

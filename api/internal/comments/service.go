@@ -352,7 +352,7 @@ type ImportedInput struct {
 	ItemID       uuid.UUID
 	AuthorUserID *uuid.UUID // set: a member comment; nil: a system comment labelled AuthorLabel
 	AuthorLabel  string
-	Text         string // plain text; the body is derived with richtext.DocFromText
+	Text         string // plain text; the body is derived with richtext.DocFromText (cut if it would exceed MaxDocBytes)
 	CreatedAt    time.Time
 }
 
@@ -364,6 +364,9 @@ func InsertImported(ctx context.Context, tx pgx.Tx, in ImportedInput) (bool, err
 	body := richtext.DocFromText(in.Text)
 	if body == nil {
 		return false, nil
+	}
+	if err := richtext.ValidateDoc(body); err != nil {
+		return false, fmt.Errorf("comments: imported body: %w", err)
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -378,7 +381,7 @@ func InsertImported(ctx context.Context, tx pgx.Tx, in ImportedInput) (bool, err
 	}
 	if err := dbq.New(tx).InsertImportedComment(ctx, dbq.InsertImportedCommentParams{
 		ID: id, ItemID: in.ItemID, Kind: kind, AuthorUserID: in.AuthorUserID, AuthorLabel: label,
-		Body: body, BodyText: strings.TrimSpace(in.Text), CreatedAt: pgtype.Timestamptz{Time: in.CreatedAt, Valid: true},
+		Body: body, BodyText: strings.TrimSpace(richtext.PlainText(body)), CreatedAt: pgtype.Timestamptz{Time: in.CreatedAt, Valid: true},
 	}); err != nil {
 		return false, fmt.Errorf("comments: insert imported: %w", err)
 	}

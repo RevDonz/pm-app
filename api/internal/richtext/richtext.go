@@ -157,8 +157,21 @@ func ExtractMentions(raw json.RawMessage) []uuid.UUID {
 
 // DocFromText builds a TipTap doc from plain text: paragraphs are separated
 // by blank lines and single newlines inside a paragraph become hardBreak
-// nodes. It returns nil when the text has no visible content.
+// nodes. It returns nil when the text has no visible content. The result
+// never exceeds MaxDocBytes: oversized input is cut (by a quarter at a time)
+// until the document fits.
 func DocFromText(s string) json.RawMessage {
+	for {
+		doc := docFromText(s)
+		if len(doc) <= MaxDocBytes {
+			return doc
+		}
+		r := []rune(s)
+		s = string(r[:len(r)*3/4])
+	}
+}
+
+func docFromText(s string) json.RawMessage {
 	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
 	var paras []any
 	for _, p := range blankLineRe.Split(s, -1) {

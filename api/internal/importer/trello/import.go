@@ -28,7 +28,7 @@ import (
 const (
 	maxTitleRunes   = 300
 	maxLabelRunes   = 50
-	maxTextRunes    = 50000 // keeps descriptions and comments under richtext.MaxDocBytes
+	maxTextRunes    = 16384 // Trello's own description limit; richtext.DocFromText shrinks further to fit MaxDocBytes
 	untitled        = "(tanpa judul)"
 	defaultLabelHex = "#5b4cf0"
 )
@@ -57,11 +57,11 @@ func Import(ctx context.Context, tx pgx.Tx, d *events.Dispatcher, user auth.User
 		return Result{}, e
 	}
 	board, err := parseBoard(req.Board)
+	if errors.Is(err, errTooLarge) {
+		return Result{}, unprocessable("import_too_large", "Papan terlalu besar (maksimal 5000 kartu dan 50000 aksi)")
+	}
 	if err != nil {
 		return Result{}, unprocessable("not_trello", "Berkas bukan ekspor papan Trello")
-	}
-	if len(board.Cards) > MaxCards {
-		return Result{}, unprocessable("import_too_large", "Papan terlalu besar (maksimal 5000 kartu)")
 	}
 	q := dbq.New(tx)
 	if e := validateMapping(ctx, q, projectID, req); e != nil {
@@ -221,10 +221,12 @@ func (a Action) creatorID() string {
 	return a.MemberCreator.ID
 }
 
+// groupComments keeps at most maxPerCard comments per card (export order);
+// the rest are dropped silently.
 func groupComments(actions []Action) map[string][]Action {
 	out := map[string][]Action{}
 	for _, a := range actions {
-		if a.Type == "commentCard" && a.Data.Card.ID != "" && strings.TrimSpace(a.Data.Text) != "" {
+		if a.Type == "commentCard" && a.Data.Card.ID != "" && strings.TrimSpace(a.Data.Text) != "" && len(out[a.Data.Card.ID]) < maxPerCard {
 			out[a.Data.Card.ID] = append(out[a.Data.Card.ID], a)
 		}
 	}

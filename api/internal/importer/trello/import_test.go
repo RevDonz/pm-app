@@ -21,6 +21,8 @@ import (
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/events"
+	"pmapp/internal/importer/trello"
+	"pmapp/internal/richtext"
 	"pmapp/internal/server"
 	"pmapp/internal/testutil"
 )
@@ -477,4 +479,61 @@ func TestImportAdminOnlyAndHiddenProject(t *testing.T) {
 	assert.Equal(t, "project_not_found", errCode(t, rec))
 	rec = e.do("POST", "/api/projects/"+uuid.NewString()+"/import/trello", []byte(`{}`), e.adm)
 	assert.Equal(t, 404, rec.Code)
+}
+
+func (e *env) importRaw(board string) (*httptest.ResponseRecorder, payload) {
+	p := payload{Board: json.RawMessage(board), ListMap: map[string]uuid.UUID{"l": e.st["To Do"]}, LabelMode: "skip"}
+	return e.post(p, e.adm), p
+}
+
+func TestImportCountCapsRejectBeforeDecoding(t *testing.T) {
+	e := newEnv(t)
+	list := `{"id":"l","pos":1}`
+	rep := func(s string, n int) string { return strings.TrimSuffix(strings.Repeat(s+",", n), ",") }
+	cases := map[string]string{
+		"cards":   `{"lists":[` + list + `],"cards":[` + rep(`{}`, 6000) + `]}`,
+		"actions": `{"lists":[` + list + `],"cards":[],"actions":[` + rep(`{}`, 50001) + `]}`,
+		"members": `{"lists":[` + list + `],"cards":[],"members":[` + rep(`{}`, 1001) + `]}`,
+		"labels":  `{"lists":[` + list + `],"cards":[],"labels":[` + rep(`{}`, 1001) + `]}`,
+		"lists":   `{"lists":[` + rep(`{}`, 1001) + `],"cards":[]}`,
+	}
+	for name, board := range cases {
+		rec, _ := e.importRaw(board)
+		assert.Equal(t, 422, rec.Code, name)
+		assert.Equal(t, "import_too_large", errCode(t, rec), name)
+	}
+}
+
+func TestParseBoardStopsAtCap(t *testing.T) {
+	// The cap trips while streaming: far fewer than all elements are kept.
+	raw := json.RawMessage(`{"lists":[],"cards":[` + strings.TrimSuffix(strings.Repeat(`{},`, 1_000_000), ",") + `]}`)
+	b, err := trello.ParseBoardForTest(raw)
+	require.Error(t, err)
+	assert.LessOrEqual(t, len(b.Cards), trello.MaxCards)
+}
+
+func TestImportCommentsPerCardCapped(t *testing.T) {
+	e := newEnv(t)
+	var acts []string
+	for i := 0; i < 1005; i++ {
+		acts = append(acts, fmt.Sprintf(`{"type":"commentCard","date":"2026-02-01T00:00:00.000Z","data":{"text":"k%d","card":{"id":"c"}},"memberCreator":{"fullName":"X"}}`, i))
+	}
+	rec, _ := e.importRaw(`{"lists":[{"id":"l","pos":1}],"cards":[{"id":"c","idList":"l","name":"A","pos":1}],"actions":[` + strings.Join(acts, ",") + `]}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, 1000, e.count(`SELECT count(*) FROM comments`))
+}
+
+func TestImportHugeManyLineTextFitsDocLimit(t *testing.T) {
+	e := newEnv(t)
+	text := strings.Repeat("a\\n", 16000) // thousands of short lines -> text+hardBreak nodes
+	rec, _ := e.importRaw(`{"lists":[{"id":"l","pos":1}],"cards":[{"id":"c","idList":"l","name":"A","desc":"` + text + `","pos":1}],` +
+		`"actions":[{"type":"commentCard","date":"2026-02-01T00:00:00.000Z","data":{"text":"` + text + `","card":{"id":"c"}},"memberCreator":{"fullName":"X"}}]}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var dl, cl int
+	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT octet_length(description::text) FROM work_items`).Scan(&dl))
+	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT octet_length(body::text) FROM comments`).Scan(&cl))
+	assert.Greater(t, dl, 1000)
+	assert.LessOrEqual(t, dl, richtext.MaxDocBytes)
+	assert.Greater(t, cl, 1000)
+	assert.LessOrEqual(t, cl, richtext.MaxDocBytes)
 }
