@@ -13,13 +13,14 @@ export interface MoveMenuProps {
   disabled?: boolean;
   onSelect: (status: Status) => void;
   className?: string;
+  revealOnHover?: boolean;
 }
 
 /**
  * "Pindahkan ke…": moving a card without dragging (touch screens, or anyone who
  * prefers a menu). It goes through the same interceptor and move path as a drop.
  */
-export function MoveMenu({ item, statuses, disabled, onSelect, className }: MoveMenuProps) {
+export function MoveMenu({ item, statuses, disabled, onSelect, className, revealOnHover = false }: MoveMenuProps) {
   return (
     <Menu.Root>
       <Menu.Trigger
@@ -28,6 +29,8 @@ export function MoveMenu({ item, statuses, disabled, onSelect, className }: Move
         className={cn(
           "inline-flex size-11 items-center justify-center rounded-control text-muted transition-colors duration-150 ease-out",
           "hover:bg-bg hover:text-text disabled:opacity-50 md:size-9",
+          // On a desktop card the button appears on hover and focus (the parent has `group`).
+          revealOnHover && "md:opacity-0 md:focus-visible:opacity-100 md:data-[state=open]:opacity-100 md:group-focus-within:opacity-100 md:group-hover:opacity-100",
           className,
         )}
       >

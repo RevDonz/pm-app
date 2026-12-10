@@ -1,0 +1,20 @@
+"use client";
+
+import { Button } from "@/components/ui/Button";
+
+/** Shown once, centred, when the whole project has no task yet (instead of one box per column). */
+export function EmptyProject({ onAdd }: { onAdd: () => void }) {
+  return (
+    <section
+      aria-labelledby="empty-project-title"
+      className="mx-auto flex w-full max-w-md flex-col items-center gap-3 rounded-card border border-dashed border-border-strong bg-surface px-6 py-8 text-center"
+    >
+      <h2 id="empty-project-title" className="text-lg font-bold">
+        Belum ada task
+      </h2>
+      <p className="text-base text-text">Ketik judul lalu tekan Enter untuk mulai. Tekan N kapan saja untuk langsung mengetik.</p>
+      <p className="text-sm text-muted">Token cepat: !bug !fitur @nama #tinggi req:email</p>
+      <Button onClick={onAdd}>Tambah task pertama</Button>
+    </section>
+  );
+}

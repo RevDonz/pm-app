@@ -28,6 +28,7 @@ import { useMediaQuery } from "@/lib/useMediaQuery";
 import { useNow } from "@/lib/useNow";
 import { cn } from "@/components/ui/cn";
 import { CardPreview } from "./Card";
+import { EmptyProject } from "./EmptyProject";
 import { Column } from "./Column";
 import { useNewTaskHotkey } from "./QuickAdd";
 import { isTempItem } from "./useCreateItem";
@@ -47,8 +48,6 @@ export interface BoardProps {
   /** Runs before a move is sent; `null` cancels it. Default: no extras (server defaults apply). */
   dropInterceptor?: DropInterceptor;
 }
-
-export const EMPTY_PROJECT_TEXT = "Belum ada task. Ketik judul lalu Enter untuk mulai ✨";
 
 const SCREEN_READER_INSTRUCTIONS: ScreenReaderInstructions = {
   draggable:
@@ -116,6 +115,7 @@ export function Board({
   );
   const [activeId, setActiveId] = useState<string | null>(null);
   const [target, setTarget] = useState<DropTarget | null>(null);
+  const [ghostHeight, setGhostHeight] = useState(88);
   const dragging = useRef(false);
 
   const columns = useMemo(() => {
@@ -180,6 +180,7 @@ export function Board({
 
   function onDragStart(e: DragStartEvent) {
     dragging.current = true;
+    setGhostHeight(Math.round(e.active.rect.current.initial?.height ?? 88));
     setActiveId(String(e.active.id));
   }
   function onDragMove(e: DragMoveEvent) {
@@ -207,6 +208,26 @@ export function Board({
 
   const activeItem = activeId ? items.get(activeId) : undefined;
   const activeCategory = activeItem ? ordered.find((s) => s.id === activeItem.status_id)?.category : undefined;
+
+  // Columns beyond the edge: fade the side that has more.
+  const row = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ left: false, right: false });
+  const measureEdges = useCallback(() => {
+    const el = row.current;
+    if (!el) return;
+    const left = el.scrollLeft > 4;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    setEdges((e) => (e.left === left && e.right === right ? e : { left, right }));
+  }, []);
+  useEffect(() => {
+    const el = row.current;
+    if (!el) return;
+    measureEdges();
+    const ro = new ResizeObserver(measureEdges);
+    ro.observe(el);
+    for (const c of el.children) ro.observe(c);
+    return () => ro.disconnect();
+  }, [measureEdges, narrow, ordered, items.size]);
 
   // --- mobile: one column at a time -----------------------------------------
   const [picked, setPicked] = useState<string | null>(null);
@@ -250,6 +271,7 @@ export function Board({
         pending={pending}
         activeId={activeId}
         dropIndex={target?.statusId === s.id ? target.index : null}
+        ghostHeight={ghostHeight}
         fullWidth={mobile}
       />
     );
@@ -258,7 +280,7 @@ export function Board({
   return (
     <div className="flex flex-col gap-3">
       {projectEmpty && (
-        <p className="rounded-card border border-dashed border-border-strong bg-surface px-4 py-3 text-base text-text">{EMPTY_PROJECT_TEXT}</p>
+        <EmptyProject onAdd={() => (firstUnstarted ? inputs.current.get(firstUnstarted.id) : undefined)?.focus()} />
       )}
       {error && (
         <p role="alert" className="flex items-start gap-2 rounded-control bg-danger-bg py-1 pl-3 pr-1 text-sm font-semibold text-danger">
@@ -317,7 +339,7 @@ export function Board({
                     onClick={() => setPicked(s.id)}
                     className={cn(
                       "flex min-h-11 shrink-0 items-center gap-1.5 rounded-control border px-3 text-sm font-semibold transition-colors duration-150 ease-out",
-                      selected ? "border-accent bg-accent/15 text-accent-text" : "border-border bg-surface text-muted hover:text-text",
+                      selected ? "border-accent bg-surface text-accent-text shadow-card" : "border-border bg-surface text-muted hover:text-text",
                     )}
                   >
                     <span aria-hidden>{categoryEmoji(s.category)}</span>
@@ -351,7 +373,13 @@ export function Board({
             </div>
           </div>
         ) : (
-          <div className="relative flex items-start gap-3 overflow-x-auto overscroll-x-contain pb-4">{ordered.map((s) => renderColumn(s, false))}</div>
+          <div className="relative">
+            <div ref={row} onScroll={measureEdges} className="relative flex items-start gap-3 overflow-x-auto overscroll-x-contain pb-4">
+              {ordered.map((s) => renderColumn(s, false))}
+            </div>
+            {edges.left && <div aria-hidden className="pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-bg to-transparent" />}
+            {edges.right && <div aria-hidden className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-bg to-transparent" />}
+          </div>
         )}
         <DragOverlay dropAnimation={null}>
           {activeItem && activeCategory ? <CardPreview item={activeItem} category={activeCategory} members={memberMap} now={now} /> : null}

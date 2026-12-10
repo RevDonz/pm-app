@@ -108,7 +108,7 @@ export function Card({ item, category, members, href, now, statuses, onMoveTo, l
           <CardBody item={item} category={category} members={members} now={now} />
         </div>
       ) : (
-        <div className="relative rounded-card">
+        <div className="group relative rounded-card">
           <Link
             ref={setActivatorNodeRef}
             href={href}
@@ -117,7 +117,7 @@ export function Card({ item, category, members, href, now, statuses, onMoveTo, l
             aria-roledescription={attributes["aria-roledescription"]}
             aria-describedby={attributes["aria-describedby"]}
             {...listeners}
-            className={cn(cardClass, "block space-y-2 hover:border-border-strong max-md:pr-14", "[-webkit-touch-callout:none] max-md:select-none")}
+            className={cn(cardClass, "block space-y-2 hover:border-border-strong max-md:pr-14 md:cursor-grab md:pr-12 md:active:cursor-grabbing", "[-webkit-touch-callout:none] max-md:select-none")}
           >
             <CardBody item={item} category={category} members={members} now={now} />
           </Link>
@@ -126,7 +126,8 @@ export function Card({ item, category, members, href, now, statuses, onMoveTo, l
             statuses={statuses}
             disabled={locked}
             onSelect={(s) => onMoveTo(item, s)}
-            className="absolute right-1 top-1 md:hidden"
+            className="absolute right-1 top-1"
+            revealOnHover
           />
         </div>
       )}

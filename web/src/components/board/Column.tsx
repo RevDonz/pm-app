@@ -14,8 +14,9 @@ import { isTempItem } from "./useCreateItem";
 // Cards do not shuffle while dragging: a line marks the drop position instead.
 const noShift: SortingStrategy = () => null;
 
-function DropLine() {
-  return <li aria-hidden className="-my-1 h-1 rounded-chip bg-accent" />;
+/** Where the dragged card will land: a dashed ghost as tall as the card. */
+function DropGhost({ height }: { height: number }) {
+  return <li aria-hidden style={{ height }} className="rounded-card border-2 border-dashed border-accent bg-accent/10" />;
 }
 
 export interface ColumnProps {
@@ -41,6 +42,8 @@ export interface ColumnProps {
   activeId: string | null;
   /** Where the dragged card would land in this column (index without the dragged card), or null. */
   dropIndex: number | null;
+  /** Height of the dragged card, for the drop ghost. */
+  ghostHeight: number;
   /** Mobile: fill the width instead of the fixed column width. */
   fullWidth?: boolean;
 }
@@ -63,6 +66,7 @@ export function Column({
   pending,
   activeId,
   dropIndex,
+  ghostHeight,
   fullWidth,
 }: ColumnProps) {
   const headingId = `col-${status.id}`;
@@ -70,7 +74,7 @@ export function Column({
   // The dragged card stays in the list (dimmed); drop positions count the others only.
   let shown = 0;
   const cards = items.flatMap((it) => {
-    const line = dropIndex !== null && it.id !== activeId && shown === dropIndex ? [<DropLine key={`line-${it.id}`} />] : [];
+    const line = dropIndex !== null && it.id !== activeId && shown === dropIndex ? [<DropGhost key={`ghost-${it.id}`} height={ghostHeight} />] : [];
     if (it.id !== activeId) shown++;
     return [
       ...line,
@@ -101,11 +105,13 @@ export function Column({
     <section
       ref={setNodeRef}
       aria-labelledby={headingId}
+      data-testid={`column:${status.name}`}
       data-drop-over={dropIndex !== null || undefined}
       className={cn(
         "flex flex-col gap-2 rounded-card border bg-bg/60 p-2 transition-colors duration-150 ease-out",
         dropIndex !== null ? "border-accent bg-accent/5" : "border-border",
-        fullWidth ? "w-full" : cn("shrink-0", collapsed ? "w-56" : "w-72"),
+        // Narrow columns so more fit on a laptop; an empty one is slimmer still and opens up under a drag.
+        fullWidth ? "w-full" : cn("shrink-0", collapsed || (items.length === 0 && dropIndex === null) ? "w-44" : "w-60"),
       )}
     >
       <h3 id={headingId} className="text-lg font-bold">
@@ -135,17 +141,18 @@ export function Column({
             />
           )}
           {items.length === 0 ? (
-            <ul className="flex flex-col gap-2">
-              {dropIndex !== null && <DropLine />}
-              {dropIndex === null && (
-                <li className="rounded-card border border-dashed border-border px-3 py-6 text-center text-sm text-muted">Belum ada task</li>
+            <ul className="mt-1 flex flex-col gap-2">
+              {dropIndex !== null ? (
+                <DropGhost height={ghostHeight} />
+              ) : (
+                <li aria-hidden className="h-10 rounded-card border border-dashed border-border" />
               )}
             </ul>
           ) : (
             <SortableContext items={items.filter((i) => !isTempItem(i)).map((i) => i.id)} strategy={noShift}>
-              <ul className="flex flex-col gap-2">
+              <ul className="mt-1 flex flex-col gap-2">
                 {cards}
-                {dropIndex !== null && dropIndex >= shown && <DropLine />}
+                {dropIndex !== null && dropIndex >= shown && <DropGhost height={ghostHeight} />}
               </ul>
             </SortableContext>
           )}

@@ -11,7 +11,8 @@ import { QuickAdd, useNewTaskHotkey } from "@/components/board/QuickAdd";
 import { MoveMenu } from "@/components/board/MoveMenu";
 import { isTempItem } from "@/components/board/useCreateItem";
 import { defaultInterceptor, useMoveItem, type DropInterceptor } from "@/components/board/useMoveItem";
-import { EMPTY_PROJECT_TEXT } from "@/components/board/Board";
+import { EmptyProject } from "@/components/board/EmptyProject";
+import { useMediaQuery } from "@/lib/useMediaQuery";
 import { Chip } from "@/components/ui/Chip";
 import { cn } from "@/components/ui/cn";
 
@@ -54,6 +55,7 @@ export function ListView({
   dropInterceptor = defaultInterceptor,
 }: ListViewProps) {
   const { move, pending, error, clearError } = useMoveItem(project, sync, dropInterceptor);
+  const narrow = useMediaQuery("(max-width: 767px)");
   const [sort, setSort] = useState<{ key: SortKey; dir: Dir } | null>(null);
   const ordered = useMemo(() => sortedStatuses(statuses), [statuses]);
   const statusOf = useMemo(() => new Map(ordered.map((s, i) => [s.id, { s, i }])), [ordered]);
@@ -124,7 +126,53 @@ export function ListView({
       )}
 
       {items.size === 0 ? (
-        <p className="rounded-card border border-dashed border-border-strong bg-surface px-4 py-3 text-base">{EMPTY_PROJECT_TEXT}</p>
+        <EmptyProject onAdd={() => input.current?.focus()} />
+      ) : narrow ? (
+        <ul aria-label="Daftar task" className="flex flex-col gap-2">
+          {rows.map((it) => {
+            const temp = isTempItem(it);
+            const st = statusOf.get(it.status_id)?.s;
+            const due = formatDueDate(it.due_date);
+            return (
+              <li
+                key={it.id}
+                data-item-id={it.id}
+                aria-busy={temp || undefined}
+                className={cn("relative flex flex-col gap-2 rounded-card border border-border bg-surface p-3 pr-14 shadow-card", temp && "opacity-70")}
+              >
+                <span className="flex flex-wrap items-center gap-1">
+                  <Chip tone={it.type === "bug" ? "bug" : it.type === "feature" ? "feature" : "neutral"}>{TYPE_LABEL[it.type]}</Chip>
+                  {(it.priority === "high" || it.priority === "urgent") && (
+                    <Chip tone={it.priority === "urgent" ? "bug" : "high"}>{it.priority === "urgent" ? "🔥 Mendesak" : "⬆ Tinggi"}</Chip>
+                  )}
+                  {it.priority !== "none" && it.priority !== "high" && it.priority !== "urgent" && <Chip>{PRIORITY_LABEL[it.priority]}</Chip>}
+                  {st && <Chip tone="accent">{st.name}</Chip>}
+                </span>
+                {temp ? (
+                  <span className="break-words text-base font-semibold">{it.title}</span>
+                ) : (
+                  <Link href={hrefFor(it)} scroll={false} className="break-words text-base font-semibold hover:underline">
+                    {it.title}
+                  </Link>
+                )}
+                <span className="flex items-center justify-between gap-2 text-xs text-muted">
+                  <span className="font-semibold">{it.key}</span>
+                  {due && <span>Tenggat {due}</span>}
+                  <AssigneeAvatars ids={it.assignee_ids} members={memberMap} />
+                </span>
+                {!temp && (
+                  <MoveMenu
+                    item={it}
+                    statuses={ordered}
+                    disabled={resyncing || pending.has(it.id)}
+                    onSelect={(to) => void move(it.id, to.id, null)}
+                    className="absolute right-1 top-1"
+                  />
+                )}
+              </li>
+            );
+          })}
+        </ul>
       ) : (
         <div className="relative overflow-x-auto rounded-card border border-border bg-surface">
           <table className="w-full min-w-[44rem] border-collapse text-left text-base">

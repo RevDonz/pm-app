@@ -13,6 +13,7 @@ import { cn } from "@/components/ui/cn";
 import { flashRemote } from "@/lib/remoteFlash";
 import { useProjects } from "@/lib/queries";
 import type { SyncEvent } from "@/lib/sync/ProjectSync";
+import { retryProject } from "@/lib/sync/socket";
 import { useProject } from "@/lib/sync/useProject";
 import { toastQueue } from "@/lib/toasts";
 import type { Item, Project } from "@/lib/types";
@@ -130,14 +131,29 @@ function ProjectScreen({ project }: { project: Project }) {
         </div>
       </header>
 
-      {state.status === "error" && (
+      {state.status === "error" && loaded && (
         <p role="status" className="rounded-control bg-danger-bg px-3 py-2 text-sm font-semibold text-danger">
           Gagal memuat ulang papan. Mencoba lagi…
         </p>
       )}
 
       {!loaded ? (
-        state.status === "error" ? null : <BoardSkeleton />
+        state.status === "error" ? (
+          <section
+            aria-labelledby="load-failed-title"
+            className="mx-auto flex w-full max-w-md flex-col items-center gap-3 rounded-card border border-border bg-surface px-6 py-8 text-center shadow-card"
+          >
+            <h2 id="load-failed-title" className="text-lg font-bold">
+              Papan tidak bisa dimuat
+            </h2>
+            <p role="status" className="text-base text-text">
+              Periksa koneksi Anda, lalu coba lagi.
+            </p>
+            <Button onClick={() => retryProject(project.id)}>Coba lagi</Button>
+          </section>
+        ) : (
+          <BoardSkeleton />
+        )
       ) : (
         <div ref={content} aria-busy={state.resyncing || undefined} className={cn("transition-opacity duration-150 ease-out", state.resyncing && "opacity-60")}>
           {view === "list" ? (

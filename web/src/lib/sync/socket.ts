@@ -209,6 +209,12 @@ export function releaseProject(projectId: string): void {
   if (e.refs === 0) scheduleRelease(projectId, e);
 }
 
+/** "Coba lagi" after a failed first load: reload the snapshot now instead of waiting for the backoff. */
+export function retryProject(projectId: string): void {
+  const e = entries.get(projectId);
+  if (e) resync(e, projectId);
+}
+
 /** The item whose detail panel is open in the project (null: none). Debounced. */
 export function setPresence(projectId: string, itemId: string | null): void {
   const e = entries.get(projectId);
