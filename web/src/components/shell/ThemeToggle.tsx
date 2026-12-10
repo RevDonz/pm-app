@@ -40,7 +40,7 @@ export function ThemeToggle() {
           title={label}
           onClick={() => choose(value)}
           className={cn(
-            "inline-flex min-h-9 flex-1 items-center justify-center rounded-[6px] transition-colors duration-150 ease-out",
+            "inline-flex min-h-11 flex-1 md:min-h-9 items-center justify-center rounded-[6px] transition-colors duration-150 ease-out",
             user.theme === value ? "bg-accent/15 text-accent-text" : "text-muted hover:bg-bg",
           )}
         >

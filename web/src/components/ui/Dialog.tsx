@@ -52,7 +52,7 @@ export function Dialog({
           {variant === "modal" && (
             <RadixDialog.Close
               aria-label="Tutup"
-              className="absolute right-3 top-3 inline-flex size-9 items-center justify-center rounded-control text-muted hover:bg-bg"
+              className="absolute right-3 top-3 inline-flex size-11 items-center justify-center rounded-control text-muted hover:bg-bg md:size-9"
             >
               <X aria-hidden className="size-4" />
             </RadixDialog.Close>

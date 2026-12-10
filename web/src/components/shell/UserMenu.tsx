@@ -1,28 +1,38 @@
 "use client";
 
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { ChevronsUpDown, LogOut } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { apiFetch, newMutationId } from "@/lib/api";
+import { ApiError, apiFetch, newMutationId } from "@/lib/api";
 import { useUser } from "@/lib/user-context";
 import { Avatar } from "@/components/ui/Avatar";
 
 export function UserMenu() {
   const user = useUser();
   const router = useRouter();
-  const qc = useQueryClient();
+  const [error, setError] = useState<string | null>(null);
 
   async function logout() {
+    setError(null);
     try {
       await apiFetch("/api/auth/logout", { method: "POST", mutationId: newMutationId() });
-    } finally {
-      qc.clear();
-      router.replace("/login");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Gagal keluar. Coba lagi.");
+      return;
     }
+    // Navigate without touching the cache: clearing it here would refetch /api/me under the
+    // still-mounted layout and race its 401 redirect. The login page empties the cache on mount.
+    router.replace("/login");
   }
 
   return (
+    <>
+      {error && (
+        <p role="alert" className="rounded-control bg-danger-bg px-3 py-2 text-xs font-semibold text-danger">
+          {error}
+        </p>
+      )}
     <Menu.Root>
       <Menu.Trigger
         aria-label="Menu pengguna"
@@ -52,5 +62,6 @@ export function UserMenu() {
         </Menu.Content>
       </Menu.Portal>
     </Menu.Root>
+    </>
   );
 }

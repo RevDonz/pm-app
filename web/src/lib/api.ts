@@ -17,6 +17,9 @@ export function newMutationId(): string {
 
 /** Same-origin JSON fetch. Errors are always ApiError; 204 resolves to undefined. */
 export async function apiFetch<T>(path: string, init: ApiInit = {}): Promise<T> {
+  if (!path.startsWith("/") || path.startsWith("//")) {
+    throw new Error(`apiFetch: path must be same-origin and start with "/": ${path}`);
+  }
   const { json, mutationId, headers: extra, ...rest } = init;
   const headers = new Headers(extra);
   let body = rest.body;
@@ -29,7 +32,8 @@ export async function apiFetch<T>(path: string, init: ApiInit = {}): Promise<T> 
   let res: Response;
   try {
     res = await fetch(path, { ...rest, body, headers, credentials: "same-origin" });
-  } catch {
+  } catch (err) {
+    if ((err as { name?: string } | null)?.name === "AbortError") throw err;
     throw new ApiError(0, "network", "Tidak dapat terhubung ke server");
   }
 
@@ -46,5 +50,9 @@ export async function apiFetch<T>(path: string, init: ApiInit = {}): Promise<T> 
     throw new ApiError(res.status, code, message);
   }
   if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new ApiError(res.status, "bad_response", "Respons server tidak valid");
+  }
 }

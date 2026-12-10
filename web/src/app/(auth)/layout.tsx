@@ -5,7 +5,7 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
         <div className="mb-6 text-center">
           <div
             aria-hidden
-            className="mx-auto mb-3 size-12 rounded-card bg-gradient-to-br from-accent to-[#a78bfa] shadow-card"
+            className="mx-auto mb-3 size-12 rounded-card bg-gradient-to-br from-accent to-accent-2 shadow-card"
           />
           <p className="text-xl font-bold">pm-app</p>
         </div>

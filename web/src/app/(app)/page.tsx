@@ -12,9 +12,11 @@ export default function HomePage() {
       </div>
       <h1 className="text-xl font-bold">Halo, {user.name.split(" ")[0]}!</h1>
       <p className="text-base">Pilih proyek di sidebar untuk mulai bekerja.</p>
-      {user.role === "admin" && (
-        <p className="text-sm text-muted">Belum ada proyek? Admin dapat membuatnya lewat menu Admin.</p>
-      )}
+      <p className="text-sm text-muted">
+        {user.role === "admin"
+          ? "Belum ada proyek? Admin dapat membuatnya lewat menu Admin."
+          : "Belum melihat proyek? Minta admin menambahkan Anda ke sebuah proyek."}
+      </p>
     </div>
   );
 }

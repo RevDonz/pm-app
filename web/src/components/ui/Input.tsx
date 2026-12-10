@@ -30,7 +30,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
         className={cn(
           "min-h-11 w-full rounded-control border bg-surface px-3 text-base text-text placeholder:text-muted",
           "transition-colors duration-150 ease-out md:min-h-10",
-          error ? "border-danger" : "border-border hover:border-muted",
+          error ? "border-danger" : "border-border-strong hover:border-muted",
           className,
         )}
         {...rest}

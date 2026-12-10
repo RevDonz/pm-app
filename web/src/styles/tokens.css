@@ -10,10 +10,12 @@
   --bg: #f7f7fb;
   --surface: #ffffff;
   --border: #e6e6f0;
+  --border-strong: #8a8da8; /* form controls, 3.2:1 on surface (WCAG 1.4.11) */
   --text: #1f2140;
   --muted: #6b6e8a;
   --accent: #6d5efc; /* fills, focus ring */
   --accent-text: #5b4cf0; /* accent text and white-on-accent buttons */
+  --accent-2: #a78bfa; /* gradient end, decoration only */
   --on-accent: #ffffff;
   --chip-bug-fg: #c0284f;
   --chip-bug-bg: #fde8ee;
@@ -26,7 +28,7 @@
   --success: #17703f;
   --success-bg: #e2f6ea;
   --toast: #2a2c3d;
-  --shadow-card: 0 1px 2px rgb(31 33 64 / 0.05), 0 4px 12px rgb(31 33 64 / 0.06);
+  --shadow-card-raw: 0 1px 2px rgb(31 33 64 / 0.05), 0 4px 12px rgb(31 33 64 / 0.06);
   --overlay: rgb(31 33 64 / 0.4);
 }
 
@@ -35,10 +37,12 @@
   --bg: #15161f;
   --surface: #1c1d2a;
   --border: #2a2c3d;
+  --border-strong: #6e7190; /* 3.5:1 on surface */
   --text: #e7e8f3;
   --muted: #9a9cb5;
   --accent: #a99bff;
   --accent-text: #a99bff;
+  --accent-2: #a78bfa;
   --on-accent: #15161f; /* white on #a99bff would fail AA */
   --chip-bug-fg: #ff8fa6;
   --chip-bug-bg: #3a1d27;
@@ -51,7 +55,7 @@
   --success: #6ee7a0;
   --success-bg: #12301f;
   --toast: #2a2c3d;
-  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 12px rgb(0 0 0 / 0.25);
+  --shadow-card-raw: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 12px rgb(0 0 0 / 0.25);
   --overlay: rgb(0 0 0 / 0.6);
 }
 
@@ -59,10 +63,12 @@
   --color-bg: var(--bg);
   --color-surface: var(--surface);
   --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
   --color-text: var(--text);
   --color-muted: var(--muted);
   --color-accent: var(--accent);
   --color-accent-text: var(--accent-text);
+  --color-accent-2: var(--accent-2);
   --color-on-accent: var(--on-accent);
   --color-chip-bug-fg: var(--chip-bug-fg);
   --color-chip-bug-bg: var(--chip-bug-bg);
@@ -76,7 +82,7 @@
   --color-success-bg: var(--success-bg);
   --color-toast: var(--toast);
   --color-overlay: var(--overlay);
-  --shadow-card: var(--shadow-card);
+  --shadow-card: var(--shadow-card-raw);
   --font-sans: var(--font-jakarta), ui-sans-serif, system-ui, sans-serif;
 }
 

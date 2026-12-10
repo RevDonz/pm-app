@@ -39,9 +39,18 @@ test("logout returns to login", async ({ page }) => {
   await login(page);
   await page.getByRole("button", { name: "Menu pengguna" }).click();
   await page.getByRole("menuitem", { name: "Keluar" }).click();
-  await expect(page).toHaveURL(/\/login/);
+  await expect(page).toHaveURL(/\/login$/); // no ?next
   await page.goto("/");
   await expect(page).toHaveURL(/\/login/);
+});
+
+test("failed logout stays on the page with an error", async ({ page }) => {
+  await login(page);
+  await page.route("**/api/auth/logout", (r) => r.abort());
+  await page.getByRole("button", { name: "Menu pengguna" }).click();
+  await page.getByRole("menuitem", { name: "Keluar" }).click();
+  await expect(page.getByText("Tidak dapat terhubung ke server")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Navigasi utama" })).toBeVisible();
 });
 
 test("invalid invite token shows the invalid message", async ({ page }) => {
@@ -62,6 +71,25 @@ test("mobile: sidebar becomes a drawer", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Navigasi utama" })).toBeHidden();
   await page.getByRole("button", { name: "Buka menu" }).click();
   await expect(page.getByRole("heading", { name: "Navigasi utama" })).toBeVisible();
+  await page.getByRole("button", { name: "Tutup menu" }).click();
+  await expect(page.getByRole("heading", { name: "Navigasi utama" })).toBeHidden();
+  await page.getByRole("button", { name: "Buka menu" }).click();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("heading", { name: "Navigasi utama" })).toBeHidden();
 });
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`auth pages follow the OS (${scheme}) and the card has a real shadow`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.goto("/login");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", scheme);
+    const shadow = await page
+      .getByRole("heading", { name: "Masuk" })
+      .evaluate((el) => getComputedStyle(el.closest("div.shadow-card")!).boxShadow);
+    expect(shadow).not.toBe("none");
+    const border = await page
+      .getByLabel("Email")
+      .evaluate((el) => getComputedStyle(el).borderTopColor);
+    expect(border).toBe(scheme === "light" ? "rgb(138, 141, 168)" : "rgb(110, 113, 144)");
+  });
+}

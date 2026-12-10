@@ -42,7 +42,7 @@ export function AppShell({ children, reconnecting = false }: { children: ReactNo
         </div>
 
         <Dialog open={drawer} onOpenChange={setDrawer} title="Menu" variant="drawer" hideTitle className="md:hidden">
-          <Sidebar onNavigate={() => setDrawer(false)} />
+          <Sidebar onNavigate={() => setDrawer(false)} onClose={() => setDrawer(false)} />
         </Dialog>
       </div>
     </TooltipProvider>

@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, apiFetch, newMutationId } from "./api";
 
-function mockFetch(res: Response | Error) {
+function mockFetch(res: Response | Error | DOMException) {
   const f = vi.fn<typeof fetch>(async () => {
-    if (res instanceof Error) throw res;
+    if (!(res instanceof Response)) throw res;
     return res;
   });
   vi.stubGlobal("fetch", f);
@@ -61,6 +61,34 @@ describe("apiFetch", () => {
     mockFetch(new TypeError("Failed to fetch"));
     const err = await apiFetch("/api/me").catch((e) => e);
     expect(err).toMatchObject({ status: 0, code: "network", message: "Tidak dapat terhubung ke server" });
+  });
+});
+
+describe("apiFetch contract", () => {
+  it("throws bad_response on an empty 2xx body", async () => {
+    mockFetch(new Response("", { status: 200 }));
+    const err = (await apiFetch("/api/me").catch((e) => e)) as ApiError;
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ status: 200, code: "bad_response", message: "Respons server tidak valid" });
+  });
+
+  it("throws bad_response on a non-JSON 2xx body", async () => {
+    mockFetch(new Response("<html>", { status: 200 }));
+    const err = (await apiFetch("/api/me").catch((e) => e)) as ApiError;
+    expect(err).toMatchObject({ code: "bad_response" });
+  });
+
+  it("rethrows AbortError unchanged", async () => {
+    const abort = new DOMException("aborted", "AbortError");
+    mockFetch(abort);
+    await expect(apiFetch("/api/me")).rejects.toBe(abort);
+  });
+
+  it("rejects paths that do not start with /", async () => {
+    const f = mockFetch(Response.json({}));
+    await expect(apiFetch("https://evil.example/api/me")).rejects.toThrow();
+    await expect(apiFetch("api/me")).rejects.toThrow();
+    expect(f).not.toHaveBeenCalled();
   });
 });
 

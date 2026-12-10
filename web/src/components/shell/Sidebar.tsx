@@ -1,6 +1,6 @@
 "use client";
 
-import { Inbox, Settings, Shield } from "lucide-react";
+import { Inbox, Settings, Shield, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ComponentType, ReactNode } from "react";
@@ -46,7 +46,7 @@ function IconLabel({ Icon, children }: { Icon: ComponentType<{ className?: strin
 }
 
 /** Sidebar body. Rendered inline on desktop and inside a drawer under 768px. */
-export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
+export function Sidebar({ onNavigate, onClose }: { onNavigate?: () => void; onClose?: () => void }) {
   const user = useUser();
   const projects = useProjects();
   const unread = useUnreadCount();
@@ -54,11 +54,23 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <h2 className="flex items-center gap-2 px-4 pb-2 pt-4 text-lg font-bold">
-        <span aria-hidden className="size-6 rounded-control bg-gradient-to-br from-accent to-[#a78bfa]" />
-        <span className="sr-only">Navigasi utama – </span>
-        pm-app
-      </h2>
+      <div className="flex items-center justify-between gap-2 pr-2">
+        <h2 className="flex items-center gap-2 px-4 pb-2 pt-4 text-lg font-bold">
+          <span aria-hidden className="size-6 rounded-control bg-gradient-to-br from-accent to-accent-2" />
+          <span className="sr-only">Navigasi utama – </span>
+          pm-app
+        </h2>
+        {onClose && (
+          <button
+            type="button"
+            aria-label="Tutup menu"
+            onClick={onClose}
+            className="mt-2 inline-flex size-11 shrink-0 items-center justify-center rounded-control text-muted hover:bg-bg"
+          >
+            <X aria-hidden className="size-5" />
+          </button>
+        )}
+      </div>
 
       <nav aria-label="Navigasi utama" className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-2 py-2">
         <section aria-labelledby="sidebar-projects">
@@ -73,7 +85,7 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
           {projects.isError && (
             <p className="px-3 py-2 text-sm text-danger">
               Gagal memuat proyek.{" "}
-              <button type="button" onClick={() => projects.refetch()} className="font-semibold underline">
+              <button type="button" onClick={() => projects.refetch()} className="inline-flex min-h-11 items-center font-semibold underline md:min-h-9">
                 Coba lagi
               </button>
             </p>
