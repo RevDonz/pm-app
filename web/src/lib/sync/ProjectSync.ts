@@ -227,6 +227,10 @@ export class ProjectSync {
     for (const [id, it] of this.base.items) {
       if (!inSnapshot.has(id)) this.deletedItems.set(id, Math.max(it.version, this.deletedItems.get(id) ?? 0));
     }
+    // The snapshot is the truth for the items it holds: an item it has is not
+    // deleted, even at a version below its tombstone (after a DB restore from
+    // backup). Keeping the tombstone would drop its next real updates.
+    for (const id of inSnapshot) this.deletedItems.delete(id);
     this.base = {
       project: s.project,
       statuses: s.statuses,
@@ -238,6 +242,8 @@ export class ProjectSync {
       comments: new Map(),
       activity: new Map(),
     };
+    // Comments are not in the snapshot and were just dropped: their tombstones
+    // go too, so re-seeded comments (seedItemDetail) are taken as they are.
     this.deletedComments.clear();
     this._lastSeq = s.seq;
     this.hasSnapshot = true;

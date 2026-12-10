@@ -508,6 +508,31 @@ describe("ProjectSync", () => {
     expect([...s.getState().items.keys()]).toEqual(["real"]);
   });
 
+  test("a snapshot that contains a tombstoned item clears the tombstone (DB restored from backup)", () => {
+    const s = ready([item("i1", { version: 2 })]);
+    s.onEvent(ev(11, "item.deleted", { id: "i1" }, { entity_id: "i1", version: 5 }));
+    expect(s.getState().items.has("i1")).toBe(false);
+    // After a restore the item is back, at an older version than the tombstone.
+    s.beginResync();
+    s.setSnapshot(snapshot(1_000_020, [item("i1", { title: "restored", version: 3 })]));
+    expect(s.getState().items.get("i1")?.title).toBe("restored");
+    // Its next real updates (versions 4, 5) must apply, not be dropped as stale.
+    s.onEvent(itemEv(1_000_021, "item.updated", item("i1", { title: "v4", version: 4 })));
+    expect(s.getState().items.get("i1")?.title).toBe("v4");
+    s.onEvent(itemEv(1_000_022, "item.updated", item("i1", { title: "v5", version: 5 })));
+    expect(s.getState().items.get("i1")?.title).toBe("v5");
+  });
+
+  test("a snapshot clears comment tombstones", () => {
+    const s = ready([item("i1")]);
+    s.onEvent(ev(11, "comment.created", comment("c1", { version: 1 }), { entity_id: "c1", version: 1 }));
+    s.onEvent(ev(12, "comment.deleted", { id: "c1", item_id: "i1" }, { entity_id: "c1", version: 4 }));
+    s.beginResync();
+    s.setSnapshot(snapshot(30, [item("i1")]));
+    s.seedItemDetail("i1", { comments: [comment("c1", { body_text: "restored", version: 2 })] });
+    expect(s.getState().comments.get("c1")?.body_text).toBe("restored");
+  });
+
   test("getState is referentially stable between changes", () => {
     const s = ready();
     expect(s.getState()).toBe(s.getState());
