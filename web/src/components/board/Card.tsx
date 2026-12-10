@@ -23,9 +23,8 @@ export function AssigneeAvatars({ ids, members }: { ids: string[]; members: Map<
         <Avatar key={m.id} name={m.name} color={m.avatar_color} size="sm" className="ring-2 ring-surface" />
       ))}
       {more > 0 && (
-        <span className="pl-2 text-xs font-semibold text-muted">
+        <span role="img" aria-label={`${more} lainnya`} className="pl-2 text-xs font-semibold text-muted">
           +{more}
-          <span className="sr-only"> lainnya</span>
         </span>
       )}
     </span>

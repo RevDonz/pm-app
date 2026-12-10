@@ -5,7 +5,7 @@ import { ApiError } from "@/lib/api";
 import { compareItems } from "@/lib/board";
 import { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Project, Snapshot } from "@/lib/types";
-import { useMoveItem, type DropInterceptor } from "./useMoveItem";
+import { MOVE_TIMEOUT_MS, RESYNC_MESSAGE, useMoveItem, type DropInterceptor } from "./useMoveItem";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -163,5 +163,45 @@ describe("useMoveItem", () => {
     expect(sync.getState().resyncing).toBe(true);
     await act(() => hook.move("a", "s-todo", null));
     expect(mocks.apiFetch).not.toHaveBeenCalled();
+  });
+
+  test("a response that never comes times out, rolls back and frees the card", async () => {
+    const sync = setup([item("a", "s-todo", "a0")]);
+    mount(sync);
+    mocks.apiFetch.mockRejectedValue(new ApiError(0, "timeout", "Server tidak merespons"));
+    await act(() => hook.move("a", "s-doing", null));
+    expect(mocks.apiFetch.mock.calls[0][1].timeoutMs).toBe(MOVE_TIMEOUT_MS);
+    expect(sync.getState().items.get("a")!.status_id).toBe("s-todo");
+    expect(sync.pendingCount).toBe(0);
+    expect(hook.error).toBe("Gagal memindahkan task");
+    expect(hook.pending.has("a")).toBe(false);
+  });
+
+  test("a rejecting interceptor sets the error and frees the card", async () => {
+    const sync = setup([item("a", "s-todo", "a0")]);
+    mount(sync, async () => {
+      throw new Error("dialog crashed");
+    });
+    await act(() => hook.move("a", "s-doing", null));
+    expect(hook.error).toBe("Gagal memindahkan task");
+    expect(hook.pending.has("a")).toBe(false);
+    expect(mocks.apiFetch).not.toHaveBeenCalled();
+    mount(sync, async () => {
+      throw new ApiError(422, "x", "Alasan wajib diisi");
+    });
+    await act(() => hook.move("a", "s-doing", null));
+    expect(hook.error).toBe("Alasan wajib diisi");
+  });
+
+  test("a resync that starts while the interceptor is open discards the drop with a message", async () => {
+    const sync = setup([item("a", "s-todo", "a0")]);
+    mount(sync, async () => {
+      sync.beginResync();
+      return {};
+    });
+    await act(() => hook.move("a", "s-doing", null));
+    expect(mocks.apiFetch).not.toHaveBeenCalled();
+    expect(hook.error).toBe(RESYNC_MESSAGE);
+    expect(hook.pending.has("a")).toBe(false);
   });
 });

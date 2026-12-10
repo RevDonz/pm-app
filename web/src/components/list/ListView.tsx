@@ -126,7 +126,7 @@ export function ListView({
       {items.size === 0 ? (
         <p className="rounded-card border border-dashed border-border-strong bg-surface px-4 py-3 text-base">{EMPTY_PROJECT_TEXT}</p>
       ) : (
-        <div className="overflow-x-auto rounded-card border border-border bg-surface">
+        <div className="relative overflow-x-auto rounded-card border border-border bg-surface">
           <table className="w-full min-w-[44rem] border-collapse text-left text-base">
             <caption className="sr-only">Daftar task</caption>
             <thead>

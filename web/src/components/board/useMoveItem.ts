@@ -19,6 +19,11 @@ export interface MoveExtras {
 /** Runs before a move is sent. `null` cancels it. */
 export type DropInterceptor = (item: Item, toStatus: Status) => Promise<MoveExtras | null>;
 
+/** A move that gets no answer for this long is rolled back: the card must not stay locked forever. */
+export const MOVE_TIMEOUT_MS = 15_000;
+export const RESYNC_MESSAGE = "Papan sedang disinkronkan, coba lagi";
+const FAILED_MESSAGE = "Gagal memindahkan task";
+
 export const defaultInterceptor: DropInterceptor = async () => ({});
 
 export interface MoveItem {
@@ -56,19 +61,34 @@ export function useMoveItem(project: Project, sync: ProjectSync, interceptor: Dr
       const first = sync.getState();
       const item = first.items.get(itemId);
       const to = first.statuses.find((s) => s.id === toStatusId);
-      if (!item || !to || isTempItem(item) || first.resyncing || inflight.current.has(itemId)) return;
+      if (!item || !to || isTempItem(item) || inflight.current.has(itemId)) return;
+      if (first.resyncing) {
+        setError(RESYNC_MESSAGE);
+        return;
+      }
 
       inflight.current.add(itemId);
       setPending(new Set(inflight.current));
       setError(null);
       try {
-        const extras = await interceptor(item, to);
+        let extras: MoveExtras | null;
+        try {
+          extras = await interceptor(item, to);
+        } catch (err) {
+          setError(err instanceof ApiError ? err.message : FAILED_MESSAGE);
+          return;
+        }
         if (!extras) return;
 
         // Neighbours are read after the interceptor: a dialog can take a while.
         const st = sync.getState();
         const cur = st.items.get(itemId);
-        if (!cur || st.resyncing) return;
+        if (!cur) return;
+        if (st.resyncing) {
+          // A reload started while the card was in the air; the board is not live, so the drop is not sent.
+          setError(RESYNC_MESSAGE);
+          return;
+        }
         const col = [...st.items.values()]
           .filter((i) => i.status_id === toStatusId && i.id !== itemId && !isTempItem(i))
           .sort(compareItems);
@@ -90,6 +110,7 @@ export function useMoveItem(project: Project, sync: ProjectSync, interceptor: Dr
           const dto = await apiFetch<Item>(`/api/items/${encodeURIComponent(itemId)}/move`, {
             method: "POST",
             mutationId: cmid,
+            timeoutMs: MOVE_TIMEOUT_MS,
             json: { status_id: toStatusId, sort_key: sortKey, ...extras },
           });
           sync.confirm(cmid, { item: dto });
@@ -97,7 +118,8 @@ export function useMoveItem(project: Project, sync: ProjectSync, interceptor: Dr
           if (landed?.category === "done" && cur.status_id !== dto.status_id) celebrateIfAllowed();
         } catch (err) {
           sync.rollback(cmid);
-          setError(err instanceof ApiError ? err.message : "Gagal memindahkan task");
+          // On a timeout the server may still have applied the move: the echo or a resync corrects the board.
+          setError(err instanceof ApiError && err.code !== "timeout" ? err.message : FAILED_MESSAGE);
         }
       } finally {
         release(itemId);

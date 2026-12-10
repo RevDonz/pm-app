@@ -9,7 +9,12 @@ export class ApiError extends Error {
   }
 }
 
-export type ApiInit = RequestInit & { json?: unknown; mutationId?: string };
+export type ApiInit = RequestInit & {
+  json?: unknown;
+  mutationId?: string;
+  /** Give up after this long: ApiError(0, "timeout"), distinct from a caller's own abort. */
+  timeoutMs?: number;
+};
 
 export function newMutationId(): string {
   return crypto.randomUUID();
@@ -20,7 +25,7 @@ export async function apiFetch<T>(path: string, init: ApiInit = {}): Promise<T> 
   if (!path.startsWith("/") || path.startsWith("//")) {
     throw new Error(`apiFetch: path must be same-origin and start with "/": ${path}`);
   }
-  const { json, mutationId, headers: extra, ...rest } = init;
+  const { json, mutationId, timeoutMs, headers: extra, ...rest } = init;
   const headers = new Headers(extra);
   let body = rest.body;
   if (json !== undefined) {
@@ -29,12 +34,33 @@ export async function apiFetch<T>(path: string, init: ApiInit = {}): Promise<T> 
   }
   if (mutationId) headers.set("X-Client-Mutation-Id", mutationId);
 
+  let signal = rest.signal ?? undefined;
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (timeoutMs !== undefined) {
+    const ctl = new AbortController();
+    const caller = rest.signal;
+    if (caller) {
+      if (caller.aborted) ctl.abort(caller.reason);
+      else caller.addEventListener("abort", () => ctl.abort(caller.reason), { once: true });
+    }
+    timer = setTimeout(() => {
+      timedOut = true;
+      ctl.abort();
+    }, timeoutMs);
+    signal = ctl.signal;
+  }
+
   let res: Response;
   try {
-    res = await fetch(path, { ...rest, body, headers, credentials: "same-origin" });
+    res = await fetch(path, { ...rest, signal, body, headers, credentials: "same-origin" });
   } catch (err) {
+    if (timedOut) throw new ApiError(0, "timeout", "Server tidak merespons");
     if ((err as { name?: string } | null)?.name === "AbortError") throw err;
     throw new ApiError(0, "network", "Tidak dapat terhubung ke server");
+  } finally {
+    // Headers are in; a slow body is the browser's business from here on.
+    if (timer !== undefined) clearTimeout(timer);
   }
 
   if (!res.ok) {

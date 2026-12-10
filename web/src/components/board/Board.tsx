@@ -142,6 +142,10 @@ export function Board({
 
   const moveTo = useCallback((item: Item, status: Status) => void move(item.id, status.id, null), [move]);
   const locked = resyncing;
+  const resyncingRef = useRef(resyncing);
+  useEffect(() => {
+    resyncingRef.current = resyncing;
+  }, [resyncing]);
 
   const where = useCallback(
     (t: DropTarget | null) => {
@@ -165,6 +169,7 @@ export function Board({
         return w ? `${label(e.active.id)} di ${w}.` : undefined;
       },
       onDragEnd: (e) => {
+        if (resyncingRef.current) return `Pemindahan ${label(e.active.id)} dibatalkan: papan sedang disinkronkan.`;
         const w = where(targetFrom(e));
         return w ? `${label(e.active.id)} dijatuhkan di ${w}.` : `${label(e.active.id)} dikembalikan ke tempat semula.`;
       },
@@ -282,7 +287,7 @@ export function Board({
             <div
               role="tablist"
               aria-label="Kolom papan"
-              className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1"
+              className="relative -mx-1 flex gap-1 overflow-x-auto px-1 pb-1"
               onKeyDown={(e) => {
                 if (e.key === "ArrowRight") {
                   e.preventDefault();
@@ -317,9 +322,8 @@ export function Board({
                   >
                     <span aria-hidden>{categoryEmoji(s.category)}</span>
                     <span className="whitespace-nowrap">{s.name}</span>
-                    <span className="rounded-chip bg-bg px-2 text-xs leading-5">
+                    <span role="img" aria-label={`${count} task`} className="rounded-chip bg-bg px-2 text-xs leading-5">
                       {count}
-                      <span className="sr-only"> task</span>
                     </span>
                   </button>
                 );
@@ -347,7 +351,7 @@ export function Board({
             </div>
           </div>
         ) : (
-          <div className="flex items-start gap-3 overflow-x-auto pb-4">{ordered.map((s) => renderColumn(s, false))}</div>
+          <div className="relative flex items-start gap-3 overflow-x-auto overscroll-x-contain pb-4">{ordered.map((s) => renderColumn(s, false))}</div>
         )}
         <DragOverlay dropAnimation={null}>
           {activeItem && activeCategory ? <CardPreview item={activeItem} category={activeCategory} members={memberMap} now={now} /> : null}

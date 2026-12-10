@@ -34,9 +34,14 @@ export function sortedStatuses(statuses: Status[]): Status[] {
 
 const DAY_MS = 86_400_000;
 
-/** Whole days left in a confirmation window, rounded up, never below 0. */
+/** `now` comes from a clock that is up to a minute old, so a fresh 7-day round must not read 8. */
+const DAYS_LEFT_GRACE_MS = 2 * 60_000;
+
+/** Whole days left in a confirmation window, rounded up, never below 0 (1 while anything is left). */
 export function daysLeft(expiresAt: string, now: number): number {
-  return Math.max(0, Math.ceil((Date.parse(expiresAt) - now) / DAY_MS));
+  const left = Date.parse(expiresAt) - now;
+  if (left <= 0) return 0;
+  return Math.max(1, Math.ceil((left - DAYS_LEFT_GRACE_MS) / DAY_MS));
 }
 
 export interface EmailStatus {

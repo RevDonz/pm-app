@@ -64,6 +64,39 @@ describe("apiFetch", () => {
   });
 });
 
+describe("apiFetch timeout", () => {
+  const hang = () =>
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_: unknown, init: RequestInit) => new Promise((_res, rej) => init.signal?.addEventListener("abort", () => rej(new DOMException("x", "AbortError"))))),
+    );
+
+  it("gives ApiError(0, timeout) when nothing answers in time", async () => {
+    vi.useFakeTimers();
+    hang();
+    const p = apiFetch("/api/x", { timeoutMs: 50 }).catch((e) => e);
+    await vi.advanceTimersByTimeAsync(60);
+    const err = await p;
+    vi.useRealTimers();
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ status: 0, code: "timeout", message: "Server tidak merespons" });
+  });
+
+  it("a caller abort stays an AbortError, and a fast answer clears the timer", async () => {
+    hang();
+    const ctl = new AbortController();
+    const p = apiFetch("/api/x", { timeoutMs: 10_000, signal: ctl.signal }).catch((e) => e);
+    ctl.abort();
+    expect(((await p) as Error).name).toBe("AbortError");
+
+    vi.useFakeTimers();
+    mockFetch(Response.json({ ok: 1 }));
+    await expect(apiFetch("/api/x", { timeoutMs: 50 })).resolves.toEqual({ ok: 1 });
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+  });
+});
+
 describe("apiFetch contract", () => {
   it("throws bad_response on an empty 2xx body", async () => {
     mockFetch(new Response("", { status: 200 }));

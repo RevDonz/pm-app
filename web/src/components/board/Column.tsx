@@ -91,9 +91,8 @@ export function Column({
     <>
       <span aria-hidden>{categoryEmoji(status.category)}</span>
       <span className="min-w-0 flex-1 truncate text-left">{status.name}</span>
-      <span className="rounded-chip bg-bg px-2 text-xs font-semibold leading-5 text-muted">
+      <span role="img" aria-label={`${items.length} task`} className="rounded-chip bg-bg px-2 text-xs font-semibold leading-5 text-muted">
         {items.length}
-        <span className="sr-only"> task</span>
       </span>
     </>
   );

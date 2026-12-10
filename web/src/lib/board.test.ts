@@ -20,8 +20,16 @@ describe("daysLeft", () => {
   const now = Date.parse("2026-12-10T00:00:00Z");
   test("rounds up partial days", () => {
     expect(daysLeft("2026-12-17T00:00:00Z", now)).toBe(7);
-    expect(daysLeft("2026-12-16T00:00:01Z", now)).toBe(7);
+    expect(daysLeft("2026-12-16T00:05:00Z", now)).toBe(7);
     expect(daysLeft("2026-12-10T00:00:01Z", now)).toBe(1);
+  });
+  test("a fresh 7-day round reads 7 even when the clock is up to a minute stale", () => {
+    const created = Date.parse("2026-12-10T00:00:00Z");
+    const expires = new Date(created + 7 * 86_400_000).toISOString();
+    expect(daysLeft(expires, created)).toBe(7);
+    expect(daysLeft(expires, created - 59_000)).toBe(7);
+    expect(daysLeft(expires, created + 3_600_000)).toBe(7);
+    expect(daysLeft(expires, created + 86_400_000 + 60_000)).toBe(6);
   });
   test("never negative", () => {
     expect(daysLeft("2026-12-09T00:00:00Z", now)).toBe(0);
