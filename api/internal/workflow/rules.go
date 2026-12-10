@@ -13,6 +13,7 @@ import (
 
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
+	"pmapp/internal/items"
 	"pmapp/internal/projects"
 )
 
@@ -30,7 +31,7 @@ func errInvalidSortKey() *httpx.Error {
 	return unprocessable("invalid_sort_key", "Kunci urutan tidak valid")
 }
 func errRequesterRequired() *httpx.Error {
-	return unprocessable("requester_required", "Isi email pemohon dulu")
+	return unprocessable("requester_required", items.MsgRequesterRequired)
 }
 
 // plan is what the rules decided for one move.

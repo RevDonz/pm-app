@@ -69,9 +69,9 @@ describe("sendComment", () => {
 
   test("rolls back the temp comment and returns the server's message on an error", async () => {
     const sync = setup();
-    mocks.apiFetch.mockRejectedValue(new ApiError(422, "requester_required", "Item ini belum punya email pemohon"));
+    mocks.apiFetch.mockRejectedValue(new ApiError(422, "requester_required", "Task ini perlu email pemohon. Isi email pemohon dulu."));
     const res = await sendComment(sync, { itemId: "i1", userId: "u-me", body: doc("halo"), toRequester: true });
-    expect(res).toEqual({ ok: false, message: "Item ini belum punya email pemohon" });
+    expect(res).toEqual({ ok: false, message: "Task ini perlu email pemohon. Isi email pemohon dulu." });
     expect(ids(sync)).toEqual([]);
     expect(sync.pendingCount).toBe(0);
   });

@@ -103,11 +103,11 @@ describe("useMoveItem", () => {
   test("an API error rolls back and reports the message", async () => {
     const sync = setup([item("a", "s-todo", "a0")]);
     mount(sync);
-    mocks.apiFetch.mockRejectedValue(new ApiError(422, "requester_required", "Task ini belum punya email pemohon"));
+    mocks.apiFetch.mockRejectedValue(new ApiError(422, "requester_required", "Task ini perlu email pemohon. Isi email pemohon dulu."));
     await act(() => hook.move("a", "s-wait", null));
     expect(sync.getState().items.get("a")!.status_id).toBe("s-todo");
     expect(sync.pendingCount).toBe(0);
-    expect(hook.error).toBe("Task ini belum punya email pemohon");
+    expect(hook.error).toBe("Task ini perlu email pemohon. Isi email pemohon dulu.");
     act(() => hook.clearError());
     expect(hook.error).toBeNull();
   });

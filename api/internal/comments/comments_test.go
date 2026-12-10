@@ -290,6 +290,7 @@ func TestMentionOfNonViewerIgnored(t *testing.T) {
 	rec, _ = e.comment(outC, it.ID, doc("hai"), false)
 	assert.Equal(t, 404, rec.Code)
 	assert.Equal(t, "item_not_found", errCode(t, rec))
+	assert.Contains(t, rec.Body.String(), "Task tidak ditemukan")
 }
 
 func TestToRequesterCommentEnqueuesDeveloperReply(t *testing.T) {
@@ -325,6 +326,7 @@ func TestToRequesterWithoutEmail422(t *testing.T) {
 	rec, _ := e.comment(e.adm, it.ID, doc("halo"), true)
 	assert.Equal(t, 422, rec.Code)
 	assert.Equal(t, "requester_required", errCode(t, rec))
+	assert.Contains(t, rec.Body.String(), "Task ini perlu email pemohon. Isi email pemohon dulu.")
 	assert.Equal(t, 0, e.count(`SELECT count(*) FROM comments WHERE item_id=$1`, it.ID))
 }
 

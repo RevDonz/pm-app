@@ -43,7 +43,7 @@ func (h *Handlers) Mount(r chi.Router) {
 }
 
 func itemNotFound() *httpx.Error {
-	return &httpx.Error{Status: http.StatusNotFound, Code: "item_not_found", Message: "Item tidak ditemukan"}
+	return &httpx.Error{Status: http.StatusNotFound, Code: "item_not_found", Message: "Task tidak ditemukan"}
 }
 
 func commentNotFound() *httpx.Error {

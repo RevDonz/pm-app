@@ -341,7 +341,7 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 		return DTO{}, err
 	}
 	if newEmail == "" && oldEmail != "" && st.Category == "awaiting_confirmation" {
-		return DTO{}, unprocessable("requester_required", "Item sedang menunggu konfirmasi pemohon. Pindahkan dulu ke kolom lain.")
+		return DTO{}, unprocessable("requester_required", MsgRequesterRequired)
 	}
 	if newEmail == "" {
 		newName = ""

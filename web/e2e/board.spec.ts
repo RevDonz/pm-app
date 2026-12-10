@@ -208,7 +208,7 @@ test("a move the server refuses rolls back and says why", async ({ page }) => {
     route.fulfill({
       status: 422,
       contentType: "application/json",
-      body: JSON.stringify({ error: { code: "requester_required", message: "Item ini belum punya email pemohon" } }),
+      body: JSON.stringify({ error: { code: "requester_required", message: "Task ini perlu email pemohon. Isi email pemohon dulu." } }),
     }),
   );
   await dragCard(page, cardIn(page, "To Do", "Tanpa pemohon"), column(page, "In Progress"));

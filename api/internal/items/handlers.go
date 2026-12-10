@@ -71,7 +71,7 @@ func (h *Handlers) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	var vc versionConflict
 	if errors.As(err, &vc) {
 		httpx.WriteJSON(w, http.StatusConflict, map[string]any{
-			"error": map[string]string{"code": "version_conflict", "message": "Item sudah diubah orang lain. Muat ulang lalu coba lagi."},
+			"error": map[string]string{"code": "version_conflict", "message": "Task sudah diubah orang lain. Muat ulang lalu coba lagi."},
 			"item":  vc.item,
 		})
 		return

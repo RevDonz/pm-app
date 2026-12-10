@@ -5,7 +5,7 @@ import type { Item } from "./types";
 
 const doc = (t: string) => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: t }] }] });
 const item = (version: number, text: string): Item => ({ id: "i1", version, description: doc(text) }) as Item;
-const conflict = (current: Item) => new ApiError(409, "version_conflict", "Item sudah diubah orang lain.", { error: { code: "version_conflict" }, item: current });
+const conflict = (current: Item) => new ApiError(409, "version_conflict", "Task sudah diubah orang lain.", { error: { code: "version_conflict" }, item: current });
 
 describe("saveDescription", () => {
   it("sends the doc with expected_version and returns the saved item", async () => {
@@ -48,7 +48,7 @@ describe("saveDescription", () => {
   });
 
   it("a 409 without an item body is an error, not a crash", async () => {
-    const send = vi.fn().mockRejectedValue(new ApiError(409, "version_conflict", "Item sudah diubah orang lain."));
+    const send = vi.fn().mockRejectedValue(new ApiError(409, "version_conflict", "Task sudah diubah orang lain."));
     expect((await saveDescription(send, { doc: doc("x"), expectedVersion: 1, loadedDoc: null })).kind).toBe("error");
   });
 

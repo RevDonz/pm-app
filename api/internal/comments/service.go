@@ -142,7 +142,7 @@ func NewService(n *notify.Service, r DeveloperReplier) *Service {
 	return &Service{notify: n, replier: r}
 }
 
-var errRequesterRequired = unprocessable("requester_required", "Item ini belum punya email pemohon")
+var errRequesterRequired = unprocessable("requester_required", items.MsgRequesterRequired)
 
 // Create adds a member comment to the locked item. The caller has already run
 // projects.RequireWrite and locked the item row.

@@ -35,8 +35,13 @@ func unprocessable(code, msg string) *httpx.Error {
 	return &httpx.Error{Status: http.StatusUnprocessableEntity, Code: code, Message: msg}
 }
 
+// MsgRequesterRequired is the single message of every 422 requester_required
+// (moving to Menunggu Konfirmasi, replying to the requester, or clearing the
+// email while a confirmation is pending).
+const MsgRequesterRequired = "Task ini perlu email pemohon. Isi email pemohon dulu."
+
 func itemNotFound() *httpx.Error {
-	return &httpx.Error{Status: http.StatusNotFound, Code: "item_not_found", Message: "Item tidak ditemukan"}
+	return &httpx.Error{Status: http.StatusNotFound, Code: "item_not_found", Message: "Task tidak ditemukan"}
 }
 
 func internalErr() *httpx.Error {

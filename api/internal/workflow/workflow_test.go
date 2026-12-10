@@ -128,7 +128,7 @@ func TestMoveToAwaitingWithoutRequester422(t *testing.T) {
 	rec, _ := e.move(it.ID, e.status("awaiting_confirmation"), nil)
 	require.Equal(t, 422, rec.Code)
 	assert.Equal(t, "requester_required", errCode(t, rec))
-	assert.Contains(t, rec.Body.String(), "Isi email pemohon dulu")
+	assert.Contains(t, rec.Body.String(), "Task ini perlu email pemohon. Isi email pemohon dulu.")
 	assert.Equal(t, it.StatusID, e.load(it.ID).StatusID)
 	assert.Empty(t, ofType(e.events(), "item.updated"))
 }
@@ -431,6 +431,7 @@ func TestMoveValidation(t *testing.T) {
 	rec, _ = e.move(it.ID, e.status("started"), nil)
 	require.Equal(t, 404, rec.Code)
 	assert.Equal(t, "item_not_found", errCode(t, rec))
+	assert.Contains(t, rec.Body.String(), "Task tidak ditemukan")
 	_, err := e.direct(workflow.MoveInput{ItemID: it.ID, ToStatusID: e.status("started"), Actor: items.Actor{UserID: &e.uid, Label: "Admin", Kind: "member"}})
 	assert.ErrorIs(t, err, workflow.ErrNotFound)
 

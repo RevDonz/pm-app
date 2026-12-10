@@ -332,6 +332,7 @@ func TestPatchDescriptionVersionConflict409(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	assert.Equal(t, "version_conflict", body.Error.Code)
+	assert.Contains(t, rec.Body.String(), "Task sudah diubah orang lain. Muat ulang lalu coba lagi.")
 	assert.Equal(t, int64(2), body.Item.Version)
 	assert.JSONEq(t, doc("Halo dunia"), string(body.Item.Description))
 	assert.Len(t, eventsOfType(e.events(p), events.ItemUpdated), 1, "a conflict emits nothing")
@@ -511,7 +512,7 @@ func TestChangingRequesterEmailRevokesLinks(t *testing.T) {
 	rec, _ = e.patch(c, it.ID, `{"requester_email":null}`)
 	assert.Equal(t, 422, rec.Code)
 	assert.Equal(t, "requester_required", errCode(t, rec))
-	assert.Contains(t, rec.Body.String(), "Item sedang menunggu konfirmasi pemohon. Pindahkan dulu ke kolom lain.")
+	assert.Contains(t, rec.Body.String(), "Task ini perlu email pemohon. Isi email pemohon dulu.")
 	rec, d := e.patch(c, it.ID, `{"requester_email":"baru@kantor.id"}`)
 	require.Equal(t, 200, rec.Code)
 	require.Len(t, hookCalls, 1)
@@ -633,6 +634,7 @@ func TestPrivateProjectItemsForbidden404(t *testing.T) {
 		rec := e.do(tc.method, "/api/items/"+it.ID.String(), tc.body, mc)
 		assert.Equal(t, 404, rec.Code, tc.method)
 		assert.Equal(t, "item_not_found", errCode(t, rec), tc.method)
+		assert.Contains(t, rec.Body.String(), "Task tidak ditemukan", tc.method)
 		hiddenBody = rec.Body.String()
 	}
 	// an unknown id is indistinguishable
