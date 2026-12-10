@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -46,6 +47,17 @@ func TestMigrateUpDownUp(t *testing.T) {
 	require.NoError(t, db.Migrate(url), "second up is a no-op")
 	require.NoError(t, db.MigrateDownAll(url))
 	require.NoError(t, db.Migrate(url))
+}
+
+// DATABASE_URL may carry pgxpool-only options (pool_max_conns); the migrator's
+// plain pgx connection must not send them to the server as runtime parameters.
+func TestMigrateAcceptsPoolParams(t *testing.T) {
+	url := testutil.NewEmptyDBURL(t)
+	sep := "?"
+	if strings.Contains(url, "?") {
+		sep = "&"
+	}
+	require.NoError(t, db.Migrate(url+sep+"pool_max_conns=20&pool_min_conns=1"))
 }
 
 func TestSortKeyCollationIsC(t *testing.T) {

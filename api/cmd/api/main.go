@@ -38,17 +38,19 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: api serve | api migrate | api admin create")
+		return errors.New("usage: api serve | api migrate | api healthcheck | api admin create")
 	}
 	switch {
 	case args[0] == "serve":
 		return serve()
 	case args[0] == "migrate":
 		return migrateCmd()
+	case args[0] == "healthcheck":
+		return healthcheckCmd()
 	case args[0] == "admin" && len(args) > 1 && args[1] == "create":
 		return adminCreate(args[2:])
 	default:
-		return fmt.Errorf("unknown command %q (usage: api serve | api migrate | api admin create)", args[0])
+		return fmt.Errorf("unknown command %q (usage: api serve | api migrate | api healthcheck | api admin create)", args[0])
 	}
 }
 

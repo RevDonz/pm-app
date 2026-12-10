@@ -8,3 +8,4 @@ node_modules/
 .e2e-api.pid
 .e2e-api.stop
 web/e2e/.auth/
+backups/

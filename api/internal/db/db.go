@@ -6,6 +6,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	neturl "net/url"
 	"strings"
 	"sync"
 
@@ -37,7 +38,7 @@ func newMigrator(url string) (*migrate.Migrate, error) {
 	if err != nil {
 		return nil, err
 	}
-	u := url
+	u := stripPoolParams(url)
 	for _, p := range []string{"postgresql://", "postgres://"} {
 		if strings.HasPrefix(u, p) {
 			u = "pgx5://" + strings.TrimPrefix(u, p)
@@ -45,6 +46,23 @@ func newMigrator(url string) (*migrate.Migrate, error) {
 		}
 	}
 	return migrate.NewWithSourceInstance("iofs", src, u)
+}
+
+// stripPoolParams drops pgxpool-only query options (pool_max_conns, ...): the
+// migrator opens a plain pgx connection, which would forward them to the server.
+func stripPoolParams(raw string) string {
+	u, err := neturl.Parse(raw)
+	if err != nil || u.RawQuery == "" {
+		return raw
+	}
+	q := u.Query()
+	for k := range q {
+		if strings.HasPrefix(k, "pool_") {
+			q.Del(k)
+		}
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
 }
 
 func closeMigrator(m *migrate.Migrate, err error) error {

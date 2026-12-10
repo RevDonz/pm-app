@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Daily backup: pg_dump (custom format) + uploads volume tarball, 14-day retention.
+# Run from anywhere; it works relative to the repo root.
+# Overridable env:
+#   COMPOSE_PROJECT  compose project name           (default: pm-app)
+#   COMPOSE_FILE     compose file                   (default: <repo>/compose.prod.yml)
+#   ENV_FILE         env file passed to compose     (default: <repo>/.env if it exists)
+#   BACKUP_DIR       output dir                     (default: <repo>/backups)
+#   RETENTION_DAYS   delete files older than this   (default: 14)
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PROJECT="${COMPOSE_PROJECT:-pm-app}"
+FILE="${COMPOSE_FILE:-$ROOT/compose.prod.yml}"
+ENVF="${ENV_FILE:-}"
+if [[ -z "$ENVF" && -f "$ROOT/.env" ]]; then ENVF="$ROOT/.env"; fi
+BACKUP_DIR="${BACKUP_DIR:-$ROOT/backups}"
+RETENTION_DAYS="${RETENTION_DAYS:-14}"
+DATE="$(date +%F)"
+
+compose=(docker compose -p "$PROJECT" -f "$FILE")
+if [[ -n "$ENVF" ]]; then compose+=(--env-file "$ENVF"); fi
+
+mkdir -p "$BACKUP_DIR"
+DUMP="$BACKUP_DIR/pm-$DATE.dump"
+UPLOADS="$BACKUP_DIR/uploads-$DATE.tgz"
+
+trap 'rm -f "$DUMP.part" "$UPLOADS.part"' EXIT
+
+# Write to .part first so a failed run never leaves a truncated "good" file.
+"${compose[@]}" exec -T db pg_dump -Fc -U pm pm > "$DUMP.part"
+[[ -s "$DUMP.part" ]] || { echo "backup: pg_dump produced an empty file" >&2; rm -f "$DUMP.part"; exit 1; }
+mv "$DUMP.part" "$DUMP"
+
+docker run --rm --user "$(id -u):$(id -g)" -v "${PROJECT}_uploads:/data:ro" -v "$BACKUP_DIR:/backup" alpine:3 \
+  tar czf "/backup/uploads-$DATE.tgz.part" -C /data .
+mv "$UPLOADS.part" "$UPLOADS"
+
+find "$BACKUP_DIR" -maxdepth 1 -type f \( -name 'pm-*.dump' -o -name 'uploads-*.tgz' \) \
+  -mtime +"$RETENTION_DAYS" -print -delete
+
+echo "backup ok: $DUMP ($(du -h "$DUMP" | cut -f1)), $UPLOADS ($(du -h "$UPLOADS" | cut -f1))"

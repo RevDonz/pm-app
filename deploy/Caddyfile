@@ -1,0 +1,50 @@
+# Production Caddyfile. DOMAIN comes from .env (compose passes it as an env var).
+# Caddy obtains and renews the Let's Encrypt certificate by itself.
+#
+# NO ACCESS LOG on purpose. There is no `log` directive, and Caddy logs no access
+# lines without one. These URLs carry secret tokens and must never reach a log file:
+#   /r/{token}  /api/r/{token}...  /invite/{token}  /api/invites/{token}...
+#   /reset-password/{token}  /api/auth/password-reset/{token}
+# If you add `log`, filter those paths first (see deploy/README.md).
+
+{$DOMAIN} {
+	encode zstd gzip
+
+	# `defer` applies these after the upstream answered, so they cannot be
+	# clobbered by (or duplicate) what Next.js sets.
+	header {
+		X-Content-Type-Options nosniff
+		Strict-Transport-Security "max-age=31536000"
+		# `?` = only when the upstream did not set one (keeps Next's no-referrer
+		# on /invite and /reset-password).
+		?Referrer-Policy strict-origin-when-cross-origin
+		-Server
+		defer
+	}
+
+	# The requester page carries its token in the URL: never send a Referer.
+	# Next also sets Cache-Control: no-store, CSP and X-Frame-Options on /r/*;
+	# they pass through untouched because Caddy only sets Referrer-Policy here.
+	@requester path /r/*
+	header @requester {
+		Referrer-Policy no-referrer
+		defer
+	}
+
+	handle /api/* {
+		reverse_proxy api:8781 {
+			flush_interval -1
+		}
+	}
+
+	# WebSocket upgrade (reverse_proxy proxies it natively).
+	handle /ws {
+		reverse_proxy api:8781 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+}

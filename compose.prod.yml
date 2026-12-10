@@ -1,0 +1,88 @@
+# Production stack: Caddy (TLS) -> web (Next.js) + api (Go) -> db (PostgreSQL 17).
+# Run:  docker compose -f compose.prod.yml --env-file .env up -d --build
+# See deploy/README.md.
+name: pm-app
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?isi POSTGRES_PASSWORD di .env}
+      POSTGRES_DB: pm
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pm -d pm"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [internal]
+
+  api:
+    build: ./api
+    restart: unless-stopped
+    # No `ports:` on purpose: only Caddy (same network) may reach the api, because
+    # X-Forwarded-For is trusted from TRUSTED_PROXIES. See deploy/README.md.
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://pm:${POSTGRES_PASSWORD}@db:5432/pm?sslmode=disable&pool_max_conns=20
+      HTTP_ADDR: ":8781"
+      BASE_URL: ${BASE_URL:?isi BASE_URL di .env}
+      APP_NAME: ${APP_NAME:-pm-app}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      COOKIE_SECURE: "true"
+      UPLOAD_DIR: /data/uploads
+      TRUSTED_PROXIES: 172.30.80.0/24
+    volumes:
+      - uploads:/data/uploads
+    healthcheck:
+      test: ["CMD", "/api", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    stop_grace_period: 30s
+    networks: [internal]
+
+  web:
+    build: ./web
+    restart: unless-stopped
+    networks: [internal]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+      - web
+    environment:
+      DOMAIN: ${DOMAIN:?isi DOMAIN di .env}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp" # HTTP/3
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [internal]
+
+networks:
+  internal:
+    ipam:
+      config:
+        - subnet: 172.30.80.0/24
+
+volumes:
+  pgdata:
+  uploads:
+  caddy_data:
+  caddy_config:
