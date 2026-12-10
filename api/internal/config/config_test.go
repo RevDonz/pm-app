@@ -53,6 +53,7 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("HTTP_ADDR", ":9000")
 	t.Setenv("APP_NAME", "Acme PM")
 	t.Setenv("SMTP_HOST", "smtp.example.com")
+	t.Setenv("SMTP_FROM", "PM App <pm@example.com>")
 	t.Setenv("SMTP_PORT", "587")
 	t.Setenv("COOKIE_SECURE", "true")
 	t.Setenv("UPLOAD_DIR", "/data/up")
@@ -133,4 +134,68 @@ func TestLoadRejectsPlaceholderSecrets(t *testing.T) {
 	t.Setenv("SMTP_USERNAME", "")
 	_, err = config.Load()
 	require.NoError(t, err)
+}
+
+func TestSMTPFromRequiredAndValidWhenSMTPHostSet(t *testing.T) {
+	for _, tc := range []struct {
+		host, from string
+		ok         bool
+	}{
+		{"", "", true}, // email disabled: SMTP_FROM not needed
+		{"smtp.example.com", "pm@example.com", true},
+		{"smtp.example.com", "PM App <pm@example.com>", true},
+		{"smtp.example.com", "", false},
+		{"smtp.example.com", "   ", false},
+		{"smtp.example.com", "bukan-email", false},
+		{"smtp.example.com", "pm@", false},
+	} {
+		clearEnv(t)
+		t.Setenv("DATABASE_URL", "postgres://x")
+		t.Setenv("BASE_URL", "http://localhost:8780")
+		t.Setenv("SMTP_HOST", tc.host)
+		t.Setenv("SMTP_FROM", tc.from)
+		_, err := config.Load()
+		if tc.ok {
+			assert.NoError(t, err, "host=%q from=%q", tc.host, tc.from)
+		} else if assert.Error(t, err, "host=%q from=%q", tc.host, tc.from) {
+			assert.Contains(t, err.Error(), "SMTP_FROM")
+		}
+	}
+}
+
+func TestBaseURLNormalised(t *testing.T) {
+	for _, tc := range []struct {
+		in, want string // want "" means Load must fail
+	}{
+		{"http://localhost:8780", "http://localhost:8780"},
+		{"http://localhost:8780/", "http://localhost:8780"},
+		{"  https://pm.example.com/  ", "https://pm.example.com"},
+		{"HTTPS://PM.Example.COM", "https://pm.example.com"},
+		{"https://pm.example.com:443", "https://pm.example.com"},
+		{"http://pm.example.com:80/", "http://pm.example.com"},
+		{"http://pm.example.com:443", "http://pm.example.com:443"},
+		{"https://pm.example.com:8443", "https://pm.example.com:8443"},
+		{"http://[::1]:80", "http://[::1]"},
+		{"https://pm.example.com/app", ""},
+		{"https://pm.example.com/?x=1", ""},
+		{"https://pm.example.com/#top", ""},
+		{"ftp://pm.example.com", ""},
+		{"pm.example.com", ""},
+		{"https://user:pw@pm.example.com", ""},
+		{"https://", ""},
+	} {
+		clearEnv(t)
+		t.Setenv("DATABASE_URL", "postgres://x")
+		t.Setenv("BASE_URL", tc.in)
+		c, err := config.Load()
+		if tc.want == "" {
+			if assert.Error(t, err, tc.in) {
+				assert.Contains(t, err.Error(), "BASE_URL", tc.in)
+			}
+			continue
+		}
+		if assert.NoError(t, err, tc.in) {
+			assert.Equal(t, tc.want, c.BaseURL, tc.in)
+		}
+	}
 }

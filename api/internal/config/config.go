@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/mail"
 	"net/netip"
 	"net/url"
 	"os"
@@ -49,6 +50,17 @@ func Load() (Config, error) {
 	}
 	if c.BaseURL == "" {
 		errs = append(errs, errors.New("BASE_URL is required"))
+	} else if u, err := normalizeBaseURL(c.BaseURL); err != nil {
+		errs = append(errs, fmt.Errorf("BASE_URL %q: %w", c.BaseURL, err))
+	} else {
+		c.BaseURL = u
+	}
+	if c.SMTPHost != "" {
+		if strings.TrimSpace(c.SMTPFrom) == "" {
+			errs = append(errs, errors.New("SMTP_FROM is required when SMTP_HOST is set"))
+		} else if _, err := mail.ParseAddress(c.SMTPFrom); err != nil {
+			errs = append(errs, fmt.Errorf("SMTP_FROM %q is not a valid email address", c.SMTPFrom))
+		}
 	}
 	if v := os.Getenv("SMTP_PORT"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -82,6 +94,43 @@ func Load() (Config, error) {
 		return Config{}, errors.Join(errs...)
 	}
 	return c, nil
+}
+
+// normalizeBaseURL returns BASE_URL as a browser serialises an Origin:
+// lowercase scheme and host, no default port (:80 http, :443 https), no
+// trailing slash. The Origin check compares against this exact string, and
+// links in emails are built from it. A path, query, fragment or userinfo is
+// rejected: the app is served from the root of its origin.
+func normalizeBaseURL(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", errors.New("not a valid URL")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", errors.New("must start with http:// or https://")
+	}
+	if u.Host == "" || u.Hostname() == "" {
+		return "", errors.New("has no host")
+	}
+	if u.User != nil {
+		return "", errors.New("must not contain user info")
+	}
+	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") {
+		return "", errors.New("must be scheme://host[:port] without a path, query or fragment")
+	}
+	host := strings.ToLower(u.Hostname())
+	if strings.Contains(host, ":") { // IPv6 literal
+		host = "[" + host + "]"
+	}
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return scheme + "://" + host, nil
 }
 
 func getenv(key, def string) string {
