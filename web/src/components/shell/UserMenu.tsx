@@ -1,0 +1,56 @@
+"use client";
+
+import * as Menu from "@radix-ui/react-dropdown-menu";
+import { useQueryClient } from "@tanstack/react-query";
+import { ChevronsUpDown, LogOut } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { apiFetch, newMutationId } from "@/lib/api";
+import { useUser } from "@/lib/user-context";
+import { Avatar } from "@/components/ui/Avatar";
+
+export function UserMenu() {
+  const user = useUser();
+  const router = useRouter();
+  const qc = useQueryClient();
+
+  async function logout() {
+    try {
+      await apiFetch("/api/auth/logout", { method: "POST", mutationId: newMutationId() });
+    } finally {
+      qc.clear();
+      router.replace("/login");
+    }
+  }
+
+  return (
+    <Menu.Root>
+      <Menu.Trigger
+        aria-label="Menu pengguna"
+        className="flex min-h-11 w-full items-center gap-2 rounded-control px-2 text-left transition-colors duration-150 ease-out hover:bg-bg"
+      >
+        <Avatar name={user.name} color={user.avatar_color} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-semibold">{user.name}</span>
+          <span className="block truncate text-xs text-muted">{user.email}</span>
+        </span>
+        <ChevronsUpDown aria-hidden className="size-4 text-muted" />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Content
+          side="top"
+          align="start"
+          sideOffset={6}
+          className="z-[60] min-w-48 rounded-card border border-border bg-surface p-1 shadow-card"
+        >
+          <Menu.Item
+            onSelect={logout}
+            className="flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-3 text-sm outline-none data-[highlighted]:bg-bg md:min-h-9"
+          >
+            <LogOut aria-hidden className="size-4" />
+            Keluar
+          </Menu.Item>
+        </Menu.Content>
+      </Menu.Portal>
+    </Menu.Root>
+  );
+}

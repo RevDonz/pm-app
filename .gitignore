@@ -3,3 +3,5 @@ node_modules/
 .env
 .env.*
 !.env.example
+.e2e-api
+.e2e-api.log

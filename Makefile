@@ -2,7 +2,7 @@ COMPOSE_DEV := docker compose -f compose.dev.yml
 DEV_DATABASE_URL := postgres://pm:pm@localhost:55432/pm?sslmode=disable
 SQLC_VERSION := v1.31.1
 
-.PHONY: dev-up dev-down api test-api sqlc migrate rank-vectors
+.PHONY: dev-up dev-down api test-api sqlc migrate rank-vectors web test-web e2e-reset e2e
 
 dev-up:
 	$(COMPOSE_DEV) up -d --wait
@@ -26,3 +26,35 @@ migrate:
 
 rank-vectors:
 	cd tools/rank-vectors && npm ci && node gen.mjs
+
+web:
+	cd web && npm run dev
+
+test-web:
+	cd web && npm test
+
+E2E_DATABASE_URL := postgres://pm:pm@localhost:55432/pm_e2e?sslmode=disable
+E2E_API_ENV := DATABASE_URL='$(E2E_DATABASE_URL)' BASE_URL=http://localhost:8780 \
+	SMTP_HOST=localhost SMTP_PORT=1785 SMTP_FROM=pm-app@localhost
+
+e2e-reset:
+	$(COMPOSE_DEV) exec -T postgres psql -U pm -d postgres -v ON_ERROR_STOP=1 \
+		-c 'DROP DATABASE IF EXISTS pm_e2e WITH (FORCE)' -c 'CREATE DATABASE pm_e2e'
+	cd api && $(E2E_API_ENV) go run ./cmd/api migrate
+	cd api && $(E2E_API_ENV) go run ./cmd/api admin create \
+		--email admin@e2e.test --name "Admin E2E" --password rahasia123
+
+e2e: e2e-reset
+	@if ss -ltn | grep -q ':8781 '; then \
+		echo "ERROR: port 8781 is already in use (is 'make api' running?). Stop it and retry." >&2; exit 1; fi
+	@set -e; \
+	cd api && go build -o ../.e2e-api ./cmd/api && cd ..; \
+	$(E2E_API_ENV) ./.e2e-api serve > .e2e-api.log 2>&1 & API_PID=$$!; \
+	trap 'kill $$API_PID 2>/dev/null; rm -f .e2e-api' EXIT INT TERM; \
+	for i in $$(seq 1 60); do \
+		curl -fsS http://localhost:8780/api/healthz >/dev/null 2>&1 && break; \
+		kill -0 $$API_PID 2>/dev/null || { echo "api exited early:"; cat .e2e-api.log; exit 1; }; \
+		sleep 1; \
+	done; \
+	curl -fsS http://localhost:8780/api/healthz >/dev/null || { echo "api not healthy via :8780"; cat .e2e-api.log; exit 1; }; \
+	cd web && npx playwright test

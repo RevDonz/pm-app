@@ -1,0 +1,136 @@
+"use client";
+
+import { Inbox, Settings, Shield } from "lucide-react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import type { ComponentType, ReactNode } from "react";
+import { useProjects, useUnreadCount } from "@/lib/queries";
+import { useUser } from "@/lib/user-context";
+import { cn } from "@/components/ui/cn";
+import { ThemeToggle } from "./ThemeToggle";
+import { UserMenu } from "./UserMenu";
+
+function NavLink({
+  href,
+  onNavigate,
+  children,
+}: {
+  href: string;
+  onNavigate?: () => void;
+  children: ReactNode;
+}) {
+  const pathname = usePathname();
+  const active = pathname === href || pathname.startsWith(href + "/");
+  return (
+    <Link
+      href={href}
+      onClick={onNavigate}
+      aria-current={active ? "page" : undefined}
+      className={cn(
+        "flex min-h-11 items-center gap-2 rounded-control px-3 text-base transition-colors duration-150 ease-out md:min-h-9",
+        active ? "bg-accent/15 font-semibold text-accent-text" : "text-text hover:bg-bg",
+      )}
+    >
+      {children}
+    </Link>
+  );
+}
+
+function IconLabel({ Icon, children }: { Icon: ComponentType<{ className?: string; "aria-hidden"?: boolean }>; children: ReactNode }) {
+  return (
+    <>
+      <Icon aria-hidden className="size-4 shrink-0 text-muted" />
+      <span className="min-w-0 flex-1 truncate">{children}</span>
+    </>
+  );
+}
+
+/** Sidebar body. Rendered inline on desktop and inside a drawer under 768px. */
+export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
+  const user = useUser();
+  const projects = useProjects();
+  const unread = useUnreadCount();
+  const count = unread.data ?? 0;
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <h2 className="flex items-center gap-2 px-4 pb-2 pt-4 text-lg font-bold">
+        <span aria-hidden className="size-6 rounded-control bg-gradient-to-br from-accent to-[#a78bfa]" />
+        <span className="sr-only">Navigasi utama – </span>
+        pm-app
+      </h2>
+
+      <nav aria-label="Navigasi utama" className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-2 py-2">
+        <section aria-labelledby="sidebar-projects">
+          <h3 id="sidebar-projects" className="px-3 pb-1 text-xs font-semibold uppercase tracking-wide text-muted">
+            Proyek
+          </h3>
+          {projects.isPending && (
+            <p role="status" className="px-3 py-2 text-sm text-muted">
+              Memuat proyek…
+            </p>
+          )}
+          {projects.isError && (
+            <p className="px-3 py-2 text-sm text-danger">
+              Gagal memuat proyek.{" "}
+              <button type="button" onClick={() => projects.refetch()} className="font-semibold underline">
+                Coba lagi
+              </button>
+            </p>
+          )}
+          {projects.data?.length === 0 && <p className="px-3 py-2 text-sm text-muted">Belum ada proyek.</p>}
+          <ul className="flex flex-col gap-0.5">
+            {projects.data?.map((p) => (
+              <li key={p.id}>
+                <NavLink href={`/p/${p.key}`} onNavigate={onNavigate}>
+                  <span aria-hidden className="w-5 shrink-0 text-center">
+                    {p.emoji}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                  {p.is_private && (
+                    <>
+                      <span aria-hidden>🔒</span>
+                      <span className="sr-only">(privat)</span>
+                    </>
+                  )}
+                </NavLink>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <ul className="flex flex-col gap-0.5">
+          <li>
+            <NavLink href="/inbox" onNavigate={onNavigate}>
+              <IconLabel Icon={Inbox}>Inbox</IconLabel>
+              {count > 0 && (
+                <span className="rounded-chip bg-accent-text px-1.5 text-xs font-semibold leading-5 text-on-accent">
+                  {count > 99 ? "99+" : count}
+                  <span className="sr-only"> belum dibaca</span>
+                </span>
+              )}
+            </NavLink>
+          </li>
+          <li>
+            <NavLink href="/settings" onNavigate={onNavigate}>
+              <IconLabel Icon={Settings}>Pengaturan</IconLabel>
+            </NavLink>
+          </li>
+          {user.role === "admin" && (
+            <li>
+              <NavLink href="/admin/members" onNavigate={onNavigate}>
+                <IconLabel Icon={Shield}>Admin</IconLabel>
+              </NavLink>
+            </li>
+          )}
+        </ul>
+      </nav>
+
+      <div className="flex flex-col gap-2 border-t border-border p-2">
+        <ThemeToggle />
+        <UserMenu />
+      </div>
+    </div>
+  );
+}
+

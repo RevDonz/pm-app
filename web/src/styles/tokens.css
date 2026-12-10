@@ -1,0 +1,118 @@
+/*
+ * Design tokens, spec §6.5 ("Ramah & Bersih"). Raw values live as CSS variables
+ * that flip with <html data-theme>; Tailwind's @theme maps them to utilities
+ * (bg-bg, text-muted, border-border, rounded-card, ...). Never hard-code colours
+ * in components.
+ */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f7f7fb;
+  --surface: #ffffff;
+  --border: #e6e6f0;
+  --text: #1f2140;
+  --muted: #6b6e8a;
+  --accent: #6d5efc; /* fills, focus ring */
+  --accent-text: #5b4cf0; /* accent text and white-on-accent buttons */
+  --on-accent: #ffffff;
+  --chip-bug-fg: #c0284f;
+  --chip-bug-bg: #fde8ee;
+  --chip-feature-fg: #1760b8;
+  --chip-feature-bg: #e3f0fd;
+  --chip-high-fg: #9a5506;
+  --chip-high-bg: #fdf0dc;
+  --danger: #c0284f;
+  --danger-bg: #fde8ee;
+  --success: #17703f;
+  --success-bg: #e2f6ea;
+  --toast: #2a2c3d;
+  --shadow-card: 0 1px 2px rgb(31 33 64 / 0.05), 0 4px 12px rgb(31 33 64 / 0.06);
+  --overlay: rgb(31 33 64 / 0.4);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #15161f;
+  --surface: #1c1d2a;
+  --border: #2a2c3d;
+  --text: #e7e8f3;
+  --muted: #9a9cb5;
+  --accent: #a99bff;
+  --accent-text: #a99bff;
+  --on-accent: #15161f; /* white on #a99bff would fail AA */
+  --chip-bug-fg: #ff8fa6;
+  --chip-bug-bg: #3a1d27;
+  --chip-feature-fg: #8cc4ff;
+  --chip-feature-bg: #16273d;
+  --chip-high-fg: #f7bd5a;
+  --chip-high-bg: #35280f;
+  --danger: #ff8fa6;
+  --danger-bg: #3a1d27;
+  --success: #6ee7a0;
+  --success-bg: #12301f;
+  --toast: #2a2c3d;
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 12px rgb(0 0 0 / 0.25);
+  --overlay: rgb(0 0 0 / 0.6);
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-border: var(--border);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-text: var(--accent-text);
+  --color-on-accent: var(--on-accent);
+  --color-chip-bug-fg: var(--chip-bug-fg);
+  --color-chip-bug-bg: var(--chip-bug-bg);
+  --color-chip-feature-fg: var(--chip-feature-fg);
+  --color-chip-feature-bg: var(--chip-feature-bg);
+  --color-chip-high-fg: var(--chip-high-fg);
+  --color-chip-high-bg: var(--chip-high-bg);
+  --color-danger: var(--danger);
+  --color-danger-bg: var(--danger-bg);
+  --color-success: var(--success);
+  --color-success-bg: var(--success-bg);
+  --color-toast: var(--toast);
+  --color-overlay: var(--overlay);
+  --shadow-card: var(--shadow-card);
+  --font-sans: var(--font-jakarta), ui-sans-serif, system-ui, sans-serif;
+}
+
+@theme {
+  /* type scale 12/13/14/16/20/24, body 14 */
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 18px;
+  --text-base: 14px;
+  --text-base--line-height: 20px;
+  --text-lg: 16px;
+  --text-lg--line-height: 24px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+
+  /* radius: cards 12, controls 8, chips pill */
+  --radius-card: 12px;
+  --radius-control: 8px;
+  --radius-chip: 999px;
+
+  /* motion 150-200ms ease-out */
+  --default-transition-duration: 150ms;
+  --default-transition-timing-function: cubic-bezier(0, 0, 0.2, 1);
+  --ease-out: cubic-bezier(0, 0, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
