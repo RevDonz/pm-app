@@ -5,6 +5,13 @@ import type { NextConfig } from "next";
 // through the Referer header.
 const noReferrer = [{ key: "Referrer-Policy", value: "no-referrer" }];
 
+// The requester page carries its link token in the URL: never cache it, never index it.
+const requesterHeaders = [
+  ...noReferrer,
+  { key: "Cache-Control", value: "no-store" },
+  { key: "X-Robots-Tag", value: "noindex" },
+];
+
 const nextConfig: NextConfig = {
   output: "standalone",
   outputFileTracingRoot: path.resolve(__dirname),
@@ -19,6 +26,7 @@ const nextConfig: NextConfig = {
   },
   async headers() {
     return [
+      { source: "/r/:path*", headers: requesterHeaders },
       { source: "/invite/:path*", headers: noReferrer },
       { source: "/reset-password/:path*", headers: noReferrer },
     ];
