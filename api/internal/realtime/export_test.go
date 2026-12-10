@@ -52,3 +52,6 @@ func (h *Hub) SetLimits(connsPerUser, conns int, msgRate float64, msgBurst int) 
 	defer h.mu.Unlock()
 	h.limits = limits{connsPerUser: connsPerUser, conns: conns, msgRate: msgRate, msgBurst: msgBurst}
 }
+
+// MaxReplay exposes maxReplay to the after-restore arithmetic test.
+const MaxReplay = maxReplay

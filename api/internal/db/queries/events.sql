@@ -41,3 +41,6 @@ WHERE d.project_id = sqlc.arg(project_id)::uuid
     ORDER BY s.seq
     LIMIT sqlc.arg(batch_size)::int
   );
+
+-- name: BumpAllEventSeqs :execrows
+UPDATE projects SET event_seq = event_seq + sqlc.arg(jump)::bigint;

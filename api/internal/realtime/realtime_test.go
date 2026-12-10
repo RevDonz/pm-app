@@ -1182,3 +1182,53 @@ func TestSubscribePanicClosesOnlyThatConnection(t *testing.T) {
 	e.emitItem(p)
 	other.expectEvent(p, e.seq(p))
 }
+
+// After a DB restore, `api admin after-restore` bumps every project's
+// event_seq by events.RestoreSeqJump. Every `since` a client held before the
+// restore (ahead of the backup, at it, or behind it) must then get
+// resync_required — even once new events have pushed the seq past the old
+// values, where an un-bumped seq would silently resume a stale board.
+func TestAfterRestoreForcesResyncForEveryOldSince(t *testing.T) {
+	t.Parallel()
+	require.Greater(t, events.RestoreSeqJump, int64(realtime.MaxReplay),
+		"the jump must exceed maxReplay, or a client at the backup seq would be replayed instead of resynced")
+	e := newEnv(t)
+	_, admin := e.user("admin")
+	p := e.project(admin, false)
+	base := e.seq(p)
+	for i := 0; i < 6; i++ {
+		e.emitItem(p)
+	}
+	// Restore a backup taken at base+3: later events and seqs are gone.
+	_, err := e.pool.Exec(context.Background(), `DELETE FROM project_events WHERE project_id = $1 AND seq > $2`, p, base+3)
+	require.NoError(t, err)
+	_, err = e.pool.Exec(context.Background(), `UPDATE projects SET event_seq = $2 WHERE id = $1`, p, base+3)
+	require.NoError(t, err)
+
+	n, err := events.BumpSeqAfterRestore(context.Background(), e.pool)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, n, int64(1))
+	require.Equal(t, base+3+events.RestoreSeqJump, e.seq(p))
+	// New work after the restore moves the seq on (without the bump it would
+	// now equal the pre-restore client's since again).
+	for i := 0; i < 3; i++ {
+		e.emitItem(p)
+	}
+
+	for _, since := range []int64{base + 6, base + 3, base + 2, base} {
+		c := e.dial(admin)
+		c.subscribe(p, ptr(since))
+		assert.Equal(t, p.String(), c.next("resync_required").ProjectID, "since=%d", since)
+	}
+
+	// A client that reloaded the snapshot resumes normally from the new seq.
+	c := e.dial(admin)
+	c.subscribe(p, nil)
+	s := c.expectSubscribed(p)
+	assert.Equal(t, base+3+events.RestoreSeqJump+3, s)
+	c2 := e.dial(admin)
+	c2.subscribe(p, ptr(s-2))
+	c2.expectEvent(p, s-1)
+	c2.expectEvent(p, s)
+	c2.expectSubscribed(p)
+}

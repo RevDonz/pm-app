@@ -12,6 +12,18 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const bumpAllEventSeqs = `-- name: BumpAllEventSeqs :execrows
+UPDATE projects SET event_seq = event_seq + $1::bigint
+`
+
+func (q *Queries) BumpAllEventSeqs(ctx context.Context, jump int64) (int64, error) {
+	result, err := q.db.Exec(ctx, bumpAllEventSeqs, jump)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const bumpProjectEventSeq = `-- name: BumpProjectEventSeq :one
 UPDATE projects SET event_seq = event_seq + 1 WHERE id = $1 RETURNING event_seq
 `

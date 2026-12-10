@@ -177,3 +177,27 @@ func zeroIfNil[T any](p *T) T {
 	}
 	return *p
 }
+
+// RestoreSeqJump is added to every project's event_seq after a DB restore
+// (`api admin after-restore`).
+//
+// A restored DB is behind its clients: a client may hold a since up to the
+// pre-restore seq, and new events would reuse those seqs for different
+// changes, so it would resume a stale board silently. After the jump every
+// pre-restore since s (s < restored seq + RestoreSeqJump - maxReplay, i.e.
+// any client less than ~999k events ahead of the backup) fails the realtime
+// subscribe check: either s < MinRetainedSeq-1, or seq-s > maxReplay (1000),
+// so the server answers resync_required and the client reloads the snapshot.
+// New events continue contiguously from the bumped seq.
+const RestoreSeqJump int64 = 1_000_000
+
+// BumpSeqAfterRestore adds RestoreSeqJump to every project's event_seq and
+// returns the number of projects updated. Run it once, right after a restore
+// and before the api serves clients.
+func BumpSeqAfterRestore(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
+	n, err := dbq.New(pool).BumpAllEventSeqs(ctx, RestoreSeqJump)
+	if err != nil {
+		return 0, fmt.Errorf("events: bump seqs after restore: %w", err)
+	}
+	return n, nil
+}
