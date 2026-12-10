@@ -22,6 +22,10 @@ export function suggestKey(name: string): string {
     .split(/[^A-Z0-9]+/)
     .filter(Boolean);
   if (words.length === 0) return "";
-  const raw = words.length > 1 ? words.map((w) => w[0]).join("") : words[0].slice(0, 4);
-  return raw.replace(/^[0-9]+/, "").slice(0, 10);
+  const clean = (k: string) => k.replace(/^[0-9]+/, "");
+  const primary = clean(words.length > 1 ? words.map((w) => w[0]).join("") : words[0].slice(0, 4)).slice(0, 10);
+  if (primary.length >= 2) return primary;
+  // Leading digits ate the suggestion ("3D Printing"): use the letters that follow.
+  const fallback = clean(words.join("")).slice(0, 4);
+  return fallback.length >= 2 ? fallback : "";
 }

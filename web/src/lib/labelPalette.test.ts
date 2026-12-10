@@ -11,6 +11,9 @@ function goPalette(): Record<string, string> {
   if (!block) throw new Error("labelPalette not found in import.go");
   const out: Record<string, string> = {};
   for (const m of block[1].matchAll(/"([a-z]+)":\s*"(#[0-9a-fA-F]{6})"/g)) out[m[1]] = m[2].toLowerCase();
+  // Every `"name": "value"` pair in the block must have matched the strict pattern above.
+  const pairs = [...block[1].matchAll(/"[^"]*"\s*:\s*"[^"]*"/g)].length;
+  if (pairs !== Object.keys(out).length) throw new Error(`labelPalette has ${pairs} entries but ${Object.keys(out).length} parsed`);
   return out;
 }
 

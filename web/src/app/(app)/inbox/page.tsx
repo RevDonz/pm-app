@@ -32,7 +32,7 @@ export default function InboxPage() {
   const [readIds, setReadIds] = useState<ReadonlySet<string>>(new Set());
   const [markError, setMarkError] = useState<string | null>(null);
   const [marking, setMarking] = useState(false);
-  const live = useNotifications().latest;
+  const { latest: live, unreadCount } = useNotifications();
 
   const list = useMemo(() => {
     const head = first.data ?? [];
@@ -106,7 +106,7 @@ export default function InboxPage() {
     <div className="mx-auto flex max-w-3xl flex-col gap-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold">Inbox</h1>
-        <Button variant="secondary" onClick={markAll} loading={marking} disabled={unread === 0 && state === "ready"}>
+        <Button variant="secondary" onClick={markAll} loading={marking} disabled={unread === 0 && unreadCount === 0 && state === "ready"}>
           Tandai semua dibaca
         </Button>
       </header>

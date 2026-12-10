@@ -42,8 +42,7 @@ export default function SettingsPage() {
       setName(next);
       setSaved(true);
     } catch (err) {
-      setNameError(msg(err));
-      setName(user.name);
+      setNameError(msg(err)); // keep what was typed so it can be fixed
     }
   }
 

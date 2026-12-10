@@ -117,9 +117,15 @@ test("deactivated member socket is kicked to login", async ({ a, browser, projec
   const victim = await createMember(browser, adminState, "Dewi");
   const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: victim.state, viewport: { width: 1280, height: 800 } });
   const b = await ctx.newPage();
+  // Record B's socket frames: the kick must arrive as a live session_revoked frame.
+  const frames: string[] = [];
+  b.on("websocket", (ws) => ws.on("framereceived", (f) => frames.push(String(f.payload))));
   await b.goto(`/p/${project.key}`);
   await expect(b.getByRole("heading", { name: new RegExp(project.name) })).toBeVisible();
-  await live(b);
+  // Positive readiness: the socket is open and the board subscription was confirmed.
+  await expect.poll(() => frames.some((f) => f.includes('"type":"subscribed"')), { message: "B socket subscribed" }).toBe(true);
+  await expect(b.getByText("Menyambung ulang…", { exact: true })).toHaveCount(0);
+  await expect(b).toHaveURL(new RegExp(`/p/${project.key}$`));
 
   await a.goto("/admin/members");
   await a.getByRole("button", { name: `Nonaktifkan ${victim.name}` }).click();
@@ -130,6 +136,7 @@ test("deactivated member socket is kicked to login", async ({ a, browser, projec
 
   // B did nothing: the socket was closed and the page went to the login screen.
   await expect(b).toHaveURL(/\/login/);
+  expect(frames.some((f) => f.includes('"type":"session_revoked"'))).toBe(true);
   await ctx.close();
 
   // You cannot deactivate yourself: there is no button on your own row.
