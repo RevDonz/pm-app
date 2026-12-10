@@ -1,0 +1,45 @@
+// Package httpx holds JSON request/response helpers shared by all handlers.
+package httpx
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+)
+
+const maxBodyBytes = 1 << 20 // 1 MiB
+
+// Error is an API error rendered as {"error":{"code","message"}}.
+type Error struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *Error) Error() string { return e.Code + ": " + e.Message }
+
+func WriteJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func WriteError(w http.ResponseWriter, e *Error) {
+	WriteJSON(w, e.Status, map[string]any{
+		"error": map[string]string{"code": e.Code, "message": e.Message},
+	})
+}
+
+// DecodeJSON reads a single JSON value (max 1 MiB, unknown fields rejected) into dst.
+func DecodeJSON(r *http.Request, dst any) *Error {
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBodyBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			return &Error{Status: http.StatusRequestEntityTooLarge, Code: "payload_too_large", Message: "Permintaan terlalu besar"}
+		}
+		return &Error{Status: http.StatusBadRequest, Code: "invalid_json", Message: "Format JSON tidak valid"}
+	}
+	return nil
+}
