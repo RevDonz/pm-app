@@ -10,6 +10,8 @@ import (
 
 	"pmapp/internal/auth"
 	"pmapp/internal/httpx"
+	"pmapp/internal/mail"
+	"pmapp/internal/members"
 )
 
 // Deps carries the dependencies handlers need. It grows as later tasks add packages.
@@ -18,6 +20,8 @@ type Deps struct {
 	BaseURL        string
 	CookieSecure   bool
 	TrustedProxies []netip.Prefix
+	Mail           *mail.Renderer       // nil: a renderer with the default app name is built
+	Disconnector   members.Disconnector // nil: no-op until the realtime hub is wired
 }
 
 func New(deps Deps) http.Handler {
@@ -30,6 +34,11 @@ func New(deps Deps) http.Handler {
 	})
 	sessions := auth.NewSessions(deps.Pool).SetCookieSecure(deps.CookieSecure)
 	authH := auth.NewHandlers(deps.Pool, sessions, deps.TrustedProxies)
+	renderer := deps.Mail
+	if renderer == nil {
+		renderer = mail.NewRenderer("pm-app", deps.BaseURL)
+	}
+	membersH := members.NewHandlers(deps.Pool, sessions, renderer, deps.Disconnector, deps.BaseURL, deps.TrustedProxies)
 	r.Route("/api", func(r chi.Router) {
 		// Every mutating /api request must come from BASE_URL. Later routes mount here and inherit it.
 		r.Use(httpx.RequireOrigin(deps.BaseURL))
@@ -37,6 +46,7 @@ func New(deps Deps) http.Handler {
 			httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		})
 		authH.Mount(r)
+		membersH.Mount(r)
 	})
 	return r
 }

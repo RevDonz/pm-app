@@ -104,3 +104,6 @@ func (s *Sessions) Revoke(ctx context.Context, raw string) error {
 func (s *Sessions) RevokeAllForUser(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
 	return dbq.New(tx).DeleteSessionsForUser(ctx, userID)
 }
+
+// SessionMaxAge is the cookie Max-Age (seconds) for a fresh session.
+const SessionMaxAge = int(sessionTTL / time.Second)

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -476,4 +477,51 @@ func TestLoginServerBusyWhenArgonSaturated(t *testing.T) {
 		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 		assert.JSONEq(t, `{"error":{"code":"server_busy","message":"Server sedang sibuk, coba lagi"}}`, rec.Body.String())
 	}
+}
+
+func TestCreateUserHandleRaceRetries(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	const n = 8
+	ids := make([]uuid.UUID, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = db.WithTx(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				ids[i], err = auth.CreateUser(ctx, tx, auth.NewUser{
+					Email: fmt.Sprintf("u%d@x.test", i), Name: "Budi Santoso", Password: "rahasia123", Role: "member"})
+				return err
+			})
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		require.NoError(t, err, "user %d", i)
+	}
+	var distinct int
+	require.NoError(t, pool.QueryRow(context.Background(), `SELECT count(DISTINCT handle) FROM users`).Scan(&distinct))
+	assert.Equal(t, n, distinct)
+}
+
+func TestCreateUserAvatarColorFromPalette(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	id := newUser(t, pool, "a@x.test", "Ani", "rahasia123")
+	var c string
+	require.NoError(t, pool.QueryRow(context.Background(), `SELECT avatar_color FROM users WHERE id=$1`, id).Scan(&c))
+	assert.Contains(t, []string{"#5b4cf0", "#047857", "#b42318", "#1760b8", "#9a5506", "#7a2e98", "#0e7490", "#334155"}, c)
+}
+
+func TestCreateUserPasswordLengthCountsCharacters(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	create := func(email, pw string) error {
+		return db.WithTx(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := auth.CreateUser(ctx, tx, auth.NewUser{Email: email, Name: "A", Password: pw, Role: "member"})
+			return err
+		})
+	}
+	assert.ErrorIs(t, create("a@x.test", "ééééééé"), auth.ErrPasswordTooShort)
+	assert.NoError(t, create("b@x.test", "éééééééé"))
 }

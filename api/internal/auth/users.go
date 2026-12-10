@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"net/mail"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
@@ -15,19 +17,36 @@ import (
 	"pmapp/internal/db/dbq"
 )
 
-// MinPasswordLen is the minimum accepted password length.
+// MinPasswordLen is the minimum accepted password length, in characters.
 const MinPasswordLen = 8
 
-var ErrEmailTaken = errors.New("auth: email already in use")
+var (
+	ErrEmailTaken       = errors.New("auth: email already in use")
+	ErrPasswordTooShort = fmt.Errorf("password minimal %d karakter", MinPasswordLen)
+)
+
+// ValidPassword reports whether pw has at least MinPasswordLen characters (not bytes).
+func ValidPassword(pw string) bool { return utf8.RuneCountInString(pw) >= MinPasswordLen }
 
 // avatarColors is the palette new users are assigned from (deterministic per id).
-var avatarColors = []string{"#2563eb", "#7c3aed", "#db2777", "#dc2626", "#ea580c", "#ca8a04", "#16a34a", "#0d9488", "#0891b2", "#4f46e5"}
+// Every colour has at least 4.5:1 contrast against white text.
+var avatarColors = []string{"#5b4cf0", "#047857", "#b42318", "#1760b8", "#9a5506", "#7a2e98", "#0e7490", "#334155"}
+
+// AvatarColor picks a palette colour by hashing the user id.
+func AvatarColor(id uuid.UUID) string {
+	h := fnv.New32a()
+	_, _ = h.Write(id[:])
+	return avatarColors[int(h.Sum32())%len(avatarColors)]
+}
 
 type NewUser struct {
 	Email    string
 	Name     string
 	Password string
-	Role     string // "admin" or "member"
+	// PasswordHash, when set, is stored as is and Password is ignored. Callers that hash
+	// before opening a transaction (to keep argon2 out of it) use this.
+	PasswordHash string
+	Role         string // "admin" or "member"
 }
 
 // DeriveHandle lowercases name and replaces every character outside [a-z0-9] with "_".
@@ -67,48 +86,78 @@ func CreateUser(ctx context.Context, tx pgx.Tx, nu NewUser) (uuid.UUID, error) {
 		return uuid.Nil, errors.New("format email tidak valid")
 	case name == "":
 		return uuid.Nil, errors.New("nama wajib diisi")
-	case len(nu.Password) < MinPasswordLen:
-		return uuid.Nil, fmt.Errorf("password minimal %d karakter", MinPasswordLen)
+	case nu.PasswordHash == "" && !ValidPassword(nu.Password):
+		return uuid.Nil, ErrPasswordTooShort
 	case nu.Role != "admin" && nu.Role != "member":
 		return uuid.Nil, errors.New("role harus admin atau member")
 	}
-	hash, err := HashPassword(nu.Password)
-	if err != nil {
-		return uuid.Nil, err
+	hash := nu.PasswordHash
+	if hash == "" {
+		var err error
+		if hash, err = HashPasswordCtx(ctx, nu.Password); err != nil {
+			return uuid.Nil, err
+		}
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return uuid.Nil, err
 	}
-	q := dbq.New(tx)
 	base := DeriveHandle(name)
-	handle := base
-	for n := 2; ; n++ {
-		taken, err := q.HandleExists(ctx, handle)
+	n := 1 // suffix counter; 1 means no suffix
+	for attempt := 0; attempt < maxHandleAttempts; attempt++ {
+		var handle string
+		handle, n, err = nextFreeHandle(ctx, tx, base, n)
 		if err != nil {
 			return uuid.Nil, err
 		}
-		if !taken {
-			break
+		err = insertUser(ctx, tx, dbq.CreateUserParams{
+			ID: id, Email: email, Name: name, Handle: handle, PasswordHash: hash, Role: nu.Role, AvatarColor: AvatarColor(id),
+		})
+		var pgErr *pgconn.PgError
+		switch {
+		case err == nil:
+			return id, nil
+		case errors.As(err, &pgErr) && pgErr.Code == pgerrcode.UniqueViolation && strings.Contains(pgErr.ConstraintName, "email"):
+			return uuid.Nil, ErrEmailTaken
+		case errors.As(err, &pgErr) && pgErr.Code == pgerrcode.UniqueViolation && strings.Contains(pgErr.ConstraintName, "handle"):
+			n++ // lost a race for this handle: try the next suffix
+		default:
+			return uuid.Nil, err
 		}
-		handle = fmt.Sprintf("%s%d", base, n)
 	}
-	// A savepoint keeps the outer tx usable if the unique constraint fires.
+	return uuid.Nil, errors.New("auth: could not allocate a unique handle")
+}
+
+const maxHandleAttempts = 5
+
+// nextFreeHandle returns the first unused handle at or after suffix n (1 = bare base)
+// and the suffix it used.
+func nextFreeHandle(ctx context.Context, tx pgx.Tx, base string, n int) (string, int, error) {
+	q := dbq.New(tx)
+	for ; ; n++ {
+		handle := base
+		if n > 1 {
+			handle = fmt.Sprintf("%s%d", base, n)
+		}
+		taken, err := q.HandleExists(ctx, handle)
+		if err != nil {
+			return "", 0, err
+		}
+		if !taken {
+			return handle, n, nil
+		}
+	}
+}
+
+// insertUser runs the insert in a savepoint so a unique violation leaves tx usable.
+func insertUser(ctx context.Context, tx pgx.Tx, p dbq.CreateUserParams) error {
 	sp, err := tx.Begin(ctx)
 	if err != nil {
-		return uuid.Nil, err
+		return err
 	}
 	defer func() { _ = sp.Rollback(ctx) }()
-	_, err = dbq.New(sp).CreateUser(ctx, dbq.CreateUserParams{
-		ID: id, Email: email, Name: name, Handle: handle, PasswordHash: hash, Role: nu.Role,
-		AvatarColor: avatarColors[int(id[15])%len(avatarColors)],
-	})
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == pgerrcode.UniqueViolation && strings.Contains(pgErr.ConstraintName, "email") {
-		return uuid.Nil, ErrEmailTaken
+	if _, err := dbq.New(sp).CreateUser(ctx, p); err != nil {
+		return err
 	}
-	if err != nil {
-		return uuid.Nil, err
-	}
-	return id, sp.Commit(ctx)
+	return sp.Commit(ctx)
 }

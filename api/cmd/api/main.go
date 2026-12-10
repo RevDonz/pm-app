@@ -19,6 +19,7 @@ import (
 	"pmapp/internal/auth"
 	"pmapp/internal/config"
 	"pmapp/internal/db"
+	"pmapp/internal/mail"
 	"pmapp/internal/server"
 )
 
@@ -67,6 +68,7 @@ func serve() error {
 			BaseURL:        cfg.BaseURL,
 			CookieSecure:   cfg.CookieSecure,
 			TrustedProxies: cfg.TrustedProxies,
+			Mail:           mail.NewRenderer(cfg.AppName, cfg.BaseURL),
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

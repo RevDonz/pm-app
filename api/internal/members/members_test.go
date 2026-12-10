@@ -1,0 +1,491 @@
+package members_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"pmapp/internal/auth"
+	"pmapp/internal/db"
+	"pmapp/internal/mail"
+	"pmapp/internal/server"
+	"pmapp/internal/testutil"
+)
+
+const baseURL = "http://localhost:8780"
+
+type fakeDisc struct {
+	mu  sync.Mutex
+	ids []uuid.UUID
+}
+
+func (f *fakeDisc) DisconnectUser(id uuid.UUID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ids = append(f.ids, id)
+}
+
+type env struct {
+	t    *testing.T
+	pool *pgxpool.Pool
+	h    http.Handler
+	disc *fakeDisc
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	pool := testutil.NewTestDB(t)
+	disc := &fakeDisc{}
+	h := server.New(server.Deps{
+		Pool: pool, BaseURL: baseURL, Mail: mail.NewRenderer("pm-app", baseURL), Disconnector: disc,
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
+	})
+	return &env{t: t, pool: pool, h: h, disc: disc}
+}
+
+func (e *env) user(email, name, password, role string) uuid.UUID {
+	e.t.Helper()
+	var id uuid.UUID
+	require.NoError(e.t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		id, err = auth.CreateUser(ctx, tx, auth.NewUser{Email: email, Name: name, Password: password, Role: role})
+		return err
+	}))
+	return id
+}
+
+func (e *env) do(method, path, body string, cookie *http.Cookie, remote string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Origin", baseURL)
+	req.Header.Set("Content-Type", "application/json")
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	if remote != "" {
+		req.RemoteAddr = remote
+	}
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	return rec
+}
+
+func (e *env) login(email, password string) *http.Cookie {
+	e.t.Helper()
+	rec := e.do("POST", "/api/auth/login", `{"email":"`+email+`","password":"`+password+`"}`, nil, "")
+	require.Equal(e.t, 200, rec.Code, rec.Body.String())
+	return cookieOf(rec)
+}
+
+func cookieOf(rec *httptest.ResponseRecorder) *http.Cookie {
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "pm_session" {
+			return c
+		}
+	}
+	return nil
+}
+
+func errCode(t *testing.T, rec *httptest.ResponseRecorder) (string, string) {
+	t.Helper()
+	var b struct {
+		Error struct{ Code, Message string } `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &b), rec.Body.String())
+	return b.Error.Code, b.Error.Message
+}
+
+var linkRe = regexp.MustCompile(`http://localhost:8780/(invite|reset-password)/([A-Za-z0-9_-]+)`)
+
+// lastLinkToken returns the raw token from the newest outbox email of kind to addr.
+func (e *env) lastLinkToken(kind, to string) string {
+	e.t.Helper()
+	var text string
+	require.NoError(e.t, e.pool.QueryRow(context.Background(),
+		`SELECT text FROM email_outbox WHERE kind=$1 AND to_email=$2 ORDER BY id DESC LIMIT 1`, kind, to).Scan(&text))
+	m := linkRe.FindStringSubmatch(text)
+	require.NotNil(e.t, m, text)
+	return m[2]
+}
+
+func (e *env) outboxCount(kind, to string) int {
+	var n int
+	require.NoError(e.t, e.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM email_outbox WHERE kind=$1 AND to_email=$2`, kind, to).Scan(&n))
+	return n
+}
+
+func (e *env) invite(admin *http.Cookie, email, role string) string {
+	e.t.Helper()
+	rec := e.do("POST", "/api/invites", `{"email":"`+email+`","role":"`+role+`"}`, admin, "")
+	require.Equal(e.t, 201, rec.Code, rec.Body.String())
+	return e.lastLinkToken("invite", strings.ToLower(strings.TrimSpace(email)))
+}
+
+func TestInviteOnlyAdmin(t *testing.T) {
+	e := newEnv(t)
+	e.user("m@x.test", "Mia", "rahasia123", "member")
+	c := e.login("m@x.test", "rahasia123")
+	rec := e.do("POST", "/api/invites", `{"email":"n@x.test","role":"member"}`, c, "")
+	assert.Equal(t, 403, rec.Code)
+	code, _ := errCode(t, rec)
+	assert.Equal(t, "forbidden", code)
+	assert.Equal(t, 401, e.do("POST", "/api/invites", `{"email":"n@x.test","role":"member"}`, nil, "").Code)
+}
+
+func TestInviteValidation(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	e.user("taken@x.test", "Tia", "rahasia123", "member")
+	c := e.login("a@x.test", "rahasia123")
+
+	rec := e.do("POST", "/api/invites", `{"email":"bukan","role":"member"}`, c, "")
+	assert.Equal(t, 422, rec.Code)
+	code, msg := errCode(t, rec)
+	assert.Equal(t, "invalid_email", code)
+	assert.Equal(t, "Format email tidak valid", msg)
+
+	rec = e.do("POST", "/api/invites", `{"email":"n@x.test","role":"root"}`, c, "")
+	assert.Equal(t, 422, rec.Code)
+	code, _ = errCode(t, rec)
+	assert.Equal(t, "invalid_role", code)
+
+	// Deactivated users also block the email.
+	rec = e.do("POST", "/api/invites", `{"email":"TAKEN@x.test","role":"member"}`, c, "")
+	assert.Equal(t, 409, rec.Code)
+	code, msg = errCode(t, rec)
+	assert.Equal(t, "email_taken", code)
+	assert.Equal(t, "Email sudah terdaftar", msg)
+}
+
+func TestInviteAcceptCreatesUserAndSession(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	c := e.login("a@x.test", "rahasia123")
+	raw := e.invite(c, "  Baru@X.test ", "admin")
+
+	rec := e.do("GET", "/api/invites/"+raw, "", nil, "")
+	require.Equal(t, 200, rec.Code)
+	assert.JSONEq(t, `{"email":"baru@x.test"}`, rec.Body.String())
+
+	rec = e.do("POST", "/api/invites/"+raw+"/accept", `{"name":" Budi Baru ","password":"rahasia123"}`, nil, "")
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	var out struct {
+		User auth.User `json:"user"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	assert.Equal(t, "baru@x.test", out.User.Email)
+	assert.Equal(t, "Budi Baru", out.User.Name)
+	assert.Equal(t, "admin", out.User.Role)
+	assert.Equal(t, "budi_baru", out.User.Handle)
+	assert.Regexp(t, `^#[0-9a-f]{6}$`, out.User.AvatarColor)
+	ck := cookieOf(rec)
+	require.NotNil(t, ck)
+	assert.Equal(t, 200, e.do("GET", "/api/me", "", ck, "").Code)
+	assert.NotContains(t, rec.Body.String(), raw)
+}
+
+func TestInviteExpiredOrUsed404(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	c := e.login("a@x.test", "rahasia123")
+
+	used := e.invite(c, "u@x.test", "member")
+	require.Equal(t, 201, e.do("POST", "/api/invites/"+used+"/accept", `{"name":"U","password":"rahasia123"}`, nil, "").Code)
+	rec := e.do("POST", "/api/invites/"+used+"/accept", `{"name":"U2","password":"rahasia123"}`, nil, "")
+	assert.Equal(t, 404, rec.Code)
+	code, msg := errCode(t, rec)
+	assert.Equal(t, "invite_invalid", code)
+	assert.Equal(t, "Undangan tidak berlaku atau sudah kedaluwarsa", msg)
+	assert.Equal(t, 404, e.do("GET", "/api/invites/"+used, "", nil, "").Code)
+
+	old := e.invite(c, "o@x.test", "member")
+	_, err := e.pool.Exec(context.Background(), `UPDATE invites SET expires_at = now() - interval '1 second' WHERE email='o@x.test'`)
+	require.NoError(t, err)
+	assert.Equal(t, 404, e.do("GET", "/api/invites/"+old, "", nil, "").Code)
+	assert.Equal(t, 404, e.do("POST", "/api/invites/"+old+"/accept", `{"name":"O","password":"rahasia123"}`, nil, "").Code)
+	assert.Equal(t, 404, e.do("GET", "/api/invites/garbage", "", nil, "").Code)
+}
+
+func TestInviteExpiresInSevenDays(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	c := e.login("a@x.test", "rahasia123")
+	e.invite(c, "n@x.test", "member")
+	var ok bool
+	require.NoError(t, e.pool.QueryRow(context.Background(),
+		`SELECT expires_at BETWEEN now() + interval '7 days' - interval '1 minute' AND now() + interval '7 days' FROM invites`).Scan(&ok))
+	assert.True(t, ok)
+}
+
+func TestReinviteSupersedesOlderLink(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	c := e.login("a@x.test", "rahasia123")
+	first := e.invite(c, "n@x.test", "member")
+	second := e.invite(c, "n@x.test", "member")
+	require.NotEqual(t, first, second)
+	assert.Equal(t, 404, e.do("GET", "/api/invites/"+first, "", nil, "").Code)
+	assert.Equal(t, 200, e.do("GET", "/api/invites/"+second, "", nil, "").Code)
+}
+
+func TestInviteConcurrentAcceptCreatesOneUser(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	c := e.login("a@x.test", "rahasia123")
+	raw := e.invite(c, "n@x.test", "member")
+
+	const n = 6
+	codes := make([]int, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i] = e.do("POST", "/api/invites/"+raw+"/accept", `{"name":"Sama","password":"rahasia123"}`, nil, "").Code
+		}()
+	}
+	wg.Wait()
+	created, notFound := 0, 0
+	for _, code := range codes {
+		switch code {
+		case 201:
+			created++
+		case 404:
+			notFound++
+		}
+	}
+	assert.Equal(t, 1, created, "%v", codes)
+	assert.Equal(t, n-1, notFound, "%v", codes)
+	var cnt int
+	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT count(*) FROM users WHERE email='n@x.test'`).Scan(&cnt))
+	assert.Equal(t, 1, cnt)
+}
+
+func TestInviteAcceptValidation(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	c := e.login("a@x.test", "rahasia123")
+	raw := e.invite(c, "n@x.test", "member")
+
+	rec := e.do("POST", "/api/invites/"+raw+"/accept", `{"name":"N","password":"pendek"}`, nil, "")
+	assert.Equal(t, 422, rec.Code)
+	code, msg := errCode(t, rec)
+	assert.Equal(t, "password_too_short", code)
+	assert.Equal(t, "Password minimal 8 karakter", msg)
+
+	rec = e.do("POST", "/api/invites/"+raw+"/accept", `{"name":"  ","password":"rahasia123"}`, nil, "")
+	assert.Equal(t, 422, rec.Code)
+	code, _ = errCode(t, rec)
+	assert.Equal(t, "invalid_name", code)
+
+	// Failed attempts do not burn the invite.
+	assert.Equal(t, 200, e.do("GET", "/api/invites/"+raw, "", nil, "").Code)
+}
+
+func TestPasswordTooShort422(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	e.do("POST", "/api/auth/password-reset", `{"email":"a@x.test"}`, nil, "")
+	raw := e.lastLinkToken("password_reset", "a@x.test")
+
+	// 7 characters but 14 bytes: must be rejected by character count.
+	rec := e.do("POST", "/api/auth/password-reset/"+raw, `{"password":"ééééééé"}`, nil, "")
+	assert.Equal(t, 422, rec.Code)
+	code, msg := errCode(t, rec)
+	assert.Equal(t, "password_too_short", code)
+	assert.Equal(t, "Password minimal 8 karakter", msg)
+
+	// 8 characters (16 bytes) is accepted.
+	assert.Equal(t, 204, e.do("POST", "/api/auth/password-reset/"+raw, `{"password":"éééééééé"}`, nil, "").Code)
+}
+
+func TestPasswordResetAlways202AndRevokesSessions(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "member")
+	old := e.login("a@x.test", "rahasia123")
+
+	rec := e.do("POST", "/api/auth/password-reset", `{"email":" A@x.test "}`, nil, "")
+	assert.Equal(t, 202, rec.Code)
+	unknown := e.do("POST", "/api/auth/password-reset", `{"email":"nope@x.test"}`, nil, "")
+	assert.Equal(t, 202, unknown.Code)
+	assert.Equal(t, rec.Body.String(), unknown.Body.String())
+	assert.Equal(t, 1, e.outboxCount("password_reset", "a@x.test"))
+	assert.Equal(t, 0, e.outboxCount("password_reset", "nope@x.test"))
+
+	raw := e.lastLinkToken("password_reset", "a@x.test")
+	rec = e.do("POST", "/api/auth/password-reset/"+raw, `{"password":"passwordbaru"}`, nil, "")
+	require.Equal(t, 204, rec.Code, rec.Body.String())
+	assert.Nil(t, cookieOf(rec), "reset does not log in")
+
+	assert.Equal(t, 401, e.do("GET", "/api/me", "", old, "").Code)
+	assert.Equal(t, 401, e.do("POST", "/api/auth/login", `{"email":"a@x.test","password":"rahasia123"}`, nil, "").Code)
+	e.login("a@x.test", "passwordbaru")
+
+	rec = e.do("POST", "/api/auth/password-reset/"+raw, `{"password":"passwordlain"}`, nil, "")
+	assert.Equal(t, 404, rec.Code)
+	code, msg := errCode(t, rec)
+	assert.Equal(t, "reset_invalid", code)
+	assert.Equal(t, "Tautan atur ulang tidak berlaku atau sudah kedaluwarsa", msg)
+}
+
+func TestPasswordResetExpiredAndSuperseded(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "member")
+	e.do("POST", "/api/auth/password-reset", `{"email":"a@x.test"}`, nil, "")
+	first := e.lastLinkToken("password_reset", "a@x.test")
+	e.do("POST", "/api/auth/password-reset", `{"email":"a@x.test"}`, nil, "")
+	second := e.lastLinkToken("password_reset", "a@x.test")
+	require.NotEqual(t, first, second)
+	assert.Equal(t, 2, e.outboxCount("password_reset", "a@x.test"))
+
+	assert.Equal(t, 404, e.do("POST", "/api/auth/password-reset/"+first, `{"password":"passwordbaru"}`, nil, "").Code)
+
+	var ok bool
+	require.NoError(t, e.pool.QueryRow(context.Background(),
+		`SELECT expires_at BETWEEN now() + interval '59 minutes' AND now() + interval '1 hour' FROM password_resets WHERE used_at IS NULL`).Scan(&ok))
+	assert.True(t, ok)
+	_, err := e.pool.Exec(context.Background(), `UPDATE password_resets SET expires_at = now() - interval '1 second'`)
+	require.NoError(t, err)
+	assert.Equal(t, 404, e.do("POST", "/api/auth/password-reset/"+second, `{"password":"passwordbaru"}`, nil, "").Code)
+}
+
+func TestPasswordResetSkipsDeactivatedUser(t *testing.T) {
+	e := newEnv(t)
+	id := e.user("a@x.test", "Adi", "rahasia123", "member")
+	_, err := e.pool.Exec(context.Background(), `UPDATE users SET deactivated_at=now() WHERE id=$1`, id)
+	require.NoError(t, err)
+	assert.Equal(t, 202, e.do("POST", "/api/auth/password-reset", `{"email":"a@x.test"}`, nil, "").Code)
+	assert.Equal(t, 0, e.outboxCount("password_reset", "a@x.test"))
+}
+
+func TestPasswordResetRateLimited(t *testing.T) {
+	e := newEnv(t)
+	for i := range 5 {
+		require.Equal(t, 202, e.do("POST", "/api/auth/password-reset", `{"email":"x@x.test"}`, nil, "10.0.0.1:1000").Code, i)
+	}
+	rec := e.do("POST", "/api/auth/password-reset", `{"email":"x@x.test"}`, nil, "10.0.0.1:1000")
+	assert.Equal(t, 429, rec.Code)
+	code, _ := errCode(t, rec)
+	assert.Equal(t, "rate_limited", code)
+	assert.Equal(t, 202, e.do("POST", "/api/auth/password-reset", `{"email":"x@x.test"}`, nil, "10.0.0.2:1000").Code)
+}
+
+func TestDeactivateRevokesSessionsAndDisconnects(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	bid := e.user("b@x.test", "Budi", "rahasia123", "member")
+	ac := e.login("a@x.test", "rahasia123")
+	bc := e.login("b@x.test", "rahasia123")
+
+	rec := e.do("DELETE", "/api/users/"+bid.String(), "", ac, "")
+	require.Equal(t, 204, rec.Code, rec.Body.String())
+	assert.Equal(t, []uuid.UUID{bid}, e.disc.ids)
+	assert.Equal(t, 401, e.do("GET", "/api/me", "", bc, "").Code)
+	assert.Equal(t, 401, e.do("POST", "/api/auth/login", `{"email":"b@x.test","password":"rahasia123"}`, nil, "").Code)
+
+	rec = e.do("DELETE", "/api/users/"+bid.String(), "", ac, "")
+	assert.Equal(t, 404, rec.Code)
+	code, _ := errCode(t, rec)
+	assert.Equal(t, "user_not_found", code)
+	assert.Equal(t, 404, e.do("DELETE", "/api/users/"+uuid.NewString(), "", ac, "").Code)
+	assert.Len(t, e.disc.ids, 1)
+
+	list := e.do("GET", "/api/users", "", ac, "")
+	require.Equal(t, 200, list.Code)
+	assert.NotContains(t, list.Body.String(), "b@x.test")
+}
+
+func TestDeactivateSelfAndNonAdmin(t *testing.T) {
+	e := newEnv(t)
+	aid := e.user("a@x.test", "Adi", "rahasia123", "admin")
+	mid := e.user("m@x.test", "Mia", "rahasia123", "member")
+	ac := e.login("a@x.test", "rahasia123")
+	mc := e.login("m@x.test", "rahasia123")
+
+	rec := e.do("DELETE", "/api/users/"+aid.String(), "", ac, "")
+	assert.Equal(t, 422, rec.Code)
+	code, _ := errCode(t, rec)
+	assert.Equal(t, "cannot_deactivate_self", code)
+	assert.Equal(t, 403, e.do("DELETE", "/api/users/"+mid.String(), "", mc, "").Code)
+	assert.Empty(t, e.disc.ids)
+}
+
+func TestNilDisconnectorIsNoop(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	h := server.New(server.Deps{Pool: pool, BaseURL: baseURL})
+	e := &env{t: t, pool: pool, h: h}
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	bid := e.user("b@x.test", "Budi", "rahasia123", "member")
+	ac := e.login("a@x.test", "rahasia123")
+	assert.Equal(t, 204, e.do("DELETE", "/api/users/"+bid.String(), "", ac, "").Code)
+}
+
+func TestListUsers(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "member")
+	e.user("b@x.test", "Budi", "rahasia123", "admin")
+	c := e.login("a@x.test", "rahasia123")
+	rec := e.do("GET", "/api/users", "", c, "")
+	require.Equal(t, 200, rec.Code)
+	var out []map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	require.Len(t, out, 2)
+	assert.ElementsMatch(t, []string{"id", "name", "handle", "email", "role", "avatar_color"}, keys(out[0]))
+	assert.Equal(t, 401, e.do("GET", "/api/users", "", nil, "").Code)
+}
+
+func keys(m map[string]any) []string {
+	var k []string
+	for x := range m {
+		k = append(k, x)
+	}
+	return k
+}
+
+func TestPatchMePreferences(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "member")
+	c := e.login("a@x.test", "rahasia123")
+
+	rec := e.do("PATCH", "/api/me", `{"name":"  Adi Baru ","theme":"dark","email_notifications":false}`, c, "")
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var out struct {
+		User auth.User `json:"user"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	assert.Equal(t, "Adi Baru", out.User.Name)
+	assert.Equal(t, "dark", out.User.Theme)
+	assert.False(t, out.User.EmailNotifications)
+
+	// Partial update leaves the rest alone.
+	rec = e.do("PATCH", "/api/me", `{"theme":"system"}`, c, "")
+	require.Equal(t, 200, rec.Code)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	assert.Equal(t, "Adi Baru", out.User.Name)
+	assert.Equal(t, "system", out.User.Theme)
+	assert.False(t, out.User.EmailNotifications)
+
+	rec = e.do("PATCH", "/api/me", `{"theme":"neon"}`, c, "")
+	assert.Equal(t, 422, rec.Code)
+	code, _ := errCode(t, rec)
+	assert.Equal(t, "invalid_theme", code)
+	for _, body := range []string{`{"name":"   "}`, `{"name":"` + strings.Repeat("x", 101) + `"}`} {
+		rec = e.do("PATCH", "/api/me", body, c, "")
+		assert.Equal(t, 422, rec.Code, body)
+		code, _ = errCode(t, rec)
+		assert.Equal(t, "invalid_name", code)
+	}
+	assert.Equal(t, 401, e.do("PATCH", "/api/me", `{"theme":"dark"}`, nil, "").Code)
+}
