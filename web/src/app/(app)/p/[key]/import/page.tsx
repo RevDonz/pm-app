@@ -55,6 +55,10 @@ export default function TrelloImportPage() {
   return <Wizard key={project.id} project={project} />;
 }
 
+/** What a Trello import cannot bring over; stated on the review step. */
+const NOT_IMPORTED =
+  "Checklist, lampiran, dan tautan kartu tidak ikut diimpor. Trello hanya mengekspor ±1000 aktivitas terbaru, jadi komentar lama pada papan besar bisa tidak lengkap.";
+
 const STEPS = ["Berkas", "Daftar", "Anggota", "Opsi", "Tinjau"] as const;
 
 interface Result {
@@ -351,6 +355,7 @@ function Wizard({ project }: { project: Project }) {
                 {mappedMembers} dari {parsed.members.length} anggota dipetakan; komentar anggota lain diimpor sebagai &ldquo;Nama (Trello)&rdquo;.
               </li>
             </ul>
+            <p className="rounded-control border border-border bg-bg px-3 py-2 text-sm">{NOT_IMPORTED}</p>
             {uncertain && (
               <p role="alert" className="rounded-control bg-danger-bg px-3 py-2 text-sm font-semibold text-danger">
                 {UNCERTAIN}

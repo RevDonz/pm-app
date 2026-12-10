@@ -78,7 +78,7 @@ test("admin invites member who accepts via email link", async ({ a, browser }) =
   await a.getByLabel("Email").fill(email);
   await a.getByLabel("Peran").selectOption("member");
   await a.getByRole("button", { name: "Kirim undangan" }).click();
-  await expect(a.getByRole("status").filter({ hasText: `Undangan terkirim ke ${email}` })).toBeVisible();
+  await expect(a.getByRole("status").filter({ hasText: `Undangan dibuat untuk ${email}. Email dikirim di latar belakang.` })).toBeVisible();
 
   const token = await inviteToken(email);
 

@@ -136,7 +136,7 @@ function InviteForm() {
         <FormError message={error} />
         {sent && (
           <p role="status" className="rounded-control bg-success-bg px-3 py-2 text-sm font-semibold text-success">
-            Undangan terkirim ke {sent}
+            Undangan dibuat untuk {sent}. Email dikirim di latar belakang.
           </p>
         )}
         <div>

@@ -4,6 +4,8 @@ import path from "node:path";
 import { ADMIN_STATE_FILE, cardIn, createMember, createProject, ORIGIN, WIDE, type E2EUser, type StorageState, type TestProject } from "./helpers";
 
 const FIXTURE = path.resolve(__dirname, "fixtures/trello-board.json");
+const NOT_IMPORTED =
+  "Checklist, lampiran, dan tautan kartu tidak ikut diimpor. Trello hanya mengekspor ±1000 aktivitas terbaru, jadi komentar lama pada papan besar bisa tidak lengkap.";
 
 let adminState: StorageState;
 let member: E2EUser;
@@ -56,6 +58,7 @@ test("trello import creates cards in mapped columns", async ({ admin: page, proj
 
   await expect(page.getByTestId("review")).toContainText("5 kartu akan diimpor");
   await expect(page.getByTestId("review")).toContainText("1 kartu dilewati");
+  await expect(page.getByText(NOT_IMPORTED)).toBeVisible();
   await page.getByRole("button", { name: "Impor", exact: true }).click();
 
   await expect(page.getByTestId("import-result")).toHaveText("5 task dan 3 komentar diimpor, 1 dilewati");
