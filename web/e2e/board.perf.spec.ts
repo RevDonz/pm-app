@@ -1,16 +1,24 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { CAPPED_COLUMN_PAGE, OPEN_COLUMN_PAGE } from "../src/lib/board";
 import { ADMIN_STATE_FILE, createProject, ORIGIN, snapshot, statusNamed, type TestProject } from "./helpers";
 
 // Board scale (Fase 1.1 Reality Checker N1; controller ruling for T34): on a
 // board with 720 cards in its open columns, ticking a filter and "Hapus
-// filter" stay under 100 ms as the Reality Checker measured them: the
-// interaction (Event Timing: the press to the next frame) and every long task
-// after it, in a production build (`npm run build`, standalone server; run
-// this file with E2E_PERF_PROD=1 against it). The time until the count shows
-// the new number is logged too. Under `make e2e` (next dev, React's
-// development build) the same steps run with a looser gate that still catches
-// a return to mounting every card (1.1: 0.5–0.6 s in production; T34 dev: ≤ 96 ms).
+// filter" stay under 100 ms as the Reality Checker measured them (ruling F35):
+// no long task over 100 ms after the press, and the interaction (Event
+// Timing: the press to the next frame) under 100 ms, in a production build.
+// The time until the count shows the new number is logged, not gated.
+//
+// Production gate: `make perf-board` from the repo root (scripts/perf-board.sh:
+// builds web, starts the standalone server on 8782 and an api on 8781 against
+// a throwaway database, runs this file with E2E_PERF_PROD=1, cleans up). On
+// the shared dev host run it inside the E2E lock, like make e2e.
+//
+// Under `make e2e` (next dev, React's development build) the same steps run
+// with a looser gate that still catches a return to mounting every card (1.1:
+// 0.5–0.6 s in production; T34 dev: ≤ 112 ms). How many cards are mounted is
+// gated in both: at most a page per column.
 test.describe.configure({ timeout: 600_000 });
 
 const PROD = !!process.env.E2E_PERF_PROD;
@@ -19,6 +27,8 @@ const OPEN_PER_COLUMN = 180; // Backlog, To Do, In Progress, In Review: 720 open
 const DONE = 120;
 const OPEN_COLUMNS = ["Backlog", "To Do", "In Progress", "In Review"];
 const DESKTOP = { width: 1280, height: 800 };
+/** A page per open column, Done's latest 50, Dibatalkan and Menunggu Konfirmasi empty. */
+const MAX_MOUNTED = OPEN_COLUMN_PAGE * OPEN_COLUMNS.length + CAPPED_COLUMN_PAGE;
 
 /** Runs `jobs` with at most `n` in flight. */
 async function pool<T>(jobs: (() => Promise<T>)[], n: number): Promise<T[]> {
@@ -186,6 +196,7 @@ test(`720 open cards: ticking "Saya" and "Hapus filter" stay under the budget ($
     const result = { build: PROD ? "production" : "dev", openCards: OPEN_PER_COLUMN * OPEN_COLUMNS.length, total, mine, mounted, loadMs, loadLongTasks: load, apply, clear };
     console.info(`board perf: ${JSON.stringify(result)}`);
     test.info().annotations.push({ type: "board-perf", description: JSON.stringify(result) });
+    expect(mounted, "a page per column, no more").toBeLessThanOrEqual(MAX_MOUNTED);
     // Every round counts, the first one too.
     for (const s of [...apply, ...clear]) {
       expect(s.interaction, JSON.stringify(result)).toBeLessThan(BUDGET_MS);
@@ -195,3 +206,22 @@ test(`720 open cards: ticking "Saya" and "Hapus filter" stay under the budget ($
     await ctx.close();
   }
 });
+
+test("768–1023 px: the open columns' auto-reveal mounts nothing by itself (no cascade)", async ({ browser }) => {
+  const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: JSON.parse(readFileSync(ADMIN_STATE_FILE, "utf8")), viewport: { width: 900, height: 800 } });
+  const page = await ctx.newPage();
+  try {
+    await page.goto(`/p/${project.key}?view=board`);
+    await expect(page.getByTestId("filter-count")).toHaveText(`Menampilkan ${total} dari ${total} task`, { timeout: 60_000 });
+    await expect(page.getByRole("region", { name: /To Do/ }).getByRole("link").first()).toBeVisible();
+    await page.waitForTimeout(1_500); // any IntersectionObserver round has run
+    expect(await page.locator("[data-item-id]").count()).toBeLessThanOrEqual(MAX_MOUNTED);
+    // The row scrolled sideways (other columns into view) still mounts nothing more.
+    await page.locator('[data-testid^="column:"]').first().locator("..").evaluate((el) => el.scrollTo({ left: el.scrollWidth }));
+    await page.waitForTimeout(1_000);
+    expect(await page.locator("[data-item-id]").count()).toBeLessThanOrEqual(MAX_MOUNTED);
+  } finally {
+    await ctx.close();
+  }
+});
+

@@ -484,7 +484,7 @@ test("1440px: the board fills the viewport, scrolls sideways and per column, the
   // An open column renders its first 15 cards (T34); the rest come as it is scrolled to its end.
   await expect(cardIn(page, "To Do", "Satu 15")).toBeAttached();
   await expect(cardIn(page, "To Do", "Satu 16")).toHaveCount(0);
-  await expect(column(page, "To Do").getByRole("button", { name: "Tampilkan 5 lainnya" })).toBeAttached();
+  await expect(column(page, "To Do").getByRole("button", { name: "Tampilkan 5 lainnya di To Do" })).toBeAttached();
   await live(page);
 
   const pageSize = () => page.evaluate(() => ({ h: document.documentElement.scrollHeight, ih: innerHeight, sx: scrollX, sy: scrollY }));
@@ -513,7 +513,7 @@ test("1440px: the board fills the viewport, scrolls sideways and per column, the
     await page.mouse.wheel(0, 5000);
     await expect(cardIn(page, "To Do", "Satu 20")).toBeInViewport({ timeout: 1_000 });
   }).toPass({ timeout: 10_000 });
-  await expect(column(page, "To Do").getByRole("button", { name: /^Tampilkan \d+ lainnya$/ })).toHaveCount(0);
+  await expect(column(page, "To Do").getByRole("button", { name: /^Tampilkan \d+ lainnya di /i })).toHaveCount(0);
   await noWindowScroll("after scrolling a column");
 
   // The row scrolls sideways inside its container to the last column.
@@ -609,7 +609,7 @@ test("a card dropped on a Done column of more than 50 shows there at once, befor
   const done = column(page, "Done");
   await expect(done.getByRole("img", { name: "60 task" })).toBeVisible();
   await expect(done.getByRole("link")).toHaveCount(50);
-  await expect(done.getByRole("button", { name: "Tampilkan 10 lainnya" })).toBeVisible();
+  await expect(done.getByRole("button", { name: "Tampilkan 10 lainnya di Done" })).toBeVisible();
   await live(page);
 
   // Hold the move at the network: what Done shows meanwhile is the page's own optimistic state.
@@ -627,7 +627,7 @@ test("a card dropped on a Done column of more than 50 shows there at once, befor
   await expect(cardIn(page, "Done", "Baru selesai")).toBeVisible();
   await expect(done.getByRole("img", { name: "61 task" })).toBeVisible();
   await expect(done.getByRole("link")).toHaveCount(50); // still capped: the oldest Done card made room
-  await expect(done.getByRole("button", { name: "Tampilkan 11 lainnya" })).toBeVisible();
+  await expect(done.getByRole("button", { name: "Tampilkan 11 lainnya di Done" })).toBeVisible();
   await expect(cardIn(page, "To Do", "Baru selesai")).toHaveCount(0);
 
   release();
@@ -647,7 +647,7 @@ test("a long open column renders its first 15 cards; a quick add at its end is r
   const col = column(page, "To Do");
   await expect(col.getByRole("img", { name: "20 task" })).toBeVisible(); // the header counts every card
   await expect(col.getByRole("link")).toHaveCount(15);
-  await expect(col.getByRole("button", { name: "Tampilkan 5 lainnya" })).toBeAttached();
+  await expect(col.getByRole("button", { name: "Tampilkan 5 lainnya di To Do" })).toBeAttached();
   await live(page);
 
   // A quick add appends to the end of the column, behind the hidden cards: it is rendered anyway.
@@ -670,6 +670,36 @@ test("a long open column renders its first 15 cards; a quick add at its end is r
   await expect(cardIn(page, "To Do", "Antre 16")).toBeAttached(); // the cards in between came with it
 });
 
+test("a card dragged into an open column of more than 15 lands where it was dropped and is rendered there", async ({ page }) => {
+  await page.setViewportSize(WIDE);
+  const { key, id } = await newProjectWithId(page);
+  const snap = await snapshot(page.request, id);
+  const todo = statusNamed(snap, "To Do").id;
+  for (let i = 1; i <= 20; i++) await createItem(page.request, id, `Antre ${String(i).padStart(2, "0")}`, todo);
+  await createItem(page.request, id, "Pindahan", statusNamed(snap, "In Progress").id);
+  await page.goto(`/p/${key}`);
+  const col = column(page, "To Do");
+  await expect(col.getByRole("link")).toHaveCount(15);
+  await live(page);
+
+  const moved = page.waitForResponse((r) => /\/api\/items\/[^/]+\/move$/.test(r.url()) && r.request().method() === "POST");
+  await dragCard(page, cardIn(page, "In Progress", "Pindahan"), cardIn(page, "To Do", "Antre 10"));
+  expect((await moved).status()).toBe(200);
+  await expect(cardIn(page, "To Do", "Pindahan")).toBeVisible();
+
+  // The server's order and the rendered order agree: the card sits next to "Antre 10", where it was dropped.
+  const items = (await snapshot(page.request, id)).items
+    .filter((i) => i.status_id === todo)
+    .sort((a, b) => (a.sort_key < b.sort_key ? -1 : a.sort_key > b.sort_key ? 1 : a.id < b.id ? -1 : 1));
+  const order = items.map((i) => i.title);
+  const at = order.indexOf("Pindahan");
+  expect([order[at - 1], order[at + 1]]).toContain("Antre 10");
+  expect(at).toBeLessThan(15);
+  const shown = await col.locator("[data-item-id]").evaluateAll((els) => els.map((e) => e.getAttribute("data-item-id")));
+  expect(shown).toEqual(items.slice(0, shown.length).map((i) => i.id));
+  expect(shown).toContain(items[at].id);
+});
+
 test("a long Done column shows its latest 50 cards; the List view pages by 100", async ({ page }) => {
   const { key, id } = await newProjectWithId(page);
   await importDone(page, id, 120);
@@ -679,11 +709,11 @@ test("a long Done column shows its latest 50 cards; the List view pages by 100",
   const done = column(page, "Done");
   await expect(done.getByRole("img", { name: "120 task" })).toBeVisible(); // the header counts every card
   await expect(done.getByRole("link")).toHaveCount(50);
-  await done.getByRole("button", { name: "Tampilkan 50 lainnya" }).click();
+  await done.getByRole("button", { name: "Tampilkan 50 lainnya di Done" }).click();
   await expect(done.getByRole("link")).toHaveCount(100);
-  await done.getByRole("button", { name: "Tampilkan 20 lainnya" }).click();
+  await done.getByRole("button", { name: "Tampilkan 20 lainnya di Done" }).click();
   await expect(done.getByRole("link")).toHaveCount(120);
-  await expect(done.getByRole("button", { name: /^Tampilkan \d+ lainnya$/ })).toHaveCount(0);
+  await expect(done.getByRole("button", { name: /^Tampilkan \d+ lainnya di /i })).toHaveCount(0);
 
   await page.goto(`/p/${key}?view=list`);
   const table = page.getByRole("table", { name: "Daftar task" });
