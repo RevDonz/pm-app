@@ -137,6 +137,28 @@ export function useItemById(id: string | null, project: ProjectRef): { item: Ite
   return { item: q.data?.item, failed: q.isError };
 }
 
+/** This item's copy in the lookup cache (any entry of it), or undefined. */
+export function lookupItem(qc: QueryClient, id: string): Item | undefined {
+  for (const q of qc.getQueryCache().findAll({ queryKey: ["lookup"] })) {
+    const data = q.state.data as LookupResult | undefined;
+    if (data?.item.id === id) return data.item;
+  }
+  return undefined;
+}
+
+/**
+ * Rewrites every lookup entry of the item `id` (by key and by id): a save on a
+ * task that only the lookup cache holds (a declined request) shows at once,
+ * like the store's optimistic patch, until the echo makes the entries stale.
+ */
+export function patchLookups(qc: QueryClient, id: string, update: (item: Item) => Item): void {
+  for (const q of qc.getQueryCache().findAll({ queryKey: ["lookup"] })) {
+    const data = q.state.data as LookupResult | undefined;
+    // The update spreads the copy: the full item's own fields (description) stay.
+    if (data?.item.id === id) qc.setQueryData<LookupResult>(q.queryKey, { ...data, item: update(data.item) as ItemFull });
+  }
+}
+
 /** The item ids an event changes the server copy of (relation.deleted carries only its own id; lookup DTOs hold no relations). */
 export function lookupIdsOf(e: SyncEvent): string[] {
   const p = e.payload as { id?: unknown } | null;

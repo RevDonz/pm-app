@@ -1,7 +1,9 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ApiError } from "@/lib/api";
+import { lookupQueryKey } from "@/lib/search";
 import { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Project } from "@/lib/types";
 import { FAILED_MESSAGE, PATCH_TIMEOUT_MS, RESYNC_MESSAGE, useItemPatch } from "./useItemPatch";
@@ -107,5 +109,48 @@ describe("useItemPatch", () => {
     expect(mocks.apiFetch).not.toHaveBeenCalled();
     expect(hook.errors.title).toBe(RESYNC_MESSAGE);
     expect(title(sync)).toBe("Lama");
+  });
+});
+
+// --- Fase 2 fix wave M10: a declined request lives only in the lookup cache.
+describe("useItemPatch on a task the store does not hold (a declined request, lookup only)", () => {
+  const declined: Item = { ...base, id: "i9", key: "BIL-9", title: "Ditolak", intake_state: "declined", priority: "none" };
+  function mountLookup() {
+    const sync = setup();
+    const qc = new QueryClient();
+    qc.setQueryData(lookupQueryKey("BIL-9"), { item: declined, project: { id: "p1", key: "BIL", name: "Billing", emoji: "💳" } });
+    function Probe() {
+      hook = useItemPatch(sync, "i9");
+      return null;
+    }
+    act(() => root.render(<QueryClientProvider client={qc}><Probe /></QueryClientProvider>));
+    const shown = () => (qc.getQueryData(lookupQueryKey("BIL-9")) as { item: Item }).item;
+    return { sync, qc, shown };
+  }
+
+  test("the lookup copy shows the change at once and takes the server's answer", async () => {
+    const { shown } = mountLookup();
+    let finish!: (it: Item) => void;
+    mocks.apiFetch.mockReturnValue(new Promise<Item>((r) => (finish = r)));
+    let done!: Promise<boolean>;
+    act(() => {
+      done = hook.save("priority", { priority: "high" }, { priority: "high" });
+    });
+    expect(shown().priority).toBe("high");
+    await act(async () => {
+      finish({ ...declined, priority: "high", version: 2 });
+      expect(await done).toBe(true);
+    });
+    expect(shown()).toMatchObject({ priority: "high", version: 2, title: "Ditolak" });
+  });
+
+  test("a failed save puts the lookup copy's field back", async () => {
+    const { shown } = mountLookup();
+    mocks.apiFetch.mockRejectedValue(new ApiError(409, "item_archived", "Task ini diarsipkan."));
+    await act(async () => {
+      expect(await hook.save("priority", { priority: "urgent" }, { priority: "urgent" })).toBe(false);
+    });
+    expect(shown().priority).toBe("none");
+    expect(hook.errors.priority).toBe("Task ini diarsipkan.");
   });
 });

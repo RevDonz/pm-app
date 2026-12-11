@@ -299,6 +299,9 @@ test("commands: task ones only with a panel open; 'Arsipkan task' only when arch
   // An intake request (Intake page, Task 37's A/I/P/L there): no status, cycle or archive; assign, priority and labels stay.
   const request = ids({ item: { ...done, intake_state: "pending" }, statuses: [...statuses], items: [] });
   expect(request.slice(0, 7)).toEqual(["assign", "assign-me", "priority", "labels", "copy-link", "delete", "new-task"]);
+  // A declined one (Intake › Ditolak, lookup only): the api still takes PATCH and delete on it, never a move, cycle or archive.
+  const declinedIds = ids({ item: { ...done, intake_state: "declined" }, statuses: [...statuses], items: [] });
+  expect(declinedIds.slice(0, 6)).toEqual(["assign", "assign-me", "priority", "labels", "copy-link", "delete"]);
   expect(ids({ item: { ...done, intake_state: "accepted" }, statuses: [...statuses], items: [done] })).toContain("status");
 });
 

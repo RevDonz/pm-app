@@ -32,6 +32,7 @@ import { useProjects } from "@/lib/queries";
 import { pushRecent, recentKeys, resolveRecent, type RecentEntry } from "@/lib/recentItems";
 import { afterTaskPanelCloses, pageQuickAdd, useSingleKeyShortcuts } from "@/lib/shortcuts";
 import { fetchLookup, lookupQueryKey, type LookupResult, type ProjectRef } from "@/lib/search";
+import { lookupItem, useItemLookup } from "@/lib/lookup";
 import { useProject } from "@/lib/sync/useProject";
 import type { Item, Priority, Project, SavedView, ThemePref } from "@/lib/types";
 import { useUpdateMe } from "@/lib/useUpdateMe";
@@ -241,17 +242,23 @@ function Notice({ text, onDone }: { text: string; onDone: () => void }) {
 function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; itemKey: string | null }) {
   const { project, itemKey } = props;
   const me = useUser();
+  const qc = useQueryClient();
   const st = useProject(project.id);
   const { sync } = st;
   const workflow = useWorkflowDialogs(sync, st.statuses);
   const mover = useMoveItem(project, sync, workflow.interceptor);
-  const item = useMemo(() => {
+  const stored = useMemo(() => {
     if (!itemKey) return null;
     for (const it of st.items.values()) if (it.key === itemKey) return it;
     // An intake request open on the Intake page (its split view or sheet).
     for (const it of st.intake.values()) if (it.key === itemKey) return it;
     return null;
   }, [st.items, st.intake, itemKey]);
+  // A declined request (Intake › Ditolak) is not in the store: the panel reads it through the lookup cache, and
+  // so does the palette (same entry, no second request). The api still takes PATCH and delete on it.
+  const looked = useItemLookup(stored ? null : itemKey);
+  const declined = looked.status === "found" && looked.data.project.id === project.id && looked.data.item.intake_state === "declined" ? looked.data.item : null;
+  const item: Item | null = stored ?? declined;
   const patch = useItemPatch(sync, item?.id ?? "");
   const [notice, setNotice] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<{ item: Item; busy: boolean; error: string | null } | null>(null);
@@ -275,9 +282,14 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
     window.history.replaceState(null, "", qs ? `${pathname}?${qs}` : pathname);
   }, [pathname]);
 
+  // The task as it is now (a change may have landed since this render): the store, else the lookup copy.
+  const latest = (): Item | null => {
+    if (!item) return null;
+    const now = sync.getState();
+    return now.items.get(item.id) ?? now.intake.get(item.id) ?? lookupItem(qc, item.id) ?? item;
+  };
   const toggleIn = (key: "assignee_ids" | "label_ids", id: string): string[] => {
-    const now = item && (sync.getState().items.get(item.id) ?? sync.getState().intake.get(item.id));
-    const cur = now?.[key] ?? [];
+    const cur = latest()?.[key] ?? [];
     return cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
   };
 
@@ -324,13 +336,16 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
   const onTaskCommand = (id: CommandId) => {
     if (!item) return;
     switch (id) {
-      case "assign-me":
-        if (item.assignee_ids.includes(me.id)) setNotice(`${item.key} sudah ditugaskan ke Anda.`);
+      case "assign-me": {
+        // Built on the latest assignees, like the A level (a change made a moment ago stays).
+        const cur = latest()?.assignee_ids ?? [];
+        if (cur.includes(me.id)) setNotice(`${item.key} sudah ditugaskan ke Anda.`);
         else {
-          const next = [...item.assignee_ids, me.id];
+          const next = [...cur, me.id];
           void patch.save("assignees", { assignee_ids: next }, { assignee_ids: next });
         }
         return;
+      }
       case "copy-link": {
         void copyTaskLink(project.key, item.key).then(setNotice);
         return;
