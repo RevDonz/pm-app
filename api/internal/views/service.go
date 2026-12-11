@@ -162,8 +162,12 @@ func normalizeName(s string) (string, *httpx.Error) {
 	return n, nil
 }
 
+// Layouts are the saved-view layouts (Papan, Daftar, Tabel, Kalender,
+// Gantt), the values saved_views_layout_check allows (0025).
+var Layouts = []string{"board", "list", "spreadsheet", "calendar", "gantt"}
+
 func checkLayout(s string) *httpx.Error {
-	if s != "board" && s != "list" {
+	if !slices.Contains(Layouts, s) {
 		return errLayout()
 	}
 	return nil
