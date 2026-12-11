@@ -1,7 +1,12 @@
 // The one shared WebSocket to /ws (protocol: api/internal/realtime/protocol.go).
 //
 // Responsibilities:
-//   - connect, and reconnect with backoff 0.5s × 2^n capped at 10s, with jitter;
+//   - connect, and reconnect with backoff 0.5s × 2^n capped at 1.5s, with jitter;
+//   - an honest status for the UI (spec §5.1): connecting → open → reconnecting,
+//     offline (navigator.onLine false) and failing (5 attempts without open AND
+//     ≥ 30 s without being open, so a ~10 s deploy restart stays reconnecting);
+//   - liveness: ping every 25 s while open, force a reconnect after 55 s without
+//     any inbound frame, probe at once when the tab becomes visible again;
 //   - per open project, drive its ProjectSync: subscribe with since:null, fetch
 //     the snapshot only after "subscribed" (so snapshot.seq >= subscribed.seq),
 //     resume with since=lastSeq after a reconnect, reload on resync_required /
@@ -9,19 +14,26 @@
 //   - presence (debounced), notifications, projects_changed, session_revoked;
 //   - keep outbound frames under the server's inbound limit (burst 20, 5/s).
 //
-// Browsers hide the HTTP status of a refused upgrade (401, 429): a socket that
-// closes without ever opening is probed with GET /api/me; 401 → /login,
-// anything else → backoff.
+// Browsers hide the HTTP status of a refused upgrade (401, 429), and a dropped
+// session can end an open socket too: every close is probed with GET /api/me
+// before the status changes; 401 → /login (no connection notice), anything
+// else → reconnecting + backoff.
 
 import type { QueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 import { ApiError, apiFetch } from "@/lib/api";
+import { setServerProtocol } from "@/lib/protocol";
 import { projectsKey } from "@/lib/queries";
 import type { Notification, Snapshot, UnreadCount } from "@/lib/types";
 import { ProjectSync, type SyncEvent } from "./ProjectSync";
 import { notificationStore } from "./notifications";
 
-export type SocketStatus = "connecting" | "connected" | "reconnecting";
+/**
+ * connecting: never open yet on this page; open: connected and receiving frames;
+ * reconnecting: retrying after a drop; offline: the browser reports no network;
+ * failing: retrying, but for long enough that the user needs an explanation.
+ */
+export type SocketStatus = "connecting" | "open" | "reconnecting" | "offline" | "failing";
 
 export interface PresenceUser {
   user_id: string;
@@ -48,12 +60,31 @@ export interface SocketDeps {
   isAuthenticated(): Promise<boolean>;
   redirect(url: string): void;
   random(): number;
+  /** navigator.onLine (false: certainly no network). */
+  isOnline(): boolean;
+  /** document.visibilityState === "visible". */
+  isVisible(): boolean;
 }
 
 export const BACKOFF_BASE_MS = 500;
-export const BACKOFF_MAX_MS = 10_000;
+/** No reconnect wait exceeds this: the notice is gone ≤ 2 s after the api is back. */
+export const BACKOFF_MAX_MS = 1_500;
+/** Snapshot reload retries back off further: they hit the api, not just the socket. */
+const SNAPSHOT_RETRY_MAX_MS = 10_000;
 /** A connection that stayed open this long resets the backoff. */
 const STABLE_MS = 10_000;
+/** Client ping interval while open (the server answers {"type":"pong"}). */
+export const HEARTBEAT_MS = 25_000;
+/** No inbound frame for this long: the connection is dead, reconnect. */
+export const SILENCE_MS = 55_000;
+/** A probe ping (tab visible again, late heartbeat) must be answered within this. */
+export const VISIBLE_PROBE_MS = 5_000;
+/** Consecutive attempts without open before "failing"… */
+export const FAILING_AFTER = 5;
+/** …and only once the socket has not been open for this long. */
+export const FAILING_MIN_MS = 30_000;
+/** A hanging GET /api/me must not keep a dead socket reported as open. */
+const AUTH_PROBE_TIMEOUT_MS = 3_000;
 export const PRESENCE_DEBOUNCE_MS = 300;
 export const MAX_SUBSCRIPTIONS = 20;
 /** Consecutive failed snapshot fetches before the project shows status "error". */
@@ -83,6 +114,8 @@ function defaultDeps(): SocketDeps {
     },
     redirect: (url) => window.location.assign(url),
     random: Math.random,
+    isOnline: () => typeof navigator === "undefined" || navigator.onLine !== false,
+    isVisible: () => typeof document === "undefined" || document.visibilityState === "visible",
   };
 }
 
@@ -117,6 +150,20 @@ let openedAt: number | null = null;
 let openedOnce = false;
 /** Session revoked or gone: never reconnect (we are navigating to /login). */
 let halted = false;
+/** Consecutive connection attempts that never reached open. */
+let failures = 0;
+/** The last moment the socket was known open (or the page load): the "failing" clock. */
+let lastOpenAt = 0;
+/** Bumped on every connect/close/stop: an auth probe from an older close is stale. */
+let closeGen = 0;
+let listening = false;
+
+// Liveness (only while open).
+let lastFrameAt = 0;
+let lastPingAt = 0;
+let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+let watchdogTimer: Timer | null = null;
+let probeTimer: Timer | null = null;
 
 const entries = new Map<string, Entry>();
 const statusListeners = new Set<() => void>();
@@ -141,7 +188,15 @@ export function configureSocket(d: Partial<SocketDeps>): void {
 export function startSocket(opts: { queryClient?: QueryClient } = {}): () => void {
   if (opts.queryClient) queryClient = opts.queryClient;
   starts++;
-  if (starts === 1 && !halted) refreshUnread(); // initial count, even if /ws is unreachable
+  if (starts === 1) {
+    lastOpenAt = Date.now(); // page load starts the "failing" clock
+    failures = 0;
+    addBrowserListeners();
+    if (!halted) {
+      refreshUnread(); // initial count, even if /ws is unreachable
+      setStatus("connecting"); // or offline
+    }
+  }
   if (!ws && !reconnectTimer && !halted) connect();
   let stopped = false;
   return () => {
@@ -165,6 +220,26 @@ export function subscribeSocketStatus(listener: () => void): () => void {
 
 export function useSocketStatus(): SocketStatus {
   return useSyncExternalStore(subscribeSocketStatus, getSocketStatus, () => "connecting");
+}
+
+/**
+ * "Coba lagi" (and the browser's online event): reset the backoff and the
+ * failure counter and connect at once. An open socket is kept and probed.
+ */
+export function retryNow(): void {
+  if (halted || starts === 0) return;
+  const tried = openedOnce || failures > 0;
+  attempt = 0;
+  failures = 0;
+  if (ws && isOpen()) {
+    setStatus("open");
+    probe();
+    return;
+  }
+  if (ws) abandon(ws); // an attempt still in flight may be stuck on the old network
+  ws = null;
+  setStatus(tried ? "reconnecting" : "connecting");
+  connect();
 }
 
 /** Gets or creates the ProjectSync of a project. Pair with retainProject/releaseProject. */
@@ -257,7 +332,12 @@ export function _resetSocketForTests(): void {
 
 // --- connection -----------------------------------------------------------------
 
+/** Sets the status; while the browser reports no network, anything but open reads offline. */
 function setStatus(s: SocketStatus) {
+  publishStatus(s !== "open" && !deps.isOnline() ? "offline" : s);
+}
+
+function publishStatus(s: SocketStatus) {
   if (s === status) return;
   status = s;
   statusListeners.forEach((l) => l());
@@ -267,12 +347,14 @@ function isOpen(): boolean {
   return ws !== null && ws.readyState === OPEN;
 }
 
-function backoff(n: number): number {
-  return Math.min(BACKOFF_BASE_MS * 2 ** n, BACKOFF_MAX_MS) * (0.5 + 0.5 * deps.random());
+function backoff(n: number, max = BACKOFF_MAX_MS): number {
+  return Math.min(BACKOFF_BASE_MS * 2 ** n, max) * (0.5 + 0.5 * deps.random());
 }
 
 function connect() {
+  if (reconnectTimer) clearTimeout(reconnectTimer);
   reconnectTimer = null;
+  closeGen++;
   openedAt = null;
   let opened = false;
   const sock = deps.createWebSocket(deps.url());
@@ -283,7 +365,9 @@ function connect() {
     onOpen();
   };
   sock.onmessage = (ev) => {
-    if (ws === sock) handleFrame(ev.data);
+    if (ws !== sock) return;
+    onFrame();
+    handleFrame(ev.data);
   };
   sock.onclose = () => {
     if (ws === sock) onClose(opened);
@@ -291,11 +375,27 @@ function connect() {
   sock.onerror = null; // always followed by close
 }
 
+/** Detaches a socket we give up on, so its late events change nothing, and closes it. */
+function abandon(sock: WebSocketLike) {
+  sock.onopen = null;
+  sock.onmessage = null;
+  sock.onclose = null;
+  sock.onerror = null;
+  try {
+    sock.close();
+  } catch {
+    /* already closing */
+  }
+}
+
 function onOpen() {
   openedAt = Date.now();
+  lastOpenAt = openedAt;
+  failures = 0;
   tokens = OUT_BURST;
   tokensAt = openedAt;
-  setStatus("connected");
+  setStatus("open");
+  startLiveness();
   for (const [id, e] of entries) {
     e.subscribed = false;
     e.presenceSent = undefined;
@@ -315,27 +415,48 @@ function refreshUnread() {
     });
 }
 
-function onClose(opened: boolean) {
+/**
+ * A socket ended (or we gave up on it). The status changes only after the auth
+ * probe: a gone session goes to /login without any connection notice.
+ * `immediate`: reconnect without the backoff wait (waking from sleep).
+ */
+function onClose(opened: boolean, immediate = false) {
   ws = null;
+  stopLiveness();
   clearOutbound();
   for (const e of entries.values()) e.subscribed = false;
+  if (opened) lastOpenAt = Date.now(); // it was open until now
   if (halted || starts === 0) return;
-  setStatus("reconnecting");
-  if (opened) {
-    scheduleReconnect();
-    return;
-  }
-  // Never opened: maybe a 401 the browser does not show us.
-  deps.isAuthenticated().then(
-    (ok) => {
-      if (halted || starts === 0 || ws || reconnectTimer) return;
-      if (ok) scheduleReconnect();
-      else halt();
-    },
-    () => {
-      if (!halted && starts > 0 && !ws && !reconnectTimer) scheduleReconnect();
-    },
-  );
+  const gen = ++closeGen;
+  void probeAuth().then((ok) => {
+    if (gen !== closeGen || halted || starts === 0) return;
+    if (!ok) return halt();
+    if (!opened) failures++;
+    setStatus(isFailing() ? "failing" : "reconnecting");
+    if (immediate) connect();
+    else scheduleReconnect();
+  });
+}
+
+/** false only on a 401; network errors, 5xx and a hanging request count as authenticated. */
+function probeAuth(): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(true), AUTH_PROBE_TIMEOUT_MS);
+    deps.isAuthenticated().then(
+      (ok) => {
+        clearTimeout(timer);
+        resolve(ok);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(true);
+      },
+    );
+  });
+}
+
+function isFailing(): boolean {
+  return failures >= FAILING_AFTER && Date.now() - lastOpenAt >= FAILING_MIN_MS;
 }
 
 function scheduleReconnect() {
@@ -347,23 +468,29 @@ function scheduleReconnect() {
 
 function halt() {
   halted = true;
+  closeGen++;
   if (reconnectTimer) clearTimeout(reconnectTimer);
   reconnectTimer = null;
   const sock = ws;
   ws = null;
+  stopLiveness();
   clearOutbound();
   sock?.close();
   deps.redirect("/login");
 }
 
 function teardown() {
+  closeGen++;
+  removeBrowserListeners();
   if (reconnectTimer) clearTimeout(reconnectTimer);
   reconnectTimer = null;
   const sock = ws;
   ws = null;
+  stopLiveness();
   clearOutbound();
   sock?.close(1000, "client stopped");
   attempt = 0;
+  failures = 0;
   openedOnce = false;
   // Logout is an SPA navigation: the next user must not see these.
   notificationStore.reset();
@@ -374,7 +501,106 @@ function teardown() {
     if (e.presenceTimer) clearTimeout(e.presenceTimer);
     e.presenceTimer = null;
   }
-  setStatus("connecting");
+  publishStatus("connecting");
+}
+
+// --- liveness -------------------------------------------------------------------
+
+function startLiveness() {
+  stopLiveness();
+  lastFrameAt = Date.now();
+  lastPingAt = 0;
+  heartbeatTimer = setInterval(ping, HEARTBEAT_MS);
+  scheduleWatchdog(SILENCE_MS);
+}
+
+function stopLiveness() {
+  if (heartbeatTimer) clearInterval(heartbeatTimer);
+  if (watchdogTimer) clearTimeout(watchdogTimer);
+  if (probeTimer) clearTimeout(probeTimer);
+  heartbeatTimer = watchdogTimer = probeTimer = null;
+}
+
+function ping() {
+  lastPingAt = Date.now();
+  send({ type: "ping" }, "ping");
+}
+
+/** Any inbound frame proves the connection alive. */
+function onFrame() {
+  lastFrameAt = Date.now();
+  if (probeTimer) clearTimeout(probeTimer);
+  probeTimer = null;
+  if (!watchdogTimer) scheduleWatchdog(SILENCE_MS); // stopped by a probe that got answered
+}
+
+function scheduleWatchdog(ms: number) {
+  if (watchdogTimer) clearTimeout(watchdogTimer);
+  watchdogTimer = setTimeout(checkSilence, ms);
+}
+
+function checkSilence() {
+  watchdogTimer = null;
+  if (!isOpen()) return;
+  const now = Date.now();
+  const silent = now - lastFrameAt;
+  if (silent < SILENCE_MS) return scheduleWatchdog(SILENCE_MS - silent);
+  // 55 s without a frame. With a ping unanswered for 5 s the connection is dead;
+  // without one our own heartbeat ran late (a throttled background tab): ask first.
+  if (lastPingAt > lastFrameAt && now - lastPingAt >= VISIBLE_PROBE_MS) return forceClose(false);
+  probe();
+}
+
+/** Ping now; no frame within 5 s → forced reconnect. */
+function probe() {
+  if (!isOpen()) return;
+  ping();
+  if (probeTimer) clearTimeout(probeTimer);
+  probeTimer = setTimeout(() => {
+    probeTimer = null;
+    forceClose(false);
+  }, VISIBLE_PROBE_MS);
+}
+
+/** Gives up on an open socket that went silent: handled as a close of an opened socket. */
+function forceClose(immediate: boolean) {
+  const sock = ws;
+  if (!sock) return;
+  abandon(sock);
+  onClose(true, immediate);
+}
+
+// --- browser events -------------------------------------------------------------
+
+function onBrowserOffline() {
+  setStatus("offline");
+}
+
+function onBrowserOnline() {
+  retryNow();
+}
+
+function onVisibilityChange() {
+  if (!deps.isVisible() || !isOpen()) return;
+  // Back from sleep: the socket is almost surely dead; reconnect without waiting.
+  if (Date.now() - lastFrameAt >= SILENCE_MS) return forceClose(true);
+  probe();
+}
+
+function addBrowserListeners() {
+  if (listening || typeof window === "undefined") return;
+  listening = true;
+  window.addEventListener("online", onBrowserOnline);
+  window.addEventListener("offline", onBrowserOffline);
+  document.addEventListener("visibilitychange", onVisibilityChange);
+}
+
+function removeBrowserListeners() {
+  if (!listening) return;
+  listening = false;
+  window.removeEventListener("online", onBrowserOnline);
+  window.removeEventListener("offline", onBrowserOffline);
+  document.removeEventListener("visibilitychange", onVisibilityChange);
 }
 
 // --- outbound -------------------------------------------------------------------
@@ -490,7 +716,7 @@ function scheduleRetry(e: Entry, projectId: string) {
   e.retryTimer = setTimeout(() => {
     e.retryTimer = null;
     resync(e, projectId);
-  }, backoff(e.retryAttempt++));
+  }, backoff(e.retryAttempt++, SNAPSHOT_RETRY_MAX_MS));
 }
 
 function forbid(e: Entry, projectId: string) {
@@ -547,7 +773,7 @@ function invalidateProjects() {
 // --- inbound --------------------------------------------------------------------
 
 type Frame =
-  | { type: "subscribed"; project_id: string; seq: number }
+  | { type: "subscribed"; project_id: string; seq: number; protocol?: number }
   | { type: "event"; project_id: string; event: SyncEvent }
   | { type: "resync_required"; project_id: string }
   | { type: "presence"; project_id: string; users: PresenceUser[] | null }
@@ -566,6 +792,7 @@ function handleFrame(data: unknown) {
   }
   switch (f.type) {
     case "subscribed": {
+      setServerProtocol(f.protocol); // absent on an api older than protocol 2
       const e = entries.get(f.project_id);
       if (!e?.subscribed) return;
       e.sync.onSubscribed(f.seq);

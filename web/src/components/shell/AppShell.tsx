@@ -35,13 +35,13 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   return (
     <TooltipProvider>
-      <div className="flex min-h-dvh">
+      <div className="flex min-h-dvh" data-socket={socket}>
         <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 border-r border-border bg-surface md:block">
           <Sidebar />
         </aside>
 
         <div className="flex min-w-0 flex-1 flex-col">
-          <ReconnectBanner show={socket === "reconnecting"} />
+          <ReconnectBanner show={socket === "reconnecting" || socket === "failing" || socket === "offline"} />
           <header className="flex items-center gap-2 border-b border-border bg-surface px-2 py-1 md:hidden">
             <button
               type="button"
