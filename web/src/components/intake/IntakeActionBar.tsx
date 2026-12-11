@@ -78,7 +78,7 @@ export function IntakeActionBar({
               aria-label={`Lainnya: tandai duplikat atau tunda ${item.key}`}
               className={cn(
                 "inline-flex shrink-0 items-center justify-center rounded-control border border-border bg-surface transition-colors duration-150 ease-out hover:bg-bg disabled:opacity-50",
-                placement === "top" ? "min-h-11 gap-1 px-3 text-sm font-semibold text-text md:min-h-9" : "size-11 text-muted hover:text-text md:size-9",
+                placement === "top" ? "min-h-11 gap-1 px-3 text-base font-semibold text-text md:min-h-9" : "size-11 text-muted hover:text-text md:size-9",
               )}
             >
               {placement === "top" ? (
