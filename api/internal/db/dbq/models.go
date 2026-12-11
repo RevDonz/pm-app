@@ -5,6 +5,8 @@
 package dbq
 
 import (
+	"net/netip"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -18,6 +20,30 @@ type Activity struct {
 	Kind        string             `json:"kind"`
 	Data        []byte             `json:"data"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+}
+
+type ApiToken struct {
+	ID            uuid.UUID          `json:"id"`
+	UserID        uuid.UUID          `json:"user_id"`
+	Name          string             `json:"name"`
+	TokenHash     []byte             `json:"token_hash"`
+	TokenPrefix   string             `json:"token_prefix"`
+	PwFingerprint []byte             `json:"pw_fingerprint"`
+	Scope         string             `json:"scope"`
+	AllProjects   bool               `json:"all_projects"`
+	ExpiresAt     pgtype.Timestamptz `json:"expires_at"`
+	LastUsedAt    pgtype.Timestamptz `json:"last_used_at"`
+	LastUsedIp    *netip.Addr        `json:"last_used_ip"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	CreatedIp     *netip.Addr        `json:"created_ip"`
+	RevokedAt     pgtype.Timestamptz `json:"revoked_at"`
+	RevokedBy     *uuid.UUID         `json:"revoked_by"`
+	RevokeReason  *string            `json:"revoke_reason"`
+}
+
+type ApiTokenProject struct {
+	TokenID   uuid.UUID `json:"token_id"`
+	ProjectID uuid.UUID `json:"project_id"`
 }
 
 type Attachment struct {

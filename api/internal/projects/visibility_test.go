@@ -5,11 +5,14 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/testutil"
+	"pmapp/internal/token"
 )
 
 type visFixture struct {
@@ -274,4 +277,74 @@ func TestListArchivedViewableProjectsFollowsFixture(t *testing.T) {
 			assert.Equal(t, f.Expect(u, p), got[p], "project %s user %s", p, u)
 		}
 	}
+}
+
+// projectSet runs a one-column uuid query and returns its rows as a set.
+func projectSet(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) map[uuid.UUID]bool {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), sql, args...)
+	require.NoError(t, err)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	require.NoError(t, err)
+	set := map[uuid.UUID]bool{}
+	for _, id := range ids {
+		require.False(t, set[id], "project %s listed twice", id)
+		set[id] = true
+	}
+	return set
+}
+
+func TestPrincipalProjectIDsEqualsVisibleForSession(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := testutil.NewVisFixture(t, pool)
+	// a token of another user must not change what a session (NULL token) sees
+	testutil.InsertAPIToken(t, pool, f.Member, testutil.TokenOpts{ProjectIDs: []uuid.UUID{f.Private}})
+	for _, u := range f.Users() {
+		principal := projectSet(t, pool, `SELECT project_id FROM pm_principal_project_ids($1, NULL)`, u)
+		visible := projectSet(t, pool, `SELECT project_id FROM pm_visible_project_ids($1)`, u)
+		assert.Equal(t, visible, principal, "user %s", u)
+	}
+}
+
+func TestPrincipalProjectIDsHonoursTokenProjects(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := testutil.NewVisFixture(t, pool)
+	ctx := context.Background()
+	tokenID := func(raw string) uuid.UUID {
+		var id uuid.UUID
+		require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM api_tokens WHERE token_hash = $1`, token.Hash(raw)).Scan(&id))
+		return id
+	}
+	principal := func(u, tok uuid.UUID) map[uuid.UUID]bool {
+		return projectSet(t, pool, `SELECT project_id FROM pm_principal_project_ids($1, $2)`, u, tok)
+	}
+
+	// Member token limited to Private → only Private.
+	priv := tokenID(testutil.InsertAPIToken(t, pool, f.Member, testutil.TokenOpts{ProjectIDs: []uuid.UUID{f.Private}}))
+	assert.Equal(t, map[uuid.UUID]bool{f.Private: true}, principal(f.Member, priv))
+
+	// A token never widens visibility: NonMember's token naming Private sees nothing.
+	wide := tokenID(testutil.InsertAPIToken(t, pool, f.NonMember, testutil.TokenOpts{ProjectIDs: []uuid.UUID{f.Private, f.Flipped}}))
+	assert.Empty(t, principal(f.NonMember, wide))
+
+	// all_projects → exactly what the owner may see.
+	for _, u := range f.Users() {
+		all := tokenID(testutil.InsertAPIToken(t, pool, u, testutil.TokenOpts{}))
+		want := map[uuid.UUID]bool{}
+		for _, p := range f.Projects() {
+			if f.Expect(u, p) {
+				want[p] = true
+			}
+		}
+		assert.Equal(t, want, principal(u, all), "all-projects token of user %s", u)
+	}
+
+	// A per-project token whose project rows are gone reads nothing (never "all").
+	gone := tokenID(testutil.InsertAPIToken(t, pool, f.AdminMember, testutil.TokenOpts{ProjectIDs: []uuid.UUID{f.Private}}))
+	_, err := pool.Exec(ctx, `DELETE FROM api_token_projects WHERE token_id = $1`, gone)
+	require.NoError(t, err)
+	assert.Empty(t, principal(f.AdminMember, gone))
+
+	// An unknown token id sees nothing.
+	assert.Empty(t, principal(f.AdminMember, uuid.Must(uuid.NewV7())))
 }

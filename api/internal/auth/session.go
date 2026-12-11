@@ -23,6 +23,32 @@ const (
 // ErrUnauthenticated means the token is unknown, expired, revoked, or its user is deactivated.
 var ErrUnauthenticated = errors.New("auth: unauthenticated")
 
+// Personal API token errors (spec §5.8.2). ErrTokenInvalid covers a malformed
+// value, a bad checksum, an unknown or revoked token, a deactivated owner and a
+// password changed since the token was made (401 invalid_token); ErrTokenExpired
+// is a live token past expires_at (401 token_expired).
+var (
+	ErrTokenInvalid = errors.New("auth: invalid api token")
+	ErrTokenExpired = errors.New("auth: api token expired")
+)
+
+// API token scopes; write includes read.
+const (
+	ScopeRead  = "read"
+	ScopeWrite = "write"
+)
+
+// TokenGrant is what a personal API token allows, attached to the principal of
+// a token request. ProjectIDs is empty when AllProjects; a per-project token
+// whose projects are all gone has AllProjects false and no ProjectIDs, and
+// reads nothing.
+type TokenGrant struct {
+	ID          uuid.UUID
+	Scope       string
+	AllProjects bool
+	ProjectIDs  []uuid.UUID
+}
+
 // User is the authenticated principal, also the JSON shape returned by login and /api/me.
 type User struct {
 	ID                 uuid.UUID `json:"id"`
@@ -34,6 +60,9 @@ type User struct {
 	Theme              string    `json:"theme"`
 	EmailNotifications bool      `json:"email_notifications"` // legacy, kept one release; = len(EmailNotifyKinds) > 0
 	EmailNotifyKinds   []string  `json:"email_notify_kinds"`  // never nil
+	// Token is set only for a request authenticated by a personal API token
+	// (Role is then always "member", G80); nil for a session. Never serialised.
+	Token *TokenGrant `json:"-"`
 }
 
 // nonNil makes a nil slice encode as [] rather than null.
