@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -45,13 +46,16 @@ type project struct {
 
 // newEnv starts a server on a fresh DB, logs in an admin and creates a public
 // project with the given key.
-func newEnv(t *testing.T, key string) *env {
+func newEnv(t *testing.T, key string) *env { return newEnvAt(t, key, nil) }
+
+// newEnvAt is newEnv with the clock the snooze date is validated against.
+func newEnvAt(t *testing.T, key string, now func() time.Time) *env {
 	t.Helper()
 	pool := testutil.NewTestDB(t)
 	e := &env{t: t, pool: pool}
 	e.wf = workflow.New(mail.NewRenderer("pm-app", baseURL), baseURL, nil)
 	e.h = server.New(server.Deps{
-		Pool: pool, BaseURL: baseURL, Workflow: e.wf,
+		Pool: pool, BaseURL: baseURL, Workflow: e.wf, Now: now,
 		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
 	})
 	e.uid = e.user("a@x.test", "Admin", "admin")

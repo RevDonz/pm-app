@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/netip"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -44,6 +45,7 @@ type Deps struct {
 	ItemHooks           items.Hooks          // nil funcs are skipped; main wires notify. A nil OnRequesterEmailChanged gets Workflow's hook.
 	Workflow            *workflow.Service    // nil: built from Mail, BaseURL and Dispatcher; main passes its single instance
 	Notify              *notify.Service      // nil: built from Mail, BaseURL and Hub; main passes its single instance
+	Now                 func() time.Time     // nil: time.Now; tests set the clock the snooze date is validated against
 }
 
 func New(deps Deps) http.Handler {
@@ -86,11 +88,15 @@ func New(deps Deps) http.Handler {
 		hooks.OnRequesterEmailChanged = wf.OnRequesterEmailChanged
 	}
 	itemsH := items.NewHandlers(deps.Pool, sessions, deps.Dispatcher, hooks).WithCommentLoader(comments.ListAny)
-	commentsH := comments.NewHandlers(deps.Pool, sessions, comments.NewService(notifySvc, wf), deps.Dispatcher)
+	commentsSvc := comments.NewService(notifySvc, wf)
+	commentsH := comments.NewHandlers(deps.Pool, sessions, commentsSvc, deps.Dispatcher)
 	notifyH := notify.NewHandlers(deps.Pool, sessions)
 	archiveH := archive.NewHandlers(deps.Pool, sessions, deps.Dispatcher)
 	workflowH := workflow.NewHandlers(deps.Pool, sessions, wf)
-	intakeH := intake.NewHandlers(deps.Pool, sessions, wf, deps.Dispatcher)
+	intakeH := intake.NewHandlers(deps.Pool, sessions, wf, commentsSvc, deps.Dispatcher)
+	if deps.Now != nil {
+		intakeH.WithClock(deps.Now)
+	}
 	requesterH := requester.NewHandlers(deps.Pool, requester.NewService(wf, notifySvc, renderer.AppName()), deps.Dispatcher, deps.TrustedProxies)
 	if deps.Hub != nil {
 		// Outside /api: the handler checks Origin itself, before the upgrade.

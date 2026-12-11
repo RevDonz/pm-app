@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"pmapp/internal/events"
+	"pmapp/internal/intake"
 	"pmapp/internal/mail"
 	"pmapp/internal/workflow"
 )
@@ -39,13 +40,23 @@ const (
 	lockExpire          int64 = 0x706d_0001
 	lockPrune           int64 = 0x706d_0002
 	lockAutoArchive     int64 = 0x706d_0003 // reserved: registered in DefaultJobs by its task
-	lockUnsnooze        int64 = 0x706d_0004 // reserved: registered in DefaultJobs by its task
+	lockUnsnooze        int64 = 0x706d_0004
 	lockAttachmentSweep int64 = 0x706d_0005 // reserved: registered in DefaultJobs by its task
 )
 
-// DefaultJobs is the production schedule: auto-close every minute, event and
-// sent-email pruning every 6 hours. prune nil means events.Prune.
-func DefaultJobs(pool *pgxpool.Pool, wf *workflow.Service, prune PruneFunc) []Job {
+// Deps are what the jobs need.
+type Deps struct {
+	Pool     *pgxpool.Pool
+	Workflow *workflow.Service
+	// Prune deletes old events; nil means events.Prune.
+	Prune PruneFunc
+}
+
+// DefaultJobs is the production schedule: auto-close every minute, unsnooze
+// intake requests every 10 minutes, event and sent-email pruning every 6
+// hours.
+func DefaultJobs(d Deps) []Job {
+	pool, wf, prune := d.Pool, d.Workflow, d.Prune
 	if prune == nil {
 		prune = events.Prune
 	}
@@ -80,6 +91,13 @@ func DefaultJobs(pool *pgxpool.Pool, wf *workflow.Service, prune PruneFunc) []Jo
 				return fmt.Errorf("redact failed emails: %w", err)
 			}
 			return nil
+		}},
+		{Name: "unsnooze-intake", LockID: lockUnsnooze, Interval: 10 * time.Minute, Run: func(ctx context.Context) error {
+			n, err := intake.Unsnooze(ctx, pool, wf, time.Now())
+			if n > 0 {
+				slog.Info("jobs: snoozed intake requests reopened", "count", n)
+			}
+			return err
 		}},
 	}
 }

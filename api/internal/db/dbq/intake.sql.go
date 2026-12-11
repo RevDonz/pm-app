@@ -12,6 +12,143 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const listDeclinedIntake = `-- name: ListDeclinedIntake :many
+SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
+       status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
+       archived_at, unarchived_at, intake_state, intake_snoozed_until
+FROM work_items
+WHERE project_id = $1 AND deleted_at IS NULL AND intake_state = 'declined'
+  AND ($2::timestamptz IS NULL
+       OR (updated_at, id) < ($2::timestamptz, $3::uuid))
+ORDER BY updated_at DESC, id DESC
+LIMIT $4
+`
+
+type ListDeclinedIntakeParams struct {
+	ProjectID uuid.UUID          `json:"project_id"`
+	CursorAt  pgtype.Timestamptz `json:"cursor_at"`
+	CursorID  *uuid.UUID         `json:"cursor_id"`
+	Lim       int32              `json:"lim"`
+}
+
+type ListDeclinedIntakeRow struct {
+	ID                 uuid.UUID          `json:"id"`
+	ProjectID          uuid.UUID          `json:"project_id"`
+	Number             int32              `json:"number"`
+	Type               string             `json:"type"`
+	Title              string             `json:"title"`
+	HasDescription     bool               `json:"has_description"`
+	DescriptionRev     int32              `json:"description_rev"`
+	StatusID           uuid.UUID          `json:"status_id"`
+	Priority           string             `json:"priority"`
+	SortKey            string             `json:"sort_key"`
+	DueDate            pgtype.Date        `json:"due_date"`
+	CreatedBy          uuid.UUID          `json:"created_by"`
+	RequesterName      *string            `json:"requester_name"`
+	RequesterEmail     *string            `json:"requester_email"`
+	CompletionNote     *string            `json:"completion_note"`
+	BugSeverity        *string            `json:"bug_severity"`
+	BugAppVersion      *string            `json:"bug_app_version"`
+	BugEnvironment     *string            `json:"bug_environment"`
+	BugSteps           *string            `json:"bug_steps"`
+	Version            int64              `json:"version"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	ArchivedAt         pgtype.Timestamptz `json:"archived_at"`
+	UnarchivedAt       pgtype.Timestamptz `json:"unarchived_at"`
+	IntakeState        *string            `json:"intake_state"`
+	IntakeSnoozedUntil pgtype.Date        `json:"intake_snoozed_until"`
+}
+
+// One page of the "Ditolak" tab, keyset on (updated_at, id) descending. The
+// lean column list of items.Row. The caller checked the project is visible.
+func (q *Queries) ListDeclinedIntake(ctx context.Context, arg ListDeclinedIntakeParams) ([]ListDeclinedIntakeRow, error) {
+	rows, err := q.db.Query(ctx, listDeclinedIntake,
+		arg.ProjectID,
+		arg.CursorAt,
+		arg.CursorID,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDeclinedIntakeRow
+	for rows.Next() {
+		var i ListDeclinedIntakeRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Number,
+			&i.Type,
+			&i.Title,
+			&i.HasDescription,
+			&i.DescriptionRev,
+			&i.StatusID,
+			&i.Priority,
+			&i.SortKey,
+			&i.DueDate,
+			&i.CreatedBy,
+			&i.RequesterName,
+			&i.RequesterEmail,
+			&i.CompletionNote,
+			&i.BugSeverity,
+			&i.BugAppVersion,
+			&i.BugEnvironment,
+			&i.BugSteps,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ArchivedAt,
+			&i.UnarchivedAt,
+			&i.IntakeState,
+			&i.IntakeSnoozedUntil,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDueSnoozedIntake = `-- name: ListDueSnoozedIntake :many
+SELECT id FROM work_items
+WHERE deleted_at IS NULL AND intake_state = 'snoozed' AND intake_snoozed_until <= $1::date
+ORDER BY intake_snoozed_until, id
+LIMIT $2
+`
+
+type ListDueSnoozedIntakeParams struct {
+	Today pgtype.Date `json:"today"`
+	Lim   int32       `json:"lim"`
+}
+
+// Snoozed requests whose WIB date has come (today computed in Go), read
+// without locks: the unsnooze job re-checks each under the item lock.
+func (q *Queries) ListDueSnoozedIntake(ctx context.Context, arg ListDueSnoozedIntakeParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listDueSnoozedIntake, arg.Today, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProjectIntake = `-- name: ListProjectIntake :many
 
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
@@ -117,6 +254,60 @@ WHERE id = $1 AND deleted_at IS NULL AND intake_state IN ('pending', 'snoozed')
 // nothing (0 rows) instead of accepting twice.
 func (q *Queries) SetIntakeAccepted(ctx context.Context, id uuid.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, setIntakeAccepted, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setIntakeDeclined = `-- name: SetIntakeDeclined :execrows
+UPDATE work_items SET intake_state = 'declined', intake_snoozed_until = NULL, updated_at = now()
+WHERE id = $1 AND deleted_at IS NULL AND intake_state IN ('pending', 'snoozed')
+`
+
+// Decline keeps the request off the board for good (until reopened). The
+// version is not bumped here: workflow.DeclineIntake bumps it exactly once
+// (through the status move to cancelled). The guard makes a misuse change
+// nothing (0 rows).
+func (q *Queries) SetIntakeDeclined(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, setIntakeDeclined, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setIntakePending = `-- name: SetIntakePending :execrows
+UPDATE work_items SET intake_state = 'pending', intake_snoozed_until = NULL, updated_at = now()
+WHERE id = $1 AND deleted_at IS NULL AND intake_state IN ('declined', 'snoozed')
+`
+
+// Reopen a declined or snoozed request. The version is not bumped here:
+// workflow.ReopenIntake bumps it exactly once (status move, or
+// BumpItemVersion for a snoozed request that keeps its status).
+func (q *Queries) SetIntakePending(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, setIntakePending, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setIntakeSnoozed = `-- name: SetIntakeSnoozed :execrows
+UPDATE work_items SET intake_state = 'snoozed', intake_snoozed_until = $1::date,
+    version = version + 1, updated_at = now()
+WHERE id = $2 AND deleted_at IS NULL AND intake_state IN ('pending', 'snoozed')
+`
+
+type SetIntakeSnoozedParams struct {
+	Until pgtype.Date `json:"until"`
+	ID    uuid.UUID   `json:"id"`
+}
+
+// Snooze (or re-snooze) a pending or snoozed request until a WIB date that
+// the caller computed in Go. Bumps the version itself: no status moves.
+func (q *Queries) SetIntakeSnoozed(ctx context.Context, arg SetIntakeSnoozedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setIntakeSnoozed, arg.Until, arg.ID)
 	if err != nil {
 		return 0, err
 	}

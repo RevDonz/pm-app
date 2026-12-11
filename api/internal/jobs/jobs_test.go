@@ -313,8 +313,8 @@ func TestDefaultJobsPruneCutoffIs30Days(t *testing.T) {
 		cutoff.Store(olderThan)
 		return 0, nil
 	}
-	js := jobs.DefaultJobs(e.pool, e.wf, prune)
-	require.Len(t, js, 2)
+	js := jobs.DefaultJobs(jobs.Deps{Pool: e.pool, Workflow: e.wf, Prune: prune})
+	require.Len(t, js, 3)
 	require.Equal(t, time.Minute, js[0].Interval)
 	require.Equal(t, 6*time.Hour, js[1].Interval)
 	require.NotEqual(t, js[0].LockID, js[1].LockID)
@@ -381,7 +381,7 @@ func TestPruneJobDeletesOldSentEmails(t *testing.T) {
 	require.NoError(t, err)
 
 	noop := func(context.Context, *pgxpool.Pool, time.Time) (int64, error) { return 0, nil }
-	require.NoError(t, jobs.DefaultJobs(e.pool, e.wf, noop)[1].Run(context.Background()))
+	require.NoError(t, jobs.DefaultJobs(jobs.Deps{Pool: e.pool, Workflow: e.wf, Prune: noop})[1].Run(context.Background()))
 
 	require.Equal(t, 0, e.count(`SELECT count(*) FROM email_outbox WHERE dedupe_key IN ('older', 'invite-old')`))
 	require.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE dedupe_key = 'invite-new'`))
@@ -398,11 +398,25 @@ func TestPruneJobRedactsOldFailedEmails(t *testing.T) {
 		       (gen_random_uuid(), 'invite', 'd@x.test', 'q-old', 's', 'h', 't', 'queued', NULL, now() - interval '31 days')`)
 	require.NoError(t, err)
 	noop := func(context.Context, *pgxpool.Pool, time.Time) (int64, error) { return 0, nil }
-	require.NoError(t, jobs.DefaultJobs(e.pool, e.wf, noop)[1].Run(context.Background()))
+	require.NoError(t, jobs.DefaultJobs(jobs.Deps{Pool: e.pool, Workflow: e.wf, Prune: noop})[1].Run(context.Background()))
 
 	red := `html = $1 AND text = $1`
 	require.Equal(t, 2, e.count(`SELECT count(*) FROM email_outbox WHERE dedupe_key IN ('f-old','f-cancel') AND `+red, mail.RedactedBody))
 	require.Equal(t, 0, e.count(`SELECT count(*) FROM email_outbox WHERE dedupe_key IN ('f-new','q-old') AND `+red, mail.RedactedBody))
 	require.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE dedupe_key='f-old' AND last_error='smtp down'`))
 	require.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE dedupe_key='f-cancel' AND last_error='dibatalkan: penerima nonaktif'`))
+}
+
+func TestDefaultJobsRegisterUnsnooze(t *testing.T) {
+	e := newEnv(t)
+	var found []jobs.Job
+	for _, j := range jobs.DefaultJobs(jobs.Deps{Pool: e.pool, Workflow: e.wf}) {
+		if j.Name == "unsnooze-intake" {
+			found = append(found, j)
+		}
+	}
+	require.Len(t, found, 1)
+	require.Equal(t, int64(0x706d_0004), found[0].LockID)
+	require.Equal(t, 10*time.Minute, found[0].Interval)
+	require.NoError(t, found[0].Run(context.Background()), "runs with nothing to do")
 }
