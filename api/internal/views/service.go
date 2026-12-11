@@ -17,6 +17,12 @@
 // them is that the owner can still view the project (the archived project
 // stays viewable).
 //
+// A member removed from a private project keeps their personal views stored
+// (unreachable, 404); they come back, and count toward the limit, if the
+// member is added again. owner_user_id is ON DELETE CASCADE for both scopes,
+// so deleting a user would also delete the shared views they created; users
+// are only ever deactivated today, which keeps them.
+//
 // scope never changes ("Bagikan" makes a shared copy). The stored filter is
 // always json.Marshal of filter.Parse's result (canonical, ruling F33),
 // never the request body.
@@ -28,6 +34,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -50,12 +57,21 @@ const (
 	ScopeShared   = "shared"
 )
 
+// sortKeys are the List columns a view may sort by: the web's ListSortKey
+// (web/src/components/list/ListView.tsx: key, title, status, priority,
+// assignees, due) plus the Fase 2 List fields. A new sortable column needs
+// its key here first.
+var sortKeys = []string{"key", "title", "status", "priority", "assignees", "due", "start", "estimate", "created_at", "updated_at"}
+
 const (
 	// MaxViews is the limit of personal views per user per project and of
 	// shared views per project.
-	MaxViews   = 50
-	maxName    = 60
-	maxSortKey = 40
+	MaxViews = 50
+	maxName  = 60
+	// maxFilterBytes caps the stored (canonical) filter: shared views are
+	// in every snapshot (ruling F3), and Parse's per-field caps alone allow
+	// about 20 KB.
+	maxFilterBytes = 8 << 10
 )
 
 // lockPersonalViews is the class id (int4) of the two-key advisory lock
@@ -153,8 +169,8 @@ func checkLayout(s string) *httpx.Error {
 	return nil
 }
 
-// parseSort reads a sort value: nil for JSON null; {"key": 1–40
-// characters, "dir": asc|desc} else 422 invalid_view_sort. A key inside other
+// parseSort reads a sort value: nil for JSON null; {"key": one of sortKeys,
+// "dir": asc|desc} else 422 invalid_view_sort. A key inside other
 // than exactly "key" or "dir" is 400 invalid_json, like every unknown request
 // field. It returns the canonical JSON to store.
 func parseSort(raw json.RawMessage) ([]byte, *httpx.Error) {
@@ -167,14 +183,14 @@ func parseSort(raw json.RawMessage) ([]byte, *httpx.Error) {
 	}
 	for k := range m {
 		if k != "key" && k != "dir" {
-			return nil, &httpx.Error{Status: http.StatusBadRequest, Code: "invalid_json", Message: "Format JSON tidak valid"}
+			return nil, httpx.ErrInvalidJSON()
 		}
 	}
 	var s Sort
 	if json.Unmarshal(m["key"], &s.Key) != nil || json.Unmarshal(m["dir"], &s.Dir) != nil {
 		return nil, errSort()
 	}
-	if n := utf8.RuneCountInString(s.Key); n < 1 || n > maxSortKey || (s.Dir != "asc" && s.Dir != "desc") {
+	if !slices.Contains(sortKeys, s.Key) || (s.Dir != "asc" && s.Dir != "desc") {
 		return nil, errSort()
 	}
 	b, err := json.Marshal(s)
@@ -185,14 +201,15 @@ func parseSort(raw json.RawMessage) ([]byte, *httpx.Error) {
 }
 
 // parseFilter is filter.Parse answering 422 invalid_filter, returning the
-// spec and its canonical JSON (what is stored).
+// spec and its canonical JSON (what is stored), which may be at most
+// maxFilterBytes.
 func parseFilter(raw json.RawMessage) (filter.Spec, []byte, *httpx.Error) {
 	s, err := filter.Parse(raw)
 	if err != nil {
 		return filter.Spec{}, nil, filter.ErrInvalidFilter()
 	}
 	b, err := json.Marshal(s)
-	if err != nil {
+	if err != nil || len(b) > maxFilterBytes {
 		return filter.Spec{}, nil, filter.ErrInvalidFilter()
 	}
 	return s, b, nil

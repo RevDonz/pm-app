@@ -20,6 +20,7 @@ import (
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/events"
+	"pmapp/internal/filter"
 	"pmapp/internal/server"
 	"pmapp/internal/testutil"
 )
@@ -243,13 +244,13 @@ func TestCreatePersonalViewNoProjectEvent(t *testing.T) {
 	assert.Empty(t, e.personal(e.pid, e.adm), "admins neither")
 
 	// Patch and delete publish to the owner only, still without project events.
-	rec := e.do("PATCH", "/api/views/"+v.ID.String(), `{"name":"Bug lama","layout":"list","sort":{"key":"due_date","dir":"asc"}}`, bobC)
+	rec := e.do("PATCH", "/api/views/"+v.ID.String(), `{"name":"Bug lama","layout":"list","sort":{"key":"due","dir":"asc"}}`, bobC)
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	var out struct{ View viewDTO }
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
 	assert.Equal(t, "Bug lama", out.View.Name)
 	assert.Equal(t, "list", out.View.Layout)
-	assert.JSONEq(t, `{"key":"due_date","dir":"asc"}`, string(out.View.Sort))
+	assert.JSONEq(t, `{"key":"due","dir":"asc"}`, string(out.View.Sort))
 	assert.Equal(t, int64(2), out.View.Version)
 	rec = e.do("DELETE", "/api/views/"+v.ID.String(), "", bobC)
 	require.Equal(t, 204, rec.Code, rec.Body.String())
@@ -259,6 +260,7 @@ func TestCreatePersonalViewNoProjectEvent(t *testing.T) {
 	for _, f := range fs {
 		assert.Equal(t, bob, f.user)
 	}
+	assert.Equal(t, 1, fs[1].committed, "the patch frame is sent after commit (the row still exists)")
 	assert.Equal(t, 0, fs[2].committed, "the delete frame is sent after the delete committed")
 }
 
@@ -399,6 +401,10 @@ func TestViewNameUniqueness(t *testing.T) {
 	assert.Equal(t, apiErr{"view_name_taken", "Nama tampilan sudah dipakai."}, errOf(t, rec))
 	other := e.project("OTH", false)
 	e.mustCreate(other, e.adm, "Bug saya", "shared")
+	sv := e.mustCreate(e.pid, carolC, "Tim lain", "shared")
+	rec = e.do("PATCH", "/api/views/"+sv.ID.String(), `{"name":"bug SAYA"}`, bobC)
+	require.Equal(t, 409, rec.Code, rec.Body.String())
+	assert.Equal(t, apiErr{"view_name_taken", "Nama tampilan sudah dipakai."}, errOf(t, rec))
 
 	// Renaming into a taken name is refused too; renaming to itself is fine.
 	v := e.mustCreate(e.pid, bobC, "Lain", "personal")
@@ -513,6 +519,12 @@ func TestViewFilterValidated(t *testing.T) {
 	rec = e.do("PATCH", "/api/views/"+v.ID.String(), `{"filter":{"v":1,"filters":{"label_ids":["`+own.String()+`"]}}}`, bobC)
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 
+	// Every sort key the List offers is accepted.
+	for i, k := range []string{"key", "title", "status", "priority", "assignees", "due", "start", "estimate", "created_at", "updated_at"} {
+		rec = e.createView(e.pid, bobC, fmt.Sprintf(`{"name":"Urut %d","scope":"personal","filter":%s,"layout":"list","sort":{"key":%q,"dir":"desc"}}`, i, emptyFilter, k))
+		require.Equal(t, 201, rec.Code, "%s: %s", k, rec.Body.String())
+	}
+
 	// Layout and sort.
 	for _, b := range []string{
 		`{"name":"F","scope":"personal","filter":` + emptyFilter + `,"layout":"table"}`,
@@ -522,7 +534,8 @@ func TestViewFilterValidated(t *testing.T) {
 		require.Equal(t, 422, rec.Code, rec.Body.String())
 		assert.Equal(t, "invalid_view_layout", errOf(t, rec).Code)
 	}
-	for _, s := range []string{`{"key":"","dir":"asc"}`, `{"key":"` + strings.Repeat("k", 41) + `","dir":"asc"}`, `{"key":"due","dir":"up"}`, `{"key":"due"}`, `"due"`} {
+	for _, s := range []string{`{"key":"","dir":"asc"}`, `{"key":"` + strings.Repeat("k", 41) + `","dir":"asc"}`, `{"key":"due","dir":"up"}`, `{"key":"due"}`, `"due"`,
+		`{"key":"due_date","dir":"asc"}`, `{"key":"description","dir":"asc"}`, `{"key":"Due","dir":"asc"}`} {
 		rec = e.createView(e.pid, bobC, `{"name":"S","scope":"personal","filter":`+emptyFilter+`,"layout":"list","sort":`+s+`}`)
 		require.Equal(t, 422, rec.Code, "%s: %s", s, rec.Body.String())
 		assert.Equal(t, "invalid_view_sort", errOf(t, rec).Code, s)
@@ -532,7 +545,7 @@ func TestViewFilterValidated(t *testing.T) {
 	rec = e.createView(e.pid, bobC, `{"name":"S","scope":"team","filter":`+emptyFilter+`,"layout":"list"}`)
 	require.Equal(t, 422, rec.Code, rec.Body.String())
 	assert.Equal(t, "invalid_view_scope", errOf(t, rec).Code)
-	rec = e.createView(e.pid, bobC, `{"name":"S","scope":"personal","filter":`+emptyFilter+`,"layout":"list","sort":{"key":"due_date","dir":"desc"}}`)
+	rec = e.createView(e.pid, bobC, `{"name":"S","scope":"personal","filter":`+emptyFilter+`,"layout":"list","sort":{"key":"due","dir":"desc"}}`)
 	require.Equal(t, 201, rec.Code, rec.Body.String())
 	var out struct{ View viewDTO }
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
@@ -544,6 +557,71 @@ func TestViewFilterValidated(t *testing.T) {
 	rec = e.do("PATCH", "/api/views/"+out.View.ID.String(), `{"filter":null}`, bobC)
 	require.Equal(t, 422, rec.Code, rec.Body.String())
 	assert.Equal(t, "invalid_filter", errOf(t, rec).Code)
+}
+
+// TestViewFilterSizeCap: the stored (canonical) filter is at most 8 KB, so
+// shared views cannot inflate the snapshot. Special words pass Validate, so
+// the 422 here is the size cap alone.
+func TestViewFilterSizeCap(t *testing.T) {
+	e := newEnv(t)
+	_, bobC := e.member("bob@x.test", e.pid)
+	words := func(n int, w string) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = w
+		}
+		return out
+	}
+	spec := func(categories int) string {
+		b, _ := json.Marshal(map[string]any{"v": 1, "filters": map[string]any{
+			"assignee_ids": words(100, "none"), "cycle_ids": words(100, "current"), "module_ids": words(100, "none"),
+			"type": words(100, "feature"), "priority": words(100, "medium"), "intake_states": words(100, "declined"),
+			"categories": words(categories, "awaiting_confirmation"), "q": strings.Repeat("q", 200),
+			"due": map[string]string{"from": "2026-12-01", "to": "2026-12-31"}, "start": map[string]string{"from": "2026-12-01", "to": "2026-12-31"},
+			"requester": "without",
+		}})
+		s, err := filter.Parse(b)
+		require.NoError(t, err)
+		canon, _ := json.Marshal(s)
+		t.Logf("categories %d: canonical filter %d bytes", categories, len(canon))
+		if categories == 100 {
+			require.Greater(t, len(canon), 8192)
+		}
+		return string(b)
+	}
+	big, small := spec(100), spec(30)
+	for _, scope := range []string{"personal", "shared"} {
+		rec := e.createView(e.pid, bobC, `{"name":"Besar","scope":"`+scope+`","filter":`+big+`,"layout":"board"}`)
+		require.Equal(t, 422, rec.Code, rec.Body.String())
+		assert.Equal(t, apiErr{"invalid_filter", "Filter tidak valid."}, errOf(t, rec))
+		rec = e.createView(e.pid, bobC, `{"name":"Kecil `+scope+`","scope":"`+scope+`","filter":`+small+`,"layout":"board"}`)
+		require.Equal(t, 201, rec.Code, rec.Body.String())
+	}
+	v := e.mustCreate(e.pid, bobC, "Ubah", "personal")
+	rec := e.do("PATCH", "/api/views/"+v.ID.String(), `{"filter":`+big+`}`, bobC)
+	require.Equal(t, 422, rec.Code, rec.Body.String())
+	assert.Equal(t, "invalid_filter", errOf(t, rec).Code)
+}
+
+// TestSharedViewHiddenProject: a shared view of a private project answers
+// a non-member exactly like an unknown view.
+func TestSharedViewHiddenProject(t *testing.T) {
+	e := newEnv(t)
+	priv := e.project("PRIV", true)
+	_, bobC := e.member("bob@x.test", priv)
+	_, outsiderC := e.member("out@x.test", e.pid)
+	v := e.mustCreate(priv, bobC, "Rahasia", "shared")
+	for _, m := range []struct{ method, body string }{{"PATCH", `{"name":"Intip"}`}, {"DELETE", ""}} {
+		rec := e.do(m.method, "/api/views/"+v.ID.String(), m.body, outsiderC)
+		require.Equal(t, 404, rec.Code, rec.Body.String())
+		assert.Equal(t, apiErr{"view_not_found", "Tampilan tidak ditemukan."}, errOf(t, rec), m.method)
+	}
+	// A filter naming the private project's ids is not even validated.
+	rec := e.do("PATCH", "/api/views/"+v.ID.String(), `{"filter":{"v":1,"filters":{"label_ids":["`+uuid.Must(uuid.NewV7()).String()+`"]}}}`, outsiderC)
+	require.Equal(t, 404, rec.Code, rec.Body.String())
+	assert.Equal(t, "view_not_found", errOf(t, rec).Code)
+	got := e.viewEvents(priv)
+	require.Len(t, got, 1, "only the create")
 }
 
 func TestScopeIsImmutable(t *testing.T) {

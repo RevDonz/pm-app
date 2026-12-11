@@ -146,22 +146,10 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 // patchReq has no scope or owner: they never change, and an unknown field is
 // 400 invalid_json.
 type patchReq struct {
-	Name   *string `json:"name"`
-	Filter optRaw  `json:"filter"` // null is an invalid filter
-	Layout *string `json:"layout"`
-	Sort   optRaw  `json:"sort"` // absent: keep; null: clear
-}
-
-// optRaw is a JSON value that remembers whether its key was present,
-// null included (a json.RawMessage field reads null as absent).
-type optRaw struct {
-	set bool
-	raw json.RawMessage
-}
-
-func (o *optRaw) UnmarshalJSON(b []byte) error {
-	o.set, o.raw = true, append(json.RawMessage(nil), b...)
-	return nil
+	Name   *string         `json:"name"`
+	Filter json.RawMessage `json:"filter"` // absent: nil; an explicit null arrives as "null" (invalid filter)
+	Layout *string         `json:"layout"`
+	Sort   json.RawMessage `json:"sort"` // absent: keep; null: clear
 }
 
 func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
@@ -197,15 +185,15 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 		}
 		p.Layout = req.Layout
 	}
-	if req.Sort.set {
+	if req.Sort != nil {
 		p.SetSort = true
-		if p.Sort, e = parseSort(req.Sort.raw); e != nil {
+		if p.Sort, e = parseSort(req.Sort); e != nil {
 			httpx.WriteError(w, e)
 			return
 		}
 	}
-	if req.Filter.set {
-		s, b, e := parseFilter(req.Filter.raw)
+	if req.Filter != nil {
+		s, b, e := parseFilter(req.Filter)
 		if e != nil {
 			httpx.WriteError(w, e)
 			return

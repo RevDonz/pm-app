@@ -39,7 +39,13 @@ func DecodeJSON(r *http.Request, dst any) *Error {
 		if errors.As(err, &tooBig) {
 			return &Error{Status: http.StatusRequestEntityTooLarge, Code: "payload_too_large", Message: "Permintaan terlalu besar"}
 		}
-		return &Error{Status: http.StatusBadRequest, Code: "invalid_json", Message: "Format JSON tidak valid"}
+		return ErrInvalidJSON()
 	}
 	return nil
+}
+
+// ErrInvalidJSON is 400 invalid_json: a body that is not valid JSON or has
+// a field the endpoint does not know.
+func ErrInvalidJSON() *Error {
+	return &Error{Status: http.StatusBadRequest, Code: "invalid_json", Message: "Format JSON tidak valid"}
 }
