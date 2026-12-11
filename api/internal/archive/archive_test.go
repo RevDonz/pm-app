@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"pmapp/internal/archive"
 	"pmapp/internal/events"
 	"pmapp/internal/items"
 	"pmapp/internal/jobs"
@@ -689,4 +690,27 @@ func TestArchivedListRejectsInvalidQuery(t *testing.T) {
 	}
 	code, _, body := e.archived("ok", "")
 	assert.Equal(t, 200, code, string(body))
+}
+
+// AppSec L5: "Arsipkan semua di kolom ini" archives at most 1000 items in one
+// request; a bigger column is refused whole (422 too_many) before any row is
+// locked, and at the cap it goes through.
+func TestArchiveClosedColumnCap(t *testing.T) {
+	e := newEnv(t, "BIL")
+	done := e.Status("done")
+	e.Exec(`INSERT INTO work_items (id, project_id, number, type, title, status_id, priority, sort_key, created_by)
+		SELECT gen_random_uuid(), $1, g, 'task', 'Selesai ' || g, $2, 'none', 'a' || lpad(g::text, 5, '0'),
+		       (SELECT created_by FROM projects WHERE id = $1)
+		FROM generate_series(1, $3::int + 1) g`, e.P.ID, done, archive.MaxColumnArchive)
+	code, body := e.archiveClosed(done)
+	require.Equal(t, 422, code, string(body))
+	assert.JSONEq(t, `{"error":{"code":"too_many","message":"Kolom ini berisi lebih dari 1000 task. Arsipkan bertahap: nyalakan arsip otomatis di pengaturan proyek, atau arsipkan task satu per satu."}}`, string(body))
+	assert.Zero(t, e.Count(`SELECT count(*) FROM work_items WHERE archived_at IS NOT NULL`))
+
+	e.Exec(`UPDATE work_items SET deleted_at = now() WHERE id = (SELECT id FROM work_items WHERE project_id = $1 ORDER BY id LIMIT 1)`, e.P.ID)
+	start := time.Now()
+	code, body = e.archiveClosed(done)
+	require.Equal(t, 200, code, string(body))
+	t.Logf("archiving %d items took %s", archive.MaxColumnArchive, time.Since(start))
+	assert.JSONEq(t, `{"archived":1000,"skipped":0}`, string(body))
 }
