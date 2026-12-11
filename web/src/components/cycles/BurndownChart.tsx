@@ -2,6 +2,7 @@
 
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { axisDate, burndownGeometry, sparseLabelStep, summaryText, tooltipText, type Burndown } from "@/lib/burndownGeometry";
+import { metricUnit } from "@/lib/cycles";
 
 /** Room around the plot: "Hari ini" above, the y values left, the line names right, the dates below. */
 const M = { top: 22, right: 68, bottom: 26, left: 34 };
@@ -79,6 +80,7 @@ export function BurndownChart({ data, todayIdx, showToday, height }: BurndownCha
   const n = data.days.length;
   const lastKnown = g.points.reduce((acc, p, i) => (p.day.remaining !== null ? i : acc), -1);
   const start = todayIdx >= 0 ? todayIdx : lastKnown >= 0 ? lastKnown : 0;
+  const knownCount = g.points.filter((p) => p.day.remaining !== null).length;
 
   const step = sparseLabelStep(n, plotW, X_LABEL_GAP);
   const xLabels = g.points.filter((_, i) => i % step === 0 || i === n - 1).filter((p, i, arr) => {
@@ -151,8 +153,9 @@ export function BurndownChart({ data, todayIdx, showToday, height }: BurndownCha
         className="block touch-pan-y select-none overflow-visible"
         onPointerDown={pick}
         onPointerMove={pick}
-        onPointerLeave={() => {
-          if (!focused.current) setActive(null);
+        onPointerLeave={(e) => {
+          // A finger lifting also "leaves": only a mouse moving away clears the readout (a tap keeps its day).
+          if (e.pointerType === "mouse" && !focused.current) setActive(null);
         }}
       >
         <g transform={`translate(${M.left},${M.top})`} fontSize={12} fontFamily="inherit">
@@ -164,6 +167,10 @@ export function BurndownChart({ data, todayIdx, showToday, height }: BurndownCha
               </text>
             </g>
           ))}
+          {/* The unit of the y values, above the axis. */}
+          <text x={-8} y={-9} textAnchor="end" fill="var(--muted)">
+            {metricUnit(data.metric)}
+          </text>
           {xLabels.map((p) => {
             const i = g.points.indexOf(p);
             const first = i === 0 || p.day.date.slice(5, 7) !== g.points[Math.max(i - step, 0)].day.date.slice(5, 7);
@@ -175,7 +182,7 @@ export function BurndownChart({ data, todayIdx, showToday, height }: BurndownCha
           })}
           {showToday && g.todayX !== null && (
             <g>
-              <line x1={g.todayX} x2={g.todayX} y1={-4} y2={plotH} stroke="var(--muted)" strokeWidth={1} />
+              <line x1={g.todayX} x2={g.todayX} y1={-4} y2={plotH} stroke="var(--muted)" strokeWidth={1} strokeDasharray="2 3" />
               <text x={g.todayX} y={-9} textAnchor={g.todayX > plotW - 30 ? "end" : g.todayX < 30 ? "start" : "middle"} fill="var(--muted)" fontWeight={600}>
                 Hari ini
               </text>
@@ -184,6 +191,11 @@ export function BurndownChart({ data, todayIdx, showToday, height }: BurndownCha
           <path data-line="ideal" d={g.ideal} fill="none" stroke="var(--muted)" strokeWidth={1.5} strokeDasharray="4 4" />
           <path data-line="scope" d={g.scope} fill="none" stroke="var(--border-strong)" strokeWidth={1} strokeLinejoin="round" />
           <path data-line="remaining" d={g.remaining} fill="none" stroke="var(--accent)" strokeWidth={2.5} strokeLinejoin="round" strokeLinecap="round" />
+          {/* A series of one point draws no line: a dot shows it (a one-day cycle, or the first day). */}
+          {n === 1 && <circle data-dot="ideal" cx={g.points[0].x} cy={g.y(g.points[0].day.ideal)} r={3} fill="var(--muted)" />}
+          {knownCount === 1 && g.todayX !== null && (
+            <circle data-dot="scope" cx={g.todayX} cy={g.y(g.points[lastKnown].day.scope!)} r={3} fill="var(--border-strong)" />
+          )}
           {lastKnown >= 0 && g.todayX !== null && (
             <circle cx={g.todayX} cy={g.points[lastKnown].y} r={4} fill="var(--accent)" stroke="var(--surface)" strokeWidth={2} />
           )}
@@ -204,7 +216,7 @@ export function BurndownChart({ data, todayIdx, showToday, height }: BurndownCha
           ))}
           {at && (
             <g>
-              <line x1={at.x} x2={at.x} y1={0} y2={plotH} stroke="var(--text)" strokeOpacity={0.35} strokeWidth={1} />
+              <line x1={at.x} x2={at.x} y1={0} y2={plotH} stroke="var(--accent)" strokeOpacity={0.5} strokeWidth={1} />
               <circle cx={at.x} cy={at.y} r={hit ? 5 : 4} fill={hit ? "var(--accent)" : "var(--surface)"} stroke={hit ? "var(--surface)" : "var(--muted)"} strokeWidth={2} />
             </g>
           )}

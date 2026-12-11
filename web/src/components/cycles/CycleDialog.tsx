@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { FormError } from "@/components/ui/FormError";
@@ -26,7 +26,7 @@ export interface CycleDialogProps {
 /** Phones get secondary dialogs as a sheet (global constraint), clear of the bottom system bar. */
 export function useSheetProps() {
   const phone = useMediaQuery("(max-width: 767px)");
-  return phone ? ({ variant: "sheet", className: "gap-4 overflow-y-auto p-4 max-md:pb-[calc(1rem+var(--sysbar-h,0px))]" } as const) : ({ variant: "modal" } as const);
+  return phone ? ({ variant: "sheet", className: "flex flex-col gap-4 overflow-y-auto p-4 max-md:pb-[calc(1rem+var(--sysbar-h,0px))]" } as const) : ({ variant: "modal" } as const);
 }
 
 /** Buat siklus / Ubah siklus (spec §5.7): Nama, Mulai, Selesai, Tujuan, Simpan; a cycle_overlap shows under the dates. */
@@ -105,7 +105,7 @@ function CycleFormBody({ onOpenChange, projectId, cycle, draft, onSaved }: Cycle
   const datesId = `${uid}-dates`;
   const goalId = `${uid}-goal`;
   return (
-    <form onSubmit={submit} className="mt-4 flex flex-col gap-4" noValidate>
+    <form onSubmit={submit} className="mt-4 flex flex-col gap-4 max-md:flex-1" noValidate>
       <Input
         label="Nama"
         value={form.name}
@@ -167,7 +167,7 @@ function CycleFormBody({ onOpenChange, projectId, cycle, draft, onSaved }: Cycle
         )}
       </div>
       <FormError message={errors.form ?? null} />
-      <div className="flex justify-end gap-2">
+      <div className="flex justify-end gap-2 max-md:mt-auto">
         <Button variant="secondary" onClick={() => onOpenChange(false)} disabled={busy}>
           Batal
         </Button>
@@ -182,43 +182,44 @@ function CycleFormBody({ onOpenChange, projectId, cycle, draft, onSaved }: Cycle
 /** "Hapus siklus {nama}?" — the tasks stay, only detached (spec §5.7, ruling F29). */
 export function DeleteCycleDialog({ open, onOpenChange, cycle, onDeleted }: { open: boolean; onOpenChange: (open: boolean) => void; cycle: Cycle; onDeleted: () => void }) {
   const sheet = useSheetProps();
+  const busy = useRef(false);
+  return (
+    <Dialog open={open} onOpenChange={(o) => !busy.current && onOpenChange(o)} title={`Hapus siklus ${cycle.name}?`} description="Task di dalamnya tidak dihapus, hanya dilepas dari siklus." {...sheet}>
+      {/* Mounted per opening: no old error, and a fresh mutation id (a retry within one opening reuses it). */}
+      {open && <DeleteBody cycle={cycle} busyRef={busy} onClose={() => onOpenChange(false)} onDeleted={onDeleted} />}
+    </Dialog>
+  );
+}
+
+function DeleteBody({ cycle, busyRef, onClose, onDeleted }: { cycle: Cycle; busyRef: { current: boolean }; onClose: () => void; onDeleted: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // One mutation id per opening: a retried delete of the same click is the same mutation.
-  const [cmid, setCmid] = useState(newMutationId);
-  const change = (o: boolean) => {
-    if (busy) return;
-    if (o) {
-      setError(null);
-      setCmid(newMutationId());
-    }
-    onOpenChange(o);
-  };
+  const [cmid] = useState(newMutationId);
   async function confirm() {
     setBusy(true);
+    busyRef.current = true;
     setError(null);
     try {
       await deleteCycle(cycle.id, cmid);
-      setBusy(false);
+      busyRef.current = false;
       onDeleted();
     } catch (err) {
+      busyRef.current = false;
       setBusy(false);
       setError(err instanceof ApiError && err.status >= 400 && err.status < 500 ? err.message : "Gagal menghapus siklus. Coba lagi.");
     }
   }
   return (
-    <Dialog open={open} onOpenChange={change} title={`Hapus siklus ${cycle.name}?`} description="Task di dalamnya tidak dihapus, hanya dilepas dari siklus." {...sheet}>
-      <div className="mt-4 flex flex-col gap-4">
-        <FormError message={error} />
-        <div className="flex justify-end gap-2">
-          <Button variant="secondary" onClick={() => change(false)} disabled={busy}>
-            Batal
-          </Button>
-          <Button variant="danger" onClick={() => void confirm()} loading={busy}>
-            Hapus siklus
-          </Button>
-        </div>
+    <div className="mt-4 flex flex-col gap-4 max-md:flex-1">
+      <FormError message={error} />
+      <div className="flex justify-end gap-2 max-md:mt-auto">
+        <Button variant="secondary" onClick={onClose} disabled={busy}>
+          Batal
+        </Button>
+        <Button variant="danger" onClick={() => void confirm()} loading={busy}>
+          Hapus siklus
+        </Button>
       </div>
-    </Dialog>
+    </div>
   );
 }

@@ -50,6 +50,9 @@ test("defaultCycleDraft: 'Sprint 3' after two cycles; start today (WIB), end tod
   // Today already lies in a cycle: start the day after the last one that has not ended (no certain overlap).
   const running = [...two, cyc("c", "Sprint 3", "2026-12-07", "2026-12-20")];
   expect(defaultCycleDraft(running, "2026-12-11")).toEqual({ name: "Sprint 4", start_date: "2026-12-21", end_date: "2027-01-03" });
+  // The next cycle starts inside the default two weeks: the draft ends the day before it.
+  const soon = [cyc("n", "Sprint 5", "2026-12-18", "2026-12-31")];
+  expect(defaultCycleDraft(soon, "2026-12-11")).toEqual({ name: "Sprint 6", start_date: "2026-12-11", end_date: "2026-12-17" });
 });
 
 test("cycleSelectOptions: ended cycles hidden except the item's own, shown disabled as 'Sprint 11 (berakhir)'", () => {

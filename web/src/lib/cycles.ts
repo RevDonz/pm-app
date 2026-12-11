@@ -90,9 +90,10 @@ export const DEFAULT_CYCLE_DAYS = 14;
 /**
  * The create dialog's defaults (spec §5.7): "Sprint {n}" where n follows the
  * number of cycles and the highest "Sprint N" already used, start today,
- * end start + 13. When today already lies in a cycle (a running or upcoming
- * one would make "today" a certain cycle_overlap) the start moves to the day
- * after the last cycle that has not ended.
+ * end start + 13. When today already lies in a cycle (today would be a
+ * certain cycle_overlap) the start moves to the day after the last cycle that
+ * has not ended. When the next cycle starts inside those two weeks, the end
+ * is the day before it.
  */
 export function defaultCycleDraft(cycles: Cycle[], today: string): CycleDraft {
   let n = cycles.length + 1;
@@ -105,7 +106,10 @@ export function defaultCycleDraft(cycles: Cycle[], today: string): CycleDraft {
     const last = cycles.filter((c) => c.end_date >= today).reduce((a, c) => (c.end_date > a ? c.end_date : a), today);
     start = addDays(last, 1);
   }
-  return { name: `Sprint ${n}`, start_date: start, end_date: addDays(start, DEFAULT_CYCLE_DAYS - 1) };
+  let end = addDays(start, DEFAULT_CYCLE_DAYS - 1);
+  const next = cycles.filter((c) => c.start_date > start).reduce<string | null>((a, c) => (a === null || c.start_date < a ? c.start_date : a), null);
+  if (next !== null && next <= end) end = addDays(next, -1);
+  return { name: `Sprint ${n}`, start_date: start, end_date: end };
 }
 
 export interface CycleOption {

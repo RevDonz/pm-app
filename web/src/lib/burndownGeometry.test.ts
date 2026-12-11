@@ -33,6 +33,8 @@ test("burndownGeometry: an upcoming cycle has no today; one day sits in the midd
   const one = burndownGeometry([day("2026-12-14", 5, 3, 5)], 200, 100);
   expect(one.points[0].x).toBe(100);
   expect(one.todayX).toBe(100);
+  const none = burndownGeometry([], 100, 100);
+  expect([none.ideal, none.scope, none.remaining, none.todayX, none.points.length, none.yMax]).toEqual(["", "", "", null, 0, 4]);
   const zero = burndownGeometry([day("2026-12-14", 0, 0, 0), day("2026-12-15", 0, 0, 0)], 100, 100);
   expect(zero.yMax).toBeGreaterThan(0);
   expect(zero.remaining).toBe("M0,100L100,100");

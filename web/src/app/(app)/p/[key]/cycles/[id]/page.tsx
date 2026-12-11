@@ -185,7 +185,7 @@ function CycleScreen() {
           openCount={openCount}
           targets={carryOverTargets(state.cycles.values(), today, cycle.id)}
           canMove={writable}
-          onMoved={(moved, target) => setNotice(moved > 0 ? `${moved} task dipindahkan ke ${target.name}.` : "Tidak ada task yang perlu dipindahkan.")}
+          onMoved={(moved, target) => setNotice(moved > 0 ? `${moved} task dipindahkan ke ${target.name}.` : "Tidak ada task yang belum selesai di siklus ini.")}
         />
       )}
       <p role="status" className={cn("text-sm font-semibold text-success", !notice && "sr-only")}>
@@ -266,7 +266,8 @@ function BurndownSection({ cycle, today, phone, hasTasks }: { cycle: Cycle; toda
   const [asTable, setAsTable] = useState(false);
   const q = useBurndown(cycle.id, metric, today, cs !== "upcoming");
   const data = q.data;
-  const shown = data?.metric ?? metric ?? "points";
+  // The chosen unit shows at once; the answer's own until the user picks one.
+  const shown = metric ?? data?.metric ?? "points";
 
   let body: React.ReactNode;
   let summary: string | null = null;
@@ -286,10 +287,15 @@ function BurndownSection({ cycle, today, phone, hasTasks }: { cycle: Cycle; toda
       <div aria-hidden className="w-full animate-pulse rounded-control bg-muted/15 motion-reduce:animate-none" style={{ height: phone ? 200 : 240 }} />
     );
   } else if (data.days.every((d) => (d.scope ?? 0) === 0)) {
-    // Zero points but tasks in the cycle: they have no estimate yet (Jumlah task still draws).
+    // Nothing in scope on any day. With tasks listed below: under Poin they have no estimate; under Jumlah task
+    // they joined after the cycle's dates (moved dates), so the chart has nothing for this range.
     body = (
       <p className="py-6 text-center text-base text-muted">
-        {data.metric === "points" && hasTasks ? "Task di siklus ini belum punya estimasi poin. Pilih Jumlah task." : "Belum ada task di siklus ini."}
+        {!hasTasks
+          ? "Belum ada task di siklus ini."
+          : data.metric === "points"
+            ? "Task di siklus ini belum punya estimasi poin. Pilih Jumlah task."
+            : "Grafik belum punya data untuk rentang tanggal ini."}
       </p>
     );
   } else {
@@ -298,7 +304,7 @@ function BurndownSection({ cycle, today, phone, hasTasks }: { cycle: Cycle; toda
     body = asTable ? (
       <BurndownTable data={data} cycleName={cycle.name} />
     ) : (
-      <div className="pt-8">
+      <div className="pt-6">
         <BurndownChart data={data} todayIdx={idx} showToday={cs === "current"} height={phone ? 200 : 240} />
       </div>
     );

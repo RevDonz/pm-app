@@ -237,8 +237,11 @@ test("390px: chart is full width and 200 px high", async ({ browser, project }) 
     expect(Math.round(svg.width)).toBe(Math.round(box.width));
     // Nothing scrolls sideways; a tap shows a day.
     expect(await p.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(PHONE.width);
-    await chart.locator("svg").tap({ position: { x: box.width / 2, y: 100 } });
-    await expect(p.locator("[data-chart-tooltip]")).toBeVisible();
+    // A tap on the last day (the plot's right end; 68 px are kept for the line names) shows that day, not today.
+    await chart.locator("svg").tap({ position: { x: box.width - 70, y: 100 } });
+    await expect(p.locator("[data-chart-tooltip]")).toHaveText(new RegExp(`^${dayLabel(todayWIB(10))} · ideal 0 poin$`));
+    await p.waitForTimeout(300); // the finger's pointerleave must not clear it
+    await expect(p.locator("[data-chart-tooltip]")).toHaveText(new RegExp(`^${dayLabel(todayWIB(10))} `));
     // The sparse x labels: 14 days on a phone never print 14 labels.
     const labels = await chart.locator("svg text").allInnerTexts();
     expect(labels.filter((t) => /^\d{1,2}( \w+)?$/.test(t)).length).toBeLessThan(14);

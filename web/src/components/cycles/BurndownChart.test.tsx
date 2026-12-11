@@ -71,6 +71,16 @@ test("table has a caption and the four columns", () => {
   const rows = [...table.querySelectorAll("tbody tr")].map((tr) => [...tr.children].map((c) => c.textContent));
   expect(rows[1]).toEqual(["Sel 15 Des", "30", "24", "15"]);
   // A day still to come: no numbers yet.
-  expect(rows[3]).toEqual(["Kam 17 Des", "–", "–", "0"]);
+  expect(rows[3]).toEqual(["Kam 17 Des", "–belum ada", "–belum ada", "0"]);
+  expect(table.querySelector("tbody tr:last-child td [aria-hidden]")?.textContent).toBe("–");
   expect(table.querySelector("tbody th")?.getAttribute("scope")).toBe("row");
+});
+
+test("a one-day cycle: single points get dots, the y unit is named", () => {
+  const one: Burndown = { metric: "count", days: [{ date: "2026-12-14", scope: 3, remaining: 2, ideal: 3 }], current: { scope: 3, remaining: 2, done: 1 } };
+  act(() => root.render(<BurndownChart data={one} todayIdx={0} showToday height={200} />));
+  const svg = host.querySelector("svg")!;
+  expect(svg.querySelector("[data-dot='ideal']")).not.toBeNull();
+  expect(svg.querySelector("[data-dot='scope']")).not.toBeNull();
+  expect(svg.textContent).toContain("task");
 });

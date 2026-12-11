@@ -144,7 +144,7 @@ function Picker({ onOpenChange, cycle, items, statuses, cycles, sync, onAdded }:
                     <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
                       <span className="font-semibold">{it.key}</span>
                       {st && <span>· {st.name}</span>}
-                      {other && <Chip>{other.name}</Chip>}
+                      {other && <Chip>Di {other.name}</Chip>}
                     </span>
                   </span>
                 </label>

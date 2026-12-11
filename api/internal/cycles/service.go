@@ -63,7 +63,7 @@ func errGoal() *httpx.Error {
 }
 
 func errDate() *httpx.Error {
-	return unprocessable("invalid_cycle_date", "Tanggal harus berformat YYYY-MM-DD.")
+	return unprocessable("invalid_cycle_date", "Tanggal tidak valid. Pilih ulang tanggal mulai dan selesai.")
 }
 
 func errLength() *httpx.Error { return unprocessable("invalid_cycle", "Siklus harus 1–60 hari.") }
