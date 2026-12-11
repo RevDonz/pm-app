@@ -49,7 +49,7 @@ web:
 	cd web && npm run dev
 
 test-web:
-	cd web && npm test
+	cd web && npm test && npx tsc --noEmit
 
 E2E_DATABASE_URL := postgres://pm:pm@localhost:55432/pm_e2e?sslmode=disable
 E2E_API_ENV := DATABASE_URL='$(E2E_DATABASE_URL)' BASE_URL=http://localhost:8780 \
