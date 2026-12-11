@@ -59,7 +59,8 @@ function CardBody({ item, category, members, now }: Pick<CardProps, "item" | "ca
   const mail = awaiting ? emailStatus(req?.last_email?.status) : null;
   return (
     <>
-      <span className="flex flex-wrap items-center gap-1">
+      {/* Only this top row makes room for the absolutely positioned MoveMenu (right and height); the title and meta rows use the full width. */}
+      <span className="flex flex-wrap items-center gap-1 pr-9 md:min-h-7 max-md:min-h-9 max-md:pr-11">
         <Chip tone={item.type === "bug" ? "bug" : item.type === "feature" ? "feature" : "neutral"}>{TYPE_LABEL[item.type]}</Chip>
         <PriorityChip priority={item.priority} />
       </span>
@@ -167,7 +168,7 @@ const CardFace = memo(function CardFace({
         aria-roledescription={roleDescription}
         aria-describedby={describedBy}
         {...listeners}
-        className={cn(cardClass, "block space-y-2 hover:border-border-strong max-md:pr-14 md:cursor-grab md:pr-12 md:active:cursor-grabbing", "[-webkit-touch-callout:none] max-md:select-none")}
+        className={cn(cardClass, "block space-y-2 hover:border-border-strong md:cursor-grab md:active:cursor-grabbing", "[-webkit-touch-callout:none] max-md:select-none")}
       >
         <CardBody item={item} category={category} members={members} now={now} />
       </Link>

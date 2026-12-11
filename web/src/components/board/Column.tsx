@@ -107,7 +107,7 @@ export const Column = memo(function Column({
   const title = (
     <>
       <span aria-hidden>{categoryEmoji(status.category)}</span>
-      <span className="min-w-0 flex-1 truncate text-left">{status.name}</span>
+      <span title={status.name} className="min-w-0 flex-1 truncate text-left">{status.name}</span>
       <span role="img" aria-label={`${total} task`} className="rounded-chip bg-bg px-2 text-xs font-semibold leading-5 text-muted">
         {total}
       </span>
@@ -123,8 +123,8 @@ export const Column = memo(function Column({
       className={cn(
         "flex flex-col gap-2 rounded-card border bg-bg/60 p-2 transition-colors duration-150 ease-out",
         dropIndex !== null ? "border-accent bg-accent/5" : "border-border",
-        // Narrow columns so more fit on a laptop; an empty one is slimmer still and opens up under a drag.
-        fullWidth ? "w-full" : cn("shrink-0", collapsed || (total === 0 && dropIndex === null) ? "w-44" : "w-52"),
+        // One width for every column: wide enough for readable titles and the longest default status name ("Menunggu Konfirmasi").
+        fullWidth ? "w-full" : "max-h-full w-72 shrink-0",
       )}
     >
       <h3 id={headingId} className="text-lg font-bold">
@@ -153,31 +153,33 @@ export const Column = memo(function Column({
               onSubmit={(text) => onQuickAdd(text, status.id)}
             />
           )}
-          {items.length === 0 ? (
-            <ul className="mt-1 flex flex-col gap-2">
-              {dropIndex !== null ? (
-                <DropGhost height={ghostHeight} />
-              ) : (
-                <li aria-hidden className="h-10 rounded-card border border-dashed border-border" />
-              )}
-            </ul>
-          ) : (
-            <SortableContext items={items.filter((i) => !isTempItem(i)).map((i) => i.id)} strategy={noShift}>
+          <div data-card-scroller className="-mx-1 flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-y-contain px-1 pb-1 [scrollbar-color:var(--border-strong)_transparent] [scrollbar-width:thin]">
+            {items.length === 0 ? (
               <ul className="mt-1 flex flex-col gap-2">
-                {cards}
-                {dropIndex !== null && dropIndex >= shown && <DropGhost height={ghostHeight} />}
+                {dropIndex !== null ? (
+                  <DropGhost height={ghostHeight} />
+                ) : (
+                  <li aria-hidden className="h-10 rounded-card border border-dashed border-border" />
+                )}
               </ul>
-            </SortableContext>
-          )}
-          {hidden > 0 && (
-            <button
-              type="button"
-              onClick={() => onShowMore(status.id)}
-              className="min-h-11 rounded-control border border-dashed border-border px-3 text-sm font-semibold text-muted hover:border-border-strong hover:text-text md:min-h-9"
-            >
-              Tampilkan {Math.min(hidden, CAPPED_COLUMN_PAGE)} lainnya
-            </button>
-          )}
+            ) : (
+              <SortableContext items={items.filter((i) => !isTempItem(i)).map((i) => i.id)} strategy={noShift}>
+                <ul className="mt-1 flex flex-col gap-2">
+                  {cards}
+                  {dropIndex !== null && dropIndex >= shown && <DropGhost height={ghostHeight} />}
+                </ul>
+              </SortableContext>
+            )}
+            {hidden > 0 && (
+              <button
+                type="button"
+                onClick={() => onShowMore(status.id)}
+                className="min-h-11 rounded-control border border-dashed border-border px-3 text-sm font-semibold text-muted hover:border-border-strong hover:text-text md:min-h-9"
+              >
+                Tampilkan {Math.min(hidden, CAPPED_COLUMN_PAGE)} lainnya
+              </button>
+            )}
+          </div>
         </>
       )}
     </section>

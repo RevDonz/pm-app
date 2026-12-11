@@ -26,7 +26,7 @@ export function BoardSkeleton() {
       </div>
       <div className="hidden gap-3 overflow-hidden md:flex">
         {[3, 2, 1, 2].map((n, i) => (
-          <SkeletonColumn key={i} cards={n} className="w-60" />
+          <SkeletonColumn key={i} cards={n} className="w-72" />
         ))}
       </div>
       <span className="sr-only">Memuat papan…</span>

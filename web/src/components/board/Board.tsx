@@ -59,11 +59,23 @@ const SCREEN_READER_INSTRUCTIONS: ScreenReaderInstructions = {
 
 // Pointer position first (mouse and touch), where a card under the pointer beats
 // its column. The keyboard has no pointer, so it takes the nearest corner.
+const CARD_SCROLLER = "[data-card-scroller]";
+
 const collide: CollisionDetection = (args) => {
   const hits = pointerWithin(args);
   if (hits.length === 0) return closestCorners(args);
-  const cards = hits.filter((c) => !String(c.id).startsWith(COLUMN_DROP_PREFIX));
-  return cards.length ? cards : hits;
+  // A card scrolled out of its column's scroller is not under the pointer, even if its rect is.
+  const visible = (id: string | number) => {
+    const scroller = args.droppableContainers.find((d) => d.id === id)?.node.current?.closest(CARD_SCROLLER);
+    const p = args.pointerCoordinates;
+    if (!scroller || !p) return true;
+    const r = scroller.getBoundingClientRect();
+    return p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom;
+  };
+  const cards = hits.filter((c) => !String(c.id).startsWith(COLUMN_DROP_PREFIX) && visible(c.id));
+  if (cards.length) return cards;
+  const columns = hits.filter((c) => String(c.id).startsWith(COLUMN_DROP_PREFIX));
+  return columns.length ? columns : closestCorners(args);
 };
 
 const SWIPE_MIN_PX = 60;
@@ -335,7 +347,7 @@ export function Board({
   };
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
       {projectEmpty && (
         <EmptyProject onAdd={addFirst} />
       )}
@@ -432,8 +444,8 @@ export function Board({
             </div>
           </div>
         ) : (
-          <div className="relative">
-            <div ref={row} onScroll={measureEdges} className="relative flex items-start gap-3 overflow-x-auto overscroll-x-contain pb-4">
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <div ref={row} onScroll={measureEdges} className="relative flex min-h-0 flex-1 items-start gap-3 overflow-x-auto overscroll-x-contain pb-4">
               {ordered.map((s) => renderColumn(s, false))}
             </div>
             {edges.left && <div aria-hidden className="pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-bg to-transparent" />}

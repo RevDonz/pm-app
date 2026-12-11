@@ -136,11 +136,14 @@ function ProjectScreen({ project }: { project: Project }) {
   if (state.status === "forbidden") {
     return <Message tone="danger">Anda tidak lagi punya akses ke proyek ini</Message>;
   }
+  // Board view: from md up the page is one viewport tall so the row scrolls sideways at the window bottom and columns scroll inside.
+  // 3rem = 2 x main's md:p-6 (AppShell.tsx). Below md the board is the single-column tab view and scrolls normally.
+  const boardFills = view === "board";
   const p = state.project ?? project;
   const loaded = state.project !== null;
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className={cn("flex flex-col gap-4", boardFills && "md:h-[calc(100dvh-3rem)]")}>
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="flex items-center gap-2 text-2xl font-bold">
           <span aria-hidden>{p.emoji}</span>
@@ -185,7 +188,7 @@ function ProjectScreen({ project }: { project: Project }) {
           <BoardSkeleton />
         )
       ) : (
-        <div ref={content} aria-busy={state.resyncing || undefined} className={cn("transition-opacity duration-150 ease-out", state.resyncing && "opacity-60")}>
+        <div ref={content} aria-busy={state.resyncing || undefined} className={cn("transition-opacity duration-150 ease-out", boardFills && "md:flex md:min-h-0 md:flex-1 md:flex-col", state.resyncing && "opacity-60")}>
           {view === "list" ? (
             <ListView
               project={project}
