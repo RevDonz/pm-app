@@ -45,6 +45,13 @@ export interface PaletteApi {
    * palette has no "Pintasan keyboard" command. Returns the unregister function.
    */
   registerShortcutsHelp(open: () => void): () => void;
+  /**
+   * Task 37 (keyboard shortcuts): runs the command `id` when the palette offers
+   * it here (a command with a level opens the palette at that level, e.g.
+   * "Ubah status ›"); false when it is not available (no open task, a read-only
+   * task, not a Fase 2 project…).
+   */
+  run(id: CommandId): boolean;
 }
 
 const PaletteContext = createContext<PaletteApi | null>(null);
@@ -68,6 +75,8 @@ export function PaletteProvider({ children }: { children: ReactNode }) {
     isOpen.current = state.open;
   }, [state.open]);
   const [help, setHelp] = useState<{ open: () => void } | null>(null);
+  // Task 37: PaletteView keeps this current with the commands of the page on screen.
+  const runner = useRef<((id: CommandId) => boolean) | null>(null);
 
   const api = useMemo<PaletteApi>(
     () => ({
@@ -81,6 +90,9 @@ export function PaletteProvider({ children }: { children: ReactNode }) {
         const entry = { open };
         setHelp(entry);
         return () => setHelp((cur) => (cur === entry ? null : cur));
+      },
+      run(id) {
+        return runner.current?.(id) ?? false;
       },
     }),
     [],
@@ -106,7 +118,7 @@ export function PaletteProvider({ children }: { children: ReactNode }) {
       {children}
       {/* useSearchParams needs a Suspense boundary; the app itself stays outside it. */}
       <Suspense fallback={null}>
-        <PaletteRoot state={state} dispatch={dispatch} opener={opener} help={help?.open ?? null} />
+        <PaletteRoot state={state} dispatch={dispatch} opener={opener} help={help?.open ?? null} runnerRef={runner} openPalette={api.open} />
       </Suspense>
     </PaletteContext.Provider>
   );
@@ -117,6 +129,8 @@ interface RootProps {
   dispatch: (a: PaletteAction) => void;
   opener: RefObject<Element | null>;
   help: (() => void) | null;
+  runnerRef: RefObject<((id: CommandId) => boolean) | null>;
+  openPalette: () => void;
 }
 
 /** The project of a /p/KEY… route and whether it is the Task page itself. */
@@ -402,7 +416,7 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
 }
 
 /** The palette itself with what every route offers: projects, recent tasks, navigation, theme. */
-function PaletteView({ state, dispatch, opener, help, scope }: RootProps & { scope: Scope | null }) {
+function PaletteView({ state, dispatch, opener, help, scope, runnerRef, openPalette }: RootProps & { scope: Scope | null }) {
   const router = useRouter();
   const pathname = usePathname();
   const me = useUser();
@@ -493,6 +507,27 @@ function PaletteView({ state, dispatch, opener, help, scope }: RootProps & { sco
 
   const commands = scope ? scope.commands(help !== null) : buildCommands({ projectKey: null, fase2: false, task: null, shortcutsHelp: help !== null });
   const meTheme = me.theme;
+
+  // Task 37: a shortcut runs a command exactly as choosing it here would.
+  const latest = useRef({ commands, onCommand });
+  useEffect(() => {
+    latest.current = { commands, onCommand };
+  });
+  useEffect(() => {
+    const run = (id: CommandId) => {
+      const c = latest.current.commands.find((x) => x.id === id);
+      if (!c) return false;
+      if (c.level) {
+        openPalette();
+        dispatch({ type: "push", level: c.level });
+      } else latest.current.onCommand(id);
+      return true;
+    };
+    runnerRef.current = run;
+    return () => {
+      if (runnerRef.current === run) runnerRef.current = null;
+    };
+  }, [runnerRef, openPalette, dispatch]);
 
   return (
     <CommandPalette
