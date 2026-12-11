@@ -466,6 +466,7 @@ function PanelBody({
         disabled={resyncing}
         fase2={fase2}
         locked={readOnly}
+        cycles={project.cycles}
       />
       {item.type === "bug" && <BugFields item={item} save={patch.save} error={patch.errors.bug} disabled={resyncing} />}
       <DescriptionEditor item={item} userId={me.id} description={description} members={members} sync={sync} remoteName={remoteName} disabled={resyncing} onDirtyChange={onDescriptionDirty} />

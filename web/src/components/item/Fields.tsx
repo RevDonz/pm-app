@@ -4,8 +4,11 @@ import * as Menu from "@radix-ui/react-dropdown-menu";
 import { Check, ChevronDown } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { formatDueDate, PRIORITY_LABEL, TYPE_LABEL } from "@/lib/board";
+import { cycleSelectOptions } from "@/lib/cycles";
 import { parseDueInput, validateTitle } from "@/lib/itemFields";
-import type { Item, ItemType, Label, Member, Priority } from "@/lib/types";
+import { inIntake } from "@/lib/readOnly";
+import type { Cycle, Item, ItemType, Label, Member, Priority } from "@/lib/types";
+import { useTodayWIB } from "@/lib/useNow";
 import { Avatar } from "@/components/ui/Avatar";
 import { cn } from "@/components/ui/cn";
 import { EstimateField } from "./EstimateField";
@@ -24,6 +27,8 @@ export interface FieldsProps {
   fase2?: boolean;
   /** An archived project: the Fase 2 fields cannot be changed (T30 extends this to the whole panel). */
   locked?: boolean;
+  /** The project's cycles: the "Siklus (sprint)" select shows when given (fase2). */
+  cycles?: ReadonlyMap<string, Cycle>;
 }
 
 /** invalid_dates (spec §5.2), also checked here before anything is sent. */
@@ -293,7 +298,7 @@ function DateField({
 }
 
 /** Type, priority, assignees, labels, start date, due date and estimate: each saves on its own, optimistically. */
-export function Fields({ item, members, labels, current, save, errors, disabled, fase2 = false, locked = false }: FieldsProps) {
+export function Fields({ item, members, labels, current, save, errors, disabled, fase2 = false, locked = false, cycles }: FieldsProps) {
   const typeId = useId();
   const priorityId = useId();
   const due = item.due_date ? item.due_date.slice(0, 10) : "";
@@ -419,11 +424,47 @@ export function Fields({ item, members, labels, current, save, errors, disabled,
         }}
         onSave={(next) => void save("due_date", { due_date: next }, { due_date: next })}
       />
+      {/* --- T32: "Siklus (sprint)" */}
+      {fase2 && cycles && !inIntake(item) && <CycleField item={item} cycles={cycles} save={save} error={errors.cycle} disabled={disabled || locked} />}
+      {/* --- end T32 */}
       {fase2 && (
         <div className="md:col-span-2">
           <EstimateField value={item.estimate_points} save={save} error={errors.estimate_points} disabled={disabled || locked} />
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * "Siklus (sprint)" (spec §5.7): "Tanpa siklus", the running and the upcoming
+ * cycles; an ended cycle only when it is the task's own, disabled (ruling F31).
+ */
+function CycleField({ item, cycles, save, error, disabled }: { item: Item; cycles: ReadonlyMap<string, Cycle>; save: FieldsProps["save"]; error?: string; disabled: boolean }) {
+  const id = useId();
+  const today = useTodayWIB();
+  const own = item.cycle_id ?? null;
+  const options = cycleSelectOptions(cycles.values(), today, own);
+  // A cycle deleted meanwhile is not an option: the select reads "Tanpa siklus" until the echo clears it.
+  const value = own && options.some((o) => o.value === own) ? own : "";
+  return (
+    <Field label="Siklus (sprint)" htmlFor={id} error={error}>
+      <select
+        id={id}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => {
+          const next = e.target.value || null;
+          void save("cycle", { cycle_id: next }, { cycle_id: next });
+        }}
+        className={control}
+      >
+        {options.map((o) => (
+          <option key={o.value} value={o.value} disabled={o.disabled}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </Field>
   );
 }
