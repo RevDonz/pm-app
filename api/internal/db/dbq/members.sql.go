@@ -425,7 +425,7 @@ UPDATE users SET
     name = COALESCE($1, name),
     theme = COALESCE($2, theme),
     email_notify_kinds = COALESCE($3::text[], email_notify_kinds),
-    -- legacy boolean kept in sync for one release (api rollback)
+    -- legacy boolean kept in sync for one release (clients reading email_notifications)
     email_notifications = cardinality(COALESCE($3::text[], email_notify_kinds)) > 0
 WHERE id = $4
 RETURNING id, email, name, handle, role, avatar_color, theme, email_notifications, email_notify_kinds

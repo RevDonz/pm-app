@@ -53,7 +53,7 @@ UPDATE users SET
     name = COALESCE(sqlc.narg('name'), name),
     theme = COALESCE(sqlc.narg('theme'), theme),
     email_notify_kinds = COALESCE(sqlc.narg('email_notify_kinds')::text[], email_notify_kinds),
-    -- legacy boolean kept in sync for one release (api rollback)
+    -- legacy boolean kept in sync for one release (clients reading email_notifications)
     email_notifications = cardinality(COALESCE(sqlc.narg('email_notify_kinds')::text[], email_notify_kinds)) > 0
 WHERE id = sqlc.arg('id')
 RETURNING id, email, name, handle, role, avatar_color, theme, email_notifications, email_notify_kinds;
