@@ -37,21 +37,22 @@ type Attachment struct {
 }
 
 type Comment struct {
-	ID             uuid.UUID          `json:"id"`
-	ItemID         uuid.UUID          `json:"item_id"`
-	Kind           string             `json:"kind"`
-	AuthorUserID   *uuid.UUID         `json:"author_user_id"`
-	AuthorLabel    *string            `json:"author_label"`
-	RequesterName  *string            `json:"requester_name"`
-	RequesterEmail *string            `json:"requester_email"`
-	Body           []byte             `json:"body"`
-	BodyText       string             `json:"body_text"`
-	ToRequester    bool               `json:"to_requester"`
-	Version        int64              `json:"version"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	EditedAt       pgtype.Timestamptz `json:"edited_at"`
-	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
-	SearchVec      interface{}        `json:"search_vec"`
+	ID                    uuid.UUID          `json:"id"`
+	ItemID                uuid.UUID          `json:"item_id"`
+	Kind                  string             `json:"kind"`
+	AuthorUserID          *uuid.UUID         `json:"author_user_id"`
+	AuthorLabel           *string            `json:"author_label"`
+	RequesterName         *string            `json:"requester_name"`
+	RequesterEmail        *string            `json:"requester_email"`
+	Body                  []byte             `json:"body"`
+	BodyText              string             `json:"body_text"`
+	ToRequester           bool               `json:"to_requester"`
+	Version               int64              `json:"version"`
+	CreatedAt             pgtype.Timestamptz `json:"created_at"`
+	EditedAt              pgtype.Timestamptz `json:"edited_at"`
+	DeletedAt             pgtype.Timestamptz `json:"deleted_at"`
+	SearchVec             interface{}        `json:"search_vec"`
+	RequesterEmailSkipped bool               `json:"requester_email_skipped"`
 }
 
 type Confirmation struct {
@@ -79,9 +80,12 @@ type Cycle struct {
 }
 
 type DeletedAttachment struct {
-	StorageKey string             `json:"storage_key"`
-	ThumbKey   *string            `json:"thumb_key"`
-	DeletedAt  pgtype.Timestamptz `json:"deleted_at"`
+	StorageKey     string             `json:"storage_key"`
+	ThumbKey       *string            `json:"thumb_key"`
+	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
+	UploaderUserID *uuid.UUID         `json:"uploader_user_id"`
+	SizeBytes      *int64             `json:"size_bytes"`
+	UploadedAt     pgtype.Timestamptz `json:"uploaded_at"`
 }
 
 type EmailOutbox struct {
@@ -100,6 +104,7 @@ type EmailOutbox struct {
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	SentAt        pgtype.Timestamptz `json:"sent_at"`
 	ClaimToken    *uuid.UUID         `json:"claim_token"`
+	ActorUserID   *uuid.UUID         `json:"actor_user_id"`
 }
 
 type Invite struct {
@@ -313,6 +318,7 @@ type WorkItem struct {
 	IntakeSnoozedUntil pgtype.Date        `json:"intake_snoozed_until"`
 	CycleID            *uuid.UUID         `json:"cycle_id"`
 	SearchVec          interface{}        `json:"search_vec"`
+	IntakeDeclinedAt   pgtype.Timestamptz `json:"intake_declined_at"`
 }
 
 type WorkItemAssignee struct {

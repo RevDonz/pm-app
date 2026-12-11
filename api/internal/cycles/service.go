@@ -24,13 +24,21 @@ import (
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
 	"pmapp/internal/items"
+	"pmapp/internal/ptrs"
 )
 
 const (
 	maxName = 80
 	maxGoal = 500
 	maxDays = 60
+	// MaxCycles is the most cycles one project may have (AppSec L4: every
+	// cycle is in every snapshot). 422 too_many_cycles beyond it.
+	MaxCycles = 500
 )
+
+func errTooManyCycles() *httpx.Error {
+	return unprocessable("too_many_cycles", "Maksimal 500 siklus per proyek. Hapus siklus lama yang tidak dipakai.")
+}
 
 // Cycle is a cycle as sent in the snapshot, in cycle.created/updated and in
 // the POST/PATCH answers: exactly {id, project_id, name, goal, start_date,
@@ -161,7 +169,7 @@ func emit(ctx context.Context, tx pgx.Tx, c Cycle, typ string, actor *uuid.UUID,
 
 // Create stores a cycle and emits cycle.created. in was parsed and its
 // length checked by the caller; the caller's tx took the project lock with
-// RequireWrite, which serialises the overlap check.
+// RequireWrite, which serialises the overlap check and the MaxCycles cap.
 func Create(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in Input, actor uuid.UUID, cmid string) (Cycle, error) {
 	q := dbq.New(tx)
 	if e := checkLength(in.StartDate, in.EndDate); e != nil {
@@ -169,6 +177,11 @@ func Create(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in Input, actor
 	}
 	if err := checkOverlap(ctx, q, projectID, uuid.Nil, in.StartDate, in.EndDate); err != nil {
 		return Cycle{}, err
+	}
+	if n, err := q.CountProjectCycles(ctx, projectID); err != nil {
+		return Cycle{}, fmt.Errorf("cycles: count: %w", err)
+	} else if n >= MaxCycles {
+		return Cycle{}, errTooManyCycles()
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -244,7 +257,7 @@ func Update(ctx context.Context, tx pgx.Tx, id uuid.UUID, p Patch, actor uuid.UU
 			return Cycle{}, e
 		}
 	}
-	if next.Name == cur.Name && strPtrEq(next.Goal, cur.Goal) && !datesChanged {
+	if next.Name == cur.Name && ptrs.Equal(next.Goal, cur.Goal) && !datesChanged {
 		return toDTO(cur.ID, cur.ProjectID, cur.Name, cur.Goal, cur.StartDate, cur.EndDate, cur.Version, cur.CreatedAt), nil
 	}
 	if datesChanged {
@@ -274,13 +287,6 @@ func LoadProjectAny(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([
 		out[i] = toDTO(r.ID, r.ProjectID, r.Name, r.Goal, r.StartDate, r.EndDate, r.Version, r.CreatedAt)
 	}
 	return out, nil
-}
-
-func strPtrEq(a, b *string) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
 }
 
 // project.resync reasons of the cycle bulk operations (above

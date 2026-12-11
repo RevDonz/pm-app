@@ -198,10 +198,6 @@ func errForbidden() *httpx.Error {
 	return &httpx.Error{Status: http.StatusForbidden, Code: "forbidden", Message: "Anda tidak punya akses"}
 }
 
-func itemNotFound() *httpx.Error {
-	return &httpx.Error{Status: http.StatusNotFound, Code: "item_not_found", Message: "Task tidak ditemukan"}
-}
-
 // checkNotArchived is the archive half of every attachment write (upload and
 // delete): the item is not archived (409 item_archived) and its project is
 // not archived (409 project_archived, mutation.ErrProjectArchived). The
@@ -242,13 +238,13 @@ func checkWritable(ctx context.Context, q *dbq.Queries, row items.Row) error {
 // precheck runs step 2 of an upload in a read-only transaction that is
 // closed before the body is read, without any lock: the item is live and
 // visible to the user (404 item_not_found otherwise, the same answer for
-// hidden and missing), writable (checkWritable). It returns the item's
-// project.
-func precheck(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID) (uuid.UUID, error) {
+// hidden and missing), writable (checkWritable), and the declared size fits
+// the byte quotas (checkQuotas). It returns the item's project.
+func precheck(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID, declared int64) (uuid.UUID, error) {
 	q := dbq.New(tx)
 	row, err := items.GetRow(ctx, q, itemID)
 	if errors.Is(err, items.ErrNotFound) {
-		return uuid.Nil, itemNotFound()
+		return uuid.Nil, mutation.ErrItemNotFound()
 	}
 	if err != nil {
 		return uuid.Nil, err
@@ -258,9 +254,12 @@ func precheck(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID) 
 		return uuid.Nil, fmt.Errorf("attachments: can view: %w", err)
 	}
 	if !ok {
-		return uuid.Nil, itemNotFound()
+		return uuid.Nil, mutation.ErrItemNotFound()
 	}
 	if err := checkWritable(ctx, q, row); err != nil {
+		return uuid.Nil, err
+	}
+	if err := checkQuotas(ctx, q, user.ID, row.ProjectID, declared, time.Now()); err != nil {
 		return uuid.Nil, err
 	}
 	return row.ProjectID, nil
@@ -278,7 +277,10 @@ type blob struct {
 }
 
 // record runs step 5 in the mutation transaction: the user is still active
-// (403 forbidden otherwise), RequireWrite (project lock, visibility), the item lock, the same gates again, then the row, the
+// (403 forbidden otherwise), RequireWrite (project lock, visibility), the item
+// lock, the same gates again, the uploader's advisory lock and the byte
+// quotas for the stored size (the project lock serialises the project's
+// inserts, the uploader lock the user's across projects), then the row, the
 // activity attachment_added {"id","file_name"} and the event
 // attachment.created {"attachment","attachment_count"}. The item's version
 // is not bumped.
@@ -299,12 +301,18 @@ func record(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID, na
 	}
 	row, err := items.LockLean(ctx, q, itemID)
 	if errors.Is(err, items.ErrNotFound) {
-		return DTO{}, itemNotFound()
+		return DTO{}, mutation.ErrItemNotFound()
 	}
 	if err != nil {
 		return DTO{}, err
 	}
 	if err := checkWritable(ctx, q, row); err != nil {
+		return DTO{}, err
+	}
+	if err := q.LockUserUploads(ctx, dbq.LockUserUploadsParams{Class: lockUserUploads, UserID: user.ID}); err != nil {
+		return DTO{}, fmt.Errorf("attachments: lock uploader: %w", err)
+	}
+	if err := checkQuotas(ctx, q, user.ID, pid, b.size, time.Now()); err != nil {
 		return DTO{}, err
 	}
 	id, err := uuid.NewV7()

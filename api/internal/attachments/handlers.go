@@ -32,6 +32,9 @@ type Handlers struct {
 	sessions *auth.Sessions
 	store    storage.Store // nil: attachments are disabled (UPLOAD_DIR empty)
 	mut      *mutation.Runner
+	// uploads and limiter are the per-user upload bounds of quota.go.
+	uploads inflight
+	limiter *httpx.RateLimiter
 }
 
 // NewHandlers returns the attachment handlers. store nil disables uploads
@@ -41,7 +44,8 @@ func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, store storage.Stor
 	if d != nil {
 		notify = d.Notify
 	}
-	return &Handlers{pool: pool, sessions: sessions, store: store, mut: mutation.NewRunner(pool, notify, "attachments")}
+	return &Handlers{pool: pool, sessions: sessions, store: store, mut: mutation.NewRunner(pool, notify, "attachments"),
+		limiter: httpx.NewWindowLimiter(MaxUploadsPerWindow, UploadWindow)}
 }
 
 // Mount registers the routes on r (the /api router, behind RequireOrigin).
@@ -58,10 +62,14 @@ func (h *Handlers) Mount(r chi.Router) {
 
 // upload is POST /api/items/{id}/attachments: the raw body is one file, its
 // name is the percent-encoded X-File-Name header. Steps (spec §5.6): the
-// session and Origin (middleware) and the mutation id; a read-only pre-check
-// without locks; the body streamed into the store outside any transaction;
-// the sniffed type and an image preview; the recording transaction. 201
-// {"attachment":DTO}.
+// session and Origin (middleware) and the mutation id; at most
+// MaxConcurrentUploads in flight per user (quota.go); a read-only pre-check
+// without locks (including the byte quotas for the declared size); then
+// MaxUploadsPerWindow per UploadWindow, counting only accepted pre-checks;
+// the body streamed into
+// the store outside any transaction; the sniffed type and an image preview;
+// the recording transaction (the byte quotas again, for the stored size,
+// under the locks). 201 {"attachment":DTO}.
 func (h *Handlers) upload(w http.ResponseWriter, r *http.Request) {
 	if h.store == nil {
 		httpx.WriteError(w, errUploadsDisabled())
@@ -70,7 +78,7 @@ func (h *Handlers) upload(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	itemID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
-		httpx.WriteError(w, itemNotFound())
+		httpx.WriteError(w, mutation.ErrItemNotFound())
 		return
 	}
 	cmid, e := mutation.ID(r)
@@ -84,11 +92,24 @@ func (h *Handlers) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	name := SanitizeFileName(headerFileName(r.Header.Get("X-File-Name")))
 
+	release, ok := h.uploads.acquire(user.ID)
+	if !ok {
+		httpx.WriteError(w, errTooManyUploads())
+		return
+	}
+	defer release()
+	declared := max(r.ContentLength, 0)
 	if err := h.readOnly(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := precheck(ctx, tx, user, itemID)
+		_, err := precheck(ctx, tx, user, itemID, declared)
 		return err
 	}); err != nil {
 		h.mut.WriteError(w, r, err)
+		return
+	}
+	// Only an upload the pre-check accepted uses the rate budget: a refused
+	// one (404, 409, 413) costs one short read and nothing on disk.
+	if ok, wait := h.limiter.Reserve(user.ID.String()); !ok {
+		writeRateLimited(w, wait)
 		return
 	}
 	if sr, ok := h.store.(storage.SpaceReporter); ok {

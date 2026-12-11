@@ -224,7 +224,7 @@ Image api yang dibangun dari rilis Fase 1.1 dan sesudahnya (bukan image Fase 1) 
 
 ## Update ke Fase 2
 
-Update ini menjalankan migrasi `0012`–`0022` (otomatis saat api start; database Fase 1.1 berada di `0011`, jadi semuanya jalan berurutan). Ikuti checklist yang sama dengan [Update ke Fase 1.1](#update-ke-fase-11), **berurutan**, di folder repo, di luar jam sibuk.
+Update ini menjalankan migrasi `0012`–`0023` (otomatis saat api start; database Fase 1.1 berada di `0011`, jadi semuanya jalan berurutan). Ikuti checklist yang sama dengan [Update ke Fase 1.1](#update-ke-fase-11), **berurutan**, di folder repo, di luar jam sibuk.
 
 1. **Pakai `$DC` yang benar** untuk varian server ini, untuk **semua** perintah (di belakang reverse proxy: **kedua** file compose).
 2. **Catat commit yang sedang berjalan** (untuk rollback): `git rev-parse HEAD > ../pm-app-pra-2.commit`
@@ -238,7 +238,7 @@ Update ini menjalankan migrasi `0012`–`0022` (otomatis saat api start; databas
 5. **Update: api dulu, baru web:**
    ```bash
    git fetch && git checkout <tag-atau-commit-Fase-2>
-   $DC up -d --build --no-deps api   # migrasi 0012–0022 jalan di sini
+   $DC up -d --build --no-deps api   # migrasi 0012–0023 jalan di sini
    $DC logs --tail=50 api            # tidak boleh ada error migrasi / restart berulang
    $DC up -d --build --no-deps web
    deploy/smoke.sh https://pm.example.co.id
@@ -249,7 +249,30 @@ Update ini menjalankan migrasi `0012`–`0022` (otomatis saat api start; databas
 
 Memori api: compose kini memberi api `mem_limit: 1g` (`memswap_limit` sama, tanpa swap) dan `GOMEMLIMIT=768MiB` (`compose.prod.yml`, berlaku juga untuk varian reverse proxy karena file itu hanya menimpa `TRUSTED_PROXIES`). Pratinjau lampiran gambar mendekode gambar dengan anggaran 512 MiB; gambar di atas anggaran tidak dapat thumbnail, filenya tetap tersimpan. Bila server punya RAM kecil, sesuaikan keduanya bersama (`GOMEMLIMIT` < `mem_limit`).
 
-Lampiran disimpan di volume `uploads` (`/data/uploads` di container api) dan sudah termasuk dalam `deploy/backup.sh`.
+Lampiran disimpan di volume `uploads` (`/data/uploads` di container api) dan sudah termasuk dalam `deploy/backup.sh`. Blob ditulis mode 0600 dan foldernya 0700, milik uid api (65532).
+
+### Kuota lampiran dan ruang disk
+
+Batas yang dipasang api (nilainya di `api/internal/attachments/quota.go`):
+
+| Batas | Nilai | Jawaban |
+|---|---|---|
+| Ukuran per file | 20 MiB | 413 `file_too_large` |
+| Lampiran per task | 50 | 409 `too_many_attachments` |
+| Unggahan berjalan bersamaan per user | 3 | 429 `too_many_uploads` |
+| Unggahan per user | 30 per 10 menit | 429 `rate_limited` + `Retry-After` |
+| Byte per user | 2 GiB per 24 jam bergulir (lampiran yang dihapus dalam 24 jam itu tetap dihitung, blobnya masih di disk) | 413 `quota_exceeded` |
+| Total per proyek | 20 GiB | 413 `project_quota_exceeded` |
+| Sisa disk volume uploads | minimal 1 GiB | 507 `storage_full` |
+
+Batas jumlah dan laju dihitung per proses api; kuota byte dicek di database di bawah kunci, jadi berlaku juga dengan beberapa instance.
+
+**Volume `uploads` sebaiknya terpisah atau berbatas ukuran.** Secara bawaan volume bernama `pm-app_uploads` ada di filesystem yang sama dengan volume Postgres (dan biasanya dengan folder `backups/`). Kuota di atas membatasi tiap user dan proyek, tetapi totalnya tetap bisa menghabiskan disk bersama; bila itu terjadi, Postgres kehabisan ruang untuk WAL, autovacuum, dan `pg_dump`. Pilihan:
+
+- taruh uploads di disk atau partisi sendiri (mis. `/srv/pm-uploads`, XFS/LVM dengan kuota) lewat override compose, misalnya `volumes: uploads: { driver: local, driver_opts: { type: none, o: bind, device: /srv/pm-uploads } }`. Folder itu harus dimiliki `65532:65532` dengan mode 700. Untuk memindah data lama: hentikan api, salin isi volume lama ke folder baru dengan `tar` sebagai `65532:65532` (seperti di [Restore](#restore)), lalu nyalakan api;
+- atau pantau sisa disk host (alarm di bawah ~20%), karena api baru menolak unggahan saat sisa volume uploads di bawah 1 GiB.
+
+**Backup memperbesar kebutuhan ruang.** `backup.sh` menyimpan tarball uploads harian **penuh** selama `RETENTION_DAYS` (14): setiap 1 GiB lampiran memakan sekitar 15 GiB di folder backup. Simpan `backups/` di disk lain atau kecilkan `RETENTION_DAYS` bila ruangnya tidak cukup.
 
 Pemeriksaan sebelum rilis (belum ada CI): jalankan `govulncheck ./...` di folder `api/` dan perbaiki temuan yang relevan sebelum membangun image.
 
@@ -266,10 +289,13 @@ deploy/smoke.sh https://pm.example.co.id
 
 Lalu minta tim memuat ulang semua tab pm-app.
 
-- **Api ke image Fase 1.1** hanya boleh bila image itu memuat Fase 1.1 Task 15 (`db.Migrate` mengizinkan database yang lebih baru: api mencatat `database schema is newer than this binary's migrations` dan melewati migrasi). Image 1.1 lebih lama dari Task 15 crashloop pada database `0022`.
+- **Api ke image Fase 1.1** hanya boleh bila image itu memuat Fase 1.1 Task 15 (`db.Migrate` mengizinkan database yang lebih baru: api mencatat `database schema is newer than this binary's migrations` dan melewati migrasi). Image 1.1 lebih lama dari Task 15 crashloop pada database `0023`.
 - **Api ke image Fase 1** tidak bisa dengan database yang sudah dimigrasi: wajib **restore backup pra-update** dan kembalikan kedua image, persis seperti [Rollback dari Fase 1.1 ke Fase 1](#rollback-dari-fase-11-ke-fase-1) (pakai `backups/pra-fase-2/` dan `../pm-app-pra-2.commit`; semua data sejak update hilang).
-- **Penurunan yang diterima selama api 1.1 berjalan di database `0022`:** task yang diarsipkan dan task intake muncul kembali di papan; tidak ada pencarian, lampiran, atau siklus; login dan notifikasi tetap normal (berkat trigger `0013` yang menjaga kolom `email_notifications`).
-- **Rekonsiliasi pada start Fase 2 berikutnya:** task terarsip yang berstatus kategori terbuka dikembalikan sebagai "Sistem", dan baris lampiran milik task yang sudah dihapus disapu.
+- **Penurunan yang diterima selama api 1.1 berjalan di database `0023`:** task yang diarsipkan dan task intake muncul kembali di papan; tidak ada pencarian, lampiran, atau siklus; login dan notifikasi tetap normal (berkat trigger `0013` yang menjaga kolom `email_notifications`).
+- **Rekonsiliasi pada start Fase 2 berikutnya** (lalu tiap jam, di awal job `auto-archive`), semuanya sebagai "Sistem":
+  - task terarsip yang berstatus kategori terbuka dikembalikan ke papan;
+  - permintaan intake yang dipindah di papan 1.1 diterima ke papan di status tempatnya sekarang (aktivitas `intake_accepted`): yang menunggu/ditunda tetapi kini di luar Backlog/Belum Mulai (mis. sedang dikerjakan, Menunggu Konfirmasi, Selesai), dan yang ditolak tetapi kini di luar Dibatalkan. Permintaan yang pindah karena admin Fase 2 menghapus statusnya tetap di Intake;
+  - keanggotaan modul milik task yang dihapus di 1.1 dibuang, dan baris lampiran milik task yang sudah dihapus disapu.
 
 ## Backup harian
 
@@ -277,7 +303,7 @@ Lalu minta tim memuat ulang semua tab pm-app.
 
 `backup.sh` memakai `compose.prod.yml` saja (`COMPOSE_FILE` di sini berarti **satu** path), dan itu aman untuk kedua varian: skrip hanya menjalankan `exec` ke container `db` yang sudah berjalan (tidak membuat ulang container) dan membaca volume `pm-app_uploads`. Jangan mengisi `COMPOSE_FILE` dengan dua path berpemisah `:` untuk skrip ini.
 
-Tarball uploads dibuat dengan `docker run --user 65532:65532` (uid api; lihat `api/Dockerfile`) dan dialirkan ke stdout, sehingga blob lampiran boleh tetap mode 0600/0700 dan file hasilnya tetap dimiliki user backup dengan mode 600.
+Tarball uploads dibuat dengan `docker run --user 65532:65532` (uid api; lihat `api/Dockerfile`) dan dialirkan ke stdout, sehingga blob lampiran (mode 0600, folder 0700, milik 65532) tetap terbaca dan file hasilnya tetap dimiliki user backup dengan mode 600.
 
 Cron (`crontab -e` sebagai user yang boleh memakai docker), jam 02:30 setiap hari:
 
@@ -307,7 +333,7 @@ $DC up -d
 
 `chown` ke 65532 (uid api) wajib: tanpa itu api tidak bisa membaca/menulis lampiran hasil restore. Dump database dan `uploads-*.tgz` harus berasal dari **backup yang sama** (tanggal sama).
 
-**Restore backup Fase 1 / Fase 1.1 ke server yang menjalankan kode Fase 2:** dump lama tidak punya tabel Fase 2; saat api Fase 2 start, migrasi `0007`–`0022` yang belum ada dijalankan berurutan dan hasilnya sama dengan update biasa. Jadi urutan yang aman: restore, `admin after-restore`, lalu `up -d` seperti di atas. Uploads dari backup Fase 1 kosong (lampiran baru ada sejak Fase 2).
+**Restore backup Fase 1 / Fase 1.1 ke server yang menjalankan kode Fase 2:** dump lama tidak punya tabel Fase 2; saat api Fase 2 start, migrasi `0007`–`0023` yang belum ada dijalankan berurutan dan hasilnya sama dengan update biasa. Jadi urutan yang aman: restore, `admin after-restore`, lalu `up -d` seperti di atas. Uploads dari backup Fase 1 kosong (lampiran baru ada sejak Fase 2).
 
 Nama volume `pm-app_uploads` mengikuti nama project compose (`pm-app`).
 

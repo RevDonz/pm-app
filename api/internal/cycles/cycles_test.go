@@ -738,3 +738,57 @@ func TestCycleWritesHiddenFromNonMember(t *testing.T) {
 	assert.Len(t, e.events(priv), n)
 	assert.Equal(t, 2, e.count(`SELECT count(*) FROM cycles WHERE project_id = $1`, priv))
 }
+
+// AppSec L4: a project holds at most 500 cycles (every one is in every
+// snapshot); the 501st is 422 too_many_cycles.
+func TestCyclesCappedPerProject(t *testing.T) {
+	e := newEnv(t)
+	e.exec(`INSERT INTO cycles (id, project_id, name, start_date, end_date, created_by)
+		SELECT gen_random_uuid(), $1, 'Lama ' || g, date '2000-01-01' + g * 2, date '2000-01-01' + g * 2,
+		       (SELECT created_by FROM projects WHERE id = $1)
+		FROM generate_series(1, $2::int - 1) g`, e.pid, cycles.MaxCycles)
+	e.mustCreate("Terakhir", "2026-12-14", "2026-12-27")
+	rec := e.post(e.pid, map[string]any{"name": "Kelebihan", "start_date": "2027-01-04", "end_date": "2027-01-17"})
+	require.Equal(t, 422, rec.Code, rec.Body.String())
+	assert.Equal(t, apiErr{"too_many_cycles", "Maksimal 500 siklus per proyek. Hapus siklus lama yang tidak dipakai."}, errOf(t, rec))
+	other := e.project(e.c, "LAIN", false)
+	e.cycleIn(other, "Proyek lain", "2027-01-04", "2027-01-17")
+}
+
+// Final review M3: GET /progress reads the history of running cycles only;
+// an ended cycle's answer, which can no longer change, is computed once and
+// then served from memory. The test proves it by changing the ended cycle's
+// history behind the api's back (which no writer does: history is appended
+// at the time of the write): the ended cycle keeps its answer, the running
+// one follows.
+func TestProgressReadsEndedCyclesOnce(t *testing.T) {
+	e := newEnv(t)
+	e.now = time.Date(2026, 12, 13, 3, 0, 0, 0, time.UTC)
+	ended := e.cycleIn(e.pid, "Sprint 1", "2026-12-14", "2026-12-15")
+	running := e.cycleIn(e.pid, "Sprint 2", "2026-12-16", "2026-12-29")
+	a := e.item("A", map[string]any{"cycle_id": ended.ID})
+	b := e.item("B", map[string]any{"cycle_id": running.ID})
+	e.backdate(time.Date(2026, 12, 14, 2, 0, 0, 0, time.UTC), a.ID)
+	e.backdate(time.Date(2026, 12, 16, 2, 0, 0, 0, time.UTC), b.ID)
+	e.now = time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC)
+	get := func() map[uuid.UUID]cycles.CycleProgress {
+		rec := e.do("GET", "/api/projects/"+e.pid.String()+"/progress", "", e.c)
+		require.Equal(t, 200, rec.Code, rec.Body.String())
+		var p cycles.Progress
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &p))
+		out := map[uuid.UUID]cycles.CycleProgress{}
+		for _, c := range p.Cycles {
+			out[c.CycleID] = c
+		}
+		return out
+	}
+	first := get()
+	assert.Equal(t, 1, first[ended.ID].Remaining)
+	assert.Equal(t, 1, first[running.ID].Remaining)
+
+	e.statusRow(a.ID, "done", time.Date(2026, 12, 14, 5, 0, 0, 0, time.UTC))
+	e.statusRow(b.ID, "done", time.Date(2026, 12, 16, 5, 0, 0, 0, time.UTC))
+	second := get()
+	assert.Equal(t, first[ended.ID], second[ended.ID], "the ended cycle is not read again")
+	assert.Equal(t, 0, second[running.ID].Remaining, "the running cycle is")
+}

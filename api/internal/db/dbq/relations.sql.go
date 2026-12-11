@@ -12,6 +12,19 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countItemRelations = `-- name: CountItemRelations :one
+SELECT count(*)::int AS n FROM item_relations WHERE from_item_id = $1 OR to_item_id = $1
+`
+
+// The relations an item takes part in, either end (the per-item cap). The
+// caller holds the project lock, which every relation insert takes.
+func (q *Queries) CountItemRelations(ctx context.Context, fromItemID uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, countItemRelations, fromItemID)
+	var n int32
+	err := row.Scan(&n)
+	return n, err
+}
+
 const deleteRelation = `-- name: DeleteRelation :one
 DELETE FROM item_relations WHERE id = $1
 RETURNING id, project_id, kind, from_item_id, to_item_id
@@ -122,7 +135,13 @@ type ListProjectRelationsRow struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
-// Relations whose two items are both not deleted (archived ones included).
+// The snapshot's relations: both items not deleted (archived ones included;
+// item_relations_project_idx). A duplicate_of from a declined intake request
+// is kept on purpose although the request itself is not in the snapshot:
+// spec §5.2 (ruling M4) shows it on the target as "Punya duplikat: BIL-150
+// (ditolak di Intake)", and the client reads relations only from the
+// snapshot (the declined end resolves through one batched by-id lookup).
+// Final review M8.
 func (q *Queries) ListProjectRelations(ctx context.Context, projectID uuid.UUID) ([]ListProjectRelationsRow, error) {
 	rows, err := q.db.Query(ctx, listProjectRelations, projectID)
 	if err != nil {

@@ -17,7 +17,14 @@ import (
 const (
 	// sendQueueSize bounds each connection's outbound queue. A consumer that
 	// falls this far behind is closed with 1013 instead of growing memory.
-	sendQueueSize = 256
+	// Sized in frames, not items (final review M4): a per-item bulk
+	// operation of items.BulkThreshold items sends about 2 frames per item
+	// (the item event and activity.created) plus a few, so 1024 holds
+	// several such bursts in one project at once (TestSendQueueFitsBulkBursts)
+	// with room for a subscribe replay below backlogHighWater. The queue is a
+	// slice that only grows while a consumer lags, and the frames in it are
+	// shared with every other subscriber, so the bound costs nothing up front.
+	sendQueueSize = 1024
 	// backlogHighWater is the queue depth a subscribe replay waits below, so
 	// replaying a long backlog never pushes live traffic into an overflow.
 	backlogHighWater = sendQueueSize / 2

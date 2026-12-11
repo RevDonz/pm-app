@@ -24,12 +24,20 @@ import (
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
 	"pmapp/internal/items"
+	"pmapp/internal/ptrs"
 )
 
 const (
 	maxName        = 80
 	maxDescription = 2000
+	// MaxModules is the most modules one project may have (AppSec L4: every
+	// module is in every snapshot). 422 too_many_modules beyond it.
+	MaxModules = 500
 )
+
+func errTooManyModules() *httpx.Error {
+	return unprocessable("too_many_modules", "Maksimal 500 modul per proyek. Hapus modul lama yang tidak dipakai.")
+}
 
 // DTO is a module as sent in the snapshot and in module.created/updated.
 type DTO struct {
@@ -155,7 +163,8 @@ func emit(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, typ string, v
 }
 
 // Create stores a module and emits module.created. The caller's tx took
-// the project lock with RequireWrite, which serialises the name check.
+// the project lock with RequireWrite, which serialises the name check and
+// the MaxModules cap.
 func Create(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in Input, actor uuid.UUID, cmid string) (DTO, error) {
 	q := dbq.New(tx)
 	if in.LeadUserID != nil {
@@ -172,6 +181,11 @@ func Create(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in Input, actor
 	}
 	if taken {
 		return DTO{}, errTaken()
+	}
+	if n, err := q.CountProjectModules(ctx, projectID); err != nil {
+		return DTO{}, fmt.Errorf("modules: count: %w", err)
+	} else if n >= MaxModules {
+		return DTO{}, errTooManyModules()
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -231,7 +245,7 @@ func Update(ctx context.Context, tx pgx.Tx, id uuid.UUID, p Patch, actor uuid.UU
 		next.LeadUserID = p.LeadUserID.Val
 		// Re-sending the current lead is no change, so a lead who lost
 		// access since does not block an unrelated edit.
-		if next.LeadUserID != nil && !uuidPtrEq(next.LeadUserID, cur.LeadUserID) {
+		if next.LeadUserID != nil && !ptrs.Equal(next.LeadUserID, cur.LeadUserID) {
 			if err := checkLead(ctx, q, cur.ProjectID, *next.LeadUserID); err != nil {
 				return DTO{}, err
 			}
@@ -258,7 +272,7 @@ func Update(ctx context.Context, tx pgx.Tx, id uuid.UUID, p Patch, actor uuid.UU
 			return DTO{}, e
 		}
 	}
-	same := next.Name == cur.Name && strPtrEq(next.Description, cur.Description) && uuidPtrEq(next.LeadUserID, cur.LeadUserID) &&
+	same := next.Name == cur.Name && ptrs.Equal(next.Description, cur.Description) && ptrs.Equal(next.LeadUserID, cur.LeadUserID) &&
 		dateEq(next.StartDate, cur.StartDate) && dateEq(next.TargetDate, cur.TargetDate)
 	if same {
 		return toDTO(cur.ID, cur.ProjectID, cur.Name, cur.Description, cur.LeadUserID, cur.StartDate, cur.TargetDate, cur.Version, cur.CreatedAt), nil
@@ -327,16 +341,12 @@ func dateEq(a, b pgtype.Date) bool {
 	return a.Time.Equal(b.Time)
 }
 
-func uuidPtrEq(a, b *uuid.UUID) bool {
-	if a == nil || b == nil {
-		return a == b
+// DeleteForItem is the items.Hooks.OnDelete step that removes a deleted
+// item's module memberships, without events or module version bumps (the
+// clients drop the item on item.deleted/intake.deleted; final review M7).
+func DeleteForItem(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) error {
+	if err := q.DeleteModuleMembershipsForItem(ctx, itemID); err != nil {
+		return fmt.Errorf("modules: delete for item: %w", err)
 	}
-	return *a == *b
-}
-
-func strPtrEq(a, b *string) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
+	return nil
 }

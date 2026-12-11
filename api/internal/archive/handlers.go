@@ -58,12 +58,12 @@ func (h *Handlers) Mount(r chi.Router) {
 	})
 }
 
-func itemNotFound() *httpx.Error {
-	return &httpx.Error{Status: http.StatusNotFound, Code: "item_not_found", Message: "Task tidak ditemukan"}
-}
-
 func projectNotFound() *httpx.Error {
 	return &httpx.Error{Status: http.StatusNotFound, Code: "project_not_found", Message: "Proyek tidak ditemukan"}
+}
+
+func errInvalidQuery() *httpx.Error {
+	return &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "invalid_query", Message: "Kata kunci tidak valid."}
 }
 
 func errInvalidCursor() *httpx.Error {
@@ -76,7 +76,7 @@ func mapError(err error) (int, any, bool) {
 	if !errors.Is(err, items.ErrNotFound) {
 		return 0, nil, false
 	}
-	e := itemNotFound()
+	e := mutation.ErrItemNotFound()
 	return e.Status, map[string]any{"error": map[string]string{"code": e.Code, "message": e.Message}}, true
 }
 
@@ -102,7 +102,7 @@ func (h *Handlers) itemAction(w http.ResponseWriter, r *http.Request,
 	user, _ := auth.UserFrom(r.Context())
 	itemID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
-		httpx.WriteError(w, itemNotFound())
+		httpx.WriteError(w, mutation.ErrItemNotFound())
 		return
 	}
 	cmid, e := mutation.ID(r)
@@ -149,7 +149,7 @@ func (h *Handlers) archiveClosed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.StatusID == nil {
-		httpx.WriteError(w, errInvalidStatus())
+		httpx.WriteError(w, items.ErrInvalidStatus())
 		return
 	}
 	var out ColumnResult
@@ -195,6 +195,12 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 		params.CursorID = &id
 	}
 	if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
+		// The same check as search (AppSec L1): Postgres refuses invalid
+		// UTF-8 and NUL with an error that would be a logged 500.
+		if !utf8.ValidString(q) || strings.ContainsRune(q, 0) {
+			httpx.WriteError(w, errInvalidQuery())
+			return
+		}
 		if utf8.RuneCountInString(q) > maxQueryRunes {
 			q = string([]rune(q)[:maxQueryRunes])
 		}

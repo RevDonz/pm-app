@@ -46,15 +46,22 @@ type Comment struct {
 	Body          json.RawMessage `json:"body"`
 	BodyText      string          `json:"body_text"`
 	ToRequester   bool            `json:"to_requester"`
-	Version       int64           `json:"version"`
-	CreatedAt     time.Time       `json:"created_at"`
-	EditedAt      *time.Time      `json:"edited_at"`
+	// RequesterEmailStatus is "skipped" when the reply's email to the
+	// requester was not sent because the requester-mail throttle's daily
+	// cap was reached (workflow mailthrottle.go); absent otherwise.
+	RequesterEmailStatus string     `json:"requester_email_status,omitempty"`
+	Version              int64      `json:"version"`
+	CreatedAt            time.Time  `json:"created_at"`
+	EditedAt             *time.Time `json:"edited_at"`
 }
 
 func fromRow(r dbq.ListItemCommentsRow) Comment {
 	c := Comment{
 		ID: r.ID, ItemID: r.ItemID, Kind: r.Kind, AuthorUserID: r.AuthorUserID, AuthorLabel: r.AuthorLabel, RequesterName: r.RequesterName,
 		Body: json.RawMessage(r.Body), BodyText: r.BodyText, ToRequester: r.ToRequester, Version: r.Version, CreatedAt: r.CreatedAt.Time,
+	}
+	if r.RequesterEmailSkipped {
+		c.RequesterEmailStatus = EmailSkipped
 	}
 	if r.EditedAt.Valid {
 		t := r.EditedAt.Time
@@ -127,9 +134,16 @@ func checkBody(body json.RawMessage) (string, *httpx.Error) {
 	return text, nil
 }
 
-// DeveloperReplier queues the developer_reply email (workflow.Service).
+// EmailSkipped is Comment.RequesterEmailStatus (and the comment_added
+// activity's requester_email_status) of a reply whose email the throttle
+// skipped.
+const EmailSkipped = "skipped"
+
+// DeveloperReplier queues the developer_reply email (workflow.Service). It
+// reports whether the email was queued: false with a nil error means the
+// requester-mail throttle skipped it.
 type DeveloperReplier interface {
-	SendDeveloperReply(ctx context.Context, tx pgx.Tx, item items.DTO, commentID uuid.UUID) error
+	SendDeveloperReply(ctx context.Context, tx pgx.Tx, item items.DTO, commentID uuid.UUID) (bool, error)
 }
 
 // Service creates, edits and deletes comments.
@@ -192,8 +206,16 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, user auth.User, itemID 
 		}
 	}
 	if toRequester {
-		if err := s.replier.SendDeveloperReply(ctx, tx, item, id); err != nil {
+		queued, err := s.replier.SendDeveloperReply(ctx, tx, item, id)
+		if err != nil {
 			return Comment{}, err
+		}
+		if !queued {
+			// The comment stays; the team sees the email was not sent.
+			if err := q.MarkCommentEmailSkipped(ctx, id); err != nil {
+				return Comment{}, fmt.Errorf("comments: mark email skipped: %w", err)
+			}
+			c.RequesterEmailStatus = EmailSkipped
 		}
 		// requester.last_email is part of the DTO, so the item changes too.
 		if err := q.BumpItemVersion(ctx, itemID); err != nil {
@@ -211,8 +233,11 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, user auth.User, itemID 
 	if err := emit(ctx, tx, item.ProjectID, events.CommentCreated, c, &user.ID, cmid); err != nil {
 		return Comment{}, err
 	}
-	if err := items.LogActivity(ctx, tx, item.ProjectID, &itemID, &user.ID, user.Name, "comment_added",
-		map[string]any{"comment_id": id, "to_requester": toRequester}); err != nil {
+	added := map[string]any{"comment_id": id, "to_requester": toRequester}
+	if c.RequesterEmailStatus != "" {
+		added["requester_email_status"] = c.RequesterEmailStatus
+	}
+	if err := items.LogActivity(ctx, tx, item.ProjectID, &itemID, &user.ID, user.Name, "comment_added", added); err != nil {
 		return Comment{}, err
 	}
 

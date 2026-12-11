@@ -84,7 +84,7 @@ func versionConflictBody(err error) (int, any, bool) {
 // an unknown item look the same.
 func hidden(e *httpx.Error) error {
 	if e.Status == http.StatusNotFound {
-		return itemNotFound()
+		return mutation.ErrItemNotFound()
 	}
 	return e
 }
@@ -93,12 +93,12 @@ func hidden(e *httpx.Error) error {
 func (h *Handlers) itemProject(w http.ResponseWriter, r *http.Request) (itemID, projectID uuid.UUID, ok bool) {
 	itemID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
-		httpx.WriteError(w, itemNotFound())
+		httpx.WriteError(w, mutation.ErrItemNotFound())
 		return uuid.Nil, uuid.Nil, false
 	}
 	projectID, err = dbq.New(h.pool).GetItemProjectID(r.Context(), itemID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		httpx.WriteError(w, itemNotFound())
+		httpx.WriteError(w, mutation.ErrItemNotFound())
 		return uuid.Nil, uuid.Nil, false
 	}
 	if err != nil {
@@ -243,7 +243,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 				ProjectID: pid, CreatedBy: user.ID, CreateMutationID: &cmid})
 			if err == nil {
 				if prev.DeletedAt.Valid {
-					return itemNotFound()
+					return mutation.ErrItemNotFound()
 				}
 				if out, err = Load(ctx, q, prev.ID); err != nil {
 					return err
@@ -376,7 +376,7 @@ func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
 		}
 		item, err := LoadFull(ctx, q, itemID)
 		if errors.Is(err, ErrNotFound) {
-			return itemNotFound()
+			return mutation.ErrItemNotFound()
 		}
 		if err != nil {
 			return err
@@ -408,7 +408,7 @@ func lockedItem(ctx context.Context, tx pgx.Tx, user auth.User, pid, itemID uuid
 	}
 	row, err := dbq.New(tx).LockItem(ctx, itemID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return dbq.LockItemRow{}, itemNotFound()
+		return dbq.LockItemRow{}, mutation.ErrItemNotFound()
 	}
 	return row, err
 }

@@ -76,7 +76,7 @@ func (s *Service) AcceptIntake(ctx context.Context, tx pgx.Tx, in AcceptInput) (
 	}
 	to, err := q.GetStatus(ctx, in.StatusID)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (to.ProjectID != cur.ProjectID || !projects.IsOpenCategory(to.Category))) {
-		return 0, errInvalidStatus()
+		return 0, items.ErrInvalidStatus()
 	}
 	if err != nil {
 		return 0, fmt.Errorf("workflow: target status: %w", err)

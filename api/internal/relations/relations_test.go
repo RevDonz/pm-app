@@ -19,6 +19,7 @@ import (
 	"pmapp/internal/db"
 	"pmapp/internal/events"
 	"pmapp/internal/items"
+	"pmapp/internal/relations"
 	"pmapp/internal/server"
 	"pmapp/internal/testutil"
 )
@@ -401,6 +402,37 @@ func TestSnapshotRelationsSkipDeletedItems(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), `"relations":[]`)
 }
 
+// Final review M8, kept on purpose: a relation from a declined intake
+// request (the Tandai duplikat trail) stays in the snapshot although the
+// request does not travel in it: spec §5.2 ruling M4 shows it on the target
+// as "Punya duplikat: … (ditolak di Intake)" and the client reads relations
+// from the snapshot only. A pending request's relation is there too.
+func TestSnapshotRelationsKeepDeclinedDuplicate(t *testing.T) {
+	e := newEnv(t)
+	c := e.create("C")
+	declined := e.createIn(e.pid, e.c, map[string]any{"title": "Ditolak", "intake": true})
+	pending := e.createIn(e.pid, e.c, map[string]any{"title": "Menunggu", "intake": true})
+	for _, req := range []uuid.UUID{declined.ID, pending.ID} {
+		e.exec(`INSERT INTO item_relations (id, project_id, from_item_id, to_item_id, kind, created_by)
+		        VALUES (gen_random_uuid(), $1, $2, $3, 'duplicate_of', (SELECT created_by FROM work_items WHERE id = $2))`, e.pid, req, c.ID)
+	}
+	e.exec(`UPDATE work_items SET intake_state = 'declined', intake_declined_at = now() WHERE id = $1`, declined.ID)
+
+	rec := e.do("GET", "/api/projects/"+e.pid.String()+"/snapshot", "", e.c)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var sn struct {
+		Relations []relDTO `json:"relations"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &sn))
+	from := map[uuid.UUID]bool{}
+	for _, r := range sn.Relations {
+		from[r.FromItemID] = true
+	}
+	assert.Len(t, sn.Relations, 2)
+	assert.True(t, from[declined.ID], "the declined duplicate stays")
+	assert.True(t, from[pending.ID])
+}
+
 func TestRelationHiddenProject404(t *testing.T) {
 	e := newEnv(t)
 	priv := e.project(e.c, "PRV", true)
@@ -427,4 +459,27 @@ func TestRelationHiddenProject404(t *testing.T) {
 	unknown := `{"kind":"blocks","item_id":"` + uuid.NewString() + `"}`
 	rec2 := e.do("POST", "/api/items/"+pub.ID.String()+"/relations", unknown, mc)
 	assert.Equal(t, rec.Body.String(), rec2.Body.String())
+}
+
+// AppSec L4: a task takes part in at most 100 relations (either end); a new
+// one on a full task, as source or as target, is 422 too_many_relations.
+func TestRelationsCappedPerItem(t *testing.T) {
+	e := newEnv(t)
+	full, free, other := e.create("Penuh"), e.create("Bebas"), e.create("Lain")
+	e.exec(`WITH t AS (
+		INSERT INTO work_items (id, project_id, number, type, title, status_id, priority, sort_key, created_by)
+		SELECT gen_random_uuid(), w.project_id, 1000 + g, 'task', 'T' || g, w.status_id, 'none', 'z' || lpad(g::text, 4, '0'), w.created_by
+		FROM work_items w, generate_series(1, $2::int - 1) g WHERE w.id = $1
+		RETURNING id, project_id, created_by)
+		INSERT INTO item_relations (id, project_id, from_item_id, to_item_id, kind, created_by)
+		SELECT gen_random_uuid(), t.project_id, $1, t.id, 'blocks', t.created_by FROM t`, full.ID, relations.MaxPerItem)
+	e.mustAdd(other.ID, full.ID, "relates_to") // the 100th
+	want := apiErr{"too_many_relations", "Maksimal 100 relasi per task."}
+	rec := e.add(full.ID, free.ID, "blocks")
+	require.Equal(t, 422, rec.Code, rec.Body.String())
+	assert.Equal(t, want, errOf(t, rec))
+	rec = e.add(free.ID, full.ID, "duplicate_of")
+	require.Equal(t, 422, rec.Code, rec.Body.String())
+	assert.Equal(t, want, errOf(t, rec))
+	e.mustAdd(free.ID, other.ID, "blocks")
 }

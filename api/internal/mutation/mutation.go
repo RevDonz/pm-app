@@ -164,8 +164,13 @@ func forbiddenErr() *httpx.Error {
 // the system), the reconcile and the attachment sweep. Exceptions with their
 // own door: project archive, restore, settings and membership
 // (RequireAdminProject) and the requester email resend
-// (RequireWriteAllowArchived). The auto-archive and unsnooze jobs skip
-// archived projects.
+// (RequireWriteAllowArchived). Personal saved views (views.CreatePersonal,
+// Update, Remove) never come here either: they are the owner's own browsing
+// aid, not project content (spec §5.9: owner only, while they can view the
+// project, no project lock), so they stay writable in an archived project,
+// which the web relies on ("only a personal view can be saved" there);
+// final review M5. The auto-archive and unsnooze jobs skip archived
+// projects.
 func RequireWrite(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) *httpx.Error {
 	archived, e := lockVisible(ctx, tx, user, projectID)
 	if e != nil {

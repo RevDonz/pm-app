@@ -75,42 +75,66 @@ func (s *Service) SendAwaitingEmail(ctx context.Context, tx pgx.Tx, item items.D
 
 // SendDeveloperReply mints a new link and queues the developer_reply email for
 // a comment marked "kirim ke pemohon". It works before any confirmation round.
-func (s *Service) SendDeveloperReply(ctx context.Context, tx pgx.Tx, item items.DTO, commentID uuid.UUID) error {
+// It goes through the requester-mail throttle (mailthrottle.go, the comment's
+// author as the actor): when a cap is reached nothing is minted or queued,
+// the skip is logged and queued is false (the caller keeps the comment and
+// marks it requester_email_status "skipped").
+func (s *Service) SendDeveloperReply(ctx context.Context, tx pgx.Tx, item items.DTO, commentID uuid.UUID) (queued bool, err error) {
 	if !item.Requester.HasEmail() {
-		return errNoRequester
+		return false, errNoRequester
 	}
 	q := dbq.New(tx)
-	text, err := q.GetCommentReplyText(ctx, dbq.GetCommentReplyTextParams{ID: commentID, ItemID: item.ID})
+	c, err := q.GetCommentReplyText(ctx, dbq.GetCommentReplyTextParams{ID: commentID, ItemID: item.ID})
 	if err != nil {
-		return fmt.Errorf("workflow: load comment: %w", err)
+		return false, fmt.Errorf("workflow: load comment: %w", err)
+	}
+	if ok, err := allowRequesterMail(ctx, q, kindDeveloperReply, item, c.AuthorUserID); err != nil || !ok {
+		return false, err
 	}
 	link, err := s.mintLink(ctx, q, item)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return mail.Enqueue(ctx, tx, s.renderer, mail.Message{
-		Kind:      "developer_reply",
-		To:        item.Requester.Email,
-		DedupeKey: "comment:" + commentID.String(),
-		ItemID:    &item.ID,
+	return true, mail.Enqueue(ctx, tx, s.renderer, mail.Message{
+		Kind:        kindDeveloperReply,
+		To:          item.Requester.Email,
+		DedupeKey:   "comment:" + commentID.String(),
+		ItemID:      &item.ID,
+		ActorUserID: c.AuthorUserID,
 		Data: mail.DeveloperReplyData{
-			Key: item.Key, Title: item.Title, RequesterName: item.Requester.Name, ReplyText: text, Link: link,
+			Key: item.Key, Title: item.Title, RequesterName: item.Requester.Name, ReplyText: c.BodyText, Link: link,
 		},
 	})
 }
 
-// SendCancelled queues the cancelled email. It carries no link. item must be
-// loaded after the move so its version makes the dedupe key unique.
-func (s *Service) SendCancelled(ctx context.Context, tx pgx.Tx, item items.DTO) error {
+// SendCancelled queues the cancelled email for a cancel by actor (nil: the
+// system). It carries no link. item must be loaded after the move so its
+// version makes the dedupe key unique. It goes through the requester-mail
+// throttle (mailthrottle.go): when a cap is reached nothing is queued (the
+// move itself succeeds), the skip is logged and the item gets the activity
+// requester_email_skipped {"email_kind":"cancelled","reason":"daily_limit"}
+// as "Sistem".
+func (s *Service) SendCancelled(ctx context.Context, tx pgx.Tx, item items.DTO, actor *uuid.UUID) error {
 	if !item.Requester.HasEmail() {
 		return errNoRequester
 	}
+	q := dbq.New(tx)
+	ok, err := allowRequesterMail(ctx, q, kindCancelled, item, actor)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		// Visible to the team: one Sistem line in the item's activity.
+		return items.LogActivity(ctx, tx, item.ProjectID, &item.ID, nil, systemLabel, KindRequesterEmailSkipped,
+			map[string]any{"email_kind": kindCancelled, "reason": "daily_limit"})
+	}
 	return mail.Enqueue(ctx, tx, s.renderer, mail.Message{
-		Kind:      "cancelled",
-		To:        item.Requester.Email,
-		DedupeKey: fmt.Sprintf("cancelled:%s:%d", item.ID, item.Version),
-		ItemID:    &item.ID,
-		Data:      mail.CancelledData{Key: item.Key, Title: item.Title, RequesterName: item.Requester.Name},
+		Kind:        kindCancelled,
+		To:          item.Requester.Email,
+		DedupeKey:   fmt.Sprintf("cancelled:%s:%d", item.ID, item.Version),
+		ItemID:      &item.ID,
+		ActorUserID: actor,
+		Data:        mail.CancelledData{Key: item.Key, Title: item.Title, RequesterName: item.Requester.Name},
 	})
 }
 

@@ -32,6 +32,7 @@ type Handlers struct {
 	sessions *auth.Sessions
 	mut      *mutation.Runner
 	now      func() time.Time // the WIB "today" and the burndown's now
+	ended    ProgressCache    // ended cycles' GET /progress answers
 }
 
 // WithClock replaces the clock (tests). It returns h.
@@ -315,7 +316,7 @@ func (h *Handlers) progress(w http.ResponseWriter, r *http.Request) {
 			return e
 		}
 		var err error
-		out, err = LoadProgress(ctx, q, pid, now)
+		out, err = LoadProgress(ctx, q, pid, now, &h.ended)
 		return err
 	})
 	if err != nil {

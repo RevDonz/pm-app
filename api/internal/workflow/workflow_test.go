@@ -604,7 +604,9 @@ func TestSendDeveloperReplyMintsLinkWithoutRound(t *testing.T) {
 		commentID, it.ID, e.uid)
 	require.NoError(t, err)
 	require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return e.wf.SendDeveloperReply(ctx, tx, e.load(it.ID), commentID)
+		queued, err := e.wf.SendDeveloperReply(ctx, tx, e.load(it.ID), commentID)
+		assert.True(t, queued)
+		return err
 	}))
 	ob := e.outbox(it.ID)
 	require.Len(t, ob, 1)

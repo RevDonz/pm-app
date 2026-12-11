@@ -42,7 +42,7 @@ VALUES ($1, $2, $3, 'pending', $4, now() + interval '7 days');
 INSERT INTO requester_links (id, item_id, email, token_hash) VALUES ($1, $2, $3, $4);
 
 -- name: GetCommentReplyText :one
-SELECT body_text FROM comments WHERE id = $1 AND item_id = $2 AND deleted_at IS NULL;
+SELECT body_text, author_user_id FROM comments WHERE id = $1 AND item_id = $2 AND deleted_at IS NULL;
 
 -- name: GetOutboxInfo :one
 SELECT kind, to_email FROM email_outbox WHERE id = $1;

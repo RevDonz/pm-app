@@ -931,11 +931,11 @@ func TestSlowConsumerClosedWith1013(t *testing.T) {
 	require.NoError(t, err)
 	c := e.startClient(ws, false)
 	c.send(map[string]any{"type": "subscribe", "project_id": p, "since": nil})
-	// Do not read: fill the socket buffers and then the 256-message queue.
+	// Do not read: fill the socket buffers and then the 1024-message queue.
 	payload := json.RawMessage(`{"pad":"` + strings.Repeat("x", 16*1024) + `"}`)
 	require.Eventually(t, func() bool { return e.hub.SubscriberCount(p) == 1 }, wait, 10*time.Millisecond)
 	s := e.seq(p)
-	for i := int64(1); i <= 2000; i++ {
+	for i := int64(1); i <= 4000; i++ {
 		e.hub.PublishProject(p, events.Event{ProjectID: p, Seq: s + i, Type: events.ItemUpdated, Payload: payload})
 	}
 	go c.readLoop()
