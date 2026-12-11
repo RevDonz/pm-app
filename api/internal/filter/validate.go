@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -26,6 +27,19 @@ func check(s Spec) error {
 		return fmt.Errorf("%w: version %d", ErrInvalid, s.V)
 	}
 	f := s.Filters
+	lists := map[string][]string{
+		"assignee_ids": f.AssigneeIDs, "label_ids": f.LabelIDs, "type": f.Type, "priority": f.Priority,
+		"status_ids": f.StatusIDs, "categories": f.Categories, "cycle_ids": f.CycleIDs, "module_ids": f.ModuleIDs,
+		"intake_states": f.IntakeStates,
+	}
+	for field, l := range lists {
+		if len(l) > MaxList {
+			return fmt.Errorf("%w: %s has %d entries, at most %d", ErrInvalid, field, len(l), MaxList)
+		}
+	}
+	if n := utf8.RuneCountInString(f.Q); n > MaxQ {
+		return fmt.Errorf("%w: q has %d characters, at most %d", ErrInvalid, n, MaxQ)
+	}
 	if err := idList("assignee_ids", f.AssigneeIDs, AssigneeMe, None); err != nil {
 		return err
 	}
@@ -76,12 +90,8 @@ func isUUID(s string) bool {
 }
 
 func idList(field string, ids []string, words ...string) error {
-	for _, id := range ids {
-		if !slices.Contains(words, id) && !isUUID(id) {
-			return fmt.Errorf("%w: %s value %q", ErrInvalid, field, id)
-		}
-	}
-	return nil
+	_, err := uuids(field, ids, words...)
+	return err
 }
 
 func enumList(field string, values, allowed []string) error {
@@ -214,13 +224,13 @@ func Validate(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, s Spec) 
 	if err != nil {
 		return err
 	}
-	for _, id := range users {
-		ok, err := q.ActiveUserExists(ctx, id)
+	if len(users) > 0 {
+		active, err := q.ActiveUserIDsIn(ctx, users)
 		if err != nil {
 			return fmt.Errorf("filter: users: %w", err)
 		}
-		if !ok {
-			return fmt.Errorf("%w: assignee %s is not an active user", ErrInvalid, id)
+		if len(active) != len(users) {
+			return fmt.Errorf("%w: an assignee is not an active user", ErrInvalid)
 		}
 	}
 	return nil

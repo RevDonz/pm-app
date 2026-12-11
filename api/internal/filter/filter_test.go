@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,6 +53,17 @@ func TestParseStrictRejectsUnknownAndBadValues(t *testing.T) {
 		"not json":               `nope`,
 		"null":                   `null`,
 		"intake state uppercase": `{"v":1,"filters":{"intake_states":["Pending"]}}`,
+		"key Type":               `{"v":1,"filters":{"Type":["bug"]}}`,
+		"key V":                  `{"V":1,"filters":{}}`,
+		"key FILTERS":            `{"v":1,"FILTERS":{"type":["bug"]}}`,
+		"key Preset":             `{"v":1,"filters":{"due":{"Preset":"today"}}}`,
+		"key From in start":      `{"v":1,"filters":{"start":{"From":"2026-12-01"}}}`,
+		"duplicate other case":   `{"v":1,"filters":{"type":["bug"],"Type":[]}}`,
+		"duplicate same key":     `{"v":1,"filters":{"type":["bug"],"type":["task"]}}`,
+		"duplicate top-level v":  `{"v":1,"v":1,"filters":{}}`,
+		"duplicate in due":       `{"v":1,"filters":{"due":{"from":"2026-12-01","from":"2026-12-02"}}}`,
+		"filters not an object":  `{"v":1,"filters":[]}`,
+		"due not an object":      `{"v":1,"filters":{"due":"today"}}`,
 	}
 	for name, raw := range bad {
 		t.Run(name, func(t *testing.T) {
@@ -84,6 +96,54 @@ func TestParseStrictRejectsUnknownAndBadValues(t *testing.T) {
 	e := filter.ErrInvalidFilter()
 	if e.Status != http.StatusUnprocessableEntity || e.Code != "invalid_filter" || e.Message != "Filter tidak valid." {
 		t.Fatalf("ErrInvalidFilter() = %+v", e)
+	}
+}
+
+// TestParseCapsSizes: ruling F33, every list at most 100 entries and q at
+// most 200 characters (counted as Unicode code points).
+func TestParseCapsSizes(t *testing.T) {
+	ids := func(n int) string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = `"` + uuid.Must(uuid.NewV7()).String() + `"`
+		}
+		return "[" + strings.Join(out, ",") + "]"
+	}
+	words := func(n int, w string) string {
+		return "[" + strings.TrimSuffix(strings.Repeat(`"`+w+`",`, n), ",") + "]"
+	}
+	q := func(s string) string { b, _ := json.Marshal(s); return string(b) }
+	for _, field := range []string{"assignee_ids", "label_ids", "status_ids", "cycle_ids", "module_ids"} {
+		ok := `{"v":1,"filters":{"` + field + `":` + ids(100) + `}}`
+		if _, err := filter.Parse([]byte(ok)); err != nil {
+			t.Errorf("%s with 100 ids: %v", field, err)
+		}
+		bad := `{"v":1,"filters":{"` + field + `":` + ids(101) + `}}`
+		if _, err := filter.Parse([]byte(bad)); !errors.Is(err, filter.ErrInvalid) {
+			t.Errorf("%s with 101 ids: err = %v, want ErrInvalid", field, err)
+		}
+	}
+	for field, w := range map[string]string{"type": "bug", "priority": "low", "categories": "done", "intake_states": "pending"} {
+		if _, err := filter.Parse([]byte(`{"v":1,"filters":{"` + field + `":` + words(100, w) + `}}`)); err != nil {
+			t.Errorf("%s with 100 values: %v", field, err)
+		}
+		if _, err := filter.Parse([]byte(`{"v":1,"filters":{"` + field + `":` + words(101, w) + `}}`)); !errors.Is(err, filter.ErrInvalid) {
+			t.Errorf("%s with 101 values: err = %v, want ErrInvalid", field, err)
+		}
+	}
+	for _, tc := range []struct {
+		q    string
+		want bool
+	}{
+		{strings.Repeat("a", 200), true},
+		{strings.Repeat("a", 201), false},
+		{strings.Repeat("é", 200), true}, // 400 bytes, 200 characters
+		{strings.Repeat("é", 201), false},
+	} {
+		_, err := filter.Parse([]byte(`{"v":1,"filters":{"q":` + q(tc.q) + `}}`))
+		if (err == nil) != tc.want {
+			t.Errorf("q of %d characters: err = %v, want ok=%v", len([]rune(tc.q)), err, tc.want)
+		}
 	}
 }
 
@@ -323,18 +383,26 @@ func TestCasesJSON(t *testing.T) {
 				t.Fatalf("spec: %v", err)
 			}
 			mc := filter.Ctx{Category: map[uuid.UUID]string{}}
+			parseID := func(what, s string) uuid.UUID {
+				t.Helper()
+				id, err := uuid.Parse(s)
+				if err != nil {
+					t.Fatalf("ctx.%s %q: %v", what, s, err)
+				}
+				return id
+			}
 			if c.Ctx.MeID != "" {
-				mc.MeID = uuid.MustParse(c.Ctx.MeID)
+				mc.MeID = parseID("me_id", c.Ctx.MeID)
 			}
 			if mc.Today, err = wib.Parse(c.Ctx.Today); err != nil {
 				t.Fatalf("ctx.today: %v", err)
 			}
 			if c.Ctx.CurrentCycleID != nil {
-				id := uuid.MustParse(*c.Ctx.CurrentCycleID)
+				id := parseID("current_cycle_id", *c.Ctx.CurrentCycleID)
 				mc.CurrentCycleID = &id
 			}
 			for k, v := range c.Ctx.Category {
-				mc.Category[uuid.MustParse(k)] = v
+				mc.Category[parseID("category key", k)] = v
 			}
 			if got := filter.Match(item, s, mc); got != *c.Want {
 				t.Fatalf("Match = %v, want %v\nitem: %s\nspec: %s\nctx: %+v", got, *c.Want, c.Item, c.Spec, c.Ctx)

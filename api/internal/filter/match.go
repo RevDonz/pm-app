@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"pmapp/internal/archive"
 	"pmapp/internal/items"
 	"pmapp/internal/wib"
 )
@@ -36,6 +37,11 @@ type Ctx struct {
 //   - assignee_ids: "me" is Ctx.MeID, "none" is an item without assignees.
 //   - q: trimmed (JavaScript String.prototype.trim whitespace) and lowercased,
 //     then a substring of the lowercased key or of the lowercased title.
+//     Lowercasing is Go's strings.ToLower, a per-rune simple mapping; the
+//     web's toLowerCase uses full Unicode mappings, so the two differ on a
+//     few special cases (ruling F19): "İ" (U+0130) is "i" in Go but "i̇"
+//     (i + U+0307) in JS, and JS turns a word-final "Σ" into "ς" where Go
+//     gives "σ". The shared vectors avoid these; they do not occur in keys.
 //   - categories: the category of the item's status in Ctx.Category.
 //   - cycle_ids: "current" is Ctx.CurrentCycleID and never matches when no
 //     cycle runs; "none" is an item without a cycle.
@@ -86,7 +92,11 @@ func Match(item items.DTO, s Spec, c Ctx) bool {
 		return false
 	}
 	today := wib.Format(c.Today)
-	closed := category == "done" || category == "cancelled"
+	// Closed is the shared done/cancelled rule (ruling F7). A status missing
+	// from Ctx.Category (deleted) has category "" and so counts as not
+	// closed: its overdue item stays overdue (spec: "kategori bukan
+	// done/cancelled"; ruling F33).
+	closed := archive.Closed(category)
 	if !matchDate(item.DueDate, f.Due, today, true, closed) {
 		return false
 	}

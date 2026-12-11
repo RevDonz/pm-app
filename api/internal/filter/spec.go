@@ -19,12 +19,20 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 
 	"pmapp/internal/httpx"
 )
 
 // Version is the only filter format version.
 const Version = 1
+
+// Size caps of Parse (ruling F33): saved views are stored and evaluated on
+// the server, so a spec stays small.
+const (
+	MaxList = 100 // entries per list field
+	MaxQ    = 200 // characters (Unicode code points) of q
+)
 
 // Special values inside the id lists.
 const (
@@ -132,12 +140,21 @@ func (f Filters) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// Parse reads a spec strictly, for storing it: unknown fields, a version
-// other than 1, unknown values (type, priority, category, preset, requester,
-// intake state), ids that are not canonical lowercase uuids (besides the
-// special words of their field), malformed dates, a preset together with a
-// range and a range whose from is after its to are rejected with ErrInvalid.
+// Parse reads a spec strictly, for storing it: keys that are not exactly a
+// known field (encoding/json would match "Type" or "FILTERS" case-insensitively)
+// or that appear twice, a version other than 1, unknown values (type,
+// priority, category, preset, requester, intake state), ids that are not
+// canonical lowercase uuids (besides the special words of their field),
+// malformed dates, a preset together with a range, a range whose from is
+// after its to, a list of more than MaxList entries and a q of more than MaxQ
+// characters (ruling F33) are rejected with ErrInvalid.
+//
+// Callers store json.Marshal of the returned Spec (the canonical form of
+// Filters.MarshalJSON), never the raw body.
 func Parse(raw []byte) (Spec, error) {
+	if err := exactKeys(raw); err != nil {
+		return Spec{}, err
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var s Spec
@@ -151,6 +168,65 @@ func Parse(raw []byte) (Spec, error) {
 		return Spec{}, err
 	}
 	return s, nil
+}
+
+var (
+	specKeys    = []string{"v", "filters"}
+	filtersKeys = []string{"assignee_ids", "label_ids", "type", "priority", "q", "status_ids", "categories",
+		"cycle_ids", "module_ids", "due", "start", "requester", "intake_states"}
+	dateKeys = []string{"preset", "from", "to"}
+)
+
+// exactKeys checks the object keys of raw at every level (spec, filters, due,
+// start) against the known field names, case-sensitively, once each.
+func exactKeys(raw []byte) error {
+	top, err := object(raw, specKeys, false)
+	if err != nil {
+		return err
+	}
+	filters, err := object(top["filters"], filtersKeys, true)
+	if err != nil {
+		return err
+	}
+	for _, k := range []string{"due", "start"} {
+		if _, err := object(filters[k], dateKeys, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// object reads raw as one JSON object whose keys are all in allowed and
+// unique, and returns its values by key. A missing value (nil) or null is an
+// empty object when nullOK.
+func object(raw json.RawMessage, allowed []string, nullOK bool) (map[string]json.RawMessage, error) {
+	if nullOK && (raw == nil || string(bytes.TrimSpace(raw)) == "null") {
+		return nil, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil, fmt.Errorf("%w: not an object", ErrInvalid)
+	}
+	out := map[string]json.RawMessage{}
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		key, _ := t.(string)
+		if !slices.Contains(allowed, key) {
+			return nil, fmt.Errorf("%w: unknown field %q", ErrInvalid, key)
+		}
+		if _, dup := out[key]; dup {
+			return nil, fmt.Errorf("%w: duplicate field %q", ErrInvalid, key)
+		}
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		out[key] = v
+	}
+	return out, nil
 }
 
 // Decode reads a spec leniently, for evaluating it: unknown fields are
