@@ -50,6 +50,9 @@ func (h *Handlers) deactivateUser(w http.ResponseWriter, r *http.Request) {
 		if e := guardLastAdmin(ctx, tx, id); e != nil {
 			return e
 		}
+		if e := requireActiveAdmin(ctx, tx, me.ID); e != nil {
+			return e
+		}
 		n, err := dbq.New(tx).DeactivateUser(ctx, id)
 		if err != nil {
 			return err
@@ -144,6 +147,17 @@ func (h *Handlers) patchMe(w http.ResponseWriter, r *http.Request) {
 // every change to the set of active admins (demotion, deactivation).
 const lockAdminSet int64 = 0x706d_0010
 
+// requireActiveAdmin re-checks, inside the transaction and after the admin-set
+// lock, that the actor is still an active admin: RequireAdmin ran before the
+// tx, so a demotion committed since then must not be bypassed.
+func requireActiveAdmin(ctx context.Context, tx pgx.Tx, actor uuid.UUID) error {
+	u, err := dbq.New(tx).GetActiveUserRole(ctx, actor)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && u.Role != "admin") {
+		return apiErr(http.StatusForbidden, "forbidden", "Anda tidak punya akses")
+	}
+	return err
+}
+
 func lastAdminErr() *httpx.Error {
 	return apiErr(http.StatusConflict, "last_admin", "Harus ada minimal satu admin aktif.")
 }
@@ -198,11 +212,17 @@ func (h *Handlers) changeRole(w http.ResponseWriter, r *http.Request) {
 	var old string
 	err = db.WithTx(r.Context(), h.pool, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
-		// Only demotion can remove an admin; the guard takes the lock.
+		// The admin-set lock is taken on promote and demote alike, so the actor
+		// check below is ordered against every role change and deactivation.
 		if in.Role == "member" {
 			if e := guardLastAdmin(ctx, tx, id); e != nil {
 				return e
 			}
+		} else if err := q.LockAdminSet(ctx, lockAdminSet); err != nil {
+			return err
+		}
+		if e := requireActiveAdmin(ctx, tx, me.ID); e != nil {
+			return e
 		}
 		cur, err := q.GetActiveUserRole(ctx, id)
 		if errors.Is(err, pgx.ErrNoRows) {

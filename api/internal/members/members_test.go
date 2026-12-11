@@ -896,3 +896,78 @@ func TestConcurrentDeactivateAndDemoteKeepsOneAdmin(t *testing.T) {
 	assert.Equal(t, 1, la)
 	assert.Equal(t, 1, e.activeAdmins())
 }
+
+func TestChangeRoleInvalidRoleByMemberStill403(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	mid := e.user("m@x.test", "Mia", "rahasia123", "member")
+	mc := e.login("m@x.test", "rahasia123")
+	rec := e.do("PATCH", "/api/users/"+mid.String(), `{"role":"owner"}`, mc, "")
+	require.Equal(t, 403, rec.Code, rec.Body.String())
+}
+
+// raceOrdered starts c1, waits until it is queued on the admin-set lock, then
+// starts c2 and waits for it too (waiters are granted in queue order), so the
+// outcome order is observed, not assumed.
+func (e *env) raceOrdered(c1, c2 call) [2]*httptest.ResponseRecorder {
+	e.t.Helper()
+	release := e.holdAdminLock()
+	var out [2]*httptest.ResponseRecorder
+	done := make(chan int, 2)
+	for i, c := range []call{c1, c2} {
+		go func() { out[i] = e.do(c.method, c.path, c.body, c.cookie, ""); done <- i }()
+		e.waitBlocked(i + 1)
+	}
+	release()
+	for range 2 {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			e.t.Fatal("request did not finish within 5s: deadlock?")
+		}
+	}
+	return out
+}
+
+// A demoted admin's in-flight requests (authorised before the demotion
+// committed) must not re-promote anyone.
+func TestDemotedActorCannotRepromoteInFlight(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	bid := e.user("b@x.test", "Budi", "rahasia123", "admin")
+	cid := e.user("c@x.test", "Cici", "rahasia123", "member")
+	ac := e.login("a@x.test", "rahasia123")
+	bc := e.login("b@x.test", "rahasia123")
+	recs := e.raceOrdered(
+		call{"PATCH", "/api/users/" + bid.String(), `{"role":"member"}`, ac},
+		call{"PATCH", "/api/users/" + bid.String(), `{"role":"admin"}`, bc},
+	)
+	assert.Equal(t, 200, recs[0].Code, recs[0].Body.String())
+	assert.Equal(t, 403, recs[1].Code, recs[1].Body.String())
+	assert.Equal(t, "member", e.roleOf(bid))
+
+	// Same for promoting an accomplice, and for deactivating.
+	_, err := e.pool.Exec(context.Background(), `UPDATE users SET role='admin' WHERE id=$1`, bid)
+	require.NoError(t, err)
+	recs = e.raceOrdered(
+		call{"PATCH", "/api/users/" + bid.String(), `{"role":"member"}`, ac},
+		call{"PATCH", "/api/users/" + cid.String(), `{"role":"admin"}`, bc},
+	)
+	assert.Equal(t, 200, recs[0].Code)
+	assert.Equal(t, 403, recs[1].Code, recs[1].Body.String())
+	assert.Equal(t, "member", e.roleOf(cid))
+
+	_, err = e.pool.Exec(context.Background(), `UPDATE users SET role='admin' WHERE id=$1`, bid)
+	require.NoError(t, err)
+	recs = e.raceOrdered(
+		call{"PATCH", "/api/users/" + bid.String(), `{"role":"member"}`, ac},
+		call{"DELETE", "/api/users/" + cid.String(), "", bc},
+	)
+	assert.Equal(t, 200, recs[0].Code)
+	assert.Equal(t, 403, recs[1].Code, recs[1].Body.String())
+	assert.Equal(t, 0, func() int {
+		var n int
+		_ = e.pool.QueryRow(context.Background(), `SELECT count(*) FROM users WHERE id=$1 AND deactivated_at IS NOT NULL`, cid).Scan(&n)
+		return n
+	}())
+}

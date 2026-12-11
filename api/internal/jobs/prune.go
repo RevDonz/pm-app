@@ -23,6 +23,13 @@ const SentEmailRetention = 30 * 24 * time.Hour
 type PruneFunc func(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time) (int64, error)
 
 // Advisory lock ids, one per job (arbitrary constants unique to pm-app).
+// The whole 0x706d_00xx range is reserved for pm-app advisory keys. In use:
+//
+//	0x706d_0001 expire-confirmations (below)
+//	0x706d_0002 prune-events (below)
+//	0x706d_0010 admin set (members.lockAdminSet, api/internal/members/users.go)
+//
+// Pick a new key here before adding one elsewhere.
 const (
 	lockExpire int64 = 0x706d_0001
 	lockPrune  int64 = 0x706d_0002
