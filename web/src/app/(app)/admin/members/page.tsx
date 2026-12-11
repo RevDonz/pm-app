@@ -1,14 +1,14 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { useRef, useState } from "react";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
-import { usersKey, useUsers } from "@/lib/queries";
+import { meKey, usersKey, useUsers } from "@/lib/queries";
 import type { Role, User } from "@/lib/types";
 import { useUser } from "@/lib/user-context";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
-import { Chip } from "@/components/ui/Chip";
 import { Dialog } from "@/components/ui/Dialog";
 import { FormError } from "@/components/ui/FormError";
 import { Input } from "@/components/ui/Input";
@@ -31,6 +31,8 @@ function Members() {
   const me = useUser();
   const users = useUsers();
   const [target, setTarget] = useState<User | null>(null);
+  const [demoting, setDemoting] = useState<{ user: User; select: HTMLSelectElement } | null>(null);
+  const activeAdmins = users.data?.filter((u) => u.role === "admin").length ?? 0;
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-8">
@@ -60,29 +62,143 @@ function Members() {
         {users.data && (
           <ul className="divide-y divide-border rounded-card border border-border bg-surface">
             {users.data.map((u) => (
-              <li key={u.id} className="flex flex-wrap items-center gap-3 px-4 py-2">
-                <Avatar name={u.name} color={u.avatar_color} />
-                <div className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate font-semibold">
-                    {u.name}
-                    {u.id === me.id && <span className="font-normal text-muted"> (Anda)</span>}
-                  </span>
-                  <span className="truncate text-sm text-muted">{u.email}</span>
-                </div>
-                <Chip tone={u.role === "admin" ? "accent" : "neutral"}>{u.role === "admin" ? "Admin" : "Anggota"}</Chip>
-                {u.id !== me.id && (
-                  <Button variant="secondary" aria-label={`Nonaktifkan ${u.name}`} onClick={() => setTarget(u)}>
-                    Nonaktifkan
-                  </Button>
-                )}
-              </li>
+              <MemberRow
+                key={u.id}
+                user={u}
+                isMe={u.id === me.id}
+                lastAdmin={u.role === "admin" && activeAdmins <= 1}
+                onDeactivate={() => setTarget(u)}
+                onAskDemoteSelf={(select) => setDemoting({ user: u, select })}
+              />
             ))}
           </ul>
         )}
       </section>
 
       {target && <DeactivateDialog user={target} onClose={() => setTarget(null)} />}
+      {demoting && <DemoteSelfDialog user={demoting.user} returnFocus={demoting.select} onClose={() => setDemoting(null)} />}
     </div>
+  );
+}
+
+const LAST_ADMIN = "Harus ada minimal satu admin aktif.";
+
+function MemberRow({
+  user: u,
+  isMe,
+  lastAdmin,
+  onDeactivate,
+  onAskDemoteSelf,
+}: {
+  user: User;
+  isMe: boolean;
+  lastAdmin: boolean;
+  onDeactivate: () => void;
+  onAskDemoteSelf: (select: HTMLSelectElement) => void;
+}) {
+  const qc = useQueryClient();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const selectRef = useRef<HTMLSelectElement>(null);
+
+  async function change(role: Role) {
+    if (role === u.role || busy) return;
+    setError(null);
+    if (isMe && role === "member") return onAskDemoteSelf(selectRef.current!);
+    setBusy(true);
+    try {
+      await apiFetch(`/api/users/${encodeURIComponent(u.id)}`, { method: "PATCH", json: { role }, mutationId: newMutationId() });
+      await qc.invalidateQueries({ queryKey: usersKey });
+    } catch (err) {
+      setError(err instanceof ApiError && err.code === "last_admin" ? LAST_ADMIN : msg(err));
+      await qc.invalidateQueries({ queryKey: usersKey });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const hintId = `hint-${u.id}`;
+  return (
+    <li className="flex flex-wrap items-center gap-3 px-4 py-2">
+      <Avatar name={u.name} color={u.avatar_color} />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate font-semibold">
+          {u.name}
+          {isMe && <span className="font-normal text-muted"> (Anda)</span>}
+        </span>
+        <span className="truncate text-sm text-muted">{u.email}</span>
+      </div>
+      <select
+        ref={selectRef}
+        aria-label={`Peran ${u.name}`}
+        aria-describedby={lastAdmin || error ? hintId : undefined}
+        value={u.role}
+        disabled={busy}
+        onChange={(e) => change(e.target.value as Role)}
+        className="min-h-11 rounded-control border border-border-strong bg-surface px-3 text-base md:min-h-10"
+      >
+        <option value="admin">Admin</option>
+        <option value="member" disabled={lastAdmin}>
+          Anggota
+        </option>
+      </select>
+      {!isMe && (
+        <Button variant="secondary" aria-label={`Nonaktifkan ${u.name}`} onClick={onDeactivate} disabled={lastAdmin}>
+          Nonaktifkan
+        </Button>
+      )}
+      {(lastAdmin || error) && (
+        <p id={hintId} role={error ? "alert" : undefined} className={error ? "w-full text-sm font-semibold text-danger" : "w-full text-sm text-muted"}>
+          {error ?? LAST_ADMIN}
+        </p>
+      )}
+    </li>
+  );
+}
+
+function DemoteSelfDialog({ user, returnFocus, onClose }: { user: User; returnFocus: HTMLSelectElement; onClose: () => void }) {
+  const qc = useQueryClient();
+  const router = useRouter();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function confirm() {
+    setBusy(true);
+    setError(null);
+    try {
+      await apiFetch(`/api/users/${encodeURIComponent(user.id)}`, { method: "PATCH", json: { role: "member" }, mutationId: newMutationId() });
+      qc.setQueryData<User>(meKey, (cur) => (cur ? { ...cur, role: "member" } : cur));
+      await qc.invalidateQueries({ queryKey: usersKey });
+      router.push("/");
+    } catch (err) {
+      setError(err instanceof ApiError && err.code === "last_admin" ? LAST_ADMIN : msg(err));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && !busy && onClose()}
+      onCloseAutoFocus={(e) => {
+        e.preventDefault();
+        returnFocus.focus();
+      }}
+      title="Turunkan peran Anda jadi Anggota?"
+      description="Anda tidak bisa lagi mengelola anggota dan pengaturan. Admin lain bisa mengembalikannya."
+    >
+      <div className="mt-4 flex flex-col gap-3">
+        <FormError message={error} />
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose} disabled={busy}>
+            Batal
+          </Button>
+          <Button variant="danger" onClick={confirm} loading={busy}>
+            Ya, turunkan
+          </Button>
+        </div>
+      </div>
+    </Dialog>
   );
 }
 

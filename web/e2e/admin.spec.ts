@@ -76,7 +76,7 @@ test("admin invites member who accepts via email link", async ({ a, browser }) =
   await expect(a.locator("p[role=alert]")).toContainText(/email/i);
 
   await a.getByLabel("Email").fill(email);
-  await a.getByLabel("Peran").selectOption("member");
+  await a.locator("#invite-role").selectOption("member");
   await a.getByRole("button", { name: "Kirim undangan" }).click();
   await expect(a.getByRole("status").filter({ hasText: `Undangan dibuat untuk ${email}. Email dikirim di latar belakang.` })).toBeVisible();
 
@@ -325,3 +325,60 @@ test("inbox shows a mention live, groups it, and marks it read on click", async 
   expect(Number((await (await b.request.get("/api/notifications/unread-count")).json()).unread_count)).toBe(0);
 });
 
+
+
+async function usersOf(page: Page): Promise<{ id: string; name: string; role: string }[]> {
+  return (await page.request.get("/api/users")).json();
+}
+
+test("admin promotes a member to Admin and back", async ({ a }) => {
+  const who = await createMember(a.context().browser()!, adminState, "Eka");
+  await a.goto("/admin/members");
+  const select = a.getByLabel(`Peran ${who.name}`);
+  await expect(select).toHaveValue("member");
+  await select.selectOption("admin");
+  await expect(select).toHaveValue("admin");
+  await a.reload();
+  await expect(a.getByLabel(`Peran ${who.name}`)).toHaveValue("admin");
+  await a.getByLabel(`Peran ${who.name}`).selectOption("member");
+  await a.reload();
+  await expect(a.getByLabel(`Peran ${who.name}`)).toHaveValue("member");
+});
+
+test("the last admin cannot be demoted or deactivated", async ({ a }) => {
+  expect((await usersOf(a)).filter((u) => u.role === "admin")).toHaveLength(1);
+  await a.goto("/admin/members");
+  const own = a.getByLabel("Peran Admin E2E");
+  await expect(own).toHaveValue("admin");
+  await expect(own.locator("option[value=member]")).toBeDisabled();
+  await expect(a.getByText("Harus ada minimal satu admin aktif.")).toBeVisible();
+});
+
+test("demoting yourself asks first and lands on the home page", async ({ a, browser }) => {
+  const who = await createMember(browser, adminState, "Fani");
+  await a.goto("/admin/members");
+  await a.getByLabel(`Peran ${who.name}`).selectOption("admin");
+  await expect(a.getByLabel(`Peran ${who.name}`)).toHaveValue("admin");
+
+  const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: who.state, viewport: { width: 1280, height: 800 } });
+  const b = await ctx.newPage();
+  await b.goto("/admin/members");
+  const select = b.getByLabel(`Peran ${who.name}`);
+  await expect(select).toHaveValue("admin");
+
+  await select.selectOption("member");
+  const dialog = b.getByRole("dialog", { name: "Turunkan peran Anda jadi Anggota?" });
+  await expect(dialog).toContainText("Anda tidak bisa lagi mengelola anggota dan pengaturan. Admin lain bisa mengembalikannya.");
+  await dialog.getByRole("button", { name: "Batal" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(select).toHaveValue("admin");
+  await expect(select).toBeFocused();
+
+  await select.selectOption("member");
+  await b.getByRole("dialog", { name: "Turunkan peran Anda jadi Anggota?" }).getByRole("button", { name: "Ya, turunkan" }).click();
+  await expect(b).toHaveURL(/\/$/);
+  await expect(b.getByRole("link", { name: "Admin" })).toHaveCount(0);
+  await b.goto("/admin/members");
+  await expect(b.getByText("Anda tidak punya akses")).toBeVisible();
+  await ctx.close();
+});
