@@ -16,7 +16,7 @@ import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalList
 import { CSS } from "@dnd-kit/utilities";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, GripVertical, MoreHorizontal, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronRight, GripVertical, MoreHorizontal, Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApiError, newMutationId } from "@/lib/api";
 import { sortedStatuses } from "@/lib/board";
@@ -236,7 +236,10 @@ export function StatusSettings({ projectId, statuses, ready, sync, mode, resynci
       </h3>
       <p className="text-sm text-muted">Urutan status di sini adalah urutan kolom di papan.</p>
       <details className="group text-sm">
-        <summary className="inline-flex min-h-11 cursor-pointer items-center rounded-control font-semibold text-accent-text md:min-h-9">Arti kategori</summary>
+        <summary className="inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-control font-semibold text-accent-text md:min-h-9">
+          <ChevronRight aria-hidden className="size-4 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
+          Arti kategori
+        </summary>
         <dl className="mt-1 grid grid-cols-1 gap-x-4 gap-y-1 rounded-card border border-border bg-surface p-3 sm:grid-cols-[max-content_1fr]">
           {CATEGORY_ORDER.map((c) => (
             <div key={c} className="contents">
@@ -450,11 +453,15 @@ function StatusRow({ status: st, usage, first, last, error, onPatch, onError, on
             } else if (e.key === "Escape" && draft !== null && draft !== st.name) {
               e.preventDefault();
               setDraft(st.name);
+              if (refused.current !== null) {
+                refused.current = null; // back to the saved name: the refusal and its error go too
+                onError(null);
+              }
             }
           }}
           className="min-h-11 min-w-0 flex-1 rounded-control border border-transparent bg-transparent px-2 text-base font-semibold text-text hover:border-border focus:border-border-strong md:min-h-9"
         />
-        <span className="w-16 shrink-0 text-right text-sm text-muted tabular-nums md:order-1">{items} task</span>
+        <span className="shrink-0 text-right text-sm text-muted tabular-nums md:order-1 md:w-16">{items} task</span>
         <StatusMenu name={st.name} onDelete={onDelete} />
         <div className="flex w-full items-center gap-2 md:contents">
           <select

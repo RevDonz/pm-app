@@ -208,6 +208,18 @@ describe("StatusSettings writes", () => {
     await act(async () => input.blur());
     expect(calls).toHaveLength(1);
     expect(rowOf("Rilis").querySelector('[role="alert"]')?.textContent).toBe("Nama status sudah dipakai di proyek ini.");
+
+    // Esc puts the saved name back and drops the refusal with its error: the same name may be tried again.
+    act(() => input.focus());
+    act(() => void input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(input.value).toBe("Rilis");
+    expect(rowOf("Rilis").querySelector('[role="alert"]')).toBeNull();
+    act(() => {
+      setValue.call(input, "Done");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => input.blur());
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
   });
 
   test("↑ sends the whole new order and confirms on success", async () => {
