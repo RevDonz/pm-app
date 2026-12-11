@@ -15,7 +15,7 @@ import { ListSortControl, ListView, type ListSort } from "@/components/list/List
 import { Presence } from "@/components/shell/Presence";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
-import { EMPTY_FILTER, filterFromSearch, filterItems, filterToSearch, isFilterActive, searchString, type FilterSpecV1 } from "@/lib/filter";
+import { EMPTY_FILTER, filterFromSearch, filterItems, filterToSearch, isFilterActive, sameEntries, searchString, type FilterSpecV1 } from "@/lib/filter";
 import { flashRemote } from "@/lib/remoteFlash";
 import { useProjects } from "@/lib/queries";
 import type { SyncEvent } from "@/lib/sync/ProjectSync";
@@ -88,7 +88,12 @@ function ProjectScreen({ project }: { project: Project }) {
   const searchKey = search.toString();
   const spec = useMemo(() => filterFromSearch(new URLSearchParams(searchKey)), [searchKey]);
   const filterActive = isFilterActive(spec);
-  const visible = useMemo(() => filterItems(state.items, spec, { meId: me.id }), [state.items, spec, me.id]);
+  const fresh = useMemo(() => filterItems(state.items, spec, { meId: me.id }), [state.items, spec, me.id]);
+  // A keystroke that leaves the result as it was keeps the previous Map, so the columns and cards do not re-render.
+  const [kept, setKept] = useState(fresh);
+  const keep = fresh === kept || sameEntries(fresh, kept);
+  if (!keep) setKept(fresh);
+  const visible = keep ? kept : fresh;
   const setFilter = useCallback(
     (next: FilterSpecV1) => {
       const qs = searchString(filterToSearch(next, new URLSearchParams(window.location.search)));
@@ -125,7 +130,30 @@ function ProjectScreen({ project }: { project: Project }) {
     },
     [router, search, pathname],
   );
-  const itemHref = useCallback((it: Item) => hrefWith({ item: it.key }), [hrefWith]);
+  // Card links leave out the search text, so typing in the search box does not
+  // change every card's href (and re-render it). A plain click opens the card from
+  // the live URL instead (openItem), which keeps the whole filter.
+  const linkKey = useMemo(() => {
+    const q = new URLSearchParams(searchKey);
+    q.delete("q");
+    return searchString(q);
+  }, [searchKey]);
+  const itemHref = useCallback(
+    (it: Item) => {
+      const q = new URLSearchParams(linkKey);
+      q.set("item", it.key);
+      return `?${searchString(q)}`;
+    },
+    [linkKey],
+  );
+  const openItem = useCallback(
+    (it: Item) => {
+      const q = new URLSearchParams(window.location.search);
+      q.set("item", it.key);
+      router.push(`${pathname}?${searchString(q)}`, { scroll: false });
+    },
+    [router, pathname],
+  );
 
   // Someone else's change: flash the card if it is on screen, otherwise a toast.
   useEffect(
@@ -235,6 +263,7 @@ function ProjectScreen({ project }: { project: Project }) {
               items={visible}
               members={state.members}
               hrefFor={itemHref}
+              onOpen={openItem}
               onQuickAdd={createItem}
               quickAddDisabled={state.resyncing}
               dropInterceptor={workflow.interceptor}
@@ -252,6 +281,7 @@ function ProjectScreen({ project }: { project: Project }) {
               items={visible}
               members={state.members}
               hrefFor={itemHref}
+              onOpen={openItem}
               onQuickAdd={createItem}
               quickAddDisabled={state.resyncing}
               dropInterceptor={workflow.interceptor}

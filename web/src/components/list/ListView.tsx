@@ -52,6 +52,8 @@ export interface ListViewProps {
   items: Map<string, Item>;
   members: Member[];
   hrefFor: (item: Item) => string;
+  /** Opens a row on a plain click instead of following `href` (see Card's onOpen). */
+  onOpen?: (item: Item) => void;
   onQuickAdd: (text: string, statusId: string | null) => Promise<string | null>;
   quickAddDisabled: boolean;
   /** A reload is in flight: nothing can be moved. */
@@ -109,6 +111,7 @@ export function ListView({
   items,
   members,
   hrefFor,
+  onOpen,
   onQuickAdd,
   quickAddDisabled,
   resyncing = false,
@@ -157,6 +160,13 @@ export function ListView({
       return sign * cmp(a, b);
     });
   }, [items, sort, statusOf, memberMap]);
+
+  const opener = (it: Item) =>
+    onOpen &&
+    ((e: { preventDefault: () => void }) => {
+      e.preventDefault();
+      onOpen(it);
+    });
 
   const shown = rows.length > limit ? rows.slice(0, limit) : rows;
   const more =
@@ -231,7 +241,7 @@ export function ListView({
                 {temp ? (
                   <span className="break-words text-base font-semibold">{it.title}</span>
                 ) : (
-                  <Link href={hrefFor(it)} scroll={false} className="break-words text-base font-semibold hover:underline">
+                  <Link href={hrefFor(it)} scroll={false} onNavigate={opener(it)} className="break-words text-base font-semibold hover:underline">
                     {it.title}
                   </Link>
                 )}
@@ -300,7 +310,7 @@ export function ListView({
                         {temp ? (
                           <span className="font-semibold">{it.title}</span>
                         ) : (
-                          <Link href={hrefFor(it)} scroll={false} className="inline-flex min-h-11 items-center font-semibold hover:underline md:min-h-9">
+                          <Link href={hrefFor(it)} scroll={false} onNavigate={opener(it)} className="inline-flex min-h-11 items-center font-semibold hover:underline md:min-h-9">
                             {it.title}
                           </Link>
                         )}

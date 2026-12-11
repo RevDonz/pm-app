@@ -45,6 +45,11 @@ export interface CardProps {
   onMoveTo: (item: Item, status: Status) => void;
   /** No dragging or moving: a resync is running or this card has a move in flight. */
   locked: boolean;
+  /**
+   * Opens the card on a plain click instead of following `href`, so the page can
+   * build the URL from its live state (`href` may lag: it leaves out the search text).
+   */
+  onOpen?: (item: Item) => void;
 }
 
 const cardClass = cn(
@@ -101,7 +106,7 @@ export function CardPreview(props: Pick<CardProps, "item" | "category" | "member
  * when its own props change. Both need stable props from Column/Board
  * (listeners are stable as long as the sensors are).
  */
-export const Card = memo(function Card({ item, category, members, href, now, statuses, onMoveTo, locked }: CardProps) {
+export const Card = memo(function Card({ item, category, members, href, now, statuses, onMoveTo, locked, onOpen }: CardProps) {
   const temp = isTempItem(item);
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } = useSortable({
     id: item.id,
@@ -119,6 +124,7 @@ export const Card = memo(function Card({ item, category, members, href, now, sta
         statuses={statuses}
         onMoveTo={onMoveTo}
         locked={locked}
+        onOpen={onOpen}
         temp={temp}
         activatorRef={setActivatorNodeRef}
         listeners={listeners}
@@ -146,6 +152,7 @@ const CardFace = memo(function CardFace({
   statuses,
   onMoveTo,
   locked,
+  onOpen,
   temp,
   activatorRef,
   listeners,
@@ -164,6 +171,13 @@ const CardFace = memo(function CardFace({
         ref={activatorRef as ComponentProps<typeof Link>["ref"]}
         href={href}
         scroll={false}
+        onNavigate={
+          onOpen &&
+          ((e) => {
+            e.preventDefault();
+            onOpen(item);
+          })
+        }
         draggable={false}
         aria-roledescription={roleDescription}
         aria-describedby={describedBy}

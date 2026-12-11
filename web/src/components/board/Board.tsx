@@ -44,6 +44,8 @@ export interface BoardProps {
   items: Map<string, Item>;
   members: Member[];
   hrefFor: (item: Item) => string;
+  /** Opens a card on a plain click (see Card's onOpen). */
+  onOpen?: (item: Item) => void;
   onQuickAdd: (text: string, statusId: string) => Promise<string | null>;
   quickAddDisabled: boolean;
   /** A reload is in flight: the board is not live, so nothing can be moved. */
@@ -101,6 +103,7 @@ export function Board({
   items,
   members,
   hrefFor,
+  onOpen,
   onQuickAdd,
   quickAddDisabled,
   resyncing = false,
@@ -335,6 +338,7 @@ export function Board({
         memberMap={memberMap}
         now={now}
         hrefFor={hrefFor}
+        onOpen={onOpen}
         onQuickAdd={onQuickAdd}
         quickAddDisabled={quickAddDisabled}
         quickAddRef={setInput}

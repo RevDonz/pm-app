@@ -33,6 +33,8 @@ export interface ColumnProps {
   memberMap: Map<string, Member>;
   now: number;
   hrefFor: (item: Item) => string;
+  /** See Card's onOpen. */
+  onOpen?: (item: Item) => void;
   onQuickAdd: (text: string, statusId: string) => Promise<string | null>;
   quickAddDisabled: boolean;
   /** Called with this column's quick-add input (null on unmount). */
@@ -68,6 +70,7 @@ export const Column = memo(function Column({
   memberMap,
   now,
   hrefFor,
+  onOpen,
   onQuickAdd,
   quickAddDisabled,
   quickAddRef,
@@ -97,6 +100,7 @@ export const Column = memo(function Column({
         category={status.category}
         members={memberMap}
         href={hrefFor(it)}
+        onOpen={onOpen}
         now={now}
         statuses={statuses}
         onMoveTo={onMoveTo}
