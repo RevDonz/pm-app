@@ -52,9 +52,11 @@ UPDATE users SET deactivated_at = now() WHERE id = $1 AND deactivated_at IS NULL
 UPDATE users SET
     name = COALESCE(sqlc.narg('name'), name),
     theme = COALESCE(sqlc.narg('theme'), theme),
-    email_notifications = COALESCE(sqlc.narg('email_notifications'), email_notifications)
+    email_notify_kinds = COALESCE(sqlc.narg('email_notify_kinds')::text[], email_notify_kinds),
+    -- legacy boolean kept in sync for one release (api rollback)
+    email_notifications = cardinality(COALESCE(sqlc.narg('email_notify_kinds')::text[], email_notify_kinds)) > 0
 WHERE id = sqlc.arg('id')
-RETURNING id, email, name, handle, role, avatar_color, theme, email_notifications;
+RETURNING id, email, name, handle, role, avatar_color, theme, email_notifications, email_notify_kinds;
 
 -- name: GetPendingPasswordReset :one
 SELECT user_id FROM password_resets

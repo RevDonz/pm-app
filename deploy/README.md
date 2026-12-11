@@ -158,6 +158,11 @@ deploy/smoke.sh https://pm.example.co.id
 
 Satu container per service, jadi tiap restart ada jeda beberapa detik (Caddy membalas 502). API menerima SIGTERM, menyelesaikan request, menutup WebSocket dengan kode 1001, lalu menghentikan worker; browser tersambung ulang otomatis dan memuat ulang data bila perlu. Job latar (auto-close, antrean email) aman bila dua instance api sempat berjalan bersamaan. Lakukan update di luar jam sibuk dan jalankan backup dulu.
 
+### Update ke Fase 1.1
+
+- Preferensi email kini per jenis notifikasi (kolom `users.email_notify_kinds`, migrasi 0010). Anggota yang sebelumnya menyalakan email sekarang hanya menerima email untuk penugasan, mention, dan balasan pemohon secara default; komentar dan perubahan status bisa dinyalakan lagi di Pengaturan > Notifikasi. Anggota yang sebelumnya mematikan email tetap tidak menerima email apa pun.
+- Kolom lama `users.email_notifications` dipertahankan satu rilis dan diisi `true` bila ada minimal satu jenis aktif, sehingga rollback image api tetap berjalan tanpa menurunkan migrasi. Kolom ini dihapus di Fase 2.
+
 ## Backup harian
 
 `deploy/backup.sh` (umask 077; folder `backups/` mode 700, file 600, karena dump berisi hash password dan token) membuat `backups/pm-YYYY-MM-DD.dump` (pg_dump format custom) dan `backups/uploads-YYYY-MM-DD.tgz` (volume uploads), lalu menghapus file yang lebih tua dari 14 hari. Keluar dengan status non-nol bila ada langkah yang gagal. Env opsional: `COMPOSE_PROJECT` (default `pm-app`), `COMPOSE_FILE`, `ENV_FILE`, `BACKUP_DIR` (path relatif diubah jadi absolut), `RETENTION_DAYS`.

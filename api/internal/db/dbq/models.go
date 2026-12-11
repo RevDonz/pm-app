@@ -187,6 +187,7 @@ type User struct {
 	EmailNotifications bool               `json:"email_notifications"`
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 	DeactivatedAt      pgtype.Timestamptz `json:"deactivated_at"`
+	EmailNotifyKinds   []string           `json:"email_notify_kinds"`
 }
 
 type WorkItem struct {

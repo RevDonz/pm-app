@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -95,11 +96,36 @@ func guardLastPrivateMember(ctx context.Context, tx pgx.Tx, userID uuid.UUID) er
 		"Pengguna ini satu-satunya anggota aktif di proyek privat: "+strings.Join(names, ", ")+". Tambahkan anggota lain dulu.")
 }
 
+// EmailKinds are the notification kinds a user can get email for, in canonical
+// storage order. DefaultEmailKinds is what "email on" means for the legacy flag.
+var (
+	EmailKinds        = []string{"assigned", "mentioned", "commented", "requester_replied", "status_changed"}
+	DefaultEmailKinds = []string{"assigned", "mentioned", "requester_replied"}
+)
+
+// normalizeEmailKinds drops duplicates, orders canonically and rejects unknown
+// kinds. The result is never nil.
+func normalizeEmailKinds(in []string) ([]string, bool) {
+	for _, k := range in {
+		if !slices.Contains(EmailKinds, k) {
+			return nil, false
+		}
+	}
+	out := []string{}
+	for _, k := range EmailKinds {
+		if slices.Contains(in, k) {
+			out = append(out, k)
+		}
+	}
+	return out, true
+}
+
 func (h *Handlers) patchMe(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Name               *string `json:"name"`
-		Theme              *string `json:"theme"`
-		EmailNotifications *bool   `json:"email_notifications"`
+		Name               *string   `json:"name"`
+		Theme              *string   `json:"theme"`
+		EmailNotifications *bool     `json:"email_notifications"` // legacy alias
+		EmailNotifyKinds   *[]string `json:"email_notify_kinds"`
 	}
 	if e := httpx.DecodeJSON(r, &in); e != nil {
 		httpx.WriteError(w, e)
@@ -121,9 +147,23 @@ func (h *Handlers) patchMe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var kinds []string // nil = leave unchanged
+	switch {
+	case in.EmailNotifyKinds != nil:
+		var ok bool
+		if kinds, ok = normalizeEmailKinds(*in.EmailNotifyKinds); !ok {
+			httpx.WriteError(w, apiErr(http.StatusUnprocessableEntity, "invalid_email_notify_kinds", "Jenis notifikasi email tidak dikenal"))
+			return
+		}
+	case in.EmailNotifications != nil:
+		kinds = []string{}
+		if *in.EmailNotifications {
+			kinds = slices.Clone(DefaultEmailKinds)
+		}
+	}
 	me, _ := auth.UserFrom(r.Context())
 	row, err := dbq.New(h.pool).UpdateMyPreferences(r.Context(), dbq.UpdateMyPreferencesParams{
-		ID: me.ID, Name: in.Name, Theme: in.Theme, EmailNotifications: in.EmailNotifications,
+		ID: me.ID, Name: in.Name, Theme: in.Theme, EmailNotifyKinds: kinds,
 	})
 	if err != nil {
 		slog.Error("patch me failed", "err", err)
@@ -132,6 +172,6 @@ func (h *Handlers) patchMe(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"user": auth.User{
 		ID: row.ID, Email: row.Email, Name: row.Name, Handle: row.Handle, Role: row.Role,
-		AvatarColor: row.AvatarColor, Theme: row.Theme, EmailNotifications: row.EmailNotifications,
+		AvatarColor: row.AvatarColor, Theme: row.Theme, EmailNotifications: row.EmailNotifications, EmailNotifyKinds: auth.NonNilKinds(row.EmailNotifyKinds),
 	}})
 }

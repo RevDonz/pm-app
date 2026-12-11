@@ -191,7 +191,7 @@ func TestEmailNotificationRespectsPreference(t *testing.T) {
 	e := newEnv(t)
 	on := e.user("on@x.test", "On", "member")
 	off := e.user("off@x.test", "Off", "member")
-	_, err := e.pool.Exec(context.Background(), `UPDATE users SET email_notifications=false WHERE id=$1`, off)
+	_, err := e.pool.Exec(context.Background(), `UPDATE users SET email_notify_kinds='{}', email_notifications=false WHERE id=$1`, off)
 	require.NoError(t, err)
 	it := e.item(e.p, `"`)
 
@@ -215,6 +215,22 @@ func TestEmailNotificationRespectsPreference(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, e.create(notify.Input{UserIDs: []uuid.UUID{on}, ItemID: it.ID, Kind: notify.KindCommented, Actor: items.Actor{Label: "Andi"}}))
 	assert.Equal(t, 1, e.count(`SELECT count(*) FROM notifications WHERE user_id=$1`, on))
+}
+
+func TestEmailOnlyForEnabledKinds(t *testing.T) {
+	e := newEnv(t)
+	u := e.user("k@x.test", "K", "member")
+	_, err := e.pool.Exec(context.Background(), `UPDATE users SET email_notify_kinds='{assigned}' WHERE id=$1`, u)
+	require.NoError(t, err)
+	it := e.item(e.p, `"`)
+	actor := items.Actor{UserID: &e.admN, Label: "Andi", Kind: "member"}
+
+	require.NoError(t, e.create(notify.Input{UserIDs: []uuid.UUID{u}, ItemID: it.ID, Kind: notify.KindAssigned, Actor: actor}))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE to_email='k@x.test' AND kind='notification'`))
+
+	require.NoError(t, e.create(notify.Input{UserIDs: []uuid.UUID{u}, ItemID: it.ID, Kind: notify.KindCommented, Actor: actor}))
+	assert.Equal(t, 2, e.count(`SELECT count(*) FROM notifications WHERE user_id=$1`, u), "in-app row regardless of kind")
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE to_email='k@x.test' AND kind='notification'`), "no email for a disabled kind")
 }
 
 func TestMarkAllRead(t *testing.T) {
