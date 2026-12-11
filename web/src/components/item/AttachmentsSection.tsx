@@ -53,7 +53,10 @@ const ADD_BUTTON_CLASS =
   "-mx-2 inline-flex min-h-11 items-center gap-2 rounded-control px-2 text-sm font-semibold text-muted transition-colors duration-150 ease-out hover:bg-bg hover:text-text";
 
 /** The ⋯ of an image tile: over the thumbnail's corner, so the name below gets the tile's full width. */
-const TILE_MENU_CLASS = "absolute right-1 top-1 size-11 rounded-full bg-surface/90 text-text shadow-card md:size-8";
+// Over the thumbnail: an opaque surface on hover/open so it reads against any image; the global focus ring sits
+// outside it (outline-offset), over a surface-coloured ring, so it stays visible on any thumbnail.
+const TILE_MENU_CLASS =
+  "absolute right-1 top-1 size-11 rounded-full bg-surface/90 text-text shadow-card hover:bg-surface hover:text-accent-text focus-visible:bg-surface focus-visible:text-accent-text focus-visible:ring-2 focus-visible:ring-surface data-[state=open]:bg-surface md:size-8";
 
 const MENU_ITEM = "flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-3 text-sm font-semibold outline-none md:min-h-9";
 

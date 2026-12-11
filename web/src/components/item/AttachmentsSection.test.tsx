@@ -307,7 +307,11 @@ test("a thumbnail that fails to load becomes a neutral file tile; the menu sits 
   list = [att("a1")];
   await render(item({ attachment_count: 1 }));
   const tile = section()!.querySelector('[data-attachment-tile="a1"]')!;
-  expect(tile.querySelector('button[aria-label="Aksi untuk a1.png"]')!.className).toContain("absolute right-1 top-1 size-11 rounded-full bg-surface/90 text-text shadow-card md:size-8");
+  const trigger = tile.querySelector('button[aria-label="Aksi untuk a1.png"]')!.className;
+  expect(trigger).toContain("absolute right-1 top-1 size-11 rounded-full bg-surface/90");
+  // Hover and keyboard focus show on it (T29 review).
+  expect(trigger).toContain("hover:bg-surface");
+  expect(trigger).toContain("focus-visible:ring-2");
   act(() => tile.querySelector("img")!.dispatchEvent(new Event("error")));
   expect(tile.querySelector("img")).toBeNull();
   expect(tile.querySelector("[data-thumb-broken]")).not.toBeNull();
