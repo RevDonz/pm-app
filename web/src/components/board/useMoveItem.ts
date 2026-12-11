@@ -57,7 +57,11 @@ function keyAt(col: Item[], index: number | null): string {
  */
 function keyAmong(col: Item[], among: string[], index: number | null): string {
   const byId = new Map(col.map((i) => [i.id, i]));
-  const visible = among.map((id) => byId.get(id)).filter((i): i is Item => i !== undefined);
+  // In the column's current order: a remote reorder while a dialog was open must not give an inverted pair.
+  const visible = among
+    .map((id) => byId.get(id))
+    .filter((i): i is Item => i !== undefined)
+    .sort(compareItems);
   const at = index === null ? visible.length : Math.max(0, Math.min(index, visible.length));
   const prev = visible[at - 1];
   const next = visible[at];

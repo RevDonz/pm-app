@@ -118,7 +118,11 @@ export function useCreateItem(project: Project, sync: ProjectSync, onCreated?: (
         sync.rollback(cmid);
         return err instanceof ApiError ? err.message : "Gagal menambah task";
       }
-      created.current?.(dto);
+      try {
+        created.current?.(dto);
+      } catch (err) {
+        console.error(err); // the task exists: a failing listener must not turn it into an error under the input
+      }
       return null;
     },
     [me.id, project.id, project.key, sync],

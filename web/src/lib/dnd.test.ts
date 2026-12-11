@@ -57,9 +57,10 @@ describe("a drop in the gap between cards", () => {
     expect(gapIndex(rects, 2)).toBe(0);
   });
 
-  it("gapIndex is null outside the cards (below the last one, above the first one, or no cards)", () => {
+  it("gapIndex is 0 above the first card, null below the last one or with no cards", () => {
     expect(gapIndex(rects, 300)).toBeNull();
-    expect(gapIndex(rects, -10)).toBeNull();
+    expect(gapIndex(rects, -10)).toBe(0); // the band above the first card inside the card list
+    expect(gapIndex([{ top: 100, height: 80 }], 40)).toBe(0);
     expect(gapIndex([], 10)).toBeNull();
     // Order of the rects does not matter.
     expect(gapIndex([rects[2], rects[0], rects[1]], 84)).toBe(1);

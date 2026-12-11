@@ -194,7 +194,7 @@ export function ListView({
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="max-w-xl">
+      <div className="max-w-xl" data-quick-add-host="">
         <QuickAdd
           label="Tambah task"
           members={members}

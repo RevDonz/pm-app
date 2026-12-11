@@ -144,8 +144,13 @@ export function useSearchDraft(spec: FilterSpecV1, onChange: (spec: FilterSpecV1
   return { draft, typed, set, clear };
 }
 
-/** The options of the four fields, shared by the desktop menus and the phone sheet. */
-export function useFilterOptions(members: Member[], labels: Label[], meId: string) {
+/**
+ * The options of the four fields, shared by the desktop menus and the phone
+ * sheet. `wrap`: long member and label names wrap (the sheet) instead of being
+ * cut with an ellipsis (the menus).
+ */
+export function useFilterOptions(members: Member[], labels: Label[], meId: string, { wrap = false }: { wrap?: boolean } = {}) {
+  const name = wrap ? "min-w-0 break-words [overflow-wrap:anywhere]" : "truncate";
   const others = members.filter((m) => m.id !== meId).sort((a, b) => a.name.localeCompare(b.name, "id"));
   const assigneeOptions: Option[][] = [
     [
@@ -157,7 +162,7 @@ export function useFilterOptions(members: Member[], labels: Label[], meId: strin
       label: (
         <>
           <Avatar name={m.name} color={m.avatar_color} size="sm" />
-          <span className="truncate">{m.name}</span>
+          <span className={name}>{m.name}</span>
         </>
       ),
     })),
@@ -170,7 +175,7 @@ export function useFilterOptions(members: Member[], labels: Label[], meId: strin
         label: (
           <>
             <span aria-hidden className="size-2.5 shrink-0 rounded-full ring-1 ring-inset ring-black/10 [[data-theme=dark]_&]:ring-white/20" style={{ backgroundColor: l.color }} />
-            <span className="truncate">{l.name}</span>
+            <span className={name}>{l.name}</span>
           </>
         ),
       })),

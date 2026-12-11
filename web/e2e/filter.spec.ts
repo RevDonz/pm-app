@@ -202,8 +202,11 @@ test("a quick-add hidden by the filter says so", async ({ a, project }) => {
   await input.fill("Tugas biasa");
   await input.press("Enter");
 
-  const notice = column(a, "To Do").getByRole("status").filter({ hasText: "tersembunyi oleh filter" });
-  await expect(notice).toHaveText(new RegExp(`^${project.key}-\\d+ dibuat, tapi tersembunyi oleh filter\\.`));
+  const notice = column(a, "To Do").getByTestId("hidden-created");
+  const sentence = new RegExp(`^${project.key}-\\d+ dibuat, tapi tersembunyi oleh filter\\.`);
+  await expect(notice).toHaveText(sentence);
+  // Read out by the page's one always-mounted status line.
+  await expect(a.getByRole("status").filter({ hasText: "tersembunyi oleh filter" })).toHaveText(sentence);
   await expect(cardIn(a, "To Do", "Tugas biasa")).toHaveCount(0);
   const key = (await notice.textContent())!.split(" ")[0];
 
@@ -227,6 +230,8 @@ test("a quick-add hidden by the filter says so", async ({ a, project }) => {
   await expect(notice).toBeVisible();
   await notice.getByRole("button", { name: "Hapus filter", exact: true }).click();
   await expect(notice).toHaveCount(0);
+  await expect(input).toBeFocused();
+  await expect(a.getByRole("status").filter({ hasText: "tersembunyi oleh filter" })).toHaveCount(0);
   await expect(cardIn(a, "To Do", "Tugas kedua")).toBeVisible();
   await expect(cardIn(a, "To Do", "Tugas biasa")).toBeVisible();
   expect(new URL(a.url()).searchParams.get("type")).toBeNull();
@@ -279,7 +284,7 @@ test.describe("phone", () => {
       await expect.poll(() => new URL(p.url()).searchParams.get("assignee")).toBe("me");
       await sheet.getByRole("button", { name: "Lihat 1 task", exact: true }).click();
       await expect(sheet).toBeHidden();
-      await expect(search(p).getByRole("button", { name: "Filter · 1", exact: true })).toBeVisible();
+      await expect(search(p).getByRole("button", { name: "Filter · 1", exact: true })).toBeFocused();
       await expect(list.getByRole("link")).toHaveCount(1);
       await expect(list.getByRole("link", { name: "Punya saya" })).toBeVisible();
 
@@ -294,6 +299,7 @@ test.describe("phone", () => {
       await sheet.getByRole("button", { name: "Hapus filter", exact: true }).click();
       await expect(sheet.getByRole("checkbox", { name: "Saya" })).not.toBeChecked();
       await expect(sheet.getByRole("button", { name: "Lihat 3 task", exact: true })).toBeVisible();
+      await expect(sheet.getByRole("button", { name: "Hapus filter", exact: true })).toBeDisabled();
       await sheet.getByRole("button", { name: "Lihat 3 task", exact: true }).click();
       await expect(search(p).getByRole("button", { name: "Filter", exact: true })).toBeVisible();
       await expect(tabs.getByRole("tab", { name: /To Do/ }).getByRole("img", { name: "2 task" })).toBeVisible();

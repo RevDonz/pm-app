@@ -126,6 +126,7 @@ export const Column = memo(function Column({
       ref={setNodeRef}
       aria-labelledby={headingId}
       data-testid={`column:${status.name}`}
+      data-quick-add-host=""
       data-drop-over={dropIndex !== null || undefined}
       className={cn(
         "flex flex-col gap-2 rounded-card border bg-bg/60 p-2 transition-colors duration-150 ease-out",

@@ -10,7 +10,7 @@ import { useCreateItem } from "@/components/board/useCreateItem";
 import { ItemPanel } from "@/components/item/ItemPanel";
 import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
 import { ViewToggle, type View } from "@/components/board/ViewToggle";
-import { HiddenCreatedNotice } from "@/components/board/HiddenCreatedNotice";
+import { HiddenCreatedNotice, hiddenCreatedText } from "@/components/board/HiddenCreatedNotice";
 import { FilterBar, NoFilterMatches } from "@/components/filter/FilterBar";
 import { PhoneFilterBar } from "@/components/filter/FilterSheet";
 import { ListSortControl, ListView, type ListSort } from "@/components/list/ListView";
@@ -349,6 +349,10 @@ function ProjectScreen({ project }: { project: Project }) {
           )}
         </div>
       )}
+      {/* Always mounted, so the hidden quick-add notice is announced when its text appears. */}
+      <p role="status" className="sr-only">
+        {createdNotice && hiddenCreated ? hiddenCreatedText(hiddenCreated.key) : ""}
+      </p>
       {workflow.dialogs}
       {loaded && itemKey && <ItemPanel itemKey={itemKey} project={state} onClose={closePanel} onOpenKey={openKey} />}
     </div>

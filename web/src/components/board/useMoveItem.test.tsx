@@ -99,6 +99,17 @@ describe("useMoveItem", () => {
     expect(column(sync, "s-todo").filter((id) => id.startsWith("v"))).toEqual(["v1", "v3", "v2"]);
   });
 
+  test("move with among: neighbours follow the current order when the cards were reordered meanwhile", async () => {
+    // The board saw v1, v2 (and passed that order); a remote move put v2 first while a dialog was open.
+    const sync = setup([item("v2", "s-todo", "a0"), item("h", "s-todo", "a1"), item("v1", "s-todo", "a2"), item("x", "s-doing", "a0")]);
+    mount(sync);
+    mocks.apiFetch.mockImplementation(async (_p: string, init: { json: { sort_key: string } }) => item("x", "s-todo", init.json.sort_key, { version: 2 }));
+    await act(() => hook.move("x", "s-todo", 1, ["v1", "v2"]));
+    const key = mocks.apiFetch.mock.calls[0][1].json.sort_key as string;
+    // Between the first and the second visible card as they stand now (v2 a0, v1 a2), not an inverted pair.
+    expect(key > "a0" && key < "a2").toBe(true);
+  });
+
   test("move with among: the ends of the visible list and a drop at the end (null)", async () => {
     const sync = setup([item("h0", "s-todo", "a0"), item("v1", "s-todo", "a1"), item("v2", "s-todo", "a2"), item("h3", "s-todo", "a3"), item("x", "s-doing", "a0")]);
     mount(sync);

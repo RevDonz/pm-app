@@ -191,6 +191,19 @@ describe("quick-add create", () => {
     expect(created).toHaveLength(1);
   });
 
+  test("a throwing onCreated does not turn a created task into a failure", async () => {
+    const sync = setup();
+    mount(sync, () => {
+      throw new Error("boom");
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.apiFetch.mockResolvedValueOnce(item("real", { title: "Judul", key: "BIL-7" }));
+    await expect(create("Judul", "s-todo")).resolves.toBeNull();
+    expect(ids(sync)).toEqual(["real"]);
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
+  });
+
   test("a definitive API error is not retried", async () => {
     const sync = setup();
     mount(sync);

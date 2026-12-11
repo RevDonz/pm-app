@@ -1,8 +1,8 @@
 "use client";
 
 import { Search, SlidersHorizontal } from "lucide-react";
-import { Fragment, useState } from "react";
-import { activeFilterCount, sameFilter, type FilterSpecV1 } from "@/lib/filter";
+import { Fragment, useRef, useState, type RefObject } from "react";
+import { activeFilterCount, isFilterActive, sameFilter, type FilterSpecV1 } from "@/lib/filter";
 import type { Label, Member } from "@/lib/types";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
@@ -74,6 +74,8 @@ export interface FilterSheetProps {
   meId: string;
   /** Tasks that match, for "Lihat N task". */
   shown: number;
+  /** Gets the focus back when the sheet closes (the "Filter" button: the sheet has no Radix trigger). */
+  returnFocus?: RefObject<HTMLElement | null>;
 }
 
 /**
@@ -82,8 +84,8 @@ export interface FilterSheetProps {
  * behind it is already filtered; the footer stays at the bottom of the sheet,
  * above the system bar (--sysbar-h) when that is up.
  */
-export function FilterSheet({ open, onOpenChange, filters, write, clear, members, labels, meId, shown }: FilterSheetProps) {
-  const { assigneeOptions, labelOptions, typeOptions, priorityOptions } = useFilterOptions(members, labels, meId);
+export function FilterSheet({ open, onOpenChange, filters, write, clear, members, labels, meId, shown, returnFocus }: FilterSheetProps) {
+  const { assigneeOptions, labelOptions, typeOptions, priorityOptions } = useFilterOptions(members, labels, meId, { wrap: true });
   // The URL answers a write a moment later (a transition): until it shows what
   // was ticked, the boxes show the ticks, so a box never flips back for a frame
   // and a second quick tick builds on the first.
@@ -95,13 +97,25 @@ export function FilterSheet({ open, onOpenChange, filters, write, clear, members
     setTicked(next);
     write(next);
   };
+  const active = isFilterActive({ v: 1, filters: f });
+  const show = useRef<HTMLButtonElement>(null);
   return (
     <Dialog
       open={open}
       onOpenChange={(o) => {
         if (!o) setTicked(null);
         onOpenChange(o);
-      }} title="Filter" variant="sheet" className="px-4 pt-5 max-md:pb-[var(--sysbar-h,0px)]">
+      }}
+      onCloseAutoFocus={(e) => {
+        if (!returnFocus?.current) return;
+        e.preventDefault();
+        returnFocus.current.focus();
+      }}
+      title="Filter"
+      variant="sheet"
+      // Above the system bar when it is up, else above the home indicator (the larger of the two, not their sum).
+      className="px-4 pt-5 max-md:pb-[max(var(--sysbar-h,0px),env(safe-area-inset-bottom))]"
+    >
       <div className="-mx-4 mt-4 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain border-t border-border px-4 py-4">
         <Field legend="Penerima tugas" options={assigneeOptions} selected={f.assignee_ids} onChange={(v) => set({ assignee_ids: v })} />
         <Field legend="Label" options={labelOptions} selected={f.label_ids} onChange={(v) => set({ label_ids: v })} empty="Proyek ini belum punya label" />
@@ -112,14 +126,17 @@ export function FilterSheet({ open, onOpenChange, filters, write, clear, members
         <Button
           variant="secondary"
           size="lg"
+          disabled={!active}
           onClick={() => {
             setTicked(null);
             clear();
+            show.current?.focus(); // this button is disabled now: keep the focus in the sheet
           }}
         >
           Hapus filter
         </Button>
         <Button
+          ref={show}
           size="lg"
           onClick={() => {
             setTicked(null);
@@ -147,6 +164,7 @@ export interface PhoneFilterBarProps {
 export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown }: PhoneFilterBarProps) {
   const { draft, typed, clear } = useSearchDraft(spec, onChange);
   const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
   const count = activeFilterCount(spec);
   return (
     <div role="search" aria-label="Filter task" className="flex shrink-0 items-center gap-2">
@@ -162,6 +180,7 @@ export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown }:
         />
       </div>
       <button
+        ref={button}
         type="button"
         aria-haspopup="dialog"
         onClick={() => setOpen(true)}
@@ -184,7 +203,13 @@ export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown }:
         onOpenChange={setOpen}
         filters={spec.filters}
         write={(filters) => onChange({ v: 1, filters: { ...filters, q: draft } })}
-        clear={clear} members={members} labels={labels} meId={meId} shown={shown} />
+        clear={clear}
+        members={members}
+        labels={labels}
+        meId={meId}
+        shown={shown}
+        returnFocus={button}
+      />
     </div>
   );
 }

@@ -28,14 +28,15 @@ export interface DropInput {
 /**
  * The pointer is between cards (in the gap, not on a card): the drop index is
  * the number of cards whose centre lies above it, which is the gap between the
- * two closest card centres. Null when the pointer is above the first card or
- * below the last one (or there are no cards): those drops keep appending.
+ * two closest card centres. Above the first card (the caller only asks inside
+ * the card list, so: the band at its top, or the spot the lifted first card
+ * left) that is 0. Null below the last card or with no cards: those drops
+ * keep appending.
  */
 export function gapIndex(rects: { top: number; height: number }[], y: number): number | null {
   if (rects.length === 0) return null;
-  const top = Math.min(...rects.map((r) => r.top));
   const bottom = Math.max(...rects.map((r) => r.top + r.height));
-  if (y < top || y > bottom) return null;
+  if (y > bottom) return null;
   return rects.filter((r) => r.top + r.height / 2 < y).length;
 }
 

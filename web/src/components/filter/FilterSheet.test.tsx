@@ -62,8 +62,22 @@ test("FilterSheet: a tick applies at once, stays ticked until the URL answers, a
   // Hapus filter clears every field, the search text too; "Lihat N task" closes the sheet.
   act(() => footerButton("Hapus filter")!.click());
   expect(onChange).toHaveBeenLastCalledWith(EMPTY_FILTER);
+  expect(document.activeElement?.textContent).toMatch(/^Lihat \d+ task$/); // not lost on the now disabled button
   render(EMPTY_FILTER, onChange, 40);
   expect(box("Saya").checked).toBe(false);
   act(() => footerButton("Lihat 40 task")!.click());
   expect(document.querySelector("[role='dialog']")).toBeNull();
+});
+
+test("FilterSheet: Hapus filter is disabled with nothing to clear; closing gives the focus back to the Filter button", async () => {
+  render(EMPTY_FILTER);
+  act(() => filterButton().click());
+  expect(footerButton("Hapus filter")!.disabled).toBe(true);
+  act(() => box("Saya").click());
+  expect(footerButton("Hapus filter")!.disabled).toBe(false);
+
+  act(() => footerButton("Lihat 12 task")!.click());
+  expect(document.querySelector("[role='dialog']")).toBeNull();
+  await act(() => new Promise((r) => setTimeout(r, 0))); // Radix moves the focus on unmount, a tick later
+  expect(document.activeElement).toBe(filterButton());
 });

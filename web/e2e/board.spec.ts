@@ -168,6 +168,36 @@ test("a drop in the gap between two cards lands in that gap, not at the end", as
   await expect.poll(titles).toEqual(["Celah B", "Celah A", "Celah C"]);
 });
 
+test("the first card dropped in the gap just below it stays first", async ({ page }) => {
+  const { key, id } = await newProjectWithId(page);
+  const todo = statusNamed(await snapshot(page.request, id), "To Do");
+  for (const t of ["Celah A", "Celah B", "Celah C"]) await createItem(page.request, id, t, todo.id);
+  await page.goto(`/p/${key}`);
+  await live(page);
+  const titles = async () => (await column(page, "To Do").getByRole("link").allTextContents()).map((t) => /Celah [ABC]/.exec(t)?.[0]);
+  await expect.poll(titles).toEqual(["Celah A", "Celah B", "Celah C"]);
+
+  const moves: string[] = [];
+  page.on("request", (r) => {
+    if (/\/api\/items\/[^/]+\/move$/.test(r.url()) && r.method() === "POST") moves.push(r.url());
+  });
+  const a = (await cardIn(page, "To Do", "Celah A").boundingBox())!;
+  const b = (await cardIn(page, "To Do", "Celah B").boundingBox())!;
+  const gapY = (a.y + a.height + b.y) / 2;
+  const x = a.x + a.width / 2;
+  await page.mouse.move(x, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + 12, a.y + a.height / 2 + 12, { steps: 3 });
+  await page.mouse.move(x, gapY, { steps: 10 });
+  await page.mouse.move(x, gapY + 0.5);
+  await page.mouse.up();
+  await page.waitForTimeout(500);
+  expect(moves, "the drop at its own place sends no move").toEqual([]);
+  await expect.poll(titles).toEqual(["Celah A", "Celah B", "Celah C"]);
+  await page.reload();
+  await expect.poll(titles).toEqual(["Celah A", "Celah B", "Celah C"]);
+});
+
 test("a click on a card still opens it (no accidental drag)", async ({ page }) => {
   const key = await newProject(page);
   await page.goto(`/p/${key}`);
