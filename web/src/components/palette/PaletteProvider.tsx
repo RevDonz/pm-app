@@ -26,7 +26,7 @@ import { copyTaskLink } from "@/lib/taskLink";
 import { deleteItem } from "@/lib/deleteItem";
 import { searchString } from "@/lib/filter";
 import { usePersonalViews, viewToSearch } from "@/lib/views";
-import { INITIAL_PALETTE, paletteKeyAction, paletteReducer, type LevelId, type PaletteAction, type PaletteState } from "@/lib/palette";
+import { INITIAL_PALETTE, paletteKeyAction, paletteReducer, whenFound, type LevelId, type PaletteAction, type PaletteState } from "@/lib/palette";
 import { useProjects } from "@/lib/queries";
 import { pushRecent, recentKeys, resolveRecent, type RecentEntry } from "@/lib/recentItems";
 import { afterTaskPanelCloses, pageQuickAdd, useSingleKeyShortcuts } from "@/lib/shortcuts";
@@ -158,17 +158,6 @@ function PaletteRoot(props: RootProps) {
   return <PaletteView {...props} scope={null} />;
 }
 
-
-/** Waits (polling) until `find` answers, then calls `then`; gives up after `ms`. */
-function whenFound<T>(find: () => T | null | undefined, then: (v: T) => void, ms = 5_000) {
-  const start = Date.now();
-  const tick = () => {
-    const v = find();
-    if (v) return then(v);
-    if (Date.now() - start < ms) setTimeout(tick, 50);
-  };
-  tick();
-}
 
 /**
  * Focus for a dialog opened by a palette command (a workflow dialog has no
@@ -447,6 +436,18 @@ function PaletteView({ state, dispatch, opener, help, scope, runnerRef, openPale
 
   const projectPath = scope ? `/p/${encodeURIComponent(scope.project.key)}` : null;
 
+  // "Buat task baru" from another page waits (≤ 5 s) for the board's quick add. It stops when the palette
+  // goes away or the user goes to a third page meanwhile (neither the page it started on nor the board).
+  const waiting = useRef<{ from: string; to: string; cancel: () => void } | null>(null);
+  useEffect(() => {
+    const w = waiting.current;
+    if (w && pathname !== w.from && pathname !== w.to) {
+      w.cancel();
+      waiting.current = null;
+    }
+  }, [pathname]);
+  useEffect(() => () => waiting.current?.cancel(), []);
+
   const onOpenTask = (it: Item, project: ProjectRef) => {
     pushRecent(me.id, it.key);
     const path = `/p/${encodeURIComponent(project.key)}`;
@@ -467,9 +468,21 @@ function PaletteView({ state, dispatch, opener, help, scope, runnerRef, openPale
     if (!projectPath) return;
     // An open task sheet closes through its own flow first (unsaved text still asks; "Lanjut menyunting" stops here).
     afterTaskPanelCloses(() => {
+      waiting.current?.cancel();
+      waiting.current = null;
       if (window.location.pathname !== projectPath) {
+        const from = window.location.pathname;
         router.push(projectPath);
-        whenFound(() => pageQuickAdd(), () => setTimeout(focusQuickAdd, 0));
+        let found = false;
+        const cancel = whenFound(
+          () => pageQuickAdd(),
+          () => {
+            found = true;
+            waiting.current = null;
+            setTimeout(focusQuickAdd, 0);
+          },
+        );
+        if (!found) waiting.current = { from, to: projectPath, cancel };
       } else focusQuickAdd();
     });
   };

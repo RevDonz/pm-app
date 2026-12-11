@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { ApiError } from "./api";
 import {
   breadcrumb,
@@ -12,6 +12,7 @@ import {
   searchErrorText,
   textMatches,
   type PaletteState,
+  whenFound,
 } from "./palette";
 import type { Item, SearchResult } from "./types";
 
@@ -175,4 +176,38 @@ test("paletteKeyAction: Ctrl+K and ⌘K toggle, a held key is swallowed, other c
   expect(paletteKeyAction(k({}))).toBeNull();
   expect(paletteKeyAction(k({ ctrlKey: true, shiftKey: true }))).toBeNull();
   expect(paletteKeyAction(k({ ctrlKey: true, key: "j", code: "KeyJ" }))).toBeNull();
+});
+
+test("whenFound: polls until found, gives up after its time, and stops when cancelled", () => {
+  vi.useFakeTimers();
+  try {
+    let value: string | null = null;
+    const then = vi.fn();
+    whenFound(() => value, then, 1_000);
+    vi.advanceTimersByTime(200);
+    value = "ok";
+    vi.advanceTimersByTime(50);
+    expect(then).toHaveBeenCalledWith("ok");
+
+    // Cancelled (the palette went away, or the user navigated elsewhere): never called.
+    value = null;
+    const late = vi.fn();
+    const cancel = whenFound(() => value, late, 5_000);
+    vi.advanceTimersByTime(100);
+    cancel();
+    value = "too late";
+    vi.advanceTimersByTime(5_000);
+    expect(late).not.toHaveBeenCalled();
+
+    // Not found in time.
+    value = null;
+    const never = vi.fn();
+    whenFound(() => value, never, 300);
+    vi.advanceTimersByTime(400);
+    value = "after";
+    vi.advanceTimersByTime(1_000);
+    expect(never).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });

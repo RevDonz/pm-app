@@ -222,3 +222,29 @@ export function liveText(s: { q: string; pending: boolean; error: string | null;
   if (s.error) return s.error;
   return s.count === 0 ? noMatchText(s.q) : `${s.count} hasil`;
 }
+
+/**
+ * Polls (every 50 ms) until `find` answers, then calls `then`; gives up after
+ * `ms`. Returns a cancel function: the caller stops it when it unmounts or the
+ * user goes elsewhere meanwhile.
+ */
+export function whenFound<T>(find: () => T | null | undefined, then: (v: T) => void, ms = 5_000): () => void {
+  const start = Date.now();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let live = true;
+  const tick = () => {
+    timer = null;
+    if (!live) return;
+    const v = find();
+    if (v) {
+      live = false;
+      return then(v);
+    }
+    if (Date.now() - start < ms) timer = setTimeout(tick, 50);
+  };
+  tick();
+  return () => {
+    live = false;
+    if (timer !== null) clearTimeout(timer);
+  };
+}
