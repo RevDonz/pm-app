@@ -42,12 +42,7 @@ func (q *Queries) AddProjectMember(ctx context.Context, arg AddProjectMemberPara
 }
 
 const canViewProject = `-- name: CanViewProject :one
-SELECT EXISTS (
-    SELECT 1 FROM projects p
-    WHERE p.id = $1
-      AND (NOT p.is_private
-           OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = $2))
-)
+SELECT pm_can_view_project($1, $2)::boolean AS can_view
 `
 
 type CanViewProjectParams struct {
@@ -57,9 +52,9 @@ type CanViewProjectParams struct {
 
 func (q *Queries) CanViewProject(ctx context.Context, arg CanViewProjectParams) (bool, error) {
 	row := q.db.QueryRow(ctx, canViewProject, arg.ProjectID, arg.UserID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+	var can_view bool
+	err := row.Scan(&can_view)
+	return can_view, err
 }
 
 const createLabel = `-- name: CreateLabel :one
@@ -151,12 +146,7 @@ func (q *Queries) DeleteLabel(ctx context.Context, id uuid.UUID) (int64, error) 
 const filterProjectViewers = `-- name: FilterProjectViewers :many
 SELECT u.user_id::uuid AS user_id
 FROM unnest($1::uuid[]) AS u(user_id)
-WHERE EXISTS (
-    SELECT 1 FROM projects p
-    WHERE p.id = $2
-      AND (NOT p.is_private
-           OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = u.user_id))
-)
+WHERE pm_can_view_project($2, u.user_id)
 `
 
 type FilterProjectViewersParams struct {
@@ -467,8 +457,7 @@ const listViewableProjects = `-- name: ListViewableProjects :many
 SELECT p.id, p.key, p.name, p.emoji, p.is_private, p.created_at
 FROM projects p
 WHERE p.archived_at IS NULL
-  AND (NOT p.is_private
-       OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = $1))
+  AND pm_can_view_project(p.id, $1)
 ORDER BY p.name, p.id
 `
 
@@ -481,8 +470,8 @@ type ListViewableProjectsRow struct {
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
-func (q *Queries) ListViewableProjects(ctx context.Context, userID uuid.UUID) ([]ListViewableProjectsRow, error) {
-	rows, err := q.db.Query(ctx, listViewableProjects, userID)
+func (q *Queries) ListViewableProjects(ctx context.Context, pUserID uuid.UUID) ([]ListViewableProjectsRow, error) {
+	rows, err := q.db.Query(ctx, listViewableProjects, pUserID)
 	if err != nil {
 		return nil, err
 	}
