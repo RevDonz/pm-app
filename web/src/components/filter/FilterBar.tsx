@@ -397,6 +397,11 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
   const fields = fase2 ? ALL_FIELDS : V1_FIELDS;
   const moreCount = activeFilterCount({ v: 1, filters: { ...EMPTY_FILTER.filters, ...pick(ticks, MORE_KEYS) } });
   const count = activeFilterCount({ v: 1, filters: ticks });
+  const countNode = (
+    <p className="order-last ml-auto whitespace-nowrap text-sm tabular-nums text-muted" data-testid="filter-count">
+      {countText}
+    </p>
+  );
 
   return (
     <div role="search" aria-label="Filter task" className="flex shrink-0 flex-col gap-2">
@@ -462,7 +467,7 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
               </PopoverButton>
             }
           >
-            <FieldStack fields={fields} options={wrapped} filters={ticks} change={change} className="grid gap-x-6 gap-y-4 sm:grid-cols-2" />
+            <FieldStack fields={fields} options={wrapped} filters={ticks} change={change} className="gap-x-6 sm:columns-2 *:mb-4 *:break-inside-avoid" />
           </FilterPopover>
         )}
         {active && (
@@ -476,11 +481,15 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
           </button>
         )}
         {children}
-        <p className="order-last ml-auto whitespace-nowrap text-sm tabular-nums text-muted" data-testid="filter-count">
-          {countText}
-        </p>
+        {chips.length === 0 && countNode}
       </div>
-      <FilterChips chips={chips} onRemove={removeOne} />
+      {/* With chips the count ends their row, so a full toolbar does not wrap into a third row. */}
+      {chips.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <FilterChips chips={chips} onRemove={removeOne} />
+          {countNode}
+        </div>
+      )}
       <span role="status" className="sr-only">
         {said}
       </span>

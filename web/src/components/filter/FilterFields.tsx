@@ -269,19 +269,26 @@ export function FilterPopover({
 }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLSpanElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
   const place = useCallback(() => {
     const a = anchor.current?.getBoundingClientRect();
-    const width = panel.current?.offsetWidth ?? 0;
-    if (!a) return;
-    const left = Math.max(VIEWPORT_MARGIN, Math.min(a.left, window.innerWidth - width - VIEWPORT_MARGIN));
+    const p = panel.current;
+    if (!a || !p) return;
+    const left = Math.max(VIEWPORT_MARGIN, Math.min(a.left, window.innerWidth - p.offsetWidth - VIEWPORT_MARGIN));
     const top = a.bottom + POPOVER_GAP;
     setPos({ top, left, maxHeight: Math.max(160, window.innerHeight - top - VIEWPORT_MARGIN) });
   }, []);
+  // The portal mounts the panel a render after the dialog opens: place it once it exists (its width is known then).
+  const setPanel = useCallback(
+    (el: HTMLDivElement | null) => {
+      panel.current = el;
+      if (el) place();
+    },
+    [place],
+  );
   useLayoutEffect(() => {
     if (!open) return;
-    place();
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
@@ -296,7 +303,7 @@ export function FilterPopover({
       </span>
       <RadixDialog.Portal>
         <RadixDialog.Content
-          ref={panel}
+          ref={setPanel}
           aria-describedby={undefined}
           style={pos ? { top: pos.top, left: pos.left, maxHeight: pos.maxHeight } : { visibility: "hidden", top: 0, left: 0 }}
           className={cn("fixed z-[60] overflow-y-auto overscroll-contain rounded-card border border-border bg-surface p-4 text-text shadow-card", className)}
