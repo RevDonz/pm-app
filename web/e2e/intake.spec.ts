@@ -340,6 +340,23 @@ test("1440px: the empty state spans the full width (no empty right column); a re
   await expect(row(a, req.key)).toBeVisible();
   await expect(a.getByText(/^Pilih permintaan untuk melihat detail/)).toBeVisible();
   expect((await a.getByRole("tabpanel").boundingBox())!.width).toBeLessThan(tabs.width / 2);
+
+  // Ditolak loads on its own: while it does, the split stays (no jump to full width and back).
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  await a.route(/\/intake\?state=declined/, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await tab(a, /^Ditolak$/).click();
+  await expect(a.getByText("Memuat permintaan…")).toBeAttached();
+  await expect(a.getByText("Pilih permintaan untuk melihat detailnya.")).toBeVisible();
+  expect((await a.getByRole("tabpanel").boundingBox())!.width).toBeLessThan(tabs.width / 2);
+  release();
+  // Nothing declined: the empty state takes the full width again.
+  await expect(a.getByText("Belum ada yang ditolak.")).toBeVisible();
+  expect((await a.getByText("Belum ada yang ditolak.").boundingBox())!.width).toBeGreaterThan(tabs.width - 2);
+  await a.unrouteAll({ behavior: "ignoreErrors" });
 });
 
 // Spec §5.11 (Task 37): N on this page focuses the request quick add.

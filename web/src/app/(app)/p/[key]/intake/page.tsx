@@ -413,7 +413,8 @@ function IntakeScreen() {
     loaded && itemKey ? (
       <ItemPanel itemKey={itemKey} project={state} onClose={closePanel} onOpenKey={openKey} intake={{ bar: barFor, inline: wide }} />
     ) : null;
-  const split = wide && (shown.length > 0 || panel !== null);
+  // Ditolak loads on its own after the tab switch: keep the split meanwhile, so its rows do not make the layout jump.
+  const split = wide && (shown.length > 0 || panel !== null || (tab === "declined" && declined.isPending));
 
   return (
     <div data-fills={wide || undefined} className={cn("flex flex-col gap-4", wide && "md:min-h-0 md:flex-1")}>
