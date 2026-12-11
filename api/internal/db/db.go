@@ -6,6 +6,8 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	neturl "net/url"
 	"strings"
 	"sync"
@@ -34,7 +36,11 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 }
 
 func newMigrator(url string) (*migrate.Migrate, error) {
-	src, err := iofs.New(migrationsFS, "migrations")
+	return newMigratorFS(url, migrationsFS, "migrations")
+}
+
+func newMigratorFS(url string, fsys fs.FS, dir string) (*migrate.Migrate, error) {
+	src, err := iofs.New(fsys, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -70,11 +76,26 @@ func closeMigrator(m *migrate.Migrate, err error) error {
 	return errors.Join(err, srcErr, dbErr)
 }
 
-// Migrate applies all pending up migrations. It is idempotent.
+// Migrate applies all pending up migrations. It is idempotent. If the database
+// is already ahead of the embedded migrations (a newer image migrated it and an
+// older image is now starting, e.g. after a rollback) it logs a warning and
+// leaves the schema alone instead of failing.
 func Migrate(url string) error {
-	m, err := newMigrator(url)
+	return MigrateFS(url, migrationsFS, "migrations")
+}
+
+// MigrateFS is Migrate with an explicit migration source (dir inside fsys).
+func MigrateFS(url string, fsys fs.FS, dir string) error {
+	m, err := newMigratorFS(url, fsys, dir)
 	if err != nil {
 		return fmt.Errorf("migrate init: %w", err)
+	}
+	if ahead, dbV, srcV, aerr := dbAheadOfSource(m, fsys, dir); aerr != nil {
+		return closeMigrator(m, fmt.Errorf("migrate version check: %w", aerr))
+	} else if ahead {
+		slog.Warn("database schema is newer than this binary's migrations; skipping migrate (rollback of the api image?)",
+			"db_version", dbV, "source_max_version", srcV)
+		return closeMigrator(m, nil)
 	}
 	err = m.Up()
 	if errors.Is(err, migrate.ErrNoChange) {
@@ -84,6 +105,36 @@ func Migrate(url string) error {
 		err = fmt.Errorf("migrate up: %w", err)
 	}
 	return closeMigrator(m, err)
+}
+
+// dbAheadOfSource reports whether the DB is clean and its version exceeds the
+// highest migration in the source. A dirty DB is never "ahead": it falls
+// through to Up, which fails as before.
+func dbAheadOfSource(m *migrate.Migrate, fsys fs.FS, dir string) (ahead bool, dbV, srcV uint, err error) {
+	dbV, dirty, err := m.Version()
+	if errors.Is(err, migrate.ErrNilVersion) {
+		return false, 0, 0, nil
+	}
+	if err != nil {
+		return false, 0, 0, err
+	}
+	if dirty {
+		return false, dbV, 0, nil
+	}
+	src, err := iofs.New(fsys, dir)
+	if err != nil {
+		return false, dbV, 0, err
+	}
+	defer src.Close()
+	v, err := src.First()
+	for err == nil {
+		srcV = v
+		v, err = src.Next(v)
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return false, dbV, 0, err
+	}
+	return dbV > srcV, dbV, srcV, nil
 }
 
 // MigrateTo migrates up or down to exactly version. Used by tests that seed
