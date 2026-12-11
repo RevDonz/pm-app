@@ -559,6 +559,8 @@ function PanelBody({
         disabled={resyncing}
         fase2={fase2}
         locked={readOnly}
+        cycles={project.cycles}
+        modules={project.modules}
         readOnly={readOnly}
       />
       {item.type === "bug" && <BugFields item={item} save={patch.save} error={patch.errors.bug} disabled={resyncing} readOnly={readOnly} />}

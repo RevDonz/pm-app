@@ -185,8 +185,8 @@ func TestCycleCreateRules(t *testing.T) {
 			apiErr{"invalid_cycle_name", msgName}},
 		"long goal": {map[string]any{"name": "G", "goal": strings.Repeat("g", 501), "start_date": "2027-01-01", "end_date": "2027-01-02"}, 422,
 			apiErr{"invalid_cycle_goal", "Tujuan siklus maksimal 500 karakter."}},
-		"no end":   {map[string]any{"name": "X", "start_date": "2027-01-01"}, 422, apiErr{"invalid_cycle_date", "Tanggal harus berformat YYYY-MM-DD."}},
-		"bad date": {map[string]any{"name": "X", "start_date": "1 Jan", "end_date": "2027-01-02"}, 422, apiErr{"invalid_cycle_date", "Tanggal harus berformat YYYY-MM-DD."}},
+		"no end":   {map[string]any{"name": "X", "start_date": "2027-01-01"}, 422, apiErr{"invalid_cycle_date", "Tanggal tidak valid. Pilih ulang tanggal mulai dan selesai."}},
+		"bad date": {map[string]any{"name": "X", "start_date": "1 Jan", "end_date": "2027-01-02"}, 422, apiErr{"invalid_cycle_date", "Tanggal tidak valid. Pilih ulang tanggal mulai dan selesai."}},
 	} {
 		rec := e.post(e.pid, tc.body)
 		require.Equal(t, tc.code, rec.Code, name+": "+rec.Body.String())
@@ -703,8 +703,8 @@ func TestProgressSummary(t *testing.T) {
 			{"cycle_id":"`+s1.ID.String()+`","metric":"points","scope":10,"remaining":5,"done":5},
 			{"cycle_id":"`+s2.ID.String()+`","metric":"points","scope":1,"remaining":1,"done":0}],
 		"modules":[
-			{"module_id":"`+api.String()+`","total":4,"done":1,"cancelled":1,"points_total":6,"points_done":3},
-			{"module_id":"`+web.String()+`","total":0,"done":0,"cancelled":0,"points_total":0,"points_done":0}]}`, rec.Body.String())
+			{"module_id":"`+api.String()+`","total":4,"done":1,"cancelled":1,"points_total":6,"points_done":3,"points_cancelled":1},
+			{"module_id":"`+web.String()+`","total":0,"done":0,"cancelled":0,"points_total":0,"points_done":0,"points_cancelled":0}]}`, rec.Body.String())
 
 	// Empty project; hidden project.
 	rec = e.do("GET", "/api/projects/"+e.project(e.c, "EMP", false).String()+"/progress", "", e.c)

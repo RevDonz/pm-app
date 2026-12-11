@@ -32,6 +32,8 @@ const isLost = (err: unknown) => err instanceof ApiError && (err.code === "timeo
  * `parentId` (the panel's sub-task quick add) creates a sub-task: the request
  * sends parent_id and no cycle_id, so the server copies the parent's cycle
  * unless it has ended (ruling B3, F31); the temporary card guesses the same.
+ * `cycleId` (the quick add on a cycle's page, spec §5.2 ruling "token input cepat") sends cycle_id;
+ * `moduleId` (the quick add on a module's page, spec §5.8) sends module_ids [moduleId].
  */
 export function useCreateItem(project: Pick<Project, "id" | "key">, sync: ProjectSync, onCreated?: (item: Item) => void) {
   const me = useUser();
@@ -42,7 +44,7 @@ export function useCreateItem(project: Pick<Project, "id" | "key">, sync: Projec
   // The mutation id of a submission whose outcome is unknown, per column + text: resubmitting the identical text reuses it.
   const unsure = useRef(new Map<string, { cmid: string; at: number }>());
   return useCallback(
-    async (raw: string, statusId: string | null, parentId?: string): Promise<string | null> => {
+    async (raw: string, statusId: string | null, parentId?: string, cycleId?: string, moduleId?: string): Promise<string | null> => {
       const st = sync.getState();
       const parsed = parseQuickAdd(raw, { members: st.members });
       if (parsed.error) return "Format email pemohon tidak valid";
@@ -63,10 +65,10 @@ export function useCreateItem(project: Pick<Project, "id" | "key">, sync: Projec
         }
       }
 
-      const retryKey = `${statusId ?? ""}\n${parentId ?? ""}\n${raw.trim()}`;
+      const retryKey = `${statusId ?? ""}\n${parentId ?? ""}\n${cycleId ?? ""}\n${moduleId ?? ""}\n${raw.trim()}`;
       const parentCycle = parentId ? st.items.get(parentId)?.cycle_id : null;
       const cycle = parentCycle ? st.cycles.get(parentCycle) : undefined;
-      const inherited = cycle && cycle.end_date >= todayWIB() ? cycle.id : null;
+      const inherited = cycleId ?? (cycle && cycle.end_date >= todayWIB() ? cycle.id : null);
       const prev = unsure.current.get(retryKey);
       const cmid = prev && Date.now() - prev.at < REUSE_WINDOW_MS ? prev.cmid : newMutationId();
       const now = new Date().toISOString();
@@ -95,6 +97,7 @@ export function useCreateItem(project: Pick<Project, "id" | "key">, sync: Projec
         updated_at: now,
         ...(parentId ? { parent_id: parentId } : {}),
         ...(inherited ? { cycle_id: inherited } : {}),
+        ...(moduleId ? { module_ids: [moduleId] } : {}),
       };
       sync.applyOptimistic(cmid, (s) => ({ ...s, items: new Map(s.items).set(temp.id, temp) }));
       const post = () =>
@@ -111,6 +114,8 @@ export function useCreateItem(project: Pick<Project, "id" | "key">, sync: Projec
             requester_email: parsed.requesterEmail,
             sort_key: sortKey,
             parent_id: parentId,
+            ...(cycleId ? { cycle_id: cycleId } : {}),
+            ...(moduleId ? { module_ids: [moduleId] } : {}),
           },
         });
       let dto: Item;

@@ -106,3 +106,79 @@ test("the title wraps (an auto-growing textarea): Enter saves without a newline,
   expect(ev.defaultPrevented).toBe(true);
   expect(save).toHaveBeenCalledWith("title", { title: "Judul baru dari tempelan" }, { title: "Judul baru dari tempelan" });
 });
+
+// --- T33: "Modul" multi-select (spec §5.8)
+test("Modul: a multi-select of the project's modules by name; ticking sends the full module_ids set", async () => {
+  const mod = (id: string, name: string) => ({
+    id, project_id: "p1", name, description: null, lead_user_id: null, start_date: null, target_date: null, version: 1, created_at: "2026-12-01T00:00:00Z",
+  });
+  const modules = new Map([mod("m1", "Web"), mod("m2", "API"), mod("m3", "Billing")].map((m) => [m.id, m]));
+  const it = item({ module_ids: ["m1", "gone"] });
+  const save = vi.fn(async () => true);
+  act(() =>
+    root.render(<Fields item={it} members={[]} labels={[]} current={() => it} save={save} errors={{}} disabled={false} fase2 modules={modules} />),
+  );
+  const trigger = byLabel("Modul") as unknown as HTMLButtonElement;
+  expect(trigger).not.toBeNull();
+  expect(trigger.textContent).toBe("Web"); // a module deleted meanwhile is not shown
+  await act(async () => {
+    trigger.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }));
+    await Promise.resolve();
+  });
+  const rows = [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')];
+  expect(rows.map((r) => r.textContent)).toEqual(["API", "Billing", "Web"]);
+  expect(rows[2].getAttribute("aria-checked")).toBe("true");
+  act(() => rows[0].click());
+  // An id the store no longer knows (deleted meanwhile) is not sent back: the api would refuse it as new.
+  expect(save).toHaveBeenCalledWith("modules", { module_ids: ["m1", "m2"] }, { module_ids: ["m1", "m2"] });
+
+  // Without modules (a 1.1 api, or none passed) there is no field; an archived project locks it.
+  act(() => root.render(<Fields item={it} members={[]} labels={[]} current={() => it} save={save} errors={{}} disabled={false} fase2={false} modules={modules} />));
+  expect(byLabel("Modul")).toBeNull();
+  act(() =>
+    root.render(<Fields item={it} members={[]} labels={[]} current={() => it} save={save} errors={{ modules: "Modul tidak valid." }} disabled={false} fase2 locked modules={modules} />),
+  );
+  expect((byLabel("Modul") as unknown as HTMLButtonElement).disabled).toBe(true);
+  expect(host.textContent).toContain("Modul tidak valid.");
+});
+
+// One-line summaries (Penerima tugas, Label, Modul): the first value, then "+N" naming the rest.
+test("multi-select summaries: 1 value as is; 2 and 4 values show the first and +N with the rest in its aria-label", () => {
+  const members = ["Ani", "Budi", "Citra", "Dewi"].map((name, i) => ({ id: `u${i}`, name, handle: name.toLowerCase(), avatar_color: "#123456", role: "member" as const }));
+  const labels = ["bug", "ui", "api", "perf"].map((name, i) => ({ id: `l${i}`, name, color: "#ff0000" }));
+  const modules = new Map(
+    ["Ekspor", "Laporan", "Pembayaran", "Web"].map((name, i) => [
+      `m${i}`,
+      { id: `m${i}`, project_id: "p1", name, description: null, lead_user_id: null, start_date: null, target_date: null, version: 1, created_at: "2026-12-01T00:00:00Z" },
+    ]),
+  );
+  const summary = (label: string) => {
+    const trigger = byLabel(label) as unknown as HTMLButtonElement;
+    const more = trigger.querySelector<HTMLElement>("[data-summary-more]");
+    return { text: trigger.textContent, more: more ? [more.textContent, more.getAttribute("aria-label")] : null };
+  };
+  const show = (n: number) => {
+    const ids = (p: string) => Array.from({ length: n }, (_, i) => `${p}${i}`);
+    const it = item({ assignee_ids: ids("u"), label_ids: ids("l"), module_ids: ids("m") });
+    act(() =>
+      root.render(
+        <Fields item={it} members={members} labels={labels as never} current={() => it} save={vi.fn(async () => true)} errors={{}} disabled={false} fase2 modules={modules} />,
+      ),
+    );
+  };
+
+  show(1);
+  expect(summary("Penerima tugas")).toEqual({ text: "AAni", more: null });
+  expect(summary("Label")).toEqual({ text: "bug", more: null });
+  expect(summary("Modul")).toEqual({ text: "Ekspor", more: null });
+
+  show(2);
+  expect(summary("Penerima tugas").more).toEqual(["+1", "dan 1 penerima tugas lain: Budi"]);
+  expect(summary("Label").more).toEqual(["+1", "dan 1 label lain: ui"]);
+  expect(summary("Modul").more).toEqual(["+1", "dan 1 modul lain: Laporan"]);
+
+  show(4);
+  expect(summary("Penerima tugas")).toEqual({ text: "AAni+3", more: ["+3", "dan 3 penerima tugas lain: Budi, Citra, Dewi"] });
+  expect(summary("Label")).toEqual({ text: "bug+3", more: ["+3", "dan 3 label lain: ui, api, perf"] });
+  expect(summary("Modul")).toEqual({ text: "Ekspor+3", more: ["+3", "dan 3 modul lain: Laporan, Pembayaran, Web"] });
+});

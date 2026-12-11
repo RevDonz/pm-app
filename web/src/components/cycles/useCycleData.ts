@@ -1,0 +1,123 @@
+"use client";
+
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
+import { ApiError, apiFetch, newMutationId } from "@/lib/api";
+import type { Burndown } from "@/lib/burndownGeometry";
+import { burndownKey, progressKey, type CycleProgress } from "@/lib/cycles";
+import type { ProjectSync, SyncEvent } from "@/lib/sync/ProjectSync";
+import type { ModuleProgress } from "@/lib/modules";
+import type { Cycle } from "@/lib/types";
+
+// REST around the cycles (spec §5.7). The cycles themselves live in the project
+// store (snapshot + cycle.* events); writes rely on that echo (no ConfirmedDTO
+// case, web-notes "From T24"). Progress and burndown are TanStack caches that
+// go stale with the store's events.
+
+const TIMEOUT_MS = 15_000;
+
+/** GET /api/projects/{id}/progress: the cycle cards and (T33) the module cards share one answer. */
+export interface ProgressAnswer {
+  cycles: CycleProgress[];
+  modules?: ModuleProgress[];
+}
+
+export function useCycleProgress(projectId: string, today: string, enabled: boolean) {
+  return useQuery({
+    queryKey: [...progressKey(projectId), today],
+    queryFn: ({ signal }) => apiFetch<ProgressAnswer>(`/api/projects/${encodeURIComponent(projectId)}/progress`, { signal }),
+    enabled,
+    placeholderData: keepPreviousData,
+    refetchOnWindowFocus: false,
+  });
+}
+
+/** metric null: the api's default (points when a task in scope has points, else count). */
+export function useBurndown(cycleId: string, metric: "points" | "count" | null, today: string, enabled: boolean) {
+  return useQuery({
+    queryKey: [...burndownKey(cycleId, metric ?? "default"), today],
+    queryFn: ({ signal }) =>
+      apiFetch<Burndown>(`/api/cycles/${encodeURIComponent(cycleId)}/burndown${metric ? `?metric=${metric}` : ""}`, { signal }),
+    enabled,
+    placeholderData: keepPreviousData,
+    refetchOnWindowFocus: false,
+    retry: (n, err) => !(err instanceof ApiError && err.status === 404) && n < 1,
+  });
+}
+
+/**
+ * What an applied event may make stale: "all" (the progress bars and every
+ * burndown) for item moves and edits, cycle writes, intake and a reload;
+ * "progress" for module writes (a module is in no burndown); null otherwise.
+ */
+export function invalidationScope(e: SyncEvent | null): "all" | "progress" | null {
+  if (e === null || e.type.startsWith("item.") || e.type.startsWith("cycle.") || e.type.startsWith("intake.") || e.type === "project.resync") return "all";
+  if (e.type.startsWith("module.")) return "progress";
+  return null;
+}
+
+const SETTLE_MS = 400;
+
+/**
+ * Marks the project's progress (and, unless the burst held only module
+ * events, every burndown) stale when applied events may change them, once
+ * per burst (a bulk carry-over sends many events).
+ */
+export function useCycleInvalidation(sync: ProjectSync, projectId: string) {
+  const qc = useQueryClient();
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let burndowns = false;
+    const off = sync.onApplied((e) => {
+      const scope = invalidationScope(e);
+      if (!scope) return;
+      if (scope === "all") burndowns = true;
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = null;
+        void qc.invalidateQueries({ queryKey: progressKey(projectId) });
+        if (burndowns) void qc.invalidateQueries({ queryKey: ["burndown"] });
+        burndowns = false;
+      }, SETTLE_MS);
+    });
+    return () => {
+      off();
+      if (timer) clearTimeout(timer);
+    };
+  }, [sync, projectId, qc]);
+}
+
+export interface CycleBody {
+  name?: string;
+  goal?: string | null;
+  start_date?: string;
+  end_date?: string;
+}
+
+export function createCycle(projectId: string, body: CycleBody): Promise<Cycle> {
+  return apiFetch<Cycle>(`/api/projects/${encodeURIComponent(projectId)}/cycles`, { method: "POST", mutationId: newMutationId(), timeoutMs: TIMEOUT_MS, json: body });
+}
+
+export function patchCycle(id: string, body: CycleBody): Promise<Cycle> {
+  return apiFetch<Cycle>(`/api/cycles/${encodeURIComponent(id)}`, { method: "PATCH", mutationId: newMutationId(), timeoutMs: TIMEOUT_MS, json: body });
+}
+
+/** DELETE; a 404 means a retried delete already went through (web-notes "Cycles (T32)"). */
+export async function deleteCycle(id: string, mutationId: string): Promise<void> {
+  try {
+    await apiFetch<void>(`/api/cycles/${encodeURIComponent(id)}`, { method: "DELETE", mutationId, timeoutMs: TIMEOUT_MS });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return;
+    throw err;
+  }
+}
+
+/** POST carry-over: {moved}; a retry after success answers {moved: 0}. */
+export function carryOver(id: string, toCycleId: string, mutationId: string): Promise<{ moved: number }> {
+  return apiFetch<{ moved: number }>(`/api/cycles/${encodeURIComponent(id)}/carry-over`, {
+    method: "POST",
+    mutationId,
+    timeoutMs: TIMEOUT_MS,
+    json: { to_cycle_id: toCycleId },
+  });
+}

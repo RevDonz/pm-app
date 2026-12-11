@@ -39,7 +39,7 @@ function setup(items: Item[] = [], extra: Partial<Snapshot> = {}) {
 
 let host: HTMLDivElement;
 let root: Root;
-let create: (raw: string, statusId: string | null, parentId?: string) => Promise<string | null>;
+let create: (raw: string, statusId: string | null, parentId?: string, cycleId?: string, moduleId?: string) => Promise<string | null>;
 
 function mount(sync: ProjectSync, onCreated?: (item: Item) => void) {
   function Probe() {
@@ -85,6 +85,37 @@ describe("quick-add create", () => {
     await create("Anak lama", "s-todo", "old");
     expect(temp?.parent_id).toBe("old");
     expect(temp?.cycle_id).toBeUndefined(); // an ended cycle is not inherited (F31)
+  });
+
+  test("the quick add on a cycle's page sends cycle_id; the temporary card is in the cycle at once", async () => {
+    const sync = setup([], { protocol: 3 });
+    mount(sync);
+    let temp: Item | undefined;
+    mocks.apiFetch.mockImplementation(async () => {
+      temp = [...sync.getState().items.values()].find((i) => i.id.startsWith("tmp-"));
+      throw new ApiError(422, "invalid_cycle", "Siklus tidak valid.");
+    });
+    expect(await create("Di sprint", "s-todo", undefined, "c-1")).toBe("Siklus tidak valid.");
+    expect(mocks.apiFetch.mock.calls[0][1].json.cycle_id).toBe("c-1");
+    expect(temp?.cycle_id).toBe("c-1");
+  });
+
+  test("the quick add on a module's page sends module_ids; the temporary card is in the module at once", async () => {
+    const sync = setup([], { protocol: 3 });
+    mount(sync);
+    let temp: Item | undefined;
+    mocks.apiFetch.mockImplementation(async () => {
+      temp = [...sync.getState().items.values()].find((i) => i.id.startsWith("tmp-"));
+      throw new ApiError(422, "invalid_module", "Modul tidak valid.");
+    });
+    expect(await create("Di modul", "s-todo", undefined, undefined, "m-1")).toBe("Modul tidak valid.");
+    expect(mocks.apiFetch.mock.calls[0][1].json.module_ids).toEqual(["m-1"]);
+    expect(temp?.module_ids).toEqual(["m-1"]);
+    // Without a module: no module_ids key at all.
+    mocks.apiFetch.mockReset();
+    mocks.apiFetch.mockRejectedValue(new ApiError(422, "x", "x"));
+    await create("Tanpa modul", "s-todo");
+    expect("module_ids" in mocks.apiFetch.mock.calls[0][1].json).toBe(false);
   });
 
   test("an API error removes the temp card, returns the message and leaves nothing pending", async () => {

@@ -264,7 +264,7 @@ func (h *Handlers) burndown(w http.ResponseWriter, r *http.Request) {
 	}
 	metric := r.URL.Query().Get("metric")
 	if metric != "" && metric != MetricPoints && metric != MetricCount {
-		httpx.WriteError(w, unprocessable("invalid_metric", "Metrik harus points atau count."))
+		httpx.WriteError(w, unprocessable("invalid_metric", "Pilihan grafik tidak dikenal. Pilih Poin atau Jumlah task."))
 		return
 	}
 	now := h.now()

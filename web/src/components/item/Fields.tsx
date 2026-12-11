@@ -4,8 +4,12 @@ import * as Menu from "@radix-ui/react-dropdown-menu";
 import { Check, ChevronDown } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { formatDueDate, PRIORITY_LABEL, TYPE_LABEL } from "@/lib/board";
+import { cycleSelectOptions } from "@/lib/cycles";
+import { sortModules } from "@/lib/modules";
 import { parseDueInput, validateTitle } from "@/lib/itemFields";
-import type { Item, ItemType, Label, Member, Priority } from "@/lib/types";
+import { inIntake } from "@/lib/readOnly";
+import type { Cycle, Item, ItemType, Label, Member, Module, Priority } from "@/lib/types";
+import { useTodayWIB } from "@/lib/useNow";
 import { Avatar } from "@/components/ui/Avatar";
 import { cn } from "@/components/ui/cn";
 import { EstimateField } from "./EstimateField";
@@ -29,6 +33,10 @@ export interface FieldsProps {
    * project): every field is shown as text, not as a disabled control (spec §5.3).
    */
   readOnly?: boolean;
+  /** The project's cycles: the "Siklus (sprint)" select shows when given (fase2). */
+  cycles?: ReadonlyMap<string, Cycle>;
+  /** --- T33: the project's modules: the "Modul" multi-select shows when given (fase2). */
+  modules?: ReadonlyMap<string, Module>;
 }
 
 /** invalid_dates (spec §5.2), also checked here before anything is sent. */
@@ -199,14 +207,15 @@ function MultiSelect<T extends { id: string }>({
           disabled={disabled}
           className={cn(control, "flex items-center justify-between gap-2 text-left data-[state=open]:border-accent")}
         >
-          <span className="flex min-w-0 flex-wrap items-center gap-1 truncate">{summary}</span>
+          <span className="flex min-w-0 flex-nowrap items-center gap-1 truncate">{summary}</span>
           <ChevronDown aria-hidden className="size-4 shrink-0 text-muted" />
         </Menu.Trigger>
         <Menu.Portal>
           <Menu.Content
             align="start"
             sideOffset={4}
-            className="z-[60] max-h-72 min-w-56 overflow-y-auto rounded-card border border-border bg-surface p-1 shadow-card"
+            collisionPadding={8}
+            className="z-[60] max-h-72 min-w-56 max-w-[min(22rem,var(--radix-dropdown-menu-content-available-width))] overflow-y-auto rounded-card border border-border bg-surface p-1 shadow-card"
           >
             {options.length === 0 && <p className="px-3 py-2 text-sm text-muted">Belum ada pilihan</p>}
             {options.map((o) => {
@@ -217,7 +226,7 @@ function MultiSelect<T extends { id: string }>({
                   checked={on}
                   onSelect={(e) => e.preventDefault()} // stay open: several can be picked
                   onCheckedChange={(v) => onToggle(o.id, v === true)}
-                  className="relative flex min-h-11 cursor-pointer items-center gap-2 rounded-control py-1.5 pl-8 pr-3 text-sm text-text outline-none data-[highlighted]:bg-bg md:min-h-9"
+                  className="relative flex min-h-11 min-w-0 cursor-pointer items-center gap-2 rounded-control py-1.5 pl-8 pr-3 text-sm text-text outline-none data-[highlighted]:bg-bg md:min-h-9"
                 >
                   <Menu.ItemIndicator className="absolute left-2">
                     <Check aria-hidden className="size-4" />
@@ -230,6 +239,31 @@ function MultiSelect<T extends { id: string }>({
         </Menu.Portal>
       </Menu.Root>
     </Field>
+  );
+}
+
+/**
+ * The one-line summary of a multi-select: "Belum ada", or the first value
+ * (truncated) and then "+N" whose aria-label and title name the rest.
+ */
+function Summary<T extends { id: string; name: string }>({ values, noun, render }: { values: T[]; noun: string; render: (v: T) => ReactNode }) {
+  if (values.length === 0) return <span className="text-muted">Belum ada</span>;
+  const rest = values.slice(1);
+  return (
+    <>
+      <span className="min-w-0 truncate">{render(values[0])}</span>
+      {rest.length > 0 && (
+        <span
+          data-summary-more=""
+          role="img"
+          aria-label={`dan ${rest.length} ${noun} lain: ${rest.map((v) => v.name).join(", ")}`}
+          title={rest.map((v) => v.name).join(", ")}
+          className="shrink-0 rounded-chip border border-border bg-bg px-2 text-xs font-semibold text-muted"
+        >
+          +{rest.length}
+        </span>
+      )}
+    </>
   );
 }
 
@@ -326,7 +360,9 @@ function TextField({ label, children }: { label: string; children: ReactNode }) 
 }
 
 /** The fields of a read-only task, as text (no disabled controls; spec §5.3 "Panel item arsip"). */
-function ReadOnlyFields({ item, members, labels, fase2 = false }: FieldsProps) {
+function ReadOnlyFields({ item, members, labels, fase2 = false, cycles, modules }: FieldsProps) {
+  const cycleName = item.cycle_id ? cycles?.get(item.cycle_id)?.name : undefined;
+  const moduleNames = (item.module_ids ?? []).map((id) => modules?.get(id)?.name).filter((n): n is string => !!n);
   const assignees = item.assignee_ids.map((id) => members.find((m) => m.id === id)).filter((m): m is Member => !!m);
   const chosenLabels = item.label_ids.map((id) => labels.find((l) => l.id === id)).filter((l): l is Label => !!l);
   const due = item.due_date ? formatDueDate(item.due_date.slice(0, 10)) : "";
@@ -358,12 +394,14 @@ function ReadOnlyFields({ item, members, labels, fase2 = false }: FieldsProps) {
       </TextField>
       {fase2 && <TextField label="Tanggal mulai">{start || NONE}</TextField>}
       <TextField label="Tenggat">{due || NONE}</TextField>
+      {fase2 && cycles && <TextField label="Siklus (sprint)">{cycleName ?? NONE}</TextField>}
+      {fase2 && modules && <TextField label="Modul">{moduleNames.length === 0 ? NONE : moduleNames.join(", ")}</TextField>}
       {fase2 && <TextField label="Estimasi">{estimate === null ? NONE : <span className="tabular-nums">{estimate}</span>}</TextField>}
     </dl>
   );
 }
 
-function EditableFields({ item, members, labels, current, save, errors, disabled, fase2 = false, locked = false }: FieldsProps) {
+function EditableFields({ item, members, labels, current, save, errors, disabled, fase2 = false, locked = false, cycles, modules }: FieldsProps) {
   const typeId = useId();
   const priorityId = useId();
   const due = item.due_date ? item.due_date.slice(0, 10) : "";
@@ -420,16 +458,16 @@ function EditableFields({ item, members, labels, current, save, errors, disabled
         error={errors.assignees}
         onToggle={(id, on) => toggle("assignees", "assignee_ids", id, on)}
         summary={
-          assignees.length === 0 ? (
-            <span className="text-muted">Belum ada</span>
-          ) : (
-            assignees.map((m) => (
-              <span key={m.id} className="inline-flex items-center gap-1">
+          <Summary
+            values={assignees}
+            noun="penerima tugas"
+            render={(m) => (
+              <span className="inline-flex min-w-0 max-w-full items-center gap-1">
                 <Avatar name={m.name} color={m.avatar_color} size="sm" />
-                <span className="text-sm">{m.name}</span>
+                <span className="truncate text-sm">{m.name}</span>
               </span>
-            ))
-          )
+            )}
+          />
         }
         renderOption={(m) => (
           <>
@@ -447,16 +485,16 @@ function EditableFields({ item, members, labels, current, save, errors, disabled
         error={errors.labels}
         onToggle={(id, on) => toggle("labels", "label_ids", id, on)}
         summary={
-          chosenLabels.length === 0 ? (
-            <span className="text-muted">Belum ada</span>
-          ) : (
-            chosenLabels.map((l) => (
-              <span key={l.id} className="inline-flex items-center gap-1 text-sm">
-                <span aria-hidden className="size-2.5 rounded-full" style={{ backgroundColor: l.color }} />
-                {l.name}
+          <Summary
+            values={chosenLabels}
+            noun="label"
+            render={(l) => (
+              <span className="inline-flex min-w-0 max-w-full items-center gap-1 text-sm">
+                <span aria-hidden className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: l.color }} />
+                <span className="truncate">{l.name}</span>
               </span>
-            ))
-          )
+            )}
+          />
         }
         renderOption={(l) => (
           <>
@@ -489,6 +527,12 @@ function EditableFields({ item, members, labels, current, save, errors, disabled
         }}
         onSave={(next) => void save("due_date", { due_date: next }, { due_date: next })}
       />
+      {/* --- T32: "Siklus (sprint)" */}
+      {fase2 && cycles && !inIntake(item) && <CycleField item={item} cycles={cycles} save={save} error={errors.cycle} disabled={disabled || locked} />}
+      {/* --- end T32 */}
+      {/* --- T33: "Modul" */}
+      {fase2 && modules && <ModulesField item={item} modules={modules} current={current} save={save} error={errors.modules} disabled={disabled || locked} />}
+      {/* --- end T33 */}
       {fase2 && (
         <div className="md:col-span-2">
           <EstimateField value={item.estimate_points} save={save} error={errors.estimate_points} disabled={disabled || locked} />
@@ -497,3 +541,86 @@ function EditableFields({ item, members, labels, current, save, errors, disabled
     </div>
   );
 }
+
+/**
+ * "Siklus (sprint)" (spec §5.7): "Tanpa siklus", the running and the upcoming
+ * cycles; an ended cycle only when it is the task's own, disabled (ruling F31).
+ */
+function CycleField({ item, cycles, save, error, disabled }: { item: Item; cycles: ReadonlyMap<string, Cycle>; save: FieldsProps["save"]; error?: string; disabled: boolean }) {
+  const id = useId();
+  const today = useTodayWIB();
+  const own = item.cycle_id ?? null;
+  const options = cycleSelectOptions(cycles.values(), today, own);
+  // A cycle deleted meanwhile is not an option: the select reads "Tanpa siklus" until the echo clears it.
+  const value = own && options.some((o) => o.value === own) ? own : "";
+  return (
+    <Field label="Siklus (sprint)" htmlFor={id} error={error}>
+      <select
+        id={id}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => {
+          const next = e.target.value || null;
+          void save("cycle", { cycle_id: next }, { cycle_id: next });
+        }}
+        className={control}
+      >
+        {options.map((o) => (
+          <option key={o.value} value={o.value} disabled={o.disabled}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+}
+
+// --- T33
+/**
+ * "Modul" (spec §5.8): several modules per task, by name. Each tick sends the
+ * full set (module_ids), read at click time; an id the store no longer knows
+ * (a module deleted meanwhile) is dropped, the api would refuse it as new.
+ */
+function ModulesField({
+  item,
+  modules,
+  current,
+  save,
+  error,
+  disabled,
+}: {
+  item: Item;
+  modules: ReadonlyMap<string, Module>;
+  current: FieldsProps["current"];
+  save: FieldsProps["save"];
+  error?: string;
+  disabled: boolean;
+}) {
+  const options = sortModules(modules.values());
+  const chosen = options.filter((m) => item.module_ids?.includes(m.id));
+  return (
+    <MultiSelect
+      label="Modul"
+      options={options}
+      selected={item.module_ids ?? []}
+      disabled={disabled}
+      error={error}
+      onToggle={(id, on) => {
+        // F3: an absent module_ids is "none", so the latest copy wins even without the key.
+        const live = current() ?? item;
+        const cur = (live.module_ids ?? []).filter((x) => modules.has(x));
+        const next = on ? (cur.includes(id) ? cur : [...cur, id]) : cur.filter((x) => x !== id);
+        void save("modules", { module_ids: next }, { module_ids: next });
+      }}
+      summary={
+        <Summary
+          values={chosen}
+          noun="modul"
+          render={(m) => <span className="block truncate rounded-chip border border-border bg-bg px-2 text-sm">{m.name}</span>}
+        />
+      }
+      renderOption={(m) => <span className="truncate">{m.name}</span>}
+    />
+  );
+}
+// --- end T33
