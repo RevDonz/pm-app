@@ -87,7 +87,7 @@ export interface LastEmail {
   updated_at: string;
 }
 
-/** items.Requester: null on the item when it has no requester email. */
+/** items.Requester: null when the item has neither a requester name nor an email; `email` is "" for a name-only requester. */
 export interface Requester {
   name: string;
   email: string;

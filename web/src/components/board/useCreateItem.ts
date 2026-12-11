@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
 import { compareItems } from "@/lib/board";
 import { parseQuickAdd } from "@/lib/quickadd";
@@ -12,14 +12,25 @@ import { useUser } from "@/lib/user-context";
 export const TEMP_PREFIX = "tmp-";
 export const isTempItem = (it: Pick<Item, "id">) => it.id.startsWith(TEMP_PREFIX);
 
+/** Per attempt. */
+const CREATE_TIMEOUT_MS = 15_000;
+/** An unanswered submission is only "the same one" for this long; later, identical text is a new task. */
+const REUSE_WINDOW_MS = 2 * 60_000;
+const isLost = (err: unknown) => err instanceof ApiError && (err.code === "timeout" || err.code === "network");
+
 /**
  * Quick-add: parse the line, show a temporary card at once (applyOptimistic),
- * POST with the same mutation id, then swap in the server's DTO (confirm).
+ * POST with a mutation id, then swap in the server's DTO (confirm; a 200 replay
+ * counts like a 201). A lost response (timeout or network error) is retried once
+ * with the same id, and if that fails too the identical text in the same column
+ * reuses the id for 2 minutes, so the api never creates the task twice.
  * Resolves to an error message to show under the input, or null on success;
  * on failure the temporary card is rolled back.
  */
 export function useCreateItem(project: Project, sync: ProjectSync) {
   const me = useUser();
+  // The mutation id of a submission whose outcome is unknown, per column + text: resubmitting the identical text reuses it.
+  const unsure = useRef(new Map<string, { cmid: string; at: number }>());
   return useCallback(
     async (raw: string, statusId: string | null): Promise<string | null> => {
       const st = sync.getState();
@@ -42,7 +53,9 @@ export function useCreateItem(project: Project, sync: ProjectSync) {
         }
       }
 
-      const cmid = newMutationId();
+      const retryKey = `${statusId ?? ""}\n${raw.trim()}`;
+      const prev = unsure.current.get(retryKey);
+      const cmid = prev && Date.now() - prev.at < REUSE_WINDOW_MS ? prev.cmid : newMutationId();
       const now = new Date().toISOString();
       const temp: Item = {
         id: TEMP_PREFIX + cmid,
@@ -69,10 +82,11 @@ export function useCreateItem(project: Project, sync: ProjectSync) {
         updated_at: now,
       };
       sync.applyOptimistic(cmid, (s) => ({ ...s, items: new Map(s.items).set(temp.id, temp) }));
-      try {
-        const dto = await apiFetch<Item>(`/api/projects/${encodeURIComponent(project.id)}/items`, {
+      const post = () =>
+        apiFetch<Item>(`/api/projects/${encodeURIComponent(project.id)}/items`, {
           method: "POST",
           mutationId: cmid,
+          timeoutMs: CREATE_TIMEOUT_MS,
           json: {
             type: parsed.type,
             title: parsed.title,
@@ -83,9 +97,20 @@ export function useCreateItem(project: Project, sync: ProjectSync) {
             sort_key: sortKey,
           },
         });
+      try {
+        let dto: Item;
+        try {
+          dto = await post();
+        } catch (err) {
+          if (!isLost(err)) throw err;
+          dto = await post(); // same mutation id: the api answers with the item if the first one got through
+        }
+        unsure.current.delete(retryKey);
         sync.confirm(cmid, { item: dto });
         return null;
       } catch (err) {
+        if (isLost(err)) unsure.current.set(retryKey, { cmid, at: Date.now() });
+        else unsure.current.delete(retryKey);
         sync.rollback(cmid);
         return err instanceof ApiError ? err.message : "Gagal menambah task";
       }
