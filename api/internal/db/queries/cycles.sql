@@ -78,13 +78,16 @@ WHERE w.id IN (SELECT c.item_id FROM item_scope_history c WHERE c.cycle_id = ANY
 -- name: ModuleProgress :many
 -- Per module of the project, its tasks ON THE BOARD (ruling F28: soft-deleted,
 -- archived and intake items are not counted) by category, and their points
--- (null as 0). Modules without tasks are listed with zeros.
+-- (null as 0). Modules without tasks are listed with zeros. points_total is
+-- the raw sum over every counted task, cancelled ones included; clients that
+-- leave cancelled tasks out of the denominator subtract points_cancelled.
 SELECT m.id AS module_id,
        count(w.id)::int AS total,
        (count(w.id) FILTER (WHERE s.category = 'done'))::int AS done,
        (count(w.id) FILTER (WHERE s.category = 'cancelled'))::int AS cancelled,
        COALESCE(sum(w.estimate_points), 0)::int AS points_total,
-       COALESCE(sum(w.estimate_points) FILTER (WHERE s.category = 'done'), 0)::int AS points_done
+       COALESCE(sum(w.estimate_points) FILTER (WHERE s.category = 'done'), 0)::int AS points_done,
+       COALESCE(sum(w.estimate_points) FILTER (WHERE s.category = 'cancelled'), 0)::int AS points_cancelled
 FROM modules m
 LEFT JOIN work_item_modules wm ON wm.module_id = m.id
 LEFT JOIN work_items w ON w.id = wm.item_id

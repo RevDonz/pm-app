@@ -609,7 +609,8 @@ SELECT m.id AS module_id,
        (count(w.id) FILTER (WHERE s.category = 'done'))::int AS done,
        (count(w.id) FILTER (WHERE s.category = 'cancelled'))::int AS cancelled,
        COALESCE(sum(w.estimate_points), 0)::int AS points_total,
-       COALESCE(sum(w.estimate_points) FILTER (WHERE s.category = 'done'), 0)::int AS points_done
+       COALESCE(sum(w.estimate_points) FILTER (WHERE s.category = 'done'), 0)::int AS points_done,
+       COALESCE(sum(w.estimate_points) FILTER (WHERE s.category = 'cancelled'), 0)::int AS points_cancelled
 FROM modules m
 LEFT JOIN work_item_modules wm ON wm.module_id = m.id
 LEFT JOIN work_items w ON w.id = wm.item_id
@@ -621,17 +622,20 @@ ORDER BY lower(m.name), m.id
 `
 
 type ModuleProgressRow struct {
-	ModuleID    uuid.UUID `json:"module_id"`
-	Total       int32     `json:"total"`
-	Done        int32     `json:"done"`
-	Cancelled   int32     `json:"cancelled"`
-	PointsTotal int32     `json:"points_total"`
-	PointsDone  int32     `json:"points_done"`
+	ModuleID        uuid.UUID `json:"module_id"`
+	Total           int32     `json:"total"`
+	Done            int32     `json:"done"`
+	Cancelled       int32     `json:"cancelled"`
+	PointsTotal     int32     `json:"points_total"`
+	PointsDone      int32     `json:"points_done"`
+	PointsCancelled int32     `json:"points_cancelled"`
 }
 
 // Per module of the project, its tasks ON THE BOARD (ruling F28: soft-deleted,
 // archived and intake items are not counted) by category, and their points
-// (null as 0). Modules without tasks are listed with zeros.
+// (null as 0). Modules without tasks are listed with zeros. points_total is
+// the raw sum over every counted task, cancelled ones included; clients that
+// leave cancelled tasks out of the denominator subtract points_cancelled.
 func (q *Queries) ModuleProgress(ctx context.Context, projectID uuid.UUID) ([]ModuleProgressRow, error) {
 	rows, err := q.db.Query(ctx, moduleProgress, projectID)
 	if err != nil {
@@ -648,6 +652,7 @@ func (q *Queries) ModuleProgress(ctx context.Context, projectID uuid.UUID) ([]Mo
 			&i.Cancelled,
 			&i.PointsTotal,
 			&i.PointsDone,
+			&i.PointsCancelled,
 		); err != nil {
 			return nil, err
 		}

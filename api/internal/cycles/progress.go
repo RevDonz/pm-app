@@ -142,7 +142,9 @@ type CycleProgress struct {
 
 // ModuleProgress is one module of GET /api/projects/{id}/progress: its tasks
 // on the board (ruling F28) by category; the UI shows done of
-// total − cancelled (the sub-task rule, spec §5.2).
+// total − cancelled (the sub-task rule, spec §5.2). PointsTotal is the raw sum
+// of every counted task's points, cancelled ones included; PointsCancelled
+// lets a client leave them out of the denominator the same way.
 type ModuleProgress struct {
 	ModuleID    uuid.UUID `json:"module_id"`
 	Total       int       `json:"total"`
@@ -150,6 +152,8 @@ type ModuleProgress struct {
 	Cancelled   int       `json:"cancelled"`
 	PointsTotal int       `json:"points_total"`
 	PointsDone  int       `json:"points_done"`
+	// PointsCancelled is the points of the cancelled tasks (part of PointsTotal).
+	PointsCancelled int `json:"points_cancelled"`
 }
 
 // Progress is the GET /api/projects/{id}/progress answer.
@@ -189,7 +193,7 @@ func LoadProgress(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, now 
 	}
 	for _, m := range ms {
 		out.Modules = append(out.Modules, ModuleProgress{ModuleID: m.ModuleID, Total: int(m.Total), Done: int(m.Done),
-			Cancelled: int(m.Cancelled), PointsTotal: int(m.PointsTotal), PointsDone: int(m.PointsDone)})
+			Cancelled: int(m.Cancelled), PointsTotal: int(m.PointsTotal), PointsDone: int(m.PointsDone), PointsCancelled: int(m.PointsCancelled)})
 	}
 	return out, nil
 }

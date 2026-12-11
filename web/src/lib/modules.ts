@@ -14,8 +14,11 @@ export interface ModuleProgress {
   total: number;
   done: number;
   cancelled: number;
+  /** The raw sum, cancelled tasks' points included. */
   points_total: number;
   points_done: number;
+  /** Absent from an api before T33's fix round. */
+  points_cancelled?: number;
 }
 
 type TaskCounts = Pick<ModuleProgress, "total" | "done" | "cancelled">;
