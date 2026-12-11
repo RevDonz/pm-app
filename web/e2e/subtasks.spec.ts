@@ -148,20 +148,20 @@ test("make a task a sub-task through the menu, then detach it", async ({ a, proj
   const other = await seed(a.request, project, "Uji coba impor");
   await openItem(a, project, child.key);
 
-  // ⋯ › Jadikan sub-task dari… with a key that is not a task.
+  // ⋯ › Jadikan sub-task dari…: the task picker; a key that is not a task.
   await panel(a).getByRole("button", { name: `Aksi lain untuk ${child.key}` }).click();
   await a.getByRole("menuitem", { name: "Jadikan sub-task dari…" }).click();
   const dialog = a.getByRole("dialog", { name: "Jadikan sub-task", exact: true });
   await expect(dialog).toBeVisible();
-  const keyInput = dialog.getByRole("textbox", { name: "Kode task induk" });
-  await keyInput.fill("999");
-  await dialog.getByRole("button", { name: "Jadikan sub-task", exact: true }).click();
-  await expect(dialog).toContainText("Task tidak ditemukan.");
+  const picker = dialog.getByRole("combobox", { name: "Task induk" });
+  await expect(picker).toBeFocused();
+  await picker.fill("999");
+  await expect(dialog.getByRole("status")).toHaveText("Task tidak ditemukan.");
 
-  // The parent's number is enough.
-  await keyInput.fill(String(parent.key.split("-")[1]));
+  // The parent's number is enough; the item itself is never offered.
+  await picker.fill(String(parent.key.split("-")[1]));
   const patched = a.waitForResponse((r) => r.url().endsWith(`/api/items/${child.id}`) && r.request().method() === "PATCH");
-  await dialog.getByRole("button", { name: "Jadikan sub-task", exact: true }).click();
+  await dialog.locator(`[data-task-option="${parent.key}"]`).click();
   expect((await patched).status()).toBe(200);
   await expect(dialog).toBeHidden();
 
@@ -176,12 +176,12 @@ test("make a task a sub-task through the menu, then detach it", async ({ a, proj
   await expect(panel(a).getByRole("list", { name: "Daftar sub-task" })).toContainText("Ekspor CSV lama");
   await panel(a).getByRole("button", { name: `Aksi lain untuk ${parent.key}` }).click();
   await a.getByRole("menuitem", { name: "Jadikan sub-task dari…" }).click();
-  await dialog.getByRole("textbox", { name: "Kode task induk" }).fill(child.key);
-  await dialog.getByRole("button", { name: "Jadikan sub-task", exact: true }).click();
-  await expect(dialog).toContainText("Task itu sudah sub-task, jadi tidak bisa menjadi induk.");
-  await dialog.getByRole("textbox", { name: "Kode task induk" }).fill(other.key);
-  await dialog.getByRole("button", { name: "Jadikan sub-task", exact: true }).click();
-  await expect(dialog).toContainText("Task yang punya sub-task tidak bisa dijadikan sub-task.");
+  await picker.fill(child.key);
+  await dialog.locator(`[data-task-option="${child.key}"]`).click();
+  await expect(dialog.getByRole("alert")).toHaveText("Task itu sudah sub-task, jadi tidak bisa menjadi induk.");
+  await picker.fill(other.key);
+  await dialog.locator(`[data-task-option="${other.key}"]`).click();
+  await expect(dialog.getByRole("alert")).toHaveText("Task yang punya sub-task tidak bisa dijadikan sub-task.");
   await dialog.getByRole("button", { name: "Batal" }).click();
   await expect(dialog).toBeHidden();
 
