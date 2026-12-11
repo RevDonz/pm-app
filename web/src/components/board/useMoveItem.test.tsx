@@ -205,7 +205,7 @@ describe("useMoveItem", () => {
     expect(hook.pending.has("a")).toBe(false);
   });
 
-  test("optimistic move stamps updated_at so a capped Done column shows the card", async () => {
+  test("optimistic move stamps updated_at (a card dropped into a long Done column sorts by it and must not vanish)", async () => {
     const sync = setup([item("a", "s-todo", "a0")]);
     mount(sync);
     let during = "";

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
 import { compareItems } from "@/lib/board";
 import { celebrateIfAllowed } from "@/lib/confetti";
@@ -58,6 +58,9 @@ export function useMoveItem(project: Project, sync: ProjectSync, interceptor: Dr
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
 
+  // The move function itself, for `retry` (a callback cannot name the const it is being assigned to).
+  const moveRef = useRef<MoveItem["move"] | null>(null);
+
   const release = useCallback((id: string) => {
     inflight.current.delete(id);
     setPending(new Set(inflight.current));
@@ -68,10 +71,13 @@ export function useMoveItem(project: Project, sync: ProjectSync, interceptor: Dr
       const first = sync.getState();
       const item = first.items.get(itemId);
       const to = first.statuses.find((s) => s.id === toStatusId);
-      if (!item || !to || isTempItem(item) || inflight.current.has(itemId)) return;
+      // A retried move (the awaiting dialog is still open) must always hear back, or the dialog stays busy.
+      const bail = (message: string) => interceptor.settled?.(itemId, { error: message, retry: () => void moveRef.current?.(itemId, toStatusId, index) });
+      if (inflight.current.has(itemId)) return; // the call in flight reports for itself
+      if (!item || !to || isTempItem(item)) return bail(FAILED_MESSAGE);
       if (first.resyncing) {
         setError(RESYNC_MESSAGE);
-        return;
+        return bail(RESYNC_MESSAGE);
       }
 
       inflight.current.add(itemId);
@@ -136,11 +142,15 @@ export function useMoveItem(project: Project, sync: ProjectSync, interceptor: Dr
         }
       } finally {
         release(itemId);
-        if (outcome) interceptor.settled?.(itemId, { error: outcome.error, retry: () => void move(itemId, toStatusId, index) });
+        if (outcome) interceptor.settled?.(itemId, { error: outcome.error, retry: () => void moveRef.current?.(itemId, toStatusId, index) });
       }
     },
     [interceptor, release, sync],
   );
+
+  useEffect(() => {
+    moveRef.current = move;
+  }, [move]);
 
   const clearError = useCallback(() => setError(null), []);
   return { move, pending, error, clearError };

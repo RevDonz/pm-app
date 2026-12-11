@@ -73,7 +73,7 @@ class Host {
     this.carry = null;
   }
   /** "Kirim" in the awaiting dialog: it stays up until the move settles; a failure leaves it open for another try. */
-  submitAwaiting(extras: MoveExtras | null) {
+  submitAwaiting(extras: MoveExtras | null): void {
     const cur = this.active;
     if (!cur) return;
     if (!extras) return this.finish(null);
@@ -84,9 +84,11 @@ class Host {
       cur.retry();
     } else cur.resolve(extras);
   }
-  finish(extras: MoveExtras | null) {
+  finish(extras: MoveExtras | null): void {
     const cur = this.active;
     if (!cur) return;
+    // "Tutup tanpa konfirmasi" after a failed move: the first interceptor promise is spent, so send it as a retry.
+    if (extras && cur.retry && cur.request.kind === "awaiting") return this.submitAwaiting(extras);
     if (cur.busy && !extras) return; // Esc or Batal while the move is on the way: it stays
     this.close();
     cur.resolve(extras);

@@ -259,4 +259,44 @@ describe("the awaiting dialog around a failed move", () => {
     expect(mocks.apiFetch.mock.calls[1][1].json).toMatchObject({ status_id: status.id, completion_note: "Sudah beres" });
     expect(text()).not.toContain("Kirim konfirmasi ke pemohon"); // success closes it
   });
+
+  async function failedOnce() {
+    mocks.apiFetch.mockRejectedValueOnce(new ApiError(500, "internal", "Gagal"));
+    const flow = mountFlow(withRequester);
+    await flow.start();
+    await act(async () => click(button("Kirim")));
+    return flow;
+  }
+
+  test("a retry during a resync leaves busy with an error and the dialog can be closed", async () => {
+    const { sync } = await failedOnce();
+    act(() => sync.beginResync());
+    await act(async () => click(button("Kirim")));
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Papan sedang disinkronkan");
+    expect(button("Kirim")!.disabled).toBe(false);
+    await act(async () => click(button("Batal")));
+    expect(text()).not.toContain("Kirim konfirmasi ke pemohon");
+  });
+
+  test("a retry after the item was deleted leaves busy with an error and the dialog can be closed", async () => {
+    const { sync } = await failedOnce();
+    act(() => sync.setSnapshot({ project, statuses: [status], labels: [], members: [], items: [], seq: 2 }));
+    await act(async () => click(button("Kirim")));
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(1);
+    expect(button("Kirim")!.disabled).toBe(false);
+    expect(document.querySelector('[role="alert"]')).not.toBeNull();
+    await act(async () => click(button("Batal")));
+    expect(text()).not.toContain("Kirim konfirmasi ke pemohon");
+  });
+
+  test("Tutup tanpa konfirmasi after a failed move sends the move with the reason", async () => {
+    await failedOnce();
+    click(button("Tutup tanpa konfirmasi…"));
+    type(field("Alasan"), "Sudah dibahas lewat telepon");
+    mocks.apiFetch.mockResolvedValueOnce({ ...withRequester, status_id: status.id, version: 2 });
+    await act(async () => click(button("Tutup tanpa konfirmasi")));
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(2);
+    expect(mocks.apiFetch.mock.calls[1][1].json).toHaveProperty("close_without_confirmation_reason", "Sudah dibahas lewat telepon");
+  });
 });

@@ -363,7 +363,7 @@ test("a card's move button appears on hover and moves it without dragging", asyn
 });
 
 test.describe("touch tablet", () => {
-  test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true });
+  test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true });
 
   test("the move button is visible on a touch tablet", async ({ page }) => {
     const key = await newProject(page);
@@ -373,8 +373,7 @@ test.describe("touch tablet", () => {
     await input.press("Enter");
     await expect(cardIn(page, "To Do", "Tablet sentuh")).toBeVisible();
     // No hover is emulated here: the button must not hide behind it.
-    const emulated = await page.evaluate(() => matchMedia("(hover: none)").matches);
-    test.skip(!emulated, "this browser project reports hover; the touch rule cannot be exercised");
+    expect(await page.evaluate(() => matchMedia("(hover: none)").matches)).toBe(true);
     await expect(page.getByRole("button", { name: /Pindahkan .* ke…/ })).toHaveCSS("opacity", "1");
   });
 });
