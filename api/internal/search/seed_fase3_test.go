@@ -2,6 +2,7 @@ package search_test
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -151,4 +152,52 @@ func TestCheckSeedTargetAcceptsPerfDB(t *testing.T) {
 	} {
 		assert.Error(t, search.CheckSeedTarget(bad), bad)
 	}
+}
+
+func TestSeedFase3BoardAndOverview(t *testing.T) {
+	pool := f3Pool(t)
+	now := time.Now()
+	res, err := search.SeedFase3(context.Background(), pool, search.SeedFase3Options{
+		Prefix: "T", CreatorEmail: f3Creator, Now: now, Scale: 0.05, Parts: search.SeedParts{Board: true, Overview: true}})
+	require.NoError(t, err)
+	require.Len(t, res.Projects, 10)
+	assert.Equal(t, res.Board, res.Projects[0])
+	assert.Equal(t, res.Overview1, res.Projects[1])
+	assert.Equal(t, 9, f3Int(t, pool, `SELECT count(*) FROM projects WHERE key ~ '^TO[0-9]+$'`))
+	assert.Equal(t, 3, f3Int(t, pool, `SELECT count(*) FROM projects WHERE key ~ '^TO[0-9]+$' AND is_private`))
+	assert.Equal(t, 0, f3Int(t, pool, `SELECT count(*) FROM projects WHERE id = $1 AND is_private`, res.Board))
+	assert.Equal(t, 12, f3Int(t, pool, `SELECT count(*) FROM cycles WHERE project_id = $1`, res.Overview1))
+}
+
+func TestSeedFase3Conventions(t *testing.T) {
+	pool := f3Pool(t)
+	now := time.Now()
+	res, err := search.SeedFase3(context.Background(), pool, search.SeedFase3Options{
+		Prefix: "T", CreatorEmail: f3Creator, Now: now, Scale: 0.1, Parts: search.SeedParts{Board: true, Overview: true}})
+	require.NoError(t, err)
+	// relations: from_item_id is the blocker of kind 'blocks' (relations service: "blocked by" is stored reversed).
+	assert.Equal(t, 0, f3Int(t, pool, `SELECT count(*) FROM item_relations r JOIN work_items a ON a.id = r.from_item_id
+		JOIN work_items z ON z.id = r.to_item_id WHERE r.project_id = $1 AND a.number >= z.number`, res.Board))
+	// Board history never lies in the future.
+	assert.Equal(t, 0, f3Int(t, pool, `SELECT count(*) FROM item_status_history WHERE project_id = $1 AND at > $2`, res.Board, now))
+	// A pending intake request has no status move.
+	assert.Equal(t, 0, f3Int(t, pool, `SELECT count(*) FROM item_status_history h JOIN work_items w ON w.id = h.item_id
+		WHERE w.intake_state = 'pending' AND h.source <> 'create'`))
+	assert.Equal(t, 6000, f3Int(t, pool, `SELECT count(*) FROM item_status_history h
+		WHERE h.project_id = ANY($1) AND h.project_id <> $2`, res.Projects, res.Board))
+	// Bad scales are refused.
+	for _, sc := range []float64{-1, math.NaN(), math.Inf(1), 1000} {
+		_, err := search.SeedFase3(context.Background(), pool, search.SeedFase3Options{
+			Prefix: "U", CreatorEmail: f3Creator, Scale: sc, Parts: search.SeedParts{Board: true}})
+		assert.Error(t, err, sc)
+	}
+}
+
+func TestCheckSeedTargetFase3RefusesSharedDevDB(t *testing.T) {
+	assert.Error(t, search.CheckSeedTargetFase3("postgres://pm:pm@localhost:55432/pm"))
+	assert.Error(t, search.CheckSeedTargetFase3("postgres://pm:pm@localhost:55432/x?dbname=pm"))
+	for _, ok := range []string{"pm_e2e", "test_abc", "pm_perf_board"} {
+		assert.NoError(t, search.CheckSeedTargetFase3("postgres://pm:pm@localhost:55432/"+ok), ok)
+	}
+	assert.NoError(t, search.CheckSeedTarget("postgres://pm:pm@localhost:55432/pm")) // the old search seed keeps pm
 }

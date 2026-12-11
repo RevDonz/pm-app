@@ -59,7 +59,7 @@ func CheckSeedTarget(databaseURL string) error {
 			return fmt.Errorf("seedsearch menolak host %s:%d: hanya localhost:55432", c.Host, c.Port)
 		}
 	}
-	if db := cfg.Database; db != "pm" && db != "pm_e2e" && !strings.HasPrefix(db, "test_") && !strings.HasPrefix(db, "pm_perf_") {
+	if db := cfg.Database; db != "pm" && db != "pm_e2e" && !strings.HasPrefix(db, "test_") && !(strings.HasPrefix(db, "pm_perf_") && len(db) > len("pm_perf_")) {
 		return fmt.Errorf("seedsearch menolak database %q: hanya pm, pm_e2e, test_* atau pm_perf_*", db)
 	}
 	return nil
@@ -191,4 +191,17 @@ func Seed(ctx context.Context, pool *pgxpool.Pool, o SeedOptions) (uuid.UUID, er
 		return uuid.Nil, err
 	}
 	return pid, nil
+}
+
+// CheckSeedTargetFase3 is CheckSeedTarget minus the shared dev database: the
+// Fase 3 seed writes tens of thousands of rows and must never land in `pm`.
+func CheckSeedTargetFase3(databaseURL string) error {
+	if err := CheckSeedTarget(databaseURL); err != nil {
+		return err
+	}
+	cfg, _ := pgconn.ParseConfig(databaseURL)
+	if cfg.Database == "pm" {
+		return errors.New("seedsearch: the fase3 presets refuse the shared dev database pm (use pm_e2e, test_* or pm_perf_*)")
+	}
+	return nil
 }

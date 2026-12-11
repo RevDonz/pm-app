@@ -64,6 +64,10 @@ const (
 // The Board's items come on top of the Overview's 10 000: with both parts the
 // Overview has 9 projects ({Prefix}O1..O9, 3 private), so Board + Overview
 // make the 10 projects of the spec.
+//
+// Each part commits on its own: if a later part fails, the earlier ones stay
+// (e.g. Board written, Overview failed). Remove them by hand before retrying,
+// by deleting the projects whose key starts with the prefix (cascade).
 func SeedFase3(ctx context.Context, pool *pgxpool.Pool, o SeedFase3Options) (SeedFase3Result, error) {
 	var res SeedFase3Result
 	if !o.Parts.Board && !o.Parts.Overview && !o.Parts.Heavy {
@@ -75,8 +79,11 @@ func SeedFase3(ctx context.Context, pool *pgxpool.Pool, o SeedFase3Options) (See
 	if o.Now.IsZero() {
 		o.Now = time.Now()
 	}
-	if o.Scale <= 0 {
+	if o.Scale == 0 {
 		o.Scale = 1
+	}
+	if math.IsNaN(o.Scale) || o.Scale <= 0 || o.Scale > 10 {
+		return res, fmt.Errorf("search: seed fase3 scale %v must be in (0, 10]", o.Scale)
 	}
 	scaled := func(n int) int { return max(1, int(math.Round(float64(n)*o.Scale))) }
 
@@ -248,7 +255,7 @@ func (s *seeder) board(items, blocks, subtasks int) (uuid.UUID, error) {
 			       ($6::text[])[1 + (d.n * 11) % cardinality($6::text[])] || ' ' || ($7::text[])[1 + (d.n * 17) % cardinality($7::text[])] || '.',
 			       st.id, (ARRAY['none','low','medium','high','urgent'])[1 + (d.n % 5)],
 			       ($3::text[])[d.n], $4,
-			       $9::timestamptz - make_interval(secs => 86400 * 60 * d.f6), $9::timestamptz - make_interval(secs => 86400 * 60 * d.f6),
+			       $9::timestamptz - make_interval(secs => 86400 * (1 + 59 * d.f6)), $9::timestamptz - make_interval(secs => 86400 * (1 + 59 * d.f6)),
 			       CASE WHEN d.slot < 14 OR d.slot = 17 THEN d.d1 END,
 			       CASE WHEN d.slot < 14 THEN least($5::date + 90, d.d1 + d.dur)
 			            WHEN d.slot < 17 THEN d.d1 END,
@@ -278,7 +285,8 @@ func (s *seeder) board(items, blocks, subtasks int) (uuid.UUID, error) {
 				WHERE w.project_id = $1`, []any{pid}},
 			{"assignees", `INSERT INTO work_item_assignees (item_id, user_id)
 				SELECT w.id, m.user_id FROM work_items w
-				JOIN (SELECT user_id, row_number() OVER (ORDER BY user_id) - 1 AS i FROM project_members WHERE project_id = $1) m
+				JOIN (SELECT m0.user_id, row_number() OVER (ORDER BY u.email) - 1 AS i FROM project_members m0
+				            JOIN users u ON u.id = m0.user_id WHERE m0.project_id = $1) m
 				  ON m.i = w.number % 4
 				WHERE w.project_id = $1 AND w.number % 8 < 6`, []any{pid}},
 			{"history create", `INSERT INTO item_status_history (id, project_id, item_id, from_status_id, to_status_id, to_status_name,
@@ -307,8 +315,9 @@ func (s *seeder) board(items, blocks, subtasks int) (uuid.UUID, error) {
 // rows between them; the first project also gets 12 ended cycles with scope rows.
 //
 // Item g (1..items) belongs to project (g-1) mod P and has number (g-1)/P+1.
-// Its history has L(g) = 5 + g mod 3 rows (4..8, mean 6) plus a correction
-// spread over the first items so the total is exactly hist. Row 1 is the
+// Its history has 5 + g mod 3 rows (mean 6) plus a correction spread over the
+// first non-pending items so the total is exactly hist; a pending intake
+// request has only its create row. Row 1 is the
 // create row into Backlog at created_at; the last row moves into the item's
 // status at updated_at; the rows between alternate between two disjoint
 // category sets, so no row moves to the status it is already in. About 5% of
@@ -323,18 +332,6 @@ func (s *seeder) bulk(ids []uuid.UUID, pkeys []string, priv []bool, name string,
 	keys, err := sortKeys(int(perProject[0]))
 	if err != nil {
 		return err
-	}
-	// L(g) = 5 + g%3 summed, then the correction to hit hist exactly.
-	sum := 0
-	for g := 1; g <= items; g++ {
-		sum += 5 + g%3
-	}
-	diff := hist - sum
-	adjBase, adjRem, adjSign := 0, 0, 1
-	if diff >= 0 {
-		adjBase, adjRem = diff/items, diff%items
-	} else {
-		adjBase, adjRem, adjSign = -((-diff) / items), (-diff)%items, -1
 	}
 	cyc := s.today
 	return s.tx(func(tx pgx.Tx) error {
@@ -414,10 +411,18 @@ func (s *seeder) bulk(ids []uuid.UUID, pkeys []string, priv []bool, name string,
 				SELECT w.id AS item_id, w.project_id, w.created_at, w.updated_at, fs.category AS fin, fs.id AS fin_id, w.number,
 				       ((w.number - 1) * $3::int + array_position($1::uuid[], w.project_id))::bigint AS g
 				FROM work_items w JOIN statuses fs ON fs.id = w.status_id WHERE w.project_id = ANY($1::uuid[])
+			), l0 AS (
+				SELECT it.*, (w2.intake_state IS NOT DISTINCT FROM 'pending') AS pending,
+				       CASE WHEN w2.intake_state = 'pending' THEN 1 ELSE 5 + (g % 3)::int END AS len0
+				FROM it JOIN work_items w2 ON w2.id = it.item_id
+			), m AS (
+				SELECT count(*) FILTER (WHERE NOT pending) AS n, $4::int - sum(len0) AS diff FROM l0
 			), l AS (
-				SELECT it.*, 5 + (g % 3)::int + $4::int + CASE WHEN g <= $5::int THEN $6::int ELSE 0 END AS len,
-				       (fin IN ('backlog', 'unstarted', 'started', 'review', 'awaiting_confirmation') AND pg_temp.f3h(g, 9) < 0.078) AS reopen
-				FROM it
+				-- the correction (floor division, so a negative diff works too) is spread over the non-pending items
+				SELECT l0.*, CASE WHEN pending THEN 1 ELSE len0 + floor(m.diff::float8 / m.n)::int
+				         + CASE WHEN row_number() OVER (PARTITION BY pending ORDER BY g) <= m.diff - floor(m.diff::float8 / m.n)::int * m.n THEN 1 ELSE 0 END END AS len,
+				       (NOT pending AND fin IN ('backlog', 'unstarted', 'started', 'review', 'awaiting_confirmation') AND pg_temp.f3h(g, 9) < 0.078) AS reopen
+				FROM l0, m
 			), r AS (
 				SELECT l.*, j FROM l, LATERAL generate_series(1, l.len) AS j
 			), cat AS (
@@ -440,8 +445,8 @@ func (s *seeder) bulk(ids []uuid.UUID, pkeys []string, priv []bool, name string,
 			       st.id, st.name, st.category, $2,
 			       CASE WHEN x.j = 1 THEN 'create' WHEN x.j < x.len AND pg_temp.f3h(x.g * 16 + x.j, 10) < 0.015 THEN 'reassign' ELSE 'move' END,
 			       CASE WHEN x.j = 1 THEN x.created_at WHEN x.j = x.len THEN x.updated_at
-			            ELSE x.created_at + (x.updated_at - x.created_at) * (x.j - 1) / (x.len - 1) END
+			            ELSE x.created_at + (x.updated_at - x.created_at) * (x.j - 1) / greatest(x.len - 1, 1) END
 			FROM fix x JOIN statuses st ON st.project_id = x.project_id AND st.category = x.c`,
-			ids, s.creator, int32(P), int32(adjBase), int32(adjRem), int32(adjSign))
+			ids, s.creator, int32(P), int32(hist))
 	})
 }
