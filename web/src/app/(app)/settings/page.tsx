@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { ApiError } from "@/lib/api";
+import { createSaveQueue, DEFAULT_EMAIL_KINDS, EMAIL_KINDS, toggleKind, type EmailKind } from "@/lib/emailPrefs";
 import type { ThemePref } from "@/lib/types";
 import { useUpdateMe, type MePatch } from "@/lib/useUpdateMe";
 import { useUser } from "@/lib/user-context";
@@ -28,7 +29,29 @@ export default function SettingsPage() {
   // While a save is in flight show what was chosen, so a controlled input never flickers back.
   const [choice, setChoice] = useState<MePatch>({});
   const theme = choice.theme ?? user.theme;
-  const emailOn = choice.email_notifications ?? user.email_notifications;
+
+  // Email kinds: saved through a queue (one request at a time, newest set wins).
+  const [draft, setDraft] = useState<EmailKind[]>(user.email_notify_kinds);
+  const [kindsError, setKindsError] = useState<string | null>(null);
+  const [queue] = useState(() =>
+    createSaveQueue(async (kinds) => (await update.mutateAsync({ email_notify_kinds: kinds })).user.email_notify_kinds, user.email_notify_kinds),
+  );
+  const saving = useSyncExternalStore(queue.subscribe, queue.saving, () => false);
+  const kinds = saving ? draft : user.email_notify_kinds;
+  useEffect(() => {
+    // When a save settles, show the saved set; after a failure that is the last confirmed one.
+    return queue.subscribe(() => {
+      if (queue.saving()) return;
+      setDraft(queue.confirmed());
+      setKindsError(queue.failed() ? "Pengaturan email belum tersimpan. Coba lagi." : null);
+    });
+  }, [queue]);
+  function setKinds(next: EmailKind[]) {
+    setKindsError(null);
+    setDraft(next);
+    queue.push(next);
+  }
+  const noneOn = kinds.length === 0;
 
   async function saveName(e: React.FormEvent) {
     e.preventDefault();
@@ -130,16 +153,31 @@ export default function SettingsPage() {
         <h2 id="notif" className="text-lg font-semibold">
           Notifikasi
         </h2>
-        <label className="flex min-h-11 cursor-pointer items-center gap-3 text-base">
-          <input
-            type="checkbox"
-            role="switch"
-            checked={emailOn}
-            onChange={(e) => void pref({ email_notifications: e.target.checked })}
-            className="size-5 accent-[var(--color-accent-text)]"
-          />
-          Kirim notifikasi ke email
-        </label>
+        <fieldset className="flex flex-col gap-1">
+          <legend className="mb-1 text-sm font-semibold">Kirim email ke Anda saat:</legend>
+          {EMAIL_KINDS.map((k) => (
+            <label key={k.kind} className="flex min-h-11 cursor-pointer items-center gap-3 text-base">
+              <input
+                type="checkbox"
+                role="switch"
+                checked={kinds.includes(k.kind)}
+                onChange={(e) => setKinds(toggleKind(kinds, k.kind, e.target.checked))}
+                className="size-5 accent-[var(--color-accent-text)]"
+              />
+              {k.label}
+            </label>
+          ))}
+        </fieldset>
+        <p className="text-sm text-muted">Notifikasi di dalam aplikasi tetap selalu muncul.</p>
+        <div className="flex items-center gap-3">
+          <Button type="button" variant="secondary" onClick={() => setKinds(noneOn ? DEFAULT_EMAIL_KINDS : [])}>
+            {noneOn ? "Kembalikan ke bawaan" : "Matikan semua email"}
+          </Button>
+          <p role="status" className="text-sm text-muted">
+            {saving ? "Menyimpan…" : ""}
+          </p>
+        </div>
+        <FormError message={kindsError} />
         <FormError message={prefError} />
       </section>
     </div>

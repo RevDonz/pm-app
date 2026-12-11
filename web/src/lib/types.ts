@@ -2,6 +2,8 @@
 // ids are UUIDv7 strings, timestamps RFC 3339 strings, `Json` is an opaque
 // TipTap/ProseMirror document.
 
+import type { EmailKind } from "@/lib/emailPrefs";
+
 export type Json = unknown;
 
 export type Role = "admin" | "member";
@@ -17,6 +19,7 @@ export interface User {
   avatar_color: string;
   theme: ThemePref;
   email_notifications: boolean;
+  email_notify_kinds: EmailKind[];
 }
 
 /** projects.Project */

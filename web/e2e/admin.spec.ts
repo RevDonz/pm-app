@@ -248,21 +248,15 @@ test("member sees project settings read-only but manages labels", async ({ b, pr
   await expect(labels.getByText(renamed)).toHaveCount(0);
 });
 
-test("settings: theme applies at once and the email toggle persists", async ({ b }) => {
+test("settings: theme applies at once and the name is validated", async ({ b }) => {
   await b.goto("/settings");
   await expect(b.getByRole("heading", { name: "Pengaturan", exact: true })).toBeVisible();
   await b.getByRole("radio", { name: "Gelap" }).check();
   await expect(b.locator("html")).toHaveAttribute("data-theme", "dark");
-  const toggle = b.getByRole("switch", { name: "Kirim notifikasi ke email" });
-  const before = await toggle.isChecked();
-  await toggle.click();
-  await expect(toggle).toBeChecked({ checked: !before });
   await b.reload();
-  await expect(b.getByRole("switch", { name: "Kirim notifikasi ke email" })).toBeChecked({ checked: !before });
   await expect(b.getByRole("radio", { name: "Gelap" })).toBeChecked();
   // Put the member back the way it was for the other tests.
   await b.getByRole("radio", { name: "Terang" }).check();
-  await b.getByRole("switch", { name: "Kirim notifikasi ke email" }).click();
 
   // Name: an empty name is refused, a new one is kept.
   await b.getByLabel("Nama", { exact: true }).fill("   ");
@@ -270,6 +264,58 @@ test("settings: theme applies at once and the email toggle persists", async ({ b
   await expect(b.getByText("Nama wajib diisi")).toBeVisible();
   await b.getByLabel("Nama", { exact: true }).fill(member.name);
   await b.getByRole("button", { name: "Simpan nama" }).click();
+});
+
+test("email preferences: a turned-off kind sends no email", async ({ a, b, project }) => {
+  await b.goto("/settings");
+  const group = b.getByRole("group", { name: "Kirim email ke Anda saat:" });
+  const mentioned = group.getByRole("switch", { name: "Anda di-mention" });
+  await expect(mentioned).toBeChecked();
+  await mentioned.click();
+  await expect(mentioned).not.toBeChecked();
+  await expect(b.getByText("Menyimpan…")).toHaveCount(0);
+  await b.reload();
+  await expect(group.getByRole("switch", { name: "Anda di-mention" })).not.toBeChecked();
+  await expect(group.getByRole("switch", { name: "Anda di-assign ke task" })).toBeChecked();
+  await expect(b.getByText("Notifikasi di dalam aplikasi tetap selalu muncul.")).toBeVisible();
+
+  const me = (await (await b.request.get("/api/me")).json()).user;
+  expect(me.email_notify_kinds).not.toContain("mentioned");
+  const snap = await snapshot(a.request, project.id);
+  const todo = statusNamed(snap, "To Do").id;
+  const mentionedItem = await createItem(a.request, project.id, "Disebut tanpa email", todo);
+  const doc = {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "Cek " }, { type: "mention", attrs: { id: me.id, label: me.handle } }] }],
+  };
+  const res = await a.request.post(`/api/items/${mentionedItem.id}/comments`, { headers: { Origin: ORIGIN }, data: { body: doc } });
+  expect(res.status(), await res.text()).toBeLessThan(300);
+  // The in-app notification still arrives.
+  await expect
+    .poll(async () => Number((await (await b.request.get("/api/notifications/unread-count")).json()).unread_count), { timeout: 20_000 })
+    .toBeGreaterThan(0);
+  const mentionShownAt = Date.now();
+
+  // The assignment kind is still on: that email arrives.
+  const assigned = await a.request.post(`/api/projects/${project.id}/items`, {
+    headers: { Origin: ORIGIN },
+    data: { title: "Ditugaskan dengan email", status_id: todo, assignee_ids: [me.id] },
+  });
+  expect(assigned.status(), await assigned.text()).toBe(201);
+  const assignedItem = await assigned.json();
+  const mails = async (): Promise<string[]> => {
+    const r = await fetch(`${MAILPIT}/api/v1/search?query=${encodeURIComponent(`to:"${member.email}"`)}`).then((x) => x.json());
+    return (r.messages ?? []).map((m: { Subject: string }) => m.Subject);
+  };
+  await expect.poll(async () => (await mails()).some((x) => x.includes(assignedItem.key)), { timeout: 20_000 }).toBe(true);
+
+  // 10 s after the mention showed up in the inbox, still no email about it.
+  await b.waitForTimeout(Math.max(0, 10_000 - (Date.now() - mentionShownAt)));
+  expect((await mails()).filter((x) => x.includes(`${mentionedItem.key} `) || x.includes(`${mentionedItem.key}:`) || x.endsWith(mentionedItem.key))).toEqual([]);
+
+  // Put the member back the way it was for the other tests.
+  await group.getByRole("switch", { name: "Anda di-mention" }).click();
+  await expect(group.getByRole("switch", { name: "Anda di-mention" })).toBeChecked();
 });
 
 test("inbox shows a mention live, groups it, and marks it read on click", async ({ a, b, project }) => {
