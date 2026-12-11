@@ -20,6 +20,7 @@ import (
 	"pmapp/internal/items"
 	"pmapp/internal/mail"
 	"pmapp/internal/notify"
+	"pmapp/internal/projects"
 	"pmapp/internal/rank"
 )
 
@@ -76,8 +77,14 @@ func New(renderer *mail.Renderer, baseURL string, d *events.Dispatcher) *Service
 // requester reject any started or unstarted status (Move picks the column:
 // the first started status when the item has assignees, else the first
 // unstarted one), and a system expiry targets any done status.
+//
+// ToCategory is used only when ToStatusID is uuid.Nil: Move then targets the
+// first status of that category (projects.StatusByCategory), resolved after
+// it took the project lock, so a status deleted or reordered while the
+// caller waited for the lock is never used (the expiry job passes "done").
 type MoveInput struct {
 	ItemID, ToStatusID             uuid.UUID
+	ToCategory                     string
 	SortKey                        string // empty: keep (same column) or append after the max (new column)
 	Actor                          items.Actor
 	CompletionNote                 *string
@@ -138,7 +145,18 @@ func (s *Service) Move(ctx context.Context, tx pgx.Tx, in MoveInput) (items.DTO,
 	if err != nil {
 		return items.DTO{}, fmt.Errorf("workflow: current status: %w", err)
 	}
-	to, err := q.GetStatus(ctx, in.ToStatusID)
+	toID := in.ToStatusID
+	if toID == uuid.Nil {
+		st, err := projects.StatusByCategory(ctx, q, cur.ProjectID, in.ToCategory)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return items.DTO{}, errInvalidStatus()
+		}
+		if err != nil {
+			return items.DTO{}, fmt.Errorf("workflow: %s status: %w", in.ToCategory, err)
+		}
+		toID = st.ID
+	}
+	to, err := q.GetStatus(ctx, toID)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && to.ProjectID != cur.ProjectID) {
 		return items.DTO{}, errInvalidStatus()
 	}

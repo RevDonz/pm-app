@@ -20,7 +20,7 @@ const ResyncReasonArchiveClosed = "archive_closed"
 
 // ColumnResult is the answer of "Arsipkan semua di kolom ini": how many items
 // were archived and how many eligible-looking ones were skipped (parents with
-// open sub-tasks, Ruling B3, once sub-tasks exist).
+// open sub-tasks, Ruling B3).
 type ColumnResult struct {
 	Archived int `json:"archived"`
 	Skipped  int `json:"skipped"`
@@ -44,7 +44,8 @@ func errInvalidStatus() *httpx.Error {
 // Eligibility grows with later columns: intake requests (e.g. declined ones
 // in a cancelled status) are not on the board and are excluded by the lock
 // query (LockArchivableInStatus selects ON_BOARD items only), not counted in
-// Skipped; parents with open sub-tasks (T9) are counted in Skipped.
+// Skipped; parents with an open sub-task (HasOpenSubtasks, Ruling B3) stay
+// on the board, are counted in Skipped and get no version bump or event.
 func ArchiveColumn(ctx context.Context, tx pgx.Tx, actor items.Actor, projectID, statusID uuid.UUID, cmid string) (ColumnResult, error) {
 	q := dbq.New(tx)
 	st, err := q.GetStatusInfo(ctx, statusID)
@@ -61,10 +62,21 @@ func ArchiveColumn(ctx context.Context, tx pgx.Tx, actor items.Actor, projectID,
 	if err != nil {
 		return ColumnResult{}, fmt.Errorf("archive: lock column: %w", err)
 	}
-	rows := make([]items.Row, len(locked))
+	ids := make([]uuid.UUID, len(locked))
 	for i, r := range locked {
-		rows[i] = items.Row(r)
+		ids[i] = r.ID
 	}
+	open, err := openSubtaskParents(ctx, q, ids)
+	if err != nil {
+		return ColumnResult{}, err
+	}
+	rows := make([]items.Row, 0, len(locked))
+	for _, r := range locked {
+		if !open[r.ID] {
+			rows = append(rows, items.Row(r))
+		}
+	}
+	skipped := len(locked) - len(rows)
 	// The real before of every item, in a handful of batched queries.
 	befores, err := items.LoadRows(ctx, q, projectID, rows)
 	if err != nil {
@@ -93,5 +105,5 @@ func ArchiveColumn(ctx context.Context, tx pgx.Tx, actor items.Actor, projectID,
 	if err := b.Finish(ctx, tx, actor.UserID, cmid, ResyncReasonArchiveClosed); err != nil {
 		return ColumnResult{}, err
 	}
-	return ColumnResult{Archived: len(befores)}, nil
+	return ColumnResult{Archived: len(befores), Skipped: skipped}, nil
 }

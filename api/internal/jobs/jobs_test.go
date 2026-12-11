@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"pmapp/internal/auth"
@@ -419,4 +420,74 @@ func TestDefaultJobsRegisterUnsnooze(t *testing.T) {
 	require.Equal(t, int64(0x706d_0004), found[0].LockID)
 	require.Equal(t, 10*time.Minute, found[0].Interval)
 	require.NoError(t, found[0].Run(context.Background()), "runs with nothing to do")
+}
+
+func (e *env) statusID(name string) uuid.UUID {
+	e.t.Helper()
+	var id uuid.UUID
+	require.NoError(e.t, e.pool.QueryRow(context.Background(),
+		`SELECT id FROM statuses WHERE project_id=$1 AND name=$2`, e.projectID, name).Scan(&id))
+	return id
+}
+
+func (e *env) itemStatus(id uuid.UUID) uuid.UUID {
+	e.t.Helper()
+	var st uuid.UUID
+	require.NoError(e.t, e.pool.QueryRow(context.Background(), `SELECT status_id FROM work_items WHERE id=$1`, id).Scan(&st))
+	return st
+}
+
+// Spec §5.1 / Backend-review M1: the expiry resolves its done status under
+// the project lock, so a Done deleted while the job waits for the lock is
+// never used.
+func TestExpiryUsesDoneResolvedUnderLock(t *testing.T) {
+	e := newEnv(t)
+	rec := e.do("POST", "/api/projects/"+e.projectID.String()+"/statuses", `{"name":"Selesai Lama","category":"done","color":"#22c55e"}`, e.c)
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	old := e.statusID("Selesai Lama")
+	d, cid := e.awaiting()
+	e.age(cid, -time.Minute)
+
+	// A status delete holds the project lock while the job looks for Done.
+	ctx := context.Background()
+	holder, err := e.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = holder.Rollback(ctx) }()
+	_, err = holder.Exec(ctx, `SELECT id FROM projects WHERE id=$1 FOR NO KEY UPDATE`, e.projectID)
+	require.NoError(t, err)
+	_, err = holder.Exec(ctx, `DELETE FROM statuses WHERE id=$1`, e.statusID("Done"))
+	require.NoError(t, err)
+	type result struct {
+		n   int
+		err error
+	}
+	out := make(chan result, 1)
+	go func() {
+		n, err := jobs.ExpireDue(ctx, e.pool, e.wf, time.Now())
+		out <- result{n, err}
+	}()
+	require.Eventually(t, func() bool {
+		return e.count(`SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`) >= 1
+	}, 10*time.Second, 20*time.Millisecond, "the job must wait on the project lock")
+	require.NoError(t, holder.Commit(ctx))
+	res := <-out
+	require.NoError(t, res.err)
+	require.Equal(t, 1, res.n)
+	assert.Equal(t, old, e.itemStatus(d.ID))
+	assert.Equal(t, "expired", e.confStatus(cid))
+
+	// After a status delete through the API: "Selesai Lama" goes, its items
+	// move to "Selesai Baru", and the next expiry lands there too.
+	rec = e.do("POST", "/api/projects/"+e.projectID.String()+"/statuses", `{"name":"Selesai Baru","category":"done","color":"#22c55e"}`, e.c)
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	newer := e.statusID("Selesai Baru")
+	d2, cid2 := e.awaiting()
+	e.age(cid2, -time.Minute)
+	rec = e.do("DELETE", "/api/statuses/"+old.String()+"?move_to="+newer.String(), "", e.c)
+	require.Equal(t, 204, rec.Code, rec.Body.String())
+	assert.Equal(t, newer, e.itemStatus(d.ID))
+	n, err := jobs.ExpireDue(ctx, e.pool, e.wf, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	assert.Equal(t, newer, e.itemStatus(d2.ID))
 }

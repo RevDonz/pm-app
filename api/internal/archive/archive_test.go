@@ -589,3 +589,91 @@ func TestPublicArchiveListForNonMember(t *testing.T) {
 	require.Len(t, pg.Items, 1)
 	assert.Equal(t, d.ID, pg.Items[0].ID)
 }
+
+const msgOpenSubtasks = "Selesaikan atau lepaskan sub-task dulu sebelum mengarsipkan."
+
+// sub creates a sub-task of parent.
+func (e *env) sub(parent uuid.UUID, title string) items.DTO {
+	e.t.Helper()
+	b, _ := json.Marshal(map[string]any{"title": title, "parent_id": parent})
+	return e.createIn(e.p, string(b))
+}
+
+// Ruling B3/F20: a parent with a live, unarchived sub-task in an open
+// category (backlog, unstarted, started, review) cannot be archived.
+func TestArchiveParentWithOpenSubtasks(t *testing.T) {
+	e := newEnv(t, "BIL")
+	parent := e.done("Induk")
+	open := e.sub(parent.ID, "Masih jalan")
+	closed := e.sub(parent.ID, "Sudah")
+	require.Equal(t, 200, e.move(closed.ID, e.status("done"), nil).Code)
+	gone := e.sub(parent.ID, "Dihapus")
+	require.Equal(t, 204, e.do("DELETE", "/api/items/"+gone.ID.String(), "", e.c).Code)
+	v := e.load(parent.ID).Version
+
+	for _, cat := range []string{"backlog", "unstarted", "started", "review"} {
+		require.Equal(t, 200, e.move(open.ID, e.status(cat), nil).Code)
+		rec := e.action(parent.ID, "archive", "", e.c)
+		require.Equal(t, 409, rec.Code, cat+": "+rec.Body.String())
+		assert.Equal(t, apiErr{"has_open_subtasks", msgOpenSubtasks}, errOf(t, rec))
+	}
+	assert.Equal(t, v, e.load(parent.ID).Version, "a refused archive changes nothing")
+	assert.Nil(t, e.load(parent.ID).ArchivedAt)
+
+	// All children Done (or Dibatalkan) → 200.
+	require.Equal(t, 200, e.move(open.ID, e.status("cancelled"), nil).Code)
+	rec := e.action(parent.ID, "archive", "", e.c)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.NotNil(t, e.load(parent.ID).ArchivedAt)
+
+	// An archived sub-task does not hold its parent back.
+	p2 := e.done("Induk 2")
+	kid := e.sub(p2.ID, "Anak arsip")
+	require.Equal(t, 200, e.move(kid.ID, e.status("done"), nil).Code)
+	e.mustAction(kid.ID, "archive")
+	e.mustAction(p2.ID, "archive")
+}
+
+func TestArchiveClosedSkipsParentsWithOpenSubtasks(t *testing.T) {
+	e := newEnv(t, "BIL")
+	blocked := e.done("Induk terbuka")
+	e.sub(blocked.ID, "Anak terbuka")
+	free := e.done("Induk selesai")
+	kid := e.sub(free.ID, "Anak selesai")
+	require.Equal(t, 200, e.move(kid.ID, e.status("done"), nil).Code)
+	plain := e.done("Biasa")
+	n := len(e.events())
+
+	code, body := e.archiveClosed(e.status("done"))
+	require.Equal(t, 200, code, string(body))
+	// free, its done sub-task and plain are archived; blocked is skipped.
+	assert.JSONEq(t, `{"archived":3,"skipped":1}`, string(body))
+	assert.Nil(t, e.load(blocked.ID).ArchivedAt)
+	assert.Equal(t, blocked.Version, e.load(blocked.ID).Version)
+	assert.Empty(t, itemEvents(e.events()[n:], blocked.ID))
+	for _, id := range []uuid.UUID{free.ID, kid.ID, plain.ID} {
+		assert.NotNil(t, e.load(id).ArchivedAt)
+	}
+}
+
+// Controller ruling on T9: a sub-task waiting for the requester's
+// confirmation is unfinished work ("not closed", ruling F7), so it holds its
+// parent back too.
+func TestArchiveParentWithAwaitingSubtask(t *testing.T) {
+	e := newEnv(t, "BIL")
+	parent := e.done("Induk")
+	b, _ := json.Marshal(map[string]any{"title": "Anak", "parent_id": parent.ID, "requester_email": "sari@kantor.id"})
+	kid := e.createIn(e.p, string(b))
+	rec := e.move(kid.ID, e.status("done"), map[string]any{"completion_note": "Sudah"})
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	require.Equal(t, "awaiting_confirmation", e.category(kid.ID))
+
+	rec = e.action(parent.ID, "archive", "", e.c)
+	require.Equal(t, 409, rec.Code, rec.Body.String())
+	assert.Equal(t, apiErr{"has_open_subtasks", msgOpenSubtasks}, errOf(t, rec))
+
+	code, body := e.archiveClosed(e.status("done"))
+	require.Equal(t, 200, code, string(body))
+	assert.JSONEq(t, `{"archived":0,"skipped":1}`, string(body))
+	assert.Nil(t, e.load(parent.ID).ArchivedAt)
+}

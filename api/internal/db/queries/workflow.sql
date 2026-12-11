@@ -2,8 +2,9 @@
 SELECT id, project_id, name, category FROM statuses WHERE id = $1;
 
 -- name: MoveItemStatus :one
--- The only statement that changes work_items.status_id (workflow.Move).
--- completion_note is replaced only when set_note is true.
+-- The only statement that changes work_items.status_id (workflow.Move and
+-- workflow.ReassignStatus). completion_note is replaced only when set_note
+-- is true.
 UPDATE work_items SET
     status_id = sqlc.arg(status_id),
     sort_key = sqlc.arg(sort_key),
@@ -11,7 +12,7 @@ UPDATE work_items SET
     version = version + 1,
     updated_at = now()
 WHERE id = sqlc.arg(id)
-RETURNING version;
+RETURNING version, updated_at;
 
 -- name: SetItemSortKey :exec
 UPDATE work_items SET sort_key = $2, version = version + 1, updated_at = now() WHERE id = $1;
@@ -73,3 +74,23 @@ WHERE c.status = 'pending' AND c.expires_at <= @now::timestamptz
   AND c.id <> ALL(@tried::uuid[])
 ORDER BY c.expires_at, c.id
 LIMIT 50;
+
+-- name: ListItemsInStatusForUpdate :many
+-- workflow.ReassignStatus: every work_items row of the status, soft-deleted,
+-- archived and intake ones included (the FK work_items.status_id), locked in
+-- id order (lock order: project, status, then items by id). Lean columns of
+-- items.Row.
+SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
+       status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
+       archived_at, unarchived_at, intake_state, intake_snoozed_until,
+       start_date, estimate_points, parent_id
+FROM work_items
+WHERE status_id = $1
+ORDER BY id
+FOR UPDATE;
+
+-- name: ListDeletedItemIDsInStatus :many
+-- The soft-deleted rows of the status. Read after ListItemsInStatusForUpdate
+-- locked them, so deleted_at cannot change in between.
+SELECT id FROM work_items WHERE status_id = $1 AND deleted_at IS NOT NULL;

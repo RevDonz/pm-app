@@ -78,6 +78,16 @@ type Invite struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
+type ItemRelation struct {
+	ID         uuid.UUID          `json:"id"`
+	ProjectID  uuid.UUID          `json:"project_id"`
+	FromItemID uuid.UUID          `json:"from_item_id"`
+	ToItemID   uuid.UUID          `json:"to_item_id"`
+	Kind       string             `json:"kind"`
+	CreatedBy  uuid.UUID          `json:"created_by"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+}
+
 type ItemStatusHistory struct {
 	ID           uuid.UUID          `json:"id"`
 	ProjectID    uuid.UUID          `json:"project_id"`
@@ -96,6 +106,20 @@ type Label struct {
 	ProjectID uuid.UUID `json:"project_id"`
 	Name      string    `json:"name"`
 	Color     string    `json:"color"`
+}
+
+type Module struct {
+	ID          uuid.UUID          `json:"id"`
+	ProjectID   uuid.UUID          `json:"project_id"`
+	Name        string             `json:"name"`
+	Description *string            `json:"description"`
+	LeadUserID  *uuid.UUID         `json:"lead_user_id"`
+	StartDate   pgtype.Date        `json:"start_date"`
+	TargetDate  pgtype.Date        `json:"target_date"`
+	Version     int64              `json:"version"`
+	CreatedBy   uuid.UUID          `json:"created_by"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
 type Notification struct {
@@ -218,6 +242,9 @@ type WorkItem struct {
 	DeletedAt          pgtype.Timestamptz `json:"deleted_at"`
 	DescriptionRev     int32              `json:"description_rev"`
 	CreateMutationID   *string            `json:"create_mutation_id"`
+	StartDate          pgtype.Date        `json:"start_date"`
+	EstimatePoints     *int16             `json:"estimate_points"`
+	ParentID           *uuid.UUID         `json:"parent_id"`
 	ArchivedAt         pgtype.Timestamptz `json:"archived_at"`
 	UnarchivedAt       pgtype.Timestamptz `json:"unarchived_at"`
 	IntakeState        *string            `json:"intake_state"`
@@ -238,4 +265,9 @@ type WorkItemFollower struct {
 type WorkItemLabel struct {
 	ItemID  uuid.UUID `json:"item_id"`
 	LabelID uuid.UUID `json:"label_id"`
+}
+
+type WorkItemModule struct {
+	ItemID   uuid.UUID `json:"item_id"`
+	ModuleID uuid.UUID `json:"module_id"`
 }

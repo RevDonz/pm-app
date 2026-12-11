@@ -30,7 +30,11 @@ type InsertInput struct {
 	Priority         string
 	AssigneeIDs      []uuid.UUID
 	LabelIDs         []uuid.UUID
+	ModuleIDs        []uuid.UUID // validated by the caller under the project lock (ModulesInProject)
 	DueDate          *time.Time
+	StartDate        *time.Time // <= DueDate when both are set (checked by the caller)
+	EstimatePoints   *int16     // 0-100
+	ParentID         *uuid.UUID // validated by the caller under the project lock (checkParent)
 	Description      json.RawMessage
 	RequesterName    string
 	RequesterEmail   string
@@ -131,6 +135,7 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 		Description: desc, DescriptionText: descText, StatusID: *statusID, Priority: in.Priority, SortKey: sortKey,
 		DueDate: dateOf(in.DueDate), CreatedBy: in.CreatedBy, RequesterName: name, RequesterEmail: emailPtr,
 		CreateMutationID: createMutationID, IntakeState: intakeState,
+		StartDate: dateOf(in.StartDate), EstimatePoints: in.EstimatePoints, ParentID: in.ParentID,
 	}); err != nil {
 		return DTO{}, fmt.Errorf("items: insert: %w", err)
 	}
@@ -152,6 +157,11 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 	labels := uniqueIDs(in.LabelIDs)
 	for _, lid := range labels {
 		if err := q.InsertItemLabel(ctx, dbq.InsertItemLabelParams{ItemID: id, LabelID: lid}); err != nil {
+			return DTO{}, err
+		}
+	}
+	for _, mid := range uniqueIDs(in.ModuleIDs) {
+		if err := q.InsertItemModule(ctx, dbq.InsertItemModuleParams{ItemID: id, ModuleID: mid}); err != nil {
 			return DTO{}, err
 		}
 	}
@@ -231,12 +241,14 @@ func (o *Opt[T]) UnmarshalJSON(b []byte) error {
 // patchReq is the PATCH /api/items/{id} body. Status changes are rejected
 // (use_move) by the handler before any DB work.
 type patchReq struct {
-	Title       *string              `json:"title"`
-	Type        *string              `json:"type"`
-	Priority    *string              `json:"priority"`
-	DueDate     Opt[string]          `json:"due_date"`
-	AssigneeIDs *[]uuid.UUID         `json:"assignee_ids"`
-	LabelIDs    *[]uuid.UUID         `json:"label_ids"`
+	Title       *string      `json:"title"`
+	Type        *string      `json:"type"`
+	Priority    *string      `json:"priority"`
+	DueDate     Opt[string]  `json:"due_date"`
+	AssigneeIDs *[]uuid.UUID `json:"assignee_ids"`
+	LabelIDs    *[]uuid.UUID `json:"label_ids"`
+	// ModuleIDs is the full set of modules (spec §5.8); absent leaves it alone.
+	ModuleIDs   *[]uuid.UUID         `json:"module_ids"`
 	Description Opt[json.RawMessage] `json:"description"`
 	// ExpectedDescriptionRev is required whenever description is present: it
 	// is the description_rev the client edited. Fase-1 bundles never send it,
@@ -249,6 +261,11 @@ type patchReq struct {
 	RequesterEmail  Opt[string]     `json:"requester_email"`
 	Bug             Opt[bugInput]   `json:"bug"`
 	StatusID        json.RawMessage `json:"status_id"`
+	// Fase 2 fields (spec §5.2). Only the Fase 2 web sends them; an older
+	// bundle's PATCH leaves the stored values alone.
+	StartDate      Opt[string]    `json:"start_date"`
+	EstimatePoints Opt[int]       `json:"estimate_points"`
+	ParentID       Opt[uuid.UUID] `json:"parent_id"`
 }
 
 // MsgReloadRequired answers a description write from a client that does not
@@ -311,6 +328,13 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 		}
 	}
 
+	// A parent deleted without detaching (Fase 1.1 api, rollback window)
+	// reads as no parent; any write of this row clears the stale pointer.
+	liveParentID, err := liveParent(ctx, q, cur.ParentID)
+	if err != nil {
+		return DTO{}, err
+	}
+	cur.ParentID = liveParentID
 	next := cur
 	var acts []activityEntry
 	log := func(kind string, data any) { acts = append(acts, activityEntry{kind, data}) }
@@ -362,6 +386,58 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 		if !ptrEq(oldDue, newDue) {
 			log("due_changed", map[string]any{"from": oldDue, "to": newDue})
 		}
+	}
+	if req.StartDate.Set {
+		next.StartDate = dateOf(nil)
+		if req.StartDate.Val != nil {
+			t, e := parseStartDate(*req.StartDate.Val)
+			if e != nil {
+				return DTO{}, e
+			}
+			next.StartDate = dateOf(t)
+		}
+		if from, to := dateString(cur.StartDate), dateString(next.StartDate); !ptrEq(from, to) {
+			log(KindStartChanged, map[string]any{"from": from, "to": to})
+		}
+	}
+	// Against the stored side when only one changes (spec §5.2). Checked only
+	// when a date was sent, so an unrelated edit never fails on dates.
+	if req.StartDate.Set || req.DueDate.Set {
+		if e := checkDates(next.StartDate, next.DueDate); e != nil {
+			return DTO{}, e
+		}
+	}
+	if req.EstimatePoints.Set {
+		next.EstimatePoints = nil
+		if req.EstimatePoints.Val != nil {
+			p, e := validEstimate(*req.EstimatePoints.Val)
+			if e != nil {
+				return DTO{}, e
+			}
+			next.EstimatePoints = p
+		}
+		if !int16PtrEq(cur.EstimatePoints, next.EstimatePoints) {
+			log(KindEstimateChanged, map[string]any{"from": cur.EstimatePoints, "to": next.EstimatePoints})
+		}
+	}
+	// Re-sending the current parent is no change and is not re-validated
+	// (the parent may have been archived since).
+	if req.ParentID.Set && !uuidPtrEq(req.ParentID.Val, cur.ParentID) {
+		if req.ParentID.Val != nil {
+			if _, err := checkParent(ctx, q, cur.ID, cur.ProjectID, InIntake(cur.IntakeState), *req.ParentID.Val); err != nil {
+				return DTO{}, err
+			}
+		}
+		from, err := refOf(ctx, q, cur.ParentID)
+		if err != nil {
+			return DTO{}, err
+		}
+		to, err := refOf(ctx, q, req.ParentID.Val)
+		if err != nil {
+			return DTO{}, err
+		}
+		next.ParentID = req.ParentID.Val
+		log(KindParentChanged, map[string]any{"from": from, "to": to})
 	}
 	if req.Description.Set {
 		if req.Description.Val == nil {
@@ -504,12 +580,44 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 		}
 	}
 
+	var addedModules, removedModules []uuid.UUID
+	moduleNames := map[uuid.UUID]string{}
+	if req.ModuleIDs != nil {
+		want, e := dedupeIDs(*req.ModuleIDs, "invalid_module", MsgInvalidModule)
+		if e != nil {
+			return DTO{}, e
+		}
+		have, err := q.ListItemModules(ctx, []uuid.UUID{cur.ID})
+		if err != nil {
+			return DTO{}, err
+		}
+		haveIDs := make([]uuid.UUID, len(have))
+		for i, m := range have {
+			haveIDs[i] = m.ModuleID
+		}
+		addedModules, removedModules = diffIDs(haveIDs, want)
+		// Only newly added ids are validated, like assignees: a stored
+		// membership never fails a later edit.
+		names, e := moduleNamesIn(ctx, q, cur.ProjectID, append(append([]uuid.UUID{}, addedModules...), removedModules...))
+		if e != nil {
+			return DTO{}, e
+		}
+		moduleNames = names
+		for _, id := range addedModules {
+			if _, ok := moduleNames[id]; !ok {
+				return DTO{}, unprocessable("invalid_module", MsgInvalidModule)
+			}
+		}
+	}
+
 	rowChanged := next.Title != cur.Title || next.Type != cur.Type || next.Priority != cur.Priority ||
 		next.DueDate.Valid != cur.DueDate.Valid || !next.DueDate.Time.Equal(cur.DueDate.Time) || !bytes.Equal(next.Description, cur.Description) ||
 		!ptrEq(next.RequesterEmail, cur.RequesterEmail) || !ptrEq(next.RequesterName, cur.RequesterName) ||
 		!ptrEq(next.BugSeverity, cur.BugSeverity) || !ptrEq(next.BugAppVersion, cur.BugAppVersion) ||
-		!ptrEq(next.BugEnvironment, cur.BugEnvironment) || !ptrEq(next.BugSteps, cur.BugSteps)
-	if !rowChanged && len(addedAssignees)+len(removedAssignees)+len(addedLabels)+len(removedLabels) == 0 {
+		!ptrEq(next.BugEnvironment, cur.BugEnvironment) || !ptrEq(next.BugSteps, cur.BugSteps) ||
+		next.StartDate.Valid != cur.StartDate.Valid || !next.StartDate.Time.Equal(cur.StartDate.Time) ||
+		!int16PtrEq(next.EstimatePoints, cur.EstimatePoints) || !uuidPtrEq(next.ParentID, cur.ParentID)
+	if !rowChanged && len(addedAssignees)+len(removedAssignees)+len(addedLabels)+len(removedLabels)+len(addedModules)+len(removedModules) == 0 {
 		return Load(ctx, q, cur.ID)
 	}
 
@@ -518,6 +626,7 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 		Description: next.Description, DescriptionText: next.DescriptionText,
 		RequesterName: next.RequesterName, RequesterEmail: next.RequesterEmail,
 		BugSeverity: next.BugSeverity, BugAppVersion: next.BugAppVersion, BugEnvironment: next.BugEnvironment, BugSteps: next.BugSteps,
+		StartDate: next.StartDate, EstimatePoints: next.EstimatePoints, ParentID: next.ParentID,
 	}); err != nil {
 		return DTO{}, err
 	}
@@ -551,6 +660,20 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 	}
 	for _, lid := range removedLabels {
 		log("label_removed", map[string]any{"label_id": lid, "name": labelNames[lid]})
+	}
+	if len(removedModules) > 0 {
+		if err := q.DeleteItemModules(ctx, dbq.DeleteItemModulesParams{ItemID: cur.ID, ModuleIds: removedModules}); err != nil {
+			return DTO{}, err
+		}
+	}
+	for _, mid := range addedModules {
+		if err := q.InsertItemModule(ctx, dbq.InsertItemModuleParams{ItemID: cur.ID, ModuleID: mid}); err != nil {
+			return DTO{}, err
+		}
+		log(KindModuleAdded, map[string]any{"module_id": mid, "name": moduleNames[mid]})
+	}
+	for _, mid := range removedModules {
+		log(KindModuleRemoved, map[string]any{"module_id": mid, "name": moduleNames[mid]})
 	}
 	if emailChanged {
 		if err := q.RevokeRequesterLinks(ctx, cur.ID); err != nil {
@@ -597,4 +720,30 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 type activityEntry struct {
 	kind string
 	data any
+}
+
+// Activity kinds of module membership (spec §5.8), data {"module_id","name"}.
+const (
+	KindModuleAdded   = "module_added"
+	KindModuleRemoved = "module_removed"
+)
+
+// MsgInvalidModule is the message of every 422 invalid_module.
+const MsgInvalidModule = "Modul tidak valid."
+
+// moduleNamesIn returns id -> name of those ids that are modules of the
+// project; an id missing from the result is not a module of the project.
+func moduleNamesIn(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]string, *httpx.Error) {
+	out := map[uuid.UUID]string{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := q.ModulesInProject(ctx, dbq.ModulesInProjectParams{ProjectID: projectID, ModuleIds: ids})
+	if err != nil {
+		return nil, &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan"}
+	}
+	for _, r := range rows {
+		out[r.ID] = r.Name
+	}
+	return out, nil
 }

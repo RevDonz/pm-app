@@ -18,7 +18,6 @@ import (
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/items"
-	"pmapp/internal/projects"
 	"pmapp/internal/workflow"
 )
 
@@ -27,7 +26,8 @@ const (
 )
 
 // ExpireDue closes the awaiting items whose pending confirmation expired at or
-// before now, moving each to its project's done status as the system actor.
+// before now, moving each to its project's first done status (resolved by
+// Move under the project lock) as the system actor.
 // It returns the number of real transitions.
 //
 // Due rows are read without any lock (a lock taken here would invert
@@ -79,21 +79,11 @@ func ExpireDue(ctx context.Context, pool *pgxpool.Pool, wf *workflow.Service, no
 // vanished item mean someone else already handled the round.
 func expireOne(ctx context.Context, pool *pgxpool.Pool, wf *workflow.Service, confID, itemID uuid.UUID) (bool, error) {
 	err := db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		q := dbq.New(tx)
-		pid, err := q.GetItemProjectID(ctx, itemID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return workflow.ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		doneSt, err := projects.StatusByCategory(ctx, q, pid, "done")
-		if err != nil {
-			return fmt.Errorf("done status: %w", err)
-		}
-		_, err = wf.Move(ctx, tx, workflow.MoveInput{
+		// The done status is resolved by Move after it took the project
+		// lock, never here before it: a Done deleted meanwhile is not used.
+		_, err := wf.Move(ctx, tx, workflow.MoveInput{
 			ItemID:               itemID,
-			ToStatusID:           doneSt.ID,
+			ToCategory:           "done",
 			Actor:                items.Actor{Kind: "system", Label: "Sistem"},
 			ExpectConfirmationID: &confID,
 		})

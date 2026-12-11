@@ -15,6 +15,7 @@ import (
 	"pmapp/internal/archive"
 	"pmapp/internal/auth"
 	"pmapp/internal/comments"
+	"pmapp/internal/db/dbq"
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
 	"pmapp/internal/importer/trello"
@@ -22,11 +23,14 @@ import (
 	"pmapp/internal/items"
 	"pmapp/internal/mail"
 	"pmapp/internal/members"
+	"pmapp/internal/modules"
 	"pmapp/internal/notify"
 	"pmapp/internal/projects"
 	"pmapp/internal/realtime"
+	"pmapp/internal/relations"
 	"pmapp/internal/requester"
 	"pmapp/internal/search"
+	"pmapp/internal/statuses"
 	"pmapp/internal/workflow"
 )
 
@@ -65,7 +69,7 @@ func New(deps Deps) http.Handler {
 	}
 	membersH := members.NewHandlers(deps.Pool, sessions, renderer, deps.Disconnector, deps.BaseURL, deps.TrustedProxies)
 	projectsH := projects.NewHandlers(deps.Pool, sessions, deps.Dispatcher, deps.Broadcaster).
-		WithLoaders(projects.Loaders{Items: items.LoadProjectAny, Intake: items.LoadProjectIntakeAny})
+		WithLoaders(projects.Loaders{Items: items.LoadProjectAny, Intake: items.LoadProjectIntakeAny, Relations: relations.LoadProjectAny, Modules: modules.LoadProjectAny})
 	notifySvc := deps.Notify
 	if notifySvc == nil {
 		var pub notify.UserPublisher // stays a nil interface without a hub
@@ -88,6 +92,12 @@ func New(deps Deps) http.Handler {
 	if hooks.OnRequesterEmailChanged == nil {
 		hooks.OnRequesterEmailChanged = wf.OnRequesterEmailChanged
 	}
+	// A deleted item (an intake request too) takes its relations in the same
+	// tx, without events; the clients drop them on item.deleted/intake.deleted.
+	hooks.OnDelete = append(hooks.OnDelete[:len(hooks.OnDelete):len(hooks.OnDelete)],
+		func(ctx context.Context, tx pgx.Tx, item items.DTO) error {
+			return relations.DeleteForItem(ctx, dbq.New(tx), item.ID)
+		})
 	itemsH := items.NewHandlers(deps.Pool, sessions, deps.Dispatcher, hooks).WithCommentLoader(comments.ListAny)
 	commentsSvc := comments.NewService(notifySvc, wf)
 	commentsH := comments.NewHandlers(deps.Pool, sessions, commentsSvc, deps.Dispatcher)
@@ -121,6 +131,9 @@ func New(deps Deps) http.Handler {
 		archiveH.Mount(r)
 		intakeH.Mount(r)
 		search.NewHandlers(deps.Pool, sessions).Mount(r)
+		statuses.NewHandlers(deps.Pool, sessions, wf, deps.Dispatcher).Mount(r)
+		relations.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
+		modules.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		requesterH.Mount(r) // public: no session
 	})
