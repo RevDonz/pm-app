@@ -102,7 +102,7 @@ function ModuleFormBody({ onOpenChange, projectId, members, module }: ModuleDial
         maxLength={MAX_MODULE_NAME * 2}
         autoComplete="off"
         autoFocus
-        placeholder="Mis. Pembayaran"
+        placeholder="Misalnya: Pembayaran"
         onChange={(e) => set("name", e.target.value)}
         error={errors.name}
       />

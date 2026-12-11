@@ -347,11 +347,13 @@ export interface FilterBarProps extends FilterSources {
  * §5.9): text search, the fields, "Hapus filter", the List's sort, and the
  * match count at the right.
  * - ≥ 1280 px: Penerima tugas, Label, Tipe, Prioritas and Siklus inline; Status,
- *   Modul, Tenggat, Tanggal mulai and Pemohon under "+ Filter". A second row of
- *   chips shows what the inline menus cannot: those fields' values and ids
- *   that no longer exist.
+ *   Modul, Tenggat, Tanggal mulai and Pemohon under "+ Filter". Chips show
+ *   what the inline menus cannot: those fields' values and ids that no longer
+ *   exist.
  * - 768–1279 px: one "Filter · N" button opens every field in a popover; the
- *   active filters are removable chips on a second row (only when any).
+ *   active filters are removable chips (only when any).
+ * The chips wrap in the same row as the controls, before the count and the
+ * view switch, so the toolbar takes at most two lines.
  */
 export function FilterBar({ spec, onChange, members, labels, meId, shown, total, noun = "task", fase2 = false, statuses, cycles, modules, today, children, trailing, leading }: FilterBarProps) {
   const f = spec.filters;
@@ -414,7 +416,7 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
           <input
             type="search"
             aria-label={`Cari ${noun}`}
-            placeholder="Cari kode atau judul"
+            placeholder={`Cari ${noun}`}
             value={draft}
             onChange={(e) => typed(e.target.value)}
             className="min-h-9 w-full rounded-control border border-border-strong bg-surface pl-8 pr-2 text-sm text-text placeholder:text-muted hover:border-muted"
@@ -484,27 +486,25 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
           </button>
         )}
         {children}
-        {/* The count (when it is on this row) and the view switch (spec §5.4) wrap together and stay at the right edge. */}
+        {/* One wrapping row: the chips come after the controls and before the count and the view switch (spec §5.4),
+            which stay together at the right edge. When the controls fill a line, the second one is
+            "chips … count | switch", so the toolbar never takes a third line just for the count. */}
+        {chips.length > 0 && (
+          <div className="order-[9] min-w-0">
+            <FilterChips chips={chips} onRemove={removeOne} />
+          </div>
+        )}
         {trailing ? (
           <div className="order-last ml-auto flex items-center gap-3">
-            {(chips.length === 0 || !wide) && (
-              <p className="whitespace-nowrap text-sm tabular-nums text-muted" data-testid="filter-count">
-                {countText}
-              </p>
-            )}
+            <p className="whitespace-nowrap text-sm tabular-nums text-muted" data-testid="filter-count">
+              {countText}
+            </p>
             {trailing}
           </div>
         ) : (
-          (chips.length === 0 || !wide) && countNode
+          countNode
         )}
       </div>
-      {/* Wide, with chips, the count ends their row, so the full toolbar does not wrap into a third row. */}
-      {chips.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2">
-          <FilterChips chips={chips} onRemove={removeOne} />
-          {wide && countNode}
-        </div>
-      )}
       <span role="status" className="sr-only">
         {said}
       </span>
