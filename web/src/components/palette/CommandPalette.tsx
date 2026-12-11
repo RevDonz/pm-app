@@ -289,10 +289,10 @@ function TaskLine({ row, q, project, foreign, status }: { row: TaskRow; q: strin
         )}
       </span>
       {(snippet || chip) && (
-        <span className={cn("min-w-0 items-center gap-2 pl-7", snippet ? "flex" : "flex md:hidden")}>
+        <span className={cn("min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 pl-7", snippet ? "flex" : "flex md:hidden")}>
           {chip && <ProjectChip project={chip} className="inline-flex md:hidden" />}
           {snippet && (
-            <span className="min-w-0 flex-1 truncate text-xs text-muted group-aria-selected:text-text">
+            <span className="min-w-0 flex-1 truncate text-xs text-muted group-aria-selected:text-text max-md:basis-full">
               <span className="sr-only">, </span>
               {where}: …<Marked segments={snippet} />…
             </span>
