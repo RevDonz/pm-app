@@ -41,7 +41,8 @@ func errAttachmentNotFound() *httpx.Error {
 
 // list is GET /api/items/{id}/attachments: the task's files in upload
 // order. A hidden, missing or deleted task is 404 item_not_found. Archived
-// tasks list their files too (read-only).
+// tasks list their files too (read-only). With uploads off (no store) a
+// visible task answers 503 uploads_disabled, so the web hides the section.
 func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	itemID, err := uuid.Parse(chi.URLParam(r, "id"))
@@ -65,6 +66,10 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		httpx.WriteError(w, itemNotFound()) // the same answer for hidden and missing
+		return
+	}
+	if h.store == nil {
+		httpx.WriteError(w, errUploadsDisabled()) // after visibility: never an existence oracle
 		return
 	}
 	rows, err := q.ListItemAttachments(r.Context(), itemID)

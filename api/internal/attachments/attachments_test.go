@@ -581,6 +581,27 @@ func TestUploadDisabled503(t *testing.T) {
 	e.requireNoBlobs()
 }
 
+// With uploads off the list answers 503 uploads_disabled too (the web hides
+// the section on that code), but only after the visibility check: a hidden or
+// missing item stays 404 item_not_found.
+func TestListDisabled503AfterVisibility(t *testing.T) {
+	e := newEnv(t, noStore)
+	it := e.item("Mati")
+	rec := e.do("GET", "/api/items/"+it.ID.String()+"/attachments", nil, e.c)
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.Equal(t, apiErr{"uploads_disabled", "Lampiran tidak tersedia di server ini."}, errOf(t, rec))
+
+	priv, _ := e.project(e.c, "RHS", true)
+	hidden := e.itemIn(priv, "Rahasia")
+	e.user("m@x.test", "Member", "member")
+	member := e.login("m@x.test")
+	for _, id := range []string{hidden.ID.String(), uuid.Must(uuid.NewV7()).String(), "bukan-uuid"} {
+		rec = e.do("GET", "/api/items/"+id+"/attachments", nil, member)
+		assert.Equal(t, http.StatusNotFound, rec.Code, id)
+		assert.Equal(t, "item_not_found", errOf(t, rec).Code, id)
+	}
+}
+
 func TestUploadHiddenOrMissingItem404(t *testing.T) {
 	var cs *countingStore
 	e := newEnv(t, func(d *storage.DiskStore) storage.Store { cs = &countingStore{DiskStore: d}; return cs })
