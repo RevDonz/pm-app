@@ -280,6 +280,10 @@ test("commands: task ones only with a panel open; 'Arsipkan task' only when arch
   expect(ids(null)).toEqual(["new-task", "go-board", "go-list", "go-cycles", "go-modules", "go-intake", "go-archive", "go-inbox", "theme"]);
   expect(ids(null, false)).toEqual(["new-task", "go-board", "go-list", "go-inbox", "theme"]);
   expect(buildCommands({ projectKey: null, fase2: true, task: null, shortcutsHelp: true }).map((c) => c.id)).toEqual(["go-inbox", "theme", "shortcuts"]);
+  // An archived project has no quick add: no "Buat task baru" (N would close the panel for nothing).
+  expect(buildCommands({ projectKey: "BIL", fase2: true, task: null, shortcutsHelp: false, projectArchived: true }).map((c) => c.id)).toEqual([
+    "go-board", "go-list", "go-cycles", "go-modules", "go-intake", "go-archive", "go-inbox", "theme",
+  ]);
 
   const withTask = ids({ item: done, statuses: [...statuses], items: [done] });
   expect(withTask.slice(0, 9)).toEqual(["status", "assign", "assign-me", "priority", "labels", "cycle", "copy-link", "archive", "delete"]);

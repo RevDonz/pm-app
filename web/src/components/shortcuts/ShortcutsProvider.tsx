@@ -100,6 +100,8 @@ export function ShortcutsProvider({ children }: { children: ReactNode }) {
       if (e !== newTask) return;
       newTask = null;
       if (e.defaultPrevented) return; // the board or the list took it
+      // Nothing to create here (an archived project: no quick add, no "Buat task baru"): the open panel stays.
+      if (!pageQuickAdd() && !palette.offers("new-task")) return;
       e.preventDefault();
       afterTaskPanelCloses(() => {
         const input = pageQuickAdd();

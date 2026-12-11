@@ -70,6 +70,8 @@ export interface CommandContext {
   task: TaskContext | null;
   /** The shortcuts overlay registered itself (Task 37). */
   shortcutsHelp: boolean;
+  /** The project on screen is archived: read-only, so there is no quick add to go to. */
+  projectArchived?: boolean;
 }
 
 /**
@@ -107,8 +109,9 @@ export function buildCommands(ctx: CommandContext): CommandSpec[] {
     }
   }
   if (ctx.projectKey) {
+    // An archived project has no quick add (N there would only close the open panel).
+    if (!ctx.projectArchived) out.push({ id: "new-task", label: "Buat task baru", keys: ["N"], keywords: "tambah" });
     out.push(
-      { id: "new-task", label: "Buat task baru", keys: ["N"], keywords: "tambah" },
       { id: "go-board", label: "Ke Papan", keys: ["G", "B"], keywords: "board kanban" },
       { id: "go-list", label: "Ke Daftar", keys: ["G", "L"], keywords: "list tabel" },
     );

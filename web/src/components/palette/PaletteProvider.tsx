@@ -53,6 +53,8 @@ export interface PaletteApi {
    * task, not a Fase 2 project…).
    */
   run(id: CommandId): boolean;
+  /** The palette offers the command `id` here (run would run it), without running it. */
+  offers(id: CommandId): boolean;
 }
 
 const PaletteContext = createContext<PaletteApi | null>(null);
@@ -77,7 +79,7 @@ export function PaletteProvider({ children }: { children: ReactNode }) {
   }, [state.open]);
   const [help, setHelp] = useState<{ open: () => void } | null>(null);
   // Task 37: PaletteView keeps this current with the commands of the page on screen.
-  const runner = useRef<((id: CommandId) => boolean) | null>(null);
+  const runner = useRef<Runner | null>(null);
 
   const api = useMemo<PaletteApi>(
     () => ({
@@ -93,7 +95,10 @@ export function PaletteProvider({ children }: { children: ReactNode }) {
         return () => setHelp((cur) => (cur === entry ? null : cur));
       },
       run(id) {
-        return runner.current?.(id) ?? false;
+        return runner.current?.run(id) ?? false;
+      },
+      offers(id) {
+        return runner.current?.offers(id) ?? false;
       },
     }),
     [],
@@ -125,12 +130,18 @@ export function PaletteProvider({ children }: { children: ReactNode }) {
   );
 }
 
+/** What PaletteView gives the shortcuts: run a command of the page on screen, or ask whether it has one. */
+interface Runner {
+  run(id: CommandId): boolean;
+  offers(id: CommandId): boolean;
+}
+
 interface RootProps {
   state: PaletteState;
   dispatch: (a: PaletteAction) => void;
   opener: RefObject<Element | null>;
   help: (() => void) | null;
-  runnerRef: RefObject<((id: CommandId) => boolean) | null>;
+  runnerRef: RefObject<Runner | null>;
   openPalette: () => void;
 }
 
@@ -355,6 +366,7 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
   }, []);
 
   const statuses = st.statuses;
+  const projectArchived = !!(st.project ?? project).archived_at;
   const scope: Scope = {
     project,
     taskPage: props.taskPage,
@@ -365,8 +377,9 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
       buildCommands({
         projectKey: project.key,
         fase2: st.fase2,
-        task: item ? { item, statuses, items: st.items.values(), projectArchived: !!(st.project ?? project).archived_at } : null,
+        task: item ? { item, statuses, items: st.items.values(), projectArchived } : null,
         shortcutsHelp,
+        projectArchived,
       }),
     levelOptions: (level) =>
       levelOptions(level, { item, statuses, members: st.members, labels: st.labels, cycles: st.cycles.values(), meId: me.id, theme: me.theme }),
@@ -532,9 +545,10 @@ function PaletteView({ state, dispatch, opener, help, scope, runnerRef, openPale
       } else latest.current.onCommand(id);
       return true;
     };
-    runnerRef.current = run;
+    const runner: Runner = { run, offers: (id) => latest.current.commands.some((x) => x.id === id) };
+    runnerRef.current = runner;
     return () => {
-      if (runnerRef.current === run) runnerRef.current = null;
+      if (runnerRef.current === runner) runnerRef.current = null;
     };
   }, [runnerRef, openPalette, dispatch]);
 
