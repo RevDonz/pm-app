@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { lookupKey, useItemLookup, useItemsById, type LookupState } from "./lookup";
+import { lookupIdQueryKey, lookupIdsOf, lookupKey, useItemLookup, useItemsById, useLookupInvalidation, type LookupState } from "./lookup";
 import { lookupQueryKey } from "./search";
 import { ProjectSync } from "./sync/ProjectSync";
 import type { Item, Project, Snapshot } from "./types";
@@ -58,7 +58,6 @@ test("lookup results never enter ProjectSync base.items", async () => {
   const sync = new ProjectSync("p1", "u-me");
   const snap: Snapshot = { project, statuses: [], labels: [], members: [], items: [item(1)], relations: [], seq: 1, protocol: 3 } as unknown as Snapshot;
   sync.setSnapshot(snap);
-  const before = sync.getState().items;
 
   const archived = { ...item(7, { archived_at: "2026-12-11T00:00:00Z" }), description: null };
   const declined = { ...item(9, { intake_state: "declined" }), description: null };
@@ -89,11 +88,53 @@ test("lookup results never enter ProjectSync base.items", async () => {
   // Kept in the TanStack cache under the one lookup key (a by-id answer is filed under its key too) ...
   expect(qc.getQueryData(lookupQueryKey("TK-7"))).toMatchObject({ item: { id: "i7" } });
   expect(qc.getQueryData(lookupQueryKey("TK-9"))).toMatchObject({ item: { id: "i9" }, project: ref });
-  // ... and never in the store.
+  // ... and never in the store, even after the panel seeds the looked-up task's comments and activity (a publish).
+  sync.seedItemDetail("i7", {
+    comments: [{ id: "c1", item_id: "i7", kind: "comment", author_user_id: "u", requester_name: null, body: null, body_text: "x", created_at: "2026-12-11T00:00:00Z", version: 1 } as never],
+    activity: [],
+  });
   const after = sync.getState();
-  expect(after.items).toBe(before);
+  expect(after.comments.get("c1")).toBeDefined(); // the seed did publish
   expect([...after.items.keys()]).toEqual(["i1"]);
-  expect(after.intake.size).toBe(0);
+  expect([...after.intake.keys()]).toEqual([]);
+  expect(after.items.has("i7") || after.items.has("i9")).toBe(false);
+});
+
+test("events touching an item make its lookup copies stale (by key and by id); a new snapshot, all of the project's", async () => {
+  const sync = new ProjectSync("p1", "u-me");
+  sync.setSnapshot({ project, statuses: [], labels: [], members: [], items: [item(1)], relations: [], seq: 1, protocol: 3 } as unknown as Snapshot);
+  qc.setQueryData(lookupQueryKey("TK-7"), { item: item(7), project: ref });
+  qc.setQueryData(lookupIdQueryKey("i7"), { item: item(7), project: ref });
+  qc.setQueryData(lookupQueryKey("TK-8"), { item: item(8), project: ref });
+  qc.setQueryData(lookupQueryKey("XX-1"), { item: item(1, { id: "x1", project_id: "p2" }), project: { ...ref, id: "p2", key: "XX" } });
+  const stale = (k: readonly unknown[]) => qc.getQueryState(k)?.isInvalidated ?? false;
+  function Probe() {
+    useLookupInvalidation(sync);
+    return null;
+  }
+  act(() =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <Probe />
+      </QueryClientProvider>,
+    ),
+  );
+
+  const e = (seq: number, type: string, payload: unknown) => ({ seq, type, entity_id: null, version: 2, client_mutation_id: null, actor_user_id: "u", payload });
+  act(() => sync.onEvent(e(2, "intake.updated", { ...item(7), intake_state: "declined", version: 2 })));
+  expect(stale(lookupQueryKey("TK-7"))).toBe(true);
+  expect(stale(lookupIdQueryKey("i7"))).toBe(true);
+  expect(stale(lookupQueryKey("TK-8"))).toBe(false);
+
+  expect(lookupIdsOf(e(3, "relation.created", { id: "r", from_item_id: "i8", to_item_id: "i1" }))).toEqual(["i8", "i1"]);
+  expect(lookupIdsOf(e(3, "relation.deleted", { id: "r" }))).toEqual([]);
+  expect(lookupIdsOf(e(3, "item.deleted", { id: "i8", reason: "archived" }))).toEqual(["i8"]);
+
+  // A reload: every copy of this project goes stale, another project's stays.
+  sync.beginResync();
+  act(() => sync.setSnapshot({ project, statuses: [], labels: [], members: [], items: [item(1)], relations: [], seq: 5, protocol: 3 } as unknown as Snapshot));
+  expect(stale(lookupQueryKey("TK-8"))).toBe(true);
+  expect(stale(lookupQueryKey("XX-1"))).toBe(false);
 });
 
 test("useItemLookup: a 404 is 'missing' (no retry); a malformed key asks nothing", async () => {

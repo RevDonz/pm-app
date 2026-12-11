@@ -8,18 +8,28 @@
 //    "Terakhir dibuka"): GET /api/items/lookup?key=, any visible project;
 //  - by id, lookupIdQueryKey(id): GET /api/items/{id}, for a relation end or a
 //    parent of the project on screen (only the id is known there). Each answer
-//    is also filed under its key, so a later open of that key costs nothing.
+//    is also filed under its key.
+// Copies go stale when the server's copy changes: useLookupInvalidation marks
+// every entry of an id that an applied event touches (and all of the project's
+// on a new snapshot); the panel's own lookup always asks again when it starts
+// showing a key (a task that just left the board must not show an old copy).
 
 import { useQueries, useQuery, useQueryClient, type QueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { ApiError, apiFetch } from "./api";
 import { fetchLookup, isItemKey, lookupQueryKey, SEARCH_TIMEOUT_MS, type LookupResult, type ProjectRef } from "./search";
-import type { Item, ItemFull } from "./types";
+import type { ProjectSync, SyncEvent } from "./sync/ProjectSync";
+import type { Item, ItemFull, Relation } from "./types";
 
 export type { LookupResult } from "./search";
 
 /** Lookups share the api's 60/min limit with the palette: a fresh answer is reused for this long. */
 export const LOOKUP_STALE_MS = 30_000;
+/** By-id answers (not rate limited, but one request per off-board end): kept longer, made stale by events. */
+export const LOOKUP_BY_ID_STALE_MS = 5 * 60_000;
+
+/** A key that is not a task, deleted, or of a project the user cannot see (the api answers all alike). */
+export const NOT_FOUND = "Task tidak ditemukan.";
 
 /** The by-id entries of the lookup cache (see the file comment). */
 export const lookupIdQueryKey = (id: string) => ["lookup", "id", id] as const;
@@ -41,29 +51,38 @@ const notFound = (err: unknown) => err instanceof ApiError && err.status === 404
  * One key through the lookup cache. null asks nothing ("idle"); a string that
  * is not a key reads as missing without a request. 404 (missing, deleted or
  * not visible, the api answers all alike) is "missing" and never retried.
+ * `fresh` (the item panel): a cached copy is not trusted; the key is asked
+ * again each time this hook starts on it, and reads "loading" until then.
  */
-export function useItemLookup(key: string | null): LookupState {
+export function useItemLookup(key: string | null, { fresh = false }: { fresh?: boolean } = {}): LookupState {
   const valid = key !== null && isItemKey(key);
   const q = useQuery({
     queryKey: lookupQueryKey(valid ? key : ""),
     queryFn: ({ signal }) => lookupKey(key!, signal),
     enabled: valid,
-    staleTime: LOOKUP_STALE_MS,
+    staleTime: fresh ? 0 : LOOKUP_STALE_MS,
     retry: (n, err) => !notFound(err) && !(err instanceof ApiError && err.status === 429) && n < 1,
     refetchOnWindowFocus: false,
   });
   const retry = q.refetch;
+  const settled = !fresh || q.isFetchedAfterMount;
   return useMemo((): LookupState => {
     const again = () => void retry();
     if (key === null) return { status: "idle", retry: again };
     if (!valid) return { status: "missing", retry: again };
-    if (q.data) return { status: "found", data: q.data, retry: again };
+    if (!settled) return { status: "loading", retry: again };
+    if (q.data && !q.isError) return { status: "found", data: q.data, retry: again };
     if (q.isError) return notFound(q.error) ? { status: "missing", retry: again } : { status: "error", error: q.error instanceof ApiError ? q.error.message : "Gagal memuat task.", retry: again };
     return { status: "loading", retry: again };
-  }, [key, valid, q.data, q.isError, q.error, retry]);
+  }, [key, valid, settled, q.data, q.isError, q.error, retry]);
 }
 
-/** GET /api/items/{id} as a lookup answer of `project`; also filed under the item's key. */
+/**
+ * GET /api/items/{id} as a lookup answer of `project`; also filed under the
+ * item's key. Invariant: `id` comes from the project on screen (a relation or
+ * a parent_id in its store), and relations and parents never cross projects,
+ * so `project` is the item's own project. The api still checks visibility.
+ */
 async function fetchById(qc: QueryClient, id: string, project: ProjectRef): Promise<LookupResult> {
   const d = await apiFetch<{ item: ItemFull }>(`/api/items/${encodeURIComponent(id)}`, { timeoutMs: SEARCH_TIMEOUT_MS });
   const res: LookupResult = { item: d.item, project };
@@ -82,7 +101,7 @@ export function useItemsById(ids: readonly string[], project: ProjectRef): Map<s
     queries: ids.map((id) => ({
       queryKey: lookupIdQueryKey(id),
       queryFn: () => fetchById(qc, id, project),
-      staleTime: LOOKUP_STALE_MS,
+      staleTime: LOOKUP_BY_ID_STALE_MS,
       retry: false,
       refetchOnWindowFocus: false,
     })),
@@ -104,9 +123,47 @@ export function useItemById(id: string | null, project: ProjectRef): { item: Ite
     queryKey: lookupIdQueryKey(id ?? ""),
     queryFn: () => fetchById(qc, id!, project),
     enabled: id !== null,
-    staleTime: LOOKUP_STALE_MS,
+    staleTime: LOOKUP_BY_ID_STALE_MS,
     retry: false,
     refetchOnWindowFocus: false,
   });
   return { item: q.data?.item, failed: q.isError };
+}
+
+/** The item ids an event changes the server copy of (relation.deleted carries only its own id; lookup DTOs hold no relations). */
+export function lookupIdsOf(e: SyncEvent): string[] {
+  const p = e.payload as { id?: unknown } | null;
+  if (e.type.startsWith("item.") || e.type.startsWith("intake.")) return typeof p?.id === "string" ? [p.id] : [];
+  if (e.type === "relation.created") {
+    const r = e.payload as Partial<Relation> | null;
+    return [r?.from_item_id, r?.to_item_id].filter((x): x is string => typeof x === "string");
+  }
+  return [];
+}
+
+/** Marks stale every lookup entry (by key or by id) of these items, or of the whole project. */
+export function invalidateLookups(qc: QueryClient, which: { ids: ReadonlySet<string> } | { projectId: string }): void {
+  void qc.invalidateQueries({
+    predicate: (q) => {
+      if (q.queryKey[0] !== "lookup") return false;
+      const data = q.state.data as LookupResult | undefined;
+      if ("projectId" in which) return q.queryKey[1] === "id" || data?.project.id === which.projectId;
+      const id = data?.item.id ?? (q.queryKey[1] === "id" ? String(q.queryKey[2]) : undefined);
+      return id !== undefined && which.ids.has(id);
+    },
+  });
+}
+
+/** Keeps the lookup cache honest for one project: events touching an item, and a new snapshot, make its copies stale. */
+export function useLookupInvalidation(sync: ProjectSync): void {
+  const qc = useQueryClient();
+  useEffect(
+    () =>
+      sync.onApplied((e) => {
+        if (e === null) return invalidateLookups(qc, { projectId: sync.projectId });
+        const ids = lookupIdsOf(e);
+        if (ids.length > 0) invalidateLookups(qc, { ids: new Set(ids) });
+      }),
+    [sync, qc],
+  );
 }

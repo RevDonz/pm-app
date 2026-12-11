@@ -52,7 +52,7 @@ afterEach(() => {
 
 test("ItemPanel repeats the system notice in a hidden live region inside the sheet", () => {
   // No such item: the sheet shows "Task tidak ditemukan", the announcer is there regardless.
-  const project = { items: new Map() } as unknown as ReturnType<typeof useProject>;
+  const project = { items: new Map(), intake: new Map() } as unknown as ReturnType<typeof useProject>;
   const me = { id: "u-me", email: "m@x.test", name: "Me", handle: "me", role: "member", avatar_color: "#000", theme: "system", email_notifications: true } as User;
   act(() =>
     root.render(
@@ -76,8 +76,8 @@ test("ItemPanel repeats the system notice in a hidden live region inside the she
   expect(region.textContent).toBe("Tersambung kembali.");
 });
 
-test("a key that is not on the board is looked up; the api's 404 says 'Task tidak ditemukan.' and nothing enters the store", async () => {
-  const project = { items: new Map(), project: { id: "p1", key: "BIL" } } as unknown as ReturnType<typeof useProject>;
+test("a key that is not on the board is looked up; the api's 404 says 'Task tidak ditemukan.'", async () => {
+  const project = { items: new Map(), intake: new Map(), project: { id: "p1", key: "BIL" } } as unknown as ReturnType<typeof useProject>;
   const me = { id: "u-me", email: "m@x.test", name: "Me", handle: "me", role: "member", avatar_color: "#000", theme: "system", email_notifications: true } as User;
   act(() =>
     root.render(
@@ -93,7 +93,6 @@ test("a key that is not on the board is looked up; the api's 404 says 'Task tida
   for (let i = 0; i < 5; i++) await act(async () => await vi.advanceTimersByTimeAsync(0));
   expect(vi.mocked(fetch).mock.calls[0][0]).toBe("/api/items/lookup?key=BIL-404");
   expect(dialog.textContent).toContain("Task tidak ditemukan.");
-  expect(project.items.size).toBe(0);
 });
 
 test("the failing row in the panel shows the failing text and Coba lagi calls retryNow", () => {

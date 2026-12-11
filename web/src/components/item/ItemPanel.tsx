@@ -8,7 +8,7 @@ import { commentsOf } from "@/lib/comments";
 import { deleteItem } from "@/lib/deleteItem";
 import { presenceText } from "@/lib/itemFields";
 import { sortedStatuses } from "@/lib/board";
-import { useItemLookup } from "@/lib/lookup";
+import { NOT_FOUND, useItemLookup } from "@/lib/lookup";
 import { itemReadOnly, relationsWritable } from "@/lib/readOnly";
 import { childrenOf, isBlocked } from "@/lib/subtasks";
 import type { SyncEvent } from "@/lib/sync/ProjectSync";
@@ -38,9 +38,6 @@ import { loadItemDetail, useItemDescription } from "./useItemDescription";
 import { useItemPatch } from "./useItemPatch";
 
 type ProjectState = ReturnType<typeof useProject>;
-
-/** A key that is not a task, deleted, or of a project the user cannot see (the api answers all alike). */
-export const NOT_FOUND = "Task tidak ditemukan.";
 
 const NO_ACTIVITY: ActivityRow[] = [];
 
@@ -83,15 +80,20 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
   if (itemKey !== shownKey && !dirty) setShownKey(itemKey);
   const switching = itemKey !== shownKey && dirty;
 
+  // The live copy: on the board, or an open intake request ("?item=tk-7" works too: keys are upper case).
   const storeItem = useMemo(() => {
-    for (const it of project.items.values()) if (it.key === shownKey) return it;
+    const key = shownKey.toUpperCase();
+    for (const m of [project.items, project.intake]) for (const it of m.values()) if (it.key === key) return it;
     return undefined;
-  }, [project.items, shownKey]);
-  // Not on the board (archived, an intake request, a key typed into the URL): the lookup cache, never the store.
+  }, [project.items, project.intake, shownKey]);
+  // Not in the store (archived, a declined request, a key typed into the URL): the lookup cache, never the store,
+  // asked afresh each time (a task that just left the board must not show an older cached copy).
   // Not while deleting: the optimistic delete takes it off the board before the server has.
-  const lookup = useItemLookup(storeItem || deleting ? null : shownKey);
+  const lookup = useItemLookup(storeItem || deleting ? null : shownKey, { fresh: true });
   const projectId = project.project?.id;
-  const looked = lookup.status === "found" && (!projectId || lookup.data.project.id === projectId) ? lookup.data.item : undefined;
+  const lookedUp = lookup.status === "found" && (!projectId || lookup.data.project.id === projectId) ? lookup.data.item : undefined;
+  // Once found, a copy the store holds live (it came back meanwhile) wins over the lookup's.
+  const looked = lookedUp && (project.items.get(lookedUp.id) ?? project.intake.get(lookedUp.id) ?? lookedUp);
   // While the lookup runs (a task archived under the open panel), keep showing the last copy instead of a flash.
   const [last, setLast] = useState<Item | undefined>(undefined);
   const resolved = storeItem ?? looked;

@@ -28,6 +28,7 @@ import {
   type FilterUpdate,
   type MatchCtx,
 } from "@/lib/filter";
+import { useLookupInvalidation } from "@/lib/lookup";
 import { flashRemote } from "@/lib/remoteFlash";
 import { remoteToastText } from "@/lib/remoteToast";
 import type { SyncEvent } from "@/lib/sync/ProjectSync";
@@ -54,6 +55,8 @@ function ProjectScreen() {
   const archived = useRouteArchived();
   const state = useProject(project.id);
   const { sync } = state;
+  // Copies of this project's tasks kept outside the store (archived, intake: the item panel, relation rows) go stale with its events.
+  useLookupInvalidation(sync);
   const search = useSearchParams();
   const pathname = usePathname();
   const narrow = useMediaQuery("(max-width: 767px)");

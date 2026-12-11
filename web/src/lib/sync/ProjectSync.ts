@@ -234,6 +234,7 @@ export class ProjectSync {
   private deletedComments = new Map<string, number>();
   private listeners = new Set<() => void>();
   private remoteListeners = new Set<(e: SyncEvent) => void>();
+  private appliedListeners = new Set<(e: SyncEvent | null) => void>();
   private state: SyncState;
   private flushing = false;
 
@@ -281,6 +282,18 @@ export class ProjectSync {
     this.remoteListeners.add(listener);
     return () => {
       this.remoteListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Called for every event applied in order (anyone's, any type), and with
+   * null when a snapshot replaced the state. For caches kept beside the store
+   * (the lookup cache) that must go stale when the server's copy changes.
+   */
+  onApplied(listener: (e: SyncEvent | null) => void): () => void {
+    this.appliedListeners.add(listener);
+    return () => {
+      this.appliedListeners.delete(listener);
     };
   }
 
@@ -353,6 +366,7 @@ export class ProjectSync {
       this._needsReload = true;
     }
     this.subscribedSeq = null;
+    for (const l of this.appliedListeners) l(null);
     // The snapshot confirms the echoes it covers (echo seq <= snapshot seq); a
     // later echo stays recorded until a snapshot reaches it.
     for (const [cmid, seq] of [...this.echoedBeforeSnapshot]) {
@@ -578,6 +592,7 @@ export class ProjectSync {
     this._lastSeq = e.seq;
     if (e.client_mutation_id) this.removePending(e.client_mutation_id);
     const applied = this.applyToBase(e);
+    for (const l of this.appliedListeners) l(e);
     if (applied && !this.flushing && e.actor_user_id !== this.myUserId && (e.type.startsWith("item.") || e.type.startsWith("comment."))) {
       for (const l of this.remoteListeners) l(e);
     }
