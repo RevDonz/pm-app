@@ -52,9 +52,11 @@ UPDATE users SET deactivated_at = now() WHERE id = $1 AND deactivated_at IS NULL
 UPDATE users SET
     name = COALESCE(sqlc.narg('name'), name),
     theme = COALESCE(sqlc.narg('theme'), theme),
-    email_notifications = COALESCE(sqlc.narg('email_notifications'), email_notifications)
+    email_notify_kinds = COALESCE(sqlc.narg('email_notify_kinds')::text[], email_notify_kinds),
+    -- legacy boolean kept in sync for one release (api rollback)
+    email_notifications = cardinality(COALESCE(sqlc.narg('email_notify_kinds')::text[], email_notify_kinds)) > 0
 WHERE id = sqlc.arg('id')
-RETURNING id, email, name, handle, role, avatar_color, theme, email_notifications;
+RETURNING id, email, name, handle, role, avatar_color, theme, email_notifications, email_notify_kinds;
 
 -- name: GetPendingPasswordReset :one
 SELECT user_id FROM password_resets
@@ -90,3 +92,21 @@ SELECT id, (deactivated_at IS NOT NULL)::bool AS deactivated FROM users WHERE em
 
 -- name: ReactivateUser :execrows
 UPDATE users SET deactivated_at = NULL WHERE id = $1 AND deactivated_at IS NOT NULL;
+
+-- name: LockAdminSet :exec
+-- Serialises every change to the set of active admins. The key lives in Go
+-- (members.lockAdminSet); callers pass it as the argument.
+SELECT pg_advisory_xact_lock(sqlc.arg(key)::bigint);
+
+-- name: GetActiveUserRole :one
+SELECT id, name, handle, email, role, avatar_color
+FROM users WHERE id = $1 AND deactivated_at IS NULL;
+
+-- name: CountActiveAdminsExcept :one
+SELECT count(*) FROM users
+WHERE role = 'admin' AND deactivated_at IS NULL AND id <> $1;
+
+-- name: SetUserRole :one
+UPDATE users SET role = $2
+WHERE id = $1 AND deactivated_at IS NULL
+RETURNING id, name, handle, email, role, avatar_color;

@@ -156,7 +156,7 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, user auth.User, itemID 
 	if err != nil {
 		return Comment{}, err
 	}
-	if toRequester && item.Requester == nil {
+	if toRequester && !item.Requester.HasEmail() {
 		return Comment{}, errRequesterRequired
 	}
 	id, err := uuid.NewV7()

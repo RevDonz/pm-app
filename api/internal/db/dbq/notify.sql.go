@@ -86,14 +86,14 @@ func (q *Queries) InsertNotification(ctx context.Context, arg InsertNotification
 }
 
 const listActiveRecipients = `-- name: ListActiveRecipients :many
-SELECT id, email, email_notifications FROM users
+SELECT id, email, email_notify_kinds FROM users
 WHERE id = ANY($1::uuid[]) AND deactivated_at IS NULL
 `
 
 type ListActiveRecipientsRow struct {
-	ID                 uuid.UUID `json:"id"`
-	Email              string    `json:"email"`
-	EmailNotifications bool      `json:"email_notifications"`
+	ID               uuid.UUID `json:"id"`
+	Email            string    `json:"email"`
+	EmailNotifyKinds []string  `json:"email_notify_kinds"`
 }
 
 func (q *Queries) ListActiveRecipients(ctx context.Context, userIds []uuid.UUID) ([]ListActiveRecipientsRow, error) {
@@ -105,7 +105,7 @@ func (q *Queries) ListActiveRecipients(ctx context.Context, userIds []uuid.UUID)
 	var items []ListActiveRecipientsRow
 	for rows.Next() {
 		var i ListActiveRecipientsRow
-		if err := rows.Scan(&i.ID, &i.Email, &i.EmailNotifications); err != nil {
+		if err := rows.Scan(&i.ID, &i.Email, &i.EmailNotifyKinds); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -129,14 +129,18 @@ WHERE n.user_id = $1
   AND pm_can_view_project(p.id, n.user_id)
   AND (NOT $2::boolean OR n.read_at IS NULL)
   AND ($3::timestamptz IS NULL OR n.created_at < $3::timestamptz)
+  AND ($4::timestamptz IS NULL
+       OR (n.created_at, n.id) < ($4::timestamptz, $5::uuid))
 ORDER BY n.created_at DESC, n.id DESC
-LIMIT $4
+LIMIT $6
 `
 
 type ListNotificationsParams struct {
 	UserID     uuid.UUID          `json:"user_id"`
 	UnreadOnly bool               `json:"unread_only"`
 	Before     pgtype.Timestamptz `json:"before"`
+	CursorAt   pgtype.Timestamptz `json:"cursor_at"`
+	CursorID   *uuid.UUID         `json:"cursor_id"`
 	MaxRows    int32              `json:"max_rows"`
 }
 
@@ -160,6 +164,8 @@ func (q *Queries) ListNotifications(ctx context.Context, arg ListNotificationsPa
 		arg.UserID,
 		arg.UnreadOnly,
 		arg.Before,
+		arg.CursorAt,
+		arg.CursorID,
 		arg.MaxRows,
 	)
 	if err != nil {

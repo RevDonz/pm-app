@@ -42,6 +42,18 @@ func (q *Queries) ConsumePasswordReset(ctx context.Context, tokenHash []byte) (u
 	return user_id, err
 }
 
+const countActiveAdminsExcept = `-- name: CountActiveAdminsExcept :one
+SELECT count(*) FROM users
+WHERE role = 'admin' AND deactivated_at IS NULL AND id <> $1
+`
+
+func (q *Queries) CountActiveAdminsExcept(ctx context.Context, id uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countActiveAdminsExcept, id)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countRecentPasswordResets = `-- name: CountRecentPasswordResets :one
 SELECT count(*) FROM password_resets
 WHERE user_id = $1 AND created_at > now() - interval '1 hour'
@@ -151,6 +163,34 @@ func (q *Queries) GetActiveUserByEmail(ctx context.Context, email string) (GetAc
 	return i, err
 }
 
+const getActiveUserRole = `-- name: GetActiveUserRole :one
+SELECT id, name, handle, email, role, avatar_color
+FROM users WHERE id = $1 AND deactivated_at IS NULL
+`
+
+type GetActiveUserRoleRow struct {
+	ID          uuid.UUID `json:"id"`
+	Name        string    `json:"name"`
+	Handle      string    `json:"handle"`
+	Email       string    `json:"email"`
+	Role        string    `json:"role"`
+	AvatarColor string    `json:"avatar_color"`
+}
+
+func (q *Queries) GetActiveUserRole(ctx context.Context, id uuid.UUID) (GetActiveUserRoleRow, error) {
+	row := q.db.QueryRow(ctx, getActiveUserRole, id)
+	var i GetActiveUserRoleRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Handle,
+		&i.Email,
+		&i.Role,
+		&i.AvatarColor,
+	)
+	return i, err
+}
+
 const getPendingInvite = `-- name: GetPendingInvite :one
 SELECT email, role FROM invites
 WHERE token_hash = $1 AND accepted_at IS NULL AND expires_at > now()
@@ -237,6 +277,17 @@ func (q *Queries) ListActiveUsers(ctx context.Context) ([]ListActiveUsersRow, er
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockAdminSet = `-- name: LockAdminSet :exec
+SELECT pg_advisory_xact_lock($1::bigint)
+`
+
+// Serialises every change to the set of active admins. The key lives in Go
+// (members.lockAdminSet); callers pass it as the argument.
+func (q *Queries) LockAdminSet(ctx context.Context, key int64) error {
+	_, err := q.db.Exec(ctx, lockAdminSet, key)
+	return err
 }
 
 const lockPrivateProjectsOfUser = `-- name: LockPrivateProjectsOfUser :many
@@ -335,20 +386,56 @@ func (q *Queries) SetUserPassword(ctx context.Context, arg SetUserPasswordParams
 	return result.RowsAffected(), nil
 }
 
+const setUserRole = `-- name: SetUserRole :one
+UPDATE users SET role = $2
+WHERE id = $1 AND deactivated_at IS NULL
+RETURNING id, name, handle, email, role, avatar_color
+`
+
+type SetUserRoleParams struct {
+	ID   uuid.UUID `json:"id"`
+	Role string    `json:"role"`
+}
+
+type SetUserRoleRow struct {
+	ID          uuid.UUID `json:"id"`
+	Name        string    `json:"name"`
+	Handle      string    `json:"handle"`
+	Email       string    `json:"email"`
+	Role        string    `json:"role"`
+	AvatarColor string    `json:"avatar_color"`
+}
+
+func (q *Queries) SetUserRole(ctx context.Context, arg SetUserRoleParams) (SetUserRoleRow, error) {
+	row := q.db.QueryRow(ctx, setUserRole, arg.ID, arg.Role)
+	var i SetUserRoleRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Handle,
+		&i.Email,
+		&i.Role,
+		&i.AvatarColor,
+	)
+	return i, err
+}
+
 const updateMyPreferences = `-- name: UpdateMyPreferences :one
 UPDATE users SET
     name = COALESCE($1, name),
     theme = COALESCE($2, theme),
-    email_notifications = COALESCE($3, email_notifications)
+    email_notify_kinds = COALESCE($3::text[], email_notify_kinds),
+    -- legacy boolean kept in sync for one release (api rollback)
+    email_notifications = cardinality(COALESCE($3::text[], email_notify_kinds)) > 0
 WHERE id = $4
-RETURNING id, email, name, handle, role, avatar_color, theme, email_notifications
+RETURNING id, email, name, handle, role, avatar_color, theme, email_notifications, email_notify_kinds
 `
 
 type UpdateMyPreferencesParams struct {
-	Name               *string   `json:"name"`
-	Theme              *string   `json:"theme"`
-	EmailNotifications *bool     `json:"email_notifications"`
-	ID                 uuid.UUID `json:"id"`
+	Name             *string   `json:"name"`
+	Theme            *string   `json:"theme"`
+	EmailNotifyKinds []string  `json:"email_notify_kinds"`
+	ID               uuid.UUID `json:"id"`
 }
 
 type UpdateMyPreferencesRow struct {
@@ -360,13 +447,14 @@ type UpdateMyPreferencesRow struct {
 	AvatarColor        string    `json:"avatar_color"`
 	Theme              string    `json:"theme"`
 	EmailNotifications bool      `json:"email_notifications"`
+	EmailNotifyKinds   []string  `json:"email_notify_kinds"`
 }
 
 func (q *Queries) UpdateMyPreferences(ctx context.Context, arg UpdateMyPreferencesParams) (UpdateMyPreferencesRow, error) {
 	row := q.db.QueryRow(ctx, updateMyPreferences,
 		arg.Name,
 		arg.Theme,
-		arg.EmailNotifications,
+		arg.EmailNotifyKinds,
 		arg.ID,
 	)
 	var i UpdateMyPreferencesRow
@@ -379,6 +467,7 @@ func (q *Queries) UpdateMyPreferences(ctx context.Context, arg UpdateMyPreferenc
 		&i.AvatarColor,
 		&i.Theme,
 		&i.EmailNotifications,
+		&i.EmailNotifyKinds,
 	)
 	return i, err
 }

@@ -38,37 +38,53 @@ type Hooks struct {
 	OnRequesterEmailChanged func(ctx context.Context, tx pgx.Tx, item DTO) error
 }
 
-// DTO is the item as sent to clients and carried in item.* events.
+// DTO is the lean item: what the snapshot, item.created/item.updated events
+// and mutation responses that do not touch the description carry. It has no
+// description, only whether there is one and its revision; clients fetch the
+// doc with GET /api/items/{id} (FullDTO) and cache it per (id, rev).
 type DTO struct {
-	ID          uuid.UUID       `json:"id"`
-	ProjectID   uuid.UUID       `json:"project_id"`
-	Number      int32           `json:"number"`
-	Key         string          `json:"key"`
-	Type        string          `json:"type"`
-	Title       string          `json:"title"`
+	ID             uuid.UUID   `json:"id"`
+	ProjectID      uuid.UUID   `json:"project_id"`
+	Number         int32       `json:"number"`
+	Key            string      `json:"key"`
+	Type           string      `json:"type"`
+	Title          string      `json:"title"`
+	HasDescription bool        `json:"has_description"` // description_text <> ''
+	DescriptionRev int32       `json:"description_rev"`
+	StatusID       uuid.UUID   `json:"status_id"`
+	Priority       string      `json:"priority"`
+	SortKey        string      `json:"sort_key"`
+	DueDate        *string     `json:"due_date"`
+	AssigneeIDs    []uuid.UUID `json:"assignee_ids"`
+	LabelIDs       []uuid.UUID `json:"label_ids"`
+	CreatedBy      uuid.UUID   `json:"created_by"`
+	Requester      *Requester  `json:"requester"`
+	Bug            *Bug        `json:"bug"`
+	Version        int64       `json:"version"`
+	CreatedAt      time.Time   `json:"created_at"`
+	UpdatedAt      time.Time   `json:"updated_at"`
+}
+
+// FullDTO is the item with its description doc (null when there is none). It
+// is sent by GET /api/items/{id}, by a PATCH whose body carried description,
+// and in the 409 version_conflict body.
+type FullDTO struct {
+	DTO
 	Description json.RawMessage `json:"description"`
-	StatusID    uuid.UUID       `json:"status_id"`
-	Priority    string          `json:"priority"`
-	SortKey     string          `json:"sort_key"`
-	DueDate     *string         `json:"due_date"`
-	AssigneeIDs []uuid.UUID     `json:"assignee_ids"`
-	LabelIDs    []uuid.UUID     `json:"label_ids"`
-	CreatedBy   uuid.UUID       `json:"created_by"`
-	Requester   *Requester      `json:"requester"`
-	Bug         *Bug            `json:"bug"`
-	Version     int64           `json:"version"`
-	CreatedAt   time.Time       `json:"created_at"`
-	UpdatedAt   time.Time       `json:"updated_at"`
 }
 
 // Requester is the external person who asked for the work. It is null on the
-// DTO when the item has no requester email.
+// DTO when the item has neither a requester name nor an email; Email is ""
+// when only the name is set (the requester flow needs the email).
 type Requester struct {
 	Name         string        `json:"name"`
 	Email        string        `json:"email"`
 	Confirmation *Confirmation `json:"confirmation"`
 	LastEmail    *LastEmail    `json:"last_email"`
 }
+
+// HasEmail reports whether r can be emailed. It is safe on a nil receiver.
+func (r *Requester) HasEmail() bool { return r != nil && r.Email != "" }
 
 // Confirmation is the latest confirmation round of the item, in any status.
 type Confirmation struct {
@@ -114,6 +130,34 @@ func Load(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) (DTO, error) {
 		return DTO{}, err
 	}
 	return out[0], nil
+}
+
+// LoadFull returns one item with its description. q may be a pool or a
+// transaction.
+func LoadFull(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) (FullDTO, error) {
+	d, err := Load(ctx, q, itemID)
+	if err != nil {
+		return FullDTO{}, err
+	}
+	return withDescription(ctx, q, d)
+}
+
+// withDescription adds the stored description to an item DTO that was loaded
+// in the same transaction.
+func withDescription(ctx context.Context, q *dbq.Queries, d DTO) (FullDTO, error) {
+	desc, err := q.GetItemDescription(ctx, d.ID)
+	if err != nil {
+		return FullDTO{}, fmt.Errorf("items: load description: %w", err)
+	}
+	return fullOf(d, desc), nil
+}
+
+func fullOf(d DTO, desc []byte) FullDTO {
+	f := FullDTO{DTO: d}
+	if len(desc) > 0 {
+		f.Description = json.RawMessage(desc)
+	}
+	return f
 }
 
 // LoadProject returns every non-deleted item of the project ordered by
@@ -190,23 +234,17 @@ func assemble(ctx context.Context, q *dbq.Queries, key string, rows []dbq.WorkIt
 	for i, r := range rows {
 		d := DTO{
 			ID: r.ID, ProjectID: r.ProjectID, Number: r.Number, Key: fmt.Sprintf("%s-%d", key, r.Number),
-			Type: r.Type, Title: r.Title, StatusID: r.StatusID, Priority: r.Priority, SortKey: r.SortKey,
+			Type: r.Type, Title: r.Title, HasDescription: r.DescriptionText != "", DescriptionRev: r.DescriptionRev,
+			StatusID: r.StatusID, Priority: r.Priority, SortKey: r.SortKey,
 			AssigneeIDs: orEmpty(assignees[r.ID]), LabelIDs: orEmpty(labels[r.ID]), CreatedBy: r.CreatedBy,
 			Version: r.Version, CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time,
-		}
-		if len(r.Description) > 0 {
-			d.Description = json.RawMessage(r.Description)
 		}
 		if r.DueDate.Valid {
 			s := r.DueDate.Time.Format(time.DateOnly)
 			d.DueDate = &s
 		}
-		if r.RequesterEmail != nil && *r.RequesterEmail != "" {
-			name := ""
-			if r.RequesterName != nil {
-				name = *r.RequesterName
-			}
-			d.Requester = &Requester{Name: name, Email: *r.RequesterEmail, Confirmation: confs[r.ID], LastEmail: emails[r.ID]}
+		if name, email := strOr(r.RequesterName), strOr(r.RequesterEmail); name != "" || email != "" {
+			d.Requester = &Requester{Name: name, Email: email, Confirmation: confs[r.ID], LastEmail: emails[r.ID]}
 		}
 		if r.Type == "bug" || r.BugSeverity != nil || r.BugAppVersion != nil || r.BugEnvironment != nil || r.BugSteps != nil {
 			d.Bug = &Bug{Severity: r.BugSeverity, AppVersion: r.BugAppVersion, Environment: r.BugEnvironment, Steps: r.BugSteps}
