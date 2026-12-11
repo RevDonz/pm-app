@@ -291,9 +291,12 @@ func DeleteForItem(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) error 
 }
 
 // LoadProjectAny returns the relations of a project whose two items are both
-// not deleted (archived ones included) and neither is a declined intake
-// request (final review M8: declined requests are not in the snapshot; the
-// item's own relation list still shows them): the snapshot's relations array.
+// not deleted (archived ones included): the snapshot's relations array. A
+// duplicate_of from a declined intake request is included although the
+// request is not in the snapshot (final review M8, kept on purpose): spec
+// §5.2 ruling M4 shows it on the target task as "Punya duplikat: … (ditolak
+// di Intake)", and the web reads relations only from the snapshot, resolving
+// the off-board end through its by-id lookup.
 func LoadProjectAny(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([]any, error) {
 	rows, err := q.ListProjectRelations(ctx, projectID)
 	if err != nil {

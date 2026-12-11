@@ -30,15 +30,17 @@ RETURNING id, project_id, kind, from_item_id, to_item_id;
 DELETE FROM item_relations WHERE from_item_id = $1 OR to_item_id = $1;
 
 -- name: ListProjectRelations :many
--- The snapshot's relations: both items not deleted (archived ones included)
--- and neither a declined intake request (final review M8): declined requests
--- are not in the snapshot, so such a relation would only cost the client a
--- lookup per end. The item's own relation list still has them.
--- item_relations_project_idx.
+-- The snapshot's relations: both items not deleted (archived ones included;
+-- item_relations_project_idx). A duplicate_of from a declined intake request
+-- is kept on purpose although the request itself is not in the snapshot:
+-- spec §5.2 (ruling M4) shows it on the target as "Punya duplikat: BIL-150
+-- (ditolak di Intake)", and the client reads relations only from the
+-- snapshot (the declined end resolves through one batched by-id lookup).
+-- Final review M8.
 SELECT r.id, r.project_id, r.kind, r.from_item_id, r.to_item_id, r.created_at
 FROM item_relations r
-JOIN work_items f ON f.id = r.from_item_id AND f.deleted_at IS NULL AND f.intake_state IS DISTINCT FROM 'declined'
-JOIN work_items t ON t.id = r.to_item_id AND t.deleted_at IS NULL AND t.intake_state IS DISTINCT FROM 'declined'
+JOIN work_items f ON f.id = r.from_item_id AND f.deleted_at IS NULL
+JOIN work_items t ON t.id = r.to_item_id AND t.deleted_at IS NULL
 WHERE r.project_id = $1
 ORDER BY r.created_at, r.id;
 

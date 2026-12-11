@@ -402,10 +402,12 @@ func TestSnapshotRelationsSkipDeletedItems(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), `"relations":[]`)
 }
 
-// Final review M8: a relation with a declined intake request at either end
-// is not in the snapshot (declined requests are not either); a pending
-// request's relation is, like the request itself (snapshot.intake).
-func TestSnapshotRelationsSkipDeclinedRequests(t *testing.T) {
+// Final review M8, kept on purpose: a relation from a declined intake
+// request (the Tandai duplikat trail) stays in the snapshot although the
+// request does not travel in it: spec §5.2 ruling M4 shows it on the target
+// as "Punya duplikat: … (ditolak di Intake)" and the client reads relations
+// from the snapshot only. A pending request's relation is there too.
+func TestSnapshotRelationsKeepDeclinedDuplicate(t *testing.T) {
 	e := newEnv(t)
 	c := e.create("C")
 	declined := e.createIn(e.pid, e.c, map[string]any{"title": "Ditolak", "intake": true})
@@ -422,8 +424,13 @@ func TestSnapshotRelationsSkipDeclinedRequests(t *testing.T) {
 		Relations []relDTO `json:"relations"`
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &sn))
-	require.Len(t, sn.Relations, 1)
-	assert.Equal(t, pending.ID, sn.Relations[0].FromItemID)
+	from := map[uuid.UUID]bool{}
+	for _, r := range sn.Relations {
+		from[r.FromItemID] = true
+	}
+	assert.Len(t, sn.Relations, 2)
+	assert.True(t, from[declined.ID], "the declined duplicate stays")
+	assert.True(t, from[pending.ID])
 }
 
 func TestRelationHiddenProject404(t *testing.T) {
