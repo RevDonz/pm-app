@@ -1,5 +1,6 @@
 "use client";
 
+import { Upload as UploadIcon } from "lucide-react";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "@/lib/api";
 import { retryNow } from "@/lib/sync/socket";
@@ -434,8 +435,11 @@ function PanelBody({
     >
       {paste.dragging && (
         // Over the whole sheet (the dialog is the positioned box); the drop itself lands on whatever is below.
-        <div data-attach-overlay className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-card border-2 border-dashed border-accent bg-accent/10">
-          <p className="rounded-card bg-surface px-4 py-3 text-base font-semibold text-text shadow-card">Lepas untuk melampirkan</p>
+        <div data-attach-overlay className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-card border-2 border-dashed border-accent bg-surface/80 backdrop-blur-[1px]">
+          <p className="inline-flex items-center gap-2 rounded-card bg-surface px-4 py-3 text-base font-semibold text-text shadow-card">
+            <UploadIcon aria-hidden className="size-5 text-accent-text" />
+            Lepas untuk melampirkan
+          </p>
         </div>
       )}
       <header className="flex flex-col gap-2">
@@ -539,6 +543,7 @@ function PanelBody({
 
       {fase2 && (
         <AttachmentsSection
+          key={item.id}
           item={item}
           members={members}
           sync={sync}

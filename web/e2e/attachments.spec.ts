@@ -113,6 +113,12 @@ test("lightbox arrows and Unduh", async ({ a, project }) => {
   await expect(lb).toContainText("Gambar 2 dari 2");
   await lb.getByRole("button", { name: "Gambar sebelumnya" }).click();
   await expect(lb.getByRole("img", { name: "depan.png" })).toBeVisible();
+  // Clicked to the end, the focused "Gambar berikutnya" turns disabled: ← still works.
+  await lb.getByRole("button", { name: "Gambar berikutnya" }).click();
+  await expect(lb.getByRole("img", { name: "belakang.png" })).toBeVisible();
+  await expect(lb.getByRole("button", { name: "Gambar berikutnya" })).toBeDisabled();
+  await a.keyboard.press("ArrowLeft");
+  await expect(lb.getByRole("img", { name: "depan.png" })).toBeVisible();
 
   const download = a.waitForEvent("download");
   await lb.getByRole("link", { name: "Unduh" }).click();

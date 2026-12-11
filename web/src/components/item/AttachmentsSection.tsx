@@ -12,6 +12,7 @@ import {
   dismissUpload,
   formatSize,
   LOAD_FAILED,
+  MAX_PER_ITEM,
   retryUpload,
   startUploads,
   thumbUrl,
@@ -50,6 +51,9 @@ export interface AttachmentsSectionProps {
 
 const ADD_BUTTON_CLASS =
   "-mx-2 inline-flex min-h-11 items-center gap-2 rounded-control px-2 text-sm font-semibold text-muted transition-colors duration-150 ease-out hover:bg-bg hover:text-text";
+
+/** The ⋯ of an image tile: over the thumbnail's corner, so the name below gets the tile's full width. */
+const TILE_MENU_CLASS = "absolute right-1 top-1 size-11 rounded-full bg-surface/90 text-text shadow-card md:size-8";
 
 const MENU_ITEM = "flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-3 text-sm font-semibold outline-none md:min-h-9";
 
@@ -99,7 +103,9 @@ export function AttachmentsSection({ item, members, sync, open, onToggle, onReve
     if (res.ok) setConfirm(null);
     else setConfirm((c) => c && { ...c, busy: false, error: res.message });
   };
-  const menu = (a: Attachment) => <AttachmentMenu a={a} writable={writable} disabled={disabled} onDelete={() => setConfirm({ a, busy: false, error: null })} />;
+  const menu = (a: Attachment, className?: string) => (
+    <AttachmentMenu a={a} writable={writable} disabled={disabled} onDelete={() => setConfirm({ a, busy: false, error: null })} className={className} />
+  );
 
   return (
     <PanelSection title="Lampiran" count={count || null} open={open} onToggle={onToggle}>
@@ -124,22 +130,12 @@ export function AttachmentsSection({ item, members, sync, open, onToggle, onReve
       {images.length > 0 && (
         <ul aria-label="Gambar" className="grid grid-cols-3 gap-2 md:grid-cols-4">
           {images.map((a) => (
-            <li key={a.id} data-attachment-tile={a.id} className="flex min-w-0 flex-col gap-1">
-              <button
-                type="button"
-                onClick={() => setViewing(a.id)}
-                className="block aspect-square w-full overflow-hidden rounded-control border border-border bg-bg transition-[filter] duration-150 ease-out hover:brightness-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-              >
-                {/* Only ever the api's own JPEG thumbnail (web-notes T29); next/image would refetch it without the session. */}
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={thumbUrl(a.id)} alt={a.file_name} loading="lazy" decoding="async" draggable={false} className="size-full object-cover" />
-              </button>
-              <div className="flex min-w-0 items-center gap-1">
-                <span title={a.file_name} className="min-w-0 flex-1 truncate text-xs text-muted">
-                  {a.file_name}
-                </span>
-                {menu(a)}
-              </div>
+            <li key={a.id} data-attachment-tile={a.id} className="relative flex min-w-0 flex-col gap-1">
+              <Thumb a={a} onOpen={() => setViewing(a.id)} />
+              <span title={a.file_name} className="block truncate text-xs text-muted">
+                {a.file_name}
+              </span>
+              {menu(a, TILE_MENU_CLASS)}
             </li>
           ))}
         </ul>
@@ -153,7 +149,14 @@ export function AttachmentsSection({ item, members, sync, open, onToggle, onReve
         </ul>
       )}
 
-      {writable && <AddArea onFiles={add} dragging={dragging} />}
+      {writable &&
+        (count >= MAX_PER_ITEM ? (
+          <p data-attach-full className="text-sm text-muted">
+            Sudah 50 lampiran, batas per task. Hapus salah satu untuk menambah.
+          </p>
+        ) : (
+          <AddArea onFiles={add} dragging={dragging} />
+        ))}
 
       {viewing && (
         <AttachmentLightbox
@@ -248,13 +251,36 @@ function AddArea({ onFiles, dragging, empty = false }: { onFiles: (files: File[]
   );
 }
 
+/** A thumbnail button; a thumbnail that fails to load becomes a neutral file tile (never an empty box). */
+function Thumb({ a, onOpen }: { a: Attachment; onOpen: () => void }) {
+  const [broken, setBroken] = useState(false);
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      aria-label={broken ? a.file_name : undefined}
+      className="flex aspect-square w-full items-center justify-center overflow-hidden rounded-control border border-border bg-bg transition-[filter] duration-150 ease-out hover:brightness-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+    >
+      {broken ? (
+        <FileImage aria-hidden data-thumb-broken className="size-8 text-muted" />
+      ) : (
+        <>
+          {/* Only ever the api's own JPEG thumbnail (web-notes T29); next/image would refetch it without the session. */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={thumbUrl(a.id)} alt={a.file_name} loading="lazy" decoding="async" draggable={false} onError={() => setBroken(true)} className="size-full object-cover" />
+        </>
+      )}
+    </button>
+  );
+}
+
 function UploadRow({ u, onCancel, onRetry, onDismiss }: { u: Upload; onCancel: () => void; onRetry: () => void; onDismiss: () => void }) {
   if (u.state === "failed") {
     return (
       <li data-upload-failed role="alert" className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-control bg-danger-bg py-1 pl-3 pr-1 text-sm">
         <span className="min-w-0 flex-1">
           <span className="block truncate font-semibold text-text" title={u.file.name}>
-            {u.file.name}
+            <bdi>{u.file.name}</bdi>
           </span>
           <span className="block font-semibold text-danger">{u.error}</span>
         </span>
@@ -279,16 +305,21 @@ function UploadRow({ u, onCancel, onRetry, onDismiss }: { u: Upload; onCancel: (
     <li className="flex items-center gap-2 rounded-control border border-border py-1 pl-3 pr-1">
       <div role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={u.pct} aria-valuetext={`${u.file.name}${text}`} className="flex min-w-0 flex-1 flex-col gap-1.5 py-1">
         <span className="flex min-w-0 text-sm">
-          <span className="truncate font-semibold">{u.file.name}</span>
+          <span className="truncate font-semibold">
+            <bdi>{u.file.name}</bdi>
+          </span>
           <span className="shrink-0 whitespace-pre text-muted tabular-nums">{text}</span>
         </span>
         <span aria-hidden className="block h-1 overflow-hidden rounded-full bg-border">
           <span className="block h-full rounded-full bg-accent transition-[width] duration-150 ease-out motion-reduce:transition-none" style={{ width: `${u.pct}%` }} />
         </span>
       </div>
-      <Button variant="ghost" onClick={onCancel}>
-        Batal
-      </Button>
+      {/* At 100% the body is sent: the api may already have recorded it, so Batal would not undo anything. */}
+      {u.pct < 100 && (
+        <Button variant="ghost" onClick={onCancel}>
+          Batal
+        </Button>
+      )}
     </li>
   );
 }
@@ -321,12 +352,15 @@ function FileRow({ a, uploader, menu }: { a: Attachment; uploader: string; menu:
   );
 }
 
-function AttachmentMenu({ a, writable, disabled, onDelete }: { a: Attachment; writable: boolean; disabled: boolean; onDelete: () => void }) {
+function AttachmentMenu({ a, writable, disabled, onDelete, className }: { a: Attachment; writable: boolean; disabled: boolean; onDelete: () => void; className?: string }) {
   return (
     <Menu.Root modal={false}>
       <Menu.Trigger
         aria-label={`Aksi untuk ${a.file_name}`}
-        className="inline-flex size-11 shrink-0 items-center justify-center rounded-control text-muted transition-colors duration-150 ease-out hover:bg-bg hover:text-text md:size-8"
+        className={cn(
+          "inline-flex shrink-0 items-center justify-center transition-colors duration-150 ease-out",
+          className ?? "size-11 rounded-control text-muted hover:bg-bg hover:text-text md:size-8",
+        )}
       >
         <MoreHorizontal aria-hidden className="size-4" />
       </Menu.Trigger>
@@ -374,7 +408,10 @@ const NOTICE_MS = 8000;
  * and a close button. It goes after 8 s unless the pointer or focus is on it.
  */
 export function AttachNotice({ notice, onView, onDismiss }: { notice: AttachNoticeState | null; onView: () => void; onDismiss: () => void }) {
-  const [held, setHeld] = useState(false);
+  // Held for this notice only: once it goes (closed, or "Lihat lampiran" moved focus away), the next one starts its own 8 s.
+  const [heldFor, setHeldFor] = useState<AttachNoticeState | null>(null);
+  const held = notice !== null && heldFor === notice;
+  const setHeld = (on: boolean) => setHeldFor(on ? notice : null);
   useEffect(() => {
     if (!notice || held) return;
     const t = setTimeout(onDismiss, NOTICE_MS);
