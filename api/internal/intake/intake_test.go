@@ -689,6 +689,87 @@ func TestUnsnoozeRespectsReSnoozeAndRaces(t *testing.T) {
 	wg.Wait()
 	assert.Equal(t, 1, counts[0]+counts[1])
 	assert.Equal(t, 1, e.count(`SELECT count(*) FROM activities WHERE item_id=$1 AND kind='intake_reopened'`, d.ID))
+
+	// Re-snoozed to a later date after the job picked it (the recheck under
+	// the item lock): UnsnoozeDue changes nothing.
+	r := e.intakeItem("Tunda lagi")
+	mustVersion(t, e.post(r.ID, "snooze", `{"until":"2026-12-15"}`, ""))
+	rv := mustVersion(t, e.post(r.ID, "snooze", `{"until":"2026-12-20"}`, ""))
+	var reopened bool
+	require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		reopened, err = e.wf.UnsnoozeDue(ctx, tx, r.ID, wib.Today(now))
+		return err
+	}))
+	assert.False(t, reopened)
+	got := e.load(r.ID)
+	assert.Equal(t, "snoozed", *got.IntakeState)
+	require.NotNil(t, got.IntakeSnoozedUntil)
+	assert.Equal(t, "2026-12-20", *got.IntakeSnoozedUntil)
+	assert.Equal(t, rv.Version, got.Version)
+	assert.Zero(t, e.count(`SELECT count(*) FROM activities WHERE item_id=$1 AND kind='intake_reopened'`, r.ID))
+}
+
+// TestIntakeActionsAuthzMatrix: decline, snooze and reopen answer alike for
+// every caller: 401 without a session, 404 item_not_found for an item of a
+// private project the caller is not in (and for an unknown or malformed id),
+// 200 for any user on a public project, 409 not_in_intake for a board item.
+// The body is validated before the item is read, so a bad body is 422 on a
+// hidden item too: the answer does not depend on the item, nothing leaks.
+func TestIntakeActionsAuthzMatrix(t *testing.T) {
+	e := newEnv(t, "BIL")
+	until := `{"until":"` + wib.Today(time.Now()).AddDate(0, 0, 3).Format(time.DateOnly) + `"}`
+	priv := e.project(e.c, "RHS", true)
+	e.user("m@x.test", "Mira", "member")
+	mc := e.login("m@x.test")
+	privItem := func(declined bool) items.DTO {
+		d := e.createIn(priv, `{"title":"Rahasia","intake":true}`)
+		if declined {
+			mustVersion(t, e.post(d.ID, "decline", `{}`, ""))
+		}
+		return e.load(d.ID)
+	}
+	pubItem := func(declined bool) items.DTO {
+		d := e.intakeItem("Publik " + uuid.NewString()[:8])
+		if declined {
+			mustVersion(t, e.post(d.ID, "decline", `{}`, ""))
+		}
+		return e.load(d.ID)
+	}
+	for _, v := range []struct {
+		verb, body, badBody string
+		declined            bool // the action needs a declined request
+	}{
+		{"decline", `{"notify_requester":false}`, `{"reason":"` + strings.Repeat("x", intake.MaxReasonRunes+1) + `"}`, false},
+		{"snooze", until, `{"until":"bukan"}`, false},
+		{"reopen", ``, ``, true},
+	} {
+		t.Run(v.verb, func(t *testing.T) {
+			path := func(id string) string { return "/api/items/" + id + "/intake/" + v.verb }
+			pub, hidden := pubItem(v.declined), privItem(v.declined)
+
+			assert.Equal(t, 401, e.do("POST", path(pub.ID.String()), v.body, nil).Code)
+			for _, id := range []string{hidden.ID.String(), uuid.NewString(), "bukan-uuid"} {
+				rec := e.do("POST", path(id), v.body, mc)
+				require.Equal(t, 404, rec.Code, "%s: %s", id, rec.Body.String())
+				assert.Equal(t, "item_not_found", errOf(t, rec).Code)
+			}
+			assert.Equal(t, hidden.Version, e.load(hidden.ID).Version, "the hidden request is untouched")
+			if v.badBody != "" {
+				for _, id := range []uuid.UUID{hidden.ID, pub.ID} {
+					assert.Equal(t, 422, e.do("POST", path(id.String()), v.badBody, mc).Code, "bad body before the item lookup")
+				}
+			}
+			board := e.create("Papan " + v.verb)
+			rec := e.do("POST", path(board.ID.String()), v.body, mc)
+			require.Equal(t, 409, rec.Code, rec.Body.String())
+			assert.Equal(t, apiErr{"not_in_intake", msgNotInIntake}, errOf(t, rec))
+
+			rec = e.do("POST", path(pub.ID.String()), v.body, mc)
+			require.Equal(t, 200, rec.Code, rec.Body.String())
+			assert.Greater(t, mustVersion(t, rec).Version, pub.Version)
+		})
+	}
 }
 
 func TestDeclinedListPages(t *testing.T) {
