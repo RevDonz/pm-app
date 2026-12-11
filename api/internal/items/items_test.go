@@ -1586,6 +1586,7 @@ func TestSnapshotItemKeySet(t *testing.T) {
 		var id struct{ ID uuid.UUID }
 		require.NoError(t, json.Unmarshal(raw, &id))
 		requireKeyTypes(t, raw, want[id.ID], "snapshot "+id.ID.String())
+		assert.Equal(t, id.ID == plain.ID, *decodeFull(t, raw).HasDescription, "snapshot has_description "+id.ID.String())
 	}
 	for id, keys := range want {
 		r := e.do("GET", "/api/items/"+id.String(), "", c)
@@ -1594,6 +1595,7 @@ func TestSnapshotItemKeySet(t *testing.T) {
 			Item json.RawMessage `json:"item"`
 		}
 		require.NoError(t, json.Unmarshal(r.Body.Bytes(), &d))
+		assert.Equal(t, id == plain.ID, *decodeFull(t, d.Item).HasDescription, "detail has_description "+id.String())
 		requireKeyTypes(t, d.Item, with(keys, "description", map[bool]string{true: "object", false: "null"}[id == plain.ID]), "detail "+id.String())
 	}
 

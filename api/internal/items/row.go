@@ -14,8 +14,10 @@ import (
 
 // Row is the lean work_items row: every column the snapshot and the workflow
 // need, without the description doc (HasDescription and DescriptionRev stand
-// in for it). Later tasks append their columns here and to the three
-// converters below.
+// in for it). Later tasks append their columns here AND to every lean query
+// (GetItem, ListProjectItems, LockItemLean), which must select exactly these
+// columns in this order; the converters below are struct conversions, so a
+// mismatch is a compile error.
 type Row struct {
 	ID             uuid.UUID
 	ProjectID      uuid.UUID
@@ -41,38 +43,11 @@ type Row struct {
 	UpdatedAt      pgtype.Timestamptz
 }
 
-func rowFromGet(r dbq.GetItemRow) Row {
-	return Row{
-		ID: r.ID, ProjectID: r.ProjectID, Number: r.Number, Type: r.Type, Title: r.Title,
-		HasDescription: r.HasDescription, DescriptionRev: r.DescriptionRev, StatusID: r.StatusID,
-		Priority: r.Priority, SortKey: r.SortKey, DueDate: r.DueDate, CreatedBy: r.CreatedBy,
-		RequesterName: r.RequesterName, RequesterEmail: r.RequesterEmail, CompletionNote: r.CompletionNote,
-		BugSeverity: r.BugSeverity, BugAppVersion: r.BugAppVersion, BugEnvironment: r.BugEnvironment,
-		BugSteps: r.BugSteps, Version: r.Version, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-	}
-}
-
-func rowFromList(r dbq.ListProjectItemsRow) Row {
-	return Row{
-		ID: r.ID, ProjectID: r.ProjectID, Number: r.Number, Type: r.Type, Title: r.Title,
-		HasDescription: r.HasDescription, DescriptionRev: r.DescriptionRev, StatusID: r.StatusID,
-		Priority: r.Priority, SortKey: r.SortKey, DueDate: r.DueDate, CreatedBy: r.CreatedBy,
-		RequesterName: r.RequesterName, RequesterEmail: r.RequesterEmail, CompletionNote: r.CompletionNote,
-		BugSeverity: r.BugSeverity, BugAppVersion: r.BugAppVersion, BugEnvironment: r.BugEnvironment,
-		BugSteps: r.BugSteps, Version: r.Version, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-	}
-}
-
-func rowFromLockLean(r dbq.LockItemLeanRow) Row {
-	return Row{
-		ID: r.ID, ProjectID: r.ProjectID, Number: r.Number, Type: r.Type, Title: r.Title,
-		HasDescription: r.HasDescription, DescriptionRev: r.DescriptionRev, StatusID: r.StatusID,
-		Priority: r.Priority, SortKey: r.SortKey, DueDate: r.DueDate, CreatedBy: r.CreatedBy,
-		RequesterName: r.RequesterName, RequesterEmail: r.RequesterEmail, CompletionNote: r.CompletionNote,
-		BugSeverity: r.BugSeverity, BugAppVersion: r.BugAppVersion, BugEnvironment: r.BugEnvironment,
-		BugSteps: r.BugSteps, Version: r.Version, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-	}
-}
+// The converters use Go struct conversion (tags ignored): a column added to
+// Row but missing from one lean query, or the reverse, fails to compile.
+func rowFromGet(r dbq.GetItemRow) Row           { return Row(r) }
+func rowFromList(r dbq.ListProjectItemsRow) Row { return Row(r) }
+func rowFromLockLean(r dbq.LockItemLeanRow) Row { return Row(r) }
 
 // LockLean locks the item row (FOR UPDATE) and returns it without the
 // description doc. ErrNotFound when the item does not exist or is deleted.
