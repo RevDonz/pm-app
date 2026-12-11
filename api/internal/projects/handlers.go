@@ -366,7 +366,7 @@ func (h *Handlers) createLabel(w http.ResponseWriter, r *http.Request) {
 	}
 	name, e := normalizeLabelName(rawName)
 	if e == nil {
-		e = validColor(color)
+		e = ValidColor(color)
 	}
 	var out Label
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
@@ -440,7 +440,7 @@ func (h *Handlers) patchLabel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if verr == nil && req.Color != nil {
-		verr = validColor(*req.Color)
+		verr = ValidColor(*req.Color)
 	}
 	var out Label
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {

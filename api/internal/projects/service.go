@@ -116,7 +116,9 @@ func normalizeLabelName(s string) (string, *httpx.Error) {
 	return n, nil
 }
 
-func validColor(s string) *httpx.Error {
+// ValidColor checks a label or status color (the ColorPicker palette is
+// #rrggbb): nil when valid, else 422 invalid_color.
+func ValidColor(s string) *httpx.Error {
 	if !colorRe.MatchString(s) {
 		return apiErr(http.StatusUnprocessableEntity, "invalid_color", "Warna harus berformat #rrggbb")
 	}
@@ -149,7 +151,12 @@ func IsOpenCategory(category string) bool {
 	return false
 }
 
-// StatusByCategory returns the lowest-position status of the project in category.
+// StatusByCategory returns the lowest-position status of the project in
+// category (ties by id): lowest position = the first status. It is the "first
+// status" rule of the workflow redirects (a rejected requester round goes to
+// the first started/unstarted status, Done with a requester to the first
+// Menunggu Konfirmasi), so it stays valid when admins add, rename, reorder or
+// delete statuses (spec §5.1). Callers run it under the project lock.
 func StatusByCategory(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, category string) (dbq.Status, error) {
 	r, err := q.StatusByCategory(ctx, dbq.StatusByCategoryParams{ProjectID: projectID, Category: category})
 	if err != nil {
