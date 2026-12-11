@@ -17,6 +17,7 @@ import (
 	"pmapp/internal/attachments"
 	"pmapp/internal/auth"
 	"pmapp/internal/comments"
+	"pmapp/internal/cycles"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
@@ -53,7 +54,7 @@ type Deps struct {
 	ItemHooks           items.Hooks          // nil funcs are skipped; main wires notify. A nil OnRequesterEmailChanged gets Workflow's hook.
 	Workflow            *workflow.Service    // nil: built from Mail, BaseURL and Dispatcher; main passes its single instance
 	Notify              *notify.Service      // nil: built from Mail, BaseURL and Hub; main passes its single instance
-	Now                 func() time.Time     // nil: time.Now; tests set the clock the snooze date is validated against
+	Now                 func() time.Time     // nil: time.Now; tests set the clock the snooze date and the ended-cycle rule read
 	// Store keeps attachment blobs (UPLOAD_DIR). nil (a nil interface, not a
 	// typed nil) disables attachments: uploads answer 503 uploads_disabled.
 	Store storage.Store
@@ -75,7 +76,8 @@ func New(deps Deps) http.Handler {
 	}
 	membersH := members.NewHandlers(deps.Pool, sessions, renderer, deps.Disconnector, deps.BaseURL, deps.TrustedProxies)
 	projectsH := projects.NewHandlers(deps.Pool, sessions, deps.Dispatcher, deps.Broadcaster).
-		WithLoaders(projects.Loaders{Items: items.LoadProjectAny, Intake: items.LoadProjectIntakeAny, Relations: relations.LoadProjectAny, Modules: modules.LoadProjectAny})
+		WithLoaders(projects.Loaders{Items: items.LoadProjectAny, Intake: items.LoadProjectIntakeAny, Relations: relations.LoadProjectAny,
+			Cycles: cycles.LoadProjectAny, Modules: modules.LoadProjectAny})
 	notifySvc := deps.Notify
 	if notifySvc == nil {
 		var pub notify.UserPublisher // stays a nil interface without a hub
@@ -112,8 +114,11 @@ func New(deps Deps) http.Handler {
 	archiveH := archive.NewHandlers(deps.Pool, sessions, deps.Dispatcher)
 	workflowH := workflow.NewHandlers(deps.Pool, sessions, wf)
 	intakeH := intake.NewHandlers(deps.Pool, sessions, wf, commentsSvc, deps.Dispatcher)
+	cyclesH := cycles.NewHandlers(deps.Pool, sessions, deps.Dispatcher)
 	if deps.Now != nil {
 		intakeH.WithClock(deps.Now)
+		itemsH.WithClock(deps.Now)
+		cyclesH.WithClock(deps.Now)
 	}
 	attachmentsH := attachments.NewHandlers(deps.Pool, sessions, deps.Store, deps.Dispatcher)
 	requesterH := requester.NewHandlers(deps.Pool, requester.NewService(wf, notifySvc, renderer.AppName()), deps.Dispatcher, deps.TrustedProxies)
@@ -141,6 +146,7 @@ func New(deps Deps) http.Handler {
 		search.NewHandlers(deps.Pool, sessions).Mount(r)
 		statuses.NewHandlers(deps.Pool, sessions, wf, deps.Dispatcher).Mount(r)
 		relations.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
+		cyclesH.Mount(r)
 		modules.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		attachmentsH.Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)

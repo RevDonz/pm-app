@@ -65,6 +65,19 @@ type Confirmation struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
+type Cycle struct {
+	ID        uuid.UUID          `json:"id"`
+	ProjectID uuid.UUID          `json:"project_id"`
+	Name      string             `json:"name"`
+	Goal      *string            `json:"goal"`
+	StartDate pgtype.Date        `json:"start_date"`
+	EndDate   pgtype.Date        `json:"end_date"`
+	CreatedBy uuid.UUID          `json:"created_by"`
+	Version   int64              `json:"version"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
 type DeletedAttachment struct {
 	StorageKey string             `json:"storage_key"`
 	ThumbKey   *string            `json:"thumb_key"`
@@ -108,6 +121,18 @@ type ItemRelation struct {
 	Kind       string             `json:"kind"`
 	CreatedBy  uuid.UUID          `json:"created_by"`
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+}
+
+type ItemScopeHistory struct {
+	ID             uuid.UUID          `json:"id"`
+	ProjectID      uuid.UUID          `json:"project_id"`
+	ItemID         uuid.UUID          `json:"item_id"`
+	CycleID        *uuid.UUID         `json:"cycle_id"`
+	EstimatePoints *int16             `json:"estimate_points"`
+	Removed        bool               `json:"removed"`
+	ActorUserID    *uuid.UUID         `json:"actor_user_id"`
+	Source         string             `json:"source"`
+	At             pgtype.Timestamptz `json:"at"`
 }
 
 type ItemStatusHistory struct {
@@ -271,6 +296,7 @@ type WorkItem struct {
 	UnarchivedAt       pgtype.Timestamptz `json:"unarchived_at"`
 	IntakeState        *string            `json:"intake_state"`
 	IntakeSnoozedUntil pgtype.Date        `json:"intake_snoozed_until"`
+	CycleID            *uuid.UUID         `json:"cycle_id"`
 	SearchVec          interface{}        `json:"search_vec"`
 }
 

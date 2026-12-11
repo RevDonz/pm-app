@@ -11,7 +11,7 @@ SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
        archived_at, unarchived_at, intake_state, intake_snoozed_until,
-       start_date, estimate_points, parent_id
+       start_date, estimate_points, parent_id, cycle_id
 FROM work_items
 WHERE project_id = $1 AND deleted_at IS NULL AND intake_state IN ('pending', 'snoozed')
 ORDER BY created_at DESC, id;
@@ -20,9 +20,12 @@ ORDER BY created_at DESC, id;
 -- Accept puts the request on the board. The version is not bumped here:
 -- workflow.AcceptIntake bumps it exactly once (through the status move, or
 -- BumpItemVersion when the status stays). The guard makes a misuse change
--- nothing (0 rows) instead of accepting twice.
-UPDATE work_items SET intake_state = 'accepted', intake_snoozed_until = NULL, updated_at = now()
-WHERE id = $1 AND deleted_at IS NULL AND intake_state IN ('pending', 'snoozed');
+-- nothing (0 rows) instead of accepting twice. cycle_id is the cycle chosen
+-- in the accept dialog (validated by the caller) or NULL: a request is never
+-- in a cycle before it is accepted.
+UPDATE work_items SET intake_state = 'accepted', intake_snoozed_until = NULL,
+    cycle_id = sqlc.narg(cycle_id)::uuid, updated_at = now()
+WHERE id = sqlc.arg(id) AND deleted_at IS NULL AND intake_state IN ('pending', 'snoozed');
 
 -- name: SetIntakeDeclined :execrows
 -- Decline keeps the request off the board for good (until reopened). The
@@ -53,7 +56,7 @@ SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
        archived_at, unarchived_at, intake_state, intake_snoozed_until,
-       start_date, estimate_points, parent_id
+       start_date, estimate_points, parent_id, cycle_id
 FROM work_items
 WHERE project_id = sqlc.arg(project_id) AND deleted_at IS NULL AND intake_state = 'declined'
   AND (sqlc.narg(cursor_at)::timestamptz IS NULL

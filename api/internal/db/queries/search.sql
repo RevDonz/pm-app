@@ -8,6 +8,6 @@ SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
        archived_at, unarchived_at, intake_state, intake_snoozed_until,
-       start_date, estimate_points, parent_id
+       start_date, estimate_points, parent_id, cycle_id
 FROM work_items
 WHERE id = ANY(sqlc.arg(ids)::uuid[]) AND deleted_at IS NULL;

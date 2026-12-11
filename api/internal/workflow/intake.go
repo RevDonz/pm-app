@@ -32,6 +32,13 @@ func ErrNotInIntake() *httpx.Error {
 type AcceptInput struct {
 	ItemID, StatusID uuid.UUID
 	AssignToMe       bool // add Actor as an assignee (and follower)
+	// CycleID puts the accepted task in a cycle of its project (spec §5.5,
+	// §5.7); nil leaves it in none (a request is never in a cycle).
+	CycleID *uuid.UUID
+	// Today is the WIB date (wib.Today) the ended-cycle rule reads: a cycle
+	// that ended before it is refused (ruling F31). Required with CycleID: a
+	// zero Today is an internal error, never "no cycle has ended".
+	Today            time.Time
 	Actor            items.Actor
 	ClientMutationID string
 }
@@ -44,7 +51,9 @@ type AcceptInput struct {
 //
 // Rules: the request must be pending or snoozed, else 409 not_in_intake; the
 // target must be a status of the project with an open category (backlog,
-// unstarted, started, review), else 422 invalid_status.
+// unstarted, started, review), else 422 invalid_status; CycleID, when set,
+// must be a cycle of the project that has not ended on Today, else 422
+// invalid_cycle.
 //
 // The status changes through the same transition as a member move (history
 // source move, status_changed activity and notifications) with its event
@@ -52,7 +61,8 @@ type AcceptInput struct {
 // version is bumped exactly once either way (spec §5.0.5: always, so the
 // client's deletedItems tombstone never holds the item back), intake_state
 // becomes accepted (the snooze date is cleared), the activity
-// intake_accepted is logged, and exactly one event is emitted:
+// intake_accepted is logged, cycle_id is set with a scope row (source
+// intake_accept) when CycleID is given, and exactly one event is emitted:
 // EmitItemChange with the real intake before, which routes to item.created
 // with the new version.
 func (s *Service) AcceptIntake(ctx context.Context, tx pgx.Tx, in AcceptInput) (version int64, err error) {
@@ -70,6 +80,14 @@ func (s *Service) AcceptIntake(ctx context.Context, tx pgx.Tx, in AcceptInput) (
 	}
 	if err != nil {
 		return 0, fmt.Errorf("workflow: target status: %w", err)
+	}
+	if in.CycleID != nil {
+		if in.Today.IsZero() {
+			return 0, errors.New("workflow: accept into a cycle without Today")
+		}
+		if err := items.CheckCycle(ctx, q, cur.ProjectID, *in.CycleID, in.Today); err != nil {
+			return 0, err
+		}
 	}
 	from, err := q.GetStatus(ctx, cur.StatusID)
 	if err != nil {
@@ -98,10 +116,18 @@ func (s *Service) AcceptIntake(ctx context.Context, tx pgx.Tx, in AcceptInput) (
 			return 0, fmt.Errorf("workflow: bump version: %w", err)
 		}
 	}
-	if n, err := q.SetIntakeAccepted(ctx, cur.ID); err != nil {
+	if n, err := q.SetIntakeAccepted(ctx, dbq.SetIntakeAcceptedParams{ID: cur.ID, CycleID: in.CycleID}); err != nil {
 		return 0, fmt.Errorf("workflow: accept intake: %w", err)
 	} else if n != 1 { // cannot happen: the row is locked and was in the queue
 		return 0, fmt.Errorf("workflow: intake request %s left the queue under its lock", cur.ID)
+	}
+	if in.CycleID != nil {
+		if err := items.RecordScope(ctx, tx, items.ScopeChange{
+			ProjectID: cur.ProjectID, ItemID: cur.ID, CycleID: in.CycleID, EstimatePoints: cur.EstimatePoints,
+			ActorUserID: in.Actor.UserID, Source: items.ScopeIntakeAccept,
+		}); err != nil {
+			return 0, err
+		}
 	}
 
 	label := in.Actor.Label

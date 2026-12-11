@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -17,6 +18,7 @@ import (
 	"pmapp/internal/httpx"
 	"pmapp/internal/mutation"
 	"pmapp/internal/projects"
+	"pmapp/internal/wib"
 )
 
 // Handlers serves the item endpoints.
@@ -26,7 +28,18 @@ type Handlers struct {
 	hooks    Hooks
 	mut      *mutation.Runner
 	comments func(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) ([]any, error) // nil: no comments
+	now      func() time.Time                                                           // "today" (WIB) for the ended-cycle rule
 }
+
+// WithClock replaces the clock the ended-cycle rule reads (tests). It
+// returns h.
+func (h *Handlers) WithClock(now func() time.Time) *Handlers {
+	h.now = now
+	return h
+}
+
+// today is the WIB date now.
+func (h *Handlers) today() time.Time { return wib.Today(h.now()) }
 
 // WithCommentLoader sets how GET /items/{id} loads the item's comments (the
 // comments package imports items, so it is injected). It returns h.
@@ -40,7 +53,7 @@ func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, d *events.Dispatch
 	if d != nil {
 		notify = d.Notify
 	}
-	return &Handlers{pool: pool, sessions: sessions, hooks: hooks,
+	return &Handlers{pool: pool, sessions: sessions, hooks: hooks, now: time.Now,
 		mut: mutation.NewRunner(pool, notify, "items").WithErrorMapper(versionConflictBody)}
 }
 
@@ -115,6 +128,10 @@ type createReq struct {
 	StartDate      *string    `json:"start_date"`
 	EstimatePoints *int       `json:"estimate_points"`
 	ParentID       *uuid.UUID `json:"parent_id"`
+	// CycleID (spec §5.7): absent means "inherit the parent's cycle" when
+	// parent_id is set (Ruling B3) and none otherwise; an explicit null
+	// means none. Refused for an intake request (409 item_in_intake).
+	CycleID Opt[uuid.UUID] `json:"cycle_id"`
 }
 
 func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
@@ -278,15 +295,37 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 				return unprocessable("invalid_module", MsgInvalidModule)
 			}
 		}
-		if in.ParentID != nil {
-			if _, err := checkParent(ctx, q, uuid.Nil, pid, in.Intake, *in.ParentID); err != nil {
+		if req.CycleID.Val != nil {
+			if in.Intake {
+				return ErrItemInIntake()
+			}
+			if err := CheckCycle(ctx, q, pid, *req.CycleID.Val, h.today()); err != nil {
 				return err
 			}
-			// Ruling B3 seam (T16, cycles): a sub-task inherits its parent's
-			// cycle_id here, at creation only, when the request names no
-			// cycle (the sub-task quick-add). checkParent returns the
-			// parent's lean row; T16 adds CycleID to items.Row and copies it
-			// into InsertInput. Modules are never inherited.
+			in.CycleID = req.CycleID.Val
+		}
+		if in.ParentID != nil {
+			parent, err := checkParent(ctx, q, uuid.Nil, pid, in.Intake, *in.ParentID)
+			if err != nil {
+				return err
+			}
+			// Ruling B3: a sub-task inherits its parent's cycle at creation
+			// only, when the request has no cycle_id key (the sub-task
+			// quick-add); an explicit null keeps it out of any cycle. Later
+			// the two are independent. Modules are never inherited. The
+			// parent is never an intake request (checkParent), and its
+			// cycle is of this project. A parent's cycle that has ended is
+			// not passed on (ruling F31: nothing is added to an ended
+			// cycle); the sub-task is then created in no cycle.
+			if !req.CycleID.Set && parent.CycleID != nil {
+				open, err := CycleOpen(ctx, q, pid, *parent.CycleID, h.today())
+				if err != nil {
+					return err
+				}
+				if open {
+					in.CycleID = parent.CycleID
+				}
+			}
 		}
 		// The event is emitted after the hooks so it carries what they changed.
 		in.SkipEvent = true
@@ -445,6 +484,16 @@ func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
 		ver, err := q.SoftDeleteItem(ctx, itemID)
 		if err != nil {
 			return err
+		}
+		// The burndown counts it out of its cycle from now on (removed).
+		// cycle_id stays on the row: the history keeps where it was.
+		if before.CycleID != nil {
+			if err := RecordScope(ctx, tx, ScopeChange{
+				ProjectID: before.ProjectID, ItemID: itemID, CycleID: before.CycleID, EstimatePoints: before.EstimatePoints,
+				Removed: true, ActorUserID: &user.ID, Source: ScopeItemDelete,
+			}); err != nil {
+				return err
+			}
 		}
 		// A deleted item must not be confirmable, auto-closed or emailed.
 		if err := q.RevokeRequesterLinks(ctx, itemID); err != nil {

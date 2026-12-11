@@ -102,10 +102,11 @@ type versionResp struct {
 type acceptReq struct {
 	StatusID   *uuid.UUID `json:"status_id"`
 	AssignToMe bool       `json:"assign_to_me"`
+	CycleID    *uuid.UUID `json:"cycle_id"` // optional: the cycle the task joins
 }
 
 // accept serves POST /api/items/{id}/intake/accept {"status_id",
-// "assign_to_me"}: workflow.AcceptIntake for the session user. A hidden or
+// "assign_to_me", "cycle_id"}: workflow.AcceptIntake for the session user. A hidden or
 // unknown item is 404 item_not_found, the same answer either way.
 func (h *Handlers) accept(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
@@ -134,7 +135,8 @@ func (h *Handlers) accept(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		ver, err := h.wf.AcceptIntake(ctx, tx, workflow.AcceptInput{
-			ItemID: itemID, StatusID: *req.StatusID, AssignToMe: req.AssignToMe,
+			ItemID: itemID, StatusID: *req.StatusID, AssignToMe: req.AssignToMe, CycleID: req.CycleID,
+			Today:            wib.Today(h.now()),
 			Actor:            items.Actor{UserID: &user.ID, Label: user.Name, Kind: "member"},
 			ClientMutationID: cmid,
 		})
