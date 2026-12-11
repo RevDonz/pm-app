@@ -30,10 +30,10 @@ export function IntakeSkeleton({ label = "Memuat permintaan…" }: { label?: str
       {[68, 52, 60, 44, 56].map((w, i) => (
         <div key={i} aria-hidden data-skeleton-row className="flex flex-col gap-2 border-b border-border px-4 py-3 last:border-b-0">
           <div className="flex items-center gap-2">
-            <span className="h-4 w-14 rounded bg-border motion-safe:animate-pulse" />
-            <span className="h-4 rounded bg-border motion-safe:animate-pulse" style={{ width: `${w}%` }} />
+            <span className="h-4 w-14 rounded bg-muted/20 motion-safe:animate-pulse" />
+            <span className="h-4 rounded bg-muted/20 motion-safe:animate-pulse" style={{ width: `${w}%` }} />
           </div>
-          <span className="h-3 w-40 rounded bg-border motion-safe:animate-pulse" />
+          <span className="h-3 w-40 rounded bg-muted/20 motion-safe:animate-pulse" />
         </div>
       ))}
     </div>

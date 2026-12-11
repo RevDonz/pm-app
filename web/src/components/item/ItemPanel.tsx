@@ -24,6 +24,7 @@ import type { Activity as ActivityRow, Item } from "@/lib/types";
 import { useUser } from "@/lib/user-context";
 import { Button } from "@/components/ui/Button";
 import { Chip } from "@/components/ui/Chip";
+import { cn } from "@/components/ui/cn";
 import { Dialog } from "@/components/ui/Dialog";
 import { useRecovered, useSysMessage } from "@/components/shell/SystemBar";
 import { BlockedChip } from "@/components/board/MetaChips";
@@ -517,7 +518,12 @@ function PanelBody({
     // Phone: the system bar covers the bottom of this full-screen sheet; keep the last rows scrollable past it.
     <div
       ref={bodyRef}
-      className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4 max-md:pb-[calc(1rem+var(--sysbar-h,0px))] md:p-6 md:pr-14"
+      className={cn(
+        "flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4 max-md:pb-[calc(1rem+var(--sysbar-h,0px))] md:p-6",
+        // The close button sits over the top-right corner: in the split view the action bar on top keeps clear of it,
+        // so the fields use the full width; otherwise (the sheet, or no bar) the body keeps clear of it.
+        !(intakeBar?.placement === "top" && intakeBar.node) && "md:pr-14",
+      )}
       aria-busy={resyncing || undefined}
       {...paste.panelProps}
     >

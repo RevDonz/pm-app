@@ -266,7 +266,7 @@ test("snooze 'Besok' moves it to Ditunda; Buka lagi brings a declined request ba
   await expect(tab(a, /^Ditunda \(0\)$/)).toBeVisible();
   await expect(a.getByRole("search", { name: "Filter permintaan" }).getByTestId("filter-count")).toHaveText("Menampilkan 1 dari 1 permintaan");
   await row(a, first.key).getByRole("link").click();
-  await bar(a, first.key).getByRole("button", { name: `Tandai duplikat atau tunda ${first.key}` }).click();
+  await bar(a, first.key).getByRole("button", { name: `Lainnya: tandai duplikat atau tunda ${first.key}` }).click();
   await a.getByRole("menuitem", { name: "Tunda" }).click();
   const besok = wibDate(1);
   await a.getByRole("menuitem", { name: new RegExp(`^Besok\\s*${weekdayDayMonth(besok)}$`) }).click();
@@ -324,6 +324,22 @@ test("1440px split view is non-modal; 1024px opens a sheet with the sticky bar",
   await expect(sheet).toHaveCount(0);
   await row(a, one.key).getByRole("link").click();
   await expect(a.getByRole("dialog").locator('[data-intake-bar="bottom"]')).toBeVisible();
+});
+
+// UI final I2: at ≥ 1280 px an empty Intake has no split, so "Semua permintaan sudah disaring." uses the full width.
+test("1440px: the empty state spans the full width (no empty right column); a request brings the split back", async ({ a, project }) => {
+  await a.setViewportSize({ width: 1440, height: 900 });
+  await a.goto(`/p/${project.key}/intake`);
+  await live(a);
+  const empty = a.getByText("Semua permintaan sudah disaring.");
+  await expect(empty).toBeVisible();
+  const tabs = (await a.getByRole("tablist", { name: "Keadaan permintaan" }).boundingBox())!;
+  expect((await empty.boundingBox())!.width).toBeGreaterThan(tabs.width - 2);
+
+  const req = await record(a.request, project, "Muncul lalu split");
+  await expect(row(a, req.key)).toBeVisible();
+  await expect(a.getByText(/^Pilih permintaan untuk melihat detail/)).toBeVisible();
+  expect((await a.getByRole("tabpanel").boundingBox())!.width).toBeLessThan(tabs.width / 2);
 });
 
 // Spec §5.11 (Task 37): N on this page focuses the request quick add.
