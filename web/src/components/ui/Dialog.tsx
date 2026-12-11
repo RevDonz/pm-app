@@ -29,7 +29,7 @@ export interface DialogProps {
  * dialogs) is not a click "outside": it must not close a panel or raise its
  * unsaved-draft prompt.
  */
-function keepOpenForSystemBar(event: Event) {
+export function keepOpenForSystemBar(event: Event) {
   if (event.target instanceof Element && event.target.closest("[data-sysbar]")) event.preventDefault();
 }
 

@@ -100,3 +100,20 @@ test("pastedFile names a screenshot by the moment it was pasted; a real name sta
   const named = new File(["x"], "struk.png", { type: "image/png" });
   expect(pastedFile(named)).toBe(named);
 });
+
+test("the 50 pre-check counts only uploads that started: 49 held + [valid, too big] → the valid one uploads", () => {
+  const qc = new QueryClient();
+  qc.setQueryData(attachmentsQueryKey("it-1"), Array.from({ length: 49 }, (_, i) => ({ id: `a${i}` })));
+  const big = new File(["x"], "video.mp4");
+  Object.defineProperty(big, "size", { value: MAX_FILE_BYTES + 1 });
+  startUploads(qc, "it-1", [new File(["x"], "valid.png", { type: "image/png" }), big]);
+  expect(xhrs.map((x) => x.headers["X-File-Name"])).toEqual(["valid.png"]);
+});
+
+test("60 files on an empty task: the first 50 upload, the last 10 are refused", () => {
+  const qc = new QueryClient();
+  qc.setQueryData(attachmentsQueryKey("it-1"), []);
+  const files = Array.from({ length: 60 }, (_, i) => new File(["x"], `f${i + 1}.pdf`, { type: "application/pdf" }));
+  startUploads(qc, "it-1", files);
+  expect(xhrs.map((x) => x.headers["X-File-Name"])).toEqual(files.slice(0, 50).map((f) => f.name));
+});

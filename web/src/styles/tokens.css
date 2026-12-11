@@ -31,6 +31,7 @@
   --warning-bg: #fff4d6;
   --toast: #2a2c3d;
   --toast-border: #1f2140;
+  --lightbox: #0e0f16; /* the image viewer's stage, dark in both themes */
   --shadow-card-raw: 0 1px 2px rgb(31 33 64 / 0.05), 0 4px 12px rgb(31 33 64 / 0.06);
   --overlay: rgb(31 33 64 / 0.4);
 }
@@ -61,6 +62,7 @@
   --warning-bg: #33280b;
   --toast: #2a2c3d;
   --toast-border: #44475f; /* toast surface "dengan border" on the dark background */
+  --lightbox: #0e0f16;
   --shadow-card-raw: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 12px rgb(0 0 0 / 0.25);
   --overlay: rgb(0 0 0 / 0.6);
 }
@@ -90,6 +92,7 @@
   --color-warning-bg: var(--warning-bg);
   --color-toast: var(--toast);
   --color-toast-border: var(--toast-border);
+  --color-lightbox: var(--lightbox);
   --color-overlay: var(--overlay);
   --shadow-card: var(--shadow-card-raw);
   --font-sans: var(--font-jakarta), ui-sans-serif, system-ui, sans-serif;

@@ -68,12 +68,25 @@ export async function fetchAttachments(itemId: string, signal?: AbortSignal): Pr
   return d.attachments ?? [];
 }
 
+/**
+ * A request for the list still in flight may have been answered before this
+ * change: its answer would overwrite the change. Ask again (the in-flight
+ * request is cancelled).
+ */
+function refetchIfFetching(qc: QueryClient, itemId: string): void {
+  const queryKey = attachmentsQueryKey(itemId);
+  // cancelQueries first: invalidate alone joins a first fetch (no data yet) instead of replacing it.
+  if (qc.isFetching({ queryKey }) > 0) void qc.cancelQueries({ queryKey }).then(() => qc.invalidateQueries({ queryKey }));
+}
+
 function putInCache(qc: QueryClient, a: Attachment): void {
   qc.setQueryData<Attachment[]>(attachmentsQueryKey(a.item_id), (old) => (old && !old.some((x) => x.id === a.id) ? sortAttachments([...old, a]) : old));
+  refetchIfFetching(qc, a.item_id);
 }
 
 function dropFromCache(qc: QueryClient, itemId: string, id: string): void {
   qc.setQueryData<Attachment[]>(attachmentsQueryKey(itemId), (old) => (old && old.some((x) => x.id === id) ? old.filter((x) => x.id !== id) : old));
+  refetchIfFetching(qc, itemId);
 }
 
 const noRetry = (err: unknown) => err instanceof ApiError && (err.status === 404 || err.code === "uploads_disabled");
@@ -251,7 +264,8 @@ function run(qc: QueryClient, id: string) {
     return;
   }
   const held = qc.getQueryData<Attachment[]>(attachmentsQueryKey(u.itemId))?.length ?? 0;
-  const busy = uploads.filter((x) => x.itemId === u.itemId && x.state === "uploading" && x.id !== id).length;
+  // Only requests that started: siblings of the same pick that have not run yet (or fail the size check) do not count.
+  const busy = uploads.filter((x) => x.itemId === u.itemId && x.ctl !== null && x.id !== id).length;
   if (held + busy >= MAX_PER_ITEM) {
     patchUpload(id, { state: "failed", error: TOO_MANY, retryable: true, ctl: null });
     return;

@@ -258,3 +258,16 @@ test("a new upload unfolds a folded section (phones start folded)", async () => 
   expect(head.getAttribute("aria-expanded")).toBe("true");
   expect(host.querySelector('[role="progressbar"]')).not.toBeNull();
 });
+
+test("an event that lands while the list is being fetched is not lost when the (older) answer arrives", async () => {
+  let release!: (r: Response) => void;
+  fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (release = r)));
+  await render(item({ attachment_count: 1 }));
+  const e = { seq: 2, type: "attachment.created", entity_id: null, version: 1, client_mutation_id: null, actor_user_id: "u2", payload: { attachment: att("a9", { file_name: "baru.png" }), attachment_count: 2 } };
+  list = [att("a1"), att("a9", { file_name: "baru.png" })]; // the server's state after the event
+  act(() => sync.onEvent(e));
+  // The first answer was read before the upload committed.
+  await act(async () => release(new Response(JSON.stringify({ attachments: [att("a1")] }), { status: 200, headers: { "Content-Type": "application/json" } })));
+  await settle();
+  expect([...section()!.querySelectorAll("img")].map((i) => i.getAttribute("alt"))).toEqual(["a1.png", "baru.png"]);
+});
