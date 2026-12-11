@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -719,4 +720,115 @@ func TestLookupVisibilityMatrix(t *testing.T) {
 			}
 		}
 	}
+}
+
+// ---------------------------------------------------------------- abuse limits (fix round 1)
+
+func TestSearchRateLimit(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("RL", false)
+	e.item(p, 1, "tugas", "", "")
+	u := e.user("rl", "member")
+	c := e.cookie(u)
+	for i := 0; i < search.PerMinute; i++ {
+		require.Equal(t, 200, e.get(c, "/api/search?q=tugas").Code, "search %d", i)
+	}
+	rec := e.get(c, "/api/search?q=tugas")
+	require.Equal(t, 429, rec.Code)
+	assert.Equal(t, apiErr{"rate_limited", "Terlalu banyak permintaan. Coba lagi sebentar lagi."}, errOf(t, rec))
+	assert.Equal(t, 200, e.get(e.c, "/api/search?q=tugas").Code, "per user: another user is not limited")
+
+	for i := 0; i < search.PerMinute; i++ {
+		require.Equal(t, 200, e.get(c, "/api/items/lookup?key=RL-1").Code, "lookup %d (own budget)", i)
+	}
+	rec = e.get(c, "/api/items/lookup?key=RL-1")
+	require.Equal(t, 429, rec.Code)
+	assert.Equal(t, "rate_limited", errOf(t, rec).Code)
+	assert.Equal(t, 200, e.get(e.c, "/api/items/lookup?key=RL-1").Code)
+}
+
+func TestSearchStatementTimeout(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("TO", false)
+	e.exec(`INSERT INTO work_items (id, project_id, number, type, title, description_text, status_id, sort_key, created_by)
+	        SELECT gen_random_uuid(), $1, g, 'task', 'judul nomor ' || g, 'judul ' || md5(g::text), $2, 'a' || g, $3
+	        FROM generate_series(1, 5000) g`, p, e.ensureStatus(p), e.admin)
+	require.Equal(t, 200, e.get(e.c, "/api/search?q=judul").Code, "fast enough under the real 3s timeout")
+
+	search.SetStatementTimeout(t, "1ms")
+	rec := e.get(e.c, "/api/search?q=judul")
+	require.Equal(t, 503, rec.Code, rec.Body.String())
+	assert.Equal(t, apiErr{"search_timeout", "Pencarian terlalu lama. Coba kata kunci yang lebih spesifik."}, errOf(t, rec))
+	for _, leak := range []string{"statement", "cancel", "SELECT", "SQLSTATE"} {
+		assert.NotContains(t, rec.Body.String(), leak)
+	}
+}
+
+func TestSearchHugeDocumentsAreCapped(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("HD", false)
+	huge := strings.Repeat("raksasa kata pengisi panjang ", 9000) // ~250 KB, the richtext ceiling
+	for n := 1; n <= 5; n++ {
+		it := e.item(p, n, fmt.Sprintf("dokumen %d", n), huge, "")
+		e.comment(it, huge)
+	}
+	e.item(p, 9, "ujung", strings.Repeat("x", 9000)+" terakhirunik", "")
+
+	start := time.Now()
+	rs := e.q(e.c, "raksasa")
+	assert.Less(t, time.Since(start), 3*time.Second)
+	assert.Len(t, rs, 5)
+	for _, r := range rs {
+		n := 0
+		for _, s := range r.Snippet {
+			n += len(s.Text)
+		}
+		assert.Less(t, n, 1000, "snippet of %s stays short", r.Item.Key)
+	}
+
+	// A hit beyond the cap still finds the item; the snippet is leading text.
+	rs = e.q(e.c, "terakhirunik")
+	require.Len(t, rs, 1)
+	assert.Equal(t, "HD-9", rs[0].Item.Key)
+	assert.Equal(t, "description", rs[0].Match)
+	for _, s := range rs[0].Snippet {
+		assert.False(t, s.Hit)
+	}
+}
+
+// TestSearchVisibilityBeforeLimit: matches in a hidden project outnumber
+// (45 > 2 × limit) and outrank the one visible match on every path; the
+// visible one must still come back, so visibility is applied before each
+// branch's LIMIT, never after.
+func TestSearchVisibilityBeforeLimit(t *testing.T) {
+	e := newEnv(t)
+	other := e.user("pemilik", "member")
+	hidden := newID()
+	e.exec(`INSERT INTO projects (id, key, name, is_private, created_by) VALUES ($1, 'HIDE', 'H', true, $2)`, hidden, other)
+	e.exec(`INSERT INTO project_members (project_id, user_id) VALUES ($1, $2)`, hidden, other)
+	for n := 1; n <= 45; n++ {
+		it := e.item(hidden, n, "kunci kunci kunci abcxqzrtvdef", "", "updated_at = now() + interval '1 hour'")
+		e.comment(it, "bocorkan bocorkan bocorkan")
+	}
+	vis := e.project("VIS", false)
+	it := e.item(vis, 1, "zzxqzrtvzz", "satu kunci di deskripsi", "updated_at = now() - interval '30 day'")
+	e.exec(`INSERT INTO comments (id, item_id, kind, body_text, created_at) VALUES ($1, $2, 'system', 'bocorkan', now() - interval '30 day')`, newID(), it)
+
+	for q, match := range map[string]string{"kunci": "description", "bocorkan": "comment", "xqzrtv": "title"} {
+		rs := e.q(e.c, q, "limit", "20")
+		require.Equal(t, []string{"VIS-1"}, keys(rs), q)
+		assert.Equal(t, match, rs[0].Match, q)
+	}
+}
+
+func TestSearchTrigramNeedsThreeWordChars(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("TG", false)
+	e.item(p, 1, "a---b", "", "")
+	e.item(p, 2, "nilai %%% aneh", "", "")
+	e.item(p, 3, "abc def", "", "")
+	for _, q := range []string{"---", "%%%", "c d", "-%-"} {
+		assert.Empty(t, e.q(e.c, q), "%q: fewer than 3 letters/digits, no trigram scan", q)
+	}
+	assert.Equal(t, []string{"TG-3"}, keys(e.q(e.c, "bc de")), "3+ letters: substring match")
 }

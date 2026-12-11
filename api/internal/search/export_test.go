@@ -23,3 +23,11 @@ func LookupArgs(user uuid.UUID, key string) []any {
 	}
 	return []any{user, k.project, k.number}
 }
+
+// SetStatementTimeout changes the search transactions' statement_timeout for
+// the rest of the test (search tests do not run in parallel).
+func SetStatementTimeout(t interface{ Cleanup(func()) }, v string) {
+	old := statementTimeout
+	statementTimeout = v
+	t.Cleanup(func() { statementTimeout = old })
+}

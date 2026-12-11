@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"pmapp/internal/auth"
-	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
 	"pmapp/internal/items"
@@ -43,13 +42,17 @@ func itemNotFound() *httpx.Error {
 // invisible key is 404 item_not_found, all alike.
 func (h *Handlers) lookup(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
+	if !h.lookupLimiter.Allow(user.ID.String()) {
+		httpx.WriteError(w, errRateLimited())
+		return
+	}
 	k, ok := parseKey(r.URL.Query().Get("key"))
 	if !ok {
 		httpx.WriteError(w, itemNotFound())
 		return
 	}
 	var out LookupResult
-	err := db.WithTxIso(r.Context(), h.pool, pgx.RepeatableRead, func(ctx context.Context, tx pgx.Tx) error {
+	err := h.readTx(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		var id uuid.UUID
 		err := tx.QueryRow(ctx, lookupSQL, user.ID, k.project, k.number).
 			Scan(&id, &out.Project.ID, &out.Project.Key, &out.Project.Name, &out.Project.Emoji)

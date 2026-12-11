@@ -3,7 +3,6 @@ package search
 import (
 	"context"
 	"fmt"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -30,9 +29,11 @@ const (
 	DefaultLimit  = 20
 	MaxLimit      = 50
 	MaxQueryRunes = 200
-	// trigramMinRunes: ILIKE '%q%' on titles only from 3 characters, the
-	// shortest pattern pg_trgm can answer from its index.
-	trigramMinRunes = 3
+	// trigramMinWordRunes: ILIKE '%q%' on titles only when q has at least 3
+	// letters or digits. pg_trgm builds trigrams from those only, so a shorter
+	// pattern ("ab", "---", "%%%") cannot use the index and would scan every
+	// visible title.
+	trigramMinWordRunes = 3
 )
 
 // The tsquery of $3: the 'simple' parse matches titles (and untouched words
@@ -63,6 +64,12 @@ const scopeWhere = `
 const visibleFrom = `
       JOIN projects p ON p.id = w.project_id
       JOIN pm_visible_project_ids($1::uuid) v ON v.project_id = w.project_id`
+
+// headlineMaxChars caps the text ts_headline reads (it re-parses its whole
+// input for every returned row): a planted huge description or comment then
+// costs no more than a short one. A hit beyond the cap still returns the item;
+// its snippet is the leading text.
+const headlineMaxChars = "8192"
 
 // headlineOpts marks hits with \u0001…\u0002 (SplitSnippet); the source text
 // is stripped of both first, so a marker always comes from ts_headline.
@@ -141,9 +148,9 @@ matched AS (
 )
 SELECT m.item_id, p.id, p.key, p.name, p.emoji, m.match,
        CASE m.match
-           WHEN 'description' THEN ts_headline('indonesian', translate(m.description_text, chr(1) || chr(2), ''),
+           WHEN 'description' THEN ts_headline('indonesian', translate(left(m.description_text, ` + headlineMaxChars + `), chr(1) || chr(2), ''),
                                                ` + tsq + `, ` + headlineOpts + `)
-           WHEN 'comment' THEN ts_headline('indonesian', translate(c.body_text, chr(1) || chr(2), ''),
+           WHEN 'comment' THEN ts_headline('indonesian', translate(left(c.body_text, ` + headlineMaxChars + `), chr(1) || chr(2), ''),
                                            ` + tsq + `, ` + headlineOpts + `)
        END AS snippet
 FROM matched m
@@ -169,7 +176,7 @@ func newParams(q string, projectID *uuid.UUID, scope Scope, limit int) params {
 	p := params{
 		esc:       escapeLike(q),
 		tsq:       searchTSQuery(q),
-		trigram:   utf8.RuneCountInString(q) >= trigramMinRunes,
+		trigram:   wordRunes(q) >= trigramMinWordRunes,
 		projectID: projectID,
 		scope:     scope,
 		limit:     limit,
@@ -183,6 +190,17 @@ func newParams(q string, projectID *uuid.UUID, scope Scope, limit int) params {
 		}
 	}
 	return p
+}
+
+// wordRunes counts the letters and digits of q.
+func wordRunes(q string) int {
+	n := 0
+	for _, r := range q {
+		if isWordRune(r) {
+			n++
+		}
+	}
+	return n
 }
 
 func (p params) args(user uuid.UUID) []any {
