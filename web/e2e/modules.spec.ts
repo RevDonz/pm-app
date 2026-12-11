@@ -58,11 +58,12 @@ test("create a module, add tasks from its page; the other browser sees the modul
     await lead.selectOption({ label: leadName });
     await dialog.getByLabel(/Mulai/).fill("2027-01-04");
     await dialog.getByLabel(/Target/).fill("2027-01-20");
-    await dialog.getByRole("button", { name: "Simpan" }).click();
-    await expect(dialog).toBeHidden();
+    // The clock starts at the click: save, echo and the other browser's render all count.
     const started = Date.now();
+    await dialog.getByRole("button", { name: "Simpan" }).click();
     await expect(b.getByRole("link", { name: /Pembayaran/ })).toBeVisible({ timeout: 1000 });
     expect(Date.now() - started).toBeLessThan(1000);
+    await expect(dialog).toBeHidden();
     // The card: name, lead, target, progress.
     const card = a.getByRole("link", { name: /Pembayaran/ });
     await expect(card).toContainText(/Target 20 Jan( 2027)?/);
@@ -137,11 +138,16 @@ test("deleting a module keeps its tasks and clears the chip in the panel", async
   expect(other.status()).toBe(201);
   const task = await seed(a.request, project, "Grafik bulanan", { module_ids: [mod.id] });
 
-  // The other browser has the task open: its "Modul" field shows the module.
+  // The other browser shows the Daftar with the "Modul" column, and has the task open: its "Modul" field shows the module.
   const bctx = await browser.newContext({ baseURL: ORIGIN, storageState: member.state, viewport: DESKTOP });
   const b = await bctx.newPage();
   try {
-    await b.goto(`/p/${project.key}?item=${task.key}`);
+    await b.goto(`/p/${project.key}?view=list`);
+    await live(b);
+    await b.getByRole("button", { name: "Kolom Modul" }).click();
+    const row = b.getByRole("table", { name: "Daftar task" }).locator("tbody tr", { hasText: "Grafik bulanan" });
+    await expect(row.locator('[data-meta="modules"]')).toHaveText("Laporan");
+    await b.goto(`/p/${project.key}?view=list&item=${task.key}`);
     await live(b);
     const field = b.getByRole("dialog").getByLabel("Modul", { exact: true });
     await expect(field).toHaveText("Laporan");
@@ -166,6 +172,10 @@ test("deleting a module keeps its tasks and clears the chip in the panel", async
 
     // The chip clears in the other browser's panel within 1 s; the task stays.
     await expect(field).toHaveText("Belum ada", { timeout: 1000 });
+    // The store dropped the id from the item (not only the panel): the List row has no module left, the row stays.
+    await expect(row).toHaveCount(1);
+    await expect(row.locator('[data-meta="modules"]')).toHaveCount(0);
+    await expect(row.locator("td").nth(6)).toHaveText("–");
     await expect(b.getByRole("dialog").getByRole("textbox", { name: "Judul" })).toHaveValue("Grafik bulanan");
     const after = await snapshot(a.request, project.id);
     const kept = (after.items as (ApiItem & { module_ids?: string[] })[]).find((it) => it.id === task.id);
