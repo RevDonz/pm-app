@@ -1,7 +1,6 @@
 package projects
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -226,7 +225,7 @@ type patchReq struct {
 	// AutoArchiveDays is the project's auto-archive setting (spec §5.3):
 	// absent keeps it, null turns it off, else one of autoArchiveDayChoices.
 	// Only the Fase 2 web sends it.
-	AutoArchiveDays optInt `json:"auto_archive_days"`
+	AutoArchiveDays httpx.Opt[int] `json:"auto_archive_days"`
 }
 
 // autoArchiveDayChoices are the values projects.auto_archive_days may take
@@ -235,28 +234,6 @@ var autoArchiveDayChoices = []int{7, 14, 30, 60, 90}
 
 func invalidAutoArchiveDays() *httpx.Error {
 	return apiErr(http.StatusUnprocessableEntity, "invalid_auto_archive_days", "Pilihan arsip otomatis tidak valid.")
-}
-
-// optInt is a JSON integer field that tells absent (Set false) from null
-// (Set true, Val nil), like items.Opt (which projects cannot import: items
-// imports projects).
-type optInt struct {
-	Set bool
-	Val *int
-}
-
-func (o *optInt) UnmarshalJSON(b []byte) error {
-	o.Set = true
-	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
-		o.Val = nil
-		return nil
-	}
-	var v int
-	if err := json.Unmarshal(b, &v); err != nil {
-		return err
-	}
-	o.Val = &v
-	return nil
 }
 
 func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {

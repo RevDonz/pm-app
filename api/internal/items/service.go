@@ -232,25 +232,8 @@ func errInvalidDescription() *httpx.Error {
 	return unprocessable("invalid_description", "Deskripsi tidak valid")
 }
 
-// Opt is a JSON field that distinguishes absent from null.
-type Opt[T any] struct {
-	Set bool
-	Val *T // nil when the JSON value was null
-}
-
-func (o *Opt[T]) UnmarshalJSON(b []byte) error {
-	o.Set = true
-	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
-		o.Val = nil
-		return nil
-	}
-	var v T
-	if err := json.Unmarshal(b, &v); err != nil {
-		return err
-	}
-	o.Val = &v
-	return nil
-}
+// Opt is a JSON field that distinguishes absent from null (httpx.Opt).
+type Opt[T any] = httpx.Opt[T]
 
 // patchReq is the PATCH /api/items/{id} body. Status changes are rejected
 // (use_move) by the handler before any DB work.
