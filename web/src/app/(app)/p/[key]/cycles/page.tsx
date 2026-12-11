@@ -88,9 +88,9 @@ export default function CyclesPage() {
   const group = (s: Exclude<CycleState, "ended">) =>
     groups[s].length > 0 && (
       <section aria-labelledby={`cycles-${s}`} className="flex flex-col gap-2">
-        <h2 id={`cycles-${s}`} className="text-sm font-semibold uppercase tracking-wide text-muted">
+        <h3 id={`cycles-${s}`} className="text-sm font-semibold uppercase tracking-wide text-muted">
           {STATE_LABEL[s]}
-        </h2>
+        </h3>
         {cards(groups[s])}
       </section>
     );
@@ -106,14 +106,14 @@ export default function CyclesPage() {
       ) : (
         <>
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="text-xl font-bold">Siklus</h1>
+            <h2 className="text-xl font-bold">Siklus</h2>
             {createButton}
           </div>
           {group("current")}
           {group("upcoming")}
           {groups.ended.length > 0 && (
             <section aria-labelledby="cycles-ended" className="flex flex-col gap-2">
-              <h2 id="cycles-ended">
+              <h3 id="cycles-ended">
                 <button
                   type="button"
                   aria-expanded={endedOpen}
@@ -124,7 +124,7 @@ export default function CyclesPage() {
                   <ChevronDown aria-hidden className={cn("size-4 transition-transform duration-150 ease-out", !endedOpen && "-rotate-90")} />
                   {STATE_LABEL.ended} · {groups.ended.length}
                 </button>
-              </h2>
+              </h3>
               {endedOpen && (
                 <div id="cycles-ended-list" className="flex flex-col gap-3">
                   {cards(ended)}

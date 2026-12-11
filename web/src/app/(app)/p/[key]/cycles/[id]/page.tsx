@@ -144,12 +144,12 @@ function CycleScreen() {
         </Link>
         <div className="flex items-start gap-2">
           <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <h1 className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xl font-bold">
+            <h2 className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xl font-bold">
               <span className="min-w-0 break-words">{cycle.name}</span>
               <Chip tone={cs === "current" ? "accent" : "neutral"} className="text-xs">
                 {STATE_LABEL[cs]}
               </Chip>
-            </h1>
+            </h2>
             <p className="text-sm text-muted">{cycleRangeText(cycle, today)}</p>
             {cycle.goal && <p className="max-w-3xl whitespace-pre-line break-words text-base text-text">{cycle.goal}</p>}
           </div>
@@ -196,9 +196,9 @@ function CycleScreen() {
 
       <section aria-labelledby="cycle-tasks" className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 id="cycle-tasks" className="text-lg font-semibold">
+          <h3 id="cycle-tasks" className="text-lg font-semibold">
             Task <span className="font-normal text-muted tabular-nums">· {inCycle.size}</span>
-          </h2>
+          </h3>
           {writable && cs !== "ended" && (
             <Button variant="secondary" onClick={() => setAdding(true)}>
               <Plus aria-hidden className="size-4" />
@@ -285,8 +285,13 @@ function BurndownSection({ cycle, today, phone, hasTasks }: { cycle: Cycle; toda
     ) : (
       <div aria-hidden className="w-full animate-pulse rounded-control bg-muted/15 motion-reduce:animate-none" style={{ height: phone ? 200 : 240 }} />
     );
-  } else if (data.days.every((d) => (d.scope ?? 0) === 0) && (data.metric === "count" || !hasTasks)) {
-    body = <p className="py-6 text-center text-base text-muted">Belum ada task di siklus ini.</p>;
+  } else if (data.days.every((d) => (d.scope ?? 0) === 0)) {
+    // Zero points but tasks in the cycle: they have no estimate yet (Jumlah task still draws).
+    body = (
+      <p className="py-6 text-center text-base text-muted">
+        {data.metric === "points" && hasTasks ? "Task di siklus ini belum punya estimasi poin. Pilih Jumlah task." : "Belum ada task di siklus ini."}
+      </p>
+    );
   } else {
     const idx = todayIndex(data.days, today);
     summary = summaryText(data, idx);
@@ -303,9 +308,9 @@ function BurndownSection({ cycle, today, phone, hasTasks }: { cycle: Cycle; toda
   return (
     <section aria-labelledby="cycle-burndown" className="flex flex-col gap-3 rounded-card border border-border bg-surface p-4 shadow-card max-md:-mx-1 max-md:px-3">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <h2 id="cycle-burndown" className="text-lg font-semibold">
+        <h3 id="cycle-burndown" className="text-lg font-semibold">
           Burndown
-        </h2>
+        </h3>
         {cs !== "upcoming" && (
           <div role="group" aria-label="Satuan grafik" className="inline-flex rounded-control border border-border bg-bg p-0.5">
             {(
