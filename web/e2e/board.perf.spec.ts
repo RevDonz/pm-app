@@ -134,6 +134,19 @@ async function arm(page: Page, text: string): Promise<void> {
   }, text);
 }
 
+/**
+ * Waits until the page is idle (no task queued, a frame painted): the next press starts on a quiet main thread,
+ * so a long task of the step before it cannot overlap the measured one. A state wait in place of a fixed pause.
+ */
+async function idle(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestIdleCallback(() => resolve(), { timeout: 1_000 })),
+      ),
+  );
+}
+
 async function sample(page: Page, text: string): Promise<Sample> {
   await expect(page.getByTestId("filter-count")).toHaveText(text);
   await expect.poll(() => page.evaluate(() => (window as unknown as { __perf: { t1: number } }).__perf.t1)).toBeGreaterThan(0);
@@ -185,18 +198,18 @@ test(`720 open cards: ticking "Saya" and "Hapus filter" stay under the budget ($
       await search.getByRole("button", { name: "Penerima tugas" }).click();
       const saya = page.getByRole("menuitemcheckbox", { name: "Saya" });
       await expect(saya).toBeVisible();
-      await page.waitForTimeout(200);
+      await idle(page);
       await arm(page, narrowed);
       await saya.click();
       apply.push(await sample(page, narrowed));
       await page.keyboard.press("Escape");
       await expect(page.getByRole("menu")).toBeHidden();
-      await page.waitForTimeout(200);
+      await idle(page);
 
       await arm(page, all);
       await search.getByRole("button", { name: "Hapus filter", exact: true }).click();
       clear.push(await sample(page, all));
-      await page.waitForTimeout(200);
+      await idle(page);
     }
     const result = { build: PROD ? "production" : "dev", openCards: OPEN_PER_COLUMN * OPEN_COLUMNS.length, total, mine, mounted, loadMs, loadLongTasks: load, apply, clear };
     console.info(`board perf: ${JSON.stringify(result)}`);

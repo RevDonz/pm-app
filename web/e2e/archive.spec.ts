@@ -195,10 +195,11 @@ test("the other browser loses the card within 1 s and shows no toast, and gets i
     await expect(cardIn(b, "Done", "Pindah ke arsip")).toBeVisible();
     await live(b);
 
-    const started = Date.now();
     await archiveViaApi(a.request, it.id);
+    // The clock starts at the write's answer (spec §8: within 1 s of it).
+    const archivedAt = Date.now();
     await expect(cardIn(b, "Done", "Pindah ke arsip")).toHaveCount(0, { timeout: 1000 });
-    expect(Date.now() - started).toBeLessThan(1500);
+    expect(Date.now() - archivedAt).toBeLessThan(1000);
     // B handles events in project order: once a later change shows (a flash on a visible card), the archive's
     // event came through before it, and a wrongly given toast (shown at once, for 4 s) would be on screen now.
     await moveViaApi(a.request, marker.id, statusNamed(await snapshot(a.request, project.id), "In Progress").id);
@@ -207,8 +208,8 @@ test("the other browser loses the card within 1 s and shows no toast, and gets i
 
     // Restore (spec §8 "arsip dan pulihkan"): the card is back on B's board within 1 s of the answer.
     const restored = await a.request.post(`/api/items/${it.id}/unarchive`, { headers: { Origin: ORIGIN } });
-    expect(restored.status(), await restored.text()).toBe(200);
     const restoredAt = Date.now();
+    expect(restored.status(), await restored.text()).toBe(200);
     await expect(cardIn(b, "Done", "Pindah ke arsip")).toBeVisible({ timeout: 1000 });
     expect(Date.now() - restoredAt).toBeLessThan(1000);
   } finally {

@@ -279,12 +279,10 @@ test("a link to an unknown view says 'Tampilan tidak ditemukan.'; a hand-made sv
   await expect(search(a).getByRole("button", { name: "Tampilan Bug tautan diubah" })).toHaveCount(0);
 });
 
-// Known product race, final-review-web I1: the direction toggle (ListView.tsx ListSortControl) flips the RENDERED
-// sort and setSort (p/[key]/page.tsx) takes a value, not an updater reading the URL last written, so "Dibuat" then
-// the toggle before the re-render writes -updated_at. Intermittent: failed in two full runs before Task 38 and in
-// Task 38's run 1 (received "-updated_at"), passed in its run 2. The test keeps asserting what the user expects
-// (no wait that would hide the race); the fix wave patches the product and removes this fixme.
-test.fixme("the List sorts by Tanggal mulai, Estimasi, Dibuat and Diperbarui, and a view keeps that sort", async ({ a, project }) => {
+// Once a product race (final-review-web I1): "Dibuat" then the direction toggle before the re-render wrote
+// -updated_at. Fixed in the web fix wave (onSortChange takes an updater that reads the sort last written to the
+// URL, ListSortControl.test.tsx); the test still asserts what the user expects, with no wait in between.
+test("the List sorts by Tanggal mulai, Estimasi, Dibuat and Diperbarui, and a view keeps that sort", async ({ a, project }) => {
   await seedItems(a, project);
   await a.goto(`/p/${project.key}?view=list`);
   await live(a);
