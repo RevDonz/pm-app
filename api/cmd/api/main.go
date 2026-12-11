@@ -30,6 +30,7 @@ import (
 	"pmapp/internal/notify"
 	"pmapp/internal/realtime"
 	"pmapp/internal/server"
+	"pmapp/internal/storage"
 	"pmapp/internal/workflow"
 )
 
@@ -210,6 +211,17 @@ func serve() error {
 			return nil
 		})
 	}
+	// Attachments: an unusable UPLOAD_DIR disables them (503
+	// uploads_disabled) instead of keeping the whole api from starting.
+	var store storage.Store // stays a nil interface when disabled
+	if cfg.UploadDir == "" {
+		slog.Warn("UPLOAD_DIR is empty: attachments are disabled")
+	} else if ds, err := storage.NewDiskStore(cfg.UploadDir); err != nil {
+		slog.Error("UPLOAD_DIR is not usable: attachments are disabled", "dir", cfg.UploadDir, "err", err)
+	} else {
+		store = ds
+		slog.Info("attachments enabled", "dir", cfg.UploadDir)
+	}
 	runner := jobs.NewRunner(pool, jobs.DefaultJobs(jobs.Deps{Pool: pool, Workflow: wf}))
 	workers.Go(func() error {
 		runner.Run(workCtx)
@@ -231,6 +243,7 @@ func serve() error {
 			Disconnector:        hub,
 			SessionDisconnector: hub,
 			Hub:                 hub,
+			Store:               store,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

@@ -78,6 +78,11 @@ type DTO struct {
 	// (snapshot size, ruling F3): clients read a missing key as null.
 	IntakeState        *string `json:"intake_state,omitempty"`
 	IntakeSnoozedUntil *string `json:"intake_snoozed_until,omitempty"`
+	// AttachmentCount is the number of the item's attachments, omitted when
+	// 0 (snapshot size, ruling F3): clients read a missing key as 0. It
+	// changes without a version bump; clients take it from the
+	// attachment.created/deleted payloads.
+	AttachmentCount int `json:"attachment_count,omitempty"`
 
 	removed bool `json:"-"` // set by Removed: the after of a soft delete (PlaceOf)
 }
@@ -179,7 +184,7 @@ func fullOf(d DTO, desc []byte) FullDTO {
 
 // LoadProject returns the board of the project (the ON_BOARD items: not
 // deleted, not archived, not in intake) ordered by (sort_key, id), loading
-// children in four batched queries.
+// children in five batched queries.
 func LoadProject(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([]DTO, error) {
 	rows, err := q.ListProjectItems(ctx, projectID)
 	if err != nil {
@@ -301,6 +306,15 @@ func assemble(ctx context.Context, q *dbq.Queries, key string, rows []Row) ([]DT
 		}
 	}
 
+	attachments := map[uuid.UUID]int{}
+	acs, err := q.ListAttachmentCounts(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("items: load attachment counts: %w", err)
+	}
+	for _, a := range acs {
+		attachments[a.ItemID] = int(a.N)
+	}
+
 	out := make([]DTO, len(rows))
 	for i, r := range rows {
 		d := DTO{
@@ -309,6 +323,7 @@ func assemble(ctx context.Context, q *dbq.Queries, key string, rows []Row) ([]DT
 			StatusID: r.StatusID, Priority: r.Priority, SortKey: r.SortKey,
 			AssigneeIDs: orEmpty(assignees[r.ID]), LabelIDs: orEmpty(labels[r.ID]), CreatedBy: r.CreatedBy,
 			Version: r.Version, CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time,
+			AttachmentCount: attachments[r.ID],
 		}
 		if r.DueDate.Valid {
 			s := r.DueDate.Time.Format(time.DateOnly)

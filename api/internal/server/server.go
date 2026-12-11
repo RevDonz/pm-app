@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"pmapp/internal/archive"
+	"pmapp/internal/attachments"
 	"pmapp/internal/auth"
 	"pmapp/internal/comments"
 	"pmapp/internal/events"
@@ -26,6 +27,7 @@ import (
 	"pmapp/internal/projects"
 	"pmapp/internal/realtime"
 	"pmapp/internal/requester"
+	"pmapp/internal/storage"
 	"pmapp/internal/workflow"
 )
 
@@ -46,6 +48,9 @@ type Deps struct {
 	Workflow            *workflow.Service    // nil: built from Mail, BaseURL and Dispatcher; main passes its single instance
 	Notify              *notify.Service      // nil: built from Mail, BaseURL and Hub; main passes its single instance
 	Now                 func() time.Time     // nil: time.Now; tests set the clock the snooze date is validated against
+	// Store keeps attachment blobs (UPLOAD_DIR). nil (a nil interface, not a
+	// typed nil) disables attachments: uploads answer 503 uploads_disabled.
+	Store storage.Store
 }
 
 func New(deps Deps) http.Handler {
@@ -97,6 +102,7 @@ func New(deps Deps) http.Handler {
 	if deps.Now != nil {
 		intakeH.WithClock(deps.Now)
 	}
+	attachmentsH := attachments.NewHandlers(deps.Pool, sessions, deps.Store, deps.Dispatcher)
 	requesterH := requester.NewHandlers(deps.Pool, requester.NewService(wf, notifySvc, renderer.AppName()), deps.Dispatcher, deps.TrustedProxies)
 	if deps.Hub != nil {
 		// Outside /api: the handler checks Origin itself, before the upgrade.
@@ -119,6 +125,7 @@ func New(deps Deps) http.Handler {
 		notifyH.Mount(r)
 		archiveH.Mount(r)
 		intakeH.Mount(r)
+		attachmentsH.Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		requesterH.Mount(r) // public: no session
 	})

@@ -1,0 +1,324 @@
+// Package attachments stores files on tasks (spec §5.6).
+//
+// An upload never holds a database transaction or the project lock while it
+// reads the body or touches the disk: a short read-only pre-check, then the
+// body is streamed into the storage.Store outside any transaction, sniffed
+// and (for raster images) given a JPEG thumbnail, and only then a short
+// mutation transaction takes the project and item locks, re-checks and
+// records the row. When that transaction fails the blobs are deleted best
+// effort; the attachment sweep (Task 13) removes whatever is left.
+package attachments
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"pmapp/internal/auth"
+	"pmapp/internal/db/dbq"
+	"pmapp/internal/events"
+	"pmapp/internal/httpx"
+	"pmapp/internal/items"
+	"pmapp/internal/mutation"
+)
+
+const (
+	// MaxFileBytes is the largest file accepted (20 MiB). The body is read
+	// through http.MaxBytesReader(MaxFileBytes+1) and a file over the limit
+	// is answered 413 file_too_large and removed.
+	MaxFileBytes = 20 << 20
+	// MaxPerItem is the most attachments one task may have (409
+	// too_many_attachments beyond it).
+	MaxPerItem = 50
+	// MinFreeBytes is the free space the upload filesystem must keep: below
+	// 1 GiB new uploads are refused with 507 storage_full before streaming.
+	MinFreeBytes = 1 << 30
+	// MaxPixels caps width×height of an image that is fully decoded for a
+	// thumbnail (40 megapixels, ~160 MB as RGBA). Larger images stay plain
+	// attachments; image.DecodeConfig reads only the header to decide.
+	MaxPixels = 40_000_000
+	// ThumbMaxSide is the longest side of a thumbnail in pixels; smaller
+	// images are never scaled up.
+	ThumbMaxSide = 480
+	// ReadDeadline bounds reading one upload body (http.ResponseController),
+	// so a stalled client cannot hold a connection open for ever.
+	ReadDeadline = 10 * time.Minute
+	// DecodeSlots is how many full image decodes run at once in the process
+	// (each may take ~160 MB); further uploads wait for a slot.
+	DecodeSlots = 2
+	// DecodeWait is how long an upload waits for a decode slot; after it the
+	// file stays a plain attachment without a preview.
+	DecodeWait = 30 * time.Second
+)
+
+// Activity kinds.
+const (
+	KindAdded = "attachment_added"
+)
+
+// DTO is an attachment as clients see it. The file is served by
+// GET /api/attachments/{id} (and /thumb when HasPreview); the storage keys
+// are never sent. Width and Height are the displayed size (EXIF orientation
+// applied), null when the file is not a previewable image.
+type DTO struct {
+	ID             uuid.UUID `json:"id"`
+	ItemID         uuid.UUID `json:"item_id"`
+	FileName       string    `json:"file_name"`
+	ContentType    string    `json:"content_type"`
+	SizeBytes      int64     `json:"size_bytes"`
+	Width          *int32    `json:"width"`
+	Height         *int32    `json:"height"`
+	HasPreview     bool      `json:"has_preview"`
+	UploaderUserID uuid.UUID `json:"uploader_user_id"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// createdPayload is the payload of attachment.created. AttachmentCount is
+// the item's new count (never omitted): clients set the item's
+// attachment_count from it without touching its version.
+type createdPayload struct {
+	Attachment      DTO `json:"attachment"`
+	AttachmentCount int `json:"attachment_count"`
+}
+
+// defaultFileName replaces a name that is empty after cleaning.
+const defaultFileName = "lampiran"
+
+// maxFileNameBytes is the stored name's limit in bytes of UTF-8.
+const maxFileNameBytes = 255
+
+// maxKeptExtBytes is the longest extension kept whole when a name is cut.
+const maxKeptExtBytes = 16
+
+// SanitizeFileName returns the name to store for a client-supplied file
+// name: only the base name (after the last '/' or '\'), invalid UTF-8,
+// control characters and bidirectional overrides removed, surrounding
+// spaces trimmed, at most 255 bytes of valid UTF-8 (the extension is kept
+// when the name is cut), and "lampiran" when nothing is left (or the name
+// is "." or "..").
+func SanitizeFileName(s string) string {
+	s = strings.ToValidUTF8(s, "")
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || isBidiControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	if i := strings.LastIndexAny(s, `/\`); i >= 0 {
+		s = s[i+1:]
+	}
+	s = strings.TrimSpace(s)
+	if len(s) > maxFileNameBytes {
+		s = truncateName(s)
+	}
+	if s == "" || s == "." || s == ".." {
+		return defaultFileName
+	}
+	return s
+}
+
+// truncateName cuts s to maxFileNameBytes at a rune boundary, keeping a
+// short extension.
+func truncateName(s string) string {
+	ext := filepath.Ext(s)
+	if len(ext) > maxKeptExtBytes || len(ext) == len(s) {
+		ext = ""
+	}
+	stem := cutUTF8(s[:len(s)-len(ext)], maxFileNameBytes-len(ext))
+	return strings.TrimSpace(stem) + ext
+}
+
+// cutUTF8 returns the longest prefix of s of at most n bytes that ends on a
+// rune boundary.
+func cutUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// isBidiControl reports the invisible direction controls that can make
+// "invoice‮txt.exe" display as "invoiceexe.txt".
+func isBidiControl(r rune) bool {
+	switch {
+	case r == '؜', r == '‎', r == '‏':
+		return true
+	case r >= '‪' && r <= '‮':
+		return true
+	case r >= '⁦' && r <= '⁩':
+		return true
+	}
+	return false
+}
+
+func errUploadsDisabled() *httpx.Error {
+	return &httpx.Error{Status: http.StatusServiceUnavailable, Code: "uploads_disabled", Message: "Lampiran tidak tersedia di server ini."}
+}
+
+func errTooMany() *httpx.Error {
+	return &httpx.Error{Status: http.StatusConflict, Code: "too_many_attachments", Message: "Maksimal 50 lampiran per task."}
+}
+
+func errStorageFull() *httpx.Error {
+	return &httpx.Error{Status: http.StatusInsufficientStorage, Code: "storage_full", Message: "Penyimpanan server hampir penuh. Hubungi admin."}
+}
+
+func errTooLarge() *httpx.Error {
+	return &httpx.Error{Status: http.StatusRequestEntityTooLarge, Code: "file_too_large", Message: "Ukuran file maksimal 20 MB."}
+}
+
+func errInterrupted() *httpx.Error {
+	return &httpx.Error{Status: http.StatusBadRequest, Code: "upload_interrupted", Message: "Unggahan terputus. Coba lagi."}
+}
+
+// errProjectArchived is spec §5.4's answer to a member write in an archived
+// project. T19 moves it into mutation.RequireWrite; until then uploads
+// check it themselves (pre-check and transaction).
+func errProjectArchived() *httpx.Error {
+	return &httpx.Error{Status: http.StatusConflict, Code: "project_archived", Message: "Proyek ini diarsipkan. Admin bisa memulihkannya."}
+}
+
+func itemNotFound() *httpx.Error {
+	return &httpx.Error{Status: http.StatusNotFound, Code: "item_not_found", Message: "Task tidak ditemukan"}
+}
+
+// checkWritable is the gate the pre-check and the transaction share: the
+// item is live (row from GetRow or the item lock), not archived, its project
+// not archived, and it has room for one more attachment.
+func checkWritable(ctx context.Context, q *dbq.Queries, row items.Row) error {
+	if e := items.GateArchived(row); e != nil {
+		return e
+	}
+	archived, err := q.ProjectIsArchived(ctx, row.ProjectID)
+	if err != nil {
+		return fmt.Errorf("attachments: project archived: %w", err)
+	}
+	if archived {
+		return errProjectArchived()
+	}
+	n, err := q.CountItemAttachments(ctx, row.ID)
+	if err != nil {
+		return fmt.Errorf("attachments: count: %w", err)
+	}
+	if n >= MaxPerItem {
+		return errTooMany()
+	}
+	return nil
+}
+
+// precheck runs step 2 of an upload in a read-only transaction that is
+// closed before the body is read, without any lock: the item is live and
+// visible to the user (404 item_not_found otherwise, the same answer for
+// hidden and missing), writable (checkWritable). It returns the item's
+// project.
+func precheck(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID) (uuid.UUID, error) {
+	q := dbq.New(tx)
+	row, err := items.GetRow(ctx, q, itemID)
+	if errors.Is(err, items.ErrNotFound) {
+		return uuid.Nil, itemNotFound()
+	}
+	if err != nil {
+		return uuid.Nil, err
+	}
+	ok, err := q.CanViewProject(ctx, dbq.CanViewProjectParams{ProjectID: row.ProjectID, UserID: user.ID})
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("attachments: can view: %w", err)
+	}
+	if !ok {
+		return uuid.Nil, itemNotFound()
+	}
+	if err := checkWritable(ctx, q, row); err != nil {
+		return uuid.Nil, err
+	}
+	return row.ProjectID, nil
+}
+
+// blob is what was stored for an upload before its transaction.
+type blob struct {
+	key         string
+	thumbKey    *string
+	size        int64
+	sha256      []byte
+	contentType string
+	width       *int32
+	height      *int32
+}
+
+// record runs step 5 in the mutation transaction: RequireWrite (project
+// lock, visibility), the item lock, the same gates again, then the row, the
+// activity attachment_added {"id","file_name"} and the event
+// attachment.created {"attachment","attachment_count"}. The item's version
+// is not bumped.
+func record(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID, name string, b blob, cmid string) (DTO, error) {
+	q := dbq.New(tx)
+	pid, err := q.GetItemProjectID(ctx, itemID) // immutable: safe before the lock
+	if errors.Is(err, pgx.ErrNoRows) {
+		return DTO{}, itemNotFound()
+	}
+	if err != nil {
+		return DTO{}, err
+	}
+	if e := mutation.RequireWrite(ctx, tx, user, pid); e != nil {
+		if e.Status == http.StatusNotFound {
+			return DTO{}, itemNotFound()
+		}
+		return DTO{}, e
+	}
+	row, err := items.LockLean(ctx, q, itemID)
+	if errors.Is(err, items.ErrNotFound) {
+		return DTO{}, itemNotFound()
+	}
+	if err != nil {
+		return DTO{}, err
+	}
+	if err := checkWritable(ctx, q, row); err != nil {
+		return DTO{}, err
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return DTO{}, err
+	}
+	createdAt, err := q.InsertAttachment(ctx, dbq.InsertAttachmentParams{
+		ID: id, ProjectID: pid, ItemID: itemID, UploaderUserID: user.ID, FileName: name, ContentType: b.contentType,
+		SizeBytes: b.size, Sha256: b.sha256, StorageKey: b.key, ThumbKey: b.thumbKey, Width: b.width, Height: b.height,
+	})
+	if err != nil {
+		return DTO{}, fmt.Errorf("attachments: insert: %w", err)
+	}
+	d := DTO{
+		ID: id, ItemID: itemID, FileName: name, ContentType: b.contentType, SizeBytes: b.size,
+		Width: b.width, Height: b.height, HasPreview: b.thumbKey != nil, UploaderUserID: user.ID, CreatedAt: createdAt.Time,
+	}
+	if err := items.LogActivity(ctx, tx, pid, &itemID, &user.ID, user.Name, KindAdded,
+		map[string]any{"id": id, "file_name": name}); err != nil {
+		return DTO{}, err
+	}
+	n, err := q.CountItemAttachments(ctx, itemID)
+	if err != nil {
+		return DTO{}, fmt.Errorf("attachments: count: %w", err)
+	}
+	payload, err := json.Marshal(createdPayload{Attachment: d, AttachmentCount: int(n)})
+	if err != nil {
+		return DTO{}, err
+	}
+	if _, err := events.Emit(ctx, tx, events.Event{
+		ProjectID: pid, Type: events.AttachmentCreated, EntityID: id, Version: 1,
+		ClientMutationID: cmid, ActorUserID: &user.ID, Payload: payload,
+	}); err != nil {
+		return DTO{}, err
+	}
+	return d, nil
+}
