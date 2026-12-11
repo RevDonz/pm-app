@@ -176,11 +176,20 @@ func (h *Handlers) resend(w http.ResponseWriter, r *http.Request) {
 		if last.Status != "failed" || last.ToEmail != *cur.RequesterEmail {
 			return nothing
 		}
-		if _, err := q.LockFailedEmail(ctx, last.ID); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nothing
-			}
+		// A body redacted after the failed-email retention cannot be re-sent.
+		if last.Html == mail.RedactedBody {
+			return nothing
+		}
+		locked, err := q.LockFailedEmail(ctx, last.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nothing
+		}
+		if err != nil {
 			return err
+		}
+		// Re-checked under the lock: the redaction job may have run since the read above.
+		if locked.Html == mail.RedactedBody {
+			return nothing
 		}
 		if err := mail.Resend(ctx, tx, last.ID); err != nil {
 			return err

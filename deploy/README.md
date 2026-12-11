@@ -80,7 +80,9 @@ $DC exec db psql -U pm -d pm -c \
   "SELECT created_at, kind, to_email, status, attempts, last_error FROM email_outbox WHERE status <> 'sent' ORDER BY created_at DESC LIMIT 20;"
 ```
 
-Isi (html/text) email yang sudah terkirim diganti penanda `(isi email dihapus setelah terkirim)` karena tautannya membawa token rahasia; baris `sent` dihapus setelah 30 hari. Baris `failed` menyimpan isinya supaya bisa dikirim ulang.
+Isi (html/text) email yang sudah terkirim diganti penanda `(isi email dihapus setelah terkirim)` karena tautannya membawa token rahasia; baris `sent` dihapus setelah 30 hari. Baris `failed` menyimpan isinya supaya bisa dikirim ulang, tetapi hanya 30 hari: setelah itu job `prune-events` menggantinya dengan penanda yang sama (metadata dan `last_error` tetap), dan tombol kirim ulang menjawab "tidak ada email gagal". Email notifikasi yang dibatalkan saat akan dikirim (penerima nonaktif, tidak lagi bisa melihat proyek, atau mematikan email) ditandai `failed` dengan `last_error` berawalan `dibatalkan:`.
+
+**Dump database yang dibuat sebelum migrasi 0006** masih memuat token mentah di isi email (undangan, reset password, tautan pemohon). Putar (rotate) token-nya atau hapus dump itu, dan jangan menyimpannya lebih lama dari perlu.
 
 ## TRUSTED_PROXIES, jaringan, dan port api
 

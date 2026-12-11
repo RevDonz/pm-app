@@ -474,3 +474,176 @@ func TestOutcomeRecordedWhenCtxCancelledDuringSend(t *testing.T) {
 	require.Equal(t, "sent", r.Status)
 	require.Equal(t, []string{"sent"}, sl.statuses())
 }
+
+// notifFixture inserts a project, an item, a recipient, a notification and its
+// queued notification email (dedupe_key notif:<id>), like notify.Service does.
+type notifFixture struct {
+	outboxID, userID, projectID uuid.UUID
+}
+
+func newNotifEmail(t *testing.T, pool *pgxpool.Pool, private, member bool) notifFixture {
+	t.Helper()
+	ctx := context.Background()
+	f := notifFixture{outboxID: uuid.Must(uuid.NewV7()), userID: uuid.Must(uuid.NewV7()), projectID: uuid.Must(uuid.NewV7())}
+	statusID, itemID, notifID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	exec := func(q string, args ...any) {
+		t.Helper()
+		_, err := pool.Exec(ctx, q, args...)
+		require.NoError(t, err)
+	}
+	exec(`INSERT INTO users (id,email,name,handle,password_hash,role,avatar_color) VALUES ($1,'u@x.test','U','u','x','member','#000')`, f.userID)
+	exec(`INSERT INTO projects (id,key,name,is_private,created_by) VALUES ($1,'NTF','Notif',$2,$3)`, f.projectID, private, f.userID)
+	if member {
+		exec(`INSERT INTO project_members (project_id,user_id) VALUES ($1,$2)`, f.projectID, f.userID)
+	}
+	exec(`INSERT INTO statuses (id,project_id,name,category,position,color) VALUES ($1,$2,'To Do','unstarted',1,'#000')`, statusID, f.projectID)
+	exec(`INSERT INTO work_items (id,project_id,number,type,title,status_id,sort_key,created_by) VALUES ($1,$2,1,'task','T',$3,'a',$4)`, itemID, f.projectID, statusID, f.userID)
+	exec(`INSERT INTO notifications (id,user_id,item_id,kind) VALUES ($1,$2,$3,'comment')`, notifID, f.userID, itemID)
+	exec(`INSERT INTO email_outbox (id,kind,to_email,dedupe_key,subject,html,text,item_id) VALUES ($1,'notification','u@x.test',$2,'s','<p>h</p>','t',$3)`,
+		f.outboxID, "notif:"+notifID.String(), itemID)
+	return f
+}
+
+func requireCancelled(t *testing.T, pool *pgxpool.Pool, f notifFixture, fake *testutil.FakeSender, sl *statusLog, reason string) {
+	t.Helper()
+	n, err := mail.NewWorker(pool, fake, sl.fn).RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	r := getRow(t, pool, f.outboxID)
+	require.Equal(t, "failed", r.Status)
+	require.NotNil(t, r.LastError)
+	require.Equal(t, "dibatalkan: "+reason, *r.LastError)
+	require.Equal(t, 0, r.Attempts)
+	require.Empty(t, fake.Sent())
+	require.Empty(t, sl.statuses())
+	var tok *uuid.UUID
+	require.NoError(t, pool.QueryRow(context.Background(), `SELECT claim_token FROM email_outbox WHERE id=$1`, f.outboxID).Scan(&tok))
+	require.Nil(t, tok)
+}
+
+func TestWorkerCancelsNotificationEmailForDeactivatedRecipient(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := newNotifEmail(t, pool, false, false)
+	_, err := pool.Exec(context.Background(), `UPDATE users SET deactivated_at=now() WHERE id=$1`, f.userID)
+	require.NoError(t, err)
+	requireCancelled(t, pool, f, &testutil.FakeSender{}, &statusLog{}, "penerima nonaktif")
+}
+
+func TestWorkerCancelsNotificationEmailWhenRecipientLostAccess(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := newNotifEmail(t, pool, true, true)
+	_, err := pool.Exec(context.Background(), `DELETE FROM project_members WHERE project_id=$1 AND user_id=$2`, f.projectID, f.userID)
+	require.NoError(t, err)
+	requireCancelled(t, pool, f, &testutil.FakeSender{}, &statusLog{}, "penerima tidak lagi bisa melihat proyek")
+}
+
+func TestWorkerCancelsNotificationEmailWhenEmailTurnedOff(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := newNotifEmail(t, pool, false, false)
+	_, err := pool.Exec(context.Background(), `UPDATE users SET email_notifications=false WHERE id=$1`, f.userID)
+	require.NoError(t, err)
+	requireCancelled(t, pool, f, &testutil.FakeSender{}, &statusLog{}, "jenis email dimatikan")
+}
+
+func TestWorkerSendsNotificationEmailWhenStillAllowed(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := newNotifEmail(t, pool, true, true)
+	fake := &testutil.FakeSender{}
+	_, err := mail.NewWorker(pool, fake, nil).RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Len(t, fake.Sent(), 1)
+	require.Equal(t, "sent", getRow(t, pool, f.outboxID).Status)
+}
+
+func TestWorkerStillSendsRequesterEmails(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := newNotifEmail(t, pool, true, false) // recipient has no access, but the row is not a notification
+	_, err := pool.Exec(context.Background(),
+		`UPDATE email_outbox SET kind='awaiting_confirmation', dedupe_key='conf:1' WHERE id=$1`, f.outboxID)
+	require.NoError(t, err)
+	_, err = pool.Exec(context.Background(), `UPDATE users SET deactivated_at=now(), email_notifications=false WHERE id=$1`, f.userID)
+	require.NoError(t, err)
+	fake := &testutil.FakeSender{}
+	_, err = mail.NewWorker(pool, fake, nil).RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Len(t, fake.Sent(), 1)
+	require.Equal(t, "sent", getRow(t, pool, f.outboxID).Status)
+}
+
+type blockingSender struct{}
+
+func (blockingSender) Send(ctx context.Context, _, _, _, _ string) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestWorkerSendTimeoutCountsAsAttempt(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	id := enqueue(t, pool, "invite:1")
+	sl := &statusLog{}
+	w := mail.NewWorker(pool, blockingSender{}, sl.fn).SetSendTimeout(100 * time.Millisecond)
+	_, err := w.RunOnce(context.Background())
+	require.NoError(t, err)
+	r := getRow(t, pool, id)
+	require.Equal(t, 1, r.Attempts)
+	require.Equal(t, "queued", r.Status)
+	require.Equal(t, []string{"retrying"}, sl.statuses())
+}
+
+func TestRedactFailedKeepsRecentAndQueued(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	id := enqueue(t, pool, "invite:1")
+	_, err := pool.Exec(context.Background(), `UPDATE email_outbox SET status='failed', created_at=now()-interval '31 days' WHERE id=$1`, id)
+	require.NoError(t, err)
+	n, err := mail.RedactFailed(context.Background(), pool, time.Now().Add(-mail.FailedEmailRetention))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	n, err = mail.RedactFailed(context.Background(), pool, time.Now().Add(-mail.FailedEmailRetention))
+	require.NoError(t, err)
+	require.EqualValues(t, 0, n, "already redacted rows are not rewritten")
+}
+
+func TestWorkerCancelsNotificationEmailForDeletedItem(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := newNotifEmail(t, pool, false, false)
+	_, err := pool.Exec(context.Background(), `UPDATE work_items SET deleted_at=now() WHERE project_id=$1`, f.projectID)
+	require.NoError(t, err)
+	requireCancelled(t, pool, f, &testutil.FakeSender{}, &statusLog{}, "task dihapus")
+}
+
+func TestWorkerCancelsNotificationEmailWhenNotificationGone(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := newNotifEmail(t, pool, false, false)
+	_, err := pool.Exec(context.Background(), `DELETE FROM notifications`)
+	require.NoError(t, err)
+	requireCancelled(t, pool, f, &testutil.FakeSender{}, &statusLog{}, "notifikasi tidak ada")
+}
+
+func TestWorkerSendsNotificationEmailWithUnparsableKey(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := newNotifEmail(t, pool, false, false)
+	_, err := pool.Exec(context.Background(), `UPDATE email_outbox SET dedupe_key='notif:bukan-uuid' WHERE id=$1`, f.outboxID)
+	require.NoError(t, err)
+	fake := &testutil.FakeSender{}
+	_, err = mail.NewWorker(pool, fake, nil).RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Len(t, fake.Sent(), 1)
+}
+
+// A failing re-check must neither send nor consume an attempt: the row stays
+// leased (sending) and is retried after the lease expires.
+func TestWorkerRecheckErrorLeavesRowLeased(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := newNotifEmail(t, pool, false, false)
+	_, err := pool.Exec(context.Background(), `DROP FUNCTION pm_can_view_project(uuid, uuid)`)
+	require.NoError(t, err)
+	fake := &testutil.FakeSender{}
+	sl := &statusLog{}
+	_, err = mail.NewWorker(pool, fake, sl.fn).RunOnce(context.Background())
+	require.NoError(t, err)
+	r := getRow(t, pool, f.outboxID)
+	require.Equal(t, "sending", r.Status)
+	require.Equal(t, 0, r.Attempts)
+	require.Empty(t, fake.Sent())
+	require.Empty(t, sl.statuses())
+}

@@ -387,3 +387,22 @@ func TestPruneJobDeletesOldSentEmails(t *testing.T) {
 	require.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE dedupe_key = 'invite-new'`))
 	require.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE item_id=$1`, d.ID))
 }
+
+func TestPruneJobRedactsOldFailedEmails(t *testing.T) {
+	e := newEnv(t)
+	_, err := e.pool.Exec(context.Background(), `
+		INSERT INTO email_outbox (id, kind, to_email, dedupe_key, subject, html, text, status, last_error, created_at)
+		VALUES (gen_random_uuid(), 'invite', 'a@x.test', 'f-old', 's', 'h', 't', 'failed', 'smtp down', now() - interval '31 days'),
+		       (gen_random_uuid(), 'notification', 'b@x.test', 'f-cancel', 's', 'h', 't', 'failed', 'dibatalkan: penerima nonaktif', now() - interval '31 days'),
+		       (gen_random_uuid(), 'invite', 'c@x.test', 'f-new', 's', 'h', 't', 'failed', 'smtp down', now() - interval '29 days'),
+		       (gen_random_uuid(), 'invite', 'd@x.test', 'q-old', 's', 'h', 't', 'queued', NULL, now() - interval '31 days')`)
+	require.NoError(t, err)
+	noop := func(context.Context, *pgxpool.Pool, time.Time) (int64, error) { return 0, nil }
+	require.NoError(t, jobs.DefaultJobs(e.pool, e.wf, noop)[1].Run(context.Background()))
+
+	red := `html = $1 AND text = $1`
+	require.Equal(t, 2, e.count(`SELECT count(*) FROM email_outbox WHERE dedupe_key IN ('f-old','f-cancel') AND `+red, mail.RedactedBody))
+	require.Equal(t, 0, e.count(`SELECT count(*) FROM email_outbox WHERE dedupe_key IN ('f-new','q-old') AND `+red, mail.RedactedBody))
+	require.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE dedupe_key='f-old' AND last_error='smtp down'`))
+	require.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE dedupe_key='f-cancel' AND last_error='dibatalkan: penerima nonaktif'`))
+}
