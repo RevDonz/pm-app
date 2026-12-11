@@ -6,6 +6,10 @@ import { cn } from "./cn";
 
 const POPOVER_GAP = 4;
 const VIEWPORT_MARGIN = 8;
+/** Less room than this under the trigger, and more above it: the panel opens upwards. */
+const FLIP_BELOW = 320;
+
+type Pos = { left: number; maxHeight: number } & ({ top: number; bottom?: undefined } | { bottom: number; top?: undefined });
 
 export interface PopoverProps {
   /** The Radix trigger's child (a button, asChild). */
@@ -29,7 +33,8 @@ export interface PopoverProps {
  * A non-modal panel under its trigger (Radix Dialog with modal={false}): the
  * focus moves in, Escape or a click outside closes it, the focus returns to the
  * trigger. It is placed with fixed coordinates and kept inside the window, so
- * a trigger near the right edge still shows the whole panel.
+ * a trigger near the right edge still shows the whole panel, and one near the
+ * bottom opens it upwards.
  */
 export function Popover({ trigger, title, children, className, open: openProp, onOpenChange, alignEnd = false, onEscapeKeyDown, anchorClassName = "inline-flex" }: PopoverProps) {
   const [own, setOwn] = useState(false);
@@ -40,7 +45,7 @@ export function Popover({ trigger, title, children, className, open: openProp, o
   };
   const anchor = useRef<HTMLSpanElement>(null);
   const panel = useRef<HTMLDivElement | null>(null);
-  const [pos, setPos] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
+  const [pos, setPos] = useState<Pos | null>(null);
   const place = useCallback(() => {
     const a = anchor.current?.getBoundingClientRect();
     const p = panel.current;
@@ -48,7 +53,11 @@ export function Popover({ trigger, title, children, className, open: openProp, o
     const want = alignEnd ? a.right - p.offsetWidth : a.left;
     const left = Math.max(VIEWPORT_MARGIN, Math.min(want, window.innerWidth - p.offsetWidth - VIEWPORT_MARGIN));
     const top = a.bottom + POPOVER_GAP;
-    setPos({ top, left, maxHeight: Math.max(160, window.innerHeight - top - VIEWPORT_MARGIN) });
+    const below = window.innerHeight - top - VIEWPORT_MARGIN;
+    const above = a.top - POPOVER_GAP - VIEWPORT_MARGIN;
+    // Near the bottom of the window (a section low in the item panel): open upwards, growing away from the trigger.
+    if (below < FLIP_BELOW && above > below) setPos({ bottom: window.innerHeight - a.top + POPOVER_GAP, left, maxHeight: above });
+    else setPos({ top, left, maxHeight: Math.max(160, below) });
   }, [alignEnd]);
   // The portal mounts the panel a render after the dialog opens: place it once it exists (its width is known then).
   const setPanel = useCallback(
@@ -77,7 +86,7 @@ export function Popover({ trigger, title, children, className, open: openProp, o
           ref={setPanel}
           aria-describedby={undefined}
           onEscapeKeyDown={onEscapeKeyDown}
-          style={pos ? { top: pos.top, left: pos.left, maxHeight: pos.maxHeight } : { visibility: "hidden", top: 0, left: 0 }}
+          style={pos ? { top: pos.top, bottom: pos.bottom, left: pos.left, maxHeight: pos.maxHeight } : { visibility: "hidden", top: 0, left: 0 }}
           className={cn("fixed z-[60] overflow-y-auto overscroll-contain rounded-card border border-border bg-surface p-4 text-text shadow-card", className)}
         >
           <RadixDialog.Title className="sr-only">{title}</RadixDialog.Title>
