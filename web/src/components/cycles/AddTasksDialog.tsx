@@ -18,40 +18,68 @@ const SHOWN = 50;
 const PARALLEL = 4;
 const CLOSED = new Set(["done", "cancelled"]);
 
-/**
- * Tambah task (spec §5.7): pick several tasks of the board and put them in the
- * cycle, one optimistic PATCH {cycle_id} each (there is no bulk endpoint; the
- * echo of each item.updated confirms it). Open tasks first, newest first; a
- * task in another cycle shows that cycle and moves out of it.
- */
-export function AddTasksDialog({
-  open,
-  onOpenChange,
-  cycle,
-  items,
-  statuses,
-  cycles,
-  sync,
-  onAdded,
-}: {
-  open: boolean;
+/** Where the picked tasks go: a cycle (below) or a module (T33). */
+export interface AddTarget {
+  name: string;
+  /** Already in the target: not offered. */
+  has: (it: Item) => boolean;
+  /** The PATCH body, also the optimistic patch, that puts task `id` in the target (read when it is sent). */
+  change: (id: string) => Partial<Item>;
+  /** A chip next to a task ("Di Sprint 11"), or null. */
+  chip?: (it: Item) => string | null;
+  /** Shown when every task of the board is in already. */
+  allIn: string;
+}
+
+interface PickerProps {
   onOpenChange: (open: boolean) => void;
-  cycle: Cycle;
+  target: AddTarget;
   items: ReadonlyMap<string, Item>;
   statuses: Status[];
-  cycles: ReadonlyMap<string, Cycle>;
   sync: ProjectSync;
   onAdded: (n: number) => void;
-}) {
+}
+
+/**
+ * Tambah task: pick several tasks of the board and put them in the target, one
+ * optimistic PATCH each (there is no bulk endpoint; the echo of each
+ * item.updated confirms it). Open tasks first, newest first.
+ */
+export function TaskPickerDialog({ open, ...props }: PickerProps & { open: boolean }) {
   const sheet = useSheetProps();
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title={`Tambah task ke ${cycle.name}`} description="Pilih task dari papan." {...sheet}>
-      {open && <Picker onOpenChange={onOpenChange} cycle={cycle} items={items} statuses={statuses} cycles={cycles} sync={sync} onAdded={onAdded} />}
+    <Dialog open={open} onOpenChange={props.onOpenChange} title={`Tambah task ke ${props.target.name}`} description="Pilih task dari papan." {...sheet}>
+      {open && <Picker {...props} />}
     </Dialog>
   );
 }
 
-function Picker({ onOpenChange, cycle, items, statuses, cycles, sync, onAdded }: Omit<Parameters<typeof AddTasksDialog>[0], "open">) {
+/**
+ * Tambah task (spec §5.7) of a cycle: PATCH {cycle_id}; a task in another
+ * cycle shows that cycle and moves out of it.
+ */
+export function AddTasksDialog({
+  cycle,
+  cycles,
+  ...props
+}: Omit<PickerProps, "target"> & { open: boolean; cycle: Cycle; cycles: ReadonlyMap<string, Cycle> }) {
+  const target = useMemo<AddTarget>(
+    () => ({
+      name: cycle.name,
+      has: (it) => it.cycle_id === cycle.id,
+      change: () => ({ cycle_id: cycle.id }),
+      chip: (it) => {
+        const other = it.cycle_id ? cycles.get(it.cycle_id) : undefined;
+        return other ? `Di ${other.name}` : null;
+      },
+      allIn: "Semua task di papan sudah ada di siklus ini.",
+    }),
+    [cycle.id, cycle.name, cycles],
+  );
+  return <TaskPickerDialog {...props} target={target} />;
+}
+
+function Picker({ onOpenChange, target, items, statuses, sync, onAdded }: PickerProps) {
   const uid = useId();
   const [q, setQ] = useState("");
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
@@ -59,7 +87,7 @@ function Picker({ onOpenChange, cycle, items, statuses, cycles, sync, onAdded }:
   const [error, setError] = useState<string | null>(null);
   const status = useMemo(() => new Map(statuses.map((s) => [s.id, s])), [statuses]);
 
-  const pool = useMemo(() => [...items.values()].filter((it) => !isTempItem(it) && it.cycle_id !== cycle.id), [items, cycle.id]);
+  const pool = useMemo(() => [...items.values()].filter((it) => !isTempItem(it) && !target.has(it)), [items, target]);
   const rows = useMemo(() => {
     if (q.trim() !== "") return localTaskMatches(pool, q, SHOWN);
     const closed = (it: Item) => (CLOSED.has(status.get(it.status_id)?.category ?? "") ? 1 : 0);
@@ -82,9 +110,10 @@ function Picker({ onOpenChange, cycle, items, statuses, cycles, sync, onAdded }:
     const failed: { id: string; message: string }[] = [];
     const one = async (id: string) => {
       const cmid = newMutationId();
-      sync.applyOptimistic(cmid, patchItem(id, { cycle_id: cycle.id }));
+      const change = target.change(id);
+      sync.applyOptimistic(cmid, patchItem(id, change));
       try {
-        const dto = await apiFetch<Item>(`/api/items/${encodeURIComponent(id)}`, { method: "PATCH", mutationId: cmid, timeoutMs: PATCH_TIMEOUT_MS, json: { cycle_id: cycle.id } });
+        const dto = await apiFetch<Item>(`/api/items/${encodeURIComponent(id)}`, { method: "PATCH", mutationId: cmid, timeoutMs: PATCH_TIMEOUT_MS, json: change });
         sync.confirm(cmid, { item: dto });
       } catch (err) {
         sync.rollback(cmid);
@@ -127,13 +156,13 @@ function Picker({ onOpenChange, cycle, items, statuses, cycles, sync, onAdded }:
         />
       </div>
       {pool.length === 0 ? (
-        <p className="py-6 text-center text-sm text-muted">Semua task di papan sudah ada di siklus ini.</p>
+        <p className="py-6 text-center text-sm text-muted">{target.allIn}</p>
       ) : rows.length === 0 ? (
         <p className="py-6 text-center text-sm text-muted">Tidak ada task yang cocok.</p>
       ) : (
         <ul id={listId} aria-label="Task di papan" className="-mx-1 flex max-h-80 min-h-0 flex-col overflow-y-auto max-md:max-h-none max-md:flex-1">
           {rows.map((it) => {
-            const other = it.cycle_id ? cycles.get(it.cycle_id) : undefined;
+            const chip = target.chip?.(it) ?? null;
             const st = status.get(it.status_id);
             return (
               <li key={it.id}>
@@ -144,7 +173,7 @@ function Picker({ onOpenChange, cycle, items, statuses, cycles, sync, onAdded }:
                     <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
                       <span className="font-semibold">{it.key}</span>
                       {st && <span>· {st.name}</span>}
-                      {other && <Chip>Di {other.name}</Chip>}
+                      {chip && <Chip>{chip}</Chip>}
                     </span>
                   </span>
                 </label>

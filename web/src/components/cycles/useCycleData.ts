@@ -6,6 +6,7 @@ import { ApiError, apiFetch, newMutationId } from "@/lib/api";
 import type { Burndown } from "@/lib/burndownGeometry";
 import { burndownKey, progressKey, type CycleProgress } from "@/lib/cycles";
 import type { ProjectSync, SyncEvent } from "@/lib/sync/ProjectSync";
+import type { ModuleProgress } from "@/lib/modules";
 import type { Cycle } from "@/lib/types";
 
 // REST around the cycles (spec §5.7). The cycles themselves live in the project
@@ -15,9 +16,10 @@ import type { Cycle } from "@/lib/types";
 
 const TIMEOUT_MS = 15_000;
 
-/** GET /api/projects/{id}/progress (cycles part). */
+/** GET /api/projects/{id}/progress: the cycle cards and (T33) the module cards share one answer. */
 export interface ProgressAnswer {
   cycles: CycleProgress[];
+  modules?: ModuleProgress[];
 }
 
 export function useCycleProgress(projectId: string, today: string, enabled: boolean) {
@@ -43,9 +45,16 @@ export function useBurndown(cycleId: string, metric: "points" | "count" | null, 
   });
 }
 
-/** Events that may change a burndown or a progress bar: any item move or edit, cycle writes, a reload. */
+/** Events that may change a burndown or a progress bar: any item move or edit, cycle or module writes, a reload. */
 function touchesCycles(e: SyncEvent | null): boolean {
-  return e === null || e.type.startsWith("item.") || e.type.startsWith("cycle.") || e.type.startsWith("intake.") || e.type === "project.resync";
+  return (
+    e === null ||
+    e.type.startsWith("item.") ||
+    e.type.startsWith("cycle.") ||
+    e.type.startsWith("module.") ||
+    e.type.startsWith("intake.") ||
+    e.type === "project.resync"
+  );
 }
 
 const SETTLE_MS = 400;
