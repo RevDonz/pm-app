@@ -103,18 +103,19 @@ test("add and remove relations; the other browser follows within 1 s", async ({ 
     await addRelation(a, "Memblokir", "struk", struk.key);
     expect((await posted).status()).toBe(201);
     const sentAt = Date.now();
+    // The other browser first (A's own checks must not eat its budget): the blocked task's panel lists it
+    // under "Diblokir oleh" and shows Diblokir, within 1 s of the answer.
+    await expect(groupRows(b, "Diblokir oleh")).toHaveCount(1, { timeout: 1000 });
+    expect(Date.now() - sentAt).toBeLessThan(1000);
+    await expect(groupRows(b, "Diblokir oleh").first()).toContainText(kasir.key);
+    await expect(panel(b).locator('[data-meta="blocked"]')).toHaveText("Diblokir");
+
     await expect(addPopover(a)).toBeHidden();
     await expect(groupRows(a, "Memblokir")).toHaveCount(1);
     await expect(groupRows(a, "Memblokir").first()).toContainText(struk.key);
     await expect(groupRows(a, "Memblokir").first()).toContainText("Cetak struk");
     await expect(groupRows(a, "Memblokir").first()).toContainText("To Do");
     await expect(panel(a).getByRole("button", { name: /^Relasi · 1$/ })).toBeVisible();
-
-    // The other browser: the blocked task's panel lists it under "Diblokir oleh" and shows Diblokir, within 1 s.
-    await expect(groupRows(b, "Diblokir oleh")).toHaveCount(1, { timeout: 1000 });
-    expect(Date.now() - sentAt).toBeLessThan(1000);
-    await expect(groupRows(b, "Diblokir oleh").first()).toContainText(kasir.key);
-    await expect(panel(b).locator('[data-meta="blocked"]')).toHaveText("Diblokir");
 
     // The reverse is refused (a direct cycle), with the api's words, in the popover.
     await openItem(a, project, struk.key);
@@ -137,9 +138,9 @@ test("add and remove relations; the other browser follows within 1 s", async ({ 
     await removeBtn.click();
     expect((await deleted).status()).toBe(204);
     const removedAt = Date.now();
-    await expect(relSection(a).getByRole("list", { name: "Diblokir oleh", exact: true })).toHaveCount(0);
     await expect(relSection(b).getByRole("list", { name: "Diblokir oleh", exact: true })).toHaveCount(0, { timeout: 1000 });
     expect(Date.now() - removedAt).toBeLessThan(1000);
+    await expect(relSection(a).getByRole("list", { name: "Diblokir oleh", exact: true })).toHaveCount(0);
     await expect(groupRows(b, "Terkait")).toHaveCount(1);
     await expect(panel(b).locator('[data-meta="blocked"]')).toHaveCount(0);
   } finally {

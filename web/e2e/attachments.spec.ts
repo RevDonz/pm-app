@@ -66,11 +66,22 @@ test("upload an image and a PDF; thumbnail grid and file row; the other browser'
     // Empty: only the drop area.
     await expect(section(a)).toContainText("Seret file ke sini atau pilih file · maks. 20 MB per file.");
 
+    // When each upload's answer arrived (the clock for the other browser's 1 s).
+    const answered: number[] = [];
+    a.on("response", (r) => {
+      if (r.url().endsWith(`/api/items/${it.id}/attachments`) && r.request().method() === "POST" && r.status() === 201) answered.push(Date.now());
+    });
     await section(a).locator('input[type="file"]').setInputFiles([PHOTO, PDF]);
+    await expect.poll(() => answered.length, { intervals: [20] }).toBe(2);
+    const doneAt = Math.max(...answered);
+    // The other browser's card first (A's own checks must not eat its budget): Paperclip + 2, within 1 s.
+    await expect(card.locator('[data-meta="attachments"]')).toHaveAttribute("aria-label", "2 lampiran", { timeout: 1000 });
+    expect(Date.now() - doneAt).toBeLessThan(1000);
+    await expect(card.locator('[data-meta="attachments"]')).toHaveText("2");
+
     const thumb = section(a).getByRole("img", { name: "photo.png" });
     await expect(thumb).toBeVisible();
     await expect(section(a).locator('[data-attachment-row]').filter({ hasText: "notes.pdf" })).toBeVisible();
-    const doneAt = Date.now();
     expect(await thumb.getAttribute("src")).toMatch(/^\/api\/attachments\/[0-9a-f-]+\/thumb$/);
     await expect.poll(() => thumb.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
     const row = section(a).locator("[data-attachment-row]").filter({ hasText: "notes.pdf" });
@@ -78,11 +89,6 @@ test("upload an image and a PDF; thumbnail grid and file row; the other browser'
     await expect(row).toContainText("Admin E2E");
     await expect(panel(a).getByRole("button", { name: /^Lampiran · 2$/ })).toBeVisible();
     await expect(section(a).getByRole("progressbar")).toHaveCount(0);
-
-    // The other browser's card: Paperclip + 2, within 1 s.
-    await expect(card.locator('[data-meta="attachments"]')).toHaveAttribute("aria-label", "2 lampiran", { timeout: 1000 });
-    expect(Date.now() - doneAt).toBeLessThan(1000);
-    await expect(card.locator('[data-meta="attachments"]')).toHaveText("2");
 
     // And the other browser's panel lists both (the list follows attachment.* events).
     await openItem(b, project, it.key);

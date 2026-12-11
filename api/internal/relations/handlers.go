@@ -43,10 +43,6 @@ func (h *Handlers) Mount(r chi.Router) {
 	})
 }
 
-func itemNotFound() *httpx.Error {
-	return &httpx.Error{Status: http.StatusNotFound, Code: "item_not_found", Message: "Task tidak ditemukan"}
-}
-
 func relationNotFound() *httpx.Error {
 	return &httpx.Error{Status: http.StatusNotFound, Code: "relation_not_found", Message: "Relasi tidak ditemukan"}
 }
@@ -60,7 +56,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	itemID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
-		httpx.WriteError(w, itemNotFound())
+		httpx.WriteError(w, mutation.ErrItemNotFound())
 		return
 	}
 	cmid, e := mutation.ID(r)
@@ -77,14 +73,14 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		pid, err := dbq.New(tx).GetItemProjectID(ctx, itemID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return itemNotFound()
+			return mutation.ErrItemNotFound()
 		}
 		if err != nil {
 			return err
 		}
 		if e := mutation.RequireWrite(ctx, tx, user, pid); e != nil {
 			if e.Status == http.StatusNotFound {
-				return itemNotFound()
+				return mutation.ErrItemNotFound()
 			}
 			return e
 		}

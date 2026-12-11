@@ -13,13 +13,14 @@ import (
 	"time"
 )
 
-// Permissions of what DiskStore writes. Blobs are readable by others on
-// purpose: deploy/backup.sh tars the uploads volume as the operator's uid,
-// not the api's (65532), and the volume itself lives under Docker's
-// root-only directory on the host, so nobody else can reach it.
+// Permissions of what DiskStore writes: private to the api's uid. In the
+// container the api runs as 65532, which owns the uploads volume, and
+// deploy/backup.sh tars (and restore chowns) the volume as 65532 too, so no
+// other uid needs to read a blob (AppSec L3). Directories that already
+// exist keep their mode; the blobs themselves are 0600 either way.
 const (
-	dirMode  os.FileMode = 0o755
-	fileMode os.FileMode = 0o644
+	dirMode  os.FileMode = 0o700
+	fileMode os.FileMode = 0o600
 )
 
 // DiskStore keeps blobs in a directory (UPLOAD_DIR): a Put is written to

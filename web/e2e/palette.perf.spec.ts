@@ -19,6 +19,9 @@ const TOTAL_TARGET_MS = 450;
 const QUERIES = ["PERF-4242", "pembayaran", "faktur bulanan", "rekonsiliasi", "sinkronkan gudang"];
 
 test.beforeAll(async () => {
+  // A beforeAll hook gets the project's timeout (30 s), not describe.configure's: the seed below may take up to
+  // 100 s plus 60 s of ANALYZE (their own limits), so the hook gets that budget.
+  test.setTimeout(180_000);
   // Idempotent on a retry (F11): the project key already seeded is reused.
   try {
     execFileSync("go", ["run", "./cmd/seedsearch", "-project-key", "PERF", "-items", "10000", "-comments", "30000"], {

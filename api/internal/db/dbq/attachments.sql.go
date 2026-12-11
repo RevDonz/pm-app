@@ -316,16 +316,20 @@ func (q *Queries) ListItemAttachments(ctx context.Context, itemID uuid.UUID) ([]
 }
 
 const lockAttachment = `-- name: LockAttachment :one
-SELECT id, item_id, project_id, file_name, storage_key, thumb_key FROM attachments WHERE id = $1 FOR UPDATE
+SELECT id, item_id, project_id, file_name, storage_key, thumb_key, uploader_user_id, size_bytes, created_at
+FROM attachments WHERE id = $1 FOR UPDATE
 `
 
 type LockAttachmentRow struct {
-	ID         uuid.UUID `json:"id"`
-	ItemID     uuid.UUID `json:"item_id"`
-	ProjectID  uuid.UUID `json:"project_id"`
-	FileName   string    `json:"file_name"`
-	StorageKey string    `json:"storage_key"`
-	ThumbKey   *string   `json:"thumb_key"`
+	ID             uuid.UUID          `json:"id"`
+	ItemID         uuid.UUID          `json:"item_id"`
+	ProjectID      uuid.UUID          `json:"project_id"`
+	FileName       string             `json:"file_name"`
+	StorageKey     string             `json:"storage_key"`
+	ThumbKey       *string            `json:"thumb_key"`
+	UploaderUserID uuid.UUID          `json:"uploader_user_id"`
+	SizeBytes      int64              `json:"size_bytes"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 }
 
 // Under the project and item locks: the row to delete.
@@ -339,8 +343,28 @@ func (q *Queries) LockAttachment(ctx context.Context, id uuid.UUID) (LockAttachm
 		&i.FileName,
 		&i.StorageKey,
 		&i.ThumbKey,
+		&i.UploaderUserID,
+		&i.SizeBytes,
+		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const lockUserUploads = `-- name: LockUserUploads :exec
+SELECT pg_advisory_xact_lock($1::int, hashtext($2::uuid::text))
+`
+
+type LockUserUploadsParams struct {
+	Class  int32     `json:"class"`
+	UserID uuid.UUID `json:"user_id"`
+}
+
+// Serialises the recording transactions of one uploader across projects, so
+// the per-user quota is checked and the row inserted under one lock. Taken
+// last (after the project and item locks), and nothing else takes it.
+func (q *Queries) LockUserUploads(ctx context.Context, arg LockUserUploadsParams) error {
+	_, err := q.db.Exec(ctx, lockUserUploads, arg.Class, arg.UserID)
+	return err
 }
 
 const moveDeletedItemsAttachments = `-- name: MoveDeletedItemsAttachments :execrows
@@ -351,10 +375,11 @@ WITH victim AS (
     LIMIT $1::int
     FOR UPDATE OF a SKIP LOCKED
 ), gone AS (
-    DELETE FROM attachments a USING victim v WHERE a.id = v.id RETURNING a.storage_key, a.thumb_key
+    DELETE FROM attachments a USING victim v WHERE a.id = v.id
+    RETURNING a.storage_key, a.thumb_key, a.uploader_user_id, a.size_bytes, a.created_at
 )
-INSERT INTO deleted_attachments (storage_key, thumb_key)
-SELECT storage_key, thumb_key FROM gone
+INSERT INTO deleted_attachments (storage_key, thumb_key, uploader_user_id, size_bytes, uploaded_at)
+SELECT storage_key, thumb_key, uploader_user_id, size_bytes, created_at FROM gone
 ON CONFLICT (storage_key) DO NOTHING
 `
 
@@ -371,10 +396,11 @@ func (q *Queries) MoveDeletedItemsAttachments(ctx context.Context, batch int32) 
 
 const moveItemAttachmentsToDeleted = `-- name: MoveItemAttachmentsToDeleted :execrows
 WITH gone AS (
-    DELETE FROM attachments WHERE item_id = $1 RETURNING storage_key, thumb_key
+    DELETE FROM attachments WHERE item_id = $1
+    RETURNING storage_key, thumb_key, uploader_user_id, size_bytes, created_at
 )
-INSERT INTO deleted_attachments (storage_key, thumb_key)
-SELECT storage_key, thumb_key FROM gone
+INSERT INTO deleted_attachments (storage_key, thumb_key, uploader_user_id, size_bytes, uploaded_at)
+SELECT storage_key, thumb_key, uploader_user_id, size_bytes, created_at FROM gone
 ON CONFLICT (storage_key) DO NOTHING
 `
 
@@ -402,20 +428,67 @@ func (q *Queries) ProjectIsArchived(ctx context.Context, id uuid.UUID) (bool, er
 }
 
 const recordDeletedAttachment = `-- name: RecordDeletedAttachment :exec
-INSERT INTO deleted_attachments (storage_key, thumb_key) VALUES ($1, $2)
+INSERT INTO deleted_attachments (storage_key, thumb_key, uploader_user_id, size_bytes, uploaded_at)
+VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (storage_key) DO NOTHING
 `
 
 type RecordDeletedAttachmentParams struct {
-	StorageKey string  `json:"storage_key"`
-	ThumbKey   *string `json:"thumb_key"`
+	StorageKey     string             `json:"storage_key"`
+	ThumbKey       *string            `json:"thumb_key"`
+	UploaderUserID *uuid.UUID         `json:"uploader_user_id"`
+	SizeBytes      *int64             `json:"size_bytes"`
+	UploadedAt     pgtype.Timestamptz `json:"uploaded_at"`
 }
 
 // The blobs of a deleted row wait in deleted_attachments for the sweep's
-// 24-hour grace; deleted_at is the moment of this call.
+// 24-hour grace; deleted_at is the moment of this call. Who uploaded how much
+// and when stays, for the uploader's rolling 24 h quota.
 func (q *Queries) RecordDeletedAttachment(ctx context.Context, arg RecordDeletedAttachmentParams) error {
-	_, err := q.db.Exec(ctx, recordDeletedAttachment, arg.StorageKey, arg.ThumbKey)
+	_, err := q.db.Exec(ctx, recordDeletedAttachment,
+		arg.StorageKey,
+		arg.ThumbKey,
+		arg.UploaderUserID,
+		arg.SizeBytes,
+		arg.UploadedAt,
+	)
 	return err
+}
+
+const sumProjectAttachmentBytes = `-- name: SumProjectAttachmentBytes :one
+SELECT COALESCE(sum(size_bytes), 0)::bigint AS bytes FROM attachments WHERE project_id = $1
+`
+
+// The bytes of a project's attachments (the per-project quota). In the
+// upload transaction it runs under the project lock, which every insert of
+// the project takes first, so two uploads cannot both pass.
+func (q *Queries) SumProjectAttachmentBytes(ctx context.Context, projectID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, sumProjectAttachmentBytes, projectID)
+	var bytes int64
+	err := row.Scan(&bytes)
+	return bytes, err
+}
+
+const sumUserUploadBytesSince = `-- name: SumUserUploadBytesSince :one
+SELECT (COALESCE((SELECT sum(size_bytes) FROM attachments
+                  WHERE uploader_user_id = $1::uuid AND created_at > $2::timestamptz), 0)
+      + COALESCE((SELECT sum(size_bytes) FROM deleted_attachments
+                  WHERE uploader_user_id = $1::uuid AND uploaded_at > $2::timestamptz), 0))::bigint AS bytes
+`
+
+type SumUserUploadBytesSinceParams struct {
+	UserID uuid.UUID          `json:"user_id"`
+	Since  pgtype.Timestamptz `json:"since"`
+}
+
+// The bytes a user uploaded since sqlc.arg(since), deleted attachments
+// included (their blobs stay on disk for the sweep's grace): the rolling
+// 24 h quota. In the upload transaction it runs under LockUserUploads.
+func (q *Queries) SumUserUploadBytesSince(ctx context.Context, arg SumUserUploadBytesSinceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, sumUserUploadBytesSince, arg.UserID, arg.Since)
+	var bytes int64
+	err := row.Scan(&bytes)
+	return bytes, err
 }
 
 const userIsActive = `-- name: UserIsActive :one

@@ -12,6 +12,19 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countProjectCycles = `-- name: CountProjectCycles :one
+SELECT count(*)::int AS n FROM cycles WHERE project_id = $1
+`
+
+// The project's cycles (the per-project cap). Under the project lock, which
+// every cycle insert takes.
+func (q *Queries) CountProjectCycles(ctx context.Context, projectID uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, countProjectCycles, projectID)
+	var n int32
+	err := row.Scan(&n)
+	return n, err
+}
+
 const deleteCycle = `-- name: DeleteCycle :exec
 DELETE FROM cycles WHERE id = $1
 `

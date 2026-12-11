@@ -185,7 +185,7 @@ test("an archived task opens read-only with the banner", async ({ a, project }) 
   await expect(p.getByRole("textbox", { name: "Judul" })).toHaveValue("Arsip hanya baca");
 });
 
-test("the other browser loses the card within 1 s and shows no toast", async ({ browser, a, project }) => {
+test("the other browser loses the card within 1 s and shows no toast, and gets it back within 1 s on restore", async ({ browser, a, project }) => {
   const it = await seed(a.request, project, "Pindah ke arsip");
   const marker = await seed(a.request, project, "Penanda", "In Review");
   const bctx = await browser.newContext({ baseURL: ORIGIN, storageState: member.state, viewport: WIDE });
@@ -204,6 +204,13 @@ test("the other browser loses the card within 1 s and shows no toast", async ({ 
     await moveViaApi(a.request, marker.id, statusNamed(await snapshot(a.request, project.id), "In Progress").id);
     await expect(cardIn(b, "In Progress", "Penanda")).toBeVisible();
     await expect(b.getByText(/menghapus|mengubah|membuat \d+ perubahan/)).toHaveCount(0);
+
+    // Restore (spec §8 "arsip dan pulihkan"): the card is back on B's board within 1 s of the answer.
+    const restored = await a.request.post(`/api/items/${it.id}/unarchive`, { headers: { Origin: ORIGIN } });
+    expect(restored.status(), await restored.text()).toBe(200);
+    const restoredAt = Date.now();
+    await expect(cardIn(b, "Done", "Pindah ke arsip")).toBeVisible({ timeout: 1000 });
+    expect(Date.now() - restoredAt).toBeLessThan(1000);
   } finally {
     await bctx.close();
   }

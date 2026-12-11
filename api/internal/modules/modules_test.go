@@ -20,6 +20,7 @@ import (
 	"pmapp/internal/db"
 	"pmapp/internal/events"
 	"pmapp/internal/items"
+	"pmapp/internal/modules"
 	"pmapp/internal/server"
 	"pmapp/internal/testutil"
 )
@@ -517,4 +518,18 @@ func TestModuleEventsCarryMutationIDAndDTO(t *testing.T) {
 	require.Len(t, upd, 1)
 	assert.JSONEq(t, updatedBody, string(upd[0].Payload), "module.updated carries the PATCH answer")
 	assert.Equal(t, int64(2), upd[0].Version)
+}
+
+// AppSec L4: a project holds at most 500 modules (every one is in every
+// snapshot); the 501st is 422 too_many_modules.
+func TestModulesCappedPerProject(t *testing.T) {
+	e := newEnv(t)
+	e.exec(`INSERT INTO modules (id, project_id, name, created_by)
+		SELECT gen_random_uuid(), $1, 'Lama ' || g, (SELECT created_by FROM projects WHERE id = $1)
+		FROM generate_series(1, $2::int - 1) g`, e.pid, modules.MaxModules)
+	e.newModule("Terakhir")
+	rec := e.do("POST", "/api/projects/"+e.pid.String()+"/modules", `{"name":"Kelebihan"}`, e.c)
+	require.Equal(t, 422, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"code":"too_many_modules"`)
+	assert.Contains(t, rec.Body.String(), `"message":"Maksimal 500 modul per proyek. Hapus modul lama yang tidak dipakai."`)
 }

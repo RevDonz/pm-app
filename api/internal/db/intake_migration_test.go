@@ -44,7 +44,9 @@ func TestIntakeMigrationOnLiveData(t *testing.T) {
 	assert.Nil(t, state, "existing items stay on the board")
 	assert.Nil(t, until)
 	for _, ok := range []string{"pending", "snoozed", "declined", "accepted"} {
-		require.NoError(t, exec(`UPDATE work_items SET intake_state=$2 WHERE id=$1`, it, ok), ok)
+		// 0023 requires intake_declined_at on a declined row.
+		require.NoError(t, exec(`UPDATE work_items SET intake_state=$2,
+			intake_declined_at = CASE WHEN $2 = 'declined' THEN now() END WHERE id=$1`, it, ok), ok)
 	}
 	for _, bad := range []string{"", "open", "Pending"} {
 		require.Error(t, exec(`UPDATE work_items SET intake_state=$2 WHERE id=$1`, it, bad), bad)

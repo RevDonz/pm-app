@@ -95,20 +95,6 @@ func dateString(d pgtype.Date) *string {
 	return &s
 }
 
-func int16PtrEq(a, b *int16) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
-}
-
-func uuidPtrEq(a, b *uuid.UUID) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
-}
-
 // checkParent validates parentID as the parent of an item of projectID:
 // itemID is the item (uuid.Nil for one being created) and inIntake whether
 // it is (or is created as) an intake request. It returns the parent's lean

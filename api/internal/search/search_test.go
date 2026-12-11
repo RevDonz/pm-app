@@ -503,7 +503,7 @@ func TestSearchScopes(t *testing.T) {
 	e.item(p, 2, "alpha arsip", "", "archived_at = now()")
 	e.item(p, 3, "alpha pending", "", "intake_state = 'pending'")
 	e.item(p, 4, "alpha snoozed", "", "intake_state = 'snoozed', intake_snoozed_until = '2030-01-01'")
-	e.item(p, 5, "alpha declined", "", "intake_state = 'declined'")
+	e.item(p, 5, "alpha declined", "", "intake_state = 'declined', intake_declined_at = now()")
 	e.item(p, 6, "alpha accepted", "", "intake_state = 'accepted'")
 	e.item(p, 7, "alpha hapus", "", "deleted_at = now()")
 	e.item(p, 8, "alpha arsip hapus", "", "archived_at = now(), deleted_at = now()")
@@ -666,7 +666,7 @@ func TestLookupAnyState(t *testing.T) {
 	act := e.item(p, 1, "aktif", "", "")
 	e.exec(`UPDATE work_items SET description = '{"type":"doc","content":[]}' WHERE id = $1`, act)
 	arc := e.item(p, 2, "arsip", "", "archived_at = now()")
-	itk := e.item(p, 3, "intake", "", "intake_state = 'declined'")
+	itk := e.item(p, 3, "intake", "", "intake_state = 'declined', intake_declined_at = now()")
 	e.item(p, 4, "hapus", "", "deleted_at = now()")
 
 	rec, out := e.lookup(e.c, "LK-1")

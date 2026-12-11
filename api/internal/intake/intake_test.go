@@ -3,6 +3,7 @@ package intake_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
@@ -335,7 +336,7 @@ func TestAcceptNonIntake409(t *testing.T) {
 	assert.Equal(t, "not_in_intake", errOf(t, rec).Code)
 
 	dec := e.intakeItem("Ditolak")
-	e.Exec(`UPDATE work_items SET intake_state='declined' WHERE id=$1`, dec.ID)
+	e.Exec(`UPDATE work_items SET intake_state='declined', intake_declined_at=now() WHERE id=$1`, dec.ID)
 	rec = e.accept(dec.ID, map[string]any{"status_id": e.Status("started")}, "")
 	require.Equal(t, 409, rec.Code, rec.Body.String())
 	assert.Equal(t, "not_in_intake", errOf(t, rec).Code)
@@ -419,7 +420,7 @@ func TestArchiveClosedSkipsIntake(t *testing.T) {
 	dec := e.intakeItem("Ditolak")
 	// A declined request sits in the cancelled column, off the board (T6
 	// moves it there through workflow; the state is set directly here).
-	e.Exec(`UPDATE work_items SET intake_state='declined', status_id=$2 WHERE id=$1`, dec.ID, e.Status("cancelled"))
+	e.Exec(`UPDATE work_items SET intake_state='declined', intake_declined_at=now(), status_id=$2 WHERE id=$1`, dec.ID, e.Status("cancelled"))
 
 	b, _ := json.Marshal(map[string]any{"status_id": e.Status("cancelled")})
 	rec := e.Do("POST", "/api/projects/"+e.P.ID.String()+"/archive-closed", string(b), e.C)
@@ -830,6 +831,55 @@ func TestDeclinedListPages(t *testing.T) {
 	assert.Equal(t, 404, rec.Code)
 }
 
+// Final review M2: the "Ditolak" list pages on the moment of the decline. A
+// write that touches updated_at between two pages (a PATCH, a status
+// reassign) neither moves a row to the top nor makes a page skip or repeat.
+func TestDeclinedListStableWhileRowsChange(t *testing.T) {
+	e := newEnv(t, "BIL")
+	var ids []uuid.UUID
+	for i := range 53 {
+		d := e.intakeItem("Minta " + strconv.Itoa(i))
+		mustVersion(t, e.post(d.ID, "decline", `{}`, ""))
+		ids = append(ids, d.ID)
+	}
+	type pageResp struct {
+		Items      []items.DTO `json:"items"`
+		NextCursor *string     `json:"next_cursor"`
+	}
+	get := func(q string) pageResp {
+		rec := e.Do("GET", "/api/projects/"+e.P.ID.String()+"/intake?"+q, "", e.C)
+		require.Equal(t, 200, rec.Code, rec.Body.String())
+		var p pageResp
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &p))
+		return p
+	}
+	// Before the first page: the request that ends page 1 was changed since
+	// its decline (its updated_at is newer than every decline).
+	e.Exec(`UPDATE work_items SET updated_at = now() + interval '1 minute' WHERE id = $1`, ids[3])
+	p1 := get("state=declined")
+	require.Len(t, p1.Items, 50)
+	require.NotNil(t, p1.NextCursor)
+	assert.Equal(t, ids[3], p1.Items[49].ID)
+	// Between the pages: the oldest declined request (on page 2) and one on
+	// page 1 are changed, as a PATCH or a status reassign would.
+	e.Exec(`UPDATE work_items SET updated_at = now() + interval '1 minute' WHERE id = ANY($1)`, []uuid.UUID{ids[0], ids[40]})
+	p2 := get("state=declined&cursor=" + url.QueryEscape(*p1.NextCursor))
+	require.Equal(t, 3, len(p2.Items), "no row skipped or repeated")
+	seen := map[uuid.UUID]bool{}
+	for _, it := range append(p1.Items, p2.Items...) {
+		assert.False(t, seen[it.ID], "repeated %s", it.ID)
+		seen[it.ID] = true
+	}
+	assert.Len(t, seen, 53)
+	again := get("state=declined")
+	assert.Equal(t, ids[52], again.Items[0].ID, "newest decline first, whatever changed since")
+	// Reopening clears the key; declining again sets a new one (top again).
+	mustVersion(t, e.post(ids[0], "reopen", `{}`, ""))
+	assert.Equal(t, 0, e.Count(`SELECT count(*) FROM work_items WHERE id=$1 AND intake_declined_at IS NOT NULL`, ids[0]))
+	mustVersion(t, e.post(ids[0], "decline", `{}`, ""))
+	assert.Equal(t, ids[0], get("state=declined").Items[0].ID)
+}
+
 // F22c: accepting a request that has a requester email creates no
 // confirmation or outbox rows and exactly one item.created.
 func TestAcceptWithRequesterEmailCreatesNoConfirmationOrEmail(t *testing.T) {
@@ -1121,4 +1171,127 @@ func TestUnsnoozeSkipsArchivedProject(t *testing.T) {
 	n, err = intake.Unsnooze(ctx, e.Pool, e.WF, now)
 	require.NoError(t, err)
 	assert.Equal(t, 1, n, "back after a restore")
+}
+
+// AppSec L2: a decline/reopen loop cannot mail-bomb a requester. At most 5
+// "cancelled" emails reach one address in any 24 hours (any item, any
+// project, case ignored); beyond it the decline still succeeds and the email
+// is skipped. Another address is not affected.
+func TestCancelledEmailThrottledPerRecipient(t *testing.T) {
+	e := newEnv(t, "BIL")
+	d := e.intakeItemWith("Minta laporan", "sari@kantor.id")
+	other := e.intakeItemWith("Minta data", "SARI@kantor.id")
+	for i := range 5 {
+		mustVersion(t, e.post(d.ID, "decline", `{}`, "cm-dec-"+strconv.Itoa(i)))
+		mustVersion(t, e.post(d.ID, "reopen", `{}`, "cm-re-"+strconv.Itoa(i)))
+	}
+	// The sixth: the same address on another item.
+	mustVersion(t, e.post(other.ID, "decline", `{}`, "cm-dec-other"))
+	assert.Equal(t, 5, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='cancelled' AND to_email='sari@kantor.id'`))
+	assert.Equal(t, "declined", *e.Load(other.ID).IntakeState, "the action itself succeeded")
+
+	fresh := e.intakeItemWith("Lain", "budi@kantor.id")
+	mustVersion(t, e.post(fresh.ID, "decline", `{}`, "cm-budi"))
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='cancelled' AND to_email='budi@kantor.id'`))
+
+	// Emails older than 24 hours no longer count.
+	e.Exec(`UPDATE email_outbox SET created_at = now() - interval '25 hours' WHERE to_email='sari@kantor.id'`)
+	mustVersion(t, e.post(d.ID, "decline", `{}`, "cm-dec-late"))
+	assert.Equal(t, 6, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='cancelled' AND to_email='sari@kantor.id'`))
+}
+
+// AppSec L2 round 2: "+tag" addresses reach one inbox, so they share its
+// cap: user+1@d, USER+2@d and user@d count together.
+func TestCancelledEmailThrottleFoldsPlusTag(t *testing.T) {
+	e := newEnv(t, "BIL")
+	for i := range 6 {
+		d := e.intakeItemWith("Minta "+strconv.Itoa(i), fmt.Sprintf("Sari+%d@Kantor.id", i))
+		mustVersion(t, e.post(d.ID, "decline", `{}`, "cm-dec-"+strconv.Itoa(i)))
+	}
+	assert.Equal(t, 5, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='cancelled'`))
+	d := e.intakeItemWith("Polos", "sari@kantor.id")
+	mustVersion(t, e.post(d.ID, "decline", `{}`, "cm-dec-plain"))
+	assert.Equal(t, 5, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='cancelled'`))
+}
+
+// AppSec L2 rounds 2-3: one member triggers at most 100 throttled requester
+// emails ("cancelled" and "developer_reply" together) in 24 hours, whatever
+// the recipients; another member is not affected. The actions succeed, and
+// the skip is visible: a "Sistem" activity for a cancel, the comment's
+// requester_email_status "skipped" for a reply.
+func TestRequesterMailCappedPerActor(t *testing.T) {
+	e := newEnv(t, "BIL")
+	// 99 earlier emails of this member to 99 different inboxes.
+	e.Exec(`INSERT INTO email_outbox (id, kind, to_email, dedupe_key, subject, html, text, actor_user_id)
+		SELECT gen_random_uuid(), CASE WHEN g % 2 = 0 THEN 'cancelled' ELSE 'developer_reply' END,
+		       'lama' || g || '@kantor.id', 'old:' || g, 's', 'h', 't', $1
+		FROM generate_series(1, 99) g`, e.UID)
+	sent := e.intakeItemWith("Keseratus", "baru1@kantor.id")
+	mustVersion(t, e.post(sent.ID, "decline", `{}`, "cm-dec-100"))
+	skipped := e.intakeItemWith("Keseratus satu", "baru2@kantor.id")
+	mustVersion(t, e.post(skipped.ID, "decline", `{}`, "cm-dec-101"))
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM email_outbox WHERE to_email='baru1@kantor.id'`))
+	assert.Zero(t, e.Count(`SELECT count(*) FROM email_outbox WHERE to_email='baru2@kantor.id'`))
+	assert.Equal(t, "declined", *e.Load(skipped.ID).IntakeState, "the action itself succeeded")
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM activities WHERE item_id=$1 AND kind='requester_email_skipped'
+		AND actor_user_id IS NULL AND actor_label='Sistem' AND data->>'email_kind'='cancelled' AND data->>'reason'='daily_limit'`, skipped.ID))
+	assert.Zero(t, e.Count(`SELECT count(*) FROM activities WHERE item_id=$1 AND kind='requester_email_skipped'`, sent.ID))
+
+	// A developer reply by the same member is skipped too; the comment is
+	// saved and says so.
+	it := e.CreateIn(e.P, `{"title":"Balasan","requester_email":"lain@kantor.id"}`)
+	rec := e.Do("POST", "/api/items/"+it.ID.String()+"/comments", replyBody("Sudah kami cek"), e.C)
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"requester_email_status":"skipped"`)
+	assert.Zero(t, e.Count(`SELECT count(*) FROM email_outbox WHERE to_email='lain@kantor.id'`))
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM comments WHERE item_id=$1 AND to_requester AND requester_email_skipped`, it.ID))
+
+	e.User("m@x.test", "Mira", "member")
+	mc := e.Login("m@x.test")
+	rec = e.Do("POST", "/api/items/"+it.ID.String()+"/comments", replyBody("Dari Mira"), mc)
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "requester_email_status", "absent when sent (ruling F3)")
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM email_outbox WHERE to_email='lain@kantor.id'`))
+}
+
+// AppSec L2 round 2: developer replies (free text to the requester) have the
+// per-inbox cap too: the sixth reply in 24 hours is saved, its email skipped.
+func TestDeveloperReplyThrottledPerRecipient(t *testing.T) {
+	e := newEnv(t, "BIL")
+	it := e.CreateIn(e.P, `{"title":"Balasan","requester_email":"sari@kantor.id"}`)
+	other := e.CreateIn(e.P, `{"title":"Lain","requester_email":"Sari+2@kantor.id"}`)
+	for i := range 6 {
+		id := it.ID
+		if i == 5 {
+			id = other.ID // the same inbox through another item
+		}
+		rec := e.Do("POST", "/api/items/"+id.String()+"/comments", replyBody("Balasan "+strconv.Itoa(i)), e.C)
+		require.Equal(t, 201, rec.Code, rec.Body.String())
+	}
+	assert.Equal(t, 5, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='developer_reply'`))
+	assert.Equal(t, 6, e.Count(`SELECT count(*) FROM comments WHERE to_requester`))
+	// The skipped one says so in the comment list, the activity and the
+	// comment.created event; the sent ones carry no status key.
+	rec := e.Do("GET", "/api/items/"+other.ID.String(), "", e.C)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var full struct {
+		Comments []struct {
+			RequesterEmailStatus string `json:"requester_email_status"`
+		} `json:"comments"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &full))
+	require.Len(t, full.Comments, 1)
+	assert.Equal(t, "skipped", full.Comments[0].RequesterEmailStatus)
+	rec = e.Do("GET", "/api/items/"+it.ID.String(), "", e.C)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "requester_email_status")
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM activities WHERE kind='comment_added' AND data->>'requester_email_status'='skipped'`))
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM project_events WHERE type='comment.created' AND payload->>'requester_email_status'='skipped'`))
+	// Cancelled emails have their own count per inbox.
+	assert.Equal(t, 200, e.Move(it.ID, e.Status("cancelled"), nil).Code)
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='cancelled'`))
+}
+
+func replyBody(text string) string {
+	return fmt.Sprintf(`{"body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":%q}]}]},"to_requester":true}`, text)
 }

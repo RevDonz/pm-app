@@ -23,7 +23,10 @@ type Message struct {
 	To        string
 	DedupeKey string
 	ItemID    *uuid.UUID
-	Data      any
+	// ActorUserID is the member who triggered the email (nil: the system);
+	// the requester-mail throttle counts by it.
+	ActorUserID *uuid.UUID
+	Data        any
 }
 
 // Enqueue renders m and inserts it into the outbox inside tx. A repeated
@@ -42,7 +45,7 @@ func Enqueue(ctx context.Context, tx pgx.Tx, r *Renderer, m Message) error {
 	}
 	_, err = dbq.New(tx).EnqueueEmail(ctx, dbq.EnqueueEmailParams{
 		ID: id, Kind: m.Kind, ToEmail: m.To, DedupeKey: m.DedupeKey,
-		Subject: subject, Html: html, Text: text, ItemID: m.ItemID,
+		Subject: subject, Html: html, Text: text, ItemID: m.ItemID, ActorUserID: m.ActorUserID,
 	})
 	if err != nil {
 		return fmt.Errorf("mail: enqueue: %w", err)

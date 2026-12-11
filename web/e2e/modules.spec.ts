@@ -58,9 +58,12 @@ test("create a module, add tasks from its page; the other browser sees the modul
     await lead.selectOption({ label: leadName });
     await dialog.getByLabel(/Mulai/).fill("2027-01-04");
     await dialog.getByLabel(/Target/).fill("2027-01-20");
-    // The clock starts at the click: save, echo and the other browser's render all count.
-    const started = Date.now();
+    // The clock starts at the create's answer (as in every other two-browser check): the trip to B is measured,
+    // not the write itself or a dialog chunk compiled on first use in dev.
+    const created = a.waitForResponse((r) => r.url().endsWith(`/api/projects/${project.id}/modules`) && r.request().method() === "POST");
     await dialog.getByRole("button", { name: "Simpan" }).click();
+    expect((await created).status()).toBe(201);
+    const started = Date.now();
     await expect(b.getByRole("link", { name: /Pembayaran/ })).toBeVisible({ timeout: 1000 });
     expect(Date.now() - started).toBeLessThan(1000);
     await expect(dialog).toBeHidden();

@@ -9,6 +9,7 @@ package intake
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -75,21 +76,13 @@ func (h *Handlers) Mount(r chi.Router) {
 	})
 }
 
-func itemNotFound() *httpx.Error {
-	return &httpx.Error{Status: http.StatusNotFound, Code: "item_not_found", Message: "Task tidak ditemukan"}
-}
-
-func errInvalidStatus() *httpx.Error {
-	return &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "invalid_status", Message: "Status tidak valid"}
-}
-
 // mapError answers items.ErrNotFound (the item was deleted between the plain
 // project read and the item lock) as 404 item_not_found.
 func mapError(err error) (int, any, bool) {
 	if !errors.Is(err, items.ErrNotFound) {
 		return 0, nil, false
 	}
-	e := itemNotFound()
+	e := mutation.ErrItemNotFound()
 	return e.Status, map[string]any{"error": map[string]string{"code": e.Code, "message": e.Message}}, true
 }
 
@@ -112,7 +105,7 @@ func (h *Handlers) accept(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	itemID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
-		httpx.WriteError(w, itemNotFound())
+		httpx.WriteError(w, mutation.ErrItemNotFound())
 		return
 	}
 	cmid, e := mutation.ID(r)
@@ -126,7 +119,7 @@ func (h *Handlers) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.StatusID == nil {
-		httpx.WriteError(w, errInvalidStatus())
+		httpx.WriteError(w, items.ErrInvalidStatus())
 		return
 	}
 	var out versionResp
@@ -194,7 +187,7 @@ func (h *Handlers) act(w http.ResponseWriter, r *http.Request,
 	user, _ := auth.UserFrom(r.Context())
 	itemID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
-		httpx.WriteError(w, itemNotFound())
+		httpx.WriteError(w, mutation.ErrItemNotFound())
 		return
 	}
 	cmid, e := mutation.ID(r)
@@ -363,7 +356,8 @@ type page struct {
 }
 
 // list serves GET /api/projects/{id}/intake?state=declined&cursor=: one page
-// of declined requests, newest change first. Only state=declined exists (the
+// of declined requests, newest decline first (keyset on intake_declined_at,
+// which no later write moves). Only state=declined exists (the
 // pending and snoozed ones travel in the snapshot): anything else is 422
 // invalid_state. A hidden project is 404 project_not_found.
 func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
@@ -410,7 +404,11 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 		}
 		if more {
 			last := rows[len(rows)-1]
-			c := last.UpdatedAt.Time.UTC().Format(time.RFC3339Nano) + "," + last.ID.String()
+			at, err := q.GetIntakeDeclinedAt(ctx, last.ID)
+			if err != nil {
+				return fmt.Errorf("intake: declined_at: %w", err)
+			}
+			c := at.Time.UTC().Format(time.RFC3339Nano) + "," + last.ID.String()
 			out.NextCursor = &c
 		}
 		return nil
@@ -422,7 +420,7 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
-// parseCursor reads "<RFC3339Nano updated_at>,<id>".
+// parseCursor reads "<RFC3339Nano intake_declined_at>,<id>".
 func parseCursor(s string) (time.Time, uuid.UUID, bool) {
 	ts, ids, ok := strings.Cut(s, ",")
 	if !ok {

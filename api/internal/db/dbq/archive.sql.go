@@ -12,6 +12,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countArchivableInStatus = `-- name: CountArchivableInStatus :one
+SELECT count(*)::int AS n
+FROM work_items
+WHERE project_id = $1 AND status_id = $2
+  AND deleted_at IS NULL AND archived_at IS NULL AND (intake_state IS NULL OR intake_state = 'accepted')
+`
+
+type CountArchivableInStatusParams struct {
+	ProjectID uuid.UUID `json:"project_id"`
+	StatusID  uuid.UUID `json:"status_id"`
+}
+
+// How many items "Arsipkan semua di kolom" would lock (the same predicate as
+// LockArchivableInStatus), read under the project lock before locking any,
+// so an over-cap column is refused without touching its rows.
+func (q *Queries) CountArchivableInStatus(ctx context.Context, arg CountArchivableInStatusParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countArchivableInStatus, arg.ProjectID, arg.StatusID)
+	var n int32
+	err := row.Scan(&n)
+	return n, err
+}
+
 const countAutoArchiveBlockedParents = `-- name: CountAutoArchiveBlockedParents :one
 SELECT count(*)::int AS n
 FROM work_items w JOIN statuses s ON s.id = w.status_id

@@ -166,3 +166,12 @@ WHERE w.project_id = sqlc.arg(project_id)
 ORDER BY w.id
 LIMIT sqlc.arg(lim)
 FOR UPDATE OF w;
+
+-- name: CountArchivableInStatus :one
+-- How many items "Arsipkan semua di kolom" would lock (the same predicate as
+-- LockArchivableInStatus), read under the project lock before locking any,
+-- so an over-cap column is refused without touching its rows.
+SELECT count(*)::int AS n
+FROM work_items
+WHERE project_id = $1 AND status_id = $2
+  AND deleted_at IS NULL AND archived_at IS NULL AND (intake_state IS NULL OR intake_state = 'accepted');

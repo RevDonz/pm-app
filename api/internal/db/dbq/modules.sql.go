@@ -12,6 +12,48 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countProjectModules = `-- name: CountProjectModules :one
+SELECT count(*)::int AS n FROM modules WHERE project_id = $1
+`
+
+// The project's modules (the per-project cap). Under the project lock, which
+// every module insert takes.
+func (q *Queries) CountProjectModules(ctx context.Context, projectID uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, countProjectModules, projectID)
+	var n int32
+	err := row.Scan(&n)
+	return n, err
+}
+
+const deleteDeletedItemsModuleMemberships = `-- name: DeleteDeletedItemsModuleMemberships :execrows
+WITH victim AS (
+    SELECT wm.item_id, wm.module_id
+    FROM work_items w
+    JOIN work_item_modules wm ON wm.item_id = w.id
+    WHERE w.deleted_at IS NOT NULL
+    ORDER BY wm.item_id, wm.module_id
+    LIMIT $1::int
+    FOR UPDATE OF wm SKIP LOCKED
+)
+DELETE FROM work_item_modules wm USING victim v
+WHERE wm.item_id = v.item_id AND wm.module_id = v.module_id
+`
+
+// The roll-forward safety net (final review M7): at most sqlc.arg(batch)
+// memberships left on soft-deleted items by a deleter that did not remove
+// them (the Fase 1.1 api, or a Fase 2 api before
+// DeleteModuleMembershipsForItem). Starts from the deleted items
+// (work_items_deleted_idx); rows are taken in (item_id, module_id) order and
+// rows another transaction holds (a module delete) are skipped, so the sweep
+// never waits on a lock and cannot deadlock with it.
+func (q *Queries) DeleteDeletedItemsModuleMemberships(ctx context.Context, batch int32) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteDeletedItemsModuleMemberships, batch)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteItemModules = `-- name: DeleteItemModules :exec
 DELETE FROM work_item_modules WHERE item_id = $1 AND module_id = ANY($2::uuid[])
 `
@@ -41,6 +83,17 @@ DELETE FROM work_item_modules WHERE module_id = $1
 
 func (q *Queries) DeleteModuleMembership(ctx context.Context, moduleID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteModuleMembership, moduleID)
+	return err
+}
+
+const deleteModuleMembershipsForItem = `-- name: DeleteModuleMembershipsForItem :exec
+DELETE FROM work_item_modules WHERE item_id = $1
+`
+
+// Item deleted: its module memberships go with it, without events (the
+// client drops the item on item.deleted/intake.deleted).
+func (q *Queries) DeleteModuleMembershipsForItem(ctx context.Context, itemID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteModuleMembershipsForItem, itemID)
 	return err
 }
 

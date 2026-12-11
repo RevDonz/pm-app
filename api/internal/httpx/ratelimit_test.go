@@ -49,3 +49,21 @@ func TestRateLimiterEvictsStaleKeys(t *testing.T) {
 	rl.Allow("fresh")
 	assert.Equal(t, 1, rl.size(), "stale keys are swept")
 }
+
+func TestWindowLimiterRetryAfter(t *testing.T) {
+	now := time.Unix(1000, 0)
+	rl := NewWindowLimiter(2, 10*time.Minute)
+	rl.now = func() time.Time { return now }
+	ok, _ := rl.Reserve("u")
+	assert.True(t, ok)
+	now = now.Add(4 * time.Minute)
+	ok, _ = rl.Reserve("u")
+	assert.True(t, ok)
+	now = now.Add(time.Minute)
+	ok, wait := rl.Reserve("u")
+	assert.False(t, ok)
+	assert.Equal(t, 5*time.Minute, wait, "until the first hit leaves the 10-minute window")
+	now = now.Add(5 * time.Minute)
+	ok, _ = rl.Reserve("u")
+	assert.True(t, ok)
+}

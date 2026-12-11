@@ -17,6 +17,7 @@ import (
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
 	"pmapp/internal/projects"
+	"pmapp/internal/ptrs"
 	"pmapp/internal/rank"
 	"pmapp/internal/richtext"
 )
@@ -440,13 +441,13 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 			}
 			next.EstimatePoints = p
 		}
-		if !int16PtrEq(cur.EstimatePoints, next.EstimatePoints) {
+		if !ptrs.Equal(cur.EstimatePoints, next.EstimatePoints) {
 			log(KindEstimateChanged, map[string]any{"from": cur.EstimatePoints, "to": next.EstimatePoints})
 		}
 	}
 	// Re-sending the current parent is no change and is not re-validated
 	// (the parent may have been archived since).
-	if req.ParentID.Set && !uuidPtrEq(req.ParentID.Val, cur.ParentID) {
+	if req.ParentID.Set && !ptrs.Equal(req.ParentID.Val, cur.ParentID) {
 		if req.ParentID.Val != nil {
 			if _, err := checkParent(ctx, q, cur.ID, cur.ProjectID, InIntake(cur.IntakeState), *req.ParentID.Val); err != nil {
 				return DTO{}, err
@@ -464,7 +465,7 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 		log(KindParentChanged, map[string]any{"from": from, "to": to})
 	}
 	// Re-sending the current cycle is no change and is not re-validated.
-	if req.CycleID.Set && !uuidPtrEq(req.CycleID.Val, cur.CycleID) {
+	if req.CycleID.Set && !ptrs.Equal(req.CycleID.Val, cur.CycleID) {
 		if InIntake(cur.IntakeState) {
 			return DTO{}, ErrItemInIntake()
 		}
@@ -663,8 +664,8 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 		!ptrEq(next.BugSeverity, cur.BugSeverity) || !ptrEq(next.BugAppVersion, cur.BugAppVersion) ||
 		!ptrEq(next.BugEnvironment, cur.BugEnvironment) || !ptrEq(next.BugSteps, cur.BugSteps) ||
 		next.StartDate.Valid != cur.StartDate.Valid || !next.StartDate.Time.Equal(cur.StartDate.Time) ||
-		!int16PtrEq(next.EstimatePoints, cur.EstimatePoints) || !uuidPtrEq(next.ParentID, cur.ParentID) ||
-		!uuidPtrEq(next.CycleID, cur.CycleID)
+		!ptrs.Equal(next.EstimatePoints, cur.EstimatePoints) || !ptrs.Equal(next.ParentID, cur.ParentID) ||
+		!ptrs.Equal(next.CycleID, cur.CycleID)
 	if !rowChanged && len(addedAssignees)+len(removedAssignees)+len(addedLabels)+len(removedLabels)+len(addedModules)+len(removedModules) == 0 {
 		return Load(ctx, q, cur.ID)
 	}
@@ -681,7 +682,7 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 	}
 	// The scope state after this PATCH, whenever the cycle or the estimate
 	// changed (in a cycle or not: the row is the item's full state).
-	if !uuidPtrEq(next.CycleID, cur.CycleID) || !int16PtrEq(next.EstimatePoints, cur.EstimatePoints) {
+	if !ptrs.Equal(next.CycleID, cur.CycleID) || !ptrs.Equal(next.EstimatePoints, cur.EstimatePoints) {
 		if err := RecordScope(ctx, tx, ScopeChange{
 			ProjectID: cur.ProjectID, ItemID: cur.ID, CycleID: next.CycleID, EstimatePoints: next.EstimatePoints,
 			ActorUserID: &user.ID, Source: ScopePatch,

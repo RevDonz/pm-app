@@ -18,6 +18,19 @@ import (
 // "archive a column" (more than items.BulkThreshold items).
 const ResyncReasonArchiveClosed = "archive_closed"
 
+// MaxColumnArchive is the most items one "Arsipkan semua di kolom ini" may
+// archive (AppSec L5): every one is locked, bumped and logged in one
+// transaction under the project lock, which stalls the project's writers
+// meanwhile (about 1.4 s at the cap on the dev host). A bigger column is refused whole with
+// 422 too_many, like the other bulk caps (refuse, never a partial result);
+// the auto-archive job (200 per project per round) empties it in parts.
+const MaxColumnArchive = 1000
+
+func errColumnTooBig() *httpx.Error {
+	return &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "too_many",
+		Message: "Kolom ini berisi lebih dari 1000 task. Arsipkan bertahap: nyalakan arsip otomatis di pengaturan proyek, atau arsipkan task satu per satu."}
+}
+
 // ColumnResult is the answer of "Arsipkan semua di kolom ini": how many items
 // were archived and how many eligible-looking ones were skipped (parents with
 // open sub-tasks, Ruling B3).
@@ -26,14 +39,11 @@ type ColumnResult struct {
 	Skipped  int `json:"skipped"`
 }
 
-func errInvalidStatus() *httpx.Error {
-	return &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "invalid_status", Message: "Status tidak valid"}
-}
-
 // ArchiveColumn archives every live, unarchived item of one Selesai or
 // Dibatalkan status of the project, in one transaction. The caller's tx holds
 // the project lock (RequireWrite). The status must belong to the project and
-// be of category done or cancelled, else 422 invalid_status.
+// be of category done or cancelled, else 422 invalid_status. A column of more
+// than MaxColumnArchive such items is 422 too_many, before any is locked.
 //
 // The items are locked in id order (lock order: project, then items by id).
 // Each one gets archived_at, a version bump and an "archived" activity. Up to
@@ -50,13 +60,18 @@ func ArchiveColumn(ctx context.Context, tx pgx.Tx, actor items.Actor, projectID,
 	q := dbq.New(tx)
 	st, err := q.GetStatusInfo(ctx, statusID)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && st.ProjectID != projectID) {
-		return ColumnResult{}, errInvalidStatus()
+		return ColumnResult{}, items.ErrInvalidStatus()
 	}
 	if err != nil {
 		return ColumnResult{}, fmt.Errorf("archive: status: %w", err)
 	}
 	if !Closed(st.Category) {
-		return ColumnResult{}, errInvalidStatus()
+		return ColumnResult{}, items.ErrInvalidStatus()
+	}
+	if n, err := q.CountArchivableInStatus(ctx, dbq.CountArchivableInStatusParams{ProjectID: projectID, StatusID: statusID}); err != nil {
+		return ColumnResult{}, fmt.Errorf("archive: count column: %w", err)
+	} else if n > MaxColumnArchive {
+		return ColumnResult{}, errColumnTooBig()
 	}
 	locked, err := q.LockArchivableInStatus(ctx, dbq.LockArchivableInStatusParams{ProjectID: projectID, StatusID: statusID})
 	if err != nil {

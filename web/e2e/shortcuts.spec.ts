@@ -271,18 +271,36 @@ test("S, A and I do nothing on an archived task or in an archived project", asyn
   const done = await seed(a, project, "Sudah diarsipkan");
   const mv = await a.request.post(`/api/items/${done.id}/move`, { headers: { Origin: ORIGIN }, data: { status_id: statusNamed(snap, "Done").id } });
   expect(mv.status(), await mv.text()).toBeLessThan(300);
-  const ar = await a.request.post(`/api/items/${done.id}/archive`, { headers: { Origin: ORIGIN } });
-  expect(ar.status(), await ar.text()).toBe(200);
   const open = await seed(a, project, "Di proyek arsip");
 
+  /** S, A and I change nothing; then ? opens the overlay, so the keys before it were handled (not still on their way). */
   const nothing = async () => {
-    for (const k of ["s", "a", "i"]) {
-      await a.keyboard.press(k);
-      await expect(palette(a)).toHaveCount(0);
-    }
+    for (const k of ["s", "a", "i"]) await a.keyboard.press(k);
+    await a.keyboard.press("?");
+    await expect(help(a)).toBeVisible();
+    await expect(palette(a)).toHaveCount(0);
     await expect(a.locator("[data-palette-notice]")).toHaveCount(0);
+    await a.keyboard.press("Escape");
+    await expect(help(a)).toHaveCount(0);
   };
 
+  // The task open in the panel, live: S works on it (so the shortcuts are wired for this very panel).
+  await a.goto(`/p/${project.key}?item=${done.key}`);
+  await live(a);
+  await expect(heading(a)).toHaveText(done.key);
+  await a.keyboard.press("s");
+  await expect(palette(a)).toContainText("Ubah status ›");
+  await a.keyboard.press("Escape");
+  await expect(palette(a)).not.toContainText("Ubah status ›");
+  await a.keyboard.press("Escape");
+  await expect(palette(a)).toHaveCount(0);
+  await expect(heading(a)).toHaveText(done.key);
+  // Archived under the open panel: the panel turns read-only in place (lookup copy, banner) and S, A, I do nothing.
+  const ar = await a.request.post(`/api/items/${done.id}/archive`, { headers: { Origin: ORIGIN } });
+  expect(ar.status(), await ar.text()).toBe(200);
+  await expect(a.locator("[data-archived-banner]")).toBeVisible();
+  await nothing();
+  // And opened archived from a fresh load.
   await a.goto(`/p/${project.key}?item=${done.key}`);
   await live(a);
   await expect(a.locator("[data-archived-banner]")).toBeVisible();
@@ -342,6 +360,8 @@ test("single-key shortcuts can be switched off; Ctrl+K and Esc still work", asyn
   // Ctrl+K and Esc are not single keys: they keep working.
   await a.keyboard.press("Control+k");
   await expect(palette(a).getByRole("combobox")).toBeFocused();
+  // Handled after the single keys above, so a ? that had wrongly opened the overlay would show by now.
+  await expect(help(a)).toHaveCount(0);
   await a.keyboard.press("Escape");
   await expect(palette(a)).toHaveCount(0);
 

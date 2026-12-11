@@ -146,3 +146,8 @@ FOR UPDATE OF w;
 UPDATE work_items SET cycle_id = sqlc.arg(cycle_id)::uuid, version = version + 1, updated_at = now()
 WHERE id = ANY(sqlc.arg(ids)::uuid[])
 RETURNING id, version, updated_at;
+
+-- name: CountProjectCycles :one
+-- The project's cycles (the per-project cap). Under the project lock, which
+-- every cycle insert takes.
+SELECT count(*)::int AS n FROM cycles WHERE project_id = $1;
