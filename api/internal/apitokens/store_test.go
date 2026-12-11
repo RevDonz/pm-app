@@ -162,3 +162,33 @@ func TestFingerprintMatchesSQL(t *testing.T) {
 	assert.Equal(t, fp, apitokens.Fingerprint(hash))
 	assert.Len(t, apitokens.Fingerprint(hash), 32)
 }
+
+// Schema integrity of 0028 (Task 1 fix round 1).
+func TestAPITokensSchemaIntegrity(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	owner := f.user("schema", "member")
+	insert := func(hash []byte, revoked bool, reason *string, expires string) error {
+		_, err := f.pool.Exec(ctx, `
+			INSERT INTO api_tokens (id, user_id, name, token_hash, token_prefix, pw_fingerprint, scope, all_projects,
+			                        expires_at, revoked_at, revoke_reason)
+			VALUES ($1, $2, 'n', $3, 'pm_abcdef', $4, 'read', true, now() + $5::interval,
+			        CASE WHEN $6::boolean THEN now() END, $7)`,
+			uuid.Must(uuid.NewV7()), owner, hash, make([]byte, 32), expires, revoked, reason)
+		return err
+	}
+	h := func(b byte, n int) []byte { out := make([]byte, n); out[0] = b; return out }
+	user := "user"
+
+	require.NoError(t, insert(h(1, 32), false, nil, "90 days"))
+	require.NoError(t, insert(h(2, 32), false, nil, "366 days"), "a 365-day token expires at the start of the WIB day after: < 366 days + clock skew")
+	require.NoError(t, insert(h(3, 32), true, &user, "1 day"))
+	assert.Error(t, insert(h(4, 31), false, nil, "1 day"), "token_hash must be 32 bytes")
+	assert.Error(t, insert(h(5, 33), false, nil, "1 day"), "token_hash must be 32 bytes")
+	assert.Error(t, insert(h(6, 32), true, nil, "1 day"), "revoked_at needs a revoke_reason")
+	assert.Error(t, insert(h(7, 32), false, nil, "368 days"), "expiry is capped (G32: max 365 days)")
+
+	var opts []string
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT reloptions FROM pg_class WHERE relname = 'api_tokens'`).Scan(&opts))
+	assert.Contains(t, opts, "fillfactor=80", "room for HOT last_used updates")
+}

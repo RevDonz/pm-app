@@ -12,6 +12,16 @@ import (
 
 const principalProjects = `SELECT project_id FROM pm_principal_project_ids($1, $2)`
 
+// requireUncorrelatedTokenBranch fails when a token subplan is re-run per
+// project row (it would reference the outer p.id); both token branches must be
+// evaluated once per query (InitPlan / one hashed SubPlan).
+func requireUncorrelatedTokenBranch(t *testing.T, plan string) {
+	t.Helper()
+	if strings.Contains(plan, "p.id)") {
+		t.Fatalf("token branch is correlated with the project row:\n%s", plan)
+	}
+}
+
 // The session form (token NULL) folds the token branch away: same plan as
 // pm_visible_project_ids, never touching api_tokens.
 func TestPrincipalFnInlinedForSession(t *testing.T) {
@@ -30,6 +40,7 @@ func TestPrincipalFnInlinedForToken(t *testing.T) {
 	if !strings.Contains(plan, "api_tokens") {
 		t.Fatalf("token plan does not read api_tokens:\n%s", plan)
 	}
+	requireUncorrelatedTokenBranch(t, plan)
 }
 
 // pgx caches prepared statements; after five executions the server may switch
@@ -84,6 +95,7 @@ func TestPrincipalFnInlinedGenericPlan(t *testing.T) {
 			t.Fatalf("%s: not a generic plan (no $1):\n%s", name, plan)
 		}
 		testutil.RequireInlinedVisibility(t, plan) // no Function Scan, no ProjectSet
+		requireUncorrelatedTokenBranch(t, plan)
 		if !strings.Contains(plan, "api_tokens") {
 			t.Fatalf("%s: generic plan should keep the token branch:\n%s", name, plan)
 		}

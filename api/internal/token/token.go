@@ -78,12 +78,11 @@ func ValidAPI(raw string) bool {
 }
 
 // APIPrefix is the part of an API token shown in the UI to recognise it:
-// "pm_" + the first 6 body characters. raw must be at least 9 bytes long
-// (any token from NewAPI or accepted by ValidAPI is); a shorter value is
-// returned unchanged rather than panicking.
+// "pm_" + the first 6 body characters. Any token from NewAPI or accepted by
+// ValidAPI is long enough; a shorter value yields "" rather than a panic.
 func APIPrefix(raw string) string {
 	if len(raw) < len(apiPrefix)+6 {
-		return raw
+		return ""
 	}
 	return raw[:len(apiPrefix)+6]
 }

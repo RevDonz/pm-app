@@ -39,9 +39,9 @@ const (
 )
 
 // TokenGrant is what a personal API token allows, attached to the principal of
-// a token request. ProjectIDs is empty when AllProjects; a per-project token
-// whose projects are all gone has AllProjects false and no ProjectIDs, and
-// reads nothing.
+// a token request. ProjectIDs is a set (unordered, no duplicates) and empty
+// when AllProjects; a per-project token whose projects are all gone has
+// AllProjects false and no ProjectIDs, and reads nothing.
 type TokenGrant struct {
 	ID          uuid.UUID
 	Scope       string

@@ -348,3 +348,34 @@ func TestPrincipalProjectIDsHonoursTokenProjects(t *testing.T) {
 	// An unknown token id sees nothing.
 	assert.Empty(t, principal(f.AdminMember, uuid.Must(uuid.NewV7())))
 }
+
+// Defense in depth (Task 1 fix round 1): the function itself ignores a token
+// id that is revoked or belongs to another user, even though GetTokenPrincipal
+// already refuses such tokens before any visibility query runs.
+func TestPrincipalProjectIDsIgnoresRevokedAndForeignTokens(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := testutil.NewVisFixture(t, pool)
+	ctx := context.Background()
+	tokenID := func(raw string) uuid.UUID {
+		var id uuid.UUID
+		require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM api_tokens WHERE token_hash = $1`, token.Hash(raw)).Scan(&id))
+		return id
+	}
+	principal := func(u, tok uuid.UUID) map[uuid.UUID]bool {
+		return projectSet(t, pool, `SELECT project_id FROM pm_principal_project_ids($1, $2)`, u, tok)
+	}
+	allTok := tokenID(testutil.InsertAPIToken(t, pool, f.AdminMember, testutil.TokenOpts{}))
+	perTok := tokenID(testutil.InsertAPIToken(t, pool, f.AdminMember, testutil.TokenOpts{ProjectIDs: []uuid.UUID{f.Public, f.Private}}))
+	require.Len(t, principal(f.AdminMember, allTok), 3)
+	require.Len(t, principal(f.AdminMember, perTok), 2)
+
+	// Another user's token ids read nothing, even for a user who sees those projects.
+	assert.Empty(t, principal(f.Member, allTok), "foreign all-projects token")
+	assert.Empty(t, principal(f.Member, perTok), "foreign per-project token")
+
+	// Revoked tokens read nothing.
+	_, err := pool.Exec(ctx, `UPDATE api_tokens SET revoked_at = now(), revoke_reason = 'user' WHERE id = ANY($1)`, []uuid.UUID{allTok, perTok})
+	require.NoError(t, err)
+	assert.Empty(t, principal(f.AdminMember, allTok), "revoked all-projects token")
+	assert.Empty(t, principal(f.AdminMember, perTok), "revoked per-project token")
+}

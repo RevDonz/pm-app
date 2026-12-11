@@ -15,7 +15,7 @@ CREATE TABLE api_tokens (
     id             uuid PRIMARY KEY,
     user_id        uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     name           text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 60),
-    token_hash     bytea NOT NULL UNIQUE,
+    token_hash     bytea NOT NULL UNIQUE CHECK (octet_length(token_hash) = 32),
     token_prefix   text NOT NULL,
     pw_fingerprint bytea NOT NULL,
     scope          text NOT NULL CHECK (scope IN ('read','write')),
@@ -27,8 +27,18 @@ CREATE TABLE api_tokens (
     created_ip     inet NULL,
     revoked_at     timestamptz NULL,
     revoked_by     uuid NULL REFERENCES users (id) ON DELETE SET NULL,
-    revoke_reason  text NULL CHECK (revoke_reason IN ('user','admin','password','deactivated','restore'))
+    revoke_reason  text NULL CHECK (revoke_reason IN ('user','admin','password','deactivated','restore')),
+    -- Every revocation says why (the settings list and the restore report show it).
+    CHECK (revoked_at IS NULL OR revoke_reason IS NOT NULL),
+    -- G32: at most 365 days. expires_at is the start of the WIB day after the
+    -- last valid day, so a 365-day token ends < 366 days after creation; one
+    -- more day absorbs app/DB clock skew at a day boundary. The exact choice
+    -- (30/90/365) is enforced by the handler.
+    CHECK (expires_at <= created_at + interval '367 days')
 );
+-- last_used_at/last_used_ip are rewritten (at most once a minute per token);
+-- free space per page keeps those updates HOT (no index on either column).
+ALTER TABLE api_tokens SET (fillfactor = 80);
 -- A user's live tokens (the 20-active limit, the settings list, revoke-all).
 CREATE INDEX api_tokens_user_active_idx ON api_tokens (user_id) WHERE revoked_at IS NULL;
 
@@ -45,15 +55,24 @@ CREATE INDEX api_token_projects_project_idx ON api_token_projects (project_id);
 -- NULL, which the planner folds away, leaving exactly pm_visible_project_ids.
 -- Inline-able like pm_visible_project_ids: a single SELECT, LANGUAGE sql STABLE,
 -- not STRICT / SECURITY DEFINER / SET. Call it only in FROM/JOIN or
--- IN (SELECT ...), never in a SELECT list. It does not check revocation,
--- expiry or deactivation: the token was resolved by GetTokenPrincipal first.
+-- IN (SELECT ...), never in a SELECT list.
+-- Both token branches are uncorrelated (they do not reference v), so a plan
+-- evaluates each once per query (an InitPlan / one hashed subplan over the
+-- token's api_token_projects rows by the primary key prefix), not per project.
+-- Defense in depth beyond spec §5.8.4's literal body (controller ruling, fix
+-- round 1): a token id that is revoked or belongs to another user reads
+-- nothing. Expiry, deactivation and pw_fingerprint stay with GetTokenPrincipal,
+-- which resolves the token before any visibility query runs.
 CREATE FUNCTION pm_principal_project_ids(p_user_id uuid, p_token_id uuid) RETURNS TABLE (project_id uuid)
 LANGUAGE sql STABLE AS $$
     SELECT v.project_id FROM pm_visible_project_ids(p_user_id) v
     WHERE p_token_id IS NULL
        OR EXISTS (SELECT 1 FROM api_tokens t
-                  WHERE t.id = p_token_id
-                    AND (t.all_projects
-                         OR EXISTS (SELECT 1 FROM api_token_projects tp
-                                    WHERE tp.token_id = t.id AND tp.project_id = v.project_id)))
+                  WHERE t.id = p_token_id AND t.all_projects
+                    AND t.user_id = p_user_id AND t.revoked_at IS NULL)
+       OR v.project_id IN (SELECT tp.project_id
+                           FROM api_token_projects tp
+                           JOIN api_tokens t ON t.id = tp.token_id
+                           WHERE tp.token_id = p_token_id
+                             AND t.user_id = p_user_id AND t.revoked_at IS NULL)
 $$;

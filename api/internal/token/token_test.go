@@ -35,6 +35,7 @@ func TestNewAPIMatchesPattern(t *testing.T) {
 		assert.Equal(t, raw[:9], token.APIPrefix(raw))
 		assert.True(t, strings.HasPrefix(token.APIPrefix(raw), "pm_"))
 		require.False(t, seen[raw], "tokens repeat")
+		assert.Len(t, token.APIPrefix(raw), 9)
 		seen[raw] = true
 	}
 }
@@ -80,4 +81,11 @@ func TestValidAPIAllocatesAtMostTheCRC(t *testing.T) {
 	assert.LessOrEqual(t, allocs, 1.0)
 	bad := "Pm_" + raw[3:]
 	assert.Zero(t, testing.AllocsPerRun(100, func() { token.ValidAPI(bad) }), "a pattern miss never reaches the CRC")
+}
+
+func TestAPIPrefixOfShortInputIsEmpty(t *testing.T) {
+	for _, s := range []string{"", "pm_", "pm_abcde"} {
+		assert.Empty(t, token.APIPrefix(s), "%q", s)
+	}
+	assert.Equal(t, "pm_abcdef", token.APIPrefix("pm_abcdef"))
 }
