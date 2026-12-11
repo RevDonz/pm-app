@@ -46,6 +46,21 @@ export function useBurndown(cycleId: string, metric: "points" | "count" | null, 
 }
 
 /**
+ * The cycle's scope in tasks now (the cycle page's "N task lain … diarsipkan" note). The chart's default answer
+ * is reused when it already is in tasks (same query key: one request); otherwise ?metric=count, shared with the
+ * chart once the user picks Jumlah task. `settled`: an answer for today that is not being refetched, so the
+ * note never shows a number from a placeholder or a stale copy.
+ */
+export function useCycleCount(cycleId: string, today: string, enabled: boolean): { scope: number | null; settled: boolean } {
+  const byDefault = useBurndown(cycleId, null, today, enabled);
+  const reuse = byDefault.data?.metric === "count";
+  const byCount = useBurndown(cycleId, "count", today, enabled && !!byDefault.data && !reuse);
+  const q = reuse ? byDefault : byCount;
+  if (!q.data || (!reuse && q.data.metric !== "count")) return { scope: null, settled: false };
+  return { scope: q.data.current.scope, settled: !q.isFetching && !q.isPlaceholderData };
+}
+
+/**
  * What an applied event may make stale: "all" (the progress bars and every
  * burndown) for item moves and edits, cycle writes, intake and a reload;
  * "progress" for module writes (a module is in no burndown); null otherwise.

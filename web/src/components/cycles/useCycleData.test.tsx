@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { burndownKey, progressKey } from "@/lib/cycles";
 import type { ProjectSync, SyncEvent } from "@/lib/sync/ProjectSync";
-import { useCycleInvalidation } from "./useCycleData";
+import { useCycleCount, useCycleInvalidation } from "./useCycleData";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -50,4 +50,42 @@ test("an item event makes this project's burndowns stale, not another project's 
   expect(qc.getQueryState(mine)?.isInvalidated).toBe(true);
   expect(qc.getQueryState(theirs)?.isInvalidated).toBe(false);
   expect(qc.getQueryState([...progressKey("p1"), "2026-12-12"])?.isInvalidated).toBe(true);
+});
+
+const answer = (metric: "points" | "count", scope: number) =>
+  new Response(JSON.stringify({ metric, days: [], current: { scope, remaining: scope, done: 0 } }), { status: 200, headers: { "Content-Type": "application/json" } });
+
+function countProbe(seen: { scope: number | null; settled: boolean }[]) {
+  return function Probe() {
+    seen.push(useCycleCount("c1", "2026-12-12", true));
+    return null;
+  };
+}
+
+test("useCycleCount reuses the chart's default answer when it is already in tasks: one request, no ?metric=count", async () => {
+  vi.useRealTimers();
+  const fetchMock = vi.fn(async () => answer("count", 7));
+  vi.stubGlobal("fetch", fetchMock);
+  const seen: { scope: number | null; settled: boolean }[] = [];
+  const Probe = countProbe(seen);
+  act(() => root.render(<QueryClientProvider client={new QueryClient()}><Probe /></QueryClientProvider>));
+  await vi.waitFor(() => expect(seen.at(-1)).toEqual({ scope: 7, settled: true }));
+  expect(fetchMock.mock.calls.map((c) => String((c as unknown[])[0]))).toEqual(["/api/cycles/c1/burndown"]);
+  // Not settled before the answer: the note waits.
+  expect(seen[0]).toEqual({ scope: null, settled: false });
+  vi.unstubAllGlobals();
+});
+
+test("useCycleCount asks ?metric=count when the default answer is in points", async () => {
+  vi.useRealTimers();
+  const fetchMock = vi.fn(async (url: string) => (url.endsWith("?metric=count") ? answer("count", 5) : answer("points", 13)));
+  vi.stubGlobal("fetch", fetchMock);
+  const seen: { scope: number | null; settled: boolean }[] = [];
+  const Probe = countProbe(seen);
+  act(() => root.render(<QueryClientProvider client={new QueryClient()}><Probe /></QueryClientProvider>));
+  await vi.waitFor(() => expect(seen.at(-1)).toEqual({ scope: 5, settled: true }));
+  expect(fetchMock.mock.calls.map((c) => String((c as unknown[])[0]))).toEqual(["/api/cycles/c1/burndown", "/api/cycles/c1/burndown?metric=count"]);
+  // The points answer is never taken for a task count.
+  expect(seen.some((x) => x.scope === 13)).toBe(false);
+  vi.unstubAllGlobals();
 });

@@ -13,7 +13,7 @@ import { BurndownTable } from "@/components/cycles/BurndownTable";
 import { CarryOverBanner } from "@/components/cycles/CarryOverBanner";
 import { CycleNotice } from "@/components/cycles/CycleCard";
 import { CycleDialog, DeleteCycleDialog } from "@/components/cycles/CycleDialog";
-import { useBurndown, useCycleInvalidation } from "@/components/cycles/useCycleData";
+import { useBurndown, useCycleCount, useCycleInvalidation } from "@/components/cycles/useCycleData";
 import { ItemPanel } from "@/components/item/ItemPanel";
 import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
 import { ListView, type ListSort } from "@/components/list/ListView";
@@ -87,8 +87,9 @@ function CycleScreen() {
   const openCount = useMemo(() => [...inCycle.values()].filter((it) => !CLOSED.has(category.get(it.status_id) ?? "")).length, [inCycle, category]);
   // The burndown counts archived tasks too (spec §5.7); the list cannot show them. Its count now minus the list
   // says how many. Not for an ended cycle: its burndown reads the last day, and tasks moved on since then differ.
-  const counted = useBurndown(cycleId, "count", today, loaded && !!cycle && cs !== "ended");
-  const archivedNote = cs !== "ended" && counted.data ? archivedInCycleText(counted.data.current.scope, inCycle.size) : null;
+  // Only from a settled answer: a refetch or a placeholder may lag the list (a task just added or archived).
+  const counted = useCycleCount(cycleId, today, loaded && !!cycle && cs !== "ended");
+  const archivedNote = cs !== "ended" && counted.settled && counted.scope !== null ? archivedInCycleText(counted.scope, inCycle.size) : null;
 
   const create = useCreateItem(project, sync);
   const quickAdd = useCallback((text: string, statusId: string | null, cid?: string) => create(text, statusId, undefined, cid), [create]);
