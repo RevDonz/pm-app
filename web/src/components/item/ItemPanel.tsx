@@ -111,7 +111,9 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
   // The panel is driven by the URL, so Radix has no trigger to give focus back to: remember the opener.
   const [opener] = useState(() => (typeof document === "undefined" ? null : document.activeElement));
   const itemId = item?.id;
-  const statusId = item?.status_id;
+  // The column to land on once the panel closes on a task that left the board (the last copy shown: an archived
+  // task is no longer resolved by then).
+  const statusId = (item ?? last)?.status_id;
 
   const user = useUser();
   const requestClose = () => (dirty ? setClosing(true) : onClose());
