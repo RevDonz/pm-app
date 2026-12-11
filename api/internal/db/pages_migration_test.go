@@ -124,13 +124,18 @@ func TestPagesMigrationOnLiveData(t *testing.T) {
 	assert.Equal(t, "YES", itemIDNullable())
 	assert.Equal(t, 2, count(`SELECT count(*) FROM notifications WHERE page_id IS NULL`))
 	indexes := []string{"pages_tree_idx", "pages_search_idx", "pages_title_trgm_idx", "pages_deleted_idx",
-		"pages_delete_batch_idx", "page_revisions_page_idx", "collab_grants_page_idx", "collab_grants_session_idx",
-		"notifications_page_idx", "notifications_page_mention_actor_idx"}
+		"pages_delete_batch_idx", "pages_parent_idx", "page_revisions_page_idx", "page_revisions_created_idx",
+		"collab_grants_page_idx", "collab_grants_session_idx", "notifications_page_idx", "notifications_page_mention_actor_idx"}
 	assert.Equal(t, len(indexes), count(`SELECT count(*) FROM pg_indexes WHERE indexname = ANY($1)`, indexes))
 
 	page, pn := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	require.NoError(t, exec(`INSERT INTO pages (id, project_id, title, sort_key, created_by) VALUES ($1, $2, 'Rapat', 'a0', $3)`, page, p, u))
 	require.NoError(t, exec(`INSERT INTO notifications (id, user_id, page_id, kind, actor_user_id) VALUES ($1, $2, $3, 'page_mentioned', $2)`, pn, u, page))
+	// Down must also cope with populated page tables.
+	require.NoError(t, exec(`INSERT INTO pages (id, project_id, parent_id, title, sort_key) VALUES ($1, $2, $3, 'Anak', 'a0')`, uuid.Must(uuid.NewV7()), p, page))
+	require.NoError(t, exec(`INSERT INTO page_revisions (id, page_id, project_id, content_text, editor_ids, created_at) VALUES ($1, $2, $3, 'lama', ARRAY[$4::uuid], now())`, uuid.Must(uuid.NewV7()), page, p, u))
+	require.NoError(t, exec(`INSERT INTO collab_grants (id, page_id, project_id, user_id, session_id, mode, expires_at) VALUES ($1, $2, $3, $4, $5, 'write', now() + interval '12 hours')`, uuid.Must(uuid.NewV7()), page, p, u, uuid.Must(uuid.NewV7())))
+	require.NoError(t, exec(`INSERT INTO page_mention_log (page_id, user_id, notified_at, emailed_at) VALUES ($1, $2, now(), now())`, page, u))
 
 	// Down: page notifications go, item notifications stay, item_id is NOT NULL again.
 	require.NoError(t, db.MigrateTo(url, before))
@@ -165,6 +170,56 @@ func TestNotificationTargetCheck(t *testing.T) {
 	assert.Equal(t, "23514", sqlState(ins(f.item, page)), "two targets")
 	assert.NoError(t, ins(f.item, nil))
 	assert.NoError(t, ins(nil, page))
+}
+
+// TestPageDeleteCascades: purging a page removes its notifications,
+// revisions, grants and mention-log rows, and detaches (not deletes) its
+// sub-pages, whose parent lookup is served by pages_parent_idx.
+func TestPageDeleteCascades(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	ctx := context.Background()
+	f := newPagesFixture(t, pool)
+	parent := insertPage(t, pool, f, "Induk", "")
+	child := uuid.Must(uuid.NewV7())
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO pages (id, project_id, parent_id, title, sort_key) VALUES ($1, $2, $3, 'Anak', 'a0')`, []any{child, f.project, parent}},
+		{`INSERT INTO notifications (id, user_id, page_id, kind, actor_user_id) VALUES ($1, $2, $3, 'page_mentioned', $2)`, []any{uuid.Must(uuid.NewV7()), f.user, parent}},
+		{`INSERT INTO notifications (id, user_id, item_id, kind) VALUES ($1, $2, $3, 'assigned')`, []any{uuid.Must(uuid.NewV7()), f.user, f.item}},
+		{`INSERT INTO page_revisions (id, page_id, project_id, created_at) VALUES ($1, $2, $3, now())`, []any{uuid.Must(uuid.NewV7()), parent, f.project}},
+		{`INSERT INTO collab_grants (id, page_id, project_id, user_id, session_id, mode, expires_at) VALUES ($1, $2, $3, $4, $5, 'read', now() + interval '1 hour')`, []any{uuid.Must(uuid.NewV7()), parent, f.project, f.user, uuid.Must(uuid.NewV7())}},
+		{`INSERT INTO page_mention_log (page_id, user_id, notified_at) VALUES ($1, $2, now())`, []any{parent, f.user}},
+		{`DELETE FROM pages WHERE id = $1`, []any{parent}},
+	} {
+		_, err := pool.Exec(ctx, q.sql, q.args...)
+		require.NoError(t, err, q.sql)
+	}
+	for _, tbl := range []string{"page_revisions", "collab_grants", "page_mention_log"} {
+		var n int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM `+tbl).Scan(&n))
+		assert.Zero(t, n, tbl)
+	}
+	var pageNotes, itemNotes int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE page_id IS NOT NULL), count(*) FILTER (WHERE item_id IS NOT NULL) FROM notifications`).Scan(&pageNotes, &itemNotes))
+	assert.Zero(t, pageNotes)
+	assert.Equal(t, 1, itemNotes)
+	var parentOfChild *uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT parent_id FROM pages WHERE id = $1`, child).Scan(&parentOfChild))
+	assert.Nil(t, parentOfChild, "a sub-page survives its parent's purge, detached")
+}
+
+// TestPageParentNotSelf: a page cannot be its own parent.
+func TestPageParentNotSelf(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := newPagesFixture(t, pool)
+	id := insertPage(t, pool, f, "Halaman", "")
+	_, err := pool.Exec(context.Background(), `UPDATE pages SET parent_id = id WHERE id = $1`, id)
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	assert.Equal(t, "23514", pgErr.Code)
+	assert.Equal(t, "pages_parent_not_self", pgErr.ConstraintName)
 }
 
 // TestPageTitleCheck: the title CHECK counts characters, not bytes (P10).

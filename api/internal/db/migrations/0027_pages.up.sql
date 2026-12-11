@@ -35,9 +35,12 @@ CREATE TABLE pages (
     deleted_at             timestamptz,
     deleted_by             uuid REFERENCES users (id),
     delete_batch           uuid,
-    -- left() is the second guard behind Go's 128 KiB limit; a generated
-    -- column is recomputed on every UPDATE of the row, so the bound also caps
-    -- the cost of a title PATCH and of a content save.
+    -- G70's cap is 131,072 bytes and is enforced in Go (the primary cap).
+    -- left() counts characters, not bytes, so it is only a second guard: it
+    -- bounds the indexed text at 131,072 characters (up to 4x that in bytes)
+    -- if a row ever bypasses Go. A generated column is recomputed on every
+    -- UPDATE of the row, so the bound also caps the cost of a title PATCH and
+    -- of a content save.
     search_vec             tsvector GENERATED ALWAYS AS (
         setweight(to_tsvector('simple', title), 'A') || setweight(to_tsvector('indonesian', left(content_text, 131072)), 'C')
     ) STORED,
@@ -50,6 +53,10 @@ CREATE INDEX pages_title_trgm_idx ON pages USING gin (title gin_trgm_ops);
 -- Trash list and the 30-day purge; restore and purge of a delete batch.
 CREATE INDEX pages_deleted_idx ON pages (deleted_at) WHERE deleted_at IS NOT NULL;
 CREATE INDEX pages_delete_batch_idx ON pages (delete_batch) WHERE delete_batch IS NOT NULL;
+-- The parent_id FK action (ON DELETE SET NULL) looks pages up by parent_id
+-- on every purge; pages_tree_idx leads with project_id and skips deleted
+-- rows, so it cannot serve that lookup.
+CREATE INDEX pages_parent_idx ON pages (parent_id) WHERE parent_id IS NOT NULL;
 
 -- Revisions hold the state before the save that triggered them (G26), without
 -- ydoc_state: they are only previewed and copied. created_at is the old
@@ -64,6 +71,8 @@ CREATE TABLE page_revisions (
     created_at   timestamptz NOT NULL
 );
 CREATE INDEX page_revisions_page_idx ON page_revisions (page_id, created_at DESC);
+-- The 30-day prune of page-housekeeping (every 6 h).
+CREATE INDEX page_revisions_created_idx ON page_revisions (created_at);
 
 -- Holds back repeated @mention notifications and emails per (page, user)
 -- (G25, G82). Small (pruned after a day), so no further index.
