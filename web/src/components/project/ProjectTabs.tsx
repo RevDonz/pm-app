@@ -23,9 +23,14 @@ export function activeTab(pathname: string): Tab["seg"] | null {
   return TABS.some((t) => t.seg === seg) ? (seg as Tab["seg"]) : null;
 }
 
-/** What row 2 shows, from the project store: a placeholder until the first snapshot, then all tabs on protocol 3. */
-export function tabRowFor(st: { project: unknown; status: string; fase2: boolean }): "placeholder" | "all" | "task" {
+/**
+ * What row 2 shows, from the project store: a placeholder until the first snapshot, then all tabs on protocol 3.
+ * `seg` is the current route's tab (activeTab): a failed snapshot on a Fase 2 page keeps all tabs, so the user
+ * still sees where they are (that page exists, or the router would not have rendered it).
+ */
+export function tabRowFor(st: { project: unknown; status: string; fase2: boolean }, seg: Tab["seg"] | null = null): "placeholder" | "all" | "task" {
   if (st.project !== null) return st.fase2 ? "all" : "task";
+  if (st.status === "error" && seg !== null && seg !== "") return "all";
   // No snapshot and none coming (no access, or loading failed): only what surely exists.
   return st.status === "forbidden" || st.status === "error" ? "task" : "placeholder";
 }

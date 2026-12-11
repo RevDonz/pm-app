@@ -88,6 +88,16 @@ describe("ProjectTabs", () => {
     expect(tabRowFor({ project: null, status: "error", fase2: false })).toBe("task");
   });
 
+  test("tabRowFor: a failed first snapshot on a Fase 2 tab keeps all tabs, so the active one still shows where the user is", () => {
+    for (const seg of ["cycles", "modules", "intake", "archive"] as const) {
+      expect(tabRowFor({ project: null, status: "error", fase2: false }, seg)).toBe("all");
+    }
+    expect(tabRowFor({ project: null, status: "error", fase2: false }, "")).toBe("task");
+    expect(tabRowFor({ project: null, status: "error", fase2: false }, null)).toBe("task");
+    // No access: only Task, wherever the user is.
+    expect(tabRowFor({ project: null, status: "forbidden", fase2: false }, "cycles")).toBe("task");
+  });
+
   test("the placeholder row has the tab row's height, no links, and is hidden from assistive technology", () => {
     act(() => root.render(<ProjectTabsPlaceholder />));
     const row = host.firstElementChild as HTMLElement;

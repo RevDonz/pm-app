@@ -7,7 +7,7 @@ import { Presence } from "@/components/shell/Presence";
 import { cn } from "@/components/ui/cn";
 import type { Project } from "@/lib/types";
 import { useProject } from "@/lib/sync/useProject";
-import { ProjectTabs, ProjectTabsPlaceholder, tabRowFor } from "./ProjectTabs";
+import { activeTab, ProjectTabs, ProjectTabsPlaceholder, tabRowFor } from "./ProjectTabs";
 
 /**
  * Rows 1 and 2 of the project header (spec §5.4), on every /p/[key] page:
@@ -23,7 +23,8 @@ export function ProjectHeader({ project }: { project: Project }) {
   let intakePending = 0;
   for (const it of state.intake.values()) if (it.intake_state === "pending") intakePending++;
   // Until the first snapshot a placeholder holds the row's height; then five tabs on protocol 3, else only Task.
-  const row = tabRowFor(state);
+  // A failed first snapshot on a Fase 2 tab keeps all five, so that tab still reads as active.
+  const row = tabRowFor(state, activeTab(pathname));
 
   return (
     <header className="flex shrink-0 flex-col gap-2">
