@@ -1,6 +1,6 @@
 "use client";
 
-import { Plus } from "lucide-react";
+import { Boxes, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { CycleCardSkeleton, CycleNotice } from "@/components/cycles/CycleCard";
 import { useCycleInvalidation, useCycleProgress } from "@/components/cycles/useCycleData";
@@ -8,6 +8,7 @@ import { ModuleCard, type ModuleProgressState } from "@/components/modules/Modul
 import { ModuleDialog } from "@/components/modules/ModuleDialog";
 import { useRouteArchived, useRouteProject } from "@/components/project/routeProject";
 import { Button } from "@/components/ui/Button";
+import { LoadFailed } from "@/components/ui/LoadFailed";
 import { cn } from "@/components/ui/cn";
 import { sortModules } from "@/lib/modules";
 import { retryProject } from "@/lib/sync/socket";
@@ -16,6 +17,14 @@ import type { Module } from "@/lib/types";
 import { useTodayWIB } from "@/lib/useNow";
 
 const GRID = "grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3";
+
+/** The page title, the same form as Arsip and Intake (icon + text-lg). */
+const TITLE = (
+  <h2 className="flex items-center gap-2 text-lg font-bold">
+    <Boxes aria-hidden className="size-5 text-muted" />
+    Modul
+  </h2>
+);
 
 /**
  * /p/[key]/modules (spec §5.8): every module as a card (name, lead, target,
@@ -44,9 +53,10 @@ export default function ModulesPage() {
   if (!loaded) {
     if (state.status === "error") {
       return (
-        <CycleNotice title="Modul tidak bisa dimuat.">
-          <Button onClick={() => retryProject(project.id)}>Coba lagi</Button>
-        </CycleNotice>
+        <div className="flex flex-col gap-6">
+          {TITLE}
+          <LoadFailed text="Modul tidak bisa dimuat." onRetry={() => retryProject(project.id)} />
+        </div>
       );
     }
     return (
@@ -81,14 +91,17 @@ export default function ModulesPage() {
   return (
     <div className={cn("flex flex-col gap-6", state.resyncing && "opacity-60")} aria-busy={state.resyncing || undefined}>
       {modules.length === 0 ? (
-        <section className="mx-auto flex w-full max-w-lg flex-col items-center gap-4 rounded-card border border-border bg-surface px-6 py-10 text-center shadow-card">
-          <p className="text-base text-text">Belum ada modul. Kelompokkan task per fitur atau bagian aplikasi.</p>
-          {createButton}
-        </section>
+        <>
+          {TITLE}
+          <section className="mx-auto flex w-full max-w-lg flex-col items-center gap-4 rounded-card border border-border bg-surface px-6 py-10 text-center shadow-card">
+            <p className="text-base text-text">Belum ada modul. Kelompokkan task per fitur atau bagian aplikasi.</p>
+            {createButton}
+          </section>
+        </>
       ) : (
         <>
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-xl font-bold">Modul</h2>
+            {TITLE}
             {createButton}
           </div>
           <ul aria-label="Daftar modul" className={GRID}>

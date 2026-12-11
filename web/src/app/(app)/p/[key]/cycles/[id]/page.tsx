@@ -13,15 +13,16 @@ import { BurndownTable } from "@/components/cycles/BurndownTable";
 import { CarryOverBanner } from "@/components/cycles/CarryOverBanner";
 import { CycleNotice } from "@/components/cycles/CycleCard";
 import { CycleDialog, DeleteCycleDialog } from "@/components/cycles/CycleDialog";
-import { useBurndown, useCycleInvalidation } from "@/components/cycles/useCycleData";
+import { useBurndown, useCycleCount, useCycleInvalidation } from "@/components/cycles/useCycleData";
 import { ItemPanel } from "@/components/item/ItemPanel";
 import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
 import { ListView, type ListSort } from "@/components/list/ListView";
 import { useRouteArchived, useRouteProject } from "@/components/project/routeProject";
 import { Button } from "@/components/ui/Button";
+import { LoadFailed } from "@/components/ui/LoadFailed";
 import { Chip } from "@/components/ui/Chip";
 import { cn } from "@/components/ui/cn";
-import { summaryText, todayIndex } from "@/lib/burndownGeometry";
+import { archivedInCycleText, idealNote, summaryText, todayIndex } from "@/lib/burndownGeometry";
 import { carryOverTargets, cycleRangeText, cycleState, STATE_LABEL } from "@/lib/cycles";
 import { useLookupInvalidation } from "@/lib/lookup";
 import { useCardMeta } from "@/lib/subtasks";
@@ -84,6 +85,11 @@ function CycleScreen() {
   }, [state.items, cycleId]);
   const category = useMemo(() => new Map(state.statuses.map((s) => [s.id, s.category])), [state.statuses]);
   const openCount = useMemo(() => [...inCycle.values()].filter((it) => !CLOSED.has(category.get(it.status_id) ?? "")).length, [inCycle, category]);
+  // The burndown counts archived tasks too (spec §5.7); the list cannot show them. Its count now minus the list
+  // says how many. Not for an ended cycle: its burndown reads the last day, and tasks moved on since then differ.
+  // Only from a settled answer: a refetch or a placeholder may lag the list (a task just added or archived).
+  const counted = useCycleCount(cycleId, today, loaded && !!cycle && cs !== "ended", inCycle.size);
+  const archivedNote = cs !== "ended" && counted.settled && counted.scope !== null ? archivedInCycleText(counted.scope, inCycle.size) : null;
 
   const create = useCreateItem(project, sync);
   const quickAdd = useCallback((text: string, statusId: string | null, cid?: string) => create(text, statusId, undefined, cid), [create]);
@@ -115,9 +121,7 @@ function CycleScreen() {
   }
   if (!loaded) {
     return state.status === "error" ? (
-      <CycleNotice title="Siklus tidak bisa dimuat.">
-        <Button onClick={() => retryProject(project.id)}>Coba lagi</Button>
-      </CycleNotice>
+      <LoadFailed text="Siklus tidak bisa dimuat." onRetry={() => retryProject(project.id)} />
     ) : (
       <p role="status" className="mx-auto mt-16 text-center text-lg font-semibold">
         Memuat…
@@ -214,6 +218,14 @@ function CycleScreen() {
             )}
           </div>
           {cs === "ended" && writable && <p className="text-sm text-muted">Siklus yang sudah berakhir tidak menerima task baru.</p>}
+          {archivedNote && (
+            <p className="text-sm text-muted" data-cycle-archived-note="">
+              {archivedNote}{" "}
+              <Link href={`/p/${encodeURIComponent(project.key)}/archive`} className="font-semibold text-accent-text hover:underline">
+                Lihat Arsip
+              </Link>
+            </p>
+          )}
           <ListView
             project={project}
             sync={sync}
@@ -340,7 +352,7 @@ function BurndownSection({ cycle, today, phone, hasTasks }: { cycle: Cycle; toda
                 aria-pressed={shown === m}
                 onClick={() => setMetric(m)}
                 className={cn(
-                  "min-h-10 rounded-[6px] px-3 text-sm font-semibold transition-colors duration-150 ease-out md:min-h-8",
+                  "min-h-11 rounded-[6px] px-3 text-sm font-semibold transition-colors duration-150 ease-out md:min-h-8",
                   shown === m ? "bg-surface text-text shadow-card" : "text-muted hover:text-text",
                 )}
               >
@@ -358,7 +370,10 @@ function BurndownSection({ cycle, today, phone, hasTasks }: { cycle: Cycle; toda
       <div className={cn("transition-opacity duration-150 ease-out", q.isPlaceholderData && "opacity-60")}>{body}</div>
       {chartReady && (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs text-muted">Task di Menunggu Konfirmasi dihitung belum selesai.</p>
+          <div className="flex flex-col gap-0.5 text-xs text-muted">
+            <p>Task di Menunggu Konfirmasi dihitung belum selesai.</p>
+            {data && idealNote(data) && <p>{idealNote(data)}</p>}
+          </div>
           <button type="button" onClick={() => setAsTable((t) => !t)} className="min-h-11 rounded-control px-2 text-sm font-semibold text-accent-text hover:underline md:min-h-8">
             {asTable ? "Lihat sebagai grafik" : "Lihat sebagai tabel"}
           </button>

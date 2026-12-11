@@ -288,7 +288,7 @@ test("FilterBar ≥ 1280: '+ Filter' opens Status, Modul, Tenggat, Tanggal mulai
   expect(url.spec.filters).not.toHaveProperty("due");
 });
 
-test("FilterBar 768–1279: one 'Filter · N' button opens every field; active filters are removable chips on a second row", async () => {
+test("FilterBar 768–1279: one 'Filter · N' button opens every field; active filters are removable chips", async () => {
   wide = false;
   const start: FilterSpecV1 = { v: 1, filters: { ...EMPTY_FILTER.filters, assignee_ids: ["me"], cycle_ids: ["current"], q: "login" } };
   const { url, onChange } = fakeUrl(start);
@@ -298,8 +298,11 @@ test("FilterBar 768–1279: one 'Filter · N' button opens every field; active f
   const button = host.querySelector<HTMLButtonElement>('button[aria-label="Filter, 3 aktif"]')!;
   expect(button.textContent).toBe("Filter · 3");
   expect(chipTexts()).toEqual(["Penerima: Saya", "Siklus berjalan"]); // the search text has its own box
-  // The count stays on the first row at this width (the chips row is below it).
-  expect(host.querySelector('[role="search"] > div:first-child [data-testid="filter-count"]')).not.toBeNull();
+  // One wrapping row: the chips sit before the count, which ends the row (the toolbar never takes a third line).
+  const bar = host.querySelector('[role="search"] > div:first-child')!;
+  expect(bar.querySelector('ul[aria-label="Filter aktif"]')).not.toBeNull();
+  expect(bar.querySelector('[data-testid="filter-count"]')?.className).toContain("order-last");
+  expect(bar.querySelector('ul[aria-label="Filter aktif"]')!.parentElement!.className).toContain("order-[9]");
   await act(async () => button.click());
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
   expect([...dialog.querySelectorAll("legend")].map((l) => l.textContent)).toEqual([

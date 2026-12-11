@@ -6,7 +6,7 @@ import type { Cycle } from "@/lib/types";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 // The page around the panel, reduced to what this test needs: a project store whose cycle can disappear.
-const env = vi.hoisted(() => ({ state: null as unknown, mounts: 0 }));
+const env = vi.hoisted(() => ({ state: null as unknown, mounts: 0, burndown: {} as Record<string, unknown>, count: { scope: null as number | null, settled: false } }));
 vi.mock("next/navigation", () => ({
   useParams: () => ({ key: "BIL", id: "c1" }),
   usePathname: () => "/p/BIL/cycles/c1",
@@ -20,7 +20,8 @@ vi.mock("@/lib/lookup", () => ({ useLookupInvalidation: () => {} }));
 vi.mock("@/lib/useNow", () => ({ useTodayWIB: () => "2026-12-12" }));
 vi.mock("@/components/cycles/useCycleData", () => ({
   useCycleInvalidation: () => {},
-  useBurndown: () => ({ data: undefined, isError: false, isFetching: false, refetch: () => {} }),
+  useBurndown: (_id: string, metric: string | null) => ({ data: env.burndown[metric ?? "default"], isError: false, isFetching: false, refetch: () => {} }),
+  useCycleCount: () => env.count,
 }));
 vi.mock("@/components/list/ListView", () => ({ ListView: () => null }));
 vi.mock("@/components/cycles/CycleDialog", () => ({ CycleDialog: () => null, DeleteCycleDialog: () => null }));
@@ -55,6 +56,8 @@ let host: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
   env.mounts = 0;
+  env.burndown = {};
+  env.count = { scope: null, settled: false };
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -80,4 +83,31 @@ test("a cycle deleted elsewhere shows the notice and keeps the open task panel m
   expect(host.textContent).toContain("Siklus tidak ditemukan.");
   expect(env.mounts).toBe(1);
   expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Komentar"]')!.value).toBe("Setengah jadi");
+});
+
+const listed = (n: number) => new Map(Array.from({ length: n }, (_, i) => [`i${i}`, { id: `i${i}`, key: `BIL-${i}`, cycle_id: "c1", status_id: "s1" }]));
+const days = (scopes: (number | null)[]) => scopes.map((s, i) => ({ date: `2026-12-${String(7 + i).padStart(2, "0")}`, scope: s, remaining: s, ideal: 0 }));
+
+test("Reality Checker M1/M4: the list says how many archived tasks the burndown also counts; a late-filled cycle explains its flat ideal line", () => {
+  // 2 tasks listed, the burndown (count) has 5 in scope today: 3 archived. Every task joined on day 2.
+  const burndown = { metric: "count", days: [...days([0, 5, 5, 5, 5, 5]), ...days(Array(8).fill(null)).map((d, i) => ({ ...d, date: `2026-12-${13 + i}` }))], current: { scope: 5, remaining: 5, done: 0 } };
+  env.burndown = { default: burndown, count: burndown };
+  env.state = { ...stateWith(new Map([["c1", cycle]])), items: listed(2) };
+  // While the count is still on its way (or a placeholder from another day): no number yet.
+  env.count = { scope: 5, settled: false };
+  act(() => root.render(<CyclePage />));
+  expect(host.textContent).not.toContain("diarsipkan");
+  env.count = { scope: 5, settled: true };
+  act(() => root.render(<CyclePage />));
+  expect(host.textContent).toContain("3 task lain di siklus ini sudah diarsipkan. Task arsip tetap dihitung di burndown.");
+  expect(host.querySelector('a[href="/p/BIL/archive"]')?.textContent).toBe("Lihat Arsip");
+  expect(host.textContent).toContain("Garis ideal dihitung dari task yang ada di akhir hari pertama.");
+
+  // Nothing archived and a plan made on day 1: neither note.
+  const planned = { ...burndown, days: days([2, 2, 2, 2, 2, 2]), current: { scope: 2, remaining: 2, done: 0 } };
+  env.burndown = { default: planned, count: planned };
+  env.count = { scope: 2, settled: true };
+  act(() => root.render(<CyclePage />));
+  expect(host.textContent).not.toContain("diarsipkan");
+  expect(host.textContent).not.toContain("Garis ideal dihitung");
 });

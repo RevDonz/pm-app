@@ -18,6 +18,7 @@ import { ItemPanel } from "@/components/item/ItemPanel";
 import { loadItemDetail } from "@/components/item/useItemDescription";
 import { useRouteArchived, useRouteProject } from "@/components/project/routeProject";
 import { Button } from "@/components/ui/Button";
+import { LoadFailed } from "@/components/ui/LoadFailed";
 import { cn } from "@/components/ui/cn";
 import { ApiError } from "@/lib/api";
 import { EMPTY_FILTER, filterFromSearch, isFilterActive, matches, nextFilterSearch, searchString, type FilterSpecV1, type FilterUpdate, type MatchCtx } from "@/lib/filter";
@@ -355,15 +356,12 @@ function IntakeScreen() {
     );
   }
 
-  const failed = tab === "declined" ? declined.isError && declinedRows.length === 0 : !loaded && state.status === "error";
+  // Without the snapshot Ditolak's own list never starts: a failed snapshot fails every tab.
+  const snapshotFailed = !loaded && state.status === "error";
+  const failed = snapshotFailed || (tab === "declined" && declined.isError && declinedRows.length === 0);
   const loading = tab === "declined" ? !loaded || declined.isPending : !loaded;
   const listBody = failed ? (
-    <div role="alert" className="flex flex-col items-center gap-3 rounded-card border border-border bg-surface px-6 py-8 text-center">
-      <p className="text-base font-semibold text-text">{INTAKE_LOAD_FAILED}</p>
-      <Button variant="secondary" onClick={() => (tab === "declined" ? void declined.refetch() : retryProject(project.id))} loading={tab === "declined" && declined.isFetching}>
-        Coba lagi
-      </Button>
-    </div>
+    <LoadFailed text={INTAKE_LOAD_FAILED} onRetry={() => (snapshotFailed ? retryProject(project.id) : void declined.refetch())} busy={!snapshotFailed && declined.isFetching} />
   ) : loading ? (
     <IntakeSkeleton />
   ) : shown.length === 0 ? (
@@ -417,6 +415,9 @@ function IntakeScreen() {
     loaded && itemKey ? (
       <ItemPanel itemKey={itemKey} project={state} onClose={closePanel} onOpenKey={openKey} intake={{ bar: barFor, inline: wide }} />
     ) : null;
+  // Ditolak loads on its own after the tab switch: keep the split while it is in flight, so its rows do not make the
+  // layout jump. isLoading, not isPending: a disabled query (no snapshot yet, or it failed) stays pending forever.
+  const split = wide && (shown.length > 0 || panel !== null || (tab === "declined" && declined.isLoading));
 
   return (
     <div data-fills={wide || undefined} className={cn("flex flex-col gap-4", wide && "md:min-h-0 md:flex-1")}>
@@ -488,25 +489,26 @@ function IntakeScreen() {
           />
         ))}
 
-      <div className={cn(wide && "grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_minmax(28rem,1.15fr)] gap-4")}>
+      {/* The split only when there is something to pick or show: an empty, failed or filtered-out list uses the full width. */}
+      <div className={cn(split && "grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_minmax(28rem,1.15fr)] gap-4")}>
         <div
           role="tabpanel"
           id={`${tabsId}-panel`}
           aria-labelledby={`${tabsId}-${tab}`}
           aria-busy={state.resyncing || undefined}
-          className={cn("min-w-0", wide && "min-h-0 overflow-y-auto", state.resyncing && "opacity-60")}
+          className={cn("min-w-0", split && "min-h-0 overflow-y-auto", state.resyncing && "opacity-60")}
         >
           {listBody}
         </div>
-        {wide && (
+        {split && (
           <div className="min-h-0 min-w-0">
-            {panel ??
-              (shown.length > 0 && (
+            {panel ?? (
               <div className="flex h-full min-h-48 flex-col items-center justify-center gap-2 rounded-card border border-dashed border-border px-6 text-center text-sm text-muted">
                 <Inbox aria-hidden className="size-6" />
-                Pilih permintaan untuk melihat detail dan menyaringnya.
+                {/* Ditolak has been screened already. */}
+                {tab === "declined" ? "Pilih permintaan untuk melihat detailnya." : "Pilih permintaan untuk melihat detail dan menyaringnya."}
               </div>
-              ))}
+            )}
           </div>
         )}
       </div>

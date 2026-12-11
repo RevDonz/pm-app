@@ -61,7 +61,7 @@ const COLUMNS: { key: SortKey; label: string }[] = [
   { key: "title", label: "Judul" },
   { key: "status", label: "Status" },
   { key: "priority", label: "Prioritas" },
-  { key: "assignees", label: "Penanggung jawab" },
+  { key: "assignees", label: "Penerima tugas" },
   { key: "due", label: "Tenggat" },
 ];
 

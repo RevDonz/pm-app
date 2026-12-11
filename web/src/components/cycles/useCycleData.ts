@@ -1,7 +1,7 @@
 "use client";
 
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
 import type { Burndown } from "@/lib/burndownGeometry";
 import { burndownKey, progressKey, type CycleProgress } from "@/lib/cycles";
@@ -43,6 +43,32 @@ export function useBurndown(cycleId: string, metric: "points" | "count" | null, 
     refetchOnWindowFocus: false,
     retry: (n, err) => !(err instanceof ApiError && err.status === 404) && n < 1,
   });
+}
+
+/**
+ * The cycle's scope in tasks now (the cycle page's "N task lain … diarsipkan" note). The chart's default answer
+ * is reused when it already is in tasks (same query key: one request); otherwise ?metric=count, shared with the
+ * chart once the user picks Jumlah task.
+ *
+ * Each new answer (`dataUpdatedAt` changed, not a placeholder, not being replaced) is recorded with the list's
+ * length at the moment it arrived (`listed`). A count is returned only while the list still has that length:
+ * - a refetch with the list unchanged keeps the note (no blink after every item event);
+ * - a task that leaves the cycle shrinks the list at once, ~400 ms before the refetch even starts
+ *   (useCycleInvalidation's settle window): nothing is returned until the new answer, never a false number.
+ */
+export function useCycleCount(cycleId: string, today: string, enabled: boolean, listed: number): { scope: number | null; settled: boolean } {
+  const byDefault = useBurndown(cycleId, null, today, enabled);
+  const reuse = byDefault.data?.metric === "count";
+  const byCount = useBurndown(cycleId, "count", today, enabled && !!byDefault.data && !reuse);
+  const q = reuse ? byDefault : byCount;
+  const usable = !!q.data && (reuse || q.data.metric === "count") && !q.isPlaceholderData && !q.isFetching;
+  // State derived during render (React's documented pattern for values from earlier renders).
+  const [rec, setRec] = useState<{ cycleId: string; at: number; scope: number; listed: number } | null>(null);
+  const isNew = usable && (rec?.cycleId !== cycleId || rec.at !== q.dataUpdatedAt);
+  if (isNew) setRec({ cycleId, at: q.dataUpdatedAt, scope: q.data!.current.scope, listed });
+  const now = isNew ? { cycleId, scope: q.data!.current.scope, listed } : rec;
+  if (enabled && now?.cycleId === cycleId && now.listed === listed) return { scope: now.scope, settled: true };
+  return { scope: null, settled: false };
 }
 
 /**

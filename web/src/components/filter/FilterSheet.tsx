@@ -168,7 +168,7 @@ export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown, n
         <input
           type="search"
           aria-label={`Cari ${noun}`}
-          placeholder="Cari kode atau judul"
+          placeholder={`Cari ${noun}`}
           value={draft}
           onChange={(e) => typed(e.target.value)}
           className="min-h-11 w-full rounded-control border border-border-strong bg-surface pl-9 pr-2 text-base text-text placeholder:text-muted"

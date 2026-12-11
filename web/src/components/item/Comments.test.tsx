@@ -81,6 +81,6 @@ test("a reply to the requester whose email was skipped (daily limit) says so ins
   const sent = host.querySelector('[data-comment-id="k1"]')!;
   const skipped = host.querySelector('[data-comment-id="k2"]')!;
   expect(sent.textContent).toContain("dikirim ke pemohon");
-  expect(skipped.textContent).toContain("Email tidak dikirim (batas harian)");
+  expect(skipped.textContent).toContain("email tidak dikirim (batas harian)");
   expect(skipped.textContent).not.toContain("dikirim ke pemohon");
 });

@@ -78,14 +78,19 @@ describe("ProjectTabs", () => {
     expect(current(links)).toEqual(["Task"]);
   });
 
-  test("tabRowFor: a placeholder while the snapshot loads; then five tabs on protocol 3, only Task below it or without a snapshot", () => {
+  test("tabRowFor: a placeholder while the snapshot loads; then five tabs on protocol 3, only Task below it or without access", () => {
     expect(tabRowFor({ project: null, status: "loading", fase2: false })).toBe("placeholder");
     expect(tabRowFor({ project: {}, status: "ready", fase2: true })).toBe("all");
     expect(tabRowFor({ project: {}, status: "ready", fase2: false })).toBe("task");
     // A reload keeps the last snapshot (and its protocol) on screen.
     expect(tabRowFor({ project: {}, status: "error", fase2: true })).toBe("all");
     expect(tabRowFor({ project: null, status: "forbidden", fase2: false })).toBe("task");
-    expect(tabRowFor({ project: null, status: "error", fase2: false })).toBe("task");
+  });
+
+  test("tabRowFor: while the snapshot is in error every project route keeps all tabs (the user can still move between them)", () => {
+    expect(tabRowFor({ project: null, status: "error", fase2: false })).toBe("all");
+    // No access: only Task.
+    expect(tabRowFor({ project: null, status: "forbidden", fase2: false })).toBe("task");
   });
 
   test("the placeholder row has the tab row's height, no links, and is hidden from assistive technology", () => {

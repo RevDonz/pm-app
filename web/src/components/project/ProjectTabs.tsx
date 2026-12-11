@@ -23,11 +23,15 @@ export function activeTab(pathname: string): Tab["seg"] | null {
   return TABS.some((t) => t.seg === seg) ? (seg as Tab["seg"]) : null;
 }
 
-/** What row 2 shows, from the project store: a placeholder until the first snapshot, then all tabs on protocol 3. */
+/**
+ * What row 2 shows, from the project store: a placeholder until the first snapshot, then all tabs on protocol 3.
+ * A snapshot in error keeps all tabs on every project route, so the user still sees where they are and can move on
+ * (protocol 3 is the deployed api; a page of a missing tab would answer "belum tersedia" itself). No access: Task only.
+ */
 export function tabRowFor(st: { project: unknown; status: string; fase2: boolean }): "placeholder" | "all" | "task" {
   if (st.project !== null) return st.fase2 ? "all" : "task";
-  // No snapshot and none coming (no access, or loading failed): only what surely exists.
-  return st.status === "forbidden" || st.status === "error" ? "task" : "placeholder";
+  if (st.status === "error") return "all";
+  return st.status === "forbidden" ? "task" : "placeholder";
 }
 
 // Phone: chips in one line that scrolls sideways (no visible scrollbar; the cut-off chip shows there is more).

@@ -266,7 +266,7 @@ test("snooze 'Besok' moves it to Ditunda; Buka lagi brings a declined request ba
   await expect(tab(a, /^Ditunda \(0\)$/)).toBeVisible();
   await expect(a.getByRole("search", { name: "Filter permintaan" }).getByTestId("filter-count")).toHaveText("Menampilkan 1 dari 1 permintaan");
   await row(a, first.key).getByRole("link").click();
-  await bar(a, first.key).getByRole("button", { name: `Tandai duplikat atau tunda ${first.key}` }).click();
+  await bar(a, first.key).getByRole("button", { name: `Lainnya: tandai duplikat atau tunda ${first.key}` }).click();
   await a.getByRole("menuitem", { name: "Tunda" }).click();
   const besok = wibDate(1);
   await a.getByRole("menuitem", { name: new RegExp(`^Besok\\s*${weekdayDayMonth(besok)}$`) }).click();
@@ -324,6 +324,58 @@ test("1440px split view is non-modal; 1024px opens a sheet with the sticky bar",
   await expect(sheet).toHaveCount(0);
   await row(a, one.key).getByRole("link").click();
   await expect(a.getByRole("dialog").locator('[data-intake-bar="bottom"]')).toBeVisible();
+});
+
+// UI final I2: at ≥ 1280 px an empty Intake has no split, so "Semua permintaan sudah disaring." uses the full width.
+test("1440px: the empty state spans the full width (no empty right column); a request brings the split back", async ({ a, project }) => {
+  await a.setViewportSize({ width: 1440, height: 900 });
+  await a.goto(`/p/${project.key}/intake`);
+  await live(a);
+  const empty = a.getByText("Semua permintaan sudah disaring.");
+  await expect(empty).toBeVisible();
+  const tabs = (await a.getByRole("tablist", { name: "Keadaan permintaan" }).boundingBox())!;
+  expect((await empty.boundingBox())!.width).toBeGreaterThan(tabs.width - 2);
+
+  const req = await record(a.request, project, "Muncul lalu split");
+  await expect(row(a, req.key)).toBeVisible();
+  await expect(a.getByText(/^Pilih permintaan untuk melihat detail/)).toBeVisible();
+  expect((await a.getByRole("tabpanel").boundingBox())!.width).toBeLessThan(tabs.width / 2);
+
+  // Ditolak loads on its own: while it does, the split stays (no jump to full width and back).
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  await a.route(/\/intake\?state=declined/, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await tab(a, /^Ditolak$/).click();
+  await expect(a.getByText("Memuat permintaan…")).toBeAttached();
+  await expect(a.getByText("Pilih permintaan untuk melihat detailnya.")).toBeVisible();
+  expect((await a.getByRole("tabpanel").boundingBox())!.width).toBeLessThan(tabs.width / 2);
+  release();
+  // Nothing declined: the empty state takes the full width again.
+  await expect(a.getByText("Belum ada yang ditolak.")).toBeVisible();
+  expect((await a.getByText("Belum ada yang ditolak.").boundingBox())!.width).toBeGreaterThan(tabs.width - 2);
+  await a.unrouteAll({ behavior: "ignoreErrors" });
+});
+
+// A failed snapshot on Ditolak (≥ 1280): the load-failed card at full width, no empty "Pilih permintaan…" column
+// (its own list never starts without the snapshot, so it is not "loading").
+test("1440px: Ditolak with a failed snapshot shows 'Intake tidak bisa dimuat.' at full width, without the split", async ({ a, project }) => {
+  await a.setViewportSize({ width: 1440, height: 900 });
+  await a.route(`**/api/projects/${project.id}/snapshot`, (route) =>
+    route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: { code: "internal", message: "Kesalahan server." } }) }),
+  );
+  await a.goto(`/p/${project.key}/intake?tab=declined`);
+  const failed = a.getByRole("alert").filter({ hasText: "Intake tidak bisa dimuat." });
+  await expect(failed).toBeVisible({ timeout: 30_000 });
+  await expect(a.getByText(/^Pilih permintaan untuk melihat detail/)).toHaveCount(0);
+  const tabs = (await a.getByRole("tablist", { name: "Keadaan permintaan" }).boundingBox())!;
+  expect((await failed.boundingBox())!.width).toBeGreaterThan(tabs.width - 2);
+  // Coba lagi asks for the snapshot again: once it answers, the (empty) Ditolak list shows.
+  await a.unrouteAll({ behavior: "ignoreErrors" });
+  await failed.getByRole("button", { name: "Coba lagi" }).click();
+  await expect(a.getByText("Belum ada yang ditolak.")).toBeVisible({ timeout: 30_000 });
 });
 
 // Spec §5.11 (Task 37): N on this page focuses the request quick add.

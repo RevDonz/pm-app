@@ -17,6 +17,7 @@ import { moduleAddTarget } from "@/components/modules/moduleTarget";
 import { useRouteArchived, useRouteProject } from "@/components/project/routeProject";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
+import { LoadFailed } from "@/components/ui/LoadFailed";
 import { cn } from "@/components/ui/cn";
 import { useLookupInvalidation } from "@/lib/lookup";
 import { moduleProgressOf, moduleProgressText, moduleShare, pointsProgressText, pointsShare, startText, targetText } from "@/lib/modules";
@@ -107,9 +108,7 @@ function ModuleScreen() {
   }
   if (!loaded) {
     return state.status === "error" ? (
-      <CycleNotice title="Modul tidak bisa dimuat.">
-        <Button onClick={() => retryProject(project.id)}>Coba lagi</Button>
-      </CycleNotice>
+      <LoadFailed text="Modul tidak bisa dimuat." onRetry={() => retryProject(project.id)} />
     ) : (
       <p role="status" className="mx-auto mt-16 text-center text-lg font-semibold">
         Memuat…

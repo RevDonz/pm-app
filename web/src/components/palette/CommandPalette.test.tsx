@@ -246,6 +246,18 @@ test("'>' shows only commands; Esc in a level goes up, Esc at the top closes and
   opener.remove();
 });
 
+test("'>' with no matching command shows the visible no-match line, not an empty box", () => {
+  const commands = buildCommands({ projectKey: "BIL", fase2: true, task: null, shortcutsHelp: false });
+  render({ commands });
+  type(">zzz");
+  expect(document.querySelectorAll('[role="option"]')).toHaveLength(0);
+  const line = [...document.querySelectorAll('[role="listbox"] p')].map((p) => p.textContent);
+  expect(line).toEqual(['Tidak ada yang cocok dengan "zzz".']);
+  // A query that still matches a command shows no such line.
+  type("> tema");
+  expect([...document.querySelectorAll('[role="listbox"] p')]).toHaveLength(0);
+});
+
 test("without a query: 'Terakhir dibuka' and 'Perintah'; a 429 shows the server's words", async () => {
   const commands = buildCommands({ projectKey: null, fase2: true, task: null, shortcutsHelp: false });
   fetchMock.mockImplementation(async () => jsonResponse({ error: { code: "rate_limited", message: "Terlalu banyak permintaan. Coba lagi sebentar lagi." } }, 429));
