@@ -1,4 +1,4 @@
-import { Kanban, List } from "lucide-react";
+import { List, SquareKanban } from "lucide-react";
 import Link from "next/link";
 import { cn } from "@/components/ui/cn";
 
@@ -12,7 +12,7 @@ export type View = "board" | "list";
  */
 export function ViewToggle({ view, hrefFor, onPick }: { view: View; hrefFor: (v: View) => string; onPick?: (v: View) => void }) {
   const items: { v: View; label: string; Icon: typeof List }[] = [
-    { v: "board", label: "Papan", Icon: Kanban },
+    { v: "board", label: "Papan", Icon: SquareKanban },
     { v: "list", label: "Daftar", Icon: List },
   ];
   return (
