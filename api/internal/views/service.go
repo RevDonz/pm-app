@@ -279,7 +279,9 @@ func emit(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, typ string, v
 
 // CreatePersonal stores a personal view of owner. No project lock: the
 // owner's views are serialised by the advisory lock, which the limit check
-// needs. 404 project_not_found when the owner cannot view the project.
+// needs. 404 project_not_found when the owner cannot view the project. An
+// archived project is no refusal: personal views are the owner's, not
+// project content (the exception documented on mutation.RequireWrite).
 func CreatePersonal(ctx context.Context, tx pgx.Tx, pub UserPublisher, projectID, owner uuid.UUID, in Input) (DTO, error) {
 	q := dbq.New(tx)
 	ok, err := canView(ctx, q, projectID, owner)

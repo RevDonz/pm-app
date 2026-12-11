@@ -380,8 +380,14 @@ func TestSharedViewEventsAndSnapshot(t *testing.T) {
 	require.Equal(t, 409, rec.Code, rec.Body.String())
 	assert.Equal(t, "project_archived", errOf(t, rec).Code)
 	// Personal views are the user's own browsing aid, not project content:
-	// they stay writable while the archived project is still viewable.
-	e.mustCreate(e.pid, carolC, "Arsip pribadi", "personal")
+	// they stay writable while the archived project is still viewable
+	// (final review M5: the documented exception of mutation.RequireWrite;
+	// the web offers only "personal" there).
+	mine := e.mustCreate(e.pid, carolC, "Arsip pribadi", "personal")
+	rec = e.do("PATCH", "/api/views/"+mine.ID.String(), `{"name":"Arsip pribadi 2"}`, carolC)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	rec = e.do("DELETE", "/api/views/"+mine.ID.String(), "", carolC)
+	require.Equal(t, 204, rec.Code, rec.Body.String())
 }
 
 func TestViewNameUniqueness(t *testing.T) {
