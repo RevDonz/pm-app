@@ -48,23 +48,28 @@ DELETE FROM cycles WHERE id = $1;
 
 -- Burndown and progress (spec §5.7). The candidates of a set of cycles are
 -- the items with a scope row in one of them (item_scope_history_cycle_idx);
--- every row of those items is read, since the item may have left and come
--- back. The caller checked the project is visible to the user.
+-- every row of those items before max_t is read, since the item may have
+-- left and come back. max_t is the latest T any requested day is read at,
+-- min(now, 00:00 WIB after the last end_date), computed in Go: a row at or
+-- after it is never read. The caller checked the project is visible.
 
 -- name: ListBurndownScope :many
 SELECT h.id, h.item_id, h.cycle_id, h.estimate_points, h.removed, h.at
 FROM item_scope_history h
 WHERE h.item_id IN (SELECT c.item_id FROM item_scope_history c WHERE c.cycle_id = ANY(sqlc.arg(cycle_ids)::uuid[]))
+  AND h.at < sqlc.arg(max_t)::timestamptz
 ORDER BY h.at, h.id;
 
 -- name: ListBurndownStatus :many
 SELECT s.id, s.item_id, s.to_category, s.at
 FROM item_status_history s
 WHERE s.item_id IN (SELECT c.item_id FROM item_scope_history c WHERE c.cycle_id = ANY(sqlc.arg(cycle_ids)::uuid[]))
+  AND s.at < sqlc.arg(max_t)::timestamptz
 ORDER BY s.at, s.id;
 
 -- name: ListBurndownDeleted :many
--- The soft-deleted candidates and when they were deleted.
+-- The soft-deleted candidates and when they were deleted (any time: Compute
+-- compares deleted_at with each T).
 SELECT w.id, w.deleted_at
 FROM work_items w
 WHERE w.id IN (SELECT c.item_id FROM item_scope_history c WHERE c.cycle_id = ANY(sqlc.arg(cycle_ids)::uuid[]))

@@ -200,7 +200,8 @@ type ListBurndownDeletedRow struct {
 	DeletedAt pgtype.Timestamptz `json:"deleted_at"`
 }
 
-// The soft-deleted candidates and when they were deleted.
+// The soft-deleted candidates and when they were deleted (any time: Compute
+// compares deleted_at with each T).
 func (q *Queries) ListBurndownDeleted(ctx context.Context, cycleIds []uuid.UUID) ([]ListBurndownDeletedRow, error) {
 	rows, err := q.db.Query(ctx, listBurndownDeleted, cycleIds)
 	if err != nil {
@@ -226,8 +227,14 @@ const listBurndownScope = `-- name: ListBurndownScope :many
 SELECT h.id, h.item_id, h.cycle_id, h.estimate_points, h.removed, h.at
 FROM item_scope_history h
 WHERE h.item_id IN (SELECT c.item_id FROM item_scope_history c WHERE c.cycle_id = ANY($1::uuid[]))
+  AND h.at < $2::timestamptz
 ORDER BY h.at, h.id
 `
+
+type ListBurndownScopeParams struct {
+	CycleIds []uuid.UUID        `json:"cycle_ids"`
+	MaxT     pgtype.Timestamptz `json:"max_t"`
+}
 
 type ListBurndownScopeRow struct {
 	ID             uuid.UUID          `json:"id"`
@@ -240,10 +247,12 @@ type ListBurndownScopeRow struct {
 
 // Burndown and progress (spec §5.7). The candidates of a set of cycles are
 // the items with a scope row in one of them (item_scope_history_cycle_idx);
-// every row of those items is read, since the item may have left and come
-// back. The caller checked the project is visible to the user.
-func (q *Queries) ListBurndownScope(ctx context.Context, cycleIds []uuid.UUID) ([]ListBurndownScopeRow, error) {
-	rows, err := q.db.Query(ctx, listBurndownScope, cycleIds)
+// every row of those items before max_t is read, since the item may have
+// left and come back. max_t is the latest T any requested day is read at,
+// min(now, 00:00 WIB after the last end_date), computed in Go: a row at or
+// after it is never read. The caller checked the project is visible.
+func (q *Queries) ListBurndownScope(ctx context.Context, arg ListBurndownScopeParams) ([]ListBurndownScopeRow, error) {
+	rows, err := q.db.Query(ctx, listBurndownScope, arg.CycleIds, arg.MaxT)
 	if err != nil {
 		return nil, err
 	}
@@ -273,8 +282,14 @@ const listBurndownStatus = `-- name: ListBurndownStatus :many
 SELECT s.id, s.item_id, s.to_category, s.at
 FROM item_status_history s
 WHERE s.item_id IN (SELECT c.item_id FROM item_scope_history c WHERE c.cycle_id = ANY($1::uuid[]))
+  AND s.at < $2::timestamptz
 ORDER BY s.at, s.id
 `
+
+type ListBurndownStatusParams struct {
+	CycleIds []uuid.UUID        `json:"cycle_ids"`
+	MaxT     pgtype.Timestamptz `json:"max_t"`
+}
 
 type ListBurndownStatusRow struct {
 	ID         uuid.UUID          `json:"id"`
@@ -283,8 +298,8 @@ type ListBurndownStatusRow struct {
 	At         pgtype.Timestamptz `json:"at"`
 }
 
-func (q *Queries) ListBurndownStatus(ctx context.Context, cycleIds []uuid.UUID) ([]ListBurndownStatusRow, error) {
-	rows, err := q.db.Query(ctx, listBurndownStatus, cycleIds)
+func (q *Queries) ListBurndownStatus(ctx context.Context, arg ListBurndownStatusParams) ([]ListBurndownStatusRow, error) {
+	rows, err := q.db.Query(ctx, listBurndownStatus, arg.CycleIds, arg.MaxT)
 	if err != nil {
 		return nil, err
 	}

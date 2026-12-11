@@ -36,7 +36,8 @@ type AcceptInput struct {
 	// §5.7); nil leaves it in none (a request is never in a cycle).
 	CycleID *uuid.UUID
 	// Today is the WIB date (wib.Today) the ended-cycle rule reads: a cycle
-	// that ended before it is refused (ruling F31).
+	// that ended before it is refused (ruling F31). Required with CycleID: a
+	// zero Today is an internal error, never "no cycle has ended".
 	Today            time.Time
 	Actor            items.Actor
 	ClientMutationID string
@@ -81,6 +82,9 @@ func (s *Service) AcceptIntake(ctx context.Context, tx pgx.Tx, in AcceptInput) (
 		return 0, fmt.Errorf("workflow: target status: %w", err)
 	}
 	if in.CycleID != nil {
+		if in.Today.IsZero() {
+			return 0, errors.New("workflow: accept into a cycle without Today")
+		}
 		if err := items.CheckCycle(ctx, q, cur.ProjectID, *in.CycleID, in.Today); err != nil {
 			return 0, err
 		}

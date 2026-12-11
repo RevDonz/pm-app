@@ -6,8 +6,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"pmapp/internal/db/dbq"
+	"pmapp/internal/wib"
 )
 
 // history is the scope and status rows of the candidates of some cycles.
@@ -17,14 +19,43 @@ type history struct {
 	deleted map[uuid.UUID]time.Time
 }
 
-// loadHistory reads the rows Compute needs for the given cycles in three
-// queries. The caller checked the cycles' project is visible to the user.
-func loadHistory(ctx context.Context, q *dbq.Queries, cycleIDs []uuid.UUID) (history, error) {
+// lastReadAt is the latest T a burndown of c reads at: min(now, 00:00 WIB
+// after its end date), i.e. the T of its last day and of its current.
+func lastReadAt(c Cycle, now time.Time) (time.Time, error) {
+	end, err := time.Parse(time.DateOnly, c.EndDate)
+	if err != nil {
+		return time.Time{}, err
+	}
+	t := wib.DayStart(end.AddDate(0, 0, 1))
+	if now.Before(t) {
+		return now, nil
+	}
+	return t, nil
+}
+
+// loadHistory reads the rows Compute needs for the given cycles at now in
+// three queries, bounded to rows before the latest T any of them reads at
+// (a later row is never read). The caller checked the cycles' project is
+// visible to the user.
+func loadHistory(ctx context.Context, q *dbq.Queries, cs []Cycle, now time.Time) (history, error) {
 	h := history{deleted: map[uuid.UUID]time.Time{}}
-	if len(cycleIDs) == 0 {
+	if len(cs) == 0 {
 		return h, nil
 	}
-	sr, err := q.ListBurndownScope(ctx, cycleIDs)
+	ids := make([]uuid.UUID, len(cs))
+	var maxT time.Time
+	for i, c := range cs {
+		ids[i] = c.ID
+		t, err := lastReadAt(c, now)
+		if err != nil {
+			return h, err
+		}
+		if t.After(maxT) {
+			maxT = t
+		}
+	}
+	bound := pgtype.Timestamptz{Time: maxT, Valid: true}
+	sr, err := q.ListBurndownScope(ctx, dbq.ListBurndownScopeParams{CycleIds: ids, MaxT: bound})
 	if err != nil {
 		return h, fmt.Errorf("cycles: burndown scope: %w", err)
 	}
@@ -32,7 +63,7 @@ func loadHistory(ctx context.Context, q *dbq.Queries, cycleIDs []uuid.UUID) (his
 	for i, r := range sr {
 		h.scope[i] = ScopeRow{ID: r.ID, ItemID: r.ItemID, CycleID: r.CycleID, Points: r.EstimatePoints, Removed: r.Removed, At: r.At.Time}
 	}
-	st, err := q.ListBurndownStatus(ctx, cycleIDs)
+	st, err := q.ListBurndownStatus(ctx, dbq.ListBurndownStatusParams{CycleIds: ids, MaxT: bound})
 	if err != nil {
 		return h, fmt.Errorf("cycles: burndown status: %w", err)
 	}
@@ -40,7 +71,7 @@ func loadHistory(ctx context.Context, q *dbq.Queries, cycleIDs []uuid.UUID) (his
 	for i, r := range st {
 		h.status[i] = StatusRow{ID: r.ID, ItemID: r.ItemID, Category: r.ToCategory, At: r.At.Time}
 	}
-	del, err := q.ListBurndownDeleted(ctx, cycleIDs)
+	del, err := q.ListBurndownDeleted(ctx, ids)
 	if err != nil {
 		return h, fmt.Errorf("cycles: burndown deleted: %w", err)
 	}
@@ -48,6 +79,40 @@ func loadHistory(ctx context.Context, q *dbq.Queries, cycleIDs []uuid.UUID) (his
 		h.deleted[r.ID] = r.DeletedAt.Time
 	}
 	return h, nil
+}
+
+// split groups h per cycle in one pass: each cycle gets only the rows of its
+// own candidates (items with a scope row in it), so a project summary does
+// not hand every cycle the rows of every other cycle.
+func (h history) split() map[uuid.UUID]history {
+	scopeOf := map[uuid.UUID][]ScopeRow{}
+	statusOf := map[uuid.UUID][]StatusRow{}
+	cands := map[uuid.UUID]map[uuid.UUID]bool{}
+	for _, r := range h.scope {
+		scopeOf[r.ItemID] = append(scopeOf[r.ItemID], r)
+		if r.CycleID != nil {
+			if cands[*r.CycleID] == nil {
+				cands[*r.CycleID] = map[uuid.UUID]bool{}
+			}
+			cands[*r.CycleID][r.ItemID] = true
+		}
+	}
+	for _, r := range h.status {
+		statusOf[r.ItemID] = append(statusOf[r.ItemID], r)
+	}
+	out := make(map[uuid.UUID]history, len(cands))
+	for cycleID, set := range cands {
+		part := history{deleted: map[uuid.UUID]time.Time{}}
+		for item := range set {
+			part.scope = append(part.scope, scopeOf[item]...)
+			part.status = append(part.status, statusOf[item]...)
+			if d, ok := h.deleted[item]; ok {
+				part.deleted[item] = d
+			}
+		}
+		out[cycleID] = part
+	}
+	return out
 }
 
 // burndownOf computes the burndown of c at now from h.
@@ -101,17 +166,17 @@ func LoadProgress(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, now 
 	if err != nil {
 		return out, fmt.Errorf("cycles: list: %w", err)
 	}
-	ids := make([]uuid.UUID, len(cs))
-	for i, c := range cs {
-		ids[i] = c.ID
+	all := make([]Cycle, len(cs))
+	for i, r := range cs {
+		all[i] = toDTO(r.ID, r.ProjectID, r.Name, r.Goal, r.StartDate, r.EndDate, r.Version, r.CreatedAt)
 	}
-	h, err := loadHistory(ctx, q, ids)
+	h, err := loadHistory(ctx, q, all, now)
 	if err != nil {
 		return out, err
 	}
-	for _, r := range cs {
-		c := toDTO(r.ID, r.ProjectID, r.Name, r.Goal, r.StartDate, r.EndDate, r.Version, r.CreatedAt)
-		b, err := burndownOf(c, now, "", h)
+	parts := h.split()
+	for _, c := range all {
+		b, err := burndownOf(c, now, "", parts[c.ID])
 		if err != nil {
 			return out, err
 		}

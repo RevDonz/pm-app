@@ -435,7 +435,10 @@ func CarryOver(ctx context.Context, tx pgx.Tx, id, to uuid.UUID, today time.Time
 	b := items.NewBulkEmitter(cur.ProjectID, len(befores))
 	target := to
 	for _, before := range befores {
-		m := after[before.ID]
+		m, ok := after[before.ID]
+		if !ok {
+			return 0, fmt.Errorf("cycles: carry over %s: item %s locked but not moved", id, before.ID)
+		}
 		if err := items.RecordScope(ctx, tx, items.ScopeChange{
 			ProjectID: cur.ProjectID, ItemID: before.ID, CycleID: &target, EstimatePoints: before.EstimatePoints,
 			ActorUserID: &actor, Source: items.ScopeCarryOver,

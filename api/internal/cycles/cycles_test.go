@@ -692,9 +692,14 @@ func TestProgressSummary(t *testing.T) {
 	md := inMod("m-deleted", 5, "unstarted")
 	require.Equal(t, 204, e.do("DELETE", "/api/items/"+md.ID.String(), "", e.c).Code)
 	e.item("m-unpointed", map[string]any{"module_ids": []uuid.UUID{api}}) // unstarted, no points
+	// Intake requests are not on the board: pending and declined ones do not count.
+	e.item("m-pending", map[string]any{"module_ids": []uuid.UUID{api}, "intake": true, "estimate_points": 7})
+	dec := e.item("m-declined", map[string]any{"module_ids": []uuid.UUID{api}, "intake": true, "estimate_points": 9})
+	rec := e.do("POST", "/api/items/"+dec.ID.String()+"/intake/decline", `{"notify_requester":false}`, e.c)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
 
 	e.now = time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC)
-	rec := e.do("GET", "/api/projects/"+e.pid.String()+"/progress", "", e.c)
+	rec = e.do("GET", "/api/projects/"+e.pid.String()+"/progress", "", e.c)
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	assert.JSONEq(t, `{
 		"cycles":[
@@ -713,4 +718,26 @@ func TestProgressSummary(t *testing.T) {
 	rec = e.do("GET", "/api/projects/"+priv.String()+"/progress", "", e.login("m@x.test"))
 	require.Equal(t, 404, rec.Code)
 	assert.Equal(t, "project_not_found", errOf(t, rec).Code)
+}
+
+// Every cycle write is 404 cycle_not_found for a user who cannot see the
+// project (there is no read-only member role: anyone who sees it may write).
+func TestCycleWritesHiddenFromNonMember(t *testing.T) {
+	e := newEnv(t)
+	priv := e.project(e.c, "PRV", true)
+	c1 := e.cycleIn(priv, "Sprint 1", "2026-12-15", "2026-12-28")
+	c2 := e.cycleIn(priv, "Sprint 2", "2026-12-29", "2027-01-11")
+	e.user("m@x.test", "Mira", "member")
+	mc := e.login("m@x.test")
+	n := len(e.events(priv))
+	for name, rec := range map[string]*httptest.ResponseRecorder{
+		"delete":     e.do("DELETE", "/api/cycles/"+c1.ID.String(), "", mc),
+		"carry-over": e.do("POST", "/api/cycles/"+c1.ID.String()+"/carry-over", `{"to_cycle_id":"`+c2.ID.String()+`"}`, mc),
+		"patch":      e.patch(c1.ID, `{"name":"x"}`, mc),
+	} {
+		require.Equal(t, 404, rec.Code, name+": "+rec.Body.String())
+		assert.Equal(t, "cycle_not_found", errOf(t, rec).Code, name)
+	}
+	assert.Len(t, e.events(priv), n)
+	assert.Equal(t, 2, e.count(`SELECT count(*) FROM cycles WHERE project_id = $1`, priv))
 }

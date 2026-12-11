@@ -284,11 +284,12 @@ func (h *Handlers) burndown(w http.ResponseWriter, r *http.Request) {
 			}
 			return e
 		}
-		hist, err := loadHistory(ctx, q, []uuid.UUID{id})
+		cyc := toDTO(c.ID, c.ProjectID, c.Name, c.Goal, c.StartDate, c.EndDate, c.Version, c.CreatedAt)
+		hist, err := loadHistory(ctx, q, []Cycle{cyc}, now)
 		if err != nil {
 			return err
 		}
-		out, err = burndownOf(toDTO(c.ID, c.ProjectID, c.Name, c.Goal, c.StartDate, c.EndDate, c.Version, c.CreatedAt), now, metric, hist)
+		out, err = burndownOf(cyc, now, metric, hist)
 		return err
 	})
 	if err != nil {

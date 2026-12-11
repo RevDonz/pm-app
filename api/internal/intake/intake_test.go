@@ -12,13 +12,16 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"pmapp/internal/db"
 	"pmapp/internal/events"
 	"pmapp/internal/intake"
 	"pmapp/internal/items"
 	"pmapp/internal/rank"
+	"pmapp/internal/workflow"
 )
 
 const (
@@ -980,6 +983,25 @@ func TestIntakeAcceptIntoEndedCycle422(t *testing.T) {
 	rec := e.accept(d.ID, map[string]any{"status_id": e.status("unstarted"), "cycle_id": ended}, "cm-ended")
 	require.Equal(t, 422, rec.Code, rec.Body.String())
 	assert.Equal(t, apiErr{"invalid_cycle", "Siklus tidak valid."}, errOf(t, rec))
+	assert.Equal(t, "pending", *e.intakeState(d.ID))
+	assert.Equal(t, d.Version, e.load(d.ID).Version)
+}
+
+// AcceptInput.Today is required with a cycle: a zero Today never reads as
+// "no cycle has ended" (it is an internal error, nothing changes).
+func TestAcceptIntoCycleWithoutTodayIsRefused(t *testing.T) {
+	e := newEnvAt(t, "BIL", cycleNow)
+	ended := e.cycleIn(e.p.ID, "Sprint 1", "2026-12-01", "2026-12-14")
+	d := e.intakeItem("Minta laporan")
+	err := db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := e.wf.AcceptIntake(ctx, tx, workflow.AcceptInput{
+			ItemID: d.ID, StatusID: e.status("unstarted"), CycleID: &ended,
+			Actor: items.Actor{UserID: &e.uid, Label: "Admin", Kind: "member"},
+		})
+		return err
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "without Today")
 	assert.Equal(t, "pending", *e.intakeState(d.ID))
 	assert.Equal(t, d.Version, e.load(d.ID).Version)
 }
