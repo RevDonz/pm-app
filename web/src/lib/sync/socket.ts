@@ -12,6 +12,9 @@
 //     resume with since=lastSeq after a reconnect, reload on resync_required /
 //     error internal / a client-detected gap, stop on error forbidden;
 //   - presence (debounced), notifications, projects_changed, session_revoked;
+//   - personal saved views (never in the project event log): the user frame
+//     views_changed invalidates ["views", project_id, "personal"], and every
+//     reconnect invalidates ["views"] (a views_changed may have been missed);
 //   - keep outbound frames under the server's inbound limit (burst 20, 5/s).
 //
 // Browsers hide the HTTP status of a refused upgrade (401, 429), and a dropped
@@ -421,8 +424,13 @@ function onOpen() {
     e.presenceSent = undefined;
     if (e.refs > 0) subscribeEntry(e, id);
   }
-  // Notifications sent while we were away were missed: refetch the count.
-  if (openedOnce) refreshUnread();
+  // Notifications and views_changed frames sent while we were away were missed:
+  // refetch the count, and refetch personal views (shared ones come with the
+  // project's snapshot/event resume).
+  if (openedOnce) {
+    refreshUnread();
+    void queryClient?.invalidateQueries({ queryKey: VIEWS_KEY });
+  }
   openedOnce = true;
 }
 
@@ -795,6 +803,9 @@ function schedulePresence(projectId: string, e: Entry) {
   }, PRESENCE_DEBOUNCE_MS);
 }
 
+/** TanStack Query key root of saved views; personal ones are ["views", projectId, "personal"]. */
+const VIEWS_KEY = ["views"] as const;
+
 function invalidateProjects() {
   void queryClient?.invalidateQueries({ queryKey: projectsKey });
 }
@@ -810,6 +821,7 @@ type Frame =
   | { type: "session_revoked" }
   | { type: "error"; code: string; project_id?: string }
   | { type: "projects_changed" }
+  | { type: "views_changed"; project_id?: string }
   | { type: "pong" };
 
 function handleFrame(data: unknown) {
@@ -869,6 +881,13 @@ function handleFrame(data: unknown) {
       return;
     case "projects_changed":
       invalidateProjects();
+      return;
+    case "views_changed":
+      // The owner's personal views changed (another tab, or this one): any of
+      // the user's projects, open here or not.
+      if (typeof f.project_id === "string" && f.project_id !== "") {
+        void queryClient?.invalidateQueries({ queryKey: [...VIEWS_KEY, f.project_id, "personal"] });
+      }
       return;
     case "session_revoked":
       halt();

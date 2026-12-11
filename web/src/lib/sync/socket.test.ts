@@ -414,6 +414,35 @@ describe("socket", () => {
     expect(inval).toHaveBeenCalledWith({ queryKey: ["projects"] });
   });
 
+  test("views_changed invalidates the owner's personal views; a reconnect invalidates them too", async () => {
+    const qc = new QueryClient();
+    const inval = vi.spyOn(qc, "invalidateQueries");
+    const { ws } = await readyProject(qc);
+    // The first open is not a reconnect.
+    expect(inval).not.toHaveBeenCalledWith({ queryKey: ["views"] });
+    ws.recv({ type: "views_changed", project_id: P });
+    expect(inval).toHaveBeenCalledWith({ queryKey: ["views", P, "personal"] });
+    // A frame for a project this tab does not have open is still the user's: invalidate it too (cheap, no fetch without observers).
+    ws.recv({ type: "views_changed", project_id: "p-other" });
+    expect(inval).toHaveBeenCalledWith({ queryKey: ["views", "p-other", "personal"] });
+    inval.mockClear();
+
+    ws.serverClose(1001);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(last()).not.toBe(ws);
+    last().open();
+    expect(inval).toHaveBeenCalledWith({ queryKey: ["views"] });
+    expect(inval.mock.calls.filter(([a]) => JSON.stringify(a) === JSON.stringify({ queryKey: ["views"] }))).toHaveLength(1);
+  });
+
+  test("a views_changed frame without a project id is ignored", async () => {
+    const qc = new QueryClient();
+    const inval = vi.spyOn(qc, "invalidateQueries");
+    const { ws } = await readyProject(qc);
+    ws.recv({ type: "views_changed" });
+    expect(inval).not.toHaveBeenCalled();
+  });
+
   test("presence debounce", async () => {
     const { ws } = await readyProject();
     setPresence(P, "i1");
@@ -874,23 +903,23 @@ describe("socket status and liveness", () => {
     expect(FakeWS.all).toHaveLength(1);
   });
 
-  test("socket: a subscribed frame with protocol 3 marks the app outdated", async () => {
+  test("socket: a subscribed frame with protocol 4 marks the app outdated", async () => {
     startSocket();
     const ws = last();
     ws.open();
     openProject(P, ME);
     retainProject(P);
-    ws.recv({ type: "subscribed", project_id: P, seq: 3, protocol: 3 });
+    ws.recv({ type: "subscribed", project_id: P, seq: 3, protocol: 4 });
     expect(isAppOutdated()).toBe(true);
   });
 
-  test("socket: a loaded snapshot with protocol 3 marks the app outdated (2 and absent do not)", async () => {
-    fetchSnapshot.mockResolvedValueOnce({ ...snapshot(3), protocol: 2 });
+  test("socket: a loaded snapshot with protocol 4 marks the app outdated (3, 2 and absent do not)", async () => {
+    fetchSnapshot.mockResolvedValueOnce({ ...snapshot(3), protocol: 3 });
     const { ws } = await readyProject();
     expect(isAppOutdated()).toBe(false);
-    fetchSnapshot.mockResolvedValueOnce({ ...snapshot(3), protocol: 3 });
+    fetchSnapshot.mockResolvedValueOnce({ ...snapshot(3), protocol: 4 });
     ws.recv({ type: "resync_required", project_id: P });
-    ws.recv({ type: "subscribed", project_id: P, seq: 3 }); // frame without protocol: only the snapshot says 3
+    ws.recv({ type: "subscribed", project_id: P, seq: 3 }); // frame without protocol: only the snapshot says 4
     await flush();
     expect(fetchSnapshot).toHaveBeenCalledTimes(2);
     expect(isAppOutdated()).toBe(true);
@@ -902,15 +931,17 @@ describe("socket status and liveness", () => {
     ws.open();
     openProject(P, ME);
     retainProject(P);
-    ws.recv({ type: "subscribed", project_id: P, seq: 3 }); // today's api: no protocol field
+    ws.recv({ type: "subscribed", project_id: P, seq: 3 }); // an api older than protocol 2: no protocol field
     await flush();
     expect(isAppOutdated()).toBe(false);
+    for (const protocol of [2, 3]) {
+      ws.recv({ type: "resync_required", project_id: P });
+      ws.recv({ type: "subscribed", project_id: P, seq: 3, protocol });
+      await flush();
+      expect(isAppOutdated()).toBe(false);
+    }
     ws.recv({ type: "resync_required", project_id: P });
-    ws.recv({ type: "subscribed", project_id: P, seq: 3, protocol: 2 });
-    await flush();
-    expect(isAppOutdated()).toBe(false);
-    ws.recv({ type: "resync_required", project_id: P });
-    ws.recv({ type: "subscribed", project_id: P, seq: 3, protocol: 3 });
+    ws.recv({ type: "subscribed", project_id: P, seq: 3, protocol: 4 });
     await flush();
     expect(isAppOutdated()).toBe(true);
   });

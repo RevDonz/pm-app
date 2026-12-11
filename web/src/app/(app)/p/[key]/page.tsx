@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
 import { EMPTY_FILTER, filterFromSearch, filterItems, isFilterActive, matches, nextFilterSearch, sameEntries, searchString, type FilterUpdate } from "@/lib/filter";
 import { flashRemote } from "@/lib/remoteFlash";
+import { remoteToastText } from "@/lib/remoteToast";
 import { useProjects } from "@/lib/queries";
 import type { SyncEvent } from "@/lib/sync/ProjectSync";
 import { retryProject } from "@/lib/sync/socket";
@@ -226,15 +227,9 @@ function ProjectScreen({ project }: { project: Project }) {
             return;
           }
           const key = itemId ? (st.items.get(itemId)?.key ?? (e.payload as { key?: string }).key) : undefined;
-          const what = key ?? "sebuah task";
-          const text = e.type === "item.created"
-            ? `${who} menambah ${what}`
-            : e.type === "item.deleted"
-              ? `${who} menghapus sebuah task`
-              : e.type.startsWith("comment.")
-                ? `${who} berkomentar di ${what}`
-                : `${who} mengubah ${what}`;
-          toastQueue.push({ actorId: e.actor_user_id ?? "system", actorName: who, text });
+          // null: an archive or a system change (auto-archive, unsnooze) stays quiet (spec §5.0.5).
+          const text = remoteToastText(e, who, key);
+          if (text !== null) toastQueue.push({ actorId: e.actor_user_id ?? "system", actorName: who, text });
         }, 0);
       }),
     [sync],

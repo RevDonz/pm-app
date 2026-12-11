@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ApiError } from "@/lib/api";
 import { _resetDescriptionCacheForTests, getCachedDescription, setCachedDescription } from "@/lib/descriptionCache";
 import { discardDraft, loadDraft, saveDraft } from "@/lib/descriptionDraft";
-import { _resetProtocolForTests, setServerProtocol } from "@/lib/protocol";
+import { _resetProtocolForTests, setServerProtocol, PROTOCOL_VERSION } from "@/lib/protocol";
 import { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, ItemFull, Snapshot } from "@/lib/types";
 import { DescriptionEditor } from "./Editor";
@@ -141,7 +141,7 @@ describe("DescriptionEditor", () => {
   });
 
   test("outdated app: editor is read-only with 'Muat ulang halaman untuk menyunting deskripsi.'", async () => {
-    setServerProtocol(3);
+    setServerProtocol(PROTOCOL_VERSION + 1);
     render(item());
     await flush();
     expect(textbox()!.getAttribute("contenteditable")).toBe("false");

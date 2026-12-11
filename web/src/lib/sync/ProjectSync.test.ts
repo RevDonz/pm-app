@@ -1,6 +1,8 @@
 import { describe, expect, test, vi } from "vitest";
-import type { Activity, Comment, Item, Snapshot } from "@/lib/types";
-import { ProjectSync, addComment, patchItem, removeComment, type SyncEvent } from "./ProjectSync";
+import type { Activity, Comment, Item, Relation, Snapshot } from "@/lib/types";
+import { ProjectSync, REASON_ARCHIVED, REASON_DELETED, addComment, deletedReason, patchItem, removeComment, removeItem, type SyncEvent } from "./ProjectSync";
+import { ProjectSync as ProjectSyncV2 } from "./legacy/ProjectSyncV2";
+import { fase2Events, fase2Ids, fase2Snapshot, offBoardAfter } from "./fixtures/fase2Events";
 
 const P = "p1";
 const ME = "u-me";
@@ -599,5 +601,280 @@ describe("comment patches", () => {
     expect(s.getState().comments.has("c1")).toBe(false);
     s.rollback("d1");
     expect(s.getState().comments.has("c1")).toBe(true);
+  });
+});
+
+describe("protocol 3", () => {
+  const rel = (id: string, from: string, to: string): Relation => ({
+    id,
+    project_id: P,
+    kind: "blocks",
+    from_item_id: from,
+    to_item_id: to,
+    created_at: "2026-12-10T00:00:00Z",
+  });
+
+  function ready3(over: Partial<Snapshot> = {}, seq = 10) {
+    const s = new ProjectSync(P, ME);
+    s.setSnapshot({ ...snapshot(seq, [item("i1"), item("i2")]), protocol: 3, ...over });
+    return s;
+  }
+  const deleted = (seq: number, id: string, version: number, reason?: string, over: Partial<SyncEvent> = {}) =>
+    ev(seq, "item.deleted", reason === undefined ? { id } : { id, reason }, { entity_id: id, version, ...over });
+
+  test("deletedReason: archived, deleted, and missing or unknown read as deleted", () => {
+    expect(REASON_ARCHIVED).toBe("archived");
+    expect(REASON_DELETED).toBe("deleted");
+    expect(deletedReason({ id: "x", reason: "archived" })).toBe("archived");
+    expect(deletedReason({ id: "x", reason: "deleted" })).toBe("deleted");
+    expect(deletedReason({ id: "x" })).toBe("deleted");
+    expect(deletedReason({ id: "x", reason: "something" })).toBe("deleted");
+    expect(deletedReason(null)).toBe("deleted");
+    expect(deletedReason("archived")).toBe("deleted");
+  });
+
+  test("archive then unarchive: item.deleted reason archived drops the card and keeps its relations; item.created with the higher version brings it back", () => {
+    const s = ready3({ relations: [rel("r1", "i1", "i2")] });
+    s.onEvent(deleted(11, "i1", 2, "archived"));
+    expect(s.getState().items.has("i1")).toBe(false);
+    expect(s.getState().relations.has("r1")).toBe(true);
+    // A stale update at or below the archive version cannot bring it back.
+    s.onEvent(itemEv(12, "item.updated", item("i1", { version: 2 })));
+    expect(s.getState().items.has("i1")).toBe(false);
+    s.onEvent(itemEv(13, "item.created", item("i1", { version: 3, title: "kembali" })));
+    expect(s.getState().items.get("i1")).toMatchObject({ version: 3, title: "kembali" });
+    expect(s.getState().relations.has("r1")).toBe(true);
+    expect(s.lastSeq).toBe(13);
+  });
+
+  test("archive response before its echo, and echo before response: base.items never holds an archived DTO; versions stay monotonic", () => {
+    // Response {id, version} first, then the echo.
+    const a = ready3();
+    a.applyOptimistic("m1", removeItem("i1"));
+    expect(a.getState().items.has("i1")).toBe(false);
+    a.confirm("m1", { removed: { id: "i1", version: 2 } });
+    expect(a.pendingCount).toBe(0);
+    expect(a.getState().items.has("i1")).toBe(false);
+    // A late PATCH response from before the archive cannot revive it.
+    a.confirm("old", { item: item("i1", { version: 2 }) });
+    expect(a.getState().items.has("i1")).toBe(false);
+    a.onEvent(deleted(11, "i1", 2, "archived", { client_mutation_id: "m1", actor_user_id: ME }));
+    expect(a.getState().items.has("i1")).toBe(false);
+    a.onEvent(itemEv(12, "item.created", item("i1", { version: 3 })));
+    expect(a.getState().items.get("i1")?.version).toBe(3);
+
+    // Echo first, then the response.
+    const b = ready3();
+    b.applyOptimistic("m1", removeItem("i1"));
+    b.onEvent(deleted(11, "i1", 2, "archived", { client_mutation_id: "m1", actor_user_id: ME }));
+    expect(b.pendingCount).toBe(0);
+    expect(b.getState().items.has("i1")).toBe(false);
+    b.confirm("m1", { removed: { id: "i1", version: 2 } });
+    expect(b.getState().items.has("i1")).toBe(false);
+    // The restore's echo lands before the archive's late response: the response is older and changes nothing.
+    b.onEvent(itemEv(12, "item.created", item("i1", { version: 3 })));
+    b.confirm("late", { removed: { id: "i1", version: 2 } });
+    expect(b.getState().items.get("i1")?.version).toBe(3);
+  });
+
+  test("accept intake: item.created moves the item from intake to items", () => {
+    const s = ready3({ intake: [item("n1", { intake_state: "pending", version: 1 })] });
+    expect(s.getState().intake.has("n1")).toBe(true);
+    expect(s.getState().items.has("n1")).toBe(false);
+    s.onEvent(itemEv(11, "item.created", item("n1", { intake_state: "accepted", version: 2 })));
+    expect(s.getState().intake.has("n1")).toBe(false);
+    expect(s.getState().items.get("n1")).toMatchObject({ version: 2, intake_state: "accepted" });
+  });
+
+  test("intake.created/updated keep the intake map version-checked; a declined request leaves it", () => {
+    const s = ready3();
+    s.onEvent(itemEv(11, "intake.created" as "item.created", item("n1", { intake_state: "pending", version: 1 })));
+    expect(s.getState().intake.get("n1")?.intake_state).toBe("pending");
+    expect(s.getState().items.has("n1")).toBe(false);
+    s.onEvent(itemEv(12, "intake.updated" as "item.created", item("n1", { intake_state: "snoozed", intake_snoozed_until: "2026-12-20", version: 3 })));
+    s.onEvent(itemEv(13, "intake.updated" as "item.created", item("n1", { intake_state: "pending", version: 2 }))); // stale
+    expect(s.getState().intake.get("n1")).toMatchObject({ intake_state: "snoozed", version: 3 });
+    s.onEvent(itemEv(14, "intake.updated" as "item.created", item("n1", { intake_state: "declined", version: 4 })));
+    expect(s.getState().intake.has("n1")).toBe(false);
+    // Reopened (a requester reply) at a higher version: back in the list.
+    s.onEvent(itemEv(15, "intake.updated" as "item.created", item("n1", { intake_state: "pending", version: 5 })));
+    expect(s.getState().intake.get("n1")?.version).toBe(5);
+  });
+
+  test("item.deleted without reason is read as deleted and drops relations touching the id", () => {
+    const s = ready3({ relations: [rel("r1", "i1", "i2"), rel("r2", "i2", "x-archived"), rel("r3", "x-archived", "i1")] });
+    s.onEvent(deleted(11, "i1", 2));
+    expect(s.getState().items.has("i1")).toBe(false);
+    expect([...s.getState().relations.keys()]).toEqual(["r2"]);
+    // An archived item (not in the store) deleted for good: its relations go too.
+    s.onEvent(deleted(12, "x-archived", 5, "deleted"));
+    expect(s.getState().relations.size).toBe(0);
+  });
+
+  test("intake.deleted drops the intake item and its relations", () => {
+    const s = ready3({ intake: [item("n1", { intake_state: "pending" })], relations: [rel("r1", "n1", "i1"), rel("r2", "i1", "i2")] });
+    s.onEvent(ev(11, "intake.deleted", { id: "n1" }, { entity_id: "n1", version: 2 }));
+    expect(s.getState().intake.has("n1")).toBe(false);
+    expect([...s.getState().relations.keys()]).toEqual(["r2"]);
+    // A late create response for it cannot bring it back.
+    s.confirm("late", { item: item("n1", { version: 2 }) });
+    expect(s.getState().items.has("n1")).toBe(false);
+  });
+
+  test("relation.created and relation.deleted", () => {
+    const s = ready3();
+    s.onEvent(ev(11, "relation.created", rel("r1", "i1", "i2"), { entity_id: "r1", version: 1 }));
+    expect(s.getState().relations.get("r1")).toMatchObject({ from_item_id: "i1", to_item_id: "i2" });
+    s.onEvent(ev(12, "relation.deleted", { id: "r1" }, { entity_id: "r1", version: 1 }));
+    expect(s.getState().relations.size).toBe(0);
+  });
+
+  test("status.updated replaces the ordered status list", () => {
+    const s = ready3({ statuses: [{ id: "s1", name: "To Do", category: "unstarted", position: 1, color: "#000" }] });
+    const next = [
+      { id: "s2", name: "Backlog", category: "backlog" as const, position: 1, color: "#111" },
+      { id: "s1", name: "Antre", category: "unstarted" as const, position: 2, color: "#000" },
+    ];
+    s.onEvent(ev(11, "status.updated", { statuses: next }, { entity_id: "s2" }));
+    expect(s.getState().statuses).toEqual(next);
+  });
+
+  test("attachment.created sets attachment_count without changing version", () => {
+    const s = ready3({ intake: [item("n1", { intake_state: "pending", version: 4 })] });
+    const att = (itemId: string) => ({ id: "f1", item_id: itemId, file_name: "a.png", content_type: "image/png", size_bytes: 1, width: null, height: null, has_preview: false, uploader_user_id: OTHER, created_at: "2026-12-10T00:00:00Z" });
+    s.onEvent(ev(11, "attachment.created", { attachment: att("i1"), attachment_count: 1 }, { entity_id: "f1", version: 1 }));
+    expect(s.getState().items.get("i1")).toMatchObject({ attachment_count: 1, version: 1 });
+    s.onEvent(ev(12, "attachment.created", { attachment: att("n1"), attachment_count: 2 }, { entity_id: "f2", version: 1 }));
+    expect(s.getState().intake.get("n1")).toMatchObject({ attachment_count: 2, version: 4 });
+    s.onEvent(ev(13, "attachment.deleted", { id: "f1", item_id: "i1", attachment_count: 0 }, { entity_id: "f1", version: 1 }));
+    expect(s.getState().items.get("i1")).toMatchObject({ attachment_count: 0, version: 1 });
+    // The next item update (same version rule as always) still applies.
+    s.onEvent(itemEv(14, "item.updated", item("i1", { version: 2, title: "baru" })));
+    expect(s.getState().items.get("i1")?.title).toBe("baru");
+  });
+
+  test("an item.updated that clears an optional field replaces the item", () => {
+    const s = ready3();
+    s.onEvent(itemEv(11, "item.updated", item("i1", { version: 2, cycle_id: "c1", estimate_points: 3, module_ids: ["m1"] })));
+    s.onEvent(itemEv(12, "item.updated", item("i1", { version: 3 })));
+    const it = s.getState().items.get("i1")!;
+    expect("cycle_id" in it || "estimate_points" in it || "module_ids" in it).toBe(false);
+  });
+
+  test("module.deleted removes the id from every item's module_ids", () => {
+    const s = ready3({
+      items: [item("i1", { module_ids: ["m1", "m2"], version: 3 }), item("i2", { module_ids: ["m2"] })],
+      intake: [item("n1", { intake_state: "pending", module_ids: ["m1"] })],
+      modules: [
+        { id: "m1", project_id: P, name: "A", description: null, lead_user_id: null, start_date: null, target_date: null, version: 1, created_at: "2026-12-10T00:00:00Z" },
+        { id: "m2", project_id: P, name: "B", description: null, lead_user_id: null, start_date: null, target_date: null, version: 1, created_at: "2026-12-10T00:00:00Z" },
+      ],
+    });
+    s.onEvent(ev(11, "module.deleted", { id: "m1" }, { entity_id: "m1" }));
+    const st = s.getState();
+    expect([...st.modules.keys()]).toEqual(["m2"]);
+    expect(st.items.get("i1")).toMatchObject({ module_ids: ["m2"], version: 3 });
+    expect(st.items.get("i2")?.module_ids).toEqual(["m2"]);
+    expect(st.intake.get("n1")?.module_ids).toEqual([]);
+  });
+
+  test("cycle, module and view events keep their maps, version-checked", () => {
+    const s = ready3();
+    const cyc = (version: number, name: string) => ({ id: "c1", project_id: P, name, goal: null, start_date: "2026-12-07", end_date: "2026-12-20", version, created_at: "2026-12-10T00:00:00Z" });
+    s.onEvent(ev(11, "cycle.created", cyc(1, "S1"), { entity_id: "c1", version: 1 }));
+    s.onEvent(ev(12, "cycle.updated", cyc(3, "S1b"), { entity_id: "c1", version: 3 }));
+    s.onEvent(ev(13, "cycle.updated", cyc(2, "stale"), { entity_id: "c1", version: 2 }));
+    expect(s.getState().cycles.get("c1")?.name).toBe("S1b");
+    s.onEvent(ev(14, "cycle.deleted", { id: "c1" }, { entity_id: "c1" }));
+    expect(s.getState().cycles.size).toBe(0);
+
+    const mod = { id: "m1", project_id: P, name: "M", description: null, lead_user_id: null, start_date: null, target_date: null, version: 1, created_at: "2026-12-10T00:00:00Z" };
+    s.onEvent(ev(15, "module.created", mod, { entity_id: "m1", version: 1 }));
+    s.onEvent(ev(16, "module.updated", { ...mod, name: "M2", version: 2 }, { entity_id: "m1", version: 2 }));
+    expect(s.getState().modules.get("m1")?.name).toBe("M2");
+
+    const view = { id: "v1", project_id: P, scope: "shared" as const, owner_user_id: OTHER, name: "V", filter: { v: 1 }, layout: "list" as const, version: 1, created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z", updated_by: OTHER };
+    s.onEvent(ev(17, "view.created", view, { entity_id: "v1", version: 1 }));
+    s.onEvent(ev(18, "view.updated", { ...view, name: "V2", version: 2 }, { entity_id: "v1", version: 2 }));
+    expect(s.getState().views.get("v1")?.name).toBe("V2");
+    s.onEvent(ev(19, "view.deleted", { id: "v1" }, { entity_id: "v1" }));
+    expect(s.getState().views.size).toBe(0);
+    expect(s.lastSeq).toBe(19);
+  });
+
+  test("project.updated carries archived_at and auto_archive_days", () => {
+    const s = ready3();
+    s.onEvent(ev(11, "project.updated", { ...snapshot(0).project, archived_at: "2026-12-11T01:00:00Z", auto_archive_days: 30 }));
+    expect(s.getState().project).toMatchObject({ archived_at: "2026-12-11T01:00:00Z", auto_archive_days: 30 });
+  });
+
+  test("protocol-2 snapshot: fase2 is false and the new maps are empty", () => {
+    const s = ready();
+    const st = s.getState();
+    expect(st.fase2).toBe(false);
+    for (const m of [st.intake, st.relations, st.cycles, st.modules, st.views]) expect(m.size).toBe(0);
+    expect(ready3().getState().fase2).toBe(true);
+    expect(ready3({ protocol: 4 }).getState().fase2).toBe(true);
+  });
+
+  test("a reload replaces the Fase 2 maps; an intake item gone from the snapshot is tombstoned", () => {
+    const s = ready3({ intake: [item("n1", { intake_state: "pending", version: 2 })], relations: [rel("r1", "i1", "i2")] });
+    s.beginResync();
+    s.setSnapshot({ ...snapshot(20, [item("i1"), item("i2")]), protocol: 3 });
+    expect(s.getState().intake.size).toBe(0);
+    expect(s.getState().relations.size).toBe(0);
+    s.confirm("late", { item: item("n1", { version: 2 }) });
+    expect(s.getState().items.has("n1")).toBe(false);
+  });
+
+  test("remote listeners: not for intake, relation or other Fase 2 events", () => {
+    const s = ready3();
+    const seen: string[] = [];
+    s.onRemoteChange((e) => seen.push(e.type));
+    s.onEvent(itemEv(11, "intake.created" as "item.created", item("n1", { intake_state: "pending" })));
+    s.onEvent(ev(12, "relation.created", rel("r1", "i1", "i2"), { entity_id: "r1", version: 1 }));
+    s.onEvent(deleted(13, "i1", 2, "archived"));
+    expect(seen).toEqual(["item.deleted"]);
+  });
+
+  test("the Fase 2 fixture converges: archived and intake ids off the board, relations follow the reason", () => {
+    const s = new ProjectSync(fase2Snapshot.project.id, ME);
+    s.setSnapshot(fase2Snapshot);
+    for (const e of fase2Events) {
+      s.onEvent(e);
+      const items = s.getState().items;
+      for (const id of offBoardAfter(e.seq)) expect(items.has(id), `${id} after seq ${e.seq}`).toBe(false);
+    }
+    const st = s.getState();
+    expect(s.needsReload).toBe(false);
+    expect(s.lastSeq).toBe(fase2Events.at(-1)!.seq);
+    expect([...st.items.keys()].sort()).toEqual(["a", "b", "n1"]);
+    expect(st.intake.size).toBe(0);
+    expect([...st.relations.keys()]).toEqual(["r1"]); // r1 (a blocks archived c) stays; r2 was deleted
+    expect(st.items.get("a")).toMatchObject({ version: 3, cycle_id: "c1" });
+    expect(st.items.get("a")?.module_ids).toBeUndefined();
+    expect(st.statuses.map((x) => x.id)).toEqual(["s-todo", "s-done", "s-rev"]);
+    expect([...st.cycles.keys()]).toEqual(["c1"]);
+    expect(st.cycles.get("c1")?.goal).toBe("Rilis");
+    expect([...st.modules.keys()]).toEqual(["m2"]);
+    expect([...st.views.keys()]).toEqual(["v2"]);
+    expect(st.project?.auto_archive_days).toBe(30);
+  });
+
+  test("legacy ProjectSyncV2 replaying fase2Events: no throw, archived and intake ids never in items, restored and accepted items present, lastSeq equals the last seq", () => {
+    const s = new ProjectSyncV2(fase2Snapshot.project.id, ME);
+    s.setSnapshot(fase2Snapshot);
+    for (const e of fase2Events) {
+      expect(() => s.onEvent(e)).not.toThrow();
+      const items = s.getState().items;
+      for (const id of offBoardAfter(e.seq)) expect(items.has(id), `${id} after seq ${e.seq}`).toBe(false);
+    }
+    const items = s.getState().items;
+    for (const id of [...fase2Ids.archived, ...fase2Ids.intake]) expect(items.has(id)).toBe(false);
+    expect(items.has(fase2Ids.restored)).toBe(true);
+    expect(items.has(fase2Ids.accepted)).toBe(true);
+    expect(items.has(fase2Ids.deleted)).toBe(false);
+    expect(s.needsReload).toBe(false);
+    expect(s.lastSeq).toBe(fase2Events.at(-1)!.seq);
   });
 });

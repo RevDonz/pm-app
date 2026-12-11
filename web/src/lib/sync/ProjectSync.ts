@@ -23,8 +23,20 @@
 // Contract for the UI (see useProject): while `resyncing` the board shows the
 // last good state but must look stale (dimmed) and refuse mutations; status
 // "error" means reloading keeps failing (retried in the background).
+//
+// Protocol 3 (Fase 2, spec §5.0.5): items leave and re-enter the board. The
+// server routes every item change by "on the board or not": archiving sends
+// item.deleted {"reason":"archived"}, restoring and accepting an intake
+// request send item.created, and changes to requests that are not on the
+// board are intake.*. Item versions rise on every move, so one tombstone map
+// (deletedItems: the version at which an id left this store) guards both the
+// board and the intake map, and the next item.created (a higher version)
+// passes it. Relations touching an id are dropped only when the item is
+// deleted for good (reason "deleted", intake.deleted), never on archive.
+// Optional Fase 2 item keys are absent when empty (ruling F3), so items are
+// always replaced whole, never merged.
 
-import type { Activity, Comment, Item, Label, Member, Project, Snapshot, Status } from "@/lib/types";
+import type { Activity, Comment, Cycle, Item, Label, Member, Module, Project, Relation, SavedView, Snapshot, Status } from "@/lib/types";
 
 /** The "event" field of a server {"type":"event"} frame. */
 export interface SyncEvent {
@@ -52,10 +64,39 @@ export interface SyncState {
   comments: Map<string, Comment>;
   /** Activity by item id (it can precede item.created). Cleared by a reload. */
   activity: Map<string, Activity[]>;
+  /** Intake requests (intake_state pending/snoozed), off the board. */
+  intake: Map<string, Item>;
+  /** Relations between items that are not deleted (either end may be archived or in intake). */
+  relations: Map<string, Relation>;
+  cycles: Map<string, Cycle>;
+  modules: Map<string, Module>;
+  /** Shared views only; personal views live behind REST (["views", projectId, "personal"]). */
+  views: Map<string, SavedView>;
+  /** The api speaks protocol 3 or later (snapshot.protocol): Fase 2 UI may show. False against a 1.1 api (rollback). */
+  fase2: boolean;
 }
 
-/** The server's answer to a successful mutation, for confirm(). */
-export type ConfirmedDTO = { item: Item } | { comment: Comment };
+/** item.deleted reasons (events.ReasonArchived / events.ReasonDeleted in the api). */
+export const REASON_ARCHIVED = "archived";
+export const REASON_DELETED = "deleted";
+
+/** The reason of an item.deleted payload; an event without one (written before Fase 2) means deleted. */
+export function deletedReason(payload: unknown): "archived" | "deleted" {
+  const r = payload !== null && typeof payload === "object" ? (payload as { reason?: unknown }).reason : undefined;
+  return r === REASON_ARCHIVED ? REASON_ARCHIVED : REASON_DELETED;
+}
+
+/** Whether an intake DTO belongs in the intake map (declined and accepted ones do not). */
+function inIntakeList(it: Item): boolean {
+  return it.intake_state === "pending" || it.intake_state === "snoozed";
+}
+
+/**
+ * The server's answer to a successful mutation, for confirm(). `removed`: an
+ * action that took an item off this store's lists and answered {id, version}
+ * (archive, intake decline); never a DTO, which would put it back on the board.
+ */
+export type ConfirmedDTO = { item: Item } | { comment: Comment } | { removed: { id: string; version: number } };
 
 /** A pure state transformer. Must not mutate entities it did not create. */
 export type Patch = (st: SyncState) => SyncState;
@@ -142,7 +183,24 @@ function emptyBase(): Base {
     items: new Map(),
     comments: new Map(),
     activity: new Map(),
+    intake: new Map(),
+    relations: new Map(),
+    cycles: new Map(),
+    modules: new Map(),
+    views: new Map(),
+    fase2: false,
   };
+}
+
+function byId<T extends { id: string }>(list: T[] | undefined): Map<string, T> {
+  return new Map((list ?? []).map((x) => [x.id, x]));
+}
+
+/** Upserts a versioned entity (cycle, module, view); an older or equal version is a no-op. */
+function putVersioned<T extends { id: string; version: number }>(m: Map<string, T>, x: T): boolean {
+  if ((m.get(x.id)?.version ?? 0) >= x.version) return false;
+  m.set(x.id, x);
+  return true;
 }
 
 export class ProjectSync {
@@ -245,8 +303,11 @@ export class ProjectSync {
     // Known residual gap: an item created and deleted elsewhere before this
     // snapshot, which this client never held, leaves no tombstone, so a late
     // create response can add it back until the next reload.
-    const inSnapshot = new Set(s.items.map((it) => it.id));
-    for (const [id, it] of this.base.items) {
+    // The same for intake requests (declined, deleted, or accepted and then
+    // archived meanwhile): every move bumps the version, so a later return passes.
+    const intake = s.intake ?? [];
+    const inSnapshot = new Set([...s.items, ...intake].map((it) => it.id));
+    for (const [id, it] of [...this.base.items, ...this.base.intake]) {
       if (!inSnapshot.has(id)) this.deletedItems.set(id, Math.max(it.version, this.deletedItems.get(id) ?? 0));
     }
     // The snapshot is the truth for the items it holds: an item it has is not
@@ -263,6 +324,13 @@ export class ProjectSync {
       // unseen. Open detail panels re-seed them (seedItemDetail).
       comments: new Map(),
       activity: new Map(),
+      // Absent from a 1.1 api (rollback): empty, and fase2 false hides the Fase 2 UI.
+      intake: new Map(intake.map((it) => [it.id, leanItem(it)])),
+      relations: byId(s.relations),
+      cycles: byId(s.cycles),
+      modules: byId(s.modules),
+      views: byId(s.views),
+      fase2: (s.protocol ?? 0) >= 3,
     };
     // Comments are not in the snapshot and were just dropped: their tombstones
     // go too, so re-seeded comments (seedItemDetail) are taken as they are.
@@ -357,6 +425,7 @@ export class ProjectSync {
   confirm(cmid: string, dto?: ConfirmedDTO): void {
     if (dto) {
       if ("item" in dto) this.putItem(dto.item);
+      else if ("removed" in dto) this.dropItem(dto.removed.id, dto.removed.version);
       else this.putComment(dto.comment);
       if (!this.removePending(cmid)) this.publish();
       return;
@@ -394,11 +463,66 @@ export class ProjectSync {
     }
   }
 
+  /** The highest version this store knows for an item id: on the board, in intake, or when it left. */
+  private knownItemVersion(id: string): number {
+    const b = this.base;
+    return Math.max(b.items.get(id)?.version ?? 0, b.intake.get(id)?.version ?? 0, this.deletedItems.get(id) ?? 0);
+  }
+
+  /** A board item (item.created/updated, a response DTO). Taking a request off the intake list when it is accepted. */
   private putItem(it: Item): boolean {
-    const local = this.base.items.get(it.id)?.version ?? 0;
-    if (it.version <= Math.max(local, this.deletedItems.get(it.id) ?? 0)) return false;
+    if (it.version <= this.knownItemVersion(it.id)) return false;
+    this.base.intake.delete(it.id);
     this.base.items.set(it.id, leanItem(it));
     return true;
+  }
+
+  /** An intake request (intake.created/updated). One that left the list (declined) is remembered like a deleted one. */
+  private putIntake(it: Item): boolean {
+    if (it.version <= this.knownItemVersion(it.id)) return false;
+    this.base.items.delete(it.id);
+    if (inIntakeList(it)) this.base.intake.set(it.id, leanItem(it));
+    else this.dropItem(it.id, it.version);
+    return true;
+  }
+
+  /**
+   * An item left the board or the intake list at `version` (archived,
+   * declined, deleted). Ignored if this store already holds a newer copy
+   * (an archive response arriving after the restore's echo).
+   */
+  private dropItem(id: string, version: number): boolean {
+    const b = this.base;
+    const held = Math.max(b.items.get(id)?.version ?? 0, b.intake.get(id)?.version ?? 0);
+    if (held > version) return false;
+    const had = b.items.delete(id) || b.intake.delete(id);
+    const floor = this.deletedItems.get(id) ?? 0;
+    if (version > floor) this.deletedItems.set(id, version);
+    return had || version > floor;
+  }
+
+  /** Drops every relation touching the id (the item was deleted for good). */
+  private dropRelationsOf(id: string): boolean {
+    let changed = false;
+    for (const [rid, r] of this.base.relations) {
+      if (r.from_item_id === id || r.to_item_id === id) {
+        this.base.relations.delete(rid);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  /** Sets an item's attachment_count (board or intake). Not a new item version: attachments do not bump it. */
+  private setAttachmentCount(itemId: string, count: number): boolean {
+    for (const m of [this.base.items, this.base.intake]) {
+      const it = m.get(itemId);
+      if (it) {
+        m.set(itemId, { ...it, attachment_count: count });
+        return true;
+      }
+    }
+    return false;
   }
 
   private putComment(c: Comment): boolean {
@@ -448,14 +572,70 @@ export class ProjectSync {
       case "item.updated":
         return this.putItem(e.payload as Item);
       case "item.deleted": {
+        // Archived: off the board, relations stay (an archived task can still block or be linked).
+        // Deleted (or no reason: an event from before Fase 2): relations touching it go too.
         const id = (e.payload as { id: string }).id;
         const v = e.version ?? 0;
         const local = b.items.get(id)?.version ?? 0;
         if (v <= local && b.items.has(id)) return false;
         b.items.delete(id);
+        b.intake.delete(id);
         this.deletedItems.set(id, Math.max(v, this.deletedItems.get(id) ?? 0));
+        if (deletedReason(e.payload) === REASON_DELETED) this.dropRelationsOf(id);
         return true;
       }
+      case "intake.created":
+      case "intake.updated":
+        return this.putIntake(e.payload as Item);
+      case "intake.deleted": {
+        const id = (e.payload as { id: string }).id;
+        const dropped = this.dropItem(id, e.version ?? 0);
+        return this.dropRelationsOf(id) || dropped;
+      }
+      case "relation.created": {
+        const r = e.payload as Relation;
+        if (b.relations.has(r.id)) return false;
+        b.relations.set(r.id, r);
+        return true;
+      }
+      case "relation.deleted":
+        return b.relations.delete((e.payload as { id: string }).id);
+      case "attachment.created": {
+        const p = e.payload as { attachment: { item_id: string }; attachment_count: number };
+        return this.setAttachmentCount(p.attachment.item_id, p.attachment_count);
+      }
+      case "attachment.deleted": {
+        const p = e.payload as { item_id: string; attachment_count: number };
+        return this.setAttachmentCount(p.item_id, p.attachment_count);
+      }
+      case "status.updated":
+        b.statuses = (e.payload as { statuses: Status[] }).statuses;
+        return true;
+      case "cycle.created":
+      case "cycle.updated":
+        return putVersioned(b.cycles, e.payload as Cycle);
+      case "cycle.deleted":
+        // Its items were detached first, each with its own item.updated (ruling F29).
+        return b.cycles.delete((e.payload as { id: string }).id);
+      case "module.created":
+      case "module.updated":
+        return putVersioned(b.modules, e.payload as Module);
+      case "module.deleted": {
+        const id = (e.payload as { id: string }).id;
+        b.modules.delete(id);
+        // Like label.deleted: memberships go without item version bumps (ruling F28).
+        for (const m of [b.items, b.intake]) {
+          for (const [iid, it] of m) {
+            if (it.module_ids?.includes(id)) m.set(iid, { ...it, module_ids: it.module_ids.filter((x) => x !== id) });
+          }
+        }
+        return true;
+      }
+      case "view.created":
+      case "view.updated":
+        return putVersioned(b.views, e.payload as SavedView);
+      case "view.deleted":
+        return b.views.delete((e.payload as { id: string }).id);
       case "comment.created":
       case "comment.updated":
         return this.putComment(e.payload as Comment);
@@ -492,7 +672,7 @@ export class ProjectSync {
         }
         return true;
       }
-      case "project.updated":
+      case "project.updated": // carries archived_at and auto_archive_days since Fase 2
         b.project = e.payload as Project;
         return true;
       case "project.members_changed": // {member_ids}: the snapshot has the member details
@@ -517,6 +697,12 @@ export class ProjectSync {
       items: new Map(b.items),
       comments: new Map(b.comments),
       activity: new Map(b.activity),
+      intake: new Map(b.intake),
+      relations: new Map(b.relations),
+      cycles: new Map(b.cycles),
+      modules: new Map(b.modules),
+      views: new Map(b.views),
+      fase2: b.fase2,
     };
     for (const p of this.pending) st = p.patch(st);
     return st;
