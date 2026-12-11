@@ -19,9 +19,9 @@ type SnoozeProps = { onSnooze: (until: string) => void; onPickDate: () => void }
  * The snooze choices, shared by the submenu and the phone group: Besok ·
  * Senin depan · 1 bulan lagi (WIB dates, lib/intake snoozePresets, each with
  * its day; an icon-wide gap keeps them in line with the icon rows) · Pilih
- * tanggal….
+ * tanggal…. `separated` (the submenu): a separator sets "Pilih tanggal…" apart.
  */
-function SnoozeItems({ onSnooze, onPickDate }: SnoozeProps) {
+function SnoozeItems({ onSnooze, onPickDate, separated = false }: SnoozeProps & { separated?: boolean }) {
   // Computed when the menu renders, so a menu left open past midnight is at most one render stale.
   const presets = snoozePresets();
   return (
@@ -33,6 +33,7 @@ function SnoozeItems({ onSnooze, onPickDate }: SnoozeProps) {
           <span className="text-xs font-normal tabular-nums text-muted">{formatWeekdayDayMonth(p.until)}</span>
         </Menu.Item>
       ))}
+      {separated && <Menu.Separator className="my-1 h-px bg-border" />}
       <Menu.Item onSelect={onPickDate} className={menuItem}>
         <CalendarDays aria-hidden className="size-4 text-muted" />
         Pilih tanggal…
@@ -73,7 +74,7 @@ export function SnoozeMenu({ onSnooze, onPickDate, inline = false }: SnoozeProps
       <Menu.Portal>
         <Menu.SubContent sideOffset={4} collisionPadding={8} className={menuContent} aria-label="Tunda sampai…">
           {label}
-          <SnoozeItems onSnooze={onSnooze} onPickDate={onPickDate} />
+          <SnoozeItems onSnooze={onSnooze} onPickDate={onPickDate} separated />
         </Menu.SubContent>
       </Menu.Portal>
     </Menu.Sub>
