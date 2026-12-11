@@ -88,7 +88,7 @@ function CycleScreen() {
   // The burndown counts archived tasks too (spec §5.7); the list cannot show them. Its count now minus the list
   // says how many. Not for an ended cycle: its burndown reads the last day, and tasks moved on since then differ.
   // Only from a settled answer: a refetch or a placeholder may lag the list (a task just added or archived).
-  const counted = useCycleCount(cycleId, today, loaded && !!cycle && cs !== "ended");
+  const counted = useCycleCount(cycleId, today, loaded && !!cycle && cs !== "ended", inCycle.size);
   const archivedNote = cs !== "ended" && counted.settled && counted.scope !== null ? archivedInCycleText(counted.scope, inCycle.size) : null;
 
   const create = useCreateItem(project, sync);

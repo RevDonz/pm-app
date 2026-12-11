@@ -56,8 +56,8 @@ const answer = (metric: "points" | "count", scope: number) =>
   new Response(JSON.stringify({ metric, days: [], current: { scope, remaining: scope, done: 0 } }), { status: 200, headers: { "Content-Type": "application/json" } });
 
 function countProbe(seen: { scope: number | null; settled: boolean }[]) {
-  return function Probe() {
-    seen.push(useCycleCount("c1", "2026-12-12", true));
+  return function Probe({ listed = 3 }: { listed?: number }) {
+    seen.push(useCycleCount("c1", "2026-12-12", true, listed));
     return null;
   };
 }
@@ -116,5 +116,33 @@ test("useCycleCount keeps the last settled count while a refetch runs (the note 
   expect(seen.slice(from)).toEqual(seen.slice(from).map(() => ({ scope: 7, settled: true })));
   await act(async () => hold!());
   await vi.waitFor(() => expect(seen.at(-1)).toEqual({ scope: 8, settled: true }));
+  vi.unstubAllGlobals();
+});
+
+test("useCycleCount drops the held count when the list changed since it settled (a task left the cycle): no false note", async () => {
+  vi.useRealTimers();
+  let hold: (() => void) | null = null;
+  let calls = 0;
+  const fetchMock = vi.fn(async () => {
+    calls++;
+    if (calls === 1) return answer("count", 3);
+    await new Promise<void>((r) => (hold = r));
+    return answer("count", 2);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const qc = new QueryClient();
+  const seen: { scope: number | null; settled: boolean }[] = [];
+  const Probe = countProbe(seen);
+  act(() => root.render(<QueryClientProvider client={qc}><Probe listed={3} /></QueryClientProvider>));
+  await vi.waitFor(() => expect(seen.at(-1)).toEqual({ scope: 3, settled: true }));
+  // A task leaves the cycle: the list drops to 2 at once, the burndown refetches.
+  await act(async () => void qc.invalidateQueries({ queryKey: burndownKey("c1", "default") }));
+  act(() => root.render(<QueryClientProvider client={qc}><Probe listed={2} /></QueryClientProvider>));
+  await vi.waitFor(() => expect(hold).not.toBeNull());
+  await act(async () => new Promise((r) => setTimeout(r, 20)));
+  // The held 3 against a list of 2 would read "1 task lain … diarsipkan": nothing until the answer settles.
+  expect(seen.at(-1)).toEqual({ scope: null, settled: false });
+  await act(async () => hold!());
+  await vi.waitFor(() => expect(seen.at(-1)).toEqual({ scope: 2, settled: true }));
   vi.unstubAllGlobals();
 });
