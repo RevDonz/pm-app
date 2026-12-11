@@ -187,3 +187,39 @@ func TestDiskStoreReportsFreeBytes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Positive(t, free)
 }
+
+// The root must already exist and be writable: a missing root usually is an
+// unmounted volume. Only tmp/ and attachments/ are created.
+func TestNewDiskStoreRequiresUsableRoot(t *testing.T) {
+	parent := t.TempDir()
+	missing := filepath.Join(parent, "uploads")
+	_, err := storage.NewDiskStore(missing)
+	assert.Error(t, err)
+	_, statErr := os.Stat(missing)
+	assert.True(t, os.IsNotExist(statErr), "the root is not created")
+
+	file := filepath.Join(parent, "file")
+	require.NoError(t, os.WriteFile(file, []byte("x"), 0o600))
+	_, err = storage.NewDiskStore(file)
+	assert.Error(t, err)
+
+	if os.Geteuid() != 0 { // root writes anywhere
+		ro := filepath.Join(parent, "ro")
+		require.NoError(t, os.Mkdir(ro, 0o500))
+		t.Cleanup(func() { _ = os.Chmod(ro, 0o700) })
+		_, err = storage.NewDiskStore(ro)
+		assert.Error(t, err, "not writable")
+	}
+
+	ok := filepath.Join(parent, "ok")
+	require.NoError(t, os.Mkdir(ok, 0o755))
+	_, err = storage.NewDiskStore(ok)
+	require.NoError(t, err)
+	for _, sub := range []string{"tmp", "attachments"} {
+		fi, err := os.Stat(filepath.Join(ok, sub))
+		require.NoError(t, err)
+		assert.True(t, fi.IsDir())
+	}
+	_, err = storage.NewDiskStore(ok)
+	assert.NoError(t, err, "reopening an existing store")
+}

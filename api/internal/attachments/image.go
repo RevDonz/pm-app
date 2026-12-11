@@ -5,26 +5,31 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"image/color"
 	"image/draw"
 	_ "image/gif" // registered for image.Decode/DecodeConfig
 	"image/jpeg"
 	_ "image/png"
 	"io"
 	"log/slog"
-	"time"
+	"sync/atomic"
 
 	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
+	"golang.org/x/sync/semaphore"
 
 	"pmapp/internal/storage"
 )
 
-// decodeSem holds one token per running full decode (DecodeSlots at once in
-// the process).
-var decodeSem = make(chan struct{}, DecodeSlots)
+// decodeSem holds the bytes of the full decodes running in the process,
+// at most DecodeBudget.
+var decodeSem = semaphore.NewWeighted(DecodeBudget)
 
 // decodeWait is DecodeWait; tests shorten it.
 var decodeWait = DecodeWait
+
+// decodesStarted counts full decodes begun (tests check a skip).
+var decodesStarted atomic.Int64
 
 // previewable are the sniffed types that are measured and get a thumbnail.
 // SVG is never previewed (and http.DetectContentType reports it as text).
@@ -43,31 +48,44 @@ type preview struct {
 }
 
 // inspect measures the stored blob key of the sniffed contentType and, for
-// a previewable image within MaxPixels, decodes it under the decode
-// semaphore and renders its thumbnail. Every failure (not an image, too many
-// pixels, no slot within decodeWait, a decode error) leaves the attachment
-// plain: inspect never fails the upload. The size is set whenever the header
-// was read and is within MaxPixels.
-func inspect(ctx context.Context, st storage.Store, key, contentType string) preview {
+// a previewable image within MaxPixels whose estimated decode memory
+// (decodeCost) fits DecodeBudget, decodes it holding that many bytes of the
+// decode semaphore and renders its thumbnail. Ordinary failures (not an
+// image, too many pixels, over the budget, no room within decodeWait, a
+// decode error) leave the attachment plain with a nil error. The size is set
+// whenever the header was read and is within MaxPixels. A panic anywhere
+// (header, Exif, decode, scaling) is returned as an error: the caller
+// removes the blob and refuses the upload.
+func inspect(ctx context.Context, st storage.Store, key, contentType string) (pv preview, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			pv, err = preview{}, fmt.Errorf("attachments: inspect panic: %v", p)
+		}
+	}()
 	if !previewable[contentType] {
-		return preview{}
+		return preview{}, nil
 	}
 	f, err := st.Open(ctx, key)
 	if err != nil {
 		slog.Warn("attachments: open for preview", "err", err)
-		return preview{}
+		return preview{}, nil
 	}
 	defer f.Close()
-	cfg, _, err := image.DecodeConfig(f)
+	cfg, format, err := image.DecodeConfig(f)
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > MaxPixels {
-		return preview{}
+		return preview{}, nil
 	}
+	var progressive, interlaced bool
 	orientation := 1
-	if contentType == "image/jpeg" {
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return preview{}
-		}
-		orientation = jpegOrientation(f)
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return preview{}, nil
+	}
+	switch format {
+	case "jpeg":
+		m := scanJPEG(f)
+		orientation, progressive = m.orientation, m.progressive
+	case "png":
+		interlaced = pngInterlaced(f)
 	}
 	w, h := int32(cfg.Width), int32(cfg.Height) //nolint:gosec // ≤ MaxPixels
 	if orientation >= 5 {
@@ -75,47 +93,106 @@ func inspect(ctx context.Context, st storage.Store, key, contentType string) pre
 	}
 	out := preview{width: &w, height: &h}
 
-	if !acquireDecode(ctx) {
-		slog.Info("attachments: no decode slot, stored without preview")
-		return out
+	cost := decodeCost(cfg, format, progressive, interlaced)
+	if cost > DecodeBudget {
+		slog.Info("attachments: image too costly to decode, stored without preview", "format", format, "bytes", cost)
+		return out, nil
 	}
-	defer func() { <-decodeSem }()
+	if !acquireDecode(ctx, cost) {
+		slog.Info("attachments: no decode budget in time, stored without preview")
+		return out, nil
+	}
+	defer decodeSem.Release(cost)
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return out
+		return out, nil
 	}
 	thumb, err := renderThumb(f, orientation)
 	if err != nil {
 		slog.Info("attachments: no preview", "content_type", contentType, "err", err)
-		return out
+		return out, nil
 	}
 	out.thumb = thumb
-	return out
+	return out, nil
 }
 
-// acquireDecode takes a decode slot, waiting at most decodeWait.
-func acquireDecode(ctx context.Context) bool {
-	t := time.NewTimer(decodeWait)
-	defer t.Stop()
-	select {
-	case decodeSem <- struct{}{}:
-		return true
-	case <-t.C:
-		return false
-	case <-ctx.Done():
-		return false
+// decodeCost estimates the peak bytes a full decode of an image holds: the
+// decoded pixels (bytesPerPixel of its color model), plus for a progressive
+// JPEG the DCT coefficients the decoder keeps for every block of every
+// component (int32 per sample: 4 bytes per pixel per component), and twice
+// the pixels for an interlaced PNG (the passes and the final image). The
+// thumbnail's few MB are left out.
+func decodeCost(cfg image.Config, format string, progressive, interlaced bool) int64 {
+	px := int64(cfg.Width) * int64(cfg.Height)
+	cost := px * bytesPerPixel(cfg.ColorModel)
+	if format == "jpeg" && progressive {
+		cost += px * 4 * components(cfg.ColorModel)
 	}
+	if format == "png" && interlaced {
+		cost *= 2
+	}
+	return cost
+}
+
+// bytesPerPixel is the size of one decoded pixel in model m; unknown models
+// count as 4 (RGBA).
+func bytesPerPixel(m color.Model) int64 {
+	if _, ok := m.(color.Palette); ok { // first: a Palette is not comparable
+		return 1
+	}
+	switch m {
+	case color.GrayModel, color.AlphaModel:
+		return 1
+	case color.Gray16Model, color.Alpha16Model:
+		return 2
+	case color.YCbCrModel:
+		return 3
+	case color.CMYKModel, color.NYCbCrAModel:
+		return 4
+	case color.RGBA64Model, color.NRGBA64Model:
+		return 8
+	}
+	return 4
+}
+
+// components is the number of JPEG components of model m.
+func components(m color.Model) int64 {
+	if _, ok := m.(color.Palette); ok {
+		return 1
+	}
+	switch m {
+	case color.GrayModel:
+		return 1
+	case color.CMYKModel:
+		return 4
+	}
+	return 3
+}
+
+// pngInterlaced reads the interlace method of a PNG's IHDR (signature 8,
+// length 4, type 4, then width, height, depth, colour type, compression,
+// filter, interlace).
+func pngInterlaced(r io.Reader) bool {
+	var hdr [29]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return true // unknown: the conservative answer
+	}
+	return hdr[28] != 0
+}
+
+// acquireDecode takes n bytes of the decode budget, waiting at most
+// decodeWait.
+func acquireDecode(ctx context.Context, n int64) bool {
+	ctx, cancel := context.WithTimeout(ctx, decodeWait)
+	defer cancel()
+	return decodeSem.Acquire(ctx, n) == nil
 }
 
 // renderThumb decodes the image (the first frame of a GIF) and returns its
 // JPEG thumbnail: longest side at most ThumbMaxSide (never scaled up), on
-// white (JPEG has no alpha), turned by the Exif orientation. A panic in a
-// decoder is turned into an error.
-func renderThumb(r io.Reader, orientation int) (thumb []byte, err error) {
-	defer func() {
-		if p := recover(); p != nil {
-			err = fmt.Errorf("decode panic: %v", p)
-		}
-	}()
+// white (JPEG has no alpha), turned by the Exif orientation. inspect
+// recovers a panic.
+func renderThumb(r io.Reader, orientation int) ([]byte, error) {
+	decodesStarted.Add(1)
 	src, _, err := image.Decode(r)
 	if err != nil {
 		return nil, err

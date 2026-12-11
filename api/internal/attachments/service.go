@@ -43,9 +43,10 @@ const (
 	// MinFreeBytes is the free space the upload filesystem must keep: below
 	// 1 GiB new uploads are refused with 507 storage_full before streaming.
 	MinFreeBytes = 1 << 30
-	// MaxPixels caps width×height of an image that is fully decoded for a
-	// thumbnail (40 megapixels, ~160 MB as RGBA). Larger images stay plain
-	// attachments; image.DecodeConfig reads only the header to decide.
+	// MaxPixels caps width×height of an image that is measured and may be
+	// decoded for a thumbnail (40 megapixels). Larger images stay plain
+	// attachments; image.DecodeConfig reads only the header to decide. The
+	// memory a decode needs is bounded separately by DecodeBudget.
 	MaxPixels = 40_000_000
 	// ThumbMaxSide is the longest side of a thumbnail in pixels; smaller
 	// images are never scaled up.
@@ -53,11 +54,16 @@ const (
 	// ReadDeadline bounds reading one upload body (http.ResponseController),
 	// so a stalled client cannot hold a connection open for ever.
 	ReadDeadline = 10 * time.Minute
-	// DecodeSlots is how many full image decodes run at once in the process
-	// (each may take ~160 MB); further uploads wait for a slot.
-	DecodeSlots = 2
-	// DecodeWait is how long an upload waits for a decode slot; after it the
-	// file stays a plain attachment without a preview.
+	// DecodeBudget is the memory all full image decodes of the process may
+	// hold at once (512 MiB), shared by a weighted semaphore. Each decode
+	// holds its estimate (decodeCost: pixels × bytes per pixel, plus 4 bytes
+	// per pixel per component of DCT coefficients for a progressive JPEG,
+	// doubled for an interlaced PNG): a 40 MP progressive YCbCr JPEG needs
+	// ~600 MB, a CMYK one ~800 MB, a 16-bit RGBA PNG 320 MB. An image whose
+	// estimate exceeds the budget is stored without a preview.
+	DecodeBudget = 512 << 20
+	// DecodeWait is how long an upload waits for its share of DecodeBudget;
+	// after it the file stays a plain attachment without a preview.
 	DecodeWait = 30 * time.Second
 )
 
@@ -102,14 +108,14 @@ const maxKeptExtBytes = 16
 
 // SanitizeFileName returns the name to store for a client-supplied file
 // name: only the base name (after the last '/' or '\'), invalid UTF-8,
-// control characters and bidirectional overrides removed, surrounding
-// spaces trimmed, at most 255 bytes of valid UTF-8 (the extension is kept
-// when the name is cut), and "lampiran" when nothing is left (or the name
-// is "." or "..").
+// control, format (except ZWJ) and line/paragraph separator characters
+// removed (dropRune), surrounding spaces trimmed, at most 255 bytes of valid
+// UTF-8 (the extension is kept when the name is cut), and "lampiran" when
+// nothing is left (or the name is "." or "..").
 func SanitizeFileName(s string) string {
 	s = strings.ToValidUTF8(s, "")
 	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || isBidiControl(r) {
+		if dropRune(r) {
 			return -1
 		}
 		return r
@@ -150,18 +156,20 @@ func cutUTF8(s string, n int) string {
 	return s[:n]
 }
 
-// isBidiControl reports the invisible direction controls that can make
-// "invoice‮txt.exe" display as "invoiceexe.txt".
-func isBidiControl(r rune) bool {
-	switch {
-	case r == '؜', r == '‎', r == '‏':
-		return true
-	case r >= '‪' && r <= '‮':
-		return true
-	case r >= '⁦' && r <= '⁩':
-		return true
+// zwj (U+200D ZERO WIDTH JOINER) is the one format character kept: emoji
+// sequences such as family or profession emoji need it.
+const zwj = '\u200D'
+
+// dropRune reports the runes a stored file name never keeps: controls (C0,
+// DEL, C1), format characters (Cf: the bidi overrides and isolates that can
+// make "invoice\u202Etxt.exe" display as "invoiceexe.txt", zero-width
+// spaces, U+FEFF, the soft hyphen, tag characters) except ZWJ, and the line
+// and paragraph separators (Zl, Zp).
+func dropRune(r rune) bool {
+	if r == zwj {
+		return false
 	}
-	return false
+	return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
 }
 
 func errUploadsDisabled() *httpx.Error {
@@ -189,6 +197,12 @@ func errInterrupted() *httpx.Error {
 // check it themselves (pre-check and transaction).
 func errProjectArchived() *httpx.Error {
 	return &httpx.Error{Status: http.StatusConflict, Code: "project_archived", Message: "Proyek ini diarsipkan. Admin bisa memulihkannya."}
+}
+
+// errForbidden is auth's answer to a user who may not act (here: deactivated
+// while uploading).
+func errForbidden() *httpx.Error {
+	return &httpx.Error{Status: http.StatusForbidden, Code: "forbidden", Message: "Anda tidak punya akses"}
 }
 
 func itemNotFound() *httpx.Error {
@@ -257,13 +271,22 @@ type blob struct {
 	height      *int32
 }
 
-// record runs step 5 in the mutation transaction: RequireWrite (project
-// lock, visibility), the item lock, the same gates again, then the row, the
+// record runs step 5 in the mutation transaction: the user is still active
+// (403 forbidden otherwise), RequireWrite (project lock, visibility), the item lock, the same gates again, then the row, the
 // activity attachment_added {"id","file_name"} and the event
 // attachment.created {"attachment","attachment_count"}. The item's version
 // is not bumped.
 func record(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID, name string, b blob, cmid string) (DTO, error) {
 	q := dbq.New(tx)
+	// The session was checked before the stream, which may take minutes: a
+	// user deactivated meanwhile writes nothing (the caller removes the blobs).
+	active, err := q.UserIsActive(ctx, user.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return DTO{}, fmt.Errorf("attachments: user active: %w", err)
+	}
+	if !active {
+		return DTO{}, errForbidden()
+	}
 	pid, err := q.GetItemProjectID(ctx, itemID) // immutable: safe before the lock
 	if errors.Is(err, pgx.ErrNoRows) {
 		return DTO{}, itemNotFound()

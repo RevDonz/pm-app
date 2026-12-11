@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -482,6 +483,9 @@ func TestUploadTooLarge(t *testing.T) {
 	for name, body := range map[string]func() io.Reader{
 		"streamed": func() io.Reader { return streamed(attachments.MaxFileBytes + 1) },
 		"declared": func() io.Reader { return bytes.NewReader(make([]byte, attachments.MaxFileBytes+1)) },
+		// Far over: http.MaxBytesReader itself fails the read (MaxBytesError),
+		// which must answer 413, not 400 upload_interrupted.
+		"streamed far over": func() io.Reader { return streamed(attachments.MaxFileBytes + 1<<20) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t, nil)
@@ -630,6 +634,12 @@ func TestUploadFileNameSanitized(t *testing.T) {
 		"bad\xffutf8.txt":            "badutf8.txt",
 		"invoice\u202Etxt.exe":       "invoicetxt.exe",
 		"  Laporan Q1 – final.pdf  ": "Laporan Q1 – final.pdf",
+		// Format (Cf) and separator (Zl, Zp) characters: zero-width space,
+		// BOM, soft hyphen, word joiner, LRM, isolates, a tag character,
+		// line and paragraph separators.
+		"a\u200Bb\uFEFFc\u00ADd\u2060e\u200Ef\u2066g\u2069h\U000E0041i\u2028j\u2029k.txt": "abcdefghijk.txt",
+		// ZWJ is kept: emoji sequences need it.
+		"keluarga \U0001F468\u200D\U0001F469\u200D\U0001F467.png": "keluarga \U0001F468\u200D\U0001F469\u200D\U0001F467.png",
 	} {
 		assert.Equal(t, want, attachments.SanitizeFileName(in), "%q", in)
 	}
@@ -759,11 +769,11 @@ func TestUploadInterruptedLeavesNothing(t *testing.T) {
 	e.requireNoBlobs()
 }
 
-// The decode semaphore: with every slot taken, an image waits at most
+// The decode budget: with all of it taken, an image waits at most
 // DecodeWait and then becomes a plain attachment (still sized).
 func TestUploadDecodeBusyIsPlainAttachment(t *testing.T) {
-	assert.Equal(t, 2, attachments.DecodeSlots)
-	restore := attachments.HoldDecodeSlots(t, 10*time.Millisecond)
+	assert.EqualValues(t, 512<<20, attachments.DecodeBudget)
+	restore := attachments.HoldDecodeBudget(t, 10*time.Millisecond)
 	defer restore()
 	e := newEnv(t, nil)
 	it := e.item("Sibuk")
@@ -811,4 +821,136 @@ func TestThumbnailOfLargeImage(t *testing.T) {
 	b := e.thumb(d.ID).Bounds()
 	assert.Equal(t, 480, b.Dx())
 	assert.Equal(t, 240, b.Dy())
+}
+
+// patchSOF returns the JPEG fixture with its frame marker set to marker
+// (0xC0 baseline, 0xC2 progressive) and its size set to w×h. Only the
+// header is valid for the new size: a full decode fails.
+func patchSOF(t *testing.T, marker byte, w, h int) []byte {
+	t.Helper()
+	jpg := append([]byte{}, fixture(t, "orient6-1200x900.jpg")...)
+	i := bytes.Index(jpg, []byte{0xFF, 0xC0})
+	require.Positive(t, i, "the fixture is baseline")
+	jpg[i+1] = marker
+	binary.BigEndian.PutUint16(jpg[i+5:], uint16(h))
+	binary.BigEndian.PutUint16(jpg[i+7:], uint16(w))
+	return jpg
+}
+
+func TestJPEGProgressiveDetection(t *testing.T) {
+	assert.False(t, attachments.JPEGProgressive(bytes.NewReader(fixture(t, "orient6-1200x900.jpg"))), "baseline")
+	assert.True(t, attachments.JPEGProgressive(bytes.NewReader(patchSOF(t, 0xC2, 1200, 900))), "SOF2")
+	jpg := fixture(t, "orient6-1200x900.jpg")
+	assert.True(t, attachments.JPEGProgressive(bytes.NewReader(jpg[:40])), "no frame header found: assume progressive")
+	assert.Equal(t, 6, attachments.JPEGOrientation(bytes.NewReader(patchSOF(t, 0xC2, 1200, 900))), "Exif still read")
+}
+
+func TestDecodeCostEstimate(t *testing.T) {
+	const px = 40_000_000
+	cfg := func(m color.Model) image.Config { return image.Config{ColorModel: m, Width: 8000, Height: 5000} }
+	for name, c := range map[string]struct {
+		cfg                     image.Config
+		format                  string
+		progressive, interlaced bool
+		want                    int64
+	}{
+		"baseline YCbCr JPEG":    {cfg(color.YCbCrModel), "jpeg", false, false, px * 3},
+		"progressive YCbCr JPEG": {cfg(color.YCbCrModel), "jpeg", true, false, px*3 + px*4*3},
+		"baseline CMYK JPEG":     {cfg(color.CMYKModel), "jpeg", false, false, px * 4},
+		"progressive CMYK JPEG":  {cfg(color.CMYKModel), "jpeg", true, false, px*4 + px*4*4},
+		"progressive gray JPEG":  {cfg(color.GrayModel), "jpeg", true, false, px*1 + px*4*1},
+		"RGBA PNG":               {cfg(color.RGBAModel), "png", false, false, px * 4},
+		"16-bit PNG":             {cfg(color.NRGBA64Model), "png", false, false, px * 8},
+		"interlaced 16-bit PNG":  {cfg(color.RGBA64Model), "png", false, true, px * 8 * 2},
+		"paletted GIF":           {cfg(color.Palette{color.Black, color.White}), "gif", false, false, px},
+		"unknown model":          {cfg(color.ModelFunc(func(c color.Color) color.Color { return c })), "webp", false, false, px * 4},
+	} {
+		assert.Equal(t, c.want, attachments.DecodeCost(c.cfg, c.format, c.progressive, c.interlaced), name)
+	}
+	assert.Less(t, attachments.DecodeCost(cfg(color.NRGBA64Model), "png", false, false), int64(attachments.DecodeBudget))
+	assert.Greater(t, attachments.DecodeCost(cfg(color.YCbCrModel), "jpeg", true, false), int64(attachments.DecodeBudget))
+	assert.Greater(t, attachments.DecodeCost(cfg(color.CMYKModel), "jpeg", true, false), int64(attachments.DecodeBudget))
+}
+
+// A 38.5 MP progressive JPEG (~580 MB to decode) is over the budget: it is
+// stored and sized without ever being decoded. The same size as baseline
+// (~115 MB) is decoded (and fails here, as only its header is real).
+func TestUploadOverDecodeBudgetSkipsDecode(t *testing.T) {
+	e := newEnv(t, nil)
+	it := e.item("Progresif")
+	before := attachments.DecodesStarted()
+	start := time.Now()
+	d := created(t, e.upload(it.ID, "progresif.jpg", bytes.NewReader(patchSOF(t, 0xC2, 7000, 5500))))
+	assert.Less(t, time.Since(start), attachments.DecodeWait/3, "skipped at once, not after waiting for a budget it can never get")
+	assert.Equal(t, "image/jpeg", d.ContentType)
+	assert.False(t, d.HasPreview)
+	require.NotNil(t, d.Width)
+	assert.EqualValues(t, 5500, *d.Width, "orientation 6 applied to the size")
+	assert.EqualValues(t, 7000, *d.Height)
+	assert.Equal(t, before, attachments.DecodesStarted(), "never decoded")
+	assert.Len(t, e.files("attachments"), 1)
+
+	d = created(t, e.upload(it.ID, "baseline.jpg", bytes.NewReader(patchSOF(t, 0xC0, 7000, 5500))))
+	assert.False(t, d.HasPreview)
+	assert.Equal(t, before+1, attachments.DecodesStarted(), "a baseline of the same size fits the budget")
+}
+
+// panicStore's blobs panic when read, as a decoder bug on hostile input
+// would.
+type panicStore struct{ *storage.DiskStore }
+
+type panicReader struct{ io.ReadSeekCloser }
+
+func (panicReader) Read([]byte) (int, error) { panic("decoder bug") }
+
+func (p panicStore) Open(ctx context.Context, key string) (io.ReadSeekCloser, error) {
+	f, err := p.DiskStore.Open(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return panicReader{f}, nil
+}
+
+func TestUploadInspectPanicRemovesBlob(t *testing.T) {
+	e := newEnv(t, func(d *storage.DiskStore) storage.Store { return panicStore{d} })
+	it := e.item("Panik")
+	rec := e.upload(it.ID, "layar.png", bytes.NewReader(fixture(t, "image-1200x800.png")))
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Equal(t, "internal", errOf(t, rec).Code)
+	assert.Zero(t, e.count(`SELECT count(*) FROM attachments`))
+	e.requireNoBlobs()
+}
+
+// A user deactivated while the body streams writes nothing.
+func TestUploadDeactivatedMidUpload(t *testing.T) {
+	var e *env
+	e = newEnv(t, func(d *storage.DiskStore) storage.Store {
+		return &hookStore{DiskStore: d, after: func() {
+			e.exec(`UPDATE users SET deactivated_at = now() WHERE id=$1`, e.uid)
+		}}
+	})
+	it := e.item("Nonaktif")
+	rec := e.upload(it.ID, "a.txt", strings.NewReader("isi"))
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	assert.Equal(t, "forbidden", errOf(t, rec).Code)
+	assert.Zero(t, e.count(`SELECT count(*) FROM attachments`))
+	assert.Empty(t, ofType(e.events(), events.AttachmentCreated))
+	e.requireNoBlobs()
+}
+
+// The package's sources hold no raw invisible format characters (they are
+// written as escapes, so a reader sees them).
+func TestSourceHasNoRawFormatCharacters(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		require.NoError(t, err)
+		for i, r := range string(b) {
+			if unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+				t.Errorf("%s: raw %U at byte %d", f, r, i)
+			}
+		}
+	}
 }

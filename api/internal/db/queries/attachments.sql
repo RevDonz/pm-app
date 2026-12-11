@@ -21,3 +21,8 @@ RETURNING created_at;
 -- Whether the project is archived (uploads refuse it before streaming; T19
 -- moves the in-transaction check into mutation.RequireWrite).
 SELECT (archived_at IS NOT NULL)::boolean AS archived FROM projects WHERE id = $1;
+
+-- name: UserIsActive :one
+-- Whether the user may still write: an upload's session was checked before
+-- a possibly long stream, so the recording transaction asks again.
+SELECT (deactivated_at IS NULL)::boolean AS active FROM users WHERE id = $1;

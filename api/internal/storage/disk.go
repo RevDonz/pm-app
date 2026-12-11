@@ -34,8 +34,10 @@ type DiskStore struct {
 var _ Store = (*DiskStore)(nil)
 var _ SpaceReporter = (*DiskStore)(nil)
 
-// NewDiskStore opens the store at dir, creating tmp/ and attachments/, and
-// checks that the api can write there.
+// NewDiskStore opens the store at dir, which must already exist (a missing
+// root usually means a volume that is not mounted: creating it would store
+// files in the container's own layer), creates tmp/ and attachments/ under
+// it, and checks that the api can write there.
 func NewDiskStore(dir string) (*DiskStore, error) {
 	if dir == "" {
 		return nil, errors.New("storage: empty directory")
@@ -44,9 +46,16 @@ func NewDiskStore(dir string) (*DiskStore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("storage: %w", err)
 	}
+	fi, err := os.Stat(root)
+	if err != nil {
+		return nil, fmt.Errorf("storage: %s must exist: %w", root, err)
+	}
+	if !fi.IsDir() {
+		return nil, fmt.Errorf("storage: %s is not a directory", root)
+	}
 	s := &DiskStore{root: root, tmp: filepath.Join(root, "tmp"), blobs: filepath.Join(root, "attachments")}
 	for _, d := range []string{s.tmp, s.blobs} {
-		if err := os.MkdirAll(d, dirMode); err != nil {
+		if err := os.Mkdir(d, dirMode); err != nil && !errors.Is(err, fs.ErrExist) {
 			return nil, fmt.Errorf("storage: create %s: %w", d, err)
 		}
 	}

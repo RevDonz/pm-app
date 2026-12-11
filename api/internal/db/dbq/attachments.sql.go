@@ -113,3 +113,16 @@ func (q *Queries) ProjectIsArchived(ctx context.Context, id uuid.UUID) (bool, er
 	err := row.Scan(&archived)
 	return archived, err
 }
+
+const userIsActive = `-- name: UserIsActive :one
+SELECT (deactivated_at IS NULL)::boolean AS active FROM users WHERE id = $1
+`
+
+// Whether the user may still write: an upload's session was checked before
+// a possibly long stream, so the recording transaction asks again.
+func (q *Queries) UserIsActive(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, userIsActive, id)
+	var active bool
+	err := row.Scan(&active)
+	return active, err
+}

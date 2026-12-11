@@ -151,7 +151,12 @@ func (h *Handlers) receive(w http.ResponseWriter, r *http.Request) (blob, *httpx
 		return blob{}, errTooLarge()
 	}
 	b := blob{key: key, size: size, sha256: sum, contentType: http.DetectContentType(body.head)}
-	pv := inspect(ctx, h.store, key, b.contentType)
+	pv, err := inspect(ctx, h.store, key, b.contentType)
+	if err != nil {
+		slog.Error("attachments: inspect", "content_type", b.contentType, "err", err)
+		h.deleteBlob(ctx, key)
+		return blob{}, internalErr()
+	}
 	b.width, b.height = pv.width, pv.height
 	if pv.thumb != nil {
 		tk, err := storage.NewKey()
