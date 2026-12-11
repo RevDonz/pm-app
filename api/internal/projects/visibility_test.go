@@ -252,3 +252,26 @@ func TestListViewableProjectsFollowsFixture(t *testing.T) {
 		}
 	}
 }
+
+// GET /api/projects?archived=1 follows the same visibility rule.
+func TestListArchivedViewableProjectsFollowsFixture(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := testutil.NewVisFixture(t, pool)
+	_, err := pool.Exec(context.Background(), `UPDATE projects SET archived_at = now()`)
+	require.NoError(t, err)
+	q := dbq.New(pool)
+	for _, u := range f.Users() {
+		live, err := q.ListViewableProjects(context.Background(), u)
+		require.NoError(t, err)
+		assert.Empty(t, live)
+		rows, err := q.ListArchivedViewableProjects(context.Background(), u)
+		require.NoError(t, err)
+		got := map[uuid.UUID]bool{}
+		for _, r := range rows {
+			got[r.ID] = true
+		}
+		for _, p := range f.Projects() {
+			assert.Equal(t, f.Expect(u, p), got[p], "project %s user %s", p, u)
+		}
+	}
+}

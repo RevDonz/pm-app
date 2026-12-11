@@ -355,7 +355,8 @@ func (s *Service) SnoozeIntake(ctx context.Context, tx pgx.Tx, itemID uuid.UUID,
 // UnsnoozeDue reopens a snoozed request whose WIB date is on or before today
 // (the date's own calendar day, from wib.Today), as the system actor. It
 // rechecks under the item lock and reports false, changing nothing, when the
-// request is no longer snoozed or was snoozed again to a later date.
+// request is no longer snoozed, was snoozed again to a later date, or its
+// project is archived (ruling F32).
 func (s *Service) UnsnoozeDue(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, today time.Time) (bool, error) {
 	cur, err := lockItem(ctx, dbq.New(tx), itemID)
 	if errors.Is(err, ErrNotFound) {
@@ -365,6 +366,16 @@ func (s *Service) UnsnoozeDue(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, 
 		return false, err
 	}
 	if cur.IntakeState == nil || *cur.IntakeState != items.IntakeSnoozed || !cur.IntakeSnoozedUntil.Valid {
+		return false, nil
+	}
+	// An archived project is frozen (ruling F32): re-checked under the
+	// project lock lockItem took, as the project may have been archived
+	// since the due list was read.
+	archived, err := dbq.New(tx).ProjectIsArchived(ctx, cur.ProjectID)
+	if err != nil {
+		return false, fmt.Errorf("workflow: project archived: %w", err)
+	}
+	if archived {
 		return false, nil
 	}
 	y, m, d := cur.IntakeSnoozedUntil.Time.Date()

@@ -1,11 +1,13 @@
 package projects
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -57,6 +59,8 @@ func (h *Handlers) Mount(r chi.Router) {
 			r.Use(auth.RequireAdmin)
 			r.Post("/projects", h.create)
 			r.Patch("/projects/{id}", h.patch)
+			r.Post("/projects/{id}/archive", h.archive)
+			r.Post("/projects/{id}/unarchive", h.unarchive)
 			r.Post("/projects/{id}/members", h.addMember)
 			r.Delete("/projects/{id}/members/{userId}", h.removeMember)
 		})
@@ -91,9 +95,29 @@ func projectID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 	return id, true
 }
 
+// list serves GET /api/projects: the visible projects that are not archived,
+// or with ?archived=1 the visible archived ones (spec §5.3). archived may be
+// absent, empty, "0" or "1"; anything else is 422 invalid_archived_param.
 func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
-	rows, err := dbq.New(h.pool).ListViewableProjects(r.Context(), user.ID)
+	q := dbq.New(h.pool)
+	query := q.ListViewableProjects
+	switch r.URL.Query().Get("archived") {
+	case "", "0":
+	case "1":
+		query = func(ctx context.Context, userID uuid.UUID) ([]dbq.ListViewableProjectsRow, error) {
+			rows, err := q.ListArchivedViewableProjects(ctx, userID)
+			out := make([]dbq.ListViewableProjectsRow, len(rows))
+			for i, p := range rows {
+				out[i] = dbq.ListViewableProjectsRow(p)
+			}
+			return out, err
+		}
+	default:
+		httpx.WriteError(w, apiErr(http.StatusUnprocessableEntity, "invalid_archived_param", "Parameter archived harus 0 atau 1."))
+		return
+	}
+	rows, err := query(r.Context(), user.ID)
 	if err != nil {
 		slog.Error("projects: list", "err", err)
 		httpx.WriteError(w, internalErr())
@@ -102,6 +126,49 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 	out := make([]Project, len(rows))
 	for i, p := range rows {
 		out[i] = toProject(dbq.GetProjectRow(p))
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+func (h *Handlers) archive(w http.ResponseWriter, r *http.Request) { h.setArchived(w, r, true) }
+
+func (h *Handlers) unarchive(w http.ResponseWriter, r *http.Request) { h.setArchived(w, r, false) }
+
+// setArchived serves POST /api/projects/{id}/archive and /unarchive (admin,
+// spec §5.3) and answers the Project DTO. It locks the project
+// (RequireAdminProject: an archived project is allowed, a hidden one is 404)
+// and, when the state really changes, emits project.updated and broadcasts
+// projects_changed on commit. Archiving an archived project keeps its
+// archived_at; both are idempotent.
+func (h *Handlers) setArchived(w http.ResponseWriter, r *http.Request, archived bool) {
+	user, _ := auth.UserFrom(r.Context())
+	id, ok := projectID(w, r)
+	if !ok {
+		return
+	}
+	var out Project
+	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+		q := dbq.New(tx)
+		if e := mutation.RequireAdminProject(ctx, tx, user, id); e != nil {
+			return e
+		}
+		cur, err := q.GetProject(ctx, id)
+		if err != nil {
+			return err
+		}
+		if cur.ArchivedAt.Valid == archived {
+			out = toProject(cur)
+			return nil
+		}
+		row, err := q.SetProjectArchived(ctx, dbq.SetProjectArchivedParams{ID: id, Archived: archived})
+		if err != nil {
+			return err
+		}
+		out = toProject(dbq.GetProjectRow(row))
+		h.broadcastOnCommit(ctx)
+		return h.emit(ctx, tx, r, user, id, events.ProjectUpdated, id, out)
+	}) {
+		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
@@ -156,6 +223,40 @@ type patchReq struct {
 	Name      *string `json:"name"`
 	Emoji     *string `json:"emoji"`
 	IsPrivate *bool   `json:"is_private"`
+	// AutoArchiveDays is the project's auto-archive setting (spec §5.3):
+	// absent keeps it, null turns it off, else one of autoArchiveDayChoices.
+	// Only the Fase 2 web sends it.
+	AutoArchiveDays optInt `json:"auto_archive_days"`
+}
+
+// autoArchiveDayChoices are the values projects.auto_archive_days may take
+// (the CHECK of migration 0016); null means off.
+var autoArchiveDayChoices = []int{7, 14, 30, 60, 90}
+
+func invalidAutoArchiveDays() *httpx.Error {
+	return apiErr(http.StatusUnprocessableEntity, "invalid_auto_archive_days", "Pilihan arsip otomatis tidak valid.")
+}
+
+// optInt is a JSON integer field that tells absent (Set false) from null
+// (Set true, Val nil), like items.Opt (which projects cannot import: items
+// imports projects).
+type optInt struct {
+	Set bool
+	Val *int
+}
+
+func (o *optInt) UnmarshalJSON(b []byte) error {
+	o.Set = true
+	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
+		o.Val = nil
+		return nil
+	}
+	var v int
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	o.Val = &v
+	return nil
 }
 
 func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
@@ -181,13 +282,28 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, invalidEmoji())
 		return
 	}
+	var autoArchiveDays *int16
+	if req.AutoArchiveDays.Val != nil {
+		d := *req.AutoArchiveDays.Val
+		if !slices.Contains(autoArchiveDayChoices, d) {
+			httpx.WriteError(w, invalidAutoArchiveDays())
+			return
+		}
+		v := int16(d)
+		autoArchiveDays = &v
+	}
 	var out Project
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
-		if e := RequireWrite(ctx, tx, user, id); e != nil {
+		// Ruling F32: project settings (name, emoji, privacy, auto-archive)
+		// stay an admin's to change in an archived project, so access can be
+		// tightened without a restore; spec §5.3 freezes the content (items,
+		// labels, statuses...), which goes through RequireWrite.
+		if e := mutation.RequireAdminProject(ctx, tx, user, id); e != nil {
 			return e
 		}
-		row, err := q.UpdateProject(ctx, dbq.UpdateProjectParams{ID: id, Name: req.Name, Emoji: req.Emoji, IsPrivate: req.IsPrivate})
+		row, err := q.UpdateProject(ctx, dbq.UpdateProjectParams{ID: id, Name: req.Name, Emoji: req.Emoji, IsPrivate: req.IsPrivate,
+			SetAutoArchiveDays: req.AutoArchiveDays.Set, AutoArchiveDays: autoArchiveDays})
 		if err != nil {
 			return err
 		}
@@ -281,7 +397,9 @@ func (h *Handlers) addMember(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
-		if e := RequireWrite(ctx, tx, user, id); e != nil {
+		// Ruling F32: membership stays changeable in an archived project:
+		// access to it must stay revocable without restoring it first.
+		if e := mutation.RequireAdminProject(ctx, tx, user, id); e != nil {
 			return e
 		}
 		exists, err := q.ActiveUserExists(ctx, req.UserID)
@@ -313,7 +431,9 @@ func (h *Handlers) removeMember(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
-		if e := RequireWrite(ctx, tx, user, id); e != nil {
+		// Ruling F32: membership stays changeable in an archived project:
+		// access to it must stay revocable without restoring it first.
+		if e := mutation.RequireAdminProject(ctx, tx, user, id); e != nil {
 			return e
 		}
 		p, err := q.GetProject(ctx, id)

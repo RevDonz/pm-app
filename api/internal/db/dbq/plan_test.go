@@ -25,3 +25,9 @@ func TestListViewableProjectsPlanInlinesVisibility(t *testing.T) {
 	plan := testutil.Explain(t, pool, listViewableProjects, uuid.Must(uuid.NewV7()))
 	testutil.RequireInlinedVisibility(t, plan)
 }
+
+func TestListArchivedViewableProjectsPlanInlinesVisibility(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	plan := testutil.Explain(t, pool, listArchivedViewableProjects, uuid.Must(uuid.NewV7()))
+	testutil.RequireInlinedVisibility(t, plan)
+}

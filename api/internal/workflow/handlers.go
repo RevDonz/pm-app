@@ -65,6 +65,13 @@ func mapError(err error) (int, any, bool) {
 // user on the item's project (RequireWrite, which locks the project row). A
 // hidden or unknown item is 404 item_not_found.
 func begin(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID) error {
+	return beginWith(ctx, tx, user, itemID, projects.RequireWrite)
+}
+
+// beginWith is begin with the project authorisation require (RequireWrite,
+// or for resend mutation.RequireWriteAllowArchived).
+func beginWith(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID,
+	require func(context.Context, pgx.Tx, auth.User, uuid.UUID) *httpx.Error) error {
 	pid, err := dbq.New(tx).GetItemProjectID(ctx, itemID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return itemNotFound()
@@ -72,7 +79,7 @@ func begin(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID) err
 	if err != nil {
 		return err
 	}
-	if e := projects.RequireWrite(ctx, tx, user, pid); e != nil {
+	if e := require(ctx, tx, user, pid); e != nil {
 		if e.Status == http.StatusNotFound {
 			return itemNotFound()
 		}
@@ -138,7 +145,9 @@ func (h *Handlers) move(w http.ResponseWriter, r *http.Request) {
 }
 
 // resend requeues the item's requester.last_email when it failed and went to
-// the current requester address; anything else is 409 nothing_to_resend.
+// the current requester address; anything else is 409 nothing_to_resend. It
+// is allowed on an archived item (F21b) and in an archived project (F32b):
+// it only re-queues an existing email to the requester.
 func (h *Handlers) resend(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	itemID, cmid, ok := params(w, r)
@@ -147,7 +156,7 @@ func (h *Handlers) resend(w http.ResponseWriter, r *http.Request) {
 	}
 	var out items.DTO
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
-		if err := begin(ctx, tx, user, itemID); err != nil {
+		if err := beginWith(ctx, tx, user, itemID, mutation.RequireWriteAllowArchived); err != nil {
 			return err
 		}
 		q := dbq.New(tx)
