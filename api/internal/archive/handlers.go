@@ -66,6 +66,10 @@ func projectNotFound() *httpx.Error {
 	return &httpx.Error{Status: http.StatusNotFound, Code: "project_not_found", Message: "Proyek tidak ditemukan"}
 }
 
+func errInvalidQuery() *httpx.Error {
+	return &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "invalid_query", Message: "Kata kunci tidak valid."}
+}
+
 func errInvalidCursor() *httpx.Error {
 	return &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "invalid_cursor", Message: "cursor tidak valid"}
 }
@@ -195,6 +199,12 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 		params.CursorID = &id
 	}
 	if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
+		// The same check as search (AppSec L1): Postgres refuses invalid
+		// UTF-8 and NUL with an error that would be a logged 500.
+		if !utf8.ValidString(q) || strings.ContainsRune(q, 0) {
+			httpx.WriteError(w, errInvalidQuery())
+			return
+		}
 		if utf8.RuneCountInString(q) > maxQueryRunes {
 			q = string([]rune(q)[:maxQueryRunes])
 		}

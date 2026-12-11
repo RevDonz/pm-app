@@ -677,3 +677,16 @@ func TestArchiveParentWithAwaitingSubtask(t *testing.T) {
 	assert.JSONEq(t, `{"archived":0,"skipped":1}`, string(body))
 	assert.Nil(t, e.Load(parent.ID).ArchivedAt)
 }
+
+// AppSec L1: a q that is not valid UTF-8 or holds NUL is refused like search
+// does (422 invalid_query), never sent to Postgres (a logged 500).
+func TestArchivedListRejectsInvalidQuery(t *testing.T) {
+	e := newEnv(t, "ARQ")
+	for _, q := range []string{"%FF", "a%00b", "%C3"} {
+		rec := e.Do("GET", "/api/projects/"+e.P.ID.String()+"/archived?q="+q, "", e.C)
+		assert.Equal(t, 422, rec.Code, "q=%s: %s", q, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), `"invalid_query"`, q)
+	}
+	code, _, body := e.archived("ok", "")
+	assert.Equal(t, 200, code, string(body))
+}
