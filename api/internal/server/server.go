@@ -106,9 +106,11 @@ func New(deps Deps) http.Handler {
 	archiveH := archive.NewHandlers(deps.Pool, sessions, deps.Dispatcher)
 	workflowH := workflow.NewHandlers(deps.Pool, sessions, wf)
 	intakeH := intake.NewHandlers(deps.Pool, sessions, wf, commentsSvc, deps.Dispatcher)
+	cyclesH := cycles.NewHandlers(deps.Pool, sessions, deps.Dispatcher)
 	if deps.Now != nil {
 		intakeH.WithClock(deps.Now)
 		itemsH.WithClock(deps.Now)
+		cyclesH.WithClock(deps.Now)
 	}
 	requesterH := requester.NewHandlers(deps.Pool, requester.NewService(wf, notifySvc, renderer.AppName()), deps.Dispatcher, deps.TrustedProxies)
 	if deps.Hub != nil {
@@ -134,7 +136,7 @@ func New(deps Deps) http.Handler {
 		intakeH.Mount(r)
 		statuses.NewHandlers(deps.Pool, sessions, wf, deps.Dispatcher).Mount(r)
 		relations.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
-		cycles.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
+		cyclesH.Mount(r)
 		modules.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		requesterH.Mount(r) // public: no session

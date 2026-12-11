@@ -3,6 +3,7 @@ package cycles_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -19,7 +20,9 @@ import (
 	"pmapp/internal/auth"
 	"pmapp/internal/cycles"
 	"pmapp/internal/db"
+	"pmapp/internal/db/dbq"
 	"pmapp/internal/events"
+	"pmapp/internal/items"
 	"pmapp/internal/server"
 	"pmapp/internal/testutil"
 	"pmapp/internal/wib"
@@ -39,13 +42,14 @@ type env struct {
 	h    http.Handler
 	c    *http.Cookie
 	pid  uuid.UUID
+	now  time.Time // the handlers' clock; 15 Des 2026 10:00 WIB unless a test moves it
 }
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	pool := testutil.NewTestDB(t)
-	e := &env{t: t, pool: pool}
-	e.h = server.New(server.Deps{Pool: pool, BaseURL: baseURL,
+	e := &env{t: t, pool: pool, now: time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC)}
+	e.h = server.New(server.Deps{Pool: pool, BaseURL: baseURL, Now: func() time.Time { return e.now },
 		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}})
 	e.user("a@x.test", "Admin", "admin")
 	e.c = e.login("a@x.test")
@@ -339,4 +343,374 @@ func TestSnapshotCycles(t *testing.T) {
 	rec = e.do("GET", "/api/projects/"+e.project(e.c, "EMP", false).String()+"/snapshot", "", e.c)
 	require.Equal(t, 200, rec.Code)
 	assert.Contains(t, rec.Body.String(), `"cycles":[]`)
+}
+
+// --- Task 17: burndown, progress, carry-over, cycle delete ---
+
+// cycleIn creates a cycle of pid and returns it.
+func (e *env) cycleIn(pid uuid.UUID, name, start, end string) cycles.Cycle {
+	e.t.Helper()
+	rec := e.post(pid, map[string]any{"name": name, "start_date": start, "end_date": end})
+	require.Equal(e.t, 201, rec.Code, rec.Body.String())
+	var c cycles.Cycle
+	require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &c))
+	return c
+}
+
+// item creates an item of e.pid with the given fields.
+func (e *env) item(title string, fields map[string]any) items.DTO {
+	e.t.Helper()
+	body := map[string]any{"title": title}
+	for k, v := range fields {
+		body[k] = v
+	}
+	b, _ := json.Marshal(body)
+	rec := e.do("POST", "/api/projects/"+e.pid.String()+"/items", string(b), e.c)
+	require.Equal(e.t, 201, rec.Code, rec.Body.String())
+	var d items.DTO
+	require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &d))
+	return d
+}
+
+func (e *env) exec(q string, args ...any) {
+	e.t.Helper()
+	_, err := e.pool.Exec(context.Background(), q, args...)
+	require.NoError(e.t, err)
+}
+
+func (e *env) statusOf(category string) uuid.UUID {
+	e.t.Helper()
+	st, err := dbq.New(e.pool).StatusByCategory(context.Background(), dbq.StatusByCategoryParams{ProjectID: e.pid, Category: category})
+	require.NoError(e.t, err)
+	return st.ID
+}
+
+// setStatus puts the item in the first status of a category (test shortcut:
+// the history rows of the burndown tests are written explicitly).
+func (e *env) setStatus(id uuid.UUID, category string) {
+	e.exec(`UPDATE work_items SET status_id = $2 WHERE id = $1`, id, e.statusOf(category))
+}
+
+// statusRow writes an item_status_history row entering category at at.
+func (e *env) statusRow(id uuid.UUID, category string, at time.Time) {
+	e.exec(`INSERT INTO item_status_history (id, project_id, item_id, to_status_id, to_status_name, to_category, source, at)
+		SELECT $1, w.project_id, w.id, s.id, s.name, s.category, 'move', $4
+		FROM work_items w JOIN statuses s ON s.project_id = w.project_id AND s.category = $3
+		WHERE w.id = $2 ORDER BY s.position LIMIT 1`, uuid.Must(uuid.NewV7()), id, category, at)
+}
+
+// backdate moves every history row of the items to at.
+func (e *env) backdate(at time.Time, ids ...uuid.UUID) {
+	e.exec(`UPDATE item_scope_history SET at = $1 WHERE item_id = ANY($2)`, at, ids)
+	e.exec(`UPDATE item_status_history SET at = $1 WHERE item_id = ANY($2)`, at, ids)
+}
+
+func (e *env) cycleOf(id uuid.UUID) *uuid.UUID {
+	e.t.Helper()
+	var c *uuid.UUID
+	require.NoError(e.t, e.pool.QueryRow(context.Background(), `SELECT cycle_id FROM work_items WHERE id = $1`, id).Scan(&c))
+	return c
+}
+
+func (e *env) version(id uuid.UUID) int64 {
+	e.t.Helper()
+	var v int64
+	require.NoError(e.t, e.pool.QueryRow(context.Background(), `SELECT version FROM work_items WHERE id = $1`, id).Scan(&v))
+	return v
+}
+
+type scopeRow struct {
+	CycleID *uuid.UUID
+	Removed bool
+	Source  string
+}
+
+// lastScope is the item's last item_scope_history row.
+func (e *env) lastScope(id uuid.UUID) scopeRow {
+	e.t.Helper()
+	var r scopeRow
+	require.NoError(e.t, e.pool.QueryRow(context.Background(),
+		`SELECT cycle_id, removed, source FROM item_scope_history WHERE item_id = $1 ORDER BY at DESC, id DESC LIMIT 1`, id).
+		Scan(&r.CycleID, &r.Removed, &r.Source))
+	return r
+}
+
+func (e *env) getBurndown(id uuid.UUID, metric string, c *http.Cookie) (*httptest.ResponseRecorder, cycles.Burndown) {
+	path := "/api/cycles/" + id.String() + "/burndown"
+	if metric != "" {
+		path += "?metric=" + metric
+	}
+	rec := e.do("GET", path, "", c)
+	var b cycles.Burndown
+	if rec.Code == 200 {
+		require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &b))
+	}
+	return rec, b
+}
+
+// The two-day timeline of TestBurndownTwoDays, written through the API and
+// SQL with explicit at values: the endpoint answers what Compute answers.
+func TestBurndownEndpointMatchesCompute(t *testing.T) {
+	e := newEnv(t)
+	e.now = time.Date(2026, 12, 13, 3, 0, 0, 0, time.UTC)
+	c := e.cycleIn(e.pid, "Sprint 1", "2026-12-14", "2026-12-15")
+	a := e.item("A", map[string]any{"cycle_id": c.ID, "estimate_points": 3})
+	b := e.item("B", map[string]any{"cycle_id": c.ID, "estimate_points": 5})
+	e.backdate(time.Date(2026, 12, 14, 2, 0, 0, 0, time.UTC), a.ID, b.ID)
+	e.statusRow(a.ID, "done", time.Date(2026, 12, 14, 16, 59, 0, 0, time.UTC))
+	e.statusRow(b.ID, "done", time.Date(2026, 12, 14, 17, 1, 0, 0, time.UTC))
+	e.now = twoDaysNow
+
+	for _, metric := range []string{"points", "count", ""} {
+		rec, got := e.getBurndown(c.ID, metric, e.c)
+		require.Equal(t, 200, rec.Code, rec.Body.String())
+		want := cycles.Compute(twoDays().input("2026-12-14", "2026-12-15", twoDaysNow, metric))
+		assert.Equal(t, want, got, "metric %q", metric)
+	}
+	_, got := e.getBurndown(c.ID, "", e.c)
+	assert.Equal(t, "points", got.Metric)
+	requireDays(t, []wantDay{{"2026-12-14", ip(8), ip(5), 8}, {"2026-12-15", ip(8), ip(0), 0}}, got.Days, "endpoint")
+	rec := e.do("GET", "/api/cycles/"+c.ID.String()+"/burndown", "", e.c)
+	assert.JSONEq(t, `{"metric":"points","days":[{"date":"2026-12-14","scope":8,"remaining":5,"ideal":8},
+		{"date":"2026-12-15","scope":8,"remaining":0,"ideal":0}],"current":{"scope":8,"remaining":0,"done":8}}`, rec.Body.String())
+
+	rec, _ = e.getBurndown(c.ID, "hours", e.c)
+	require.Equal(t, 422, rec.Code)
+	assert.Equal(t, "invalid_metric", errOf(t, rec).Code)
+	rec, _ = e.getBurndown(uuid.Must(uuid.NewV7()), "", e.c)
+	require.Equal(t, 404, rec.Code)
+	assert.Equal(t, "cycle_not_found", errOf(t, rec).Code)
+
+	// A cycle of a private project is hidden from a non-member.
+	priv := e.project(e.c, "PRV", true)
+	pc := e.cycleIn(priv, "Rahasia", "2026-12-14", "2026-12-15")
+	e.user("m@x.test", "Mira", "member")
+	rec, _ = e.getBurndown(pc.ID, "", e.login("m@x.test"))
+	require.Equal(t, 404, rec.Code)
+	assert.Equal(t, "cycle_not_found", errOf(t, rec).Code)
+}
+
+func TestDeleteCycleDetaches(t *testing.T) {
+	e := newEnv(t)
+	c := e.cycleIn(e.pid, "Sprint 1", "2026-12-15", "2026-12-28")
+	in := map[string]any{"cycle_id": c.ID}
+	live := []items.DTO{e.item("a", in), e.item("b", in), e.item("c", map[string]any{"cycle_id": c.ID, "estimate_points": 2})}
+	arch := e.item("arsip", in)
+	e.setStatus(arch.ID, "done")
+	e.exec(`UPDATE work_items SET archived_at = now() WHERE id = $1`, arch.ID)
+	del := e.item("hapus", in)
+	require.Equal(t, 204, e.do("DELETE", "/api/items/"+del.ID.String(), "", e.c).Code)
+	archV := e.version(arch.ID)
+	n := len(e.events(e.pid))
+
+	// Unknown cycle: 404.
+	require.Equal(t, 404, e.do("DELETE", "/api/cycles/"+uuid.Must(uuid.NewV7()).String(), "", e.c).Code)
+
+	rec := e.do("DELETE", "/api/cycles/"+c.ID.String(), "", e.c)
+	require.Equal(t, 204, rec.Code, rec.Body.String())
+
+	for _, id := range []uuid.UUID{live[0].ID, live[1].ID, live[2].ID, arch.ID, del.ID} {
+		assert.Nil(t, e.cycleOf(id), "every item is detached, archived and deleted ones too")
+		r := e.lastScope(id)
+		assert.Equal(t, items.ScopeCycleDelete, r.Source)
+		assert.Nil(t, r.CycleID)
+		assert.Equal(t, id == del.ID, r.Removed, "removed only for the deleted item")
+	}
+	assert.Equal(t, archV+1, e.version(arch.ID))
+
+	evs := e.events(e.pid)[n:]
+	upd := ofType(evs, events.ItemUpdated)
+	require.Len(t, upd, 3, "one item.updated per live item; nothing for the archived and deleted ones")
+	for i, ev := range upd {
+		assert.Equal(t, live[i].ID, ev.EntityID)
+		assert.Equal(t, live[i].Version+1, ev.Version)
+		assert.NotContains(t, string(ev.Payload), `"cycle_id"`)
+	}
+	del0 := ofType(evs, events.CycleDeleted)
+	require.Len(t, del0, 1)
+	assert.JSONEq(t, `{"id":"`+c.ID.String()+`"}`, string(del0[0].Payload))
+	assert.Empty(t, ofType(evs, events.ProjectResync))
+
+	rec, _ = e.getBurndown(c.ID, "", e.c)
+	assert.Equal(t, 404, rec.Code)
+	snap := e.do("GET", "/api/projects/"+e.pid.String()+"/snapshot", "", e.c)
+	assert.Contains(t, snap.Body.String(), `"cycles":[]`)
+
+	// 101 items: one project.resync, no per-item event.
+	c2 := e.cycleIn(e.pid, "Sprint 2", "2026-12-29", "2027-01-11")
+	ids := make([]uuid.UUID, 101)
+	for i := range ids {
+		ids[i] = e.item(fmt.Sprintf("t%d", i), map[string]any{"cycle_id": c2.ID}).ID
+	}
+	n = len(e.events(e.pid))
+	require.Equal(t, 204, e.do("DELETE", "/api/cycles/"+c2.ID.String(), "", e.c).Code)
+	evs = e.events(e.pid)[n:]
+	assert.Empty(t, ofType(evs, events.ItemUpdated))
+	rs := ofType(evs, events.ProjectResync)
+	require.Len(t, rs, 1)
+	assert.JSONEq(t, `{"reason":"cycle_deleted","items":101}`, string(rs[0].Payload))
+	assert.Len(t, ofType(evs, events.CycleDeleted), 1)
+	for _, id := range ids {
+		assert.Nil(t, e.cycleOf(id))
+	}
+	assert.Equal(t, 101, e.count(`SELECT count(*) FROM item_scope_history WHERE item_id = ANY($1) AND source = 'cycle_delete'`, ids))
+}
+
+func (e *env) count(q string, args ...any) int {
+	e.t.Helper()
+	var n int
+	require.NoError(e.t, e.pool.QueryRow(context.Background(), q, args...).Scan(&n))
+	return n
+}
+
+func TestCarryOverMovesOnlyOpen(t *testing.T) {
+	e := newEnv(t)
+	e.now = time.Date(2026, 12, 10, 3, 0, 0, 0, time.UTC)
+	old := e.cycleIn(e.pid, "Sprint Lama", "2026-11-01", "2026-11-14")
+	s1 := e.cycleIn(e.pid, "Sprint 1", "2026-12-01", "2026-12-14")
+	s2 := e.cycleIn(e.pid, "Sprint 2", "2026-12-15", "2026-12-28")
+	in := map[string]any{"cycle_id": s1.ID, "estimate_points": 2}
+	open := e.item("open", in)
+	started := e.item("started", in)
+	awaiting := e.item("awaiting", in)
+	done := e.item("done", in)
+	cancelled := e.item("cancelled", in)
+	gone := e.item("deleted", in)
+	arch := e.item("archived", in)
+	e.setStatus(started.ID, "started")
+	e.setStatus(awaiting.ID, "awaiting_confirmation")
+	e.setStatus(done.ID, "done")
+	e.setStatus(cancelled.ID, "cancelled")
+	e.setStatus(arch.ID, "done")
+	e.exec(`UPDATE work_items SET archived_at = now() WHERE id = $1`, arch.ID)
+	require.Equal(t, 204, e.do("DELETE", "/api/items/"+gone.ID.String(), "", e.c).Code)
+	e.now = time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC) // Sprint 1 has ended
+
+	carry := func(from uuid.UUID, body string) *httptest.ResponseRecorder {
+		return e.do("POST", "/api/cycles/"+from.String()+"/carry-over", body, e.c)
+	}
+	foreign := e.cycleIn(e.project(e.c, "OTH", false), "Lain", "2026-12-15", "2026-12-28")
+	n := len(e.events(e.pid))
+	for name, body := range map[string]string{
+		"ended":   `{"to_cycle_id":"` + old.ID.String() + `"}`,
+		"foreign": `{"to_cycle_id":"` + foreign.ID.String() + `"}`,
+		"itself":  `{"to_cycle_id":"` + s1.ID.String() + `"}`,
+		"unknown": `{"to_cycle_id":"` + uuid.Must(uuid.NewV7()).String() + `"}`,
+		"missing": `{}`,
+	} {
+		rec := carry(s1.ID, body)
+		require.Equal(t, 422, rec.Code, name+": "+rec.Body.String())
+		assert.Equal(t, apiErr{"invalid_cycle_target", "Pilih siklus yang belum berakhir."}, errOf(t, rec), name)
+	}
+	assert.Len(t, e.events(e.pid), n, "refused carry-overs emit nothing")
+	require.Equal(t, 404, carry(uuid.Must(uuid.NewV7()), `{"to_cycle_id":"`+s2.ID.String()+`"}`).Code)
+
+	rec := carry(s1.ID, `{"to_cycle_id":"`+s2.ID.String()+`"}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{"moved":3}`, rec.Body.String())
+	moved := []items.DTO{open, started, awaiting}
+	for _, it := range moved {
+		assert.Equal(t, s2.ID, *e.cycleOf(it.ID), it.Title)
+		assert.Equal(t, it.Version+1, e.version(it.ID), it.Title)
+		r := e.lastScope(it.ID)
+		assert.Equal(t, scopeRow{CycleID: &s2.ID, Source: items.ScopeCarryOver}, r, it.Title)
+	}
+	for _, it := range []items.DTO{done, cancelled, gone, arch} {
+		assert.Equal(t, s1.ID, *e.cycleOf(it.ID), it.Title+" stays")
+	}
+	evs := e.events(e.pid)[n:]
+	upd := ofType(evs, events.ItemUpdated)
+	require.Len(t, upd, 3)
+	for i, ev := range upd {
+		assert.Equal(t, moved[i].ID, ev.EntityID)
+		var d items.DTO
+		require.NoError(t, json.Unmarshal(ev.Payload, &d))
+		assert.Equal(t, s2.ID, *d.CycleID)
+	}
+	assert.Empty(t, ofType(evs, events.ProjectResync))
+
+	// Nothing left to move: 0, no event.
+	n = len(e.events(e.pid))
+	rec = carry(s1.ID, `{"to_cycle_id":"`+s2.ID.String()+`"}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{"moved":0}`, rec.Body.String())
+	assert.Len(t, e.events(e.pid), n)
+
+	// Above 100 items: one project.resync.
+	s3 := e.cycleIn(e.pid, "Sprint 3", "2026-12-29", "2027-01-11")
+	for i := 0; i < 98; i++ {
+		e.item(fmt.Sprintf("t%d", i), map[string]any{"cycle_id": s2.ID})
+	}
+	n = len(e.events(e.pid))
+	rec = carry(s2.ID, `{"to_cycle_id":"`+s3.ID.String()+`"}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{"moved":101}`, rec.Body.String())
+	evs = e.events(e.pid)[n:]
+	assert.Empty(t, ofType(evs, events.ItemUpdated))
+	rs := ofType(evs, events.ProjectResync)
+	require.Len(t, rs, 1)
+	assert.JSONEq(t, `{"reason":"cycle_carry_over","items":101}`, string(rs[0].Payload))
+	assert.Equal(t, 101, e.count(`SELECT count(*) FROM work_items WHERE cycle_id = $1`, s3.ID))
+}
+
+func TestProgressSummary(t *testing.T) {
+	e := newEnv(t)
+	e.now = time.Date(2026, 12, 13, 3, 0, 0, 0, time.UTC)
+	s1 := e.cycleIn(e.pid, "Sprint 1", "2026-12-14", "2026-12-15")
+	s2 := e.cycleIn(e.pid, "Sprint 2", "2026-12-16", "2026-12-29")
+	a := e.item("A", map[string]any{"cycle_id": s1.ID, "estimate_points": 3})
+	b := e.item("B", map[string]any{"cycle_id": s1.ID, "estimate_points": 5})
+	c := e.item("C", map[string]any{"cycle_id": s1.ID, "estimate_points": 2})
+	d := e.item("D", map[string]any{"cycle_id": s2.ID, "estimate_points": 1})
+	e.backdate(time.Date(2026, 12, 14, 2, 0, 0, 0, time.UTC), a.ID, b.ID, c.ID)
+	e.backdate(time.Date(2026, 12, 16, 2, 0, 0, 0, time.UTC), d.ID)
+	e.statusRow(a.ID, "done", time.Date(2026, 12, 14, 5, 0, 0, 0, time.UTC))
+	e.statusRow(c.ID, "done", time.Date(2026, 12, 14, 5, 0, 0, 0, time.UTC))
+	e.statusRow(b.ID, "done", time.Date(2026, 12, 16, 5, 0, 0, 0, time.UTC)) // after Sprint 1 ended
+	e.setStatus(c.ID, "done")
+	e.exec(`UPDATE work_items SET archived_at = now() WHERE id = $1`, c.ID) // archived: still counted
+
+	// Modules: on-board tasks only (ruling F28).
+	mod := func(name string) uuid.UUID {
+		rec := e.do("POST", "/api/projects/"+e.pid.String()+"/modules", `{"name":"`+name+`"}`, e.c)
+		require.Equal(t, 201, rec.Code, rec.Body.String())
+		var m struct{ ID uuid.UUID }
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &m))
+		return m.ID
+	}
+	web, api := mod("Web"), mod("API")
+	inMod := func(title string, p int, category string) items.DTO {
+		it := e.item(title, map[string]any{"module_ids": []uuid.UUID{api}, "estimate_points": p})
+		e.setStatus(it.ID, category)
+		return it
+	}
+	inMod("m-done", 3, "done")
+	inMod("m-cancelled", 1, "cancelled")
+	inMod("m-open", 2, "started")
+	ma := inMod("m-archived", 4, "done")
+	e.exec(`UPDATE work_items SET archived_at = now() WHERE id = $1`, ma.ID)
+	md := inMod("m-deleted", 5, "unstarted")
+	require.Equal(t, 204, e.do("DELETE", "/api/items/"+md.ID.String(), "", e.c).Code)
+	e.item("m-unpointed", map[string]any{"module_ids": []uuid.UUID{api}}) // unstarted, no points
+
+	e.now = time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC)
+	rec := e.do("GET", "/api/projects/"+e.pid.String()+"/progress", "", e.c)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{
+		"cycles":[
+			{"cycle_id":"`+s1.ID.String()+`","metric":"points","scope":10,"remaining":5,"done":5},
+			{"cycle_id":"`+s2.ID.String()+`","metric":"points","scope":1,"remaining":1,"done":0}],
+		"modules":[
+			{"module_id":"`+api.String()+`","total":4,"done":1,"cancelled":1,"points_total":6,"points_done":3},
+			{"module_id":"`+web.String()+`","total":0,"done":0,"cancelled":0,"points_total":0,"points_done":0}]}`, rec.Body.String())
+
+	// Empty project; hidden project.
+	rec = e.do("GET", "/api/projects/"+e.project(e.c, "EMP", false).String()+"/progress", "", e.c)
+	require.Equal(t, 200, rec.Code)
+	assert.JSONEq(t, `{"cycles":[],"modules":[]}`, rec.Body.String())
+	priv := e.project(e.c, "PRV", true)
+	e.user("m@x.test", "Mira", "member")
+	rec = e.do("GET", "/api/projects/"+priv.String()+"/progress", "", e.login("m@x.test"))
+	require.Equal(t, 404, rec.Code)
+	assert.Equal(t, "project_not_found", errOf(t, rec).Code)
 }

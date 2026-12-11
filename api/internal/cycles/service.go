@@ -282,3 +282,171 @@ func strPtrEq(a, b *string) bool {
 	}
 	return *a == *b
 }
+
+// project.resync reasons of the cycle bulk operations (above
+// items.BulkThreshold items).
+const (
+	ResyncReasonCycleDeleted = "cycle_deleted"
+	ResyncReasonCarryOver    = "cycle_carry_over"
+)
+
+// Remove deletes a cycle under the project lock (ruling F29). Every item in
+// it — live, archived and soft-deleted — is locked in id order and detached
+// in the same tx: cycle_id NULL with a version bump, a scope row
+// cycle_delete each (cycle null; removed for a deleted item), and the
+// events of the items that are not deleted through a BulkEmitter
+// (item.updated each, nothing for an archived one, or one project.resync
+// above items.BulkThreshold). Then the row is deleted and cycle.deleted
+// {"id"} emitted. No activity row: the spec defines none for a cycle change.
+// Unknown cycle: ErrNotFound.
+func Remove(ctx context.Context, tx pgx.Tx, id uuid.UUID, actor uuid.UUID, cmid string) error {
+	q := dbq.New(tx)
+	cur, err := q.GetCycle(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	locked, err := q.LockCycleItems(ctx, &id)
+	if err != nil {
+		return fmt.Errorf("cycles: lock items: %w", err)
+	}
+	live, err := q.ListCycleLiveItems(ctx, &id)
+	if err != nil {
+		return fmt.Errorf("cycles: list items: %w", err)
+	}
+	rows := make([]items.Row, len(live))
+	for i, r := range live {
+		rows[i] = items.Row(r)
+	}
+	befores, err := items.LoadRows(ctx, q, cur.ProjectID, rows)
+	if err != nil {
+		return err
+	}
+	// Versions are bumped here, before the emitter sees a change (F18).
+	detached, err := q.DetachCycleItems(ctx, &id)
+	if err != nil {
+		return fmt.Errorf("cycles: detach items: %w", err)
+	}
+	if len(detached) != len(locked) {
+		return fmt.Errorf("cycles: delete %s: %d items locked, %d detached", id, len(locked), len(detached))
+	}
+	after := make(map[uuid.UUID]dbq.DetachCycleItemsRow, len(detached))
+	for _, d := range detached {
+		after[d.ID] = d
+	}
+	for _, l := range locked {
+		if err := items.RecordScope(ctx, tx, items.ScopeChange{
+			ProjectID: cur.ProjectID, ItemID: l.ID, EstimatePoints: l.EstimatePoints, Removed: l.DeletedAt.Valid,
+			ActorUserID: &actor, Source: items.ScopeCycleDelete,
+		}); err != nil {
+			return err
+		}
+	}
+	b := items.NewBulkEmitter(cur.ProjectID, len(befores))
+	for _, before := range befores {
+		d, ok := after[before.ID]
+		if !ok {
+			return fmt.Errorf("cycles: delete %s: item %s listed but not detached", id, before.ID)
+		}
+		next := before
+		next.CycleID, next.Version, next.UpdatedAt = nil, d.Version, d.UpdatedAt.Time
+		if err := b.Change(ctx, tx, &before, next, &actor, cmid); err != nil {
+			return err
+		}
+	}
+	if err := b.Finish(ctx, tx, &actor, cmid, ResyncReasonCycleDeleted); err != nil {
+		return err
+	}
+	if err := q.DeleteCycle(ctx, id); err != nil {
+		return fmt.Errorf("cycles: delete: %w", err)
+	}
+	payload, err := json.Marshal(map[string]uuid.UUID{"id": id})
+	if err != nil {
+		return err
+	}
+	_, err = events.Emit(ctx, tx, events.Event{
+		ProjectID: cur.ProjectID, Type: events.CycleDeleted, EntityID: id,
+		ClientMutationID: cmid, ActorUserID: &actor, Payload: payload,
+	})
+	return err
+}
+
+func errTarget() *httpx.Error {
+	return unprocessable("invalid_cycle_target", "Pilih siklus yang belum berakhir.")
+}
+
+// CarryOver moves the unfinished items of cycle id to cycle to, under the
+// project lock, and returns how many moved. The target must be another cycle
+// of the same project that has not ended on today (the WIB date), else 422
+// invalid_cycle_target. Moved: items of the cycle that are not deleted, not
+// archived and whose category is not done or cancelled (awaiting
+// confirmation moves: it is not finished). Each gets cycle_id = to with a
+// version bump, a carry_over scope row, and its event through a BulkEmitter
+// (one project.resync above items.BulkThreshold). Unknown cycle:
+// ErrNotFound.
+func CarryOver(ctx context.Context, tx pgx.Tx, id, to uuid.UUID, today time.Time, actor uuid.UUID, cmid string) (int, error) {
+	q := dbq.New(tx)
+	cur, err := q.GetCycle(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	if to == id {
+		return 0, errTarget()
+	}
+	open, err := items.CycleOpen(ctx, q, cur.ProjectID, to, today)
+	if err != nil {
+		return 0, err
+	}
+	if !open {
+		return 0, errTarget()
+	}
+	locked, err := q.LockCarryOverItems(ctx, &id)
+	if err != nil {
+		return 0, fmt.Errorf("cycles: lock carry-over items: %w", err)
+	}
+	if len(locked) == 0 {
+		return 0, nil
+	}
+	rows := make([]items.Row, len(locked))
+	ids := make([]uuid.UUID, len(locked))
+	for i, r := range locked {
+		rows[i], ids[i] = items.Row(r), r.ID
+	}
+	befores, err := items.LoadRows(ctx, q, cur.ProjectID, rows)
+	if err != nil {
+		return 0, err
+	}
+	moved, err := q.MoveItemsToCycle(ctx, dbq.MoveItemsToCycleParams{CycleID: to, Ids: ids})
+	if err != nil {
+		return 0, fmt.Errorf("cycles: carry over: %w", err)
+	}
+	if len(moved) != len(locked) {
+		return 0, fmt.Errorf("cycles: carry over %s: %d items locked, %d moved", id, len(locked), len(moved))
+	}
+	after := make(map[uuid.UUID]dbq.MoveItemsToCycleRow, len(moved))
+	for _, m := range moved {
+		after[m.ID] = m
+	}
+	b := items.NewBulkEmitter(cur.ProjectID, len(befores))
+	target := to
+	for _, before := range befores {
+		m := after[before.ID]
+		if err := items.RecordScope(ctx, tx, items.ScopeChange{
+			ProjectID: cur.ProjectID, ItemID: before.ID, CycleID: &target, EstimatePoints: before.EstimatePoints,
+			ActorUserID: &actor, Source: items.ScopeCarryOver,
+		}); err != nil {
+			return 0, err
+		}
+		next := before
+		next.CycleID, next.Version, next.UpdatedAt = &target, m.Version, m.UpdatedAt.Time
+		if err := b.Change(ctx, tx, &before, next, &actor, cmid); err != nil {
+			return 0, err
+		}
+	}
+	return len(befores), b.Finish(ctx, tx, &actor, cmid, ResyncReasonCarryOver)
+}

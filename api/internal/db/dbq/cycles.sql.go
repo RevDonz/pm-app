@@ -12,6 +12,50 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deleteCycle = `-- name: DeleteCycle :exec
+DELETE FROM cycles WHERE id = $1
+`
+
+// The caller detached every item first (work_items.cycle_id has no ON DELETE).
+func (q *Queries) DeleteCycle(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteCycle, id)
+	return err
+}
+
+const detachCycleItems = `-- name: DetachCycleItems :many
+UPDATE work_items SET cycle_id = NULL, version = version + 1, updated_at = now()
+WHERE cycle_id = $1
+RETURNING id, version, updated_at
+`
+
+type DetachCycleItemsRow struct {
+	ID        uuid.UUID          `json:"id"`
+	Version   int64              `json:"version"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+// Cycle delete: every item leaves the cycle with a version bump (the caller
+// writes a cycle_delete scope row per item and routes the events).
+func (q *Queries) DetachCycleItems(ctx context.Context, cycleID *uuid.UUID) ([]DetachCycleItemsRow, error) {
+	rows, err := q.db.Query(ctx, detachCycleItems, cycleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DetachCycleItemsRow
+	for rows.Next() {
+		var i DetachCycleItemsRow
+		if err := rows.Scan(&i.ID, &i.Version, &i.UpdatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getCycle = `-- name: GetCycle :one
 SELECT id, project_id, name, goal, start_date, end_date, version, created_at
 FROM cycles WHERE id = $1
@@ -144,6 +188,223 @@ func (q *Queries) InsertScopeHistory(ctx context.Context, arg InsertScopeHistory
 	return err
 }
 
+const listBurndownDeleted = `-- name: ListBurndownDeleted :many
+SELECT w.id, w.deleted_at
+FROM work_items w
+WHERE w.id IN (SELECT c.item_id FROM item_scope_history c WHERE c.cycle_id = ANY($1::uuid[]))
+  AND w.deleted_at IS NOT NULL
+`
+
+type ListBurndownDeletedRow struct {
+	ID        uuid.UUID          `json:"id"`
+	DeletedAt pgtype.Timestamptz `json:"deleted_at"`
+}
+
+// The soft-deleted candidates and when they were deleted.
+func (q *Queries) ListBurndownDeleted(ctx context.Context, cycleIds []uuid.UUID) ([]ListBurndownDeletedRow, error) {
+	rows, err := q.db.Query(ctx, listBurndownDeleted, cycleIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListBurndownDeletedRow
+	for rows.Next() {
+		var i ListBurndownDeletedRow
+		if err := rows.Scan(&i.ID, &i.DeletedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listBurndownScope = `-- name: ListBurndownScope :many
+
+SELECT h.id, h.item_id, h.cycle_id, h.estimate_points, h.removed, h.at
+FROM item_scope_history h
+WHERE h.item_id IN (SELECT c.item_id FROM item_scope_history c WHERE c.cycle_id = ANY($1::uuid[]))
+ORDER BY h.at, h.id
+`
+
+type ListBurndownScopeRow struct {
+	ID             uuid.UUID          `json:"id"`
+	ItemID         uuid.UUID          `json:"item_id"`
+	CycleID        *uuid.UUID         `json:"cycle_id"`
+	EstimatePoints *int16             `json:"estimate_points"`
+	Removed        bool               `json:"removed"`
+	At             pgtype.Timestamptz `json:"at"`
+}
+
+// Burndown and progress (spec §5.7). The candidates of a set of cycles are
+// the items with a scope row in one of them (item_scope_history_cycle_idx);
+// every row of those items is read, since the item may have left and come
+// back. The caller checked the project is visible to the user.
+func (q *Queries) ListBurndownScope(ctx context.Context, cycleIds []uuid.UUID) ([]ListBurndownScopeRow, error) {
+	rows, err := q.db.Query(ctx, listBurndownScope, cycleIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListBurndownScopeRow
+	for rows.Next() {
+		var i ListBurndownScopeRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ItemID,
+			&i.CycleID,
+			&i.EstimatePoints,
+			&i.Removed,
+			&i.At,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listBurndownStatus = `-- name: ListBurndownStatus :many
+SELECT s.id, s.item_id, s.to_category, s.at
+FROM item_status_history s
+WHERE s.item_id IN (SELECT c.item_id FROM item_scope_history c WHERE c.cycle_id = ANY($1::uuid[]))
+ORDER BY s.at, s.id
+`
+
+type ListBurndownStatusRow struct {
+	ID         uuid.UUID          `json:"id"`
+	ItemID     uuid.UUID          `json:"item_id"`
+	ToCategory string             `json:"to_category"`
+	At         pgtype.Timestamptz `json:"at"`
+}
+
+func (q *Queries) ListBurndownStatus(ctx context.Context, cycleIds []uuid.UUID) ([]ListBurndownStatusRow, error) {
+	rows, err := q.db.Query(ctx, listBurndownStatus, cycleIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListBurndownStatusRow
+	for rows.Next() {
+		var i ListBurndownStatusRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ItemID,
+			&i.ToCategory,
+			&i.At,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCycleLiveItems = `-- name: ListCycleLiveItems :many
+SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
+       status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
+       archived_at, unarchived_at, intake_state, intake_snoozed_until,
+       start_date, estimate_points, parent_id, cycle_id
+FROM work_items
+WHERE cycle_id = $1 AND deleted_at IS NULL
+ORDER BY id
+`
+
+type ListCycleLiveItemsRow struct {
+	ID                 uuid.UUID          `json:"id"`
+	ProjectID          uuid.UUID          `json:"project_id"`
+	Number             int32              `json:"number"`
+	Type               string             `json:"type"`
+	Title              string             `json:"title"`
+	HasDescription     bool               `json:"has_description"`
+	DescriptionRev     int32              `json:"description_rev"`
+	StatusID           uuid.UUID          `json:"status_id"`
+	Priority           string             `json:"priority"`
+	SortKey            string             `json:"sort_key"`
+	DueDate            pgtype.Date        `json:"due_date"`
+	CreatedBy          uuid.UUID          `json:"created_by"`
+	RequesterName      *string            `json:"requester_name"`
+	RequesterEmail     *string            `json:"requester_email"`
+	CompletionNote     *string            `json:"completion_note"`
+	BugSeverity        *string            `json:"bug_severity"`
+	BugAppVersion      *string            `json:"bug_app_version"`
+	BugEnvironment     *string            `json:"bug_environment"`
+	BugSteps           *string            `json:"bug_steps"`
+	Version            int64              `json:"version"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	ArchivedAt         pgtype.Timestamptz `json:"archived_at"`
+	UnarchivedAt       pgtype.Timestamptz `json:"unarchived_at"`
+	IntakeState        *string            `json:"intake_state"`
+	IntakeSnoozedUntil pgtype.Date        `json:"intake_snoozed_until"`
+	StartDate          pgtype.Date        `json:"start_date"`
+	EstimatePoints     *int16             `json:"estimate_points"`
+	ParentID           *uuid.UUID         `json:"parent_id"`
+	CycleID            *uuid.UUID         `json:"cycle_id"`
+}
+
+// The lean items.Row of the cycle's items that are not deleted (archived
+// included), already locked by LockCycleItems, for their events.
+func (q *Queries) ListCycleLiveItems(ctx context.Context, cycleID *uuid.UUID) ([]ListCycleLiveItemsRow, error) {
+	rows, err := q.db.Query(ctx, listCycleLiveItems, cycleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCycleLiveItemsRow
+	for rows.Next() {
+		var i ListCycleLiveItemsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Number,
+			&i.Type,
+			&i.Title,
+			&i.HasDescription,
+			&i.DescriptionRev,
+			&i.StatusID,
+			&i.Priority,
+			&i.SortKey,
+			&i.DueDate,
+			&i.CreatedBy,
+			&i.RequesterName,
+			&i.RequesterEmail,
+			&i.CompletionNote,
+			&i.BugSeverity,
+			&i.BugAppVersion,
+			&i.BugEnvironment,
+			&i.BugSteps,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ArchivedAt,
+			&i.UnarchivedAt,
+			&i.IntakeState,
+			&i.IntakeSnoozedUntil,
+			&i.StartDate,
+			&i.EstimatePoints,
+			&i.ParentID,
+			&i.CycleID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProjectCycles = `-- name: ListProjectCycles :many
 SELECT id, project_id, name, goal, start_date, end_date, version, created_at
 FROM cycles WHERE project_id = $1 ORDER BY start_date, id
@@ -180,6 +441,237 @@ func (q *Queries) ListProjectCycles(ctx context.Context, projectID uuid.UUID) ([
 			&i.Version,
 			&i.CreatedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockCarryOverItems = `-- name: LockCarryOverItems :many
+SELECT w.id, w.project_id, w.number, w.type, w.title, (w.description_text <> '')::boolean AS has_description, w.description_rev,
+       w.status_id, w.priority, w.sort_key, w.due_date, w.created_by, w.requester_name, w.requester_email, w.completion_note,
+       w.bug_severity, w.bug_app_version, w.bug_environment, w.bug_steps, w.version, w.created_at, w.updated_at,
+       w.archived_at, w.unarchived_at, w.intake_state, w.intake_snoozed_until,
+       w.start_date, w.estimate_points, w.parent_id, w.cycle_id
+FROM work_items w
+JOIN statuses s ON s.id = w.status_id
+WHERE w.cycle_id = $1 AND w.deleted_at IS NULL AND w.archived_at IS NULL
+  AND s.category NOT IN ('done', 'cancelled')
+ORDER BY w.id
+FOR UPDATE OF w
+`
+
+type LockCarryOverItemsRow struct {
+	ID                 uuid.UUID          `json:"id"`
+	ProjectID          uuid.UUID          `json:"project_id"`
+	Number             int32              `json:"number"`
+	Type               string             `json:"type"`
+	Title              string             `json:"title"`
+	HasDescription     bool               `json:"has_description"`
+	DescriptionRev     int32              `json:"description_rev"`
+	StatusID           uuid.UUID          `json:"status_id"`
+	Priority           string             `json:"priority"`
+	SortKey            string             `json:"sort_key"`
+	DueDate            pgtype.Date        `json:"due_date"`
+	CreatedBy          uuid.UUID          `json:"created_by"`
+	RequesterName      *string            `json:"requester_name"`
+	RequesterEmail     *string            `json:"requester_email"`
+	CompletionNote     *string            `json:"completion_note"`
+	BugSeverity        *string            `json:"bug_severity"`
+	BugAppVersion      *string            `json:"bug_app_version"`
+	BugEnvironment     *string            `json:"bug_environment"`
+	BugSteps           *string            `json:"bug_steps"`
+	Version            int64              `json:"version"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	ArchivedAt         pgtype.Timestamptz `json:"archived_at"`
+	UnarchivedAt       pgtype.Timestamptz `json:"unarchived_at"`
+	IntakeState        *string            `json:"intake_state"`
+	IntakeSnoozedUntil pgtype.Date        `json:"intake_snoozed_until"`
+	StartDate          pgtype.Date        `json:"start_date"`
+	EstimatePoints     *int16             `json:"estimate_points"`
+	ParentID           *uuid.UUID         `json:"parent_id"`
+	CycleID            *uuid.UUID         `json:"cycle_id"`
+}
+
+// Carry-over candidates: items of the cycle that are not deleted, not
+// archived (read-only, and the archive only holds closed work) and not in a
+// done or cancelled status, locked in id order. The lean items.Row columns.
+func (q *Queries) LockCarryOverItems(ctx context.Context, cycleID *uuid.UUID) ([]LockCarryOverItemsRow, error) {
+	rows, err := q.db.Query(ctx, lockCarryOverItems, cycleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LockCarryOverItemsRow
+	for rows.Next() {
+		var i LockCarryOverItemsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Number,
+			&i.Type,
+			&i.Title,
+			&i.HasDescription,
+			&i.DescriptionRev,
+			&i.StatusID,
+			&i.Priority,
+			&i.SortKey,
+			&i.DueDate,
+			&i.CreatedBy,
+			&i.RequesterName,
+			&i.RequesterEmail,
+			&i.CompletionNote,
+			&i.BugSeverity,
+			&i.BugAppVersion,
+			&i.BugEnvironment,
+			&i.BugSteps,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ArchivedAt,
+			&i.UnarchivedAt,
+			&i.IntakeState,
+			&i.IntakeSnoozedUntil,
+			&i.StartDate,
+			&i.EstimatePoints,
+			&i.ParentID,
+			&i.CycleID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockCycleItems = `-- name: LockCycleItems :many
+SELECT id, deleted_at, estimate_points FROM work_items
+WHERE cycle_id = $1
+ORDER BY id
+FOR UPDATE
+`
+
+type LockCycleItemsRow struct {
+	ID             uuid.UUID          `json:"id"`
+	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
+	EstimatePoints *int16             `json:"estimate_points"`
+}
+
+// Every item in the cycle, deleted and archived ones included (cycle delete
+// detaches them all), locked in id order (lock order: project, then items by
+// id). The caller holds the project lock.
+func (q *Queries) LockCycleItems(ctx context.Context, cycleID *uuid.UUID) ([]LockCycleItemsRow, error) {
+	rows, err := q.db.Query(ctx, lockCycleItems, cycleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LockCycleItemsRow
+	for rows.Next() {
+		var i LockCycleItemsRow
+		if err := rows.Scan(&i.ID, &i.DeletedAt, &i.EstimatePoints); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const moduleProgress = `-- name: ModuleProgress :many
+SELECT m.id AS module_id,
+       count(w.id)::int AS total,
+       (count(w.id) FILTER (WHERE s.category = 'done'))::int AS done,
+       (count(w.id) FILTER (WHERE s.category = 'cancelled'))::int AS cancelled,
+       COALESCE(sum(w.estimate_points), 0)::int AS points_total,
+       COALESCE(sum(w.estimate_points) FILTER (WHERE s.category = 'done'), 0)::int AS points_done
+FROM modules m
+LEFT JOIN work_item_modules wm ON wm.module_id = m.id
+LEFT JOIN work_items w ON w.id = wm.item_id
+     AND w.deleted_at IS NULL AND w.archived_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
+LEFT JOIN statuses s ON s.id = w.status_id
+WHERE m.project_id = $1
+GROUP BY m.id
+ORDER BY lower(m.name), m.id
+`
+
+type ModuleProgressRow struct {
+	ModuleID    uuid.UUID `json:"module_id"`
+	Total       int32     `json:"total"`
+	Done        int32     `json:"done"`
+	Cancelled   int32     `json:"cancelled"`
+	PointsTotal int32     `json:"points_total"`
+	PointsDone  int32     `json:"points_done"`
+}
+
+// Per module of the project, its tasks ON THE BOARD (ruling F28: soft-deleted,
+// archived and intake items are not counted) by category, and their points
+// (null as 0). Modules without tasks are listed with zeros.
+func (q *Queries) ModuleProgress(ctx context.Context, projectID uuid.UUID) ([]ModuleProgressRow, error) {
+	rows, err := q.db.Query(ctx, moduleProgress, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ModuleProgressRow
+	for rows.Next() {
+		var i ModuleProgressRow
+		if err := rows.Scan(
+			&i.ModuleID,
+			&i.Total,
+			&i.Done,
+			&i.Cancelled,
+			&i.PointsTotal,
+			&i.PointsDone,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const moveItemsToCycle = `-- name: MoveItemsToCycle :many
+UPDATE work_items SET cycle_id = $1::uuid, version = version + 1, updated_at = now()
+WHERE id = ANY($2::uuid[])
+RETURNING id, version, updated_at
+`
+
+type MoveItemsToCycleParams struct {
+	CycleID uuid.UUID   `json:"cycle_id"`
+	Ids     []uuid.UUID `json:"ids"`
+}
+
+type MoveItemsToCycleRow struct {
+	ID        uuid.UUID          `json:"id"`
+	Version   int64              `json:"version"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+// Carry-over: the locked items join the target cycle with a version bump.
+func (q *Queries) MoveItemsToCycle(ctx context.Context, arg MoveItemsToCycleParams) ([]MoveItemsToCycleRow, error) {
+	rows, err := q.db.Query(ctx, moveItemsToCycle, arg.CycleID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MoveItemsToCycleRow
+	for rows.Next() {
+		var i MoveItemsToCycleRow
+		if err := rows.Scan(&i.ID, &i.Version, &i.UpdatedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

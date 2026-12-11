@@ -17,8 +17,8 @@ import (
 // in for it). Later tasks append their columns here AND to every lean query
 // (GetItem, ListProjectItems, LockItemLean, ListChildrenForUpdate,
 // ListProjectIntake, ListDeclinedIntake, archive's ListArchivedItems and
-// LockArchivableInStatus, and workflow's ListItemsInStatusForUpdate), which
-// must select exactly
+// LockArchivableInStatus, workflow's ListItemsInStatusForUpdate, and cycles'
+// ListCycleLiveItems and LockCarryOverItems), which must select exactly
 // these columns in this order; the converters below are struct conversions, so a
 // mismatch is a compile error.
 type Row struct {
