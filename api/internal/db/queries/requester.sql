@@ -11,9 +11,10 @@ WHERE l.token_hash = $1
   AND w.requester_email = l.email;
 
 -- name: GetRequesterView :one
--- Only the fields the public requester page may show.
+-- Only the fields the public requester page may show (the status category,
+-- not the project's own status name).
 SELECT p.key AS project_key, w.number, w.title, w.completion_note,
-       s.name AS status_name, s.category AS status_category
+       s.category AS status_category
 FROM work_items w
 JOIN projects p ON p.id = w.project_id
 JOIN statuses s ON s.id = w.status_id

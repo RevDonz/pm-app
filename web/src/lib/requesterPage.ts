@@ -6,7 +6,6 @@ export interface PublicView {
   key: string;
   title: string;
   status_category: string;
-  status_name: string;
   note: string | null;
   confirmation: { id: string; status: string; expires_at: string } | null;
   thread: { kind: "member" | "requester"; author_name: string; body_text: string; created_at: string }[];

@@ -60,7 +60,6 @@ type View struct {
 	Key            string        `json:"key"`
 	Title          string        `json:"title"`
 	StatusCategory string        `json:"status_category"`
-	StatusName     string        `json:"status_name"`
 	Note           *string       `json:"note"`
 	Confirmation   *Confirmation `json:"confirmation"`
 	Thread         []ThreadEntry `json:"thread"`
@@ -168,7 +167,7 @@ func (s *Service) view(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) (V
 	}
 	v := View{
 		AppName: s.appName, Key: fmt.Sprintf("%s-%d", row.ProjectKey, row.Number), Title: row.Title,
-		StatusCategory: row.StatusCategory, StatusName: row.StatusName, Note: row.CompletionNote,
+		StatusCategory: row.StatusCategory, Note: row.CompletionNote,
 		Thread:   []ThreadEntry{},
 		CanReply: row.StatusCategory != catDone && row.StatusCategory != catCancelled,
 	}

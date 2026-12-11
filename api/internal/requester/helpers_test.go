@@ -227,7 +227,6 @@ type view struct {
 	Key            string  `json:"key"`
 	Title          string  `json:"title"`
 	StatusCategory string  `json:"status_category"`
-	StatusName     string  `json:"status_name"`
 	Note           *string `json:"note"`
 	Confirmation   *struct {
 		ID        uuid.UUID `json:"id"`

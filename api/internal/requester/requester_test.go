@@ -44,7 +44,7 @@ func TestRequesterGetBody(t *testing.T) {
 	assert.Equal(t, "pm-app", v.AppName)
 	assert.Equal(t, d.Key, v.Key)
 	assert.Equal(t, "Laporan bulanan", v.Title)
-	assert.Equal(t, "Menunggu Konfirmasi", v.StatusName)
+	assert.Equal(t, "awaiting_confirmation", v.StatusCategory)
 	require.NotNil(t, v.Note)
 	assert.Equal(t, "Sudah diperbaiki", *v.Note)
 	require.NotNil(t, v.Confirmation)
@@ -54,6 +54,15 @@ func TestRequesterGetBody(t *testing.T) {
 	assert.Empty(t, v.Thread)
 	assert.True(t, v.CanReply)
 	assert.Contains(t, e.get(raw).Body.String(), `"thread":[]`, "thread is an empty array, not null")
+
+	var keys map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(e.get(raw).Body.Bytes(), &keys))
+	got := make([]string, 0, len(keys))
+	for k := range keys {
+		got = append(got, k)
+	}
+	assert.ElementsMatch(t, []string{"app_name", "key", "title", "status_category", "note", "confirmation", "thread", "can_reply"}, got,
+		"no status_name: the page shows the category only")
 }
 
 func TestConfirmMovesToDone(t *testing.T) {
@@ -61,7 +70,6 @@ func TestConfirmMovesToDone(t *testing.T) {
 	d, raw, cid := e.awaiting("")
 	v := decodeView(t, e.post(raw, "confirm", map[string]any{"confirmation_id": cid}))
 	assert.Equal(t, "done", v.StatusCategory)
-	assert.Equal(t, "Done", v.StatusName)
 	require.NotNil(t, v.Confirmation)
 	assert.Equal(t, cid, v.Confirmation.ID)
 	assert.Equal(t, "confirmed", v.Confirmation.Status)
@@ -343,7 +351,7 @@ func TestViewExcludesDescriptionAndInternalComments(t *testing.T) {
 	for k := range keys {
 		got = append(got, k)
 	}
-	assert.ElementsMatch(t, []string{"app_name", "key", "title", "status_category", "status_name", "note", "confirmation", "thread", "can_reply"}, got)
+	assert.ElementsMatch(t, []string{"app_name", "key", "title", "status_category", "note", "confirmation", "thread", "can_reply"}, got)
 	assert.Contains(t, body, cid.String(), "the confirmation id is the only id exposed")
 
 	v := decodeView(t, rec)
@@ -435,7 +443,6 @@ func TestReplyClosedItem409(t *testing.T) {
 		assert.Equal(t, before, e.snapshot(d.ID))
 		v := decodeView(t, e.get(raw))
 		assert.Equal(t, "cancelled", v.StatusCategory)
-		assert.Equal(t, "Dibatalkan", v.StatusName)
 		assert.False(t, v.CanReply)
 		require.NotNil(t, v.Confirmation)
 		assert.Equal(t, "cancelled", v.Confirmation.Status)
