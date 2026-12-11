@@ -60,3 +60,29 @@ func TestOnlyMoveItemStatusWritesStatusID(t *testing.T) {
 		}
 	}
 }
+
+// CountAutoArchiveBlockedParents is LockAutoArchiveCandidates with its last
+// predicate inverted (the "skipped" count of auto-archive): the FROM and
+// WHERE of the two must stay the same text, but for NOT EXISTS → EXISTS.
+func TestAutoArchiveCountAndLockPredicatesInSync(t *testing.T) {
+	ws := regexp.MustCompile(`\s+`)
+	where := func(name string) string {
+		for _, s := range statements(t) {
+			if s[1] == name {
+				body := s[2]
+				from := strings.Index(body, "FROM work_items w")
+				require.GreaterOrEqual(t, from, 0, name)
+				body = body[from:]
+				if i := strings.Index(body, "ORDER BY"); i >= 0 {
+					body = body[:i]
+				}
+				return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(ws.ReplaceAllString(body, " ")), ";"))
+			}
+		}
+		t.Fatalf("no statement %s", name)
+		return ""
+	}
+	lock, count := where("LockAutoArchiveCandidates"), where("CountAutoArchiveBlockedParents")
+	require.Equal(t, 1, strings.Count(lock, "AND NOT EXISTS ("), lock)
+	assert.Equal(t, strings.Replace(lock, "AND NOT EXISTS (", "AND EXISTS (", 1), count)
+}
