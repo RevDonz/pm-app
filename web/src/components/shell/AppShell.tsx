@@ -36,6 +36,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <TooltipProvider>
       <div className="flex min-h-dvh" data-socket={socket}>
+        {/* First in the DOM (it is fixed, so the layout does not change): its buttons sit at the top of the desktop
+            screen and must come before the page in keyboard order, not after every card. */}
+        <SystemBar />
         <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 border-r border-border bg-surface md:block">
           <Sidebar />
         </aside>
@@ -59,7 +62,6 @@ export function AppShell({ children }: { children: ReactNode }) {
           <main className="min-w-0 flex-1 p-4 max-md:pb-[calc(1rem+var(--sysbar-h,0px))] md:p-6">{children}</main>
         </div>
 
-        <SystemBar />
         <Toasts />
 
         <Dialog open={drawer} onOpenChange={setDrawer} title="Menu" variant="drawer" hideTitle className="md:hidden">
