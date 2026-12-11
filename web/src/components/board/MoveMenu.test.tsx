@@ -53,17 +53,24 @@ test("MoveMenu: a press on the plain button opens the menu at once", () => {
   expect(onSelect).toHaveBeenCalledWith(STATUSES[1]);
 });
 
-test("MoveMenu: the focus reaching it keeps the focus on the real trigger; Enter opens", () => {
+test("MoveMenu: the focus alone swaps nothing; Enter on the focused plain button opens the menu", () => {
   render();
-  act(() => button().focus());
-  expect(document.activeElement).toBe(button());
-  expect(button().id).not.toBe("");
-  act(() => button().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+  const plain = button();
+  act(() => plain.focus());
+  expect(button()).toBe(plain); // same element: the focus never leaves the page
+  expect(document.activeElement).toBe(plain);
+  act(() => plain.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
   expect(items()).toHaveLength(2);
 });
 
-test("MoveMenu: Enter on the plain button (focus without a focus event) opens the menu", () => {
+test("MoveMenu: a click without a pointer (assistive technology, detail 0) opens the menu", () => {
   render();
-  act(() => button().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+  act(() => button().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 })));
   expect(items()).toHaveLength(2);
+});
+
+test("MoveMenu: a pointer click (detail 1) on the plain button does not open it by itself", () => {
+  render();
+  act(() => button().dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 })));
+  expect(items()).toHaveLength(0);
 });

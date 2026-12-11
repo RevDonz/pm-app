@@ -2,7 +2,7 @@
 
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { ArrowRightLeft } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { categoryEmoji } from "@/lib/board";
 import type { Item, Status } from "@/lib/types";
 import { cn } from "@/components/ui/cn";
@@ -25,12 +25,13 @@ export interface MoveMenuProps {
  * of the time to mount a card, and a board mounts a page of cards per column on
  * every filter change. Until the button is about to be used it is a plain
  * button that looks and reads the same (name, aria-haspopup, aria-expanded,
- * data-state); the pointer moving onto it or the focus reaching it swaps in the
- * real menu (focus kept), and a press or Enter/Space/ArrowDown on the plain
- * button opens it at once.
+ * data-state). The pointer moving onto it swaps in the real menu (closed); a
+ * press, Enter/Space/ArrowDown, or a click with no pointer (detail 0: a screen
+ * reader or another assistive technology activating it) opens it at once. The
+ * focus alone swaps nothing, so the focused element never leaves the page.
  */
 export function MoveMenu({ item, statuses, disabled, onSelect, className, revealOnHover = false }: MoveMenuProps) {
-  const [armed, setArmed] = useState<{ open: boolean; focus: boolean } | null>(null);
+  const [armed, setArmed] = useState<{ open: boolean } | null>(null);
   const classes = cn(
     "inline-flex size-11 items-center justify-center rounded-control text-muted transition-colors duration-150 ease-out",
     "hover:bg-bg hover:text-text disabled:opacity-50 md:size-9",
@@ -51,18 +52,20 @@ export function MoveMenu({ item, statuses, disabled, onSelect, className, reveal
         aria-expanded={false}
         data-state="closed"
         className={classes}
-        onPointerEnter={() => setArmed((a) => a ?? { open: false, focus: false })}
-        onFocus={() => setArmed((a) => a ?? { open: false, focus: true })}
+        onPointerEnter={() => setArmed((a) => a ?? { open: false })}
         onPointerDown={(e) => {
           // Like Radix's trigger: the primary button without Ctrl (a macOS right click) opens.
           if (e.button !== 0 || e.ctrlKey) return;
           e.preventDefault();
-          setArmed({ open: true, focus: false });
+          setArmed({ open: true });
         }}
         onKeyDown={(e) => {
           if (!["Enter", " ", "ArrowDown"].includes(e.key)) return;
           e.preventDefault();
-          setArmed({ open: true, focus: true });
+          setArmed({ open: true });
+        }}
+        onClick={(e) => {
+          if (e.detail === 0) setArmed({ open: true });
         }}
       >
         <ArrowRightLeft aria-hidden className="size-4" />
@@ -80,16 +83,10 @@ function ArmedMoveMenu({
   className,
   label,
   open,
-  focus,
-}: Omit<MoveMenuProps, "revealOnHover"> & { label: string; open: boolean; focus: boolean }) {
-  const trigger = useRef<HTMLButtonElement>(null);
-  // The plain button had the focus and left the document: give it to the real trigger.
-  useEffect(() => {
-    if (focus && !open && (document.activeElement === null || document.activeElement === document.body)) trigger.current?.focus();
-  }, [focus, open]);
+}: Omit<MoveMenuProps, "revealOnHover"> & { label: string; open: boolean }) {
   return (
     <Menu.Root defaultOpen={open}>
-      <Menu.Trigger ref={trigger} disabled={disabled} aria-label={label} className={className}>
+      <Menu.Trigger disabled={disabled} aria-label={label} className={className}>
         <ArrowRightLeft aria-hidden className="size-4" />
       </Menu.Trigger>
       <Menu.Portal>

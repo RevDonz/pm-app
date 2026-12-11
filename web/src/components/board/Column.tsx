@@ -201,6 +201,7 @@ export const Column = memo(function Column({
               <button
                 ref={more}
                 type="button"
+                aria-label={`Tampilkan ${Math.min(hidden, columnPage(status.category))} lainnya di ${status.name}`}
                 onClick={() => onShowMore(status.id)}
                 className="min-h-11 rounded-control border border-dashed border-border px-3 text-sm font-semibold text-muted hover:border-border-strong hover:text-text md:min-h-9"
               >

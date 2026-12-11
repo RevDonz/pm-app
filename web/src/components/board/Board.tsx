@@ -21,7 +21,7 @@ import {
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { categoryEmoji, columnPage, compareItems, fullIndex, isCappedCategory, sortedStatuses, visibleCards } from "@/lib/board";
+import { categoryEmoji, compareItems, fullIndex, isCappedCategory, sortedStatuses, visibleCards } from "@/lib/board";
 import { COLUMN_DROP_PREFIX, dropTarget, gapIndex, type DropTarget } from "@/lib/dnd";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Member, Project, Status } from "@/lib/types";
@@ -32,6 +32,7 @@ import { CardPreview } from "./Card";
 import { EmptyProject } from "./EmptyProject";
 import { Column } from "./Column";
 import { useNewTaskHotkey } from "./QuickAdd";
+import { useColumnPages } from "./useColumnPages";
 import { isTempItem } from "./useCreateItem";
 import { defaultInterceptor, useMoveItem, type DropInterceptor } from "./useMoveItem";
 
@@ -153,52 +154,19 @@ export function Board({
     return m;
   }, [items]);
 
-  // A column renders a page of cards (see visibleCards): Done/Dibatalkan their latest 50, open columns their
-  // first 25; "Tampilkan N lainnya" (or scrolling an open column to its end) adds a page. A filter change
-  // starts every column over at its first page, so ticking or clearing a filter mounts at most a page per column.
-  const [limits, setLimits] = useState<Record<string, number>>({});
-  const [limitsKey, setLimitsKey] = useState(filterKey);
-  let pageLimits = limits;
-  if (limitsKey !== filterKey) {
-    setLimitsKey(filterKey);
-    pageLimits = {};
-    setLimits(pageLimits);
-  }
+  // A column renders a page of cards (see visibleCards and useColumnPages): Done/Dibatalkan their latest 50,
+  // open columns their first OPEN_COLUMN_PAGE; "Tampilkan N lainnya" (or scrolling an open column to its end)
+  // adds a page. A filter change starts every column over at its first page.
+  const pages = useColumnPages(filterKey);
   const categoryOf = useMemo(() => new Map(ordered.map((s) => [s.id, s.category])), [ordered]);
-  const pageOf = useCallback((statusId: string) => columnPage(categoryOf.get(statusId) ?? "done"), [categoryOf]);
-  const showMore = useCallback(
-    (statusId: string) => setLimits((l) => ({ ...l, [statusId]: (l[statusId] ?? pageOf(statusId)) + pageOf(statusId) })),
-    [pageOf],
-  );
-  /** Keeps the card at `index` of an open column rendered (a card the user just put there). */
-  const reveal = useCallback(
-    (statusId: string, index: number) => {
-      const c = categoryOf.get(statusId);
-      if (!c || isCappedCategory(c)) return; // Done shows its latest cards, which a moved card is
-      setLimits((l) => (index < (l[statusId] ?? columnPage(c)) ? l : { ...l, [statusId]: index + 1 }));
-    },
-    [categoryOf],
-  );
-  // A quick add appends its card to the end of the column: keep it rendered, before and after the server answers.
-  const lastTemp = useMemo(() => {
-    const m = new Map<string, number>();
-    for (const [statusId, list] of byStatus) {
-      const i = list.findLastIndex((it) => isTempItem(it));
-      if (i >= 0) m.set(statusId, i);
-    }
-    return m;
-  }, [byStatus]);
-  let raised: Record<string, number> | null = null;
-  for (const [statusId, i] of lastTemp) {
-    const c = categoryOf.get(statusId);
-    if (c && !isCappedCategory(c) && i >= (pageLimits[statusId] ?? columnPage(c))) (raised ??= { ...pageLimits })[statusId] = i + 1;
-  }
-  if (raised) setLimits(raised); // kept after the server answers and the card is no longer a temp one
+  pages.pinTemps(byStatus, (statusId) => categoryOf.get(statusId));
+  const { showMore: addPage, limitOf, isPinned, pin } = pages;
+  const showMore = useCallback((statusId: string) => addPage(statusId, categoryOf.get(statusId) ?? "done"), [addPage, categoryOf]);
   const shownByStatus = useMemo(() => {
     const m = new Map<string, { shown: Item[]; hidden: number }>();
-    for (const s of ordered) m.set(s.id, visibleCards(byStatus.get(s.id) ?? [], s.category, limits[s.id] ?? columnPage(s.category)));
+    for (const s of ordered) m.set(s.id, visibleCards(byStatus.get(s.id) ?? [], s.category, limitOf(s.id, s.category), isPinned));
     return m;
-  }, [ordered, byStatus, limits]);
+  }, [ordered, byStatus, limitOf, isPinned]);
 
   // "Dibatalkan" starts collapsed.
   const [open, setOpen] = useState<Record<string, boolean>>({});
@@ -272,17 +240,13 @@ export function Board({
     setTimeout(() => document.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"] a`)?.focus({ preventScroll: false }), 60);
   }, []);
 
-  // "Pindahkan ke…" appends to the end of the column: keep the card rendered there.
-  const lengths = useRef(new Map<string, number>());
-  useEffect(() => {
-    lengths.current = new Map([...byStatus].map(([id, list]) => [id, list.length]));
-  }, [byStatus]);
+  // "Pindahkan ke…" appends to the end of the column: the card stays rendered there (pinned, not the cards before it).
   const moveTo = useCallback(
     (item: Item, status: Status) => {
-      if (item.status_id !== status.id) reveal(status.id, lengths.current.get(status.id) ?? 0);
+      if (item.status_id !== status.id) pin(item.id);
       void move(item.id, status.id, null);
     },
-    [move, reveal],
+    [move, pin],
   );
   const locked = resyncing;
   const resyncingRef = useRef(resyncing);
@@ -347,16 +311,19 @@ export function Board({
       focusCard(id);
       return;
     }
-    // A capped column: turn the index among the shown cards into one in the whole column. An open column
-    // shows its first cards, so the index is the same there; past the last shown card is right after it
-    // (not the far end of the column), and that card stays rendered.
+    // A capped column: turn the index among the shown cards into one in the whole column. While an open
+    // column shows just its first cards the index is the same in the whole column (past the last shown card
+    // is right after it, not the far end); with a pinned card further down it maps like Done's. A card dropped
+    // into an open column that has more cards stays rendered there (pinned).
     const without = (ids: string[]) => ids.filter((x) => x !== id);
     const whole = without((byStatus.get(t.statusId) ?? []).filter((i) => !isTempItem(i)).map((i) => i.id));
     let index: number | null = t.index;
     const target = ordered.find((s) => s.id === t.statusId);
     if ((shownByStatus.get(t.statusId)?.hidden ?? 0) > 0) {
-      if (target && !isCappedCategory(target.category)) reveal(t.statusId, t.index);
-      else index = fullIndex(without(columns.get(t.statusId) ?? []), whole, t.index);
+      const shownWithout = without(columns.get(t.statusId) ?? []);
+      const prefix = target && !isCappedCategory(target.category) && shownWithout.every((x, i) => whole[i] === x);
+      if (target && !isCappedCategory(target.category)) pin(id);
+      if (!prefix) index = fullIndex(shownWithout, whole, t.index);
     }
     // While a filter hides cards, `whole` is the visible column: the key goes between the visible neighbours.
     void move(id, t.statusId, index, filtered ? whole : undefined).then(() => focusCard(id));
