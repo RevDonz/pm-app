@@ -42,10 +42,11 @@ type InsertInput struct {
 
 // Insert creates an item. The caller's tx must have started with
 // projects.RequireWrite (the project row lock serialises number allocation and
-// sort keys). It allocates the number, applies defaults, adds the creator and
-// assignees as followers, logs activity and emits item.created. Input values
-// are assumed validated by the caller, except that the requester email is
-// normalized and a default status, priority, type and sort key are filled in.
+// sort keys). It allocates the number, applies defaults, records the initial
+// status in item_status_history, adds the creator and assignees as followers,
+// logs activity and emits item.created. Input values are assumed validated by
+// the caller, except that the requester email is normalized and a default
+// status, priority, type and sort key are filled in.
 func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 	q := dbq.New(tx)
 	email, err := NormalizeRequesterEmail(in.RequesterEmail)
@@ -108,6 +109,15 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 	}); err != nil {
 		return DTO{}, fmt.Errorf("items: insert: %w", err)
 	}
+	source := SourceCreate
+	if in.Imported {
+		source = SourceImport
+	}
+	if err := RecordStatus(ctx, tx, StatusChange{
+		ProjectID: in.ProjectID, ItemID: id, To: *statusID, ActorUserID: &in.CreatedBy, Source: source,
+	}); err != nil {
+		return DTO{}, err
+	}
 	assignees := uniqueIDs(in.AssigneeIDs)
 	for _, uid := range assignees {
 		if err := q.InsertItemAssignee(ctx, dbq.InsertItemAssigneeParams{ItemID: id, UserID: uid}); err != nil {
@@ -139,10 +149,18 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 		return DTO{}, err
 	}
 	kind := "created"
+	var data any
 	if in.Imported {
 		kind = "imported"
+	} else {
+		// The initial status, in the shape of status_changed's from/to.
+		st, err := q.GetStatus(ctx, *statusID)
+		if err != nil {
+			return DTO{}, fmt.Errorf("items: initial status: %w", err)
+		}
+		data = map[string]any{"status": map[string]any{"id": st.ID, "name": st.Name, "category": st.Category}}
 	}
-	if err := logActivity(ctx, tx, in.ProjectID, &id, &in.CreatedBy, label, kind, nil, !in.Imported); err != nil {
+	if err := logActivity(ctx, tx, in.ProjectID, &id, &in.CreatedBy, label, kind, data, !in.Imported); err != nil {
 		return DTO{}, err
 	}
 	return item, nil

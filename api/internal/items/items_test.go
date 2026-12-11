@@ -961,3 +961,116 @@ func TestInsertDoesNotDropManyIDs(t *testing.T) {
 	}))
 	assert.Len(t, it.AssigneeIDs, 101)
 }
+
+type statusHistoryRow struct {
+	ProjectID  uuid.UUID
+	From       *uuid.UUID
+	To         uuid.UUID
+	ToName     string
+	ToCategory string
+	Actor      *uuid.UUID
+	Source     string
+	At         time.Time
+}
+
+func (e *env) statusHistory(itemID uuid.UUID) []statusHistoryRow {
+	e.t.Helper()
+	rows, err := e.pool.Query(context.Background(), `
+		SELECT project_id, from_status_id, to_status_id, to_status_name, to_category, actor_user_id, source, at
+		FROM item_status_history WHERE item_id = $1 ORDER BY at, id`, itemID)
+	require.NoError(e.t, err)
+	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (statusHistoryRow, error) {
+		var h statusHistoryRow
+		err := r.Scan(&h.ProjectID, &h.From, &h.To, &h.ToName, &h.ToCategory, &h.Actor, &h.Source, &h.At)
+		return h, err
+	})
+	require.NoError(e.t, err)
+	return out
+}
+
+func TestInsertWritesStatusHistory(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	adminID := e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+
+	it := e.mustCreate(c, p, `{"title":"x"}`)
+	h := e.statusHistory(it.ID)
+	require.Len(t, h, 1)
+	assert.Equal(t, p.ID, h[0].ProjectID)
+	assert.Nil(t, h[0].From)
+	assert.Equal(t, e.statusID(p, "unstarted"), h[0].To)
+	assert.Equal(t, "To Do", h[0].ToName)
+	assert.Equal(t, "unstarted", h[0].ToCategory)
+	assert.Equal(t, "create", h[0].Source)
+	require.NotNil(t, h[0].Actor)
+	assert.Equal(t, adminID, *h[0].Actor)
+	var createdAt time.Time
+	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT created_at FROM work_items WHERE id=$1`, it.ID).Scan(&createdAt))
+	assert.True(t, createdAt.Equal(h[0].At), "same transaction time as the item")
+
+	// A rolled-back insert leaves no history row.
+	before := e.count(`SELECT count(*) FROM item_status_history`)
+	_ = db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := items.Insert(ctx, tx, items.InsertInput{ProjectID: p.ID, Title: "batal", CreatedBy: adminID}); err != nil {
+			return err
+		}
+		return assert.AnError
+	})
+	assert.Equal(t, before, e.count(`SELECT count(*) FROM item_status_history`))
+}
+
+func TestCreatedActivityCarriesInitialStatus(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+
+	it := e.mustCreate(c, p, `{"title":"x"}`)
+	_, det := e.get(c, it.ID)
+	require.Len(t, det.Activity, 1)
+	assert.Equal(t, "created", det.Activity[0].Kind)
+	want := fmt.Sprintf(`{"status":{"id":%q,"name":"To Do","category":"unstarted"}}`, e.statusID(p, "unstarted"))
+	assert.JSONEq(t, want, string(det.Activity[0].Data))
+
+	// The activity.created event carries the same data.
+	var ev *events.Event
+	for _, x := range eventsOfType(e.events(p), events.ActivityCreated) {
+		ev = &x
+	}
+	require.NotNil(t, ev)
+	var row items.Activity
+	require.NoError(t, json.Unmarshal(ev.Payload, &row))
+	assert.Equal(t, "created", row.Kind)
+	assert.JSONEq(t, want, string(row.Data))
+}
+
+func TestImportedInsertWritesImportHistory(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	adminID := e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	done := e.statusID(p, "done")
+	var it items.DTO
+	require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		it, err = items.Insert(ctx, tx, items.InsertInput{
+			ProjectID: p.ID, Title: "Impor", StatusID: &done, CreatedBy: adminID, Imported: true, SkipEvent: true,
+		})
+		return err
+	}))
+	h := e.statusHistory(it.ID)
+	require.Len(t, h, 1)
+	assert.Nil(t, h[0].From)
+	assert.Equal(t, done, h[0].To)
+	assert.Equal(t, "Done", h[0].ToName)
+	assert.Equal(t, "done", h[0].ToCategory)
+	assert.Equal(t, "import", h[0].Source)
+	require.NotNil(t, h[0].Actor)
+	assert.Equal(t, adminID, *h[0].Actor)
+
+	_, det := e.get(c, it.ID)
+	require.Len(t, det.Activity, 1)
+	assert.Equal(t, "imported", det.Activity[0].Kind)
+	assert.Contains(t, []string{"", "null"}, string(det.Activity[0].Data), "imported keeps data null")
+}
