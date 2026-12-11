@@ -223,3 +223,22 @@ func TestNewDiskStoreRequiresUsableRoot(t *testing.T) {
 	_, err = storage.NewDiskStore(ok)
 	assert.NoError(t, err, "reopening an existing store")
 }
+
+// AppSec L3: blobs are 0600 and the store's directories 0700. The api
+// (uid 65532) owns the volume, and backup.sh tars it as 65532 too, so
+// nobody else needs to read it.
+func TestDiskStorePrivateModes(t *testing.T) {
+	st, dir := newStore(t)
+	key := mustKey(t)
+	_, _, err := st.Put(context.Background(), key, bytes.NewReader([]byte("rahasia")))
+	require.NoError(t, err)
+	mode := func(p string) os.FileMode {
+		fi, err := os.Stat(p)
+		require.NoError(t, err)
+		return fi.Mode().Perm()
+	}
+	assert.Equal(t, os.FileMode(0o700), mode(filepath.Join(dir, "tmp")))
+	assert.Equal(t, os.FileMode(0o700), mode(filepath.Join(dir, "attachments")))
+	assert.Equal(t, os.FileMode(0o700), mode(filepath.Join(dir, "attachments", key[:2])))
+	assert.Equal(t, os.FileMode(0o600), mode(filepath.Join(dir, "attachments", key[:2], key)))
+}
