@@ -460,11 +460,23 @@ function IntakeScreen() {
         })}
       </div>
 
+      {/* An empty tab has nothing to filter (a filter set elsewhere still shows, so it can be cleared). */}
       {loaded &&
+        (rows.length > 0 || filterActive) &&
         (narrow ? (
-          <PhoneFilterBar spec={spec} onChange={setFilter} members={state.members} labels={state.labels} meId={me.id} shown={shown.length} />
+          <PhoneFilterBar spec={spec} onChange={setFilter} members={state.members} labels={state.labels} meId={me.id} shown={shown.length} noun="permintaan" />
         ) : (
-          <FilterBar spec={spec} onChange={setFilter} members={state.members} labels={state.labels} meId={me.id} shown={shown.length} total={rows.length} />
+          <FilterBar
+            spec={spec}
+            onChange={setFilter}
+            members={state.members}
+            labels={state.labels}
+            meId={me.id}
+            shown={shown.length}
+            // Ditolak pages 50 at a time: while more pages wait, the total is not known.
+            total={tab === "declined" && declined.hasNextPage ? null : rows.length}
+            noun="permintaan"
+          />
         ))}
 
       <div className={cn(wide && "grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_minmax(28rem,1.15fr)] gap-4")}>
@@ -479,12 +491,13 @@ function IntakeScreen() {
         </div>
         {wide && (
           <div className="min-h-0 min-w-0">
-            {panel ?? (
+            {panel ??
+              (shown.length > 0 && (
               <div className="flex h-full min-h-48 flex-col items-center justify-center gap-2 rounded-card border border-dashed border-border px-6 text-center text-sm text-muted">
                 <Inbox aria-hidden className="size-6" />
                 Pilih permintaan untuk melihat detail dan menyaringnya.
               </div>
-            )}
+              ))}
           </div>
         )}
       </div>

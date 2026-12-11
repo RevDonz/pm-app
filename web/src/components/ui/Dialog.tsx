@@ -50,7 +50,7 @@ export function Dialog({
   return (
     <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
       <RadixDialog.Portal>
-        <RadixDialog.Overlay className="fixed inset-0 z-40 bg-overlay transition-opacity duration-200 ease-out" />
+        <RadixDialog.Overlay className="fixed inset-0 z-50 bg-overlay transition-opacity duration-200 ease-out" />
         <RadixDialog.Content
           onEscapeKeyDown={onEscapeKeyDown}
           onCloseAutoFocus={onCloseAutoFocus}

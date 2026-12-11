@@ -57,6 +57,19 @@ function render(spec: FilterSpecV1, shown: number, onChange: (u: FilterUpdate) =
 const status = () => host.querySelector('[role="status"]')!.textContent;
 const search = () => host.querySelector<HTMLInputElement>('input[aria-label="Cari task"]')!;
 
+// --- T31 fix round 1: the Intake page names its rows "permintaan".
+test("FilterBar: noun names the rows in the count and the labels; an unknown total leaves out 'dari'", () => {
+  const draw = (total: number | null) =>
+    act(() => root.render(<FilterBar spec={EMPTY_FILTER} onChange={() => {}} members={[]} labels={LABELS} meId="me-id" shown={4} total={total} noun="permintaan" />));
+  draw(9);
+  expect(host.textContent).toContain("Menampilkan 4 dari 9 permintaan");
+  expect(host.querySelector('[role="search"]')?.getAttribute("aria-label")).toBe("Filter permintaan");
+  expect(host.querySelector('input[aria-label="Cari permintaan"]')).not.toBeNull();
+  draw(null);
+  expect(host.textContent).toContain("Menampilkan 4 permintaan");
+  expect(host.textContent).not.toContain("dari");
+});
+
 test("FilterBar: the count is shown at once and read out 500 ms after the filter settles, not on load", () => {
   render(EMPTY_FILTER, 340);
   expect(host.textContent).toContain("Menampilkan 340 dari 340 task");
