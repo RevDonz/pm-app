@@ -7,7 +7,9 @@ import { compareInstant } from "@/lib/instant";
 import { compareItems, formatDueDate, PRIORITY_LABEL, PRIORITY_RANK, sortedStatuses, TYPE_LABEL } from "@/lib/board";
 import type { CardMeta } from "@/lib/subtasks";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
-import type { Item, Member, Project, Status } from "@/lib/types";
+import type { Item, Member, Module, Project, Status } from "@/lib/types";
+import { useModuleColumn } from "@/lib/modules";
+import { ModuleChips, ModuleColumnToggle } from "@/components/modules/ModuleChips";
 import { AssigneeAvatars } from "@/components/board/Card";
 import { QuickAdd, useNewTaskHotkey } from "@/components/board/QuickAdd";
 import { AttachmentsChip, BlockedChip, DueChip, ParentLine, PointsChip, SubtasksChip } from "@/components/board/MetaChips";
@@ -71,8 +73,8 @@ export interface ListViewProps {
   hrefFor: (item: Item) => string;
   /** Opens a row on a plain click instead of following `href` (see Card's onOpen). */
   onOpen?: (item: Item) => void;
-  /** `cycleId`: the `cycle` prop's id, sent by the quick add on a cycle's page. */
-  onQuickAdd: (text: string, statusId: string | null, cycleId?: string) => Promise<string | null>;
+  /** `cycleId` / `moduleId`: the `cycle` / `module` prop's id, sent by the quick add on that page. */
+  onQuickAdd: (text: string, statusId: string | null, cycleId?: string, moduleId?: string) => Promise<string | null>;
   quickAddDisabled: boolean;
   /** An archived project: no quick add, no first-task button, no moves. */
   readOnly?: boolean;
@@ -92,6 +94,10 @@ export interface ListViewProps {
   // --- T32: a cycle's task list (spec §5.7): the quick add fills cycle_id; an ended cycle takes no new task (F31).
   cycle?: { id: string; name: string; open: boolean };
   // --- end T32
+  // --- T33: a module's task list (spec §5.8): the quick add fills module_ids. `modules` (fase2): the optional "Modul" column.
+  module?: { id: string; name: string };
+  modules?: ReadonlyMap<string, Module>;
+  // --- end T33
 }
 
 /** "Urutkan" select plus the direction toggle: on the phone above the cards, on desktop in the filter toolbar. */
@@ -197,6 +203,8 @@ export function ListView({
   createdNotice,
   meta,
   cycle,
+  module,
+  modules,
 }: ListViewProps) {
   const { move, pending, error, clearError } = useMoveItem(project, sync, dropInterceptor);
   const narrow = useMediaQuery("(max-width: 767px)");
@@ -207,6 +215,11 @@ export function ListView({
   const target = ordered.find((s) => s.category === "unstarted") ?? null;
   const input = useRef<HTMLInputElement | null>(null);
   useNewTaskHotkey(() => input.current);
+  // --- T33: the "Modul" column, a per-device choice offered once the project has a module.
+  const [moduleCol, setModuleCol] = useModuleColumn();
+  const moduleToggle = modules && modules.size > 0 && items.size > 0 ? <ModuleColumnToggle on={moduleCol} onChange={setModuleCol} /> : null;
+  const showModules = !!moduleToggle && moduleCol;
+  // --- end T33
 
   const rows = useMemo(() => {
     const list = [...items.values()];
@@ -246,22 +259,31 @@ export function ListView({
 
   return (
     <div className="flex flex-col gap-3">
-      {!readOnly && (!cycle || cycle.open) && (
-        <div className="max-w-xl" data-quick-add-host="">
-          <QuickAdd
-            label="Tambah task"
-            members={members}
-            disabled={quickAddDisabled}
-            inputRef={input}
-            onSubmit={(text) => onQuickAdd(text, target?.id ?? null, cycle?.id)}
-          />
-          {target && (
-            <p className="mt-1 text-xs text-muted">
-              Masuk ke {target.name}
-              {cycle && ` · ${cycle.name}`}. Token: !bug !fitur @nama #tinggi req:email
-            </p>
+      {/* T33: the quick add shares its row with the desktop "Kolom Modul" toggle. */}
+      {((!readOnly && (!cycle || cycle.open)) || (moduleToggle && !narrow)) && (
+        <div className="flex items-start justify-between gap-3">
+          {!readOnly && (!cycle || cycle.open) ? (
+            <div className="min-w-0 max-w-xl flex-1" data-quick-add-host="">
+              <QuickAdd
+                label="Tambah task"
+                members={members}
+                disabled={quickAddDisabled}
+                inputRef={input}
+                onSubmit={(text) => onQuickAdd(text, target?.id ?? null, cycle?.id, module?.id)}
+              />
+              {target && (
+                <p className="mt-1 text-xs text-muted">
+                  Masuk ke {target.name}
+                  {cycle && ` · ${cycle.name}`}
+                  {module && ` · ${module.name}`}. Token: !bug !fitur @nama #tinggi req:email
+                </p>
+              )}
+              {createdNotice && <div className="mt-2">{createdNotice}</div>}
+            </div>
+          ) : (
+            <span />
           )}
-          {createdNotice && <div className="mt-2">{createdNotice}</div>}
+          {!narrow && moduleToggle}
         </div>
       )}
 
@@ -283,7 +305,10 @@ export function ListView({
         filtered ? noMatches : <EmptyProject onAdd={() => input.current?.focus()} readOnly={readOnly} />
       ) : narrow ? (
         <>
-        <ListSortControl sort={sort} onSortChange={onSortChange} />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <ListSortControl sort={sort} onSortChange={onSortChange} />
+          {moduleToggle}
+        </div>
         <ul aria-label="Daftar task" className="flex flex-col gap-2">
           {shown.map((it) => {
             const temp = isTempItem(it);
@@ -313,6 +338,7 @@ export function ListView({
                   </Link>
                 )}
                 {m?.parentKey && <ParentLine parentKey={m.parentKey} />}
+                {showModules && !!it.module_ids?.length && <ModuleChips ids={it.module_ids} modules={modules!} />}
                 <span className="flex flex-wrap items-center gap-1 text-xs text-muted">
                   <span className="mr-1 whitespace-nowrap font-semibold">{it.key}</span>
                   <PointsChip points={it.estimate_points} />
@@ -340,7 +366,7 @@ export function ListView({
         </>
       ) : (
         <div className="relative overflow-x-auto rounded-card border border-border bg-surface">
-          <table className="w-full min-w-[44rem] border-collapse text-left text-base">
+          <table className={cn("w-full border-collapse text-left text-base", showModules ? "min-w-[52rem]" : "min-w-[44rem]")}>
             <caption className="sr-only">Daftar task</caption>
             <thead>
               <tr className="border-b border-border">
@@ -365,6 +391,11 @@ export function ListView({
                     </th>
                   );
                 })}
+                {showModules && (
+                  <th scope="col" className="px-3 py-1 text-xs font-semibold uppercase tracking-wide text-muted">
+                    Modul
+                  </th>
+                )}
                 <th scope="col" className="px-3 py-1">
                   <span className="sr-only">Aksi</span>
                 </th>
@@ -410,6 +441,11 @@ export function ListView({
                       <AssigneeAvatars ids={it.assignee_ids} members={memberMap} />
                     </td>
                     <td className="whitespace-nowrap px-3 py-2">{formatDueDate(it.due_date) || <span className="text-muted">–</span>}</td>
+                    {showModules && (
+                      <td className="px-3 py-2">
+                        <ModuleChips ids={it.module_ids} modules={modules!} />
+                      </td>
+                    )}
                     <td className="px-1 py-1">
                       {!temp && (
                         <MoveMenu

@@ -372,6 +372,7 @@ function ProjectScreen() {
               noMatches={noMatches}
               createdNotice={createdNotice?.node}
               meta={meta}
+              modules={state.fase2 ? state.modules : undefined}
             />
           ) : (
             <Board

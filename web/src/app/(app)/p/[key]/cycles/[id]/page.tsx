@@ -226,6 +226,7 @@ function CycleScreen() {
           noMatches={<p className="rounded-card border border-dashed border-border px-4 py-6 text-center text-base text-muted">Belum ada task di siklus ini.</p>}
           meta={meta}
           cycle={{ id: cycle.id, name: cycle.name, open: cs !== "ended" }}
+          modules={state.modules}
         />
       </section>
 
