@@ -213,6 +213,7 @@ type WorkItem struct {
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 	DeletedAt       pgtype.Timestamptz `json:"deleted_at"`
+	DescriptionRev  int32              `json:"description_rev"`
 }
 
 type WorkItemAssignee struct {

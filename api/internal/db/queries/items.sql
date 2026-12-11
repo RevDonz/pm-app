@@ -11,6 +11,9 @@ SELECT * FROM work_items WHERE id = $1 AND deleted_at IS NULL;
 -- name: ListProjectItems :many
 SELECT * FROM work_items WHERE project_id = $1 AND deleted_at IS NULL ORDER BY sort_key, id;
 
+-- name: GetItemDescription :one
+SELECT description FROM work_items WHERE id = $1;
+
 -- name: GetProjectKey :one
 SELECT key FROM projects WHERE id = $1;
 
@@ -26,8 +29,12 @@ INSERT INTO work_items (id, project_id, number, type, title, description, descri
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14);
 
 -- name: UpdateItemFields :exec
+-- The only description writer after insert. description_rev is bumped here,
+-- in SQL, whenever the stored doc changes (the right-hand description is the
+-- old value), so no caller can forget it.
 UPDATE work_items SET
     title = $2, type = $3, priority = $4, due_date = $5,
+    description_rev = description_rev + (description IS DISTINCT FROM $6)::int,
     description = $6, description_text = $7,
     requester_name = $8, requester_email = $9,
     bug_severity = $10, bug_app_version = $11, bug_environment = $12, bug_steps = $13,
