@@ -99,7 +99,7 @@ test("lightbox arrows and Unduh", async ({ a, project }) => {
   await attach(a.request, it, "belakang.png", PHOTO);
   await openItem(a, project, it.key);
 
-  await section(a).getByRole("button", { name: "depan.png" }).click();
+  await section(a).getByRole("button", { name: "depan.png", exact: true }).click();
   const lb = lightbox(a);
   await expect(lb).toBeVisible();
   await expect(lb.getByRole("img", { name: "depan.png" })).toBeVisible();
@@ -170,7 +170,7 @@ test("390px: 'Tambah lampiran' is 44 px and the lightbox is full screen", async 
     expect(await input.getAttribute("capture")).toBeNull();
     expect(await input.getAttribute("accept")).toBeNull();
 
-    await section(p).getByRole("button", { name: "struk-1.png" }).click();
+    await section(p).getByRole("button", { name: "struk-1.png", exact: true }).click();
     const lb = lightbox(p);
     await expect(lb.getByRole("img", { name: "struk-1.png" })).toBeVisible();
     const box = (await lb.boundingBox())!;
