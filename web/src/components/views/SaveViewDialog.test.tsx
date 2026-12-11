@@ -1,0 +1,88 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { ApiError } from "@/lib/api";
+import { SaveViewDialog, type SaveViewDialogProps } from "./SaveViewDialog";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let host: HTMLDivElement;
+let root: Root;
+beforeEach(() => {
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+function render(over: Partial<SaveViewDialogProps> = {}) {
+  const props: SaveViewDialogProps = {
+    open: true,
+    onOpenChange: vi.fn(),
+    mode: "create",
+    canShare: true,
+    sharedFull: false,
+    personalFull: false,
+    onSubmit: vi.fn(async () => {}),
+    ...over,
+  };
+  act(() => root.render(<SaveViewDialog {...props} />));
+  return props;
+}
+const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
+const nameInput = () => dialog().querySelector<HTMLInputElement>("input:not([role=switch])")!;
+const sw = () => dialog().querySelector<HTMLInputElement>('input[role="switch"]')!;
+const saveButton = () => [...dialog().querySelectorAll("button")].find((b) => b.textContent === "Simpan")!;
+function type(v: string) {
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(nameInput(), v);
+    nameInput().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+async function submit() {
+  await act(async () => {
+    saveButton().click();
+    await Promise.resolve();
+  });
+}
+
+test("SaveViewDialog: Nama, the shared switch off by default, Simpan sends the trimmed name and the scope", async () => {
+  const props = render();
+  expect(dialog().textContent).toContain("Simpan tampilan");
+  expect(dialog().textContent).toContain("Bagikan ke semua anggota proyek");
+  expect(sw().checked).toBe(false);
+  type("  Bug saya  ");
+  act(() => sw().click());
+  await submit();
+  expect(props.onSubmit).toHaveBeenCalledWith("Bug saya", true);
+  expect(props.onOpenChange).toHaveBeenCalledWith(false);
+});
+
+test("SaveViewDialog: a blank or too long name is refused before any request", async () => {
+  const props = render();
+  type("   ");
+  await submit();
+  expect(dialog().textContent).toContain("Nama tampilan 1–60 karakter.");
+  type("x".repeat(61));
+  await submit();
+  expect(props.onSubmit).not.toHaveBeenCalled();
+});
+
+test("SaveViewDialog: the api's message is shown (name taken, too many, archived project)", async () => {
+  render({ onSubmit: vi.fn(async () => Promise.reject(new ApiError(409, "view_name_taken", "Nama tampilan sudah dipakai."))) });
+  type("Bug saya");
+  await submit();
+  expect(dialog().querySelector('[role="alert"]')?.textContent).toBe("Nama tampilan sudah dipakai.");
+});
+
+test("SaveViewDialog: in an archived project only a personal view can be saved; at 50 views the scope is full", () => {
+  render({ canShare: false, personalFull: true, dropped: 2 });
+  expect(sw().disabled).toBe(true);
+  expect(dialog().textContent).toContain("Proyek ini diarsipkan: hanya tampilan pribadi yang bisa disimpan.");
+  expect(dialog().textContent).toContain("Maksimal 50 tampilan.");
+  expect(dialog().textContent).toContain("2 nilai filter yang sudah tidak ada di proyek ini tidak ikut disimpan.");
+  expect(saveButton().disabled).toBe(true);
+});
