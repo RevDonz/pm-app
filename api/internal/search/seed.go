@@ -46,7 +46,7 @@ var (
 )
 
 // CheckSeedTarget reports an error unless databaseURL is a dev database:
-// host localhost or 127.0.0.1, port 55432, database pm, pm_e2e or test_*.
+// host localhost or 127.0.0.1, port 55432, database pm, pm_e2e, test_* or pm_perf_*.
 // It checks what pgx will really connect to (pgconn.ParseConfig, so ?host=,
 // ?port=, ?dbname= overrides count) for the primary and every fallback.
 func CheckSeedTarget(databaseURL string) error {
@@ -59,8 +59,8 @@ func CheckSeedTarget(databaseURL string) error {
 			return fmt.Errorf("seedsearch menolak host %s:%d: hanya localhost:55432", c.Host, c.Port)
 		}
 	}
-	if db := cfg.Database; db != "pm" && db != "pm_e2e" && !strings.HasPrefix(db, "test_") {
-		return fmt.Errorf("seedsearch menolak database %q: hanya pm, pm_e2e atau test_*", db)
+	if db := cfg.Database; db != "pm" && db != "pm_e2e" && !strings.HasPrefix(db, "test_") && !strings.HasPrefix(db, "pm_perf_") {
+		return fmt.Errorf("seedsearch menolak database %q: hanya pm, pm_e2e, test_* atau pm_perf_*", db)
 	}
 	return nil
 }

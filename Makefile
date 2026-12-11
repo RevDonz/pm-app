@@ -2,7 +2,7 @@ COMPOSE_DEV := docker compose -f compose.dev.yml
 DEV_DATABASE_URL := postgres://pm:pm@localhost:55432/pm?sslmode=disable
 SQLC_VERSION := v1.31.1
 
-.PHONY: perf-board bench-search seed-search dev-up dev-down api test-api sqlc migrate rank-vectors web test-web e2e-reset e2e e2e-webkit
+.PHONY: perf-board bench-search seed-search seed-fase3 dev-up dev-down api test-api sqlc migrate rank-vectors web test-web e2e-reset e2e e2e-webkit
 
 dev-up:
 	$(COMPOSE_DEV) up -d --wait
@@ -59,6 +59,10 @@ E2E_API_ENV := DATABASE_URL='$(E2E_DATABASE_URL)' BASE_URL=http://localhost:8780
 # Search-only seed (no intake mix, assignees, labels or confirmations).
 seed-search:
 	cd api && DATABASE_URL='$(E2E_DATABASE_URL)' go run ./cmd/seedsearch
+
+# Fase 3 seed (Board F3B + Overview F3O1..F3O9): items, relations, history, cycles.
+seed-fase3:
+	cd api && DATABASE_URL='$(E2E_DATABASE_URL)' go run ./cmd/seedsearch -preset fase3 -project-key F3
 
 e2e-reset:
 	$(COMPOSE_DEV) exec -T postgres psql -U pm -d postgres -v ON_ERROR_STOP=1 \
