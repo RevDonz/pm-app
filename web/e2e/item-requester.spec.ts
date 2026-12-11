@@ -356,7 +356,7 @@ test("a requester name without email is kept and explained", async ({ a, project
   await name.fill("Budi");
   await name.press("Enter");
   await expect(panel(a).getByText("Tanpa email — pemohon tidak menerima email konfirmasi.")).toBeVisible();
-  await expect.poll(async () => (await snapshot(a.request, project.id)).items.find((i) => i.id === item.id)?.requester?.name).toBe("Budi");
+  await expect.poll(async () => ((await snapshot(a.request, project.id)).items.find((i) => i.id === item.id) as { requester?: { name: string } | null } | undefined)?.requester?.name).toBe("Budi");
 
   await a.goto(`/p/${project.key}`);
   const card = cardIn(a, "To Do", "Pemohon tanpa email");

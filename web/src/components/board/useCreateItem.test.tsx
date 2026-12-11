@@ -213,6 +213,44 @@ describe("quick-add create", () => {
     expect(new Set(seen).size).toBe(2);
   });
 
+  test("the mutation id is reused only within two minutes", async () => {
+    vi.useFakeTimers();
+    try {
+      const sync = setup();
+      mount(sync);
+      const seen: string[] = [];
+      mocks.apiFetch.mockImplementation(async (_p: string, init: { mutationId: string }) => {
+        seen.push(init.mutationId);
+        throw new ApiError(0, "network", "x");
+      });
+      await create("Judul", "s-todo"); // 2 attempts
+      vi.advanceTimersByTime(119_000);
+      await create("Judul", "s-todo");
+      expect(seen[2]).toBe(seen[0]);
+      vi.advanceTimersByTime(121_000);
+      await create("Judul", "s-todo");
+      expect(seen[4]).not.toBe(seen[0]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a 404 on the retry (original deleted) returns the error and the next create uses a new id", async () => {
+    const sync = setup();
+    mount(sync);
+    const seen: string[] = [];
+    mocks.apiFetch.mockImplementation(async (_p: string, init: { mutationId: string }) => {
+      seen.push(init.mutationId);
+      if (seen.length === 1) throw new ApiError(0, "timeout", "Server tidak merespons");
+      if (seen.length === 2) throw new ApiError(404, "not_found", "Task tidak ditemukan");
+      return item("real");
+    });
+    expect(await create("Judul", "s-todo")).toBe("Task tidak ditemukan");
+    expect(sync.getState().items.size).toBe(0);
+    expect(await create("Judul", "s-todo")).toBeNull();
+    expect(seen[2]).not.toBe(seen[0]);
+  });
+
   test("a bad requester email or empty title never reaches the network", async () => {
     const sync = setup();
     mount(sync);
