@@ -247,6 +247,11 @@ func TestRelationValidation(t *testing.T) {
 	assert.Equal(t, apiErr{"relation_cycle", "Dua task tidak bisa saling memblokir."}, errOf(t, rec))
 	assert.Equal(t, "relation_cycle", errOf(t, e.add(a.ID, b.ID, "blocked_by")).Code)
 
+	e.mustAdd(a.ID, b.ID, "duplicate_of")
+	rec = e.add(b.ID, a.ID, "duplicate_of")
+	assert.Equal(t, 422, rec.Code)
+	assert.Equal(t, apiErr{"invalid_relation", "Dua task tidak bisa saling menjadi duplikat."}, errOf(t, rec))
+
 	e.mustAdd(a.ID, b.ID, "relates_to")
 	assert.Equal(t, "relation_exists", errOf(t, e.add(b.ID, a.ID, "relates_to")).Code)
 	assert.Equal(t, "relation_exists", errOf(t, e.add(a.ID, b.ID, "relates_to")).Code)

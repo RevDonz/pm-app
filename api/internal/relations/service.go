@@ -149,6 +149,13 @@ func Create(ctx context.Context, tx pgx.Tx, in CreateInput) (DTO, error) {
 		} else if found {
 			return DTO{}, errExists()
 		}
+		if kind == KindDuplicateOf {
+			if found, err := q.RelationExists(ctx, dbq.RelationExistsParams{FromItemID: to, ToItemID: from, Kind: kind}); err != nil {
+				return DTO{}, err
+			} else if found {
+				return DTO{}, &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "invalid_relation", Message: "Dua task tidak bisa saling menjadi duplikat."}
+			}
+		}
 		if kind == KindBlocks {
 			if found, err := q.RelationExists(ctx, dbq.RelationExistsParams{FromItemID: to, ToItemID: from, Kind: kind}); err != nil {
 				return DTO{}, err
@@ -221,7 +228,8 @@ func logBoth(ctx context.Context, tx pgx.Tx, q *dbq.Queries, r DTO, actor items.
 
 // Remove deletes a relation under the caller's project lock, logs
 // relation_removed on both items and emits relation.deleted {"id"}. A missing
-// relation is ErrNotFound.
+// relation is ErrNotFound. Allowed even when an end is archived: it is cleanup,
+// and only NEW relations from an archived item are refused (ruling F5).
 func Remove(ctx context.Context, tx pgx.Tx, id uuid.UUID, actor items.Actor, cmid string) error {
 	q := dbq.New(tx)
 	row, err := q.DeleteRelation(ctx, id)
