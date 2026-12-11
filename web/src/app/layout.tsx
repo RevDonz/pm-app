@@ -1,4 +1,4 @@
-import type { Metadata, Viewport } from "next";
+import type { Metadata } from "next";
 import { Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 import { Providers } from "./providers";
@@ -13,14 +13,6 @@ const jakarta = Plus_Jakarta_Sans({
 export const metadata: Metadata = {
   title: { default: "pm-app", template: "%s · pm-app" },
   description: "Manajemen proyek tim, realtime.",
-};
-
-// viewport-fit=cover: env(safe-area-inset-*) is non-zero on notched phones, so bottom
-// bars (system bar, the filter sheet's footer) can keep clear of the home indicator.
-export const viewport: Viewport = {
-  width: "device-width",
-  initialScale: 1,
-  viewportFit: "cover",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
