@@ -7,10 +7,12 @@ import {
   createMember,
   createProject,
   dragCard,
+  linkIn,
   live,
+  mailsTo,
   moveViaApi,
-  MAILPIT,
   ORIGIN,
+  REQUESTER_LINK,
   snapshot,
   statusNamed,
   WIDE,
@@ -58,40 +60,16 @@ async function seed(a: Page, project: TestProject, title: string, requesterEmail
   return (await res.json()) as { id: string; key: string };
 }
 
-interface MailSummary {
-  ID: string;
-  Subject: string;
-  To: { Address: string }[];
-}
-
 /** Polls Mailpit until a message to `to` has exactly this subject. */
 async function expectMail(to: string, subject: string) {
-  await expect
-    .poll(
-      async () => {
-        const list = await fetch(`${MAILPIT}/api/v1/messages?limit=200`).then((r) => r.json());
-        return ((list.messages ?? []) as MailSummary[]).filter((m) => m.To.some((t) => t.Address === to)).map((m) => m.Subject);
-      },
-      { message: `email to ${to}`, timeout: 30_000 },
-    )
-    .toContain(subject);
+  await expect.poll(async () => (await mailsTo(to)).map((m) => m.Subject), { message: `email to ${to}`, timeout: 30_000 }).toContain(subject);
 }
 
 /** The confirmation link token from the awaiting email sent to `to`. */
 async function requesterToken(to: string): Promise<string> {
   let token = "";
   await expect
-    .poll(
-      async () => {
-        const list = await fetch(`${MAILPIT}/api/v1/messages?limit=200`).then((r) => r.json());
-        const msg = ((list.messages ?? []) as MailSummary[]).find((m) => m.To.some((t) => t.Address === to) && m.Subject.includes("Mohon konfirmasi"));
-        if (!msg) return "";
-        const full = await fetch(`${MAILPIT}/api/v1/message/${msg.ID}`).then((r) => r.json());
-        token = /\/r\/([A-Za-z0-9_-]+)/.exec(`${full.Text}\n${full.HTML}`)?.[1] ?? "";
-        return token;
-      },
-      { message: `confirmation link for ${to}`, timeout: 30_000 },
-    )
+    .poll(async () => (token = await linkIn(to, REQUESTER_LINK, (s) => s.includes("Mohon konfirmasi"))), { message: `confirmation link for ${to}`, timeout: 30_000 })
     .not.toBe("");
   return token;
 }
@@ -128,8 +106,12 @@ test("mention notifies member", async ({ a, b, project }) => {
   await live(a);
   const box = panel(a).getByRole("textbox", { name: "Komentar baru" });
   await box.click();
-  await a.keyboard.type(`Tolong cek @${handle.slice(0, 3)}`);
-  await expect(a.getByRole("listbox", { name: "Sebut anggota" })).toBeVisible();
+  // The whole handle: other "Dewi …" members (from earlier tests or repeats) share any shorter prefix,
+  // and Enter takes the first suggestion, sorted by name.
+  await a.keyboard.type(`Tolong cek @${handle}`);
+  const suggestions = a.getByRole("listbox", { name: "Sebut anggota" }).getByRole("option");
+  await expect(suggestions).toHaveCount(1);
+  await expect(suggestions.first()).toContainText(`@${handle}`);
   await a.keyboard.press("Enter");
   await expect(a.getByRole("listbox", { name: "Sebut anggota" })).toBeHidden();
   await a.keyboard.type("soal ini");
@@ -218,7 +200,7 @@ test("awaiting dialog requires requester email then sends", async ({ a, project 
   await expect(dialog).toBeHidden();
   await expect(cardIn(a, "Menunggu Konfirmasi", "Selesai perlu konfirmasi")).toBeVisible();
   await expectMail(requester, subject);
-  expect(await statusOf(a, project, item.id)).toBe("Menunggu Konfirmasi");
+  await expect.poll(() => statusOf(a, project, item.id)).toBe("Menunggu Konfirmasi");
 
   // The panel shows the requester, the pending confirmation and its countdown.
   await a.goto(`/p/${project.key}?item=${item.key}`);
@@ -263,7 +245,8 @@ test("close without confirmation requires reason", async ({ a, project }) => {
   await close.getByRole("button", { name: "Tutup tanpa konfirmasi" }).click();
   await expect(close).toBeHidden();
   await expect(cardIn(a, "Done", "Tutup lewat dialog")).toBeVisible();
-  expect(await statusOf(a, project, first.id)).toBe("Done");
+  // The card shows optimistically, before the move request commits: poll the server.
+  await expect.poll(() => statusOf(a, project, first.id)).toBe("Done");
 
   // An item already waiting goes straight to the reason dialog (no confirmation_pending error).
   const second = await seed(a, project, "Sudah menunggu", `pemohon-${uniq()}@e2e.test`);
@@ -276,7 +259,7 @@ test("close without confirmation requires reason", async ({ a, project }) => {
   await direct.getByLabel("Alasan").fill("Dibahas di rapat");
   await direct.getByRole("button", { name: "Tutup tanpa konfirmasi" }).click();
   await expect(cardIn(a, "Done", "Sudah menunggu")).toBeVisible();
-  expect(await statusOf(a, project, second.id)).toBe("Done");
+  await expect.poll(() => statusOf(a, project, second.id)).toBe("Done");
 });
 
 test("cancel notifies requester by default", async ({ a, project }) => {

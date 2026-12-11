@@ -101,10 +101,18 @@ async function patchItem(p: Page, id: string, data: Record<string, unknown>): Pr
 const search = (p: Page) => p.getByRole("search", { name: "Filter task" });
 const count = (p: Page) => search(p).getByTestId("filter-count");
 
-/** Ticks one value in a toolbar dropdown, then closes the menu. */
+/**
+ * Ticks one value in a toolbar dropdown, then closes the menu. The item's
+ * aria-checked comes from the filter the bar renders (the URL), so waiting for
+ * it means the bar has the new value before the test types on: the search box
+ * builds its next filter from the rendered one, and a keystroke that beats the
+ * re-render drops the value just ticked (reported to the controller, Task 14).
+ */
 async function pick(p: Page, field: string, value: string) {
   await search(p).getByRole("button", { name: field }).click();
-  await p.getByRole("menuitemcheckbox", { name: value }).click();
+  const item = p.getByRole("menuitemcheckbox", { name: value });
+  await item.click();
+  await expect(item).toHaveAttribute("aria-checked", "true");
   await p.keyboard.press("Escape");
   await expect(p.getByRole("menu")).toBeHidden();
 }
