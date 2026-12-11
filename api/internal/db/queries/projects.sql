@@ -4,7 +4,7 @@ SELECT event_seq FROM projects WHERE id = $1;
 -- name: CreateProject :one
 INSERT INTO projects (id, key, name, emoji, is_private, created_by)
 VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, key, name, emoji, is_private, created_at;
+RETURNING id, key, name, emoji, is_private, created_at, archived_at, auto_archive_days;
 
 -- name: InsertStatus :exec
 INSERT INTO statuses (id, project_id, name, category, position, color)
@@ -35,22 +35,44 @@ FROM unnest(sqlc.arg(user_ids)::uuid[]) AS u(user_id)
 WHERE pm_can_view_project(sqlc.arg(project_id), u.user_id);
 
 -- name: GetProject :one
-SELECT id, key, name, emoji, is_private, created_at FROM projects WHERE id = $1;
+-- The columns of projects.Project; GetProjectRow is the shape every project
+-- query below returns (struct conversions in projects.toProject callers).
+SELECT id, key, name, emoji, is_private, created_at, archived_at, auto_archive_days FROM projects WHERE id = $1;
 
 -- name: ListViewableProjects :many
-SELECT p.id, p.key, p.name, p.emoji, p.is_private, p.created_at
+SELECT p.id, p.key, p.name, p.emoji, p.is_private, p.created_at, p.archived_at, p.auto_archive_days
 FROM projects p
 JOIN pm_visible_project_ids($1) v ON v.project_id = p.id
 WHERE p.archived_at IS NULL
 ORDER BY p.name, p.id;
 
+-- name: ListArchivedViewableProjects :many
+-- GET /api/projects?archived=1: the archived projects the user may view.
+SELECT p.id, p.key, p.name, p.emoji, p.is_private, p.created_at, p.archived_at, p.auto_archive_days
+FROM projects p
+JOIN pm_visible_project_ids($1) v ON v.project_id = p.id
+WHERE p.archived_at IS NOT NULL
+ORDER BY p.name, p.id;
+
+-- name: SetProjectArchived :one
+-- Archive (archived = true) keeps an existing archived_at; unarchive clears
+-- it. The caller holds the project lock (mutation.RequireAdminProject).
+UPDATE projects SET archived_at = CASE WHEN sqlc.arg(archived)::boolean THEN COALESCE(archived_at, now()) ELSE NULL END
+WHERE id = sqlc.arg(id)
+RETURNING id, key, name, emoji, is_private, created_at, archived_at, auto_archive_days;
+
 -- name: UpdateProject :one
+-- set_auto_archive_days tells absent (keep) from null (off) for
+-- auto_archive_days; the handler validated the value (7/14/30/60/90).
 UPDATE projects SET
     name = COALESCE(sqlc.narg(name)::text, name),
     emoji = COALESCE(sqlc.narg(emoji)::text, emoji),
-    is_private = COALESCE(sqlc.narg(is_private)::boolean, is_private)
+    is_private = COALESCE(sqlc.narg(is_private)::boolean, is_private),
+    auto_archive_days = CASE WHEN sqlc.arg(set_auto_archive_days)::boolean
+                             THEN sqlc.narg(auto_archive_days)::smallint
+                             ELSE auto_archive_days END
 WHERE id = sqlc.arg(id)
-RETURNING id, key, name, emoji, is_private, created_at;
+RETURNING id, key, name, emoji, is_private, created_at, archived_at, auto_archive_days;
 
 -- name: ListStatuses :many
 SELECT id, name, category, position, color FROM statuses
@@ -96,4 +118,6 @@ SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND deactivated_at IS NULL);
 
 -- name: LockProject :one
 -- Serialises mutations of one project; first statement of every mutating tx.
-SELECT id FROM projects WHERE id = $1 FOR NO KEY UPDATE;
+-- archived_at is read under the lock (mutation.RequireWrite: 409
+-- project_archived), so an archive and a write never interleave.
+SELECT id, archived_at FROM projects WHERE id = $1 FOR NO KEY UPDATE;

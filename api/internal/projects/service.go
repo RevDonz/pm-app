@@ -50,6 +50,12 @@ type Project struct {
 	Emoji     string    `json:"emoji"`
 	IsPrivate bool      `json:"is_private"`
 	CreatedAt time.Time `json:"created_at"`
+	// ArchivedAt is set on an archived project (spec §5.3): readable by its
+	// viewers, read-only for every member write (409 project_archived).
+	ArchivedAt *time.Time `json:"archived_at"`
+	// AutoArchiveDays is the auto-archive setting: null = off, else 7, 14,
+	// 30, 60 or 90.
+	AutoArchiveDays *int16 `json:"auto_archive_days"`
 }
 
 // Status is the status DTO.
@@ -131,7 +137,13 @@ func isUnique(err error, constraintPart string) bool {
 }
 
 func toProject(p dbq.GetProjectRow) Project {
-	return Project{ID: p.ID, Key: p.Key, Name: p.Name, Emoji: p.Emoji, IsPrivate: p.IsPrivate, CreatedAt: p.CreatedAt.Time}
+	out := Project{ID: p.ID, Key: p.Key, Name: p.Name, Emoji: p.Emoji, IsPrivate: p.IsPrivate, CreatedAt: p.CreatedAt.Time,
+		AutoArchiveDays: p.AutoArchiveDays}
+	if p.ArchivedAt.Valid {
+		at := p.ArchivedAt.Time
+		out.ArchivedAt = &at
+	}
+	return out
 }
 
 func toLabel(l dbq.Label) Label {

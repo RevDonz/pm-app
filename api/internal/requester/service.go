@@ -6,6 +6,12 @@
 // Link scanners GET every link and people double-click, so a GET never writes
 // and a repeated confirm or reject returns the current state instead of a
 // second transition, comment or email.
+//
+// Confirm, reject and reply keep working in an archived project and on an
+// archived item (spec §5.3 rulings): the requester is never trapped by an
+// internal decision. They lock through workflow, never mutation.RequireWrite,
+// so neither 409 project_archived nor the member-only item gates apply; a
+// reply may land as a comment in an archived project.
 package requester
 
 import (

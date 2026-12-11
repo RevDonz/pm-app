@@ -6,8 +6,9 @@
 // protocol-2 tabs stay correct without knowing about archives. The item stays
 // readable (GET /api/items/{id}, the archive page) and is read-only for
 // members (items.GateArchived). Every function here runs in a tx whose first
-// statement took the project lock (mutation.RequireWrite, or the job's lock);
-// item rows are locked after it.
+// statement took the project lock (mutation.RequireWrite; AutoArchive and
+// Reconcile open one tx per project and take it themselves); item rows are
+// locked after it, in id order when many.
 package archive
 
 import (
@@ -15,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -48,8 +50,13 @@ func ErrHasOpenSubtasks() *httpx.Error {
 		Message: "Selesaikan atau lepaskan sub-task dulu sebelum mengarsipkan."}
 }
 
-// Closed reports whether a status category may be archived.
-func Closed(category string) bool { return category == "done" || category == "cancelled" }
+// closedCategories are the status categories an item may be archived in;
+// the auto-archive and reconcile queries take them as a parameter.
+var closedCategories = []string{"done", "cancelled"}
+
+// Closed reports whether a status category may be archived (done or
+// cancelled).
+func Closed(category string) bool { return slices.Contains(closedCategories, category) }
 
 // label is the activity label of actor: "Sistem" for the system.
 func label(actor items.Actor) string {
@@ -199,10 +206,11 @@ func UnarchiveItem(ctx context.Context, tx pgx.Tx, actor items.Actor, itemID uui
 	if err != nil {
 		return 0, err
 	}
-	ver, err := q.SetItemUnarchived(ctx, itemID)
+	r, err := q.SetItemUnarchived(ctx, itemID)
 	if err != nil {
 		return 0, fmt.Errorf("archive: set unarchived: %w", err)
 	}
+	ver := r.Version
 	if err := items.LogActivity(ctx, tx, cur.ProjectID, &cur.ID, actor.UserID, label(actor), KindUnarchived, nil); err != nil {
 		return 0, err
 	}

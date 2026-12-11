@@ -21,6 +21,7 @@ import (
 	"pmapp/internal/intake"
 	"pmapp/internal/items"
 	"pmapp/internal/rank"
+	"pmapp/internal/wib"
 	"pmapp/internal/workflow"
 )
 
@@ -1004,4 +1005,38 @@ func TestAcceptIntoCycleWithoutTodayIsRefused(t *testing.T) {
 	assert.Contains(t, err.Error(), "without Today")
 	assert.Equal(t, "pending", *e.intakeState(d.ID))
 	assert.Equal(t, d.Version, e.load(d.ID).Version)
+}
+
+// Ruling F32: an archived project is frozen; its snoozed requests come back
+// only after a restore. The due list skips it and UnsnoozeDue re-checks
+// under the project lock.
+func TestUnsnoozeSkipsArchivedProject(t *testing.T) {
+	clock := func() time.Time { return time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC) }
+	e := newEnvAt(t, "BIL", clock)
+	d := e.intakeItem("Tunda")
+	sv := mustVersion(t, e.post(d.ID, "snooze", `{"until":"2026-12-15"}`, ""))
+	e.exec(`UPDATE projects SET archived_at = now() WHERE id = $1`, e.p.ID)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
+
+	n, err := intake.Unsnooze(ctx, e.pool, e.wf, now)
+	require.NoError(t, err)
+	assert.Equal(t, 0, n)
+	assert.Equal(t, "snoozed", *e.intakeState(d.ID))
+	assert.Equal(t, sv.Version, e.load(d.ID).Version)
+
+	// Archived after the due list was read: the re-check under the lock.
+	var ok bool
+	require.NoError(t, db.WithTx(ctx, e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		ok, err = e.wf.UnsnoozeDue(ctx, tx, d.ID, wib.Today(now))
+		return err
+	}))
+	assert.False(t, ok)
+	assert.Equal(t, "snoozed", *e.intakeState(d.ID))
+
+	e.exec(`UPDATE projects SET archived_at = NULL WHERE id = $1`, e.p.ID)
+	n, err = intake.Unsnooze(ctx, e.pool, e.wf, now)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "back after a restore")
 }

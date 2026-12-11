@@ -16,8 +16,9 @@ import (
 // need, without the description doc (HasDescription and DescriptionRev stand
 // in for it). Later tasks append their columns here AND to every lean query
 // (GetItem, ListProjectItems, LockItemLean, ListChildrenForUpdate,
-// ListProjectIntake, ListDeclinedIntake, archive's ListArchivedItems and
-// LockArchivableInStatus, workflow's ListItemsInStatusForUpdate, and cycles'
+// ListProjectIntake, ListDeclinedIntake, archive's ListArchivedItems,
+// LockArchivableInStatus, LockAutoArchiveCandidates and
+// LockReconcileCandidates, search's ListSearchItems, workflow's ListItemsInStatusForUpdate, and cycles'
 // ListCycleLiveItems and LockCarryOverItems), which must select exactly
 // these columns in this order; the converters below are struct conversions, so a
 // mismatch is a compile error.

@@ -316,10 +316,15 @@ func TestDefaultJobsPruneCutoffIs30Days(t *testing.T) {
 		return 0, nil
 	}
 	js := jobs.DefaultJobs(jobs.Deps{Pool: e.pool, Workflow: e.wf, Prune: prune})
-	require.Len(t, js, 3)
+	require.Len(t, js, 4)
 	require.Equal(t, time.Minute, js[0].Interval)
 	require.Equal(t, 6*time.Hour, js[1].Interval)
-	require.NotEqual(t, js[0].LockID, js[1].LockID)
+	locks := map[int64]string{}
+	for _, j := range js {
+		_, dup := locks[j.LockID]
+		require.False(t, dup, "job %s reuses the lock of %s", j.Name, locks[j.LockID])
+		locks[j.LockID] = j.Name
+	}
 
 	before := time.Now()
 	require.NoError(t, js[1].Run(context.Background()))
@@ -420,6 +425,20 @@ func TestDefaultJobsRegisterUnsnooze(t *testing.T) {
 	require.Len(t, found, 1)
 	require.Equal(t, int64(0x706d_0004), found[0].LockID)
 	require.Equal(t, 10*time.Minute, found[0].Interval)
+	require.NoError(t, found[0].Run(context.Background()), "runs with nothing to do")
+}
+
+func TestDefaultJobsRegisterAutoArchive(t *testing.T) {
+	e := newEnv(t)
+	var found []jobs.Job
+	for _, j := range jobs.DefaultJobs(jobs.Deps{Pool: e.pool, Workflow: e.wf}) {
+		if j.Name == "auto-archive" {
+			found = append(found, j)
+		}
+	}
+	require.Len(t, found, 1)
+	require.Equal(t, int64(0x706d_0003), found[0].LockID)
+	require.Equal(t, time.Hour, found[0].Interval)
 	require.NoError(t, found[0].Run(context.Background()), "runs with nothing to do")
 }
 
