@@ -158,6 +158,14 @@ deploy/smoke.sh https://pm.example.co.id
 
 Satu container per service, jadi tiap restart ada jeda beberapa detik (Caddy membalas 502). API menerima SIGTERM, menyelesaikan request, menutup WebSocket dengan kode 1001, lalu menghentikan worker; browser tersambung ulang otomatis dan memuat ulang data bila perlu. Job latar (auto-close, antrean email) aman bila dua instance api sempat berjalan bersamaan. Lakukan update di luar jam sibuk dan jalankan backup dulu.
 
+## Update ke Fase 1.1
+
+Ikuti urutan di "Update (restart bergulir)": **api dulu, baru web**. Migrasi `0007`–`0011` jalan otomatis saat api start.
+
+- **Minta tim memuat ulang semua tab pm-app yang masih terbuka setelah update selesai.** Tab yang dibuka sebelum update masih memakai aplikasi lama: judul, status, dan isian lain tetap bisa diubah, tetapi deskripsi task tidak bisa disimpan (muncul pesan "Aplikasi sudah diperbarui. Muat ulang halaman untuk menyunting deskripsi.").
+- Papan kini memuat ringkasan kartu tanpa isi deskripsi; deskripsi dimuat saat panel task dibuka. Data tidak berubah, hanya bentuk respons.
+- Kembali ke image api lama tanpa menjalankan migrasi `down` aman (kolom baru diabaikan image lama). Tetapi selama api lama berjalan, perubahan deskripsi tidak menaikkan `description_rev`; setelah maju lagi ke Fase 1.1, minta tim memuat ulang tab sekali lagi.
+
 ## Backup harian
 
 `deploy/backup.sh` (umask 077; folder `backups/` mode 700, file 600, karena dump berisi hash password dan token) membuat `backups/pm-YYYY-MM-DD.dump` (pg_dump format custom) dan `backups/uploads-YYYY-MM-DD.tgz` (volume uploads), lalu menghapus file yang lebih tua dari 14 hari. Keluar dengan status non-nol bila ada langkah yang gagal. Env opsional: `COMPOSE_PROJECT` (default `pm-app`), `COMPOSE_FILE`, `ENV_FILE`, `BACKUP_DIR` (path relatif diubah jadi absolut), `RETENTION_DAYS`.
