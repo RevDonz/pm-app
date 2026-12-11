@@ -1448,6 +1448,59 @@ func TestImportedItemsStoreNoCreateMutationID(t *testing.T) {
 	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_items WHERE id = $1 AND create_mutation_id = 'm-9'`, stored.ID))
 }
 
+// A requester name belongs to the address it came with: a new address set
+// without a name must not greet its owner with the previous requester's name
+// (AppSec minor 1), while a name-only requester keeps its name when an email
+// is added.
+func TestRequesterNameNotCarriedToNewAddress(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+
+	// Direct replacement A -> C.
+	it := e.mustCreate(c, p, `{"title":"x","requester_email":"budi@kantor.id","requester_name":"Budi"}`)
+	rec, d := e.patch(c, it.ID, `{"requester_email":"cici@lain.id"}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, "cici@lain.id", d.Requester.Email)
+	assert.Equal(t, "cici", d.Requester.Name)
+
+	// Same address in another case is no change: the name stays.
+	rec, d = e.patch(c, it.ID, `{"requester_name":"Cici W"}`)
+	require.Equal(t, 200, rec.Code)
+	rec, d = e.patch(c, it.ID, `{"requester_email":"CICI@lain.id"}`)
+	require.Equal(t, 200, rec.Code)
+	assert.Equal(t, "Cici W", d.Requester.Name)
+
+	// Clear A (the name stays), then fill in C: the name left over from A goes.
+	it2 := e.mustCreate(c, p, `{"title":"y","requester_email":"budi@kantor.id","requester_name":"Budi"}`)
+	rec, d = e.patch(c, it2.ID, `{"requester_email":null}`)
+	require.Equal(t, 200, rec.Code)
+	assert.Equal(t, "Budi", d.Requester.Name)
+	rec, d = e.patch(c, it2.ID, `{"requester_email":"cici@lain.id"}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, "cici", d.Requester.Name)
+
+	// An explicit name in the same request wins.
+	rec, d = e.patch(c, it2.ID, `{"requester_email":"dodi@lain.id","requester_name":"Dodi"}`)
+	require.Equal(t, 200, rec.Code)
+	assert.Equal(t, "Dodi", d.Requester.Name)
+
+	// A name-only requester keeps the name when an email is added.
+	it3 := e.mustCreate(c, p, `{"title":"z","requester_name":"Eka"}`)
+	rec, d = e.patch(c, it3.ID, `{"requester_email":"eka@kantor.id"}`)
+	require.Equal(t, 200, rec.Code)
+	assert.Equal(t, "Eka", d.Requester.Name)
+
+	// A name re-typed after the clear is the user's choice and stays too.
+	it4 := e.mustCreate(c, p, `{"title":"w","requester_email":"budi@kantor.id","requester_name":"Budi"}`)
+	_, _ = e.patch(c, it4.ID, `{"requester_email":null}`)
+	_, _ = e.patch(c, it4.ID, `{"requester_name":"Fani"}`)
+	rec, d = e.patch(c, it4.ID, `{"requester_email":"fani@kantor.id"}`)
+	require.Equal(t, 200, rec.Code)
+	assert.Equal(t, "Fani", d.Requester.Name)
+}
+
 func TestRequesterNameWithoutEmailIsStored(t *testing.T) {
 	e := newEnv(t, items.Hooks{})
 	e.user("a@x.test", "Admin", "admin")
@@ -1469,9 +1522,7 @@ func TestRequesterNameWithoutEmailIsStored(t *testing.T) {
 	assert.Equal(t, "", d.Requester.Email)
 
 	// without an email the requester flow does not run, and Done is still reachable
-	todo := e.statusID(p, "unstarted")
 	done := e.statusID(p, "done")
-	_ = todo
 	rec = e.do("POST", "/api/items/"+it.ID.String()+"/move", fmt.Sprintf(`{"status_id":%q}`, done), c)
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	var moved items.DTO

@@ -107,6 +107,12 @@ UPDATE requester_links SET revoked_at = now() WHERE item_id = $1 AND revoked_at 
 INSERT INTO activities (id, project_id, item_id, actor_user_id, actor_label, kind, data)
 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING created_at;
 
+-- name: LastRequesterChange :one
+-- The newest requester_changed activity of an item (whose name came with which address).
+SELECT data FROM activities
+WHERE item_id = $1 AND kind = 'requester_changed'
+ORDER BY created_at DESC, id DESC LIMIT 1;
+
 -- name: ListItemActivity :many
 -- The last 200 rows, oldest first.
 SELECT id, item_id, actor_user_id, actor_label, kind, data, created_at FROM (

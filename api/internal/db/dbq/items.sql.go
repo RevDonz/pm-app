@@ -346,6 +346,20 @@ func (q *Queries) LabelsInProject(ctx context.Context, arg LabelsInProjectParams
 	return items, nil
 }
 
+const lastRequesterChange = `-- name: LastRequesterChange :one
+SELECT data FROM activities
+WHERE item_id = $1 AND kind = 'requester_changed'
+ORDER BY created_at DESC, id DESC LIMIT 1
+`
+
+// The newest requester_changed activity of an item (whose name came with which address).
+func (q *Queries) LastRequesterChange(ctx context.Context, itemID *uuid.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, lastRequesterChange, itemID)
+	var data []byte
+	err := row.Scan(&data)
+	return data, err
+}
+
 const listItemActivity = `-- name: ListItemActivity :many
 SELECT id, item_id, actor_user_id, actor_label, kind, data, created_at FROM (
     SELECT a.id, a.item_id, a.actor_user_id, a.actor_label, a.kind, a.data, a.created_at
