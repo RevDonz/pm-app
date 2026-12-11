@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { SocketStatus } from "@/lib/sync/socket";
-import { FIRST_CONNECT_DELAY_MS, SHOW_DELAY_MS, SYS_TEXT, pickSysMessage } from "./sysbar";
+import { FIRST_CONNECT_DELAY_MS, SHOW_DELAY_MS, SYS_SHORT_TEXT, SYS_TEXT, pickSysMessage } from "./sysbar";
 
 const T0 = 1_000_000;
 const pick = (status: SocketStatus, elapsed: number, o: { everOpened?: boolean; outdated?: boolean; notOpenSince?: number | null } = {}) =>
@@ -39,11 +39,12 @@ test("offline and outdated show at once", () => {
   expect(pick("open", 0, { outdated: true })).toBe("outdated");
   expect(pick("connecting", 0, { outdated: true, everOpened: false })).toBe("outdated");
   expect(SYS_TEXT).toEqual({
-    reconnecting: "Menyambung ulang… Papan akan diperbarui otomatis.",
-    offline: "Anda sedang offline. Papan diperbarui lagi saat koneksi kembali.",
-    failing: "Belum bisa tersambung ke server. Papan mungkin belum terbaru.",
+    reconnecting: "Menyambung ulang… Halaman akan diperbarui otomatis.",
+    offline: "Anda sedang offline. Halaman diperbarui lagi saat koneksi kembali.",
+    failing: "Belum bisa tersambung ke server. Halaman mungkin belum terbaru.",
     outdated: "Versi baru pm-app sudah tersedia. Muat ulang supaya semua fitur berjalan normal. Draf Anda tetap aman.",
   });
+  expect(SYS_SHORT_TEXT).toEqual({ outdated: "Versi baru tersedia. Muat ulang; draf Anda tetap aman." });
 });
 
 test("priority: offline > outdated > failing > reconnecting", () => {

@@ -77,7 +77,7 @@ test("SystemBar sets --sysbar-h to 0px when hidden and to its height when shown"
   act(() => vi.advanceTimersByTime(1499));
   expect(bar().textContent).toBe("");
   act(() => vi.advanceTimersByTime(1));
-  expect(bar().textContent).toContain("Menyambung ulang… Papan akan diperbarui otomatis.");
+  expect(bar().textContent).toContain("Menyambung ulang… Halaman akan diperbarui otomatis.");
   expect(bar().className).toContain("bg-warning-bg");
   expect(sysbarH()).toBe("24px");
 
@@ -91,10 +91,10 @@ test("SystemBar sets --sysbar-h to 0px when hidden and to its height when shown"
 test("offline shows at once; back online but not yet open keeps a notice up until open", () => {
   act(() => root.render(<SystemBar />));
   setStatus("offline");
-  expect(bar().textContent).toContain("Anda sedang offline. Papan diperbarui lagi saat koneksi kembali.");
+  expect(bar().textContent).toContain("Anda sedang offline. Halaman diperbarui lagi saat koneksi kembali.");
   // The network is back and the socket reconnects: no 1.5 s gap, no false "Tersambung kembali.".
   setStatus("reconnecting");
-  expect(bar().textContent).toContain("Menyambung ulang… Papan akan diperbarui otomatis.");
+  expect(bar().textContent).toContain("Menyambung ulang… Halaman akan diperbarui otomatis.");
   expect(document.body.textContent).not.toContain("Tersambung kembali.");
   setStatus("open");
   expect(bar().textContent).toBe("");
@@ -114,7 +114,7 @@ test("failing shows Coba lagi and Muat ulang; Coba lagi calls retryNow", () => {
   act(() => root.render(<SystemBar />));
   setStatus("failing");
   act(() => vi.advanceTimersByTime(1500));
-  expect(bar().textContent).toContain("Belum bisa tersambung ke server. Papan mungkin belum terbaru.");
+  expect(bar().textContent).toContain("Belum bisa tersambung ke server. Halaman mungkin belum terbaru.");
   expect(button("Muat ulang")).toBeDefined();
   act(() => button("Coba lagi")!.click());
   expect(sock.retryNow).toHaveBeenCalledTimes(1);
@@ -132,4 +132,40 @@ test("outdated shows the update text with Muat ulang", () => {
   expect(button("Muat ulang")).toBeDefined();
   expect(button("Coba lagi")).toBeUndefined();
   expect(sysbarH()).toBe("24px");
+});
+
+test("failing on a phone: the buttons get their own row under the text; on desktop they fill the 24 px strip", () => {
+  act(() => root.render(<SystemBar />));
+  setStatus("failing");
+  act(() => vi.advanceTimersByTime(1500));
+  const actions = bar().querySelector<HTMLElement>("[data-sysbar-actions]")!;
+  // 360 px phone: text on row 1 (it may wrap), both buttons on one row below it.
+  expect(actions.className.split(/\s+/)).toContain("max-md:basis-full");
+  expect([...actions.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Coba lagi", "Muat ulang"]);
+  expect(actions.contains(bar().querySelector("p"))).toBe(false);
+  for (const b of actions.querySelectorAll("button")) {
+    const c = b.className.split(/\s+/);
+    expect(c).toEqual(expect.arrayContaining(["min-h-11", "md:h-6", "md:min-h-0", "md:px-1.5"])); // 44 px phone, 24 px desktop targets
+    expect(c).not.toContain("md:h-5");
+    // Visible focus inside the coloured strip (important: the global :focus-visible rule is unlayered).
+    expect(c).toEqual(expect.arrayContaining(["focus-visible:outline-2", "focus-visible:outline-current!", "focus-visible:-outline-offset-2!"]));
+  }
+  // Desktop strip: a 1 px line under it without growing past 24 px (inset shadow, not a border).
+  expect(bar().className).toContain("md:h-6");
+  expect(bar().className).toMatch(/md:shadow-\[inset_0_-1px_0_/);
+  expect(bar().className).not.toContain("md:border-b");
+});
+
+test("outdated on desktop shows the short copy; the full copy stays for screen readers, the tooltip and phones", () => {
+  act(() => root.render(<SystemBar />));
+  act(() => setServerProtocol(PROTOCOL_VERSION + 1));
+  const long = "Versi baru pm-app sudah tersedia. Muat ulang supaya semua fitur berjalan normal. Draf Anda tetap aman.";
+  const short = "Versi baru tersedia. Muat ulang; draf Anda tetap aman.";
+  const p = bar().querySelector("p")!;
+  expect(p.title).toBe(long);
+  const full = [...p.querySelectorAll("span")].find((s) => s.textContent === long)!;
+  const brief = [...p.querySelectorAll("span")].find((s) => s.textContent === short)!;
+  expect(full.className.split(/\s+/)).toContain("md:sr-only"); // visible on phones, read on desktop
+  expect(brief.getAttribute("aria-hidden")).toBe("true");
+  expect(brief.className.split(/\s+/)).toEqual(expect.arrayContaining(["hidden", "md:inline"]));
 });

@@ -54,15 +54,32 @@ test("Dialog: a pointerdown inside [data-sysbar] does not close an open sheet", 
   expect(onOpenChange).toHaveBeenCalledWith(false);
 });
 
-test("Dialog: sheet and drawer start below the system bar on desktop", () => {
-  for (const variant of ["sheet", "drawer"] as const) {
-    act(() =>
-      root.render(
-        <Dialog open onOpenChange={() => {}} title="Panel" variant={variant}>
-          <p>isi</p>
-        </Dialog>,
-      ),
-    );
-    expect(document.querySelector('[role="dialog"]')!.className).toContain("md:top-[var(--sysbar-h,0px)]");
-  }
+const dialogClasses = (variant: "modal" | "sheet" | "drawer") => {
+  act(() =>
+    root.render(
+      <Dialog open onOpenChange={() => {}} title="Panel" variant={variant}>
+        <p>isi</p>
+      </Dialog>,
+    ),
+  );
+  return document.querySelector('[role="dialog"]')!.className.split(/\s+/);
+};
+
+test("Dialog: the sheet starts below the desktop system bar; the phone-only drawer keeps clear of the bottom bar", () => {
+  expect(dialogClasses("sheet")).toContain("md:top-[var(--sysbar-h,0px)]");
+  const drawer = dialogClasses("drawer");
+  expect(drawer).toContain("max-md:pb-[var(--sysbar-h,0px)]");
+  expect(drawer.some((c) => c.startsWith("md:top-"))).toBe(false); // the drawer is md:hidden
+});
+
+test("Dialog: on phones a centred modal fits above the bottom system bar", () => {
+  const modal = dialogClasses("modal");
+  // Centred in the space above the bar, never taller than it, scrolling when it has to.
+  expect(modal).toEqual(
+    expect.arrayContaining([
+      "max-md:top-[calc(50%-var(--sysbar-h,0px)/2)]",
+      "max-md:max-h-[calc(100dvh-2rem-var(--sysbar-h,0px))]",
+      "max-md:overflow-y-auto",
+    ]),
+  );
 });

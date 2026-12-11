@@ -192,6 +192,19 @@ function SysAnnouncer() {
   );
 }
 
+/** While the connection is failing: the bar's buttons are outside the panel's focus trap, so offer the retry in here too. */
+export function SysFailingRow() {
+  if (useSysMessage() !== "failing") return null;
+  return (
+    <div data-sys-failing className="flex flex-wrap items-center gap-2 rounded-control bg-warning-bg px-3 py-2 text-sm text-warning-fg">
+      <span className="min-w-0 flex-1 font-medium">{SYS_TEXT.failing}</span>
+      <Button variant="secondary" onClick={retryNow}>
+        Coba lagi
+      </Button>
+    </div>
+  );
+}
+
 /** Fetches GET /api/items/{id} and seeds comments and activity, again after every resync. */
 function useSeedDetail(project: ProjectState, itemId: string) {
   const { sync } = project;
@@ -275,7 +288,6 @@ function PanelBody({
   const onDescriptionDirty = useCallback((d: boolean) => onDirtyChange("description", d), [onDirtyChange]);
   const onCommentDirty = useCallback((d: boolean) => onDirtyChange("comment", d), [onDirtyChange]);
   const ctx = useMemo(() => ({ members, statuses, labels }), [members, statuses, labels]);
-  const sysMessage = useSysMessage();
 
   return (
     // Phone: the system bar covers the bottom of this full-screen sheet; keep the last rows scrollable past it.
@@ -304,15 +316,7 @@ function PanelBody({
             Menyinkronkan…
           </p>
         )}
-        {sysMessage === "failing" && (
-          // The bar's buttons are outside the panel's focus trap: offer the retry in here too.
-          <div className="flex flex-wrap items-center gap-2 rounded-control bg-warning-bg px-3 py-2 text-sm text-warning-fg">
-            <span className="min-w-0 flex-1 font-medium">{SYS_TEXT.failing}</span>
-            <Button variant="secondary" onClick={retryNow}>
-              Coba lagi
-            </Button>
-          </div>
-        )}
+        <SysFailingRow />
       </header>
 
       <Fields item={item} members={members} labels={labels} current={current} save={patch.save} errors={patch.errors} disabled={resyncing} />

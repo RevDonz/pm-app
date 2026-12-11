@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { isAppOutdated, subscribeAppOutdated } from "@/lib/protocol";
 import { getSocketStatus, retryNow, subscribeSocketStatus, type SocketStatus } from "@/lib/sync/socket";
-import { RECOVERED_TEXT, SYS_TEXT, pickSysMessage, showDelay, type SysMessage } from "@/lib/sysbar";
+import { RECOVERED_TEXT, SYS_SHORT_TEXT, SYS_TEXT, pickSysMessage, showDelay, type SysMessage } from "@/lib/sysbar";
 import { cn } from "@/components/ui/cn";
 
 // --- the current notice, shared by every reader ----------------------------------
@@ -142,7 +142,7 @@ export function SystemBar() {
         className={cn(
           "pointer-events-auto fixed z-[55]",
           msg
-            ? "inset-x-0 bottom-0 min-h-11 pb-[env(safe-area-inset-bottom)] text-sm shadow-card motion-safe:animate-sysbar-in md:bottom-auto md:left-64 md:right-0 md:top-0 md:h-6 md:min-h-0 md:pb-0 md:text-xs md:shadow-none"
+            ? "inset-x-0 bottom-0 min-h-11 pb-[env(safe-area-inset-bottom)] text-sm shadow-card motion-safe:animate-sysbar-in md:bottom-auto md:left-64 md:right-0 md:top-0 md:h-6 md:min-h-0 md:pb-0 md:text-xs md:shadow-[inset_0_-1px_0_color-mix(in_oklab,currentColor_15%,transparent)]"
             : "size-0 overflow-hidden",
           msg &&
             (msg === "outdated"
@@ -153,11 +153,25 @@ export function SystemBar() {
       >
         {msg && (
           <div className="relative flex min-h-11 flex-wrap items-center gap-x-2 px-4 py-1 md:h-full md:min-h-0 md:flex-nowrap md:py-0">
-            <p className="min-w-48 flex-1 py-1 font-medium md:min-w-0 md:truncate md:py-0" title={SYS_TEXT[msg]}>
-              {SYS_TEXT[msg]}
+            <p className="min-w-0 flex-1 py-1 font-medium md:truncate md:py-0" title={SYS_TEXT[msg]}>
+              {SYS_SHORT_TEXT[msg] ? (
+                <>
+                  <span className="md:sr-only">{SYS_TEXT[msg]}</span>
+                  <span aria-hidden="true" className="hidden md:inline">
+                    {SYS_SHORT_TEXT[msg]}
+                  </span>
+                </>
+              ) : (
+                SYS_TEXT[msg]
+              )}
             </p>
-            {msg === "failing" && <BarButton onClick={retryNow}>Coba lagi</BarButton>}
-            {(msg === "failing" || msg === "outdated") && <BarButton onClick={() => window.location.reload()}>Muat ulang</BarButton>}
+            {(msg === "failing" || msg === "outdated") && (
+              // Phones: the buttons get their own row under the text, aligned with it (the bar stays two compact rows at 360 px).
+              <div data-sysbar-actions className="flex shrink-0 gap-x-1 max-md:-ml-3 max-md:basis-full">
+                {msg === "failing" && <BarButton onClick={retryNow}>Coba lagi</BarButton>}
+                <BarButton onClick={() => window.location.reload()}>Muat ulang</BarButton>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -173,7 +187,9 @@ function BarButton({ onClick, children }: { onClick: () => void; children: React
     <button
       type="button"
       onClick={onClick}
-      className="inline-flex min-h-11 shrink-0 items-center rounded-control px-3 font-semibold underline underline-offset-2 hover:bg-current/10 md:h-5 md:min-h-0 md:px-1.5"
+      // 44 px tall on phones, the full 24 px strip on desktop. The focus ring takes the bar's text colour and sits
+      // inside the button; `!` because the global :focus-visible rule (globals.css) is unlayered and beats utilities.
+      className="inline-flex min-h-11 shrink-0 items-center rounded-control px-3 font-semibold underline underline-offset-2 hover:bg-current/10 focus-visible:outline-2 focus-visible:outline-current! focus-visible:-outline-offset-2! md:h-6 md:min-h-0 md:px-1.5"
     >
       {children}
     </button>

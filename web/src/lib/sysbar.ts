@@ -12,10 +12,19 @@ export const SHOW_DELAY_MS = 1500;
 export const FIRST_CONNECT_DELAY_MS = 3000;
 
 export const SYS_TEXT: Record<SysMessage, string> = {
-  reconnecting: "Menyambung ulang… Papan akan diperbarui otomatis.",
-  offline: "Anda sedang offline. Papan diperbarui lagi saat koneksi kembali.",
-  failing: "Belum bisa tersambung ke server. Papan mungkin belum terbaru.",
+  // "Halaman", not "Papan": the bar shows on every page.
+  reconnecting: "Menyambung ulang… Halaman akan diperbarui otomatis.",
+  offline: "Anda sedang offline. Halaman diperbarui lagi saat koneksi kembali.",
+  failing: "Belum bisa tersambung ke server. Halaman mungkin belum terbaru.",
   outdated: "Versi baru pm-app sudah tersedia. Muat ulang supaya semua fitur berjalan normal. Draf Anda tetap aman.",
+};
+
+/**
+ * Shorter copy for the 24 px desktop strip, where the full text would be cut
+ * off. The full SYS_TEXT stays for screen readers, the tooltip and phones (which wrap).
+ */
+export const SYS_SHORT_TEXT: Partial<Record<SysMessage, string>> = {
+  outdated: "Versi baru tersedia. Muat ulang; draf Anda tetap aman.",
 };
 
 /** Announced to screen readers only, when a connection notice goes away because the socket is open again. */

@@ -60,11 +60,12 @@ export function Dialog({
           className={cn(
             "fixed z-50 border-border bg-surface text-text shadow-card",
             variant === "drawer"
-              ? // The system bar sits at the top on desktop and at the bottom on phones (--sysbar-h, 0px when hidden).
-                "inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col border-r max-md:pb-[var(--sysbar-h,0px)] md:top-[var(--sysbar-h,0px)]"
+              ? // Phones only (md:hidden in AppShell): keep the footer clear of the bottom system bar (--sysbar-h, 0px when hidden).
+                "inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col border-r max-md:pb-[var(--sysbar-h,0px)]"
               : variant === "sheet"
                 ? "inset-y-0 right-0 flex w-full flex-col border-l md:top-[var(--sysbar-h,0px)] md:w-[min(640px,50vw)] md:min-w-[26rem]"
-                : "left-1/2 top-1/2 w-[calc(100vw-32px)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-card border p-5",
+                : // Phones: centred in the space above the bottom system bar, and scrolling rather than running under it.
+                  "left-1/2 top-1/2 w-[calc(100vw-32px)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-card border p-5 max-md:top-[calc(50%-var(--sysbar-h,0px)/2)] max-md:max-h-[calc(100dvh-2rem-var(--sysbar-h,0px))] max-md:overflow-y-auto",
             className,
           )}
         >
