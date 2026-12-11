@@ -36,6 +36,10 @@ type Hooks struct {
 	// OnRequesterEmailChanged runs when the email of an awaiting_confirmation
 	// item was changed to a new non-empty address.
 	OnRequesterEmailChanged func(ctx context.Context, tx pgx.Tx, item DTO) error
+	// OnDelete runs in DELETE /api/items/{id}, in order, after the soft delete
+	// and before item.deleted is emitted. item is the DTO as it was, marked
+	// Removed, with the version of the delete. An error rolls the delete back.
+	OnDelete []func(ctx context.Context, tx pgx.Tx, item DTO) error
 }
 
 // DTO is the lean item: what the snapshot, item.created/item.updated events
@@ -63,6 +67,8 @@ type DTO struct {
 	Version        int64       `json:"version"`
 	CreatedAt      time.Time   `json:"created_at"`
 	UpdatedAt      time.Time   `json:"updated_at"`
+
+	removed bool `json:"-"` // set by Removed: the after of a soft delete (PlaceOf)
 }
 
 // FullDTO is the item with its description doc (null when there is none). It
@@ -181,7 +187,8 @@ func LoadProject(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([]DT
 	return assemble(ctx, q, key, lean)
 }
 
-// LoadProjectAny is LoadProject typed for projects.ItemLoader (the snapshot).
+// LoadProjectAny is LoadProject typed for projects.ItemLoader (the snapshot's
+// Items).
 func LoadProjectAny(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([]any, error) {
 	dtos, err := LoadProject(ctx, q, projectID)
 	if err != nil {

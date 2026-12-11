@@ -73,20 +73,6 @@ func Follow(ctx context.Context, tx pgx.Tx, itemID, userID uuid.UUID) error {
 	return dbq.New(tx).InsertItemFollower(ctx, dbq.InsertItemFollowerParams{ItemID: itemID, UserID: userID})
 }
 
-// EmitItem appends an item.created / item.updated event whose payload is the
-// DTO. cmid is the client's X-Client-Mutation-Id, echoed in the event.
-func EmitItem(ctx context.Context, tx pgx.Tx, item DTO, typ string, actor *uuid.UUID, cmid string) error {
-	payload, err := json.Marshal(item)
-	if err != nil {
-		return err
-	}
-	_, err = events.Emit(ctx, tx, events.Event{
-		ProjectID: item.ProjectID, Type: typ, EntityID: item.ID, Version: item.Version,
-		ClientMutationID: cmid, ActorUserID: actor, Payload: payload,
-	})
-	return err
-}
-
 // ListActivity returns the last 200 activity rows of the item, oldest first.
 func ListActivity(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) ([]Activity, error) {
 	rows, err := q.ListItemActivity(ctx, &itemID)

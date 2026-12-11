@@ -14,7 +14,6 @@ import (
 
 	"pmapp/internal/auth"
 	"pmapp/internal/db/dbq"
-	"pmapp/internal/events"
 	"pmapp/internal/httpx"
 	"pmapp/internal/projects"
 	"pmapp/internal/rank"
@@ -150,7 +149,7 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 		return DTO{}, err
 	}
 	if !in.SkipEvent {
-		if err := EmitItem(ctx, tx, item, events.ItemCreated, &in.CreatedBy, in.ClientMutationID); err != nil {
+		if err := EmitItemChange(ctx, tx, nil, item, &in.CreatedBy, in.ClientMutationID); err != nil {
 			return DTO{}, err
 		}
 	}
@@ -554,7 +553,8 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 			return DTO{}, err
 		}
 	}
-	if err := EmitItem(ctx, tx, item, events.ItemUpdated, &actorID, cmid); err != nil {
+	// A PATCH never moves the item between board, archive and intake.
+	if err := EmitItemChange(ctx, tx, &item, item, &actorID, cmid); err != nil {
 		return DTO{}, err
 	}
 	return item, nil

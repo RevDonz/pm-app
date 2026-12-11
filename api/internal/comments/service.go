@@ -197,7 +197,8 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, user auth.User, itemID 
 		if err != nil {
 			return Comment{}, err
 		}
-		if err := items.EmitItem(ctx, tx, updated, events.ItemUpdated, &user.ID, cmid); err != nil {
+		// A comment never moves the item between board, archive and intake.
+		if err := items.EmitItemChange(ctx, tx, &updated, updated, &user.ID, cmid); err != nil {
 			return Comment{}, err
 		}
 	}

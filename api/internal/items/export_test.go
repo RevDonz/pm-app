@@ -23,3 +23,7 @@ func LoadProjectFullForTest(ctx context.Context, q *dbq.Queries, projectID uuid.
 	}
 	return out, nil
 }
+
+// EmitPlacedForTest emits like EmitItemChange for explicit places, so the
+// payloads of places PlaceOf cannot produce yet (archived, intake) are tested.
+var EmitPlacedForTest = emitPlaced

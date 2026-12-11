@@ -28,7 +28,7 @@ type Handlers struct {
 	sessions    *auth.Sessions
 	dispatcher  *events.Dispatcher // may be nil
 	broadcaster Broadcaster        // may be nil
-	loadItems   ItemLoader         // may be nil: snapshots carry no items
+	loaders     Loaders            // nil loaders: those snapshot arrays are empty
 	mut         *mutation.Runner
 }
 
@@ -37,9 +37,9 @@ func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, d *events.Dispatch
 		mut: mutation.NewRunner(pool, nil, "projects")}
 }
 
-// WithItemLoader sets the loader that fills the snapshot's items.
-func (h *Handlers) WithItemLoader(l ItemLoader) *Handlers {
-	h.loadItems = l
+// WithLoaders sets the loaders that fill the snapshot's arrays. It returns h.
+func (h *Handlers) WithLoaders(l Loaders) *Handlers {
+	h.loaders = l
 	return h
 }
 
@@ -218,7 +218,7 @@ func (h *Handlers) snapshot(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s, e := LoadSnapshot(r.Context(), h.pool, user, id, h.loadItems)
+	s, e := LoadSnapshot(r.Context(), h.pool, user, id, h.loaders)
 	if e != nil {
 		httpx.WriteError(w, e)
 		return

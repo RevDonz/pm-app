@@ -15,8 +15,11 @@ import (
 // snapshot and in the subscribed frame; a client that knows a lower version
 // asks the user to reload (web PROTOCOL_VERSION). 2: lean item DTO with
 // has_description/description_rev, description writes need
-// expected_description_rev.
-const ProtocolVersion = 2
+// expected_description_rev. 3 (Fase 2): items leave and re-enter the board
+// (archive, intake; item.deleted carries a reason), the intake.*, status,
+// relation, attachment, cycle, module and view events, and the snapshot's
+// intake/relations/cycles/modules/views arrays.
+const ProtocolVersion = 3
 
 // Event types.
 const (
@@ -33,6 +36,35 @@ const (
 	ProjectMembersChanged = "project.members_changed"
 	ProjectResync         = "project.resync"
 	ActivityCreated       = "activity.created"
+
+	// Fase 2 (protocol 3). A protocol-2 tab ignores every type it does not
+	// know, so these never break an old tab. The intake.* and item.* events
+	// are written only by items.EmitItemChange.
+	StatusUpdated     = "status.updated" // payload {"statuses":[…]}, the full ordered list
+	RelationCreated   = "relation.created"
+	RelationDeleted   = "relation.deleted"
+	AttachmentCreated = "attachment.created"
+	AttachmentDeleted = "attachment.deleted"
+	CycleCreated      = "cycle.created"
+	CycleUpdated      = "cycle.updated"
+	CycleDeleted      = "cycle.deleted"
+	ModuleCreated     = "module.created"
+	ModuleUpdated     = "module.updated"
+	ModuleDeleted     = "module.deleted"
+	ViewCreated       = "view.created" // shared views only; personal views are never events
+	ViewUpdated       = "view.updated"
+	ViewDeleted       = "view.deleted"
+	IntakeCreated     = "intake.created"
+	IntakeUpdated     = "intake.updated"
+	IntakeDeleted     = "intake.deleted"
+)
+
+// The reason of an item.deleted payload {"id","reason"}. Since Fase 2 every
+// item.deleted carries one; an older event without it means ReasonDeleted.
+// Clients drop relations touching the id only for ReasonDeleted.
+const (
+	ReasonArchived = "archived"
+	ReasonDeleted  = "deleted"
 )
 
 // Event is one row of project_events. Zero EntityID, Version and

@@ -11,7 +11,6 @@ import (
 
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
-	"pmapp/internal/events"
 	"pmapp/internal/items"
 	"pmapp/internal/mail"
 	"pmapp/internal/token"
@@ -170,7 +169,8 @@ func (s *Service) EmailStatusHook() mail.StatusFunc {
 	}
 }
 
-// bumpLoadEmit bumps the item version and emits item.updated with the new DTO.
+// bumpLoadEmit bumps the item version and emits the new DTO (item.updated for
+// an item on the board).
 func bumpLoadEmit(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, actor *uuid.UUID, cmid string) (items.DTO, error) {
 	q := dbq.New(tx)
 	if err := q.BumpItemVersion(ctx, itemID); err != nil {
@@ -180,7 +180,7 @@ func bumpLoadEmit(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, actor *uuid.
 	if err != nil {
 		return items.DTO{}, err
 	}
-	if err := items.EmitItem(ctx, tx, item, events.ItemUpdated, actor, cmid); err != nil {
+	if err := emitInPlace(ctx, tx, item, actor, cmid); err != nil {
 		return items.DTO{}, err
 	}
 	return item, nil

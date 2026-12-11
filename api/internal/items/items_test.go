@@ -1065,7 +1065,7 @@ func TestDeleteSoftDeletesAndEmits(t *testing.T) {
 	assert.Equal(t, it.ID, dels[0].EntityID)
 	assert.Equal(t, int64(2), dels[0].Version)
 	assert.Equal(t, "cm-d", dels[0].ClientMutationID)
-	assert.JSONEq(t, `{"id":"`+it.ID.String()+`"}`, string(dels[0].Payload))
+	assert.JSONEq(t, `{"id":"`+it.ID.String()+`","reason":"deleted"}`, string(dels[0].Payload))
 
 	assert.Equal(t, 404, e.do("GET", "/api/items/"+it.ID.String(), "", c).Code)
 	assert.Equal(t, 404, e.do("DELETE", "/api/items/"+it.ID.String(), "", c).Code)

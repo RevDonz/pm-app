@@ -2,7 +2,6 @@ package items
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -250,7 +249,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		if err := EmitItem(ctx, tx, item, events.ItemCreated, &user.ID, cmid); err != nil {
+		if err := EmitItemChange(ctx, tx, nil, item, &user.ID, cmid); err != nil {
 			return err
 		}
 		out = item
@@ -380,6 +379,10 @@ func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		q := dbq.New(tx)
+		before, err := Load(ctx, q, itemID)
+		if err != nil {
+			return err
+		}
 		ver, err := q.SoftDeleteItem(ctx, itemID)
 		if err != nil {
 			return err
@@ -394,12 +397,14 @@ func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
 		if err := q.CancelUnsentRequesterEmails(ctx, &itemID); err != nil {
 			return err
 		}
-		payload, _ := json.Marshal(map[string]uuid.UUID{"id": itemID})
-		_, err = events.Emit(ctx, tx, events.Event{
-			ProjectID: pid, Type: events.ItemDeleted, EntityID: itemID, Version: ver,
-			ClientMutationID: cmid, ActorUserID: &user.ID, Payload: payload,
-		})
-		return err
+		after := Removed(before)
+		after.Version = ver
+		for _, hook := range h.hooks.OnDelete {
+			if err := hook(ctx, tx, after); err != nil {
+				return err
+			}
+		}
+		return EmitItemChange(ctx, tx, &before, after, &user.ID, cmid)
 	}) {
 		return
 	}

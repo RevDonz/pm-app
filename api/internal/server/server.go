@@ -59,7 +59,8 @@ func New(deps Deps) http.Handler {
 		renderer = mail.NewRenderer("pm-app", deps.BaseURL)
 	}
 	membersH := members.NewHandlers(deps.Pool, sessions, renderer, deps.Disconnector, deps.BaseURL, deps.TrustedProxies)
-	projectsH := projects.NewHandlers(deps.Pool, sessions, deps.Dispatcher, deps.Broadcaster).WithItemLoader(items.LoadProjectAny)
+	projectsH := projects.NewHandlers(deps.Pool, sessions, deps.Dispatcher, deps.Broadcaster).
+		WithLoaders(projects.Loaders{Items: items.LoadProjectAny})
 	notifySvc := deps.Notify
 	if notifySvc == nil {
 		var pub notify.UserPublisher // stays a nil interface without a hub

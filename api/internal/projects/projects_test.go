@@ -241,7 +241,7 @@ func TestSnapshotSeqMatchesEventSeq(t *testing.T) {
 	assert.Equal(t, []string{"label.created", "label.created"}, types)
 }
 
-func TestSnapshotCarriesProtocol2(t *testing.T) {
+func TestSnapshotCarriesProtocol3(t *testing.T) {
 	e := newEnv(t)
 	e.user("a@x.test", "Admin", "admin")
 	c := e.login("a@x.test")
@@ -249,7 +249,68 @@ func TestSnapshotCarriesProtocol2(t *testing.T) {
 	rec, s := e.snapshot(c, p.ID)
 	require.Equal(t, 200, rec.Code)
 	require.NotNil(t, s.Protocol, rec.Body.String())
-	assert.Equal(t, 2, *s.Protocol)
+	assert.Equal(t, 3, *s.Protocol)
+}
+
+var fase2SnapshotKeys = []string{"intake", "relations", "cycles", "modules", "views"}
+
+func TestSnapshotHasFase2ArraysEvenWhenEmpty(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.createProject(c, "BIL", false)
+	rec, _ := e.snapshot(c, p.ID)
+	require.Equal(t, 200, rec.Code)
+	var raw map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+	for _, k := range fase2SnapshotKeys {
+		require.Contains(t, raw, k)
+		assert.JSONEq(t, `[]`, string(raw[k]), k)
+	}
+
+	// Without any loader (a bare LoadSnapshot) they are [] too, never null.
+	var adminID uuid.UUID
+	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT id FROM users WHERE email='a@x.test'`).Scan(&adminID))
+	snap, he := projects.LoadSnapshot(context.Background(), e.pool, auth.User{ID: adminID}, p.ID, projects.Loaders{})
+	require.Nil(t, he)
+	b, err := json.Marshal(snap)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(b, &raw))
+	for _, k := range append(fase2SnapshotKeys, "items") {
+		assert.JSONEq(t, `[]`, string(raw[k]), k)
+	}
+}
+
+func TestSnapshotLoadersFillTheirArrays(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.createProject(c, "BIL", false)
+	var adminID uuid.UUID
+	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT id FROM users WHERE email='a@x.test'`).Scan(&adminID))
+	var gotProject []uuid.UUID
+	loader := func(name string) projects.ItemLoader {
+		return func(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([]any, error) {
+			gotProject = append(gotProject, projectID)
+			return []any{name}, nil
+		}
+	}
+	snap, he := projects.LoadSnapshot(context.Background(), e.pool, auth.User{ID: adminID}, p.ID, projects.Loaders{
+		Items: loader("items"), Intake: loader("intake"), Relations: loader("relations"),
+		Cycles: loader("cycles"), Modules: loader("modules"), Views: loader("views"),
+	})
+	require.Nil(t, he)
+	b, err := json.Marshal(snap)
+	require.NoError(t, err)
+	var raw map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(b, &raw))
+	for _, k := range append(fase2SnapshotKeys, "items") {
+		assert.JSONEq(t, `["`+k+`"]`, string(raw[k]), k)
+	}
+	assert.Len(t, gotProject, 6)
+	for _, id := range gotProject {
+		assert.Equal(t, p.ID, id)
+	}
 }
 
 func TestInvalidProjectKey422(t *testing.T) {

@@ -196,7 +196,7 @@ func (s *Service) reorder(ctx context.Context, tx pgx.Tx, cur items.Row, in Move
 	if err != nil {
 		return items.DTO{}, err
 	}
-	if err := items.EmitItem(ctx, tx, item, events.ItemUpdated, in.Actor.UserID, in.ClientMutationID); err != nil {
+	if err := emitInPlace(ctx, tx, item, in.Actor.UserID, in.ClientMutationID); err != nil {
 		return items.DTO{}, err
 	}
 	return item, nil
@@ -306,10 +306,19 @@ func (s *Service) transition(ctx context.Context, tx pgx.Tx, cur items.Row, from
 	if err != nil {
 		return items.DTO{}, err
 	}
-	if err := items.EmitItem(ctx, tx, item, events.ItemUpdated, in.Actor.UserID, in.ClientMutationID); err != nil {
+	if err := emitInPlace(ctx, tx, item, in.Actor.UserID, in.ClientMutationID); err != nil {
 		return items.DTO{}, err
 	}
 	return item, nil
+}
+
+// emitInPlace emits the change of an item that stayed where it was. Move and
+// the version bumps here change the status, sort key or requester state but
+// never move an item between board, archive and intake, so before has the
+// place of after (an archived item then emits nothing; operations that do
+// change the place call items.EmitItemChange with the real before).
+func emitInPlace(ctx context.Context, tx pgx.Tx, item items.DTO, actor *uuid.UUID, cmid string) error {
+	return items.EmitItemChange(ctx, tx, &item, item, actor, cmid)
 }
 
 // historySource maps an actor kind (validated by Move) to the
