@@ -1,0 +1,103 @@
+-- 0027 Pages (spec §5.6.1, plan rulings P4 and P10). Additive except one
+-- loosening: notifications.item_id becomes nullable so a notification can
+-- target a page instead. Every existing notification has an item_id, so the
+-- new CHECK holds for all rows, and the Fase 2 image (which only inserts with
+-- item_id and reads notifications through an inner JOIN on work_items) keeps
+-- working on this schema (§5.0.4). Plain CREATE INDEX / CHECK: golang-migrate
+-- runs this file as one transaction (§5.0.2).
+
+-- Pages of a project. One level of sub-pages (G16) is enforced in Go under
+-- the project lock; parent_id is SET NULL on purge so purging a parent never
+-- fails because of a sub-page from another delete batch. ydoc_state is the
+-- full Yjs state (NULL = never edited) and is written only by the collab
+-- store path; content is the ProseMirror JSON as normalised by Go; and
+-- content_text (<= 128 KiB in Go, G70) feeds search and snippets.
+CREATE TABLE pages (
+    id                     uuid PRIMARY KEY,
+    project_id             uuid NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+    parent_id              uuid REFERENCES pages (id) ON DELETE SET NULL,
+    title                  text NOT NULL DEFAULT '' CHECK (char_length(title) <= 200),
+    sort_key               text COLLATE "C" NOT NULL,
+    ydoc_state             bytea,
+    content_sha256         bytea,
+    content                jsonb,
+    content_text           text NOT NULL DEFAULT '',
+    content_bytes          int NOT NULL DEFAULT 0,
+    version                bigint NOT NULL DEFAULT 1,
+    content_rev            bigint NOT NULL DEFAULT 0,
+    editors_since_revision uuid[] NOT NULL DEFAULT '{}',
+    created_by             uuid REFERENCES users (id),
+    updated_by             uuid REFERENCES users (id),
+    content_updated_by     uuid REFERENCES users (id),
+    created_at             timestamptz NOT NULL DEFAULT now(),
+    updated_at             timestamptz NOT NULL DEFAULT now(),
+    content_updated_at     timestamptz,
+    deleted_at             timestamptz,
+    deleted_by             uuid REFERENCES users (id),
+    delete_batch           uuid,
+    -- left() is the second guard behind Go's 128 KiB limit; a generated
+    -- column is recomputed on every UPDATE of the row, so the bound also caps
+    -- the cost of a title PATCH and of a content save.
+    search_vec             tsvector GENERATED ALWAYS AS (
+        setweight(to_tsvector('simple', title), 'A') || setweight(to_tsvector('indonesian', left(content_text, 131072)), 'C')
+    ) STORED,
+    CONSTRAINT pages_parent_not_self CHECK (parent_id <> id)
+);
+-- The live tree of a project, in sibling order (list, snapshot, ranking).
+CREATE INDEX pages_tree_idx ON pages (project_id, parent_id, sort_key, id) WHERE deleted_at IS NULL;
+CREATE INDEX pages_search_idx ON pages USING gin (search_vec);
+CREATE INDEX pages_title_trgm_idx ON pages USING gin (title gin_trgm_ops);
+-- Trash list and the 30-day purge; restore and purge of a delete batch.
+CREATE INDEX pages_deleted_idx ON pages (deleted_at) WHERE deleted_at IS NOT NULL;
+CREATE INDEX pages_delete_batch_idx ON pages (delete_batch) WHERE delete_batch IS NOT NULL;
+
+-- Revisions hold the state before the save that triggered them (G26), without
+-- ydoc_state: they are only previewed and copied. created_at is the old
+-- content_updated_at, so it has no default.
+CREATE TABLE page_revisions (
+    id           uuid PRIMARY KEY,
+    page_id      uuid NOT NULL REFERENCES pages (id) ON DELETE CASCADE,
+    project_id   uuid NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+    content      jsonb,
+    content_text text NOT NULL DEFAULT '',
+    editor_ids   uuid[] NOT NULL DEFAULT '{}',
+    created_at   timestamptz NOT NULL
+);
+CREATE INDEX page_revisions_page_idx ON page_revisions (page_id, created_at DESC);
+
+-- Holds back repeated @mention notifications and emails per (page, user)
+-- (G25, G82). Small (pruned after a day), so no further index.
+CREATE TABLE page_mention_log (
+    page_id     uuid NOT NULL REFERENCES pages (id) ON DELETE CASCADE,
+    user_id     uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    notified_at timestamptz NOT NULL,
+    emailed_at  timestamptz,
+    PRIMARY KEY (page_id, user_id)
+);
+
+-- Live collab grants (G73): written by collab-token (upsert on the unique
+-- key, mode refreshed: P4), extended by the internal check, deleted on
+-- revoke, logout, deactivation, password reset or page deletion.
+CREATE TABLE collab_grants (
+    id         uuid PRIMARY KEY,
+    page_id    uuid NOT NULL REFERENCES pages (id) ON DELETE CASCADE,
+    project_id uuid NOT NULL,
+    user_id    uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    session_id uuid NOT NULL,
+    mode       text NOT NULL CHECK (mode IN ('read', 'write')),
+    issued_at  timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL,
+    UNIQUE (page_id, user_id, session_id)
+);
+CREATE INDEX collab_grants_page_idx ON collab_grants (page_id, expires_at);
+CREATE INDEX collab_grants_session_idx ON collab_grants (session_id);
+
+-- Generic notification target: exactly one of item_id or page_id. Dropping
+-- NOT NULL and adding a nullable column without a default rewrite nothing;
+-- the CHECK validates every existing row (all have an item_id).
+ALTER TABLE notifications ALTER COLUMN item_id DROP NOT NULL;
+ALTER TABLE notifications ADD COLUMN page_id uuid REFERENCES pages (id) ON DELETE CASCADE;
+ALTER TABLE notifications ADD CONSTRAINT notifications_target_check CHECK ((item_id IS NULL) <> (page_id IS NULL));
+-- Cascade on page purge; the per-actor rolling-hour limit of page mentions (P10).
+CREATE INDEX notifications_page_idx ON notifications (page_id) WHERE page_id IS NOT NULL;
+CREATE INDEX notifications_page_mention_actor_idx ON notifications (actor_user_id, created_at) WHERE kind = 'page_mentioned';
