@@ -238,11 +238,7 @@ function RelationGroupList({
   );
 }
 
-/**
- * "+ Tambah relasi": a popover (a sheet on phones) with the kind, then the
- * task picker (board and archive, F5). Picking adds the relation; the api's
- * refusal (cycle, duplicate both ways, exists, …) stays in the popover.
- */
+/** The add popover's state, kept by the section (see RelationsSection). */
 type AddState = ReturnType<typeof useAddState>;
 
 function useAddState() {
@@ -254,6 +250,11 @@ function useAddState() {
   return { open, setOpen, kind, setKind, busy, setBusy, error, setError, text, setText };
 }
 
+/**
+ * "+ Tambah relasi": a popover (a sheet on phones) with the kind, then the
+ * task picker (board and archive, F5). Picking adds the relation; the api's
+ * refusal (cycle, duplicate both ways, exists, …) stays in the popover.
+ */
 function AddRelation({
   state,
   item,

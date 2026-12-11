@@ -28,6 +28,12 @@ export const LOOKUP_STALE_MS = 30_000;
 /** By-id answers (not rate limited, but one request per off-board end): kept longer, made stale by events. */
 export const LOOKUP_BY_ID_STALE_MS = 5 * 60_000;
 
+/**
+ * The most off-board ends one Relasi section resolves by id (one GET each).
+ * Ends past it show "…" until another one leaves the list.
+ */
+export const LOOKUP_BY_ID_MAX = 20;
+
 /** A key that is not a task, deleted, or of a project the user cannot see (the api answers all alike). */
 export const NOT_FOUND = "Task tidak ditemukan.";
 
@@ -93,12 +99,13 @@ async function fetchById(qc: QueryClient, id: string, project: ProjectRef): Prom
 /**
  * Items of the project on screen that are not in its store (a relation's other
  * end, a sub-task's parent), by id. The map holds the ones resolved so far;
- * an id that fails (deleted meanwhile) is simply absent.
+ * an id that fails (deleted meanwhile) is simply absent. Only the first
+ * LOOKUP_BY_ID_MAX ids are asked for.
  */
 export function useItemsById(ids: readonly string[], project: ProjectRef): Map<string, Item> {
   const qc = useQueryClient();
   return useQueries({
-    queries: ids.map((id) => ({
+    queries: ids.slice(0, LOOKUP_BY_ID_MAX).map((id) => ({
       queryKey: lookupIdQueryKey(id),
       queryFn: () => fetchById(qc, id, project),
       staleTime: LOOKUP_BY_ID_STALE_MS,
@@ -141,13 +148,16 @@ export function lookupIdsOf(e: SyncEvent): string[] {
   return [];
 }
 
-/** Marks stale every lookup entry (by key or by id) of these items, or of the whole project. */
+/**
+ * Marks stale every lookup entry (by key or by id) of these items, or of the
+ * whole project (another project's entries, by key or by id, are left alone).
+ */
 export function invalidateLookups(qc: QueryClient, which: { ids: ReadonlySet<string> } | { projectId: string }): void {
   void qc.invalidateQueries({
     predicate: (q) => {
       if (q.queryKey[0] !== "lookup") return false;
       const data = q.state.data as LookupResult | undefined;
-      if ("projectId" in which) return q.queryKey[1] === "id" || data?.project.id === which.projectId;
+      if ("projectId" in which) return data?.project.id === which.projectId;
       const id = data?.item.id ?? (q.queryKey[1] === "id" ? String(q.queryKey[2]) : undefined);
       return id !== undefined && which.ids.has(id);
     },

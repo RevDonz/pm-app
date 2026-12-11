@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { lookupIdQueryKey, lookupIdsOf, lookupKey, useItemLookup, useItemsById, useLookupInvalidation, type LookupState } from "./lookup";
+import { LOOKUP_BY_ID_MAX, lookupIdQueryKey, lookupIdsOf, lookupKey, useItemLookup, useItemsById, useLookupInvalidation, type LookupState } from "./lookup";
 import { lookupQueryKey } from "./search";
 import { ProjectSync } from "./sync/ProjectSync";
 import type { Item, Project, Snapshot } from "./types";
@@ -107,6 +107,9 @@ test("events touching an item make its lookup copies stale (by key and by id); a
   qc.setQueryData(lookupIdQueryKey("i7"), { item: item(7), project: ref });
   qc.setQueryData(lookupQueryKey("TK-8"), { item: item(8), project: ref });
   qc.setQueryData(lookupQueryKey("XX-1"), { item: item(1, { id: "x1", project_id: "p2" }), project: { ...ref, id: "p2", key: "XX" } });
+  // By id: one of this project's (not touched by an event), one of another project's (another open board's ends).
+  qc.setQueryData(lookupIdQueryKey("i9"), { item: item(9), project: ref });
+  qc.setQueryData(lookupIdQueryKey("x2"), { item: item(2, { id: "x2", project_id: "p2" }), project: { ...ref, id: "p2", key: "XX" } });
   const stale = (k: readonly unknown[]) => qc.getQueryState(k)?.isInvalidated ?? false;
   function Probe() {
     useLookupInvalidation(sync);
@@ -134,7 +137,34 @@ test("events touching an item make its lookup copies stale (by key and by id); a
   sync.beginResync();
   act(() => sync.setSnapshot({ project, statuses: [], labels: [], members: [], items: [item(1)], relations: [], seq: 5, protocol: 3 } as unknown as Snapshot));
   expect(stale(lookupQueryKey("TK-8"))).toBe(true);
+  expect(stale(lookupIdQueryKey("i9"))).toBe(true);
   expect(stale(lookupQueryKey("XX-1"))).toBe(false);
+  expect(stale(lookupIdQueryKey("x2"))).toBe(false);
+});
+
+test("useItemsById asks for at most 20 ends at once (LOOKUP_BY_ID_MAX); the rest stay unresolved", async () => {
+  fetchMock.mockImplementation((url: string) => {
+    const id = decodeURIComponent(url.split("/").pop()!);
+    return Promise.resolve(json({ item: { ...item(Number(id.slice(1)), { id }), description: null, comments: [], activity: [] } }));
+  });
+  const ids = Array.from({ length: 25 }, (_, i) => `i${i + 1}`);
+  let got!: Map<string, Item>;
+  function Probe() {
+    got = useItemsById(ids, ref);
+    return null;
+  }
+  act(() =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <Probe />
+      </QueryClientProvider>,
+    ),
+  );
+  await settle();
+  expect(LOOKUP_BY_ID_MAX).toBe(20);
+  expect(fetchMock).toHaveBeenCalledTimes(20);
+  expect(got.size).toBe(20);
+  expect(got.has("i21")).toBe(false);
 });
 
 test("useItemLookup: a 404 is 'missing' (no retry); a malformed key asks nothing", async () => {
