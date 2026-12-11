@@ -1,6 +1,14 @@
 import { describe, expect, test } from "vitest";
+import { readFileSync } from "node:fs";
+// The jsdom environment replaces the global URL; readFileSync needs Node's.
+import { URL } from "node:url";
 import {
   activeFilterCount,
+  filterChips,
+  normalizeFilter,
+  removeChip,
+  runningCycleId,
+  sameFilterIgnoringOrder,
   EMPTY_FILTER,
   filterFromSearch,
   filterItems,
@@ -9,18 +17,21 @@ import {
   matches,
   nextFilterSearch,
   sameEntries,
+  sameFilter,
   searchString,
   toggled,
   toggleField,
+  type ChipLookup,
   type FilterSpecV1,
+  type MatchCtx,
 } from "./filter";
-import type { Item, ItemType, Priority } from "./types";
+import type { Cycle, Item, ItemType, Priority, StatusCategory } from "./types";
 
 const ME = "0190a000-0000-7000-8000-00000000000a";
 const OTHER = "0190a000-0000-7000-8000-00000000000b";
 const LABEL_A = "0190a000-0000-7000-8000-0000000000a1";
 const LABEL_B = "0190a000-0000-7000-8000-0000000000b1";
-const ctx = { meId: ME };
+const ctx: MatchCtx = { meId: ME, today: "2026-12-16", currentCycleId: null, category: new Map() };
 
 function item(over: Partial<Item> = {}): Item {
   return {
@@ -144,7 +155,7 @@ describe("filter", () => {
     expect(s.filters.priority).toEqual(["low"]);
     expect(s.filters.assignee_ids).toHaveLength(51); // 50 distinct ids + "me": repeats collapse
     expect(s.filters.label_ids).toEqual(["x".repeat(10000)]);
-    expect(s.filters.q).toHaveLength(5000);
+    expect(s.filters.q).toHaveLength(200); // capped like the api (ruling F33)
     expect(Object.getPrototypeOf(s.filters)).toBe(Object.prototype);
     expect(() => matches(item(), s, ctx)).not.toThrow();
     expect(() => filterToSearch(s, params)).not.toThrow();
@@ -186,14 +197,15 @@ describe("filter", () => {
       q: "LOGIN",
     });
     const t0 = performance.now();
-    const out = filterItems(items, s, { meId: members[0] });
+    const big: MatchCtx = { ...ctx, meId: members[0] };
+    const out = filterItems(items, s, big);
     const ms = performance.now() - t0;
     console.info(`filter 1,200 items (every field set): ${ms.toFixed(2)} ms, ${out.size} matched`);
     expect(ms).toBeLessThan(100);
     expect(out.size).toBeGreaterThan(0);
-    for (const it of out.values()) expect(matches(it, s, { meId: members[0] })).toBe(true);
+    for (const it of out.values()) expect(matches(it, s, big)).toBe(true);
     // Without a filter the same Map comes back (no copy, memo-friendly).
-    expect(filterItems(items, EMPTY_FILTER, { meId: members[0] })).toBe(items);
+    expect(filterItems(items, EMPTY_FILTER, big)).toBe(items);
   });
 
   test("nextFilterSearch: a change composes on the filter the URL holds now, not on what a bar rendered", () => {
@@ -217,5 +229,187 @@ describe("filter", () => {
     const f = spec({ type: ["bug"], q: "x" }).filters;
     expect(toggleField(f, "type", "task", true)).toEqual({ ...f, type: ["bug", "task"] });
     expect(f.type).toEqual(["bug"]); // not mutated
+  });
+
+  test("parity: every case in api/internal/filter/testdata/cases.json gives `want` (≥ 60 cases)", () => {
+    interface Vector {
+      name: string;
+      item: Item;
+      spec: unknown;
+      ctx: { me_id: string; today: string; current_cycle_id: string | null; category: Record<string, StatusCategory> };
+      want: boolean;
+    }
+    // A variable, not a literal: Vite rewrites new URL("literal", import.meta.url) into a dev-server URL.
+    const vectors = "../../../api/internal/filter/testdata/cases.json";
+    const file = new URL(vectors, import.meta.url);
+    const cases = JSON.parse(readFileSync(file, "utf8")) as Vector[];
+    expect(cases.length).toBeGreaterThanOrEqual(60);
+    const failed: string[] = [];
+    for (const c of cases) {
+      const s = normalizeFilter(c.spec);
+      expect(s, c.name).not.toBeNull();
+      const mc: MatchCtx = {
+        meId: c.ctx.me_id,
+        today: c.ctx.today,
+        currentCycleId: c.ctx.current_cycle_id,
+        category: new Map(Object.entries(c.ctx.category)),
+      };
+      if (matches(c.item, s!, mc) !== c.want) failed.push(c.name);
+    }
+    expect(failed).toEqual([]);
+  });
+
+  test("URL round trip keeps due=2026-12-01..2026-12-31, cycle=current,<uuid>,none, requester=with and the 1.1 params", () => {
+    const CYCLE = "0190a000-0000-7000-8000-000000000201";
+    const STATUS = "0190a000-0000-7000-8000-000000000102";
+    const MODULE = "0190a000-0000-7000-8000-000000000301";
+    const qs =
+      `view=list&assignee=me&label=${LABEL_A}&type=bug&priority=high,urgent&q=login` +
+      `&status=${STATUS}&category=started,done&cycle=current,${CYCLE},none&module=${MODULE},none` +
+      `&due=2026-12-01..2026-12-31&start=this_week&requester=with&item=BIL-1`;
+    const s = filterFromSearch(new URLSearchParams(qs));
+    expect(s).toEqual({
+      v: 1,
+      filters: {
+        assignee_ids: ["me"],
+        label_ids: [LABEL_A],
+        type: ["bug"],
+        priority: ["high", "urgent"],
+        q: "login",
+        status_ids: [STATUS],
+        categories: ["started", "done"],
+        cycle_ids: ["current", CYCLE, "none"],
+        module_ids: [MODULE, "none"],
+        due: { from: "2026-12-01", to: "2026-12-31" },
+        start: { preset: "this_week" },
+        requester: "with",
+      },
+    });
+    const back = filterToSearch(s, new URLSearchParams("view=list&item=BIL-1"));
+    expect(filterFromSearch(back)).toEqual(s);
+    expect(back.get("view")).toBe("list");
+    expect(back.get("item")).toBe("BIL-1");
+    const text = searchString(back);
+    expect(text).toContain("due=2026-12-01..2026-12-31");
+    expect(text).toContain(`cycle=current,${CYCLE},none`);
+    expect(text).toContain("requester=with");
+    // One-sided ranges and every preset survive too.
+    for (const due of ["overdue", "today", "this_week", "none", "2026-12-01..", "..2026-12-31"]) {
+      expect(filterFromSearch(filterToSearch(filterFromSearch(new URLSearchParams(`due=${due}`)), new URLSearchParams())).filters.due, due).toEqual(
+        filterFromSearch(new URLSearchParams(`due=${due}`)).filters.due,
+      );
+      expect(filterToSearch(filterFromSearch(new URLSearchParams(`due=${due}`)), new URLSearchParams()).get("due")).toBe(due);
+    }
+    // Only valid forms come out of the URL (the api's Parse would reject the others).
+    const bad = filterFromSearch(
+      new URLSearchParams("due=yesterday&start=overdue&requester=maybe&category=finished,review&cycle=,&due=2026-12-31..2026-12-01"),
+    ).filters;
+    expect(bad.due).toBeUndefined();
+    expect(bad.start).toBeUndefined();
+    expect(bad.requester).toBeUndefined();
+    expect(bad.categories).toEqual(["review"]);
+    expect(bad.cycle_ids).toBeUndefined();
+    expect(filterFromSearch(new URLSearchParams("due=2026-02-30..")).filters.due).toBeUndefined();
+    expect(filterFromSearch(new URLSearchParams("due=2026-12-31..2026-12-01")).filters.due).toBeUndefined();
+    // Clearing removes every filter param, the new ones too.
+    expect([...filterToSearch(EMPTY_FILTER, back).keys()].sort()).toEqual(["item", "view"]);
+  });
+
+  test("caps: every list keeps at most 100 entries and q at most 200 characters (code points)", () => {
+    const ids = Array.from({ length: 150 }, (_, i) => `id-${i}`).join(",");
+    const s = filterFromSearch(new URLSearchParams(`status=${ids}&module=${ids}&q=${"é".repeat(150)}${"😀".repeat(100)}`)).filters;
+    expect(s.status_ids).toHaveLength(100);
+    expect(s.module_ids).toHaveLength(100);
+    expect([...s.q]).toHaveLength(200);
+    expect(s.q.endsWith("😀")).toBe(true); // no half surrogate pair
+  });
+
+  test("a deleted label id shows as the chip 'Label terhapus' and can be removed", () => {
+    const GONE = "0190a000-0000-7000-8000-0000000000ff";
+    const lookup: ChipLookup = {
+      members: new Map([[OTHER, "Sari"]]),
+      labels: new Map([[LABEL_A, "Pembayaran"]]),
+      statuses: new Map([["s-1", "In Progress"]]),
+      cycles: new Map([["c-1", "Sprint 12"]]),
+      modules: new Map(),
+    };
+    const s = spec({
+      label_ids: [LABEL_A, GONE],
+      assignee_ids: ["me", OTHER],
+      status_ids: ["s-1", "s-gone"],
+      cycle_ids: ["current", "c-gone", "none"],
+      module_ids: ["m-gone", "none"],
+      due: { preset: "overdue" },
+      start: { from: "2026-12-01", to: "2026-12-31" },
+      requester: "without",
+    });
+    const chips = filterChips(s, lookup);
+    const labels = chips.map((c) => c.label);
+    expect(labels).toEqual([
+      "Penerima: Saya",
+      "Penerima: Sari",
+      "Label: Pembayaran",
+      "Label terhapus",
+      "Status: In Progress",
+      "Status terhapus",
+      "Siklus berjalan",
+      "Siklus terhapus",
+      "Tanpa siklus",
+      "Modul terhapus",
+      "Tanpa modul",
+      "Tenggat: Terlambat",
+      "Tanggal mulai: 1 Des – 31 Des 2026",
+      "Pemohon: Tanpa pemohon",
+    ]);
+    const gone = chips.find((c) => c.label === "Label terhapus")!;
+    expect(gone.deleted).toBe(true);
+    expect(chips.filter((c) => c.deleted).map((c) => c.label)).toEqual(["Label terhapus", "Status terhapus", "Siklus terhapus", "Modul terhapus"]);
+    const after = removeChip(s.filters, gone);
+    expect(after.label_ids).toEqual([LABEL_A]);
+    expect(filterChips({ v: 1, filters: after }, lookup).some((c) => c.label === "Label terhapus")).toBe(false);
+    // Removing the last value of a Fase 2 field drops the key; a date or requester chip drops its field.
+    expect(removeChip(spec({ module_ids: ["m-gone"] }).filters, { field: "module_ids", value: "m-gone" })).not.toHaveProperty("module_ids");
+    expect(removeChip(s.filters, chips.find((c) => c.field === "due")!)).not.toHaveProperty("due");
+    expect(removeChip(s.filters, chips.find((c) => c.field === "requester")!)).not.toHaveProperty("requester");
+  });
+
+  test("activeFilterCount / sameFilter cover the Fase 2 fields; intake_states is not a board filter", () => {
+    expect(activeFilterCount(spec({ status_ids: ["s"], cycle_ids: ["current"], due: { preset: "today" }, start: { from: "2026-12-01" }, requester: "with" }))).toBe(5);
+    expect(activeFilterCount(spec({ module_ids: [], due: {}, categories: ["done"] }))).toBe(1);
+    expect(activeFilterCount(spec({ intake_states: ["pending"] }))).toBe(0);
+    expect(sameFilter(spec({ due: { preset: "today" } }), spec({ due: { preset: "today" } }))).toBe(true);
+    expect(sameFilter(spec({ due: { preset: "today" } }), spec({ due: { preset: "none" } }))).toBe(false);
+    expect(sameFilter(spec({ module_ids: [] }), EMPTY_FILTER)).toBe(true);
+    expect(sameFilter(spec({ requester: "with" }), EMPTY_FILTER)).toBe(false);
+    expect(sameFilterIgnoringOrder(spec({ type: ["bug", "task"] }), spec({ type: ["task", "bug"] }))).toBe(true);
+    expect(sameFilter(spec({ type: ["bug", "task"] }), spec({ type: ["task", "bug"] }))).toBe(false);
+    expect(sameFilterIgnoringOrder(spec({ type: ["bug"] }), spec({ type: ["task", "bug"] }))).toBe(false);
+    // toggleField on a Fase 2 field: the key goes away with its last value.
+    const on = toggleField(EMPTY_FILTER.filters, "cycle_ids", "current", true);
+    expect(on.cycle_ids).toEqual(["current"]);
+    expect(toggleField(on, "cycle_ids", "current", false)).not.toHaveProperty("cycle_ids");
+    // An intake tab filters even with no other field set (filterItems does not shortcut).
+    const intake = item({ id: "in", intake_state: "pending" });
+    const board = item({ id: "b" });
+    const all = new Map([["in", intake], ["b", board]]);
+    expect([...filterItems(all, spec({ intake_states: ["pending"] }), ctx).keys()]).toEqual(["in"]);
+  });
+
+  test("runningCycleId: the cycle whose WIB dates hold today, else null", () => {
+    const c = (id: string, start_date: string, end_date: string): Cycle => ({
+      id,
+      project_id: "p",
+      name: id,
+      goal: null,
+      start_date,
+      end_date,
+      version: 1,
+      created_at: "2026-12-01T00:00:00Z",
+    });
+    const cycles = [c("past", "2026-11-01", "2026-11-14"), c("now", "2026-12-14", "2026-12-27"), c("next", "2026-12-28", "2027-01-10")];
+    expect(runningCycleId(cycles, "2026-12-16")).toBe("now");
+    expect(runningCycleId(cycles, "2026-12-14")).toBe("now");
+    expect(runningCycleId(cycles, "2026-12-27")).toBe("now");
+    expect(runningCycleId(cycles, "2026-11-20")).toBeNull();
   });
 });
