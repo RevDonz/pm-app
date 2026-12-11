@@ -84,7 +84,7 @@ export function ProjectTabs({ projectKey, fase2, intakePending }: { projectKey: 
                   "inline-flex items-center gap-1.5 whitespace-nowrap text-base font-semibold transition-colors duration-150 ease-out",
                   // Phone chip.
                   "h-11 rounded-chip border px-4",
-                  current ? "border-accent bg-accent/15 text-accent-text" : "border-border bg-surface text-muted hover:text-text",
+                  current ? "border-accent bg-accent/10 text-accent-text" : "border-border bg-surface text-muted hover:text-text",
                   // md+: an underlined tab; the 2 px line sits on the row's hairline.
                   "md:-mb-px md:h-10 md:rounded-none md:border-0 md:border-b-2 md:bg-transparent md:px-3",
                   current ? "md:border-accent-text md:text-text" : "md:border-transparent md:hover:border-border-strong",

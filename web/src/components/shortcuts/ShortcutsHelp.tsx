@@ -149,7 +149,7 @@ export function ShortcutsHelp({ open, onOpenChange, enabled }: ShortcutsHelpProp
             <Link
               href="/settings#pintasan"
               onClick={() => onOpenChange(false)}
-              className="font-semibold text-accent-text underline underline-offset-2 hover:no-underline"
+              className="inline-flex min-h-11 items-center font-semibold text-accent-text underline underline-offset-2 hover:no-underline md:min-h-0"
             >
               Atur pintasan satu tombol
             </Link>

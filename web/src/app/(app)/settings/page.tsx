@@ -212,7 +212,7 @@ function ShortcutsSetting() {
         Pintasan satu tombol
       </label>
       <p id="pintasan-help" className="text-sm text-muted">
-        Tombol seperti N, / dan G lalu B langsung menjalankan perintah. Matikan bila Anda memakai pembaca layar atau sering salah tekan.
+        Tombol seperti N, / (garis miring) dan G lalu B langsung menjalankan perintah. Matikan bila Anda memakai pembaca layar atau sering salah tekan.
         Ctrl K (⌘ K di Mac) dan Esc tetap aktif. Berlaku di perangkat ini saja.
       </p>
       {help && (

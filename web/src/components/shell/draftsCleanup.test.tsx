@@ -46,7 +46,7 @@ describe("drafts do not outlive the session", () => {
         </UserProvider>,
       ),
     );
-    const trigger = host.querySelector<HTMLElement>('[aria-label="Menu pengguna"]')!;
+    const trigger = host.querySelector<HTMLElement>("[data-user-menu]")!;
     await act(async () => {
       trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
     });
@@ -65,7 +65,7 @@ describe("drafts do not outlive the session", () => {
         </UserProvider>,
       ),
     );
-    const trigger = host.querySelector<HTMLElement>('[aria-label="Menu pengguna"]')!;
+    const trigger = host.querySelector<HTMLElement>("[data-user-menu]")!;
     await act(async () => {
       trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
     });

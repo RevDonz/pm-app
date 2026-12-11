@@ -41,13 +41,14 @@ export function UserMenu() {
       )}
     <Menu.Root>
       <Menu.Trigger
-        aria-label="Menu pengguna"
+        data-user-menu
         className="flex min-h-11 w-full items-center gap-2 rounded-control px-2 text-left transition-colors duration-150 ease-out hover:bg-bg"
       >
         <Avatar name={user.name} color={user.avatar_color} />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-semibold">{user.name}</span>
           <span className="block truncate text-xs text-muted">{user.email}</span>
+          <span className="sr-only">, menu pengguna</span>
         </span>
         <ChevronsUpDown aria-hidden className="size-4 text-muted" />
       </Menu.Trigger>

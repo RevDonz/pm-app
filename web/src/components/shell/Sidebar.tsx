@@ -229,13 +229,14 @@ function PaletteButton() {
     <div className="px-2 pb-1 max-md:hidden">
       <button
         type="button"
-        aria-label="Cari atau jalankan perintah"
+        aria-keyshortcuts={mac ? "Meta+K" : "Control+K"}
         onClick={() => palette.open()}
         className="flex min-h-9 w-full items-center gap-2 rounded-control border border-border bg-bg px-3 text-base text-muted transition-colors duration-150 ease-out hover:border-border-strong hover:text-text"
       >
         <Search aria-hidden className="size-4 shrink-0" />
         <span className="min-w-0 flex-1 truncate text-left">Cari…</span>
         <kbd className="rounded-[4px] border border-border bg-surface px-1.5 font-sans text-[11px] font-semibold leading-5">{mac ? "⌘ K" : "Ctrl K"}</kbd>
+        <span className="sr-only">, atau jalankan perintah</span>
       </button>
     </div>
   );
