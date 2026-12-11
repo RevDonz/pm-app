@@ -1082,3 +1082,24 @@ func TestGetMeReturnsBothFields(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
 	assert.Equal(t, []any{"assigned", "mentioned", "requester_replied"}, raw.User["email_notify_kinds"])
 }
+
+func TestMeEmailNotificationsDerivedFromKinds(t *testing.T) {
+	e := newEnv(t)
+	id := e.user("a@x.test", "Adi", "rahasia123", "member")
+	c := e.login("a@x.test", "rahasia123")
+
+	code, u := e.patchMe(c, `{"email_notify_kinds":[]}`)
+	require.Equal(t, 200, code)
+	assert.False(t, u.EmailNotifications)
+	kinds, legacy := e.storedPrefs(id)
+	assert.Empty(t, kinds)
+	assert.False(t, legacy)
+
+	code, u = e.patchMe(c, `{"email_notifications":true}`)
+	require.Equal(t, 200, code)
+	assert.True(t, u.EmailNotifications)
+	assert.Equal(t, []string{"assigned", "mentioned", "requester_replied"}, u.EmailNotifyKinds)
+	kinds, legacy = e.storedPrefs(id)
+	assert.Equal(t, []string{"assigned", "mentioned", "requester_replied"}, kinds)
+	assert.True(t, legacy)
+}
