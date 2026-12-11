@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { INITIAL_PALETTE, paletteReducer } from "@/lib/palette";
 import type { Item, Project, SearchResult } from "@/lib/types";
-import { archiveBlockReason, buildCommands, keysText, levelOptions } from "./commands";
+import { ARCHIVE_IN_INTAKE, ARCHIVE_NOT_CLOSED, ARCHIVE_OPEN_SUBTASKS } from "@/lib/archive";
+import { taskArchiveBlockReason, buildCommands, keysText, levelOptions } from "./commands";
 import { CommandPalette, LIVE_DELAY_MS, SEARCH_DEBOUNCE_MS, type CommandPaletteProps } from "./CommandPalette";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -283,12 +284,12 @@ test("commands: task ones only with a panel open; 'Arsipkan task' only when arch
   const withTask = ids({ item: done, statuses: [...statuses], items: [done] });
   expect(withTask.slice(0, 9)).toEqual(["status", "assign", "assign-me", "priority", "labels", "cycle", "copy-link", "archive", "delete"]);
   // Not closed, an intake request, or an open sub-task: no archive command.
-  expect(archiveBlockReason({ item: { ...done, status_id: "todo" }, statuses: [...statuses], items: [] })).toBe("not_closed");
-  expect(archiveBlockReason({ item: { ...done, intake_state: "pending" }, statuses: [...statuses], items: [] })).toBe("intake");
+  expect(taskArchiveBlockReason({ item: { ...done, status_id: "todo" }, statuses: [...statuses], items: [] })).toBe(ARCHIVE_NOT_CLOSED);
+  expect(taskArchiveBlockReason({ item: { ...done, intake_state: "pending" }, statuses: [...statuses], items: [] })).toBe(ARCHIVE_IN_INTAKE);
   const child = { ...item(2, "Sub"), parent_id: done.id, status_id: "todo" };
-  expect(archiveBlockReason({ item: done, statuses: [...statuses], items: [done, child] })).toBe("open_subtasks");
+  expect(taskArchiveBlockReason({ item: done, statuses: [...statuses], items: [done, child] })).toBe(ARCHIVE_OPEN_SUBTASKS);
   expect(ids({ item: done, statuses: [...statuses], items: [done, child] })).not.toContain("archive");
-  expect(archiveBlockReason({ item: done, statuses: [...statuses], items: [done, { ...child, status_id: "done" }] })).toBeNull();
+  expect(taskArchiveBlockReason({ item: done, statuses: [...statuses], items: [done, { ...child, status_id: "done" }] })).toBeNull();
 });
 
 test("levelOptions: an ended cycle is not offered unless the task is in it; the current value is checked", () => {

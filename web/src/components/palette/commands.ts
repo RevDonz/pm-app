@@ -4,7 +4,8 @@
 
 import { PRIORITY_LABEL, sortedStatuses } from "@/lib/board";
 import type { LevelId } from "@/lib/palette";
-import type { Cycle, Item, Label, Member, Priority, Status, StatusCategory } from "@/lib/types";
+import type { Cycle, Item, Label, Member, Priority, Status } from "@/lib/types";
+import { archiveBlockReason } from "@/lib/archive";
 import { itemReadOnly } from "@/lib/readOnly";
 import { todayWIB } from "@/lib/wib";
 
@@ -71,25 +72,13 @@ export interface CommandContext {
   shortcutsHelp: boolean;
 }
 
-const CLOSED: ReadonlySet<StatusCategory> = new Set(["done", "cancelled"]);
-
 /**
- * Why the task cannot be archived, or null when it can (spec §5.4): it must be
- * in a Selesai/Dibatalkan status, not an intake request, and have no sub-task
- * that is not closed (awaiting confirmation counts as open, F23).
+ * Why the open task cannot be archived (lib/archive, the task menu's rule), or
+ * null when it can.
  */
-export function archiveBlockReason(t: TaskContext): "not_closed" | "intake" | "open_subtasks" | null {
+export function taskArchiveBlockReason(t: TaskContext): string | null {
   const category = (id: string) => t.statuses.find((s) => s.id === id)?.category;
-  const state = t.item.intake_state ?? null;
-  if (state !== null && state !== "accepted") return "intake";
-  const c = category(t.item.status_id);
-  if (!c || !CLOSED.has(c)) return "not_closed";
-  for (const it of t.items) {
-    if (it.parent_id !== t.item.id || it.id === t.item.id) continue;
-    const cc = category(it.status_id);
-    if (!cc || !CLOSED.has(cc)) return "open_subtasks";
-  }
-  return null;
+  return archiveBlockReason(t.item, category(t.item.status_id), t.items, category);
 }
 
 /** The commands for this context: the open task's first, then the general ones. */
@@ -107,7 +96,7 @@ export function buildCommands(ctx: CommandContext): CommandSpec[] {
     if (ctx.fase2) out.push({ id: "cycle", label: "Pindah ke siklus…", level: "cycle", keywords: "sprint" });
     out.push({ id: "copy-link", label: "Salin tautan task", keywords: "link url" });
     if (!taskReadOnly(t)) {
-      if (ctx.fase2 && archiveBlockReason(t) === null) out.push({ id: "archive", label: "Arsipkan task" });
+      if (ctx.fase2 && taskArchiveBlockReason(t) === null) out.push({ id: "archive", label: "Arsipkan task" });
       out.push({ id: "delete", label: "Hapus task", danger: true });
     }
   }

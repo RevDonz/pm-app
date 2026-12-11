@@ -21,7 +21,7 @@ import { useItemPatch, type FieldName } from "@/components/item/useItemPatch";
 import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
-import { ApiError, apiFetch, newMutationId } from "@/lib/api";
+import { announceArchived, archiveItem } from "@/lib/archive";
 import { deleteItem } from "@/lib/deleteItem";
 import { searchString } from "@/lib/filter";
 import { usePersonalViews, viewToSearch } from "@/lib/views";
@@ -29,7 +29,6 @@ import { INITIAL_PALETTE, paletteKeyAction, paletteReducer, type LevelId, type P
 import { useProjects } from "@/lib/queries";
 import { pushRecent, recentKeys, resolveRecent, type RecentEntry } from "@/lib/recentItems";
 import { fetchLookup, lookupQueryKey, type LookupResult, type ProjectRef } from "@/lib/search";
-import { removeItem } from "@/lib/sync/ProjectSync";
 import { useProject } from "@/lib/sync/useProject";
 import type { Item, Priority, Project, SavedView, ThemePref } from "@/lib/types";
 import { useUpdateMe } from "@/lib/useUpdateMe";
@@ -199,7 +198,6 @@ interface Scope {
 
 const TASK_COMMANDS: ReadonlySet<CommandId> = new Set(["status", "assign", "assign-me", "priority", "labels", "cycle", "copy-link", "archive", "delete"]);
 const CYCLE_FIELD: FieldName = "cycle";
-const ARCHIVE_TIMEOUT_MS = 15_000;
 const RECENT_LOOKUP_STALE_MS = 30_000;
 const NOTICE_MS = 5_000;
 
@@ -295,21 +293,12 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
 
   const archive = async (it: Item) => {
     if (sync.getState().resyncing) return setNotice("Papan sedang disinkronkan, coba lagi");
-    const cmid = newMutationId();
-    sync.applyOptimistic(cmid, removeItem(it.id));
+    // The card leaves the board at once (lib/archive); the panel closes with it.
+    const done = archiveItem(sync, it.id);
     closePanel();
-    try {
-      const r = await apiFetch<{ id: string; version: number }>(`/api/items/${encodeURIComponent(it.id)}/archive`, {
-        method: "POST",
-        mutationId: cmid,
-        timeoutMs: ARCHIVE_TIMEOUT_MS,
-      });
-      sync.confirm(cmid, { removed: r });
-      setNotice(`${it.key} diarsipkan.`);
-    } catch (err) {
-      sync.rollback(cmid);
-      setNotice(err instanceof ApiError && err.status !== 0 ? err.message : "Gagal mengarsipkan task");
-    }
+    const res = await done;
+    if (res.ok) announceArchived(it);
+    else setNotice(res.message);
   };
 
   const onTaskCommand = (id: CommandId) => {

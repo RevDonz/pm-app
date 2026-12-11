@@ -1,0 +1,55 @@
+// The action snackbar (spec §5.3): feedback for your OWN action, with one
+// optional action (Urungkan). Separate from the realtime toasts (lib/toasts.ts),
+// which never show your own actions. One at a time: a new one replaces it.
+// Rendered by components/ui/Snackbar.tsx (mounted once in the AppShell).
+
+/** How long a snackbar stays (the clock stops while it is hovered or focused). */
+export const SNACKBAR_MS = 10_000;
+
+export interface SnackbarAction {
+  label: string;
+  run: () => void;
+}
+
+export interface SnackbarOptions {
+  text: string;
+  action?: SnackbarAction;
+  /**
+   * The board column the action came from: when the snackbar closes with focus
+   * in it (or nowhere), focus goes to `[data-column-heading="{statusId}"]`.
+   */
+  statusId?: string;
+}
+
+export interface SnackbarEntry extends SnackbarOptions {
+  /** Changes with every showSnackbar, so the same text shown twice restarts its clock. */
+  id: number;
+}
+
+let current: SnackbarEntry | null = null;
+let nextId = 1;
+const listeners = new Set<() => void>();
+const notify = () => listeners.forEach((l) => l());
+
+export function showSnackbar(opts: SnackbarOptions): void {
+  current = { ...opts, id: nextId++ };
+  notify();
+}
+
+/** Closes the shown snackbar (any, or only the one with `id`). */
+export function dismissSnackbar(id?: number): void {
+  if (current === null || (id !== undefined && current.id !== id)) return;
+  current = null;
+  notify();
+}
+
+export function getSnackbar(): SnackbarEntry | null {
+  return current;
+}
+
+export function subscribeSnackbar(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}

@@ -8,6 +8,7 @@ import { toastQueue } from "@/lib/toasts";
 import { useUser } from "@/lib/user-context";
 import { PaletteProvider, usePalette } from "@/components/palette/PaletteProvider";
 import { Dialog } from "@/components/ui/Dialog";
+import { Snackbar } from "@/components/ui/Snackbar";
 import { TooltipProvider } from "@/components/ui/Tooltip";
 import { Sidebar } from "./Sidebar";
 import { SystemBar } from "./SystemBar";
@@ -74,6 +75,8 @@ function Shell({ children }: { children: ReactNode }) {
         </div>
 
         <Toasts />
+        {/* Feedback for your own actions (Urungkan); separate from the realtime toasts. */}
+        <Snackbar />
 
         <Dialog open={drawer} onOpenChange={setDrawer} title="Menu" variant="drawer" hideTitle className="md:hidden">
           <Sidebar onNavigate={() => setDrawer(false)} onClose={() => setDrawer(false)} />
