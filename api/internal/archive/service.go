@@ -16,7 +16,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -50,13 +49,14 @@ func ErrHasOpenSubtasks() *httpx.Error {
 		Message: "Selesaikan atau lepaskan sub-task dulu sebelum mengarsipkan."}
 }
 
-// closedCategories are the status categories an item may be archived in;
-// the auto-archive and reconcile queries take them as a parameter.
+// closedCategories are the status categories an item may be archived in
+// (projects.IsClosedCategory); the auto-archive and reconcile queries take
+// them as a parameter.
 var closedCategories = []string{"done", "cancelled"}
 
 // Closed reports whether a status category may be archived (done or
-// cancelled).
-func Closed(category string) bool { return slices.Contains(closedCategories, category) }
+// cancelled): projects.IsClosedCategory.
+func Closed(category string) bool { return projects.IsClosedCategory(category) }
 
 // label is the activity label of actor: "Sistem" for the system.
 func label(actor items.Actor) string {

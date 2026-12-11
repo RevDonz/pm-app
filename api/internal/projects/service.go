@@ -163,6 +163,13 @@ func IsOpenCategory(category string) bool {
 	return false
 }
 
+// IsClosedCategory reports whether a status category is closed work: done
+// or cancelled (ruling F7), the categories an item may be archived in. An
+// unknown category ("" for a deleted status) is not closed.
+func IsClosedCategory(category string) bool {
+	return category == "done" || category == "cancelled"
+}
+
 // IsNotClosedCategory reports whether a status category is unfinished work:
 // IsOpenCategory plus awaiting_confirmation (ruling F7's "not closed"; done
 // and cancelled are closed). A sub-task in such a status holds its parent

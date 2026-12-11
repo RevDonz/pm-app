@@ -28,3 +28,13 @@ func TestIsNotClosedCategory(t *testing.T) {
 		assert.Equal(t, want, projects.IsNotClosedCategory(c), c)
 	}
 }
+
+// Ruling F7: closed is done and cancelled; an unknown category is not.
+func TestIsClosedCategory(t *testing.T) {
+	for c, want := range map[string]bool{
+		"done": true, "cancelled": true,
+		"backlog": false, "unstarted": false, "started": false, "review": false, "awaiting_confirmation": false, "": false, "Done": false,
+	} {
+		assert.Equal(t, want, projects.IsClosedCategory(c), c)
+	}
+}

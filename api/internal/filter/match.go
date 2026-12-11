@@ -8,8 +8,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"pmapp/internal/archive"
 	"pmapp/internal/items"
+	"pmapp/internal/projects"
 	"pmapp/internal/wib"
 )
 
@@ -96,7 +96,7 @@ func Match(item items.DTO, s Spec, c Ctx) bool {
 	// from Ctx.Category (deleted) has category "" and so counts as not
 	// closed: its overdue item stays overdue (spec: "kategori bukan
 	// done/cancelled"; ruling F33).
-	closed := archive.Closed(category)
+	closed := projects.IsClosedCategory(category)
 	if !matchDate(item.DueDate, f.Due, today, true, closed) {
 		return false
 	}
