@@ -71,7 +71,7 @@ function known(item: Item): Loaded | null {
   return hit === undefined ? null : { state: "ready", doc: hit, rev, error: null };
 }
 
-const LOAD_FAILED = "Gagal memuat deskripsi.";
+const LOAD_FAILED = "Gagal memuat deskripsi";
 
 /**
  * The description doc of the open item (spec §5.2). The store holds lean

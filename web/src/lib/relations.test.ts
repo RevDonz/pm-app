@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { Item, Relation } from "./types";
-import { GROUP_LABEL, RELATION_GROUPS, addRelationPatch, groupRelations, relationRowText, removeRelationPatch } from "./relations";
+import { ADD_FAILED, GROUP_LABEL, REMOVE_FAILED, RELATION_GROUPS, addRelationPatch, groupRelations, relationRowText, removeRelationPatch } from "./relations";
 import type { SyncState } from "./sync/ProjectSync";
 
 function item(id: string, over: Partial<Item> = {}): Item {
@@ -114,4 +114,9 @@ describe("optimistic patches", () => {
     expect(removeRelationPatch("r1")(b).relations.size).toBe(0);
     expect(removeRelationPatch("nope")(b)).toBe(b);
   });
+});
+
+test("relation failure copy: two sentences, both with a period, the same shape for add and remove", () => {
+  expect(ADD_FAILED).toBe("Gagal menambah relasi. Coba lagi.");
+  expect(REMOVE_FAILED).toBe("Gagal menghapus relasi. Coba lagi.");
 });

@@ -147,7 +147,7 @@ export function removeRelationPatch(id: string): Patch {
 
 export const RELATION_TIMEOUT_MS = 15_000;
 export const ADD_FAILED = "Gagal menambah relasi. Coba lagi.";
-export const REMOVE_FAILED = "Gagal menghapus relasi.";
+export const REMOVE_FAILED = "Gagal menghapus relasi. Coba lagi.";
 
 export type RelationResult = { ok: true } | { ok: false; message: string };
 

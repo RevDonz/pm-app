@@ -78,7 +78,7 @@ export function useItemLookup(key: string | null, { fresh = false }: { fresh?: b
     if (!valid) return { status: "missing", retry: again };
     if (!settled) return { status: "loading", retry: again };
     if (q.data && !q.isError) return { status: "found", data: q.data, retry: again };
-    if (q.isError) return notFound(q.error) ? { status: "missing", retry: again } : { status: "error", error: q.error instanceof ApiError ? q.error.message : "Gagal memuat task.", retry: again };
+    if (q.isError) return notFound(q.error) ? { status: "missing", retry: again } : { status: "error", error: q.error instanceof ApiError ? q.error.message : "Gagal memuat task", retry: again };
     return { status: "loading", retry: again };
   }, [key, valid, settled, q.data, q.isError, q.error, retry]);
 }
