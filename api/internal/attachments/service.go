@@ -198,10 +198,6 @@ func errForbidden() *httpx.Error {
 	return &httpx.Error{Status: http.StatusForbidden, Code: "forbidden", Message: "Anda tidak punya akses"}
 }
 
-func itemNotFound() *httpx.Error {
-	return &httpx.Error{Status: http.StatusNotFound, Code: "item_not_found", Message: "Task tidak ditemukan"}
-}
-
 // checkNotArchived is the archive half of every attachment write (upload and
 // delete): the item is not archived (409 item_archived) and its project is
 // not archived (409 project_archived, mutation.ErrProjectArchived). The
@@ -248,7 +244,7 @@ func precheck(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID) 
 	q := dbq.New(tx)
 	row, err := items.GetRow(ctx, q, itemID)
 	if errors.Is(err, items.ErrNotFound) {
-		return uuid.Nil, itemNotFound()
+		return uuid.Nil, mutation.ErrItemNotFound()
 	}
 	if err != nil {
 		return uuid.Nil, err
@@ -258,7 +254,7 @@ func precheck(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID) 
 		return uuid.Nil, fmt.Errorf("attachments: can view: %w", err)
 	}
 	if !ok {
-		return uuid.Nil, itemNotFound()
+		return uuid.Nil, mutation.ErrItemNotFound()
 	}
 	if err := checkWritable(ctx, q, row); err != nil {
 		return uuid.Nil, err
@@ -299,7 +295,7 @@ func record(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID, na
 	}
 	row, err := items.LockLean(ctx, q, itemID)
 	if errors.Is(err, items.ErrNotFound) {
-		return DTO{}, itemNotFound()
+		return DTO{}, mutation.ErrItemNotFound()
 	}
 	if err != nil {
 		return DTO{}, err

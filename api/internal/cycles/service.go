@@ -24,6 +24,7 @@ import (
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
 	"pmapp/internal/items"
+	"pmapp/internal/ptrs"
 )
 
 const (
@@ -244,7 +245,7 @@ func Update(ctx context.Context, tx pgx.Tx, id uuid.UUID, p Patch, actor uuid.UU
 			return Cycle{}, e
 		}
 	}
-	if next.Name == cur.Name && strPtrEq(next.Goal, cur.Goal) && !datesChanged {
+	if next.Name == cur.Name && ptrs.Equal(next.Goal, cur.Goal) && !datesChanged {
 		return toDTO(cur.ID, cur.ProjectID, cur.Name, cur.Goal, cur.StartDate, cur.EndDate, cur.Version, cur.CreatedAt), nil
 	}
 	if datesChanged {
@@ -274,13 +275,6 @@ func LoadProjectAny(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([
 		out[i] = toDTO(r.ID, r.ProjectID, r.Name, r.Goal, r.StartDate, r.EndDate, r.Version, r.CreatedAt)
 	}
 	return out, nil
-}
-
-func strPtrEq(a, b *string) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
 }
 
 // project.resync reasons of the cycle bulk operations (above

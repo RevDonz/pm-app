@@ -149,7 +149,7 @@ func (s *Service) Move(ctx context.Context, tx pgx.Tx, in MoveInput) (items.DTO,
 	if toID == uuid.Nil {
 		st, err := projects.StatusByCategory(ctx, q, cur.ProjectID, in.ToCategory)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return items.DTO{}, errInvalidStatus()
+			return items.DTO{}, items.ErrInvalidStatus()
 		}
 		if err != nil {
 			return items.DTO{}, fmt.Errorf("workflow: %s status: %w", in.ToCategory, err)
@@ -158,7 +158,7 @@ func (s *Service) Move(ctx context.Context, tx pgx.Tx, in MoveInput) (items.DTO,
 	}
 	to, err := q.GetStatus(ctx, toID)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && to.ProjectID != cur.ProjectID) {
-		return items.DTO{}, errInvalidStatus()
+		return items.DTO{}, items.ErrInvalidStatus()
 	}
 	if err != nil {
 		return items.DTO{}, fmt.Errorf("workflow: target status: %w", err)

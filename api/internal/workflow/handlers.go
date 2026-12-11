@@ -41,10 +41,6 @@ func (h *Handlers) Mount(r chi.Router) {
 	})
 }
 
-func itemNotFound() *httpx.Error {
-	return &httpx.Error{Status: http.StatusNotFound, Code: "item_not_found", Message: "Task tidak ditemukan"}
-}
-
 // mapError maps the workflow sentinels to their responses.
 func mapError(err error) (int, any, bool) {
 	var e *httpx.Error
@@ -52,7 +48,7 @@ func mapError(err error) (int, any, bool) {
 	case errors.As(err, &e):
 		return 0, nil, false // the runner writes it as is
 	case errors.Is(err, ErrNotFound):
-		e = itemNotFound()
+		e = mutation.ErrItemNotFound()
 	case errors.Is(err, ErrStale):
 		e = &httpx.Error{Status: http.StatusConflict, Code: "stale", Message: "Data sudah berubah. Muat ulang lalu coba lagi."}
 	default:
@@ -79,7 +75,7 @@ func beginWith(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID,
 func params(w http.ResponseWriter, r *http.Request) (itemID uuid.UUID, cmid string, ok bool) {
 	itemID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
-		httpx.WriteError(w, itemNotFound())
+		httpx.WriteError(w, mutation.ErrItemNotFound())
 		return uuid.Nil, "", false
 	}
 	cmid, e := mutation.ID(r)
@@ -110,7 +106,7 @@ func (h *Handlers) move(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.StatusID == nil {
-		httpx.WriteError(w, errInvalidStatus())
+		httpx.WriteError(w, items.ErrInvalidStatus())
 		return
 	}
 	var out items.DTO
@@ -150,7 +146,7 @@ func (h *Handlers) resend(w http.ResponseWriter, r *http.Request) {
 		q := dbq.New(tx)
 		cur, err := q.LockItemLean(ctx, itemID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return itemNotFound()
+			return mutation.ErrItemNotFound()
 		}
 		if err != nil {
 			return err

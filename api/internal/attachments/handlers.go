@@ -70,7 +70,7 @@ func (h *Handlers) upload(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	itemID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
-		httpx.WriteError(w, itemNotFound())
+		httpx.WriteError(w, mutation.ErrItemNotFound())
 		return
 	}
 	cmid, e := mutation.ID(r)

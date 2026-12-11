@@ -13,6 +13,7 @@ import (
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
 	"pmapp/internal/items"
+	"pmapp/internal/mutation"
 )
 
 // lookupSQL resolves a key ("BIL-142" as $2 'BIL', $3 142) to the item and
@@ -33,10 +34,6 @@ type LookupResult struct {
 	Project ProjectRef    `json:"project"`
 }
 
-func itemNotFound() *httpx.Error {
-	return &httpx.Error{Status: http.StatusNotFound, Code: "item_not_found", Message: "Task tidak ditemukan"}
-}
-
 // lookup serves GET /api/items/lookup?key=BIL-142: the FullDTO and project of
 // a visible, non-deleted item in any state. A malformed, unknown, deleted or
 // invisible key is 404 item_not_found, all alike.
@@ -48,7 +45,7 @@ func (h *Handlers) lookup(w http.ResponseWriter, r *http.Request) {
 	}
 	k, ok := parseKey(r.URL.Query().Get("key"))
 	if !ok {
-		httpx.WriteError(w, itemNotFound())
+		httpx.WriteError(w, mutation.ErrItemNotFound())
 		return
 	}
 	var out LookupResult
@@ -57,14 +54,14 @@ func (h *Handlers) lookup(w http.ResponseWriter, r *http.Request) {
 		err := tx.QueryRow(ctx, lookupSQL, user.ID, k.project, k.number).
 			Scan(&id, &out.Project.ID, &out.Project.Key, &out.Project.Name, &out.Project.Emoji)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return itemNotFound()
+			return mutation.ErrItemNotFound()
 		}
 		if err != nil {
 			return fmt.Errorf("search: lookup: %w", err)
 		}
 		out.Item, err = items.LoadFull(ctx, dbq.New(tx), id)
 		if errors.Is(err, items.ErrNotFound) {
-			return itemNotFound()
+			return mutation.ErrItemNotFound()
 		}
 		return err
 	})

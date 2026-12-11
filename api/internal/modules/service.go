@@ -24,6 +24,7 @@ import (
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
 	"pmapp/internal/items"
+	"pmapp/internal/ptrs"
 )
 
 const (
@@ -231,7 +232,7 @@ func Update(ctx context.Context, tx pgx.Tx, id uuid.UUID, p Patch, actor uuid.UU
 		next.LeadUserID = p.LeadUserID.Val
 		// Re-sending the current lead is no change, so a lead who lost
 		// access since does not block an unrelated edit.
-		if next.LeadUserID != nil && !uuidPtrEq(next.LeadUserID, cur.LeadUserID) {
+		if next.LeadUserID != nil && !ptrs.Equal(next.LeadUserID, cur.LeadUserID) {
 			if err := checkLead(ctx, q, cur.ProjectID, *next.LeadUserID); err != nil {
 				return DTO{}, err
 			}
@@ -258,7 +259,7 @@ func Update(ctx context.Context, tx pgx.Tx, id uuid.UUID, p Patch, actor uuid.UU
 			return DTO{}, e
 		}
 	}
-	same := next.Name == cur.Name && strPtrEq(next.Description, cur.Description) && uuidPtrEq(next.LeadUserID, cur.LeadUserID) &&
+	same := next.Name == cur.Name && ptrs.Equal(next.Description, cur.Description) && ptrs.Equal(next.LeadUserID, cur.LeadUserID) &&
 		dateEq(next.StartDate, cur.StartDate) && dateEq(next.TargetDate, cur.TargetDate)
 	if same {
 		return toDTO(cur.ID, cur.ProjectID, cur.Name, cur.Description, cur.LeadUserID, cur.StartDate, cur.TargetDate, cur.Version, cur.CreatedAt), nil
@@ -325,18 +326,4 @@ func dateEq(a, b pgtype.Date) bool {
 		return a.Valid == b.Valid
 	}
 	return a.Time.Equal(b.Time)
-}
-
-func uuidPtrEq(a, b *uuid.UUID) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
-}
-
-func strPtrEq(a, b *string) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
 }

@@ -26,7 +26,6 @@ func unprocessable(code, msg string) *httpx.Error {
 	return &httpx.Error{Status: http.StatusUnprocessableEntity, Code: code, Message: msg}
 }
 
-func errInvalidStatus() *httpx.Error { return unprocessable("invalid_status", "Status tidak valid") }
 func errInvalidSortKey() *httpx.Error {
 	return unprocessable("invalid_sort_key", "Kunci urutan tidak valid")
 }
@@ -128,7 +127,7 @@ func actionPlan(ctx context.Context, q *dbq.Queries, cur items.Row, from, to dbq
 	switch {
 	case in.Actor.Kind == kindSystem:
 		if to.Category != catDone {
-			return plan{}, errInvalidStatus()
+			return plan{}, items.ErrInvalidStatus()
 		}
 		p.resolve, p.resolveActivity = "expired", "confirmation_expired"
 		p.activityData["reason"] = "ditutup otomatis, tidak ada respons pemohon"
@@ -148,7 +147,7 @@ func actionPlan(ctx context.Context, q *dbq.Queries, cur items.Row, from, to dbq
 		}
 		p.resolve, p.resolveActivity = "rejected", "confirmation_rejected"
 	default:
-		return plan{}, errInvalidStatus()
+		return plan{}, items.ErrInvalidStatus()
 	}
 	return p, nil
 }

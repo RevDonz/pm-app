@@ -75,21 +75,13 @@ func (h *Handlers) Mount(r chi.Router) {
 	})
 }
 
-func itemNotFound() *httpx.Error {
-	return &httpx.Error{Status: http.StatusNotFound, Code: "item_not_found", Message: "Task tidak ditemukan"}
-}
-
-func errInvalidStatus() *httpx.Error {
-	return &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "invalid_status", Message: "Status tidak valid"}
-}
-
 // mapError answers items.ErrNotFound (the item was deleted between the plain
 // project read and the item lock) as 404 item_not_found.
 func mapError(err error) (int, any, bool) {
 	if !errors.Is(err, items.ErrNotFound) {
 		return 0, nil, false
 	}
-	e := itemNotFound()
+	e := mutation.ErrItemNotFound()
 	return e.Status, map[string]any{"error": map[string]string{"code": e.Code, "message": e.Message}}, true
 }
 
@@ -112,7 +104,7 @@ func (h *Handlers) accept(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	itemID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
-		httpx.WriteError(w, itemNotFound())
+		httpx.WriteError(w, mutation.ErrItemNotFound())
 		return
 	}
 	cmid, e := mutation.ID(r)
@@ -126,7 +118,7 @@ func (h *Handlers) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.StatusID == nil {
-		httpx.WriteError(w, errInvalidStatus())
+		httpx.WriteError(w, items.ErrInvalidStatus())
 		return
 	}
 	var out versionResp
@@ -194,7 +186,7 @@ func (h *Handlers) act(w http.ResponseWriter, r *http.Request,
 	user, _ := auth.UserFrom(r.Context())
 	itemID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
-		httpx.WriteError(w, itemNotFound())
+		httpx.WriteError(w, mutation.ErrItemNotFound())
 		return
 	}
 	cmid, e := mutation.ID(r)

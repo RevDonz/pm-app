@@ -106,10 +106,6 @@ func GateIntake(it Gated) *httpx.Error {
 	return nil
 }
 
-func itemNotFound() *httpx.Error {
-	return &httpx.Error{Status: http.StatusNotFound, Code: "item_not_found", Message: "Task tidak ditemukan"}
-}
-
 func internalErr() *httpx.Error {
 	return &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan pada server"}
 }
@@ -247,4 +243,10 @@ func (b bugInput) normalize() (*Bug, *httpx.Error) {
 		return bad()
 	}
 	return out, nil
+}
+
+// ErrInvalidStatus is the 422 of a status that is not a valid target (not of
+// the project, or of a category the action does not allow).
+func ErrInvalidStatus() *httpx.Error {
+	return &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "invalid_status", Message: "Status tidak valid"}
 }

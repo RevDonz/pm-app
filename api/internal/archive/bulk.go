@@ -4,13 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"pmapp/internal/db/dbq"
-	"pmapp/internal/httpx"
 	"pmapp/internal/items"
 )
 
@@ -24,10 +22,6 @@ const ResyncReasonArchiveClosed = "archive_closed"
 type ColumnResult struct {
 	Archived int `json:"archived"`
 	Skipped  int `json:"skipped"`
-}
-
-func errInvalidStatus() *httpx.Error {
-	return &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "invalid_status", Message: "Status tidak valid"}
 }
 
 // ArchiveColumn archives every live, unarchived item of one Selesai or
@@ -50,13 +44,13 @@ func ArchiveColumn(ctx context.Context, tx pgx.Tx, actor items.Actor, projectID,
 	q := dbq.New(tx)
 	st, err := q.GetStatusInfo(ctx, statusID)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && st.ProjectID != projectID) {
-		return ColumnResult{}, errInvalidStatus()
+		return ColumnResult{}, items.ErrInvalidStatus()
 	}
 	if err != nil {
 		return ColumnResult{}, fmt.Errorf("archive: status: %w", err)
 	}
 	if !Closed(st.Category) {
-		return ColumnResult{}, errInvalidStatus()
+		return ColumnResult{}, items.ErrInvalidStatus()
 	}
 	locked, err := q.LockArchivableInStatus(ctx, dbq.LockArchivableInStatusParams{ProjectID: projectID, StatusID: statusID})
 	if err != nil {
