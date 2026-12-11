@@ -43,6 +43,7 @@ type Runner struct {
 	name      string
 	mapper    ErrorMapper
 	routeOnly bool
+	noID      bool
 }
 
 // NewRunner returns a Runner. name prefixes the 500 log line; notify (the
@@ -65,14 +66,23 @@ func (m *Runner) LogRouteOnly() *Runner {
 	return m
 }
 
+// IgnoreMutationID makes Run skip the X-Client-Mutation-Id check, for public
+// endpoints that never read the header. It returns m.
+func (m *Runner) IgnoreMutationID() *Runner {
+	m.noID = true
+	return m
+}
+
 // Run validates the mutation id (422 and false when invalid, before any
-// transaction), then runs fn in a transaction that wakes the dispatcher on
+// transaction; skipped after IgnoreMutationID), then runs fn in a transaction that wakes the dispatcher on
 // commit. On error it writes, in order: the mapper's result, a *httpx.Error,
 // or 500 internal. It reports whether fn succeeded.
 func (m *Runner) Run(w http.ResponseWriter, r *http.Request, fn func(ctx context.Context, tx pgx.Tx) error) bool {
-	if _, e := ID(r); e != nil {
-		httpx.WriteError(w, e)
-		return false
+	if !m.noID {
+		if _, e := ID(r); e != nil {
+			httpx.WriteError(w, e)
+			return false
+		}
 	}
 	err := db.WithTx(r.Context(), m.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if m.notify != nil {

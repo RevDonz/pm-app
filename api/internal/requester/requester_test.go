@@ -648,3 +648,39 @@ func TestThreadScopedToCurrentRequester(t *testing.T) {
 	}, got)
 	assert.Equal(t, 404, e.get(sariRaw).Code)
 }
+
+// The public routes never read X-Client-Mutation-Id: any value, however long,
+// leaves status and body untouched.
+func TestRequesterIgnoresMutationIDHeader(t *testing.T) {
+	e := newEnv(t)
+	d, raw, cid := e.awaiting("")
+	long := strings.Repeat("a", 200)
+	send := func(action string, body map[string]any, withHeader bool) *httptest.ResponseRecorder {
+		b, err := json.Marshal(body)
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/r/"+raw+"/"+action, strings.NewReader(string(b)))
+		req.RemoteAddr = e.ip + ":40000"
+		req.Header.Set("Origin", baseURL)
+		req.Header.Set("Content-Type", "application/json")
+		if withHeader {
+			req.Header.Set("X-Client-Mutation-Id", long)
+		}
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Stale confirmation id: a transaction runs and yields the same 409 either way.
+	stale := map[string]any{"confirmation_id": uuid.Must(uuid.NewV7()).String(), "comment": "x"}
+	without := send("reject", stale, false)
+	with := send("reject", stale, true)
+	assert.Equal(t, without.Code, with.Code)
+	assert.Equal(t, without.Body.String(), with.Body.String())
+	assert.NotEqual(t, 422, with.Code)
+	assert.NotContains(t, with.Body.String(), "invalid_mutation_id")
+
+	// The real action succeeds with the long header.
+	rec := send("reject", map[string]any{"confirmation_id": cid, "comment": "Belum sesuai"}, true)
+	assert.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM comments WHERE item_id=$1 AND kind='requester'`, d.ID))
+}

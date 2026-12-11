@@ -188,3 +188,11 @@ func pgxTx(t *testing.T, pool *pgxpool.Pool, fn func(ctx context.Context, tx pgx
 	defer tx.Rollback(ctx)
 	return fn(ctx, tx)
 }
+
+func TestIgnoreMutationIDSkipsCheck(t *testing.T) {
+	m := mutation.NewRunner(testutil.NewTestDB(t), nil, "t").IgnoreMutationID()
+	called := false
+	rec := httptest.NewRecorder()
+	assert.True(t, m.Run(rec, req(200), func(context.Context, pgx.Tx) error { called = true; return nil }))
+	assert.True(t, called)
+}

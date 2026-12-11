@@ -45,7 +45,7 @@ type Handlers struct {
 func NewHandlers(pool *pgxpool.Pool, svc *Service, d *events.Dispatcher, trusted []netip.Prefix) *Handlers {
 	return &Handlers{pool: pool, svc: svc, dispatcher: d, limiter: httpx.NewRateLimiter(perMinute),
 		perLink: httpx.NewRateLimiter(perLinkPerMinute), trusted: trusted,
-		mut: mutation.NewRunner(pool, d.Notify, "requester").LogRouteOnly()}
+		mut: mutation.NewRunner(pool, d.Notify, "requester").LogRouteOnly().IgnoreMutationID()}
 }
 
 // Mount registers the public routes on r (the /api router, whose Origin
