@@ -91,14 +91,16 @@ function sameMeta(a: CardMeta, b: CardMeta): boolean {
 /**
  * The meta of every item that has any, in one pass over the items and the
  * relations (items without meta have no entry). An entry equal to the one in
- * `prev` is reused, so memoised cards whose meta did not change keep their props.
+ * `prev` is reused, so memoised cards whose meta did not change keep their props;
+ * when every entry is reused and none is gone, `prev` itself is returned, so the
+ * memoised columns that take the map keep theirs too.
  */
 export function cardMeta(
   items: Map<string, Item>,
   relations: Map<string, Relation>,
   categoryOf: CategoryOf,
   prev?: ReadonlyMap<string, CardMeta>,
-): Map<string, CardMeta> {
+): ReadonlyMap<string, CardMeta> {
   const blocked = new Set<string>();
   for (const r of relations.values()) {
     if (r.kind === "blocks" && !blocked.has(r.to_item_id) && blocking(r.from_item_id, items, categoryOf)) blocked.add(r.to_item_id);
@@ -111,6 +113,7 @@ export function cardMeta(
     else kids.set(it.parent_id, [it]);
   }
   const out = new Map<string, CardMeta>();
+  let changed = false;
   for (const it of items.values()) {
     const children = kids.get(it.id);
     const parentKey = it.parent_id ? (items.get(it.parent_id)?.key ?? null) : null;
@@ -118,9 +121,14 @@ export function cardMeta(
     if (!children && !parentKey && !isBlockedNow) continue;
     const next: CardMeta = { blocked: isBlockedNow, progress: children ? subtaskProgress(children, categoryOf) : null, parentKey };
     const old = prev?.get(it.id);
-    out.set(it.id, old && sameMeta(old, next) ? old : next);
+    if (old && sameMeta(old, next)) out.set(it.id, old);
+    else {
+      out.set(it.id, next);
+      changed = true;
+    }
   }
-  return out;
+  // Same size and every entry reused: nothing was added, changed or removed.
+  return prev && !changed && out.size === prev.size ? prev : out;
 }
 
 /** cardMeta over the whole store (not the filtered view); equal entries keep their identity across renders. */

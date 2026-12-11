@@ -112,6 +112,15 @@ describe("children and card meta", () => {
     const again = cardMeta(new Map(items).set("lonely", item("lonely", { title: "new" })), relations, categoryOf, m);
     expect(again.get("p")).toBe(m.get("p"));
     expect(again.get("c1")).toBe(m.get("c1"));
+    // Every entry the same: the very same map, so memoised columns (Board's Column) do not re-render (M9).
+    expect(again).toBe(m);
+    // One entry changes: a new map, the unchanged entries still reused.
+    const done = cardMeta(new Map(items).set("c2", item("c2", { parent_id: "p", status_id: "s-done" })), relations, categoryOf, m);
+    expect(done).not.toBe(m);
+    expect(done.get("p")?.progress?.done).toBe(2);
+    expect(done.get("c1")).toBe(m.get("c1"));
+    // An entry gone: a new map too.
+    expect(cardMeta(new Map(items).set("c1", item("c1", { status_id: "s-done" })), relations, categoryOf, m).has("c1")).toBe(false);
   });
 
   test("parseParentKey: a full key or a bare number in this project", () => {
