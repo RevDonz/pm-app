@@ -1279,8 +1279,21 @@ func TestLogoutDuringHandshakeRefusesTheSocket(t *testing.T) {
 	_, sess := e.user("member")
 	var once atomic.Bool
 	e.hub.SetBeforeRegister(func() {
-		if once.CompareAndSwap(false, true) {
-			require.Equal(t, http.StatusNoContent, e.api("POST", "/api/auth/logout", "", sess))
+		// This runs on the handler's goroutine, not the test's: no require
+		// (e.api requires), only assert.
+		if !once.CompareAndSwap(false, true) {
+			return
+		}
+		req, err := http.NewRequest("POST", e.srv.URL+"/api/auth/logout", nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		req.Header.Set("Origin", baseURL)
+		req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: sess})
+		res, err := http.DefaultClient.Do(req)
+		if assert.NoError(t, err) {
+			res.Body.Close()
+			assert.Equal(t, http.StatusNoContent, res.StatusCode)
 		}
 	})
 	ws, res, err := dialRaw(t, e.wsURL, baseURL, sess)

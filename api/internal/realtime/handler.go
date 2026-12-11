@@ -69,10 +69,12 @@ func Handler(hub *Hub, sessions *auth.Sessions, pool *pgxpool.Pool, baseURL stri
 		// c, and the socket would outlive it until the periodic re-check.
 		// Logout deletes the row before it disconnects, so either this read
 		// sees the row gone, or the disconnect runs after register and finds c.
-		if _, _, err := sessions.Lookup(r.Context(), raw); err != nil {
+		// SessionID does not slide again (the lookup above did); the same
+		// session must still be there.
+		if again, err := sessions.SessionID(r.Context(), raw); err != nil || again != sessionID {
 			hub.unregister(c)
 			hub.finished()
-			if errors.Is(err, auth.ErrUnauthenticated) {
+			if err == nil || errors.Is(err, auth.ErrUnauthenticated) {
 				httpx.WriteError(w, &httpx.Error{Status: http.StatusUnauthorized, Code: "unauthenticated", Message: "Silakan masuk terlebih dahulu"})
 				return
 			}
