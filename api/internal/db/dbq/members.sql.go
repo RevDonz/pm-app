@@ -42,6 +42,18 @@ func (q *Queries) ConsumePasswordReset(ctx context.Context, tokenHash []byte) (u
 	return user_id, err
 }
 
+const countRecentPasswordResets = `-- name: CountRecentPasswordResets :one
+SELECT count(*) FROM password_resets
+WHERE user_id = $1 AND created_at > now() - interval '1 hour'
+`
+
+func (q *Queries) CountRecentPasswordResets(ctx context.Context, userID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countRecentPasswordResets, userID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createInvite = `-- name: CreateInvite :exec
 INSERT INTO invites (id, email, role, token_hash, invited_by, expires_at)
 VALUES ($1, $2, $3, $4, $5, now() + interval '7 days')

@@ -26,8 +26,8 @@ UPDATE sessions
 SET last_seen_at = now(), expires_at = now() + interval '30 days'
 WHERE id = $1 AND last_seen_at < now() - interval '1 day';
 
--- name: DeleteSessionByHash :exec
-DELETE FROM sessions WHERE token_hash = $1;
+-- name: DeleteSessionByHash :one
+DELETE FROM sessions WHERE token_hash = $1 RETURNING id;
 
 -- name: DeleteSessionsForUser :exec
 DELETE FROM sessions WHERE user_id = $1;

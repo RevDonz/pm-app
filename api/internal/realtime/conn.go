@@ -80,11 +80,12 @@ var errClosed = errors.New("realtime: connection closed")
 // by a single writer goroutine, so nothing that enqueues (the dispatcher
 // above all) ever blocks on a slow client.
 type conn struct {
-	ws      *websocket.Conn
-	userID  uuid.UUID
-	session string // raw session token, for re-validation
-	t       timings
-	l       limits
+	ws        *websocket.Conn
+	userID    uuid.UUID
+	session   string    // raw session token, for re-validation
+	sessionID uuid.UUID // the session row, for DisconnectSession
+	t         timings
+	l         limits
 
 	lastSeen atomic.Int64 // unix nanos of the last inbound frame or pong
 

@@ -91,7 +91,8 @@ func TestSessionCreateLookupRevoke(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM sessions WHERE token_hash = $1`, []byte(raw)).Scan(&n))
 	assert.Zero(t, n)
 
-	require.NoError(t, s.Revoke(ctx, raw))
+	_, err = s.Revoke(ctx, raw)
+	require.NoError(t, err)
 	_, _, err = s.Lookup(ctx, raw)
 	assert.ErrorIs(t, err, auth.ErrUnauthenticated)
 }
@@ -327,6 +328,49 @@ func TestLogoutRevokesAndClearsCookie(t *testing.T) {
 		require.NotNil(t, sessionCookie(rec))
 		assert.Equal(t, -1, sessionCookie(rec).MaxAge)
 	}
+}
+
+type fakeSessionDisc struct {
+	mu  sync.Mutex
+	ids []uuid.UUID
+}
+
+func (f *fakeSessionDisc) DisconnectSession(id uuid.UUID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ids = append(f.ids, id)
+}
+
+func TestLogoutCallsSessionDisconnector(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	uid := newUser(t, pool, "a@x.test", "Ani", "rahasia123")
+	disc := &fakeSessionDisc{}
+	h := server.New(server.Deps{
+		Pool: pool, BaseURL: baseURL, SessionDisconnector: disc,
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
+	})
+	sessions := auth.NewSessions(pool)
+	raw, err := sessions.Create(context.Background(), uid)
+	require.NoError(t, err)
+	_, id, _, err := sessions.LookupSession(context.Background(), raw)
+	require.NoError(t, err)
+
+	logout := func(cookie *http.Cookie) {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+		req.Header.Set("Origin", baseURL)
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusNoContent, rec.Code)
+	}
+	logout(nil) // no cookie: nothing to disconnect
+	assert.Empty(t, disc.ids)
+	logout(&http.Cookie{Name: auth.CookieName, Value: raw})
+	assert.Equal(t, []uuid.UUID{id}, disc.ids)
+	logout(&http.Cookie{Name: auth.CookieName, Value: raw}) // already revoked: no row, no call
+	assert.Len(t, disc.ids, 1)
 }
 
 func TestMeUnauthenticated(t *testing.T) {

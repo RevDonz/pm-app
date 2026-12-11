@@ -18,6 +18,8 @@ import (
 	"pmapp/internal/token"
 )
 
+const resetsPerAddressPerHour = 3
+
 var errResetInvalid = apiErr(http.StatusNotFound, "reset_invalid", "Tautan atur ulang tidak berlaku atau sudah kedaluwarsa")
 
 // requestReset always answers 202 so it cannot be used to discover which emails
@@ -52,6 +54,16 @@ func (h *Handlers) issueReset(ctx context.Context, email string) error {
 		}
 		if err != nil {
 			return err
+		}
+		// At most resetsPerAddressPerHour emails per address per hour: stops the
+		// per-IP limit being sidestepped to mail-bomb one inbox. Silent, so the
+		// response is identical to an unknown address.
+		n, err := q.CountRecentPasswordResets(ctx, u.ID)
+		if err != nil {
+			return err
+		}
+		if n >= resetsPerAddressPerHour {
+			return nil
 		}
 		// A newer request invalidates older unused ones.
 		if err := q.ExpireUnusedResets(ctx, u.ID); err != nil {

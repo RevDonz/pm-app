@@ -182,6 +182,18 @@ func (h *Hub) DisconnectUser(userID uuid.UUID) {
 	}
 }
 
+// DisconnectSession is DisconnectUser for the connections of one session only
+// (auth.SessionDisconnector: logout).
+func (h *Hub) DisconnectSession(sessionID uuid.UUID) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for c := range h.conns {
+		if c.sessionID == sessionID {
+			c.revoke()
+		}
+	}
+}
+
 // PublishUser delivers msg, marshalled as is, to every connection of the user
 // (events.Publisher).
 func (h *Hub) PublishUser(userID uuid.UUID, msg any) {

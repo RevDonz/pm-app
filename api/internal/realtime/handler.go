@@ -41,7 +41,7 @@ func Handler(hub *Hub, sessions *auth.Sessions, pool *pgxpool.Pool, baseURL stri
 		if ck, err := r.Cookie(auth.CookieName); err == nil {
 			raw = ck.Value
 		}
-		user, slid, err := sessions.Lookup(r.Context(), raw)
+		user, sessionID, slid, err := sessions.LookupSession(r.Context(), raw)
 		if errors.Is(err, auth.ErrUnauthenticated) {
 			httpx.WriteError(w, &httpx.Error{Status: http.StatusUnauthorized, Code: "unauthenticated", Message: "Silakan masuk terlebih dahulu"})
 			return
@@ -52,6 +52,7 @@ func Handler(hub *Hub, sessions *auth.Sessions, pool *pgxpool.Pool, baseURL stri
 			return
 		}
 		c := newConn(user.ID, raw, hub.connConfig())
+		c.sessionID = sessionID
 		switch hub.register(c) {
 		case errShuttingDown:
 			httpx.WriteError(w, &httpx.Error{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "Server sedang dimulai ulang"})

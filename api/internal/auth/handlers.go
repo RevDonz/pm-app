@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -38,6 +39,16 @@ type Handlers struct {
 	pairLimiter *httpx.RateLimiter // per IP+email
 	ipLimiter   *httpx.RateLimiter // per IP across all emails
 	trusted     []netip.Prefix
+	disconnect  SessionDisconnector
+}
+
+// SessionDisconnector closes the live connections (websockets) of one session.
+type SessionDisconnector interface{ DisconnectSession(sessionID uuid.UUID) }
+
+// WithSessionDisconnector makes logout close the logged-out session's sockets.
+func (h *Handlers) WithSessionDisconnector(d SessionDisconnector) *Handlers {
+	h.disconnect = d
+	return h
 }
 
 func NewHandlers(pool *pgxpool.Pool, sessions *Sessions, trusted []netip.Prefix) *Handlers {
@@ -120,8 +131,11 @@ func (h *Handlers) login(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handlers) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(CookieName); err == nil {
-		if err := h.sessions.Revoke(r.Context(), c.Value); err != nil {
+		id, err := h.sessions.Revoke(r.Context(), c.Value)
+		if err != nil {
 			slog.Error("logout: revoke failed", "err", err)
+		} else if id != uuid.Nil && h.disconnect != nil {
+			h.disconnect.DisconnectSession(id)
 		}
 	}
 	h.sessions.SetCookie(w, "", -1)
