@@ -17,6 +17,8 @@ const requesterHeaders = [
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  // The build type-checks the app only: specs and tests need devDependencies (tsconfig.build.json).
+  typescript: { tsconfigPath: "tsconfig.build.json" },
   outputFileTracingRoot: path.resolve(__dirname),
   turbopack: {
     root: path.resolve(__dirname),

@@ -1,0 +1,20 @@
+{
+  "//": "The type-check of `next build` (next.config.ts typescript.tsconfigPath): the app only. E2E specs, unit tests and tool configs import devDependencies (@playwright/test, @axe-core/playwright, vitest), so a production install without them must still build. `npx tsc --noEmit` keeps using tsconfig.json, which covers them all.",
+  "extends": "./tsconfig.json",
+  "include": [
+    "next-env.d.ts",
+    "**/*.ts",
+    "**/*.tsx",
+    ".next/types/**/*.ts",
+    ".next/dev/types/**/*.ts",
+    "**/*.mts"
+  ],
+  "exclude": [
+    "node_modules",
+    "e2e",
+    "**/*.test.ts",
+    "**/*.test.tsx",
+    "playwright.config.ts",
+    "vitest.config.mts"
+  ]
+}
