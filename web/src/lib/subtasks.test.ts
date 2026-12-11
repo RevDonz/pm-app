@@ -45,9 +45,9 @@ describe("subtaskProgress", () => {
     expect(subtaskProgress([], categoryOf)).toEqual({ done: 0, total: 0, label: "" });
   });
 
-  test("the chip text is the short form: '2/5', or 'Batal' when every child is cancelled", () => {
+  test("the chip text is the short form: '2/5', or 'Dibatalkan' when every child is cancelled", () => {
     expect(subtaskChipText({ done: 2, total: 5, label: "2/5 selesai" })).toBe("2/5");
-    expect(subtaskChipText({ done: 0, total: 0, label: ALL_CANCELLED })).toBe("Batal");
+    expect(subtaskChipText({ done: 0, total: 0, label: ALL_CANCELLED })).toBe("Dibatalkan");
   });
 });
 
@@ -72,6 +72,13 @@ describe("isBlocked", () => {
     expect(isBlocked("b", rels(rel("r1", "a", "b", "relates_to"), rel("r2", "a", "b", "duplicate_of")), items, categoryOf)).toBe(false);
     // A blocker off the board (archived, ruling F10) never counts.
     expect(isBlocked("b", rels(rel("r1", "gone", "b")), items, categoryOf)).toBe(false);
+    // Nor one that slipped into the map archived, or an intake request not accepted yet.
+    const odd = new Map(items)
+      .set("arch", item("arch", { status_id: "s-doing", archived_at: "2026-12-11T00:00:00Z" }))
+      .set("req", item("req", { status_id: "s-todo", intake_state: "pending" }))
+      .set("acc", item("acc", { status_id: "s-todo", intake_state: "accepted" }));
+    expect(isBlocked("b", rels(rel("r1", "arch", "b"), rel("r2", "req", "b")), odd, categoryOf)).toBe(false);
+    expect(isBlocked("b", rels(rel("r3", "acc", "b")), odd, categoryOf)).toBe(true);
   });
 });
 

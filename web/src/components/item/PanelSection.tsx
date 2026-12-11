@@ -32,11 +32,12 @@ export function PanelSection({ title, count, open, onToggle, emptyAction, keepMo
   const id = useId();
   const headId = `${id}-head`;
   const bodyId = `${id}-body`;
+  const rendered = open || keepMounted;
   const shownCount = count === null || count === undefined || count === "" ? null : count;
 
   if (emptyAction) {
     return (
-      <section aria-labelledby={headId} data-panel-section={title} className="border-t border-border pt-2">
+      <section aria-labelledby={headId} data-panel-section={title} className="-mb-3 border-t border-border pb-1 pt-2">
         <h3 id={headId} className="sr-only">
           {title}
         </h3>
@@ -45,7 +46,7 @@ export function PanelSection({ title, count, open, onToggle, emptyAction, keepMo
           onClick={emptyAction.onClick}
           disabled={emptyAction.disabled}
           className={cn(
-            "flex min-h-11 w-full items-center gap-2 rounded-control px-2 text-left text-sm font-semibold text-muted md:min-h-9",
+            "-mx-2 flex min-h-11 w-[calc(100%+1rem)] items-center gap-2 rounded-control px-2 text-left text-sm font-semibold text-muted md:min-h-9",
             "transition-colors duration-150 ease-out hover:bg-bg hover:text-text disabled:cursor-not-allowed disabled:opacity-60",
           )}
         >
@@ -57,13 +58,14 @@ export function PanelSection({ title, count, open, onToggle, emptyAction, keepMo
   }
 
   return (
-    <section aria-labelledby={headId} data-panel-section={title} className="flex flex-col gap-2 border-t border-border pt-2">
+    // Folded: the panel's gap after it shrinks, so a run of folded headers reads as one list.
+    <section aria-labelledby={headId} data-panel-section={title} className={cn("flex flex-col gap-2 border-t border-border pb-1 pt-2", !open && "-mb-3")}>
       <h3 className="text-sm font-semibold text-text">
         <button
           id={headId}
           type="button"
           aria-expanded={open}
-          aria-controls={bodyId}
+          aria-controls={rendered ? bodyId : undefined}
           onClick={onToggle}
           className="-mx-2 flex min-h-11 w-[calc(100%+1rem)] items-center gap-1 rounded-control px-2 text-left transition-colors duration-150 ease-out hover:bg-bg md:min-h-9"
         >
@@ -77,8 +79,8 @@ export function PanelSection({ title, count, open, onToggle, emptyAction, keepMo
           )}
         </button>
       </h3>
-      {(open || keepMounted) && (
-        <div id={bodyId} hidden={!open} className="flex flex-col gap-3 pb-1">
+      {rendered && (
+        <div id={bodyId} hidden={!open} className="flex flex-col gap-3">
           {children}
         </div>
       )}

@@ -40,9 +40,9 @@ export function subtaskProgress(children: Item[], categoryOf: CategoryOf): Subta
   return { done, total, label: `${done}/${total} selesai` };
 }
 
-/** The short form on a card or a section header: "2/5", or "Batal" when every child is cancelled. */
+/** The short form on a card or a section header: "2/5", or "Dibatalkan" when every child is cancelled. */
 export function subtaskChipText(p: SubtaskProgress): string {
-  return p.total === 0 ? "Batal" : `${p.done}/${p.total}`;
+  return p.total === 0 ? "Dibatalkan" : `${p.done}/${p.total}`;
 }
 
 /** The children of `parentId` on the board, oldest first (by number). */
@@ -52,10 +52,14 @@ export function childrenOf(items: Map<string, Item>, parentId: string): Item[] {
   return out.sort((a, b) => a.number - b.number);
 }
 
-/** A blocker still in the way: on the board and not in Done/Dibatalkan (an archived one never counts, ruling F10). */
+/**
+ * A blocker still in the way: a board task (not archived, not an intake request
+ * short of accepted) that is not in Done/Dibatalkan. An archived one never counts (ruling F10).
+ */
 function blocking(fromId: string, items: Map<string, Item>, categoryOf: CategoryOf): boolean {
   const from = items.get(fromId);
-  if (!from) return false;
+  if (!from || from.archived_at) return false;
+  if (from.intake_state && from.intake_state !== "accepted") return false;
   const cat = categoryOf(from.status_id);
   return cat !== "done" && cat !== "cancelled";
 }

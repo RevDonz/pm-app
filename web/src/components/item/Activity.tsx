@@ -13,7 +13,20 @@ const STICK_PX = 24;
  * The item's activity, oldest first, newest at the bottom. New rows scroll
  * into view only when the reader was already at the bottom.
  */
-export function Activity({ rows, ctx, loading, bare = false }: { rows: ActivityRow[]; ctx: ActivityCtx; loading: boolean; bare?: boolean }) {
+export function Activity({
+  rows,
+  ctx,
+  loading,
+  unavailable = null,
+  bare = false,
+}: {
+  rows: ActivityRow[];
+  ctx: ActivityCtx;
+  loading: boolean;
+  /** Why the activity cannot load right now (offline); shown instead of "Memuat aktivitas…". */
+  unavailable?: string | null;
+  bare?: boolean;
+}) {
   const now = useNow(30_000);
   const Wrap = bare ? "div" : "section";
   const sorted = useMemo(() => sortActivity(rows), [rows]);
@@ -37,7 +50,7 @@ export function Activity({ rows, ctx, loading, bare = false }: { rows: ActivityR
         </h3>
       )}
       {sorted.length === 0 ? (
-        <p className="text-sm text-muted">{loading ? "Memuat aktivitas…" : "Belum ada aktivitas."}</p>
+        <p className="text-sm text-muted">{loading ? (unavailable ?? "Memuat aktivitas…") : "Belum ada aktivitas."}</p>
       ) : (
         <ol
           ref={scroller}

@@ -72,7 +72,7 @@ test("card meta order is type · priority · Diblokir · points · sub-tasks · 
     root.render(<CardPreview item={item()} category="unstarted" members={members} now={0} meta={{ blocked: false, progress: { done: 0, total: 0, label: "Semua dibatalkan" }, parentKey: null }} />),
   );
   const sub = host.querySelector<HTMLElement>('[data-meta="subtasks"]')!;
-  expect([sub.textContent, sub.getAttribute("aria-label")]).toEqual(["Batal", "Sub-task: Semua dibatalkan"]);
+  expect([sub.textContent, sub.getAttribute("aria-label")]).toEqual(["Dibatalkan", "Sub-task: Semua dibatalkan"]);
 });
 
 test("Diblokir only while a blocks relation comes from a task not in Done/Dibatalkan; it is an outline chip with the Ban icon", () => {

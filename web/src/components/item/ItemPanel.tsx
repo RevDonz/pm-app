@@ -278,7 +278,8 @@ function useSeedDetail(project: ProjectState, itemId: string) {
 /** Sections below the description; on a phone they all start folded (spec §7, this plan's choice). */
 type SectionKey = "subtasks" | "requester" | "comments" | "activity";
 
-const OFFLINE_COMMENTS = "Anda sedang offline. Komentar dimuat saat koneksi kembali.";
+const OFFLINE_COMMENTS = "Anda sedang offline. Komentar akan dimuat saat koneksi kembali.";
+const OFFLINE_ACTIVITY = "Anda sedang offline. Aktivitas akan dimuat saat koneksi kembali.";
 const FAILED_COMMENTS = "Komentar belum bisa dimuat.";
 
 function PanelBody({
@@ -379,11 +380,12 @@ function PanelBody({
   return (
     // Phone: the system bar covers the bottom of this full-screen sheet; keep the last rows scrollable past it.
     <div
-      className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4 pr-14 max-md:pb-[calc(1rem+var(--sysbar-h,0px))] md:p-6 md:pr-14"
+      className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4 max-md:pb-[calc(1rem+var(--sysbar-h,0px))] md:p-6 md:pr-14"
       aria-busy={resyncing || undefined}
     >
       <header className="flex flex-col gap-2">
-        <div className="flex flex-wrap items-center gap-2 text-sm text-muted">
+        {/* Phones: only this row keeps clear of the sheet's close button (absolute, top right); the title gets the full width. */}
+        <div className="flex flex-wrap items-center gap-2 text-sm text-muted max-md:pr-11">
           <h2 tabIndex={-1} data-panel-heading className="font-semibold outline-none">
             {item.key}
           </h2>
@@ -437,7 +439,10 @@ function PanelBody({
           memberMap={memberMap}
           cycles={project.cycles}
           open={open.subtasks}
-          onToggle={() => toggle("subtasks")}
+          onToggle={() => {
+            setAddingSub(false); // folding an empty section that was adding brings back the "+ Tambah" row
+            toggle("subtasks");
+          }}
           adding={addingSub}
           onAdd={() => {
             setAddingSub(true);
@@ -488,7 +493,7 @@ function PanelBody({
         </div>
       ) : (
         <PanelSection title="Aktivitas" open={open.activity} onToggle={() => toggle("activity")} keepMounted={false}>
-          <Activity rows={activity} ctx={ctx} loading={!seed.seeded} bare />
+          <Activity rows={activity} ctx={ctx} loading={!seed.seeded} unavailable={!seed.seeded && sysMsg === "offline" ? OFFLINE_ACTIVITY : null} bare />
         </PanelSection>
       )}
 
