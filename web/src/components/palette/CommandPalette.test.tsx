@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { INITIAL_PALETTE, paletteReducer } from "@/lib/palette";
 import type { Item, Project, SearchResult } from "@/lib/types";
-import { buildCommands } from "./commands";
+import { archiveBlockReason, buildCommands, keysText, levelOptions } from "./commands";
 import { CommandPalette, LIVE_DELAY_MS, SEARCH_DEBOUNCE_MS, type CommandPaletteProps } from "./CommandPalette";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -265,4 +265,44 @@ test("without a query: 'Terakhir dibuka' and 'Perintah'; a 429 shows the server'
   // The last row searches the archive.
   const opts = [...document.querySelectorAll('[role="option"]')];
   expect(opts[opts.length - 1].textContent).toBe('Cari di arsip: "gudang"');
+});
+
+test("commands: task ones only with a panel open; 'Arsipkan task' only when archiving is allowed", () => {
+  const statuses = [
+    { id: "todo", name: "To Do", category: "unstarted", position: 1, color: "" },
+    { id: "done", name: "Done", category: "done", position: 2, color: "" },
+  ] as const;
+  const done = { ...item(1, "Selesai"), status_id: "done" };
+  const ids = (task: Parameters<typeof buildCommands>[0]["task"], fase2 = true) => buildCommands({ projectKey: "BIL", fase2, task, shortcutsHelp: false }).map((c) => c.id);
+
+  expect(ids(null)).not.toContain("status");
+  expect(ids(null)).toEqual(["new-task", "go-board", "go-list", "go-cycles", "go-modules", "go-intake", "go-archive", "go-inbox", "theme"]);
+  expect(ids(null, false)).toEqual(["new-task", "go-board", "go-list", "go-inbox", "theme"]);
+  expect(buildCommands({ projectKey: null, fase2: true, task: null, shortcutsHelp: true }).map((c) => c.id)).toEqual(["go-inbox", "theme", "shortcuts"]);
+
+  const withTask = ids({ item: done, statuses: [...statuses], items: [done] });
+  expect(withTask.slice(0, 9)).toEqual(["status", "assign", "assign-me", "priority", "labels", "cycle", "copy-link", "archive", "delete"]);
+  // Not closed, an intake request, or an open sub-task: no archive command.
+  expect(archiveBlockReason({ item: { ...done, status_id: "todo" }, statuses: [...statuses], items: [] })).toBe("not_closed");
+  expect(archiveBlockReason({ item: { ...done, intake_state: "pending" }, statuses: [...statuses], items: [] })).toBe("intake");
+  const child = { ...item(2, "Sub"), parent_id: done.id, status_id: "todo" };
+  expect(archiveBlockReason({ item: done, statuses: [...statuses], items: [done, child] })).toBe("open_subtasks");
+  expect(ids({ item: done, statuses: [...statuses], items: [done, child] })).not.toContain("archive");
+  expect(archiveBlockReason({ item: done, statuses: [...statuses], items: [done, { ...child, status_id: "done" }] })).toBeNull();
+});
+
+test("levelOptions: an ended cycle is not offered unless the task is in it; the current value is checked", () => {
+  const cycles = [
+    { id: "c-old", name: "Sprint lama", start_date: "2026-11-01", end_date: "2026-11-14" },
+    { id: "c-now", name: "Sprint 12", start_date: "2026-12-07", end_date: "2026-12-20" },
+  ] as never[];
+  const now = Date.parse("2026-12-11T05:00:00Z");
+  const base = { statuses: [], members: [], labels: [], cycles, meId: "u", theme: "dark", now };
+  expect(levelOptions("cycle", { ...base, item: item(1, "x") }).map((o) => [o.label, !!o.checked])).toEqual([
+    ["Tanpa siklus", true],
+    ["Sprint 12", false],
+  ]);
+  expect(levelOptions("cycle", { ...base, item: { ...item(1, "x"), cycle_id: "c-old" } }).map((o) => o.label)).toEqual(["Tanpa siklus", "Sprint lama", "Sprint 12"]);
+  expect(levelOptions("theme", { ...base, item: null }).find((o) => o.checked)?.label).toBe("Gelap");
+  expect(keysText(["G", "B"])).toBe("G lalu B");
 });
