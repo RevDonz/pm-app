@@ -23,7 +23,10 @@ cleanup() {
   "${COMPOSE[@]}" exec -T postgres psql -U pm -d postgres -qc "DROP DATABASE IF EXISTS $DB WITH (FORCE)" >/dev/null || true
   rm -rf "$TMP"
 }
-trap cleanup EXIT INT TERM
+# EXIT runs cleanup once; INT/TERM end the script (and so run it) instead of resuming after the handler.
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if ss -ltn | grep -qE ':(8781|8782) '; then
   echo "ERROR: port 8781 or 8782 is in use (make api / make web / make e2e?). Stop it and retry." >&2

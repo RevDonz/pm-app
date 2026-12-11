@@ -21,7 +21,7 @@ import {
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { categoryEmoji, compareItems, fullIndex, isCappedCategory, sortedStatuses, visibleCards } from "@/lib/board";
+import { categoryEmoji, compareItems, fullIndex, isCappedCategory, openColumnIndex, sortedStatuses, visibleCards } from "@/lib/board";
 import { COLUMN_DROP_PREFIX, dropTarget, gapIndex, type DropTarget } from "@/lib/dnd";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Member, Project, Status } from "@/lib/types";
@@ -311,19 +311,19 @@ export function Board({
       focusCard(id);
       return;
     }
-    // A capped column: turn the index among the shown cards into one in the whole column. While an open
-    // column shows just its first cards the index is the same in the whole column (past the last shown card
-    // is right after it, not the far end); with a pinned card further down it maps like Done's. A card dropped
-    // into an open column that has more cards stays rendered there (pinned).
+    // A column with hidden cards: turn the index among the shown cards into one in the whole column. Done's
+    // past-the-last-shown is the column end; an open column's is right after its last shown card (openColumnIndex),
+    // and a card dropped there stays rendered (pinned).
     const without = (ids: string[]) => ids.filter((x) => x !== id);
     const whole = without((byStatus.get(t.statusId) ?? []).filter((i) => !isTempItem(i)).map((i) => i.id));
     let index: number | null = t.index;
     const target = ordered.find((s) => s.id === t.statusId);
     if ((shownByStatus.get(t.statusId)?.hidden ?? 0) > 0) {
       const shownWithout = without(columns.get(t.statusId) ?? []);
-      const prefix = target && !isCappedCategory(target.category) && shownWithout.every((x, i) => whole[i] === x);
-      if (target && !isCappedCategory(target.category)) pin(id);
-      if (!prefix) index = fullIndex(shownWithout, whole, t.index);
+      if (target && !isCappedCategory(target.category)) {
+        pin(id);
+        index = openColumnIndex(shownWithout, whole, t.index);
+      } else index = fullIndex(shownWithout, whole, t.index);
     }
     // While a filter hides cards, `whole` is the visible column: the key goes between the visible neighbours.
     void move(id, t.statusId, index, filtered ? whole : undefined).then(() => focusCard(id));
