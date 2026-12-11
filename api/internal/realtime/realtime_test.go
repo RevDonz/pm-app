@@ -1267,3 +1267,30 @@ func TestAfterRestoreForcesResyncForEveryOldSince(t *testing.T) {
 	c2.expectEvent(p, s)
 	c2.expectSubscribed(p)
 }
+
+// A logout that lands between the handshake's session lookup and its
+// register (Fase 1.1 AppSec m3): DisconnectSession runs before the
+// connection is in the hub, so only the re-check after register can refuse
+// it. Without it the socket outlived the logout until the periodic session
+// re-check (5 min).
+func TestLogoutDuringHandshakeRefusesTheSocket(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, sess := e.user("member")
+	var once atomic.Bool
+	e.hub.SetBeforeRegister(func() {
+		if once.CompareAndSwap(false, true) {
+			require.Equal(t, http.StatusNoContent, e.api("POST", "/api/auth/logout", "", sess))
+		}
+	})
+	ws, res, err := dialRaw(t, e.wsURL, baseURL, sess)
+	if err == nil {
+		c := e.startClient(ws, true)
+		c.send(map[string]string{"type": "ping"})
+		m, ok := c.recv(time.After(wait))
+		t.Fatalf("socket accepted after logout (next message %q, open %v)", m.Raw, ok)
+	}
+	require.NotNil(t, res, err)
+	assert.Equal(t, http.StatusUnauthorized, res.StatusCode)
+	assert.True(t, once.Load())
+}

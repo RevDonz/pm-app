@@ -53,12 +53,31 @@ func Handler(hub *Hub, sessions *auth.Sessions, pool *pgxpool.Pool, baseURL stri
 		}
 		c := newConn(user.ID, raw, hub.connConfig())
 		c.sessionID = sessionID
+		if f := hub.beforeRegisterHook(); f != nil {
+			f()
+		}
 		switch hub.register(c) {
 		case errShuttingDown:
 			httpx.WriteError(w, &httpx.Error{Status: http.StatusServiceUnavailable, Code: "shutting_down", Message: "Server sedang dimulai ulang"})
 			return
 		case errTooManyConnections:
 			httpx.WriteError(w, &httpx.Error{Status: http.StatusTooManyRequests, Code: "too_many_connections", Message: "Terlalu banyak koneksi terbuka"})
+			return
+		}
+		// Re-check the session now that c is registered: a logout whose
+		// DisconnectSession ran between the lookup above and register missed
+		// c, and the socket would outlive it until the periodic re-check.
+		// Logout deletes the row before it disconnects, so either this read
+		// sees the row gone, or the disconnect runs after register and finds c.
+		if _, _, err := sessions.Lookup(r.Context(), raw); err != nil {
+			hub.unregister(c)
+			hub.finished()
+			if errors.Is(err, auth.ErrUnauthenticated) {
+				httpx.WriteError(w, &httpx.Error{Status: http.StatusUnauthorized, Code: "unauthenticated", Message: "Silakan masuk terlebih dahulu"})
+				return
+			}
+			slog.Error("realtime: session re-check", "err", err)
+			httpx.WriteError(w, &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan pada server"})
 			return
 		}
 		if slid {

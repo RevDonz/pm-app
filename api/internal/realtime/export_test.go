@@ -45,6 +45,14 @@ func (h *Hub) SetAfterSnapshot(f func()) {
 	h.afterSnapshot = f
 }
 
+// SetBeforeRegister sets a hook run by every handshake after its session
+// lookup and before the connection is registered.
+func (h *Hub) SetBeforeRegister(f func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.beforeRegister = f
+}
+
 // SetLimits overrides the connection and inbound-rate limits for connections
 // accepted afterwards.
 func (h *Hub) SetLimits(connsPerUser, conns int, msgRate float64, msgBurst int) {
