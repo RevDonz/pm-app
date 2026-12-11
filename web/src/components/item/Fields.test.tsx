@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Item } from "@/lib/types";
-import { Fields } from "./Fields";
+import { Fields, TitleField } from "./Fields";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -86,4 +86,23 @@ test("the server's invalid_dates and invalid_estimate show inline; a 1.1 api hid
   expect(byLabel("Tanggal mulai")).toBeNull();
   expect(host.querySelector('[role="radiogroup"]')).toBeNull();
   expect(byLabel("Tenggat")).not.toBeNull();
+});
+
+test("the title wraps (an auto-growing textarea): Enter saves without a newline, pasted line breaks become spaces", async () => {
+  const save = vi.fn(async () => true);
+  act(() => root.render(<TitleField item={item({ title: "Judul lama" })} save={save} disabled={false} />));
+  const title = byLabel("Judul") as unknown as HTMLTextAreaElement;
+  expect(title.tagName).toBe("TEXTAREA");
+  expect(title.rows).toBe(1);
+
+  const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  act(() => {
+    set.call(title, "Judul baru\r\ndari tempelan");
+    title.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(title.value).toBe("Judul baru dari tempelan");
+  const ev = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+  await act(async () => void title.dispatchEvent(ev));
+  expect(ev.defaultPrevented).toBe(true);
+  expect(save).toHaveBeenCalledWith("title", { title: "Judul baru dari tempelan" }, { title: "Judul baru dari tempelan" });
 });

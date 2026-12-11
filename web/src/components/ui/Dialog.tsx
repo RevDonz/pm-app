@@ -80,7 +80,7 @@ export function Dialog({
             <RadixDialog.Close
               aria-label="Tutup"
               // Opaque: on a phone sheet the content scrolls under it at full width.
-              className="absolute right-3 top-3 z-10 inline-flex size-11 items-center justify-center rounded-control bg-surface text-muted hover:bg-bg md:size-9"
+              className="absolute right-3 top-3 z-10 inline-flex size-11 items-center justify-center rounded-control bg-surface text-muted hover:bg-bg max-md:rounded-full max-md:shadow-card md:size-9"
             >
               <X aria-hidden className="size-4" />
             </RadixDialog.Close>

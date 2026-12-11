@@ -2,7 +2,7 @@
 
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { Check, ChevronDown } from "lucide-react";
-import { useId, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { formatDueDate, PRIORITY_LABEL, TYPE_LABEL } from "@/lib/board";
 import { parseDueInput, validateTitle } from "@/lib/itemFields";
 import type { Item, ItemType, Label, Member, Priority } from "@/lib/types";
@@ -56,11 +56,40 @@ function Field({ label, htmlFor, error, hint, children }: { label: string; htmlF
 }
 
 /** Inline title: commit on blur or Enter, Esc puts the saved title back. */
+/**
+ * Fits a textarea's height to its text: on every change of `value`, and when
+ * its width changes (a rotated phone, the panel resized). A box that is not
+ * laid out yet (scrollHeight 0) is left alone until it is.
+ */
+function useAutoHeight(ref: RefObject<HTMLTextAreaElement | null>, value: string) {
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const fit = () => {
+      el.style.height = "auto";
+      if (el.scrollHeight > 0) el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
+      else el.style.height = "";
+    };
+    fit();
+    if (typeof ResizeObserver === "undefined") return;
+    let width = el.clientWidth;
+    const ro = new ResizeObserver(() => {
+      if (el.clientWidth === width) return; // our own height change
+      width = el.clientWidth;
+      fit();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref, value]);
+}
+
 export function TitleField({ item, save, error, disabled }: Pick<FieldsProps, "item" | "save" | "disabled"> & { error?: string }) {
   const id = useId();
   const [draft, setDraft] = useState<string | null>(null);
   const [invalid, setInvalid] = useState<string | null>(null);
   const shown = draft ?? item.title;
+  const box = useRef<HTMLTextAreaElement>(null);
+  useAutoHeight(box, shown);
 
   const commit = async () => {
     if (draft === null) return;
@@ -84,8 +113,12 @@ export function TitleField({ item, save, error, disabled }: Pick<FieldsProps, "i
       <label htmlFor={id} className="sr-only">
         Judul
       </label>
-      <input
+      {/* A textarea that grows with the text, so a long title wraps instead of being cut (phones); one line of
+          text all the same: Enter saves, and pasted line breaks become spaces. */}
+      <textarea
+        ref={box}
         id={id}
+        rows={1}
         value={shown}
         disabled={disabled}
         maxLength={400}
@@ -93,7 +126,7 @@ export function TitleField({ item, save, error, disabled }: Pick<FieldsProps, "i
         aria-describedby={invalid || error ? `${id}-error` : undefined}
         data-esc-scope={draft !== null ? "" : undefined}
         onChange={(e) => {
-          setDraft(e.target.value);
+          setDraft(e.target.value.replace(/[\r\n]+/g, " "));
           setInvalid(null);
         }}
         onBlur={() => void commit()}
@@ -108,7 +141,7 @@ export function TitleField({ item, save, error, disabled }: Pick<FieldsProps, "i
           }
         }}
         className={cn(
-          "w-full rounded-control border border-transparent bg-transparent px-2 py-1 text-2xl font-bold text-text",
+          "block w-full resize-none overflow-hidden rounded-control border border-transparent bg-transparent px-2 py-1 text-2xl font-bold text-text",
           "transition-colors duration-150 ease-out hover:border-border focus:border-border-strong",
           (invalid || error) && "border-danger",
         )}

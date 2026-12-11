@@ -182,7 +182,8 @@ export function EstimateField({ value, save, error, disabled }: EstimateFieldPro
               }}
               className={cn(
                 "min-h-11 w-24 rounded-control border bg-surface px-3 text-base text-text tabular-nums md:min-h-9",
-                shownError ? "border-danger focus-visible:outline-danger focus-visible:ring-danger" : "border-border-strong",
+                // `!`: the global :focus-visible rule (globals.css) is unlayered and beats utilities.
+                shownError ? "border-danger focus-visible:outline-danger!" : "border-border-strong",
               )}
             />
           </span>
