@@ -2,7 +2,7 @@
 
 import { useId, useState } from "react";
 import { ApiError } from "@/lib/api";
-import { deleteMoveText, requiredBlock, validMoveTargets, type StatusUsage } from "@/lib/statuses";
+import { CATEGORY_LABEL, deleteMoveText, requiredBlock, validMoveTargets, type StatusUsage } from "@/lib/statuses";
 import type { Status } from "@/lib/types";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
@@ -38,7 +38,8 @@ export function DeleteStatusDialog({ status, statuses, usage, onDelete, onClose,
 
   const targets = validMoveTargets(statuses, status);
   // A target deleted meanwhile falls back to the first one left.
-  const moveTo = targets.find((t) => t.id === pick)?.id ?? targets[0]?.id ?? null;
+  // Default: a status of the same category (the closest match), else the first valid one.
+  const moveTo = targets.find((t) => t.id === pick)?.id ?? targets.find((t) => t.category === status.category)?.id ?? targets[0]?.id ?? null;
   const blocked = requiredBlock(statuses, status);
   const items = usage?.items ?? 0;
   const empty = usage !== undefined && items === 0;
@@ -60,7 +61,9 @@ export function DeleteStatusDialog({ status, statuses, usage, onDelete, onClose,
     <Dialog open onOpenChange={(o) => !o && !busy && onClose()} onCloseAutoFocus={onCloseAutoFocus} title={`Hapus status "${status.name}"?`}>
       <div className="mt-4 flex flex-col gap-4">
         {blocked ? (
-          <FormError message={blocked} />
+          <p>
+            {blocked} Tambahkan status {CATEGORY_LABEL[status.category]} lain dulu, lalu hapus yang ini.
+          </p>
         ) : usage === undefined ? (
           <p role="status" className="text-muted">
             Menghitung task…

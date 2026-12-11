@@ -82,11 +82,24 @@ describe("StatusSettings", () => {
 
     const empty = rowOf("Rilis").querySelector("select")!;
     expect(empty.disabled).toBe(false);
-    expect(describedText(empty)).not.toContain(help);
-    expect(describedText(empty)).toContain("Pekerjaan selesai.");
+    expect(empty.hasAttribute("aria-describedby")).toBe(false);
+    expect(rowOf("Rilis").textContent).not.toContain("Pekerjaan selesai.");
     expect(rowOf("Rilis").textContent).toContain("0 task");
-    // The awaiting row explains what the category does.
-    expect(describedText(rowOf("Menunggu Konfirmasi").querySelector("select")!)).toContain("Task di sini mengirim email konfirmasi ke pemohon.");
+    // Only the awaiting row explains its category in the row (it sends email); the rest is under "Arti kategori".
+    expect(describedText(rowOf("Menunggu Konfirmasi").querySelector("select")!)).toBe("Task di sini mengirim email konfirmasi ke pemohon.");
+    expect(rowOf("Menunggu Konfirmasi").textContent).toContain("Task di sini mengirim email konfirmasi ke pemohon.");
+    const legend = host.querySelector("details")!;
+    expect(legend.querySelector("summary")?.textContent).toBe("Arti kategori");
+    expect([...legend.querySelectorAll("dt")].map((d) => d.textContent)).toEqual([
+      "Backlog",
+      "Belum mulai",
+      "Sedang dikerjakan",
+      "Review",
+      "Menunggu Konfirmasi",
+      "Selesai",
+      "Dibatalkan",
+    ]);
+    expect(legend.querySelectorAll("dd")[5].textContent).toBe("Pekerjaan selesai.");
   });
 
   test("rows in board order with a drag handle, ↑/↓ buttons, inline name and ⋯ menu", () => {
@@ -188,6 +201,8 @@ describe("StatusSettings writes", () => {
     expect(patched.statuses.find((x) => x.id === "done2")?.name).toBe("Done");
     expect(patched.statuses.find((x) => x.id === "done")?.name).toBe("Done");
     expect(rowOf("Rilis").querySelector('[role="alert"]')?.textContent).toBe("Nama status sudah dipakai di proyek ini.");
+    // The refused name stays in the input, so it can be corrected rather than retyped.
+    expect(input.value).toBe("Done");
   });
 
   test("↑ sends the whole new order and confirms on success", async () => {
@@ -233,6 +248,25 @@ describe("DeleteStatusDialog", () => {
     expect(onDelete).toHaveBeenCalledWith("done2");
   });
 
+  test("the default target is a status of the same category when there is one", async () => {
+    const onDelete = vi.fn(async () => {});
+    const more = [...statuses, st("qa", "QA Internal", "review", 8)];
+    act(() => root.render(<DeleteStatusDialog status={byId("rev")} statuses={more} usage={use("rev", 2)} onDelete={onDelete} onClose={() => {}} />));
+    const select = document.querySelector<HTMLSelectElement>('[role="dialog"] select')!;
+    expect([...select.options].map((o) => o.textContent)).toEqual(["Backlog", "To Do", "In Progress", "QA Internal"]);
+    expect(select.value).toBe("qa");
+    const go = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent === "Hapus dan pindahkan")!;
+    await act(async () => go.click());
+    expect(onDelete).toHaveBeenCalledWith("qa");
+  });
+
+  test("while the count loads it says 'Menghitung task…' and cannot delete", () => {
+    act(() => root.render(<DeleteStatusDialog status={byId("rev")} statuses={statuses} usage={undefined} onDelete={vi.fn()} onClose={() => {}} />));
+    expect(dialogText()).toContain("Menghitung task…");
+    const go = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent?.startsWith("Hapus"))!;
+    expect(go.disabled).toBe(true);
+  });
+
   test("an empty status says 'Status ini kosong dan akan langsung dihapus.'", () => {
     act(() => root.render(<DeleteStatusDialog status={byId("rev")} statuses={statuses} usage={use("rev", 0)} onDelete={vi.fn()} onClose={() => {}} />));
     expect(dialogText()).toContain("Status ini kosong dan akan langsung dihapus.");
@@ -255,7 +289,8 @@ describe("DeleteStatusDialog", () => {
 
   test("the last status of a required category cannot be deleted, said up front", () => {
     act(() => root.render(<DeleteStatusDialog status={byId("can")} statuses={statuses} usage={use("can", 2)} onDelete={vi.fn()} onClose={() => {}} />));
-    expect(dialogText()).toContain("Proyek harus punya minimal satu status Dibatalkan.");
+    expect(dialogText()).toContain("Proyek harus punya minimal satu status Dibatalkan. Tambahkan status Dibatalkan lain dulu, lalu hapus yang ini.");
+    expect(document.querySelector('[role="dialog"] [role="alert"]')).toBeNull(); // a rule to follow, not an error
     expect(document.querySelector('[role="dialog"] select')).toBeNull();
     const buttons = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')];
     expect(buttons.find((b) => b.textContent === "Hapus dan pindahkan")).toBeUndefined();

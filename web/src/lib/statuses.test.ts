@@ -4,7 +4,6 @@ import {
   CATEGORY_LABEL,
   CATEGORY_ORDER,
   deleteMoveText,
-  insertStatus,
   isOpenCategory,
   moveIds,
   requiredBlock,
@@ -99,13 +98,5 @@ describe("ordering", () => {
     expect(ids(out).slice(0, 2)).toEqual(["can", "bl"]);
     expect(out.map((s) => s.position)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
     expect(ids(out).slice(2)).toEqual(["todo", "prog", "rev", "aw", "done", "done2"]);
-  });
-
-  test("insertStatus puts a created status at its api position, once", () => {
-    const created = st("new", "started", 3, "Baru");
-    const out = insertStatus(all, created);
-    expect(ids(out)).toEqual(["bl", "todo", "prog", "new", "rev", "aw", "done", "done2", "can"]);
-    expect(out.map((s) => s.position)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
-    expect(insertStatus(out, created)).toBe(out);
   });
 });

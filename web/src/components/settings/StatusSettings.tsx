@@ -78,7 +78,7 @@ const NOTE: Record<Exclude<StatusSettingsMode, "admin">, string> = {
 const NOT_EMPTY_HELP = "Kosongkan status ini dulu untuk mengganti kategorinya.";
 const USAGE_REFRESH_MS = 800;
 
-const selectClass = "min-h-11 rounded-control border border-border-strong bg-surface px-3 text-base disabled:cursor-not-allowed disabled:opacity-60 md:min-h-9";
+const selectClass = "min-h-11 rounded-control border border-border-strong bg-surface px-3 text-base disabled:cursor-not-allowed disabled:border-border disabled:bg-bg disabled:text-muted md:min-h-9";
 const iconButton =
   "inline-flex size-11 shrink-0 items-center justify-center rounded-control text-muted transition-colors duration-150 ease-out hover:bg-bg hover:text-text disabled:cursor-not-allowed disabled:opacity-40 md:size-9";
 
@@ -235,6 +235,17 @@ export function StatusSettings({ projectId, statuses, ready, sync, mode, resynci
         Status
       </h3>
       <p className="text-sm text-muted">Urutan status di sini adalah urutan kolom di papan.</p>
+      <details className="group text-sm">
+        <summary className="inline-flex min-h-11 cursor-pointer items-center rounded-control font-semibold text-accent-text md:min-h-9">Arti kategori</summary>
+        <dl className="mt-1 grid grid-cols-1 gap-x-4 gap-y-1 rounded-card border border-border bg-surface p-3 sm:grid-cols-[max-content_1fr]">
+          {CATEGORY_ORDER.map((c) => (
+            <div key={c} className="contents">
+              <dt className="font-semibold">{CATEGORY_LABEL[c]}</dt>
+              <dd className="text-muted max-sm:mb-1">{CATEGORY_HELP[c]}</dd>
+            </div>
+          ))}
+        </dl>
+      </details>
       {mode !== "admin" && <p className="text-sm font-semibold text-text">{NOTE[mode]}</p>}
 
       {loading ? (
@@ -299,7 +310,7 @@ export function StatusSettings({ projectId, statuses, ready, sync, mode, resynci
             <li key={st.id} data-status-row={st.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
               <span aria-hidden style={{ backgroundColor: st.color }} className="size-4 shrink-0 rounded-full" />
               <span className="min-w-0 flex-1 truncate font-semibold">{st.name}</span>
-              <span className="text-sm text-muted">{CATEGORY_LABEL[st.category]}</span>
+              <span className="text-sm text-muted max-md:order-last max-md:basis-full max-md:pl-7">{CATEGORY_LABEL[st.category]}</span>
               <span className="w-16 text-right text-sm text-muted tabular-nums">{counts?.get(st.id)?.items ?? 0} task</span>
             </li>
           ))}
@@ -310,7 +321,8 @@ export function StatusSettings({ projectId, statuses, ready, sync, mode, resynci
         <DeleteStatusDialog
           status={deletingStatus}
           statuses={list}
-          usage={counts?.get(deletingStatus.id) ?? (usage.isFetching ? undefined : { status_id: deletingStatus.id, items: 0, archived: 0 })}
+          // Wait for a fresh count while one is loading: a stale 0 would delete without moving real tasks.
+          usage={usage.isFetching ? undefined : (counts?.get(deletingStatus.id) ?? { status_id: deletingStatus.id, items: 0, archived: 0 })}
           onDelete={(moveTo) => remove(deletingStatus, moveTo)}
           onClose={() => setDeleting(null)}
           onCloseAutoFocus={(e) => {
@@ -354,6 +366,8 @@ function StatusRow({ status: st, usage, first, last, error, onPatch, onError, on
   const colorPanel = `${ids}-color`;
   const items = usage?.items ?? 0;
   const locked = items > 0;
+  // Category help per row only where it warns (the rest is under "Arti kategori").
+  const awaiting = st.category === "awaiting_confirmation";
 
   async function commitName() {
     if (draft === null) return;
@@ -361,7 +375,9 @@ function StatusRow({ status: st, usage, first, last, error, onPatch, onError, on
     setDraft(null);
     if (name === st.name) return;
     if (!name) return onError("Nama status wajib diisi.");
-    await onPatch({ name });
+    const ok = await onPatch({ name });
+    if (!ok) setDraft(name); // the refused name stays in the input next to its error
+
   }
 
   async function saveColor() {
@@ -411,7 +427,7 @@ function StatusRow({ status: st, usage, first, last, error, onPatch, onError, on
           aria-describedby={error ? errorId : undefined}
           value={draft ?? st.name}
           maxLength={MAX_STATUS_NAME}
-          onFocus={() => setDraft(st.name)}
+          onFocus={() => setDraft((d) => d ?? st.name)}
           onChange={(e) => setDraft(e.target.value)}
           onBlur={() => void commitName()}
           onKeyDown={(e) => {
@@ -425,11 +441,12 @@ function StatusRow({ status: st, usage, first, last, error, onPatch, onError, on
           }}
           className="min-h-11 min-w-0 flex-1 rounded-control border border-transparent bg-transparent px-2 text-base font-semibold text-text hover:border-border focus:border-border-strong md:min-h-9"
         />
+        <span className="w-16 shrink-0 text-right text-sm text-muted tabular-nums md:order-1">{items} task</span>
         <StatusMenu name={st.name} onDelete={onDelete} />
         <div className="flex w-full items-center gap-2 md:contents">
           <select
             aria-label={`Kategori ${st.name}`}
-            aria-describedby={[helpId, locked ? lockedId : null].filter(Boolean).join(" ")}
+            aria-describedby={[st.category === "awaiting_confirmation" ? helpId : null, locked ? lockedId : null].filter(Boolean).join(" ") || undefined}
             value={st.category}
             disabled={locked}
             onChange={(e) => void onPatch({ category: e.target.value as StatusCategory })}
@@ -441,7 +458,6 @@ function StatusRow({ status: st, usage, first, last, error, onPatch, onError, on
               </option>
             ))}
           </select>
-          <span className="w-16 shrink-0 text-right text-sm text-muted tabular-nums">{items} task</span>
           <button type="button" data-reorder="up" aria-label={`Naikkan ${st.name}`} disabled={first} onClick={() => onMove("up")} className={cn(iconButton, "md:hidden")}>
             <ArrowUp aria-hidden className="size-4" />
           </button>
@@ -450,10 +466,12 @@ function StatusRow({ status: st, usage, first, last, error, onPatch, onError, on
           </button>
         </div>
       </div>
-      <div className="flex flex-col gap-0.5 text-xs text-muted md:pl-24">
-        <p id={helpId}>{CATEGORY_HELP[st.category]}</p>
-        {locked && <p id={lockedId}>{NOT_EMPTY_HELP}</p>}
-      </div>
+      {(awaiting || locked) && (
+        <div className="flex flex-col gap-0.5 text-xs text-muted md:pl-24">
+          {awaiting && <p id={helpId}>{CATEGORY_HELP[st.category]}</p>}
+          {locked && <p id={lockedId}>{NOT_EMPTY_HELP}</p>}
+        </div>
+      )}
       {colorOpen && (
         <div id={colorPanel} className="flex flex-col gap-3 rounded-control border border-border bg-bg p-3 md:ml-24">
           <ColorPicker value={color} onChange={setColor} label={`Warna ${st.name}`} />

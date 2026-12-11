@@ -87,14 +87,6 @@ export function withOrder(statuses: Status[], ids: string[]): Status[] {
   return [...named, ...rest].map((s, i) => (s.position === i ? s : { ...s, position: i }));
 }
 
-/** `created` (a POST response) at its api position; the same list when it is already there. */
-export function insertStatus(statuses: Status[], created: Status): Status[] {
-  if (statuses.some((s) => s.id === created.id)) return statuses;
-  const ids = sortedStatuses(statuses).map((s) => s.id);
-  ids.splice(Math.min(Math.max(created.position, 0), ids.length), 0, created.id);
-  return withOrder([...statuses, created], ids);
-}
-
 // --- REST (admin only; every call carries the X-Client-Mutation-Id the status.updated echo returns) ---
 
 export interface StatusUsage {
