@@ -1,10 +1,19 @@
-// Run also with TZ=America/New_York: nothing here may depend on the machine's zone.
+// Nothing here may depend on the machine's zone: the file runs under
+// America/New_York (UTC-5, the "wrong side" of WIB), set before the module
+// under test is loaded, so `make test-web` catches a regression.
 import { describe, expect, test } from "vitest";
-import { addDays, formatDayMonth, formatDayMonthYear, formatWeekdayDayMonth, todayWIB, weekWIB } from "./wib";
+
+process.env.TZ = "America/New_York";
+const { addDays, formatDayMonth, formatDayMonthYear, formatWeekdayDayMonth, todayWIB, weekWIB } = await import("./wib");
 
 const at = (iso: string) => Date.parse(iso);
 
 describe("wib", () => {
+  test("the process zone really is America/New_York", () => {
+    expect(new Date(Date.UTC(2026, 11, 14, 12)).getTimezoneOffset()).toBe(300);
+    expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe("America/New_York");
+  });
+
   test("todayWIB: 2026-12-14T16:59:59Z → 2026-12-14; 2026-12-14T17:00:00Z → 2026-12-15", () => {
     expect(todayWIB(at("2026-12-14T16:59:59Z"))).toBe("2026-12-14");
     expect(todayWIB(at("2026-12-14T17:00:00Z"))).toBe("2026-12-15");

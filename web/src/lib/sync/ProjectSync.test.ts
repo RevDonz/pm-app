@@ -808,6 +808,50 @@ describe("protocol 3", () => {
     expect(s.getState().project).toMatchObject({ archived_at: "2026-12-11T01:00:00Z", auto_archive_days: 30 });
   });
 
+  test("confirm routes a response DTO by its place: intake stays in intake, archived never enters items, declined leaves intake", () => {
+    const s = ready3({ intake: [item("n1", { intake_state: "pending", version: 1 }), item("n2", { intake_state: "pending", version: 1 })] });
+    // A PATCH on an intake request answers its (lean) DTO.
+    s.applyOptimistic("m1", patchItem("n1", { title: "baru" }));
+    expect(s.getState().intake.get("n1")?.title).toBe("baru"); // the patch helper finds intake items too
+    s.confirm("m1", { item: item("n1", { intake_state: "pending", version: 2, title: "baru" }) });
+    expect(s.getState().items.has("n1")).toBe(false);
+    expect(s.getState().intake.get("n1")).toMatchObject({ version: 2, title: "baru" });
+    // A DTO of an archived item (lookup, archive page, a 409 body) never reaches the board.
+    s.confirm("m2", { item: item("i1", { version: 5, archived_at: "2026-12-11T01:00:00Z" }) });
+    expect(s.getState().items.has("i1")).toBe(false);
+    s.onEvent(itemEv(11, "item.updated", item("i1", { version: 5 })));
+    expect(s.getState().items.has("i1")).toBe(false);
+    // A declined DTO takes the request off the intake list.
+    s.confirm("m3", { item: item("n2", { intake_state: "declined", version: 2 }) });
+    expect(s.getState().intake.has("n2")).toBe(false);
+    expect(s.getState().items.has("n2")).toBe(false);
+    // An accepted one is a board item.
+    s.confirm("m4", { item: item("n1", { intake_state: "accepted", version: 3 }) });
+    expect(s.getState().intake.has("n1")).toBe(false);
+    expect(s.getState().items.get("n1")?.version).toBe(3);
+  });
+
+  test("removeItem hides an intake request optimistically and rolls back", () => {
+    const s = ready3({ intake: [item("n1", { intake_state: "pending" })] });
+    s.applyOptimistic("m1", removeItem("n1"));
+    expect(s.getState().intake.has("n1")).toBe(false);
+    s.rollback("m1");
+    expect(s.getState().intake.has("n1")).toBe(true);
+  });
+
+  test("label.deleted strips the label from board items and intake requests", () => {
+    const s = ready3({ items: [item("i1", { label_ids: ["l1", "l2"] })], intake: [item("n1", { intake_state: "pending", label_ids: ["l1"], version: 4 })] });
+    s.onEvent(ev(11, "label.deleted", { id: "l1" }, { entity_id: "l1" }));
+    expect(s.getState().items.get("i1")?.label_ids).toEqual(["l2"]);
+    expect(s.getState().intake.get("n1")).toMatchObject({ label_ids: [], version: 4 });
+  });
+
+  test("item.deleted at or below the version held in intake is stale", () => {
+    const s = ready3({ intake: [item("n1", { intake_state: "pending", version: 3 })] });
+    s.onEvent(deleted(11, "n1", 2, "deleted"));
+    expect(s.getState().intake.has("n1")).toBe(true);
+  });
+
   test("protocol-2 snapshot: fase2 is false and the new maps are empty", () => {
     const s = ready();
     const st = s.getState();
@@ -818,11 +862,20 @@ describe("protocol 3", () => {
   });
 
   test("a reload replaces the Fase 2 maps; an intake item gone from the snapshot is tombstoned", () => {
-    const s = ready3({ intake: [item("n1", { intake_state: "pending", version: 2 })], relations: [rel("r1", "i1", "i2")] });
+    const s = ready3({
+      intake: [item("n1", { intake_state: "pending", version: 2 })],
+      relations: [rel("r1", "i1", "i2")],
+      cycles: [{ id: "c1", project_id: P, name: "S", goal: null, start_date: "2026-12-07", end_date: "2026-12-20", version: 1, created_at: "2026-12-10T00:00:00Z" }],
+      modules: [{ id: "m1", project_id: P, name: "M", description: null, lead_user_id: null, start_date: null, target_date: null, version: 1, created_at: "2026-12-10T00:00:00Z" }],
+      views: [{ id: "v1", project_id: P, scope: "shared", owner_user_id: OTHER, name: "V", filter: { v: 1 }, layout: "list", version: 1, created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z", updated_by: OTHER }],
+    });
+    expect(s.getState().fase2).toBe(true);
     s.beginResync();
-    s.setSnapshot({ ...snapshot(20, [item("i1"), item("i2")]), protocol: 3 });
-    expect(s.getState().intake.size).toBe(0);
-    expect(s.getState().relations.size).toBe(0);
+    // Rolled back to a 1.1 api: no Fase 2 keys, protocol 2.
+    s.setSnapshot({ ...snapshot(20, [item("i1"), item("i2")]), protocol: 2 });
+    const st = s.getState();
+    for (const m of [st.intake, st.relations, st.cycles, st.modules, st.views]) expect(m.size).toBe(0);
+    expect(st.fase2).toBe(false);
     s.confirm("late", { item: item("n1", { version: 2 }) });
     expect(s.getState().items.has("n1")).toBe(false);
   });

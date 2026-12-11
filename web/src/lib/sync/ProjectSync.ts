@@ -131,23 +131,32 @@ export function leanItem(it: Item): Item {
 }
 
 /** Patch helper: shallow-merge fields into one item, if it exists. */
+/** Which list holds the item: the board (items) or the intake requests. */
+function placeOf(st: SyncState, id: string): "items" | "intake" | null {
+  if (st.items.has(id)) return "items";
+  if (st.intake.has(id)) return "intake";
+  return null;
+}
+
+/** Patch helper: shallow-merge fields into one item (board or intake request), if it exists. */
 export function patchItem(id: string, fields: Partial<Item>): Patch {
   return (st) => {
-    const cur = st.items.get(id);
-    if (!cur) return st;
-    const items = new Map(st.items);
-    items.set(id, { ...cur, ...fields });
-    return { ...st, items };
+    const place = placeOf(st, id);
+    if (!place) return st;
+    const m = new Map(st[place]);
+    m.set(id, { ...m.get(id)!, ...fields });
+    return { ...st, [place]: m };
   };
 }
 
-/** Patch helper: hides an item (optimistic delete). */
+/** Patch helper: hides an item or intake request (optimistic delete, archive, accept, decline). */
 export function removeItem(id: string): Patch {
   return (st) => {
-    if (!st.items.has(id)) return st;
-    const items = new Map(st.items);
-    items.delete(id);
-    return { ...st, items };
+    const place = placeOf(st, id);
+    if (!place) return st;
+    const m = new Map(st[place]);
+    m.delete(id);
+    return { ...st, [place]: m };
   };
 }
 
@@ -424,7 +433,7 @@ export class ProjectSync {
    */
   confirm(cmid: string, dto?: ConfirmedDTO): void {
     if (dto) {
-      if ("item" in dto) this.putItem(dto.item);
+      if ("item" in dto) this.putByPlace(dto.item);
       else if ("removed" in dto) this.dropItem(dto.removed.id, dto.removed.version);
       else this.putComment(dto.comment);
       if (!this.removePending(cmid)) this.publish();
@@ -475,6 +484,18 @@ export class ProjectSync {
     this.base.intake.delete(it.id);
     this.base.items.set(it.id, leanItem(it));
     return true;
+  }
+
+  /**
+   * A DTO from an HTTP response (confirm): it may describe an item that is not
+   * on the board (an intake request, an archived item), so it is routed by its
+   * own place, like the events: archived → off both lists; an intake state
+   * other than accepted → the intake list (declined leaves it); else the board.
+   */
+  private putByPlace(it: Item): boolean {
+    if (it.archived_at) return this.dropItem(it.id, it.version);
+    if (it.intake_state && it.intake_state !== "accepted") return this.putIntake(it);
+    return this.putItem(it);
   }
 
   /** An intake request (intake.created/updated). One that left the list (declined) is remembered like a deleted one. */
@@ -576,8 +597,8 @@ export class ProjectSync {
         // Deleted (or no reason: an event from before Fase 2): relations touching it go too.
         const id = (e.payload as { id: string }).id;
         const v = e.version ?? 0;
-        const local = b.items.get(id)?.version ?? 0;
-        if (v <= local && b.items.has(id)) return false;
+        const held = b.items.get(id) ?? b.intake.get(id);
+        if (held && v <= held.version) return false;
         b.items.delete(id);
         b.intake.delete(id);
         this.deletedItems.set(id, Math.max(v, this.deletedItems.get(id) ?? 0));
@@ -667,8 +688,10 @@ export class ProjectSync {
         const id = (e.payload as { id: string }).id;
         b.labels = b.labels.filter((x) => x.id !== id);
         // The server drops the item_labels rows without bumping item versions.
-        for (const [iid, it] of b.items) {
-          if (it.label_ids.includes(id)) b.items.set(iid, { ...it, label_ids: it.label_ids.filter((x) => x !== id) });
+        for (const m of [b.items, b.intake]) {
+          for (const [iid, it] of m) {
+            if (it.label_ids.includes(id)) m.set(iid, { ...it, label_ids: it.label_ids.filter((x) => x !== id) });
+          }
         }
         return true;
       }
