@@ -6,8 +6,10 @@
 
 /**
  * Milliseconds since the epoch, with the sub-millisecond digits Postgres writes
- * (microseconds) kept as the fraction: Date.parse stops at milliseconds, and two
- * writes in the same millisecond still have an order. NaN when it does not parse.
+ * (microseconds) kept as the fraction, so two writes in the same millisecond
+ * still have an order. Date.parse truncates the fraction to milliseconds (it
+ * does not round: ".5119" parses as .511), which is why adding the remaining
+ * digits back gives the exact instant. NaN when it does not parse.
  */
 export function instantOf(iso: string): number {
   const ms = Date.parse(iso);
@@ -16,10 +18,19 @@ export function instantOf(iso: string): number {
   return frac ? ms + Number(`0.${frac}`) : ms;
 }
 
-/** Earlier first (negative when `a` is before `b`); a stamp that does not parse falls back to comparing the strings. */
+/**
+ * Earlier first (negative when `a` is before `b`). A stamp that does not parse
+ * counts as -Infinity: before every real one and equal to any other bad one, so
+ * the order stays total (callers break ties by id). Comparing such stamps as
+ * text instead, while the others compare as instants, could make a sort
+ * inconsistent.
+ */
 export function compareInstant(a: string, b: string): number {
-  const x = instantOf(a);
-  const y = instantOf(b);
-  if (Number.isNaN(x) || Number.isNaN(y)) return a < b ? -1 : a > b ? 1 : 0;
-  return x - y;
+  const at = (s: string) => {
+    const t = instantOf(s);
+    return Number.isNaN(t) ? -Infinity : t;
+  };
+  const x = at(a);
+  const y = at(b);
+  return x < y ? -1 : x > y ? 1 : 0;
 }
