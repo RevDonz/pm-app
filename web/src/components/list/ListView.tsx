@@ -19,7 +19,7 @@ import { isTempItem } from "@/components/board/useCreateItem";
 import { defaultInterceptor, useMoveItem, type DropInterceptor } from "@/components/board/useMoveItem";
 import { EmptyProject } from "@/components/board/EmptyProject";
 import { useMediaQuery } from "@/lib/useMediaQuery";
-import { VIEW_SORT_KEYS, type ViewSortKey } from "@/lib/views";
+import { sortFromSearch, VIEW_SORT_KEYS, withSort, type ViewSortKey } from "@/lib/views";
 import { Chip } from "@/components/ui/Chip";
 import { cn } from "@/components/ui/cn";
 
@@ -34,6 +34,27 @@ type Dir = "asc" | "desc";
 
 /** The List's sort; null is the board's own order. Owned by the page so the desktop toolbar can show it. */
 export type ListSort = { key: ListSortKey; dir: Dir } | null;
+
+/**
+ * A sort, or a change computed from the latest sort. On the project page the
+ * latest is the one last written to the URL (useSearchParams answers a write in
+ * a transition, so the rendered `sort` can lag one click behind); a cycle or
+ * module page keeps it in useState, whose setter takes the same shape.
+ */
+export type ListSortUpdate = ListSort | ((latest: ListSort) => ListSort);
+
+/** The List's sort that `params` holds (sort=due / sort=-due), or null (the board's order). */
+export function listSortFromSearch(params: URLSearchParams): ListSort {
+  const s = sortFromSearch(params);
+  return s && (LIST_SORT_KEYS as readonly string[]).includes(s.key) ? (s as ListSort) : null;
+}
+
+/** The search params after `update`, composed on the sort `current` holds; other params stay. */
+export function nextSortSearch(current: URLSearchParams, update: ListSortUpdate): URLSearchParams {
+  return withSort(current, typeof update === "function" ? update(listSortFromSearch(current)) : update);
+}
+
+const flipped = (latest: ListSort): ListSort => latest && { key: latest.key, dir: latest.dir === "asc" ? "desc" : "asc" };
 
 const COLUMNS: { key: SortKey; label: string }[] = [
   { key: "key", label: "Kode" },
@@ -82,7 +103,7 @@ export interface ListViewProps {
   resyncing?: boolean;
   dropInterceptor?: DropInterceptor;
   sort: ListSort;
-  onSortChange: (sort: ListSort) => void;
+  onSortChange: (update: ListSortUpdate) => void;
   /** `items` is a filtered subset of a project that has tasks: an empty result is "no match", not "no task yet". */
   filtered?: boolean;
   /** Shown instead of the rows when a filter leaves nothing. */
@@ -101,7 +122,7 @@ export interface ListViewProps {
 }
 
 /** "Urutkan" select plus the direction toggle: on the phone above the cards, on desktop in the filter toolbar. */
-export function ListSortControl({ sort, onSortChange, compact = false }: { sort: ListSort; onSortChange: (sort: ListSort) => void; compact?: boolean }) {
+export function ListSortControl({ sort, onSortChange, compact = false }: { sort: ListSort; onSortChange: (update: ListSortUpdate) => void; compact?: boolean }) {
   const id = useId();
   // The desktop table can also sort by assignee (its header), so the toolbar select offers every column.
   const options = compact || sort?.key === "assignees" ? ALL_SORT_OPTIONS : SORT_OPTIONS;
@@ -126,7 +147,8 @@ export function ListSortControl({ sort, onSortChange, compact = false }: { sort:
       {sort && (
         <button
           type="button"
-          onClick={() => onSortChange({ key: sort.key, dir: sort.dir === "asc" ? "desc" : "asc" })}
+          // Built on the latest sort: a click right after choosing a key flips that key, not the rendered one.
+          onClick={() => onSortChange(flipped)}
           aria-label={sort.dir === "asc" ? "Urutan naik, ketuk untuk membalik" : "Urutan turun, ketuk untuk membalik"}
           className={cn("inline-flex items-center justify-center rounded-control border border-border bg-surface", compact ? "size-9" : "size-11")}
         >
@@ -255,7 +277,7 @@ export function ListView({
     ) : null;
 
   function toggle(key: SortKey) {
-    onSortChange(sort?.key === key ? (sort.dir === "asc" ? { key, dir: "desc" } : null) : { key, dir: "asc" });
+    onSortChange((latest) => (latest?.key === key ? (latest.dir === "asc" ? { key, dir: "desc" } : null) : { key, dir: "asc" }));
   }
 
   return (

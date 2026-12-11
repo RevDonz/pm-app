@@ -12,7 +12,7 @@ import { ViewToggle, type View } from "@/components/board/ViewToggle";
 import { HiddenCreatedNotice, hiddenCreatedText } from "@/components/board/HiddenCreatedNotice";
 import { FilterBar, NoFilterMatches } from "@/components/filter/FilterBar";
 import { PhoneFilterBar } from "@/components/filter/FilterSheet";
-import { LIST_SORT_KEYS, ListSortControl, ListView, type ListSort } from "@/components/list/ListView";
+import { listSortFromSearch, ListSortControl, ListView, nextSortSearch, type ListSortUpdate } from "@/components/list/ListView";
 import { useRouteArchived, useRouteProject } from "@/components/project/routeProject";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
@@ -40,7 +40,6 @@ import type { Item } from "@/lib/types";
 import { useCardMeta } from "@/lib/subtasks";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import { useTodayWIB } from "@/lib/useNow";
-import { sortFromSearch, withSort } from "@/lib/views";
 import { useSavedViews } from "@/components/views/useSavedViews";
 import { ViewsMenu } from "@/components/views/ViewsMenu";
 import { useUser } from "@/lib/user-context";
@@ -93,13 +92,11 @@ function ProjectScreen() {
   const filterKey = useMemo(() => JSON.stringify(spec.filters), [spec]);
 
   // --- saved views (T35): the List sort lives in the URL (sort=due / sort=-due) next to the filter and sv=<id>.
-  const sort = useMemo<ListSort>(() => {
-    const s = sortFromSearch(new URLSearchParams(searchKey));
-    return s && (LIST_SORT_KEYS as readonly string[]).includes(s.key) ? (s as ListSort) : null;
-  }, [searchKey]);
+  const sort = useMemo(() => listSortFromSearch(new URLSearchParams(searchKey)), [searchKey]);
+  // Like the filter: a change composes on the sort last written to the URL, not on the rendered `sort` (I1).
   const setSort = useCallback(
-    (s: ListSort) => {
-      const qs = searchString(withSort(new URLSearchParams(window.location.search), s));
+    (update: ListSortUpdate) => {
+      const qs = searchString(nextSortSearch(new URLSearchParams(window.location.search), update));
       window.history.replaceState(null, "", qs ? `${pathname}?${qs}` : pathname);
     },
     [pathname],
