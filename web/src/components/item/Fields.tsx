@@ -5,9 +5,10 @@ import { Check, ChevronDown } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { formatDueDate, PRIORITY_LABEL, TYPE_LABEL } from "@/lib/board";
 import { cycleSelectOptions } from "@/lib/cycles";
+import { sortModules } from "@/lib/modules";
 import { parseDueInput, validateTitle } from "@/lib/itemFields";
 import { inIntake } from "@/lib/readOnly";
-import type { Cycle, Item, ItemType, Label, Member, Priority } from "@/lib/types";
+import type { Cycle, Item, ItemType, Label, Member, Module, Priority } from "@/lib/types";
 import { useTodayWIB } from "@/lib/useNow";
 import { Avatar } from "@/components/ui/Avatar";
 import { cn } from "@/components/ui/cn";
@@ -29,6 +30,8 @@ export interface FieldsProps {
   locked?: boolean;
   /** The project's cycles: the "Siklus (sprint)" select shows when given (fase2). */
   cycles?: ReadonlyMap<string, Cycle>;
+  /** --- T33: the project's modules: the "Modul" multi-select shows when given (fase2). */
+  modules?: ReadonlyMap<string, Module>;
 }
 
 /** invalid_dates (spec §5.2), also checked here before anything is sent. */
@@ -298,7 +301,7 @@ function DateField({
 }
 
 /** Type, priority, assignees, labels, start date, due date and estimate: each saves on its own, optimistically. */
-export function Fields({ item, members, labels, current, save, errors, disabled, fase2 = false, locked = false, cycles }: FieldsProps) {
+export function Fields({ item, members, labels, current, save, errors, disabled, fase2 = false, locked = false, cycles, modules }: FieldsProps) {
   const typeId = useId();
   const priorityId = useId();
   const due = item.due_date ? item.due_date.slice(0, 10) : "";
@@ -427,6 +430,9 @@ export function Fields({ item, members, labels, current, save, errors, disabled,
       {/* --- T32: "Siklus (sprint)" */}
       {fase2 && cycles && !inIntake(item) && <CycleField item={item} cycles={cycles} save={save} error={errors.cycle} disabled={disabled || locked} />}
       {/* --- end T32 */}
+      {/* --- T33: "Modul" */}
+      {fase2 && modules && <ModulesField item={item} modules={modules} current={current} save={save} error={errors.modules} disabled={disabled || locked} />}
+      {/* --- end T33 */}
       {fase2 && (
         <div className="md:col-span-2">
           <EstimateField value={item.estimate_points} save={save} error={errors.estimate_points} disabled={disabled || locked} />
@@ -468,3 +474,55 @@ function CycleField({ item, cycles, save, error, disabled }: { item: Item; cycle
     </Field>
   );
 }
+
+// --- T33
+/**
+ * "Modul" (spec §5.8): several modules per task, by name. Each tick sends the
+ * full set (module_ids), read at click time; an id the store no longer knows
+ * (a module deleted meanwhile) is dropped, the api would refuse it as new.
+ */
+function ModulesField({
+  item,
+  modules,
+  current,
+  save,
+  error,
+  disabled,
+}: {
+  item: Item;
+  modules: ReadonlyMap<string, Module>;
+  current: FieldsProps["current"];
+  save: FieldsProps["save"];
+  error?: string;
+  disabled: boolean;
+}) {
+  const options = sortModules(modules.values());
+  const chosen = options.filter((m) => item.module_ids?.includes(m.id));
+  return (
+    <MultiSelect
+      label="Modul"
+      options={options}
+      selected={item.module_ids ?? []}
+      disabled={disabled}
+      error={error}
+      onToggle={(id, on) => {
+        const cur = (current()?.module_ids ?? item.module_ids ?? []).filter((x) => modules.has(x));
+        const next = on ? (cur.includes(id) ? cur : [...cur, id]) : cur.filter((x) => x !== id);
+        void save("modules", { module_ids: next }, { module_ids: next });
+      }}
+      summary={
+        chosen.length === 0 ? (
+          <span className="text-muted">Belum ada</span>
+        ) : (
+          chosen.map((m) => (
+            <span key={m.id} className="max-w-full truncate rounded-chip border border-border bg-bg px-2 text-sm">
+              {m.name}
+            </span>
+          ))
+        )
+      }
+      renderOption={(m) => <span className="truncate">{m.name}</span>}
+    />
+  );
+}
+// --- end T33
