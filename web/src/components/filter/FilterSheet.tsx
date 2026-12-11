@@ -2,66 +2,17 @@
 
 import { Search, SlidersHorizontal } from "lucide-react";
 import { Fragment, useRef, useState, type ReactNode, type RefObject } from "react";
-import { activeFilterCount, isFilterActive, sameFilter, toggleField, type FilterSpecV1, type FilterUpdate, type ListField } from "@/lib/filter";
+import { activeFilterCount, filterChips, isFilterActive, removeChip, type FilterSpecV1, type FilterUpdate } from "@/lib/filter";
 import type { Label, Member } from "@/lib/types";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { cn } from "@/components/ui/cn";
-import { useFilterOptions, useSearchDraft, type FilterOption } from "./FilterBar";
+import { useChipLookup, useFilterOptions, useSearchDraft, type FilterSources } from "./FilterBar";
+import { ALL_FIELDS, FieldStack, FilterChips, usePendingFilters, V1_FIELDS } from "./FilterFields";
 
 type Filters = FilterSpecV1["filters"];
 
-/** One field as ticked boxes; groups are separated by a line. Changes apply at once. */
-function Field({
-  legend,
-  options,
-  selected,
-  onToggle,
-  empty,
-  grid = false,
-}: {
-  legend: string;
-  options: FilterOption[][];
-  selected: string[];
-  /** One value ticked or unticked. */
-  onToggle: (value: string, on: boolean) => void;
-  empty?: string;
-  /** Short options (Tipe, Prioritas) sit two per row. */
-  grid?: boolean;
-}) {
-  const all = options.flat();
-  return (
-    <fieldset className="flex flex-col gap-1">
-      <legend className="mb-1 text-sm font-semibold text-muted">{legend}</legend>
-      {all.length === 0 && empty && <p className="py-2 text-sm text-muted">{empty}</p>}
-      {options.map((group, gi) =>
-        group.length === 0 ? null : (
-          <Fragment key={gi}>
-            {gi > 0 && <hr className="my-1 border-border" />}
-            <div className={cn(grid ? "grid grid-cols-2 gap-x-3" : "flex flex-col")}>
-              {group.map((o) => {
-                const on = selected.includes(o.value);
-                return (
-                  <label key={o.value} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-control px-1 text-base hover:bg-bg">
-                    <input
-                      type="checkbox"
-                      checked={on}
-                      onChange={(e) => onToggle(o.value, e.target.checked)}
-                      className="size-5 shrink-0 accent-[var(--accent)]"
-                    />
-                    <span className="flex min-w-0 items-center gap-2">{o.label}</span>
-                  </label>
-                );
-              })}
-            </div>
-          </Fragment>
-        ),
-      )}
-    </fieldset>
-  );
-}
-
-export interface FilterSheetProps {
+export interface FilterSheetProps extends FilterSources {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** The filter in the URL. */
@@ -77,6 +28,8 @@ export interface FilterSheetProps {
   shown: number;
   /** Gets the focus back when the sheet closes (the "Filter" button: the sheet has no Radix trigger). */
   returnFocus?: RefObject<HTMLElement | null>;
+  /** The api speaks protocol 3: the Fase 2 fields show. */
+  fase2?: boolean;
 }
 
 /**
@@ -85,25 +38,42 @@ export interface FilterSheetProps {
  * behind it is already filtered; the footer stays at the bottom of the sheet,
  * above the system bar (--sysbar-h) when that is up.
  */
-export function FilterSheet({ open, onOpenChange, filters, write, clear, members, labels, meId, shown, returnFocus }: FilterSheetProps) {
-  const { assigneeOptions, labelOptions, typeOptions, priorityOptions } = useFilterOptions(members, labels, meId, { wrap: true });
-  // The URL answers a write a moment later (a transition): until it shows what
-  // was ticked, the boxes show the ticks, so a box never flips back for a frame
-  // and a second quick tick builds on the first.
-  const [ticked, setTicked] = useState<Filters | null>(null);
-  if (ticked && sameFilter({ v: 1, filters: ticked }, { v: 1, filters: { ...filters, q: ticked.q } })) setTicked(null);
-  const f = ticked ?? filters;
-  const toggle = (field: ListField, value: string, on: boolean) => {
-    setTicked(toggleField(f, field, value, on));
-    write((latest) => toggleField(latest, field, value, on));
-  };
+export function FilterSheet({
+  open,
+  onOpenChange,
+  filters,
+  write,
+  clear,
+  members,
+  labels,
+  meId,
+  shown,
+  returnFocus,
+  fase2 = false,
+  statuses,
+  cycles,
+  modules,
+  today,
+}: FilterSheetProps) {
+  const sources = { statuses, cycles, modules, today };
+  const options = useFilterOptions(members, labels, meId, { ...sources, wrap: true });
+  const lookup = useChipLookup(members, labels, sources);
+  // The URL answers a write a moment later (a transition): until it shows what was ticked, the boxes show
+  // the ticks, so a box never flips back for a frame and a second quick tick builds on the first. An
+  // outside change (Hapus filter) ends that at once.
+  const { shown: f, change, reset } = usePendingFilters(filters, write);
   const active = isFilterActive({ v: 1, filters: f });
+  // Ids that no longer exist have no box to untick, and status categories (from a link or a saved view) have
+  // no field: both show as chips at the top, where they can be removed.
+  const chips = filterChips({ v: 1, filters: f }, lookup);
+  const deleted = chips.filter((c) => c.deleted);
+  const categories = chips.filter((c) => c.field === "categories");
   const show = useRef<HTMLButtonElement>(null);
   return (
     <Dialog
       open={open}
       onOpenChange={(o) => {
-        if (!o) setTicked(null);
+        if (!o) reset();
         onOpenChange(o);
       }}
       onCloseAutoFocus={(e) => {
@@ -119,10 +89,19 @@ export function FilterSheet({ open, onOpenChange, filters, write, clear, members
       className="px-4 pt-5 max-md:pb-[max(var(--sysbar-h,0px),env(safe-area-inset-bottom))]"
     >
       <div className="-mx-4 mt-4 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain border-t border-border px-4 py-4">
-        <Field legend="Penerima tugas" options={assigneeOptions} selected={f.assignee_ids} onToggle={(v, on) => toggle("assignee_ids", v, on)} />
-        <Field legend="Label" options={labelOptions} selected={f.label_ids} onToggle={(v, on) => toggle("label_ids", v, on)} empty="Proyek ini belum punya label" />
-        <Field legend="Tipe" options={typeOptions} selected={f.type} onToggle={(v, on) => toggle("type", v, on)} grid />
-        <Field legend="Prioritas" options={priorityOptions} selected={f.priority} onToggle={(v, on) => toggle("priority", v, on)} grid />
+        {deleted.length > 0 && (
+          <div>
+            <p className="mb-1.5 text-sm font-semibold text-muted">Filter yang tidak berlaku lagi</p>
+            <FilterChips chips={deleted} onRemove={(c) => change((latest) => removeChip(latest, c))} large label="Filter yang tidak berlaku lagi" />
+          </div>
+        )}
+        {categories.length > 0 && (
+          <div>
+            <p className="mb-1.5 text-sm font-semibold text-muted">Kategori status</p>
+            <FilterChips chips={categories} onRemove={(c) => change((latest) => removeChip(latest, c))} large label="Kategori status" />
+          </div>
+        )}
+        <FieldStack fields={fase2 ? ALL_FIELDS : V1_FIELDS} options={options} filters={f} change={change} large className="flex flex-col gap-5" />
       </div>
       <div data-testid="filter-sheet-footer" className="-mx-4 flex shrink-0 gap-2 border-t border-border bg-surface px-4 py-3">
         <Button
@@ -130,7 +109,7 @@ export function FilterSheet({ open, onOpenChange, filters, write, clear, members
           size="lg"
           disabled={!active}
           onClick={() => {
-            setTicked(null);
+            reset();
             clear();
             show.current?.focus(); // this button is disabled now: keep the focus in the sheet
           }}
@@ -141,7 +120,7 @@ export function FilterSheet({ open, onOpenChange, filters, write, clear, members
           ref={show}
           size="lg"
           onClick={() => {
-            setTicked(null);
+            reset();
             onOpenChange(false);
           }}
           className="min-w-0 flex-1"
@@ -153,19 +132,20 @@ export function FilterSheet({ open, onOpenChange, filters, write, clear, members
   );
 }
 
-export interface PhoneFilterBarProps {
+export interface PhoneFilterBarProps extends FilterSources {
   spec: FilterSpecV1;
   onChange: (update: FilterUpdate) => void;
   members: Member[];
   labels: Label[];
   meId: string;
   shown: number;
+  fase2?: boolean;
   /** The row's last control (the Papan | Daftar switch, spec §5.4). */
   trailing?: ReactNode;
 }
 
 /** Phones (< 768 px): one row above the column tabs, the search box and "Filter · N", which opens FilterSheet. */
-export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown, trailing }: PhoneFilterBarProps) {
+export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown, fase2, statuses, cycles, modules, today, trailing }: PhoneFilterBarProps) {
   const { draft, typed, update, clear } = useSearchDraft(spec, onChange);
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -215,6 +195,11 @@ export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown, t
         meId={meId}
         shown={shown}
         returnFocus={button}
+        fase2={fase2}
+        statuses={statuses}
+        cycles={cycles}
+        modules={modules}
+        today={today}
       />
       {trailing}
     </div>

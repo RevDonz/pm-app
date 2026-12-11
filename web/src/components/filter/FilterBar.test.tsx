@@ -2,14 +2,22 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { applyFilterUpdate, EMPTY_FILTER, type FilterSpecV1, type FilterUpdate } from "@/lib/filter";
-import type { Label } from "@/lib/types";
+import type { Cycle, Label, Module, Status } from "@/lib/types";
 import { COUNT_ANNOUNCE_MS, FilterBar, NoFilterMatches } from "./FilterBar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let host: HTMLDivElement;
 let root: Root;
+/** The window is ≥ 1280 px (inline menus) unless a test says otherwise. */
+let wide = true;
 beforeEach(() => {
+  wide = true;
+  window.matchMedia = ((q: string) => ({
+    matches: q === "(min-width: 1280px)" ? wide : false,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  })) as unknown as typeof window.matchMedia;
   vi.useFakeTimers();
   host = document.createElement("div");
   document.body.append(host);
@@ -145,7 +153,7 @@ test("FilterBar: a label ticked and text typed before the URL reaches the bar bo
   act(() => beta.click());
   type("alpha");
   expect(url.spec).toEqual({ v: 1, filters: { ...EMPTY_FILTER.filters, assignee_ids: ["me"], label_ids: ["lab-1", "lab-2"], q: "alpha" } });
-  // Unticking before the echo removes only that value.
+  // Once the echo arrives, unticking removes only that value.
   const alfaAgain = await menuItem("Label", "Alfa");
   render(url.spec, 3, onChange); // the echo arrives: the row shows ticked
   expect(alfaAgain.getAttribute("aria-checked")).toBe("true");
@@ -174,3 +182,137 @@ test("NoFilterMatches: its button is told apart from the toolbar's and it sugges
   act(() => btn.click());
   expect(onClear).toHaveBeenCalled();
 });
+
+test("FilterMenu: a fast second click on the same row, before the URL answers, unticks it", async () => {
+  const { url, onChange } = fakeUrl();
+  render(EMPTY_FILTER, 340, onChange);
+  const bug = await menuItem("Tipe", "Bug");
+  act(() => bug.click());
+  expect(url.spec.filters.type).toEqual(["bug"]);
+  expect(bug.getAttribute("aria-checked")).toBe("true"); // shown ticked though the bar still renders the empty filter
+  act(() => bug.click()); // the echo has not arrived
+  expect(url.spec.filters.type).toEqual([]);
+  expect(bug.getAttribute("aria-checked")).toBe("false");
+  // The late echoes ("bug", then none) do not flip the row.
+  render({ v: 1, filters: { ...EMPTY_FILTER.filters, type: ["bug"] } }, 10, onChange);
+  expect(bug.getAttribute("aria-checked")).toBe("false");
+  render(EMPTY_FILTER, 340, onChange);
+  expect(bug.getAttribute("aria-checked")).toBe("false");
+});
+
+const STATUSES: Status[] = [
+  { id: "st-1", name: "To Do", category: "unstarted", position: 1, color: "#888" },
+  { id: "st-2", name: "Done", category: "done", position: 2, color: "#888" },
+];
+const CYCLES: Cycle[] = [
+  { id: "cy-1", project_id: "p", name: "Sprint 12", goal: null, start_date: "2026-12-14", end_date: "2026-12-27", version: 1, created_at: "" },
+];
+const MODULES: Module[] = [
+  { id: "mo-1", project_id: "p", name: "Pembayaran", description: null, lead_user_id: null, start_date: null, target_date: null, version: 1, created_at: "" },
+];
+
+function renderFase2(spec: FilterSpecV1, onChange: (u: FilterUpdate) => void) {
+  act(() =>
+    root.render(
+      <FilterBar
+        spec={spec}
+        onChange={onChange}
+        members={[]}
+        labels={LABELS}
+        meId="me-id"
+        shown={3}
+        total={340}
+        fase2
+        statuses={STATUSES}
+        cycles={CYCLES}
+        modules={MODULES}
+        today="2026-12-16"
+      />,
+    ),
+  );
+}
+
+const chipTexts = () => [...host.querySelectorAll('ul[aria-label="Filter aktif"] li')].map((li) => li.textContent);
+const removeButton = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="Hapus filter ${label}"]`)!;
+
+test("FilterBar ≥ 1280: Siklus inline, the rest under '+ Filter'; chips show those fields and deleted ids, and remove them", async () => {
+  const start: FilterSpecV1 = {
+    v: 1,
+    filters: { ...EMPTY_FILTER.filters, label_ids: ["lab-1", "lab-gone"], type: ["bug"], status_ids: ["st-2"], cycle_ids: ["current"], due: { preset: "overdue" } },
+  };
+  const { url, onChange } = fakeUrl(start);
+  renderFase2(start, onChange);
+  for (const name of ["Penerima tugas", "Label, 2 dipilih", "Tipe, 1 dipilih", "Prioritas", "Siklus, 1 dipilih", "Filter lainnya, 2 aktif"]) {
+    expect(host.querySelector(`button[aria-label="${name}"]`), name).not.toBeNull();
+  }
+  // Inline fields have no chip, except an id that no longer exists.
+  expect(chipTexts()).toEqual(["Label terhapus", "Status: Done", "Tenggat: Terlambat"]);
+  act(() => removeButton("Label terhapus").click());
+  expect(url.spec.filters.label_ids).toEqual(["lab-1"]);
+  expect(chipTexts()).toEqual(["Status: Done", "Tenggat: Terlambat"]); // at once, before the URL answers
+
+  // Siklus: the running cycle, the cycles, Tanpa siklus.
+  const sprint = await menuItem("Siklus", "Sprint 12");
+  expect([...document.querySelectorAll('[role="menuitemcheckbox"]')].map((el) => el.textContent)).toEqual(["Siklus berjalan", "Sprint 12berjalan", "Tanpa siklus"]);
+  act(() => sprint.click());
+  expect(url.spec.filters.cycle_ids).toEqual(["current", "cy-1"]);
+});
+
+test("FilterBar ≥ 1280: '+ Filter' opens Status, Modul, Tenggat, Tanggal mulai and Pemohon", async () => {
+  const { url, onChange } = fakeUrl();
+  renderFase2(EMPTY_FILTER, onChange);
+  const more = host.querySelector<HTMLButtonElement>('button[aria-label="Filter lainnya"]')!;
+  expect(more.textContent).toBe("Filter");
+  await act(async () => more.click());
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect([...dialog.querySelectorAll("legend")].map((l) => l.textContent)).toEqual(["Status", "Modul", "Tenggat", "Tanggal mulai", "Pemohon"]);
+  const box = (text: string) => [...dialog.querySelectorAll("label")].find((l) => l.textContent?.trim() === text)!.querySelector("input")!;
+  act(() => box("Tanpa modul").click());
+  act(() => box("Terlambat").click());
+  act(() => box("Ada pemohon").click());
+  expect(url.spec.filters).toMatchObject({ module_ids: ["none"], due: { preset: "overdue" }, requester: "with" });
+  act(() => box("Semua").click()); // the first "Semua" is Tenggat's
+  expect(url.spec.filters).not.toHaveProperty("due");
+});
+
+test("FilterBar 768–1279: one 'Filter · N' button opens every field; active filters are removable chips on a second row", async () => {
+  wide = false;
+  const start: FilterSpecV1 = { v: 1, filters: { ...EMPTY_FILTER.filters, assignee_ids: ["me"], cycle_ids: ["current"], q: "login" } };
+  const { url, onChange } = fakeUrl(start);
+  renderFase2(start, onChange);
+  // No inline menus at this width.
+  expect(host.querySelector('button[aria-label^="Penerima tugas"]')).toBeNull();
+  const button = host.querySelector<HTMLButtonElement>('button[aria-label="Filter, 3 aktif"]')!;
+  expect(button.textContent).toBe("Filter · 3");
+  expect(chipTexts()).toEqual(["Penerima: Saya", "Siklus berjalan"]); // the search text has its own box
+  // The count stays on the first row at this width (the chips row is below it).
+  expect(host.querySelector('[role="search"] > div:first-child [data-testid="filter-count"]')).not.toBeNull();
+  await act(async () => button.click());
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect([...dialog.querySelectorAll("legend")].map((l) => l.textContent)).toEqual([
+    "Penerima tugas",
+    "Label",
+    "Tipe",
+    "Prioritas",
+    "Siklus",
+    "Status",
+    "Modul",
+    "Tenggat",
+    "Tanggal mulai",
+    "Pemohon",
+  ]);
+  act(() => removeButton("Siklus berjalan").click());
+  expect(url.spec.filters).not.toHaveProperty("cycle_ids");
+  expect(url.spec.filters.q).toBe("login");
+  // No chips, no row.
+  renderFase2({ v: 1, filters: { ...EMPTY_FILTER.filters, q: "login" } }, onChange);
+  expect(host.querySelector('ul[aria-label="Filter aktif"]')).toBeNull();
+});
+
+test("FilterBar without Fase 2 (api protocol < 3): only the 1.1 fields", () => {
+  act(() => root.render(<FilterBar spec={EMPTY_FILTER} onChange={() => {}} members={[]} labels={LABELS} meId="me-id" shown={3} total={3} />));
+  expect(host.querySelector('button[aria-label^="Siklus"]')).toBeNull();
+  expect(host.querySelector('button[aria-label^="Filter lainnya"]')).toBeNull();
+  expect(host.querySelector('button[aria-label^="Tipe"]')).not.toBeNull();
+});
+

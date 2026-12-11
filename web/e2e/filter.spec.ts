@@ -1,5 +1,6 @@
 import { expect, test as base, type BrowserContext, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
+import { addDays, todayWIB } from "../src/lib/wib";
 import {
   ADMIN_STATE_FILE,
   cardIn,
@@ -72,6 +73,8 @@ interface Seed {
   assignees?: string[];
   labels?: string[];
   status?: string;
+  cycle?: string;
+  due?: string;
 }
 
 /** Creates the tasks one by one (in this order in their column). */
@@ -87,6 +90,8 @@ async function seed(p: Page, project: TestProject, items: Seed[]): Promise<ApiIt
         status_id: statusNamed(snap, it.status ?? "To Do").id,
         assignee_ids: it.assignees,
         label_ids: it.labels,
+        cycle_id: it.cycle,
+        due_date: it.due,
       },
     });
     expect(res.status(), await res.text()).toBe(201);
@@ -271,6 +276,100 @@ test("dragging while filtered keeps the visible order", async ({ a, project }) =
   await a.reload();
   await expect(todo.getByRole("link")).toHaveCount(3);
   expect((await visible()).map((t) => /Terlihat \d/.exec(t)?.[0])).toEqual(["Terlihat 1", "Terlihat 3", "Terlihat 2"]);
+});
+
+test("Siklus berjalan and Tenggat overdue narrow the board and survive reload", async ({ a, project }) => {
+  const today = todayWIB();
+  const res = await a.request.post(`/api/projects/${project.id}/cycles`, {
+    headers: { Origin: ORIGIN },
+    data: { name: "Sprint Uji", start_date: addDays(today, -3), end_date: addDays(today, 10) },
+  });
+  expect(res.status(), await res.text()).toBe(201);
+  const cycle = (await res.json()).id as string;
+  const yesterday = addDays(today, -1);
+  const [, , , closed] = await seed(a, project, [
+    { title: "Siklus terlambat", cycle, due: yesterday },
+    { title: "Siklus besok", cycle, due: addDays(today, 1) },
+    { title: "Luar siklus terlambat", due: yesterday },
+    { title: "Siklus sudah selesai", cycle, due: yesterday },
+  ]);
+  const snap = await snapshot(a.request, project.id);
+  const moved = await a.request.post(`/api/items/${closed.id}/move`, { headers: { Origin: ORIGIN }, data: { status_id: statusNamed(snap, "Done").id } });
+  expect(moved.status(), await moved.text()).toBe(200);
+
+  await a.goto(`/p/${project.key}`);
+  await expect(count(a)).toHaveText("Menampilkan 4 dari 4 task");
+  await pick(a, "Siklus", "Siklus berjalan");
+  await expect(count(a)).toHaveText("Menampilkan 3 dari 4 task");
+
+  // Tenggat sits under "+ Filter" on a wide toolbar.
+  await search(a).getByRole("button", { name: "Filter lainnya" }).click();
+  const more = a.getByRole("dialog", { name: "Filter lainnya" });
+  await more.getByRole("group", { name: "Tenggat" }).getByRole("radio", { name: "Terlambat" }).check();
+  await expect(count(a)).toHaveText("Menampilkan 1 dari 4 task");
+  await a.keyboard.press("Escape");
+  await expect(more).toBeHidden();
+  await expect(search(a).getByRole("button", { name: "Filter lainnya, 1 aktif" })).toBeFocused();
+  await expect(cardIn(a, "To Do", "Siklus terlambat")).toBeVisible();
+  await expect(a.getByRole("link", { name: /Siklus besok|Luar siklus terlambat|Siklus sudah selesai/ })).toHaveCount(0);
+  await expect.poll(() => new URL(a.url()).searchParams.get("cycle")).toBe("current");
+  await expect.poll(() => new URL(a.url()).searchParams.get("due")).toBe("overdue");
+
+  await a.reload();
+  await expect(count(a)).toHaveText("Menampilkan 1 dari 4 task");
+  await expect(search(a).getByRole("button", { name: "Siklus, 1 dipilih" })).toBeVisible();
+  const chips = search(a).getByRole("list", { name: "Filter aktif" });
+  await expect(chips.getByRole("listitem")).toHaveText(["Tenggat: Terlambat"]);
+  await chips.getByRole("button", { name: "Hapus filter Tenggat: Terlambat" }).click();
+  await expect(count(a)).toHaveText("Menampilkan 3 dari 4 task");
+  await expect(chips).toHaveCount(0);
+  await expect.poll(() => new URL(a.url()).searchParams.has("due")).toBe(false);
+});
+
+test("1024px: 'Filter · 2' popover and removable chips", async ({ browser, project }) => {
+  const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: adminState, viewport: { width: 1024, height: 800 } });
+  try {
+    const p = await ctx.newPage();
+    const me = await meId(p);
+    await seed(p, project, [
+      { title: "Bug saya", type: "bug", assignees: [me] },
+      { title: "Task saya", assignees: [me] },
+      { title: "Bug orang lain", type: "bug" },
+    ]);
+    // A label id that no longer exists (deleted since the link was shared).
+    const gone = "0190a000-0000-7000-8000-0000000000ff";
+    await p.goto(`/p/${project.key}?label=${gone}`);
+    await expect(count(p)).toHaveText("Menampilkan 0 dari 3 task");
+    const chips = search(p).getByRole("list", { name: "Filter aktif" });
+    await expect(chips.getByRole("listitem")).toHaveText(["Label terhapus"]);
+    await chips.getByRole("button", { name: "Hapus filter Label terhapus" }).click();
+    await expect(count(p)).toHaveText("Menampilkan 3 dari 3 task");
+    await expect(chips).toHaveCount(0);
+    await expect.poll(() => new URL(p.url()).searchParams.has("label")).toBe(false);
+
+    // No inline menus at this width: one button opens every field.
+    await expect(search(p).getByRole("button", { name: "Penerima tugas" })).toHaveCount(0);
+    await search(p).getByRole("button", { name: "Filter", exact: true }).click();
+    const pop = p.getByRole("dialog", { name: "Filter" });
+    await pop.getByRole("group", { name: "Penerima tugas" }).getByRole("checkbox", { name: "Saya" }).check();
+    await pop.getByRole("group", { name: "Tipe" }).getByRole("checkbox", { name: "Bug" }).check();
+    await expect(count(p)).toHaveText("Menampilkan 1 dari 3 task");
+    await p.keyboard.press("Escape");
+    await expect(pop).toBeHidden();
+    const button = search(p).getByRole("button", { name: "Filter, 2 aktif" });
+    await expect(button).toBeFocused();
+    await expect(button).toHaveText("Filter · 2");
+    await expect(chips.getByRole("listitem")).toHaveText(["Penerima: Saya", "Tipe: Bug"]);
+
+    await chips.getByRole("button", { name: "Hapus filter Tipe: Bug" }).click();
+    await expect(count(p)).toHaveText("Menampilkan 2 dari 3 task");
+    await expect(chips.getByRole("listitem")).toHaveText(["Penerima: Saya"]);
+    await expect(search(p).getByRole("button", { name: "Filter, 1 aktif" })).toBeVisible();
+    await expect.poll(() => new URL(p.url()).searchParams.has("type")).toBe(false);
+    expect(new URL(p.url()).searchParams.get("assignee")).toBe("me");
+  } finally {
+    await ctx.close();
+  }
 });
 
 test.describe("phone", () => {

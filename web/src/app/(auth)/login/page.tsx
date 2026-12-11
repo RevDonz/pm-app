@@ -6,6 +6,7 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
 import { clearAllDrafts } from "@/lib/descriptionDraft";
+import { clearAllRecent } from "@/lib/recentItems";
 import { meKey } from "@/lib/queries";
 import { safeNext } from "@/lib/safe-next";
 import type { User } from "@/lib/types";
@@ -21,6 +22,7 @@ function LoginForm() {
   useEffect(() => {
     qc.clear();
     clearAllDrafts();
+    clearAllRecent(); // Task 36: the palette's recent task keys
   }, [qc]);
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);

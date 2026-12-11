@@ -6,6 +6,7 @@ import { ChevronsUpDown, LogOut } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
 import { clearAllDrafts } from "@/lib/descriptionDraft";
+import { clearAllRecent } from "@/lib/recentItems";
 import { useUser } from "@/lib/user-context";
 import { Avatar } from "@/components/ui/Avatar";
 
@@ -23,6 +24,7 @@ export function UserMenu() {
       return;
     }
     clearAllDrafts();
+    clearAllRecent(); // Task 36: the palette's recent task keys
     // Navigate without touching the cache: clearing it here would refetch /api/me under the
     // still-mounted layout and race its 401 redirect. The login page empties the cache on mount.
     router.replace("/login");

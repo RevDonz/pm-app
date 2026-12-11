@@ -21,7 +21,7 @@ import {
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CAPPED_COLUMN_PAGE, categoryEmoji, compareItems, fullIndex, sortedStatuses, visibleCards } from "@/lib/board";
+import { categoryEmoji, compareItems, fullIndex, isCappedCategory, sortedStatuses, visibleCards } from "@/lib/board";
 import { COLUMN_DROP_PREFIX, dropTarget, gapIndex, type DropTarget } from "@/lib/dnd";
 import type { CardMeta } from "@/lib/subtasks";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
@@ -33,6 +33,7 @@ import { CardPreview } from "./Card";
 import { EmptyProject } from "./EmptyProject";
 import { Column } from "./Column";
 import { useNewTaskHotkey } from "./QuickAdd";
+import { useColumnPages } from "./useColumnPages";
 import { isTempItem } from "./useCreateItem";
 import { defaultInterceptor, useMoveItem, type DropInterceptor } from "./useMoveItem";
 
@@ -63,6 +64,8 @@ export interface BoardProps {
   createdNotice?: { statusId: string; node: ReactNode } | null;
   /** Per-card meta over the whole project (lib/subtasks useCardMeta). */
   meta?: ReadonlyMap<string, CardMeta>;
+  /** Changes with the filter: every column goes back to its first page (the work a filter change does stays bounded). */
+  filterKey?: string;
 }
 
 const SCREEN_READER_INSTRUCTIONS: ScreenReaderInstructions = {
@@ -122,7 +125,7 @@ const KEYBOARD_OPTIONS = {
   coordinateGetter: sortableKeyboardCoordinates,
   keyboardCodes: { start: ["Space"], cancel: ["Escape"], end: ["Space", "Enter"] },
 };
-const MEASURING = { droppable: { strategy: MeasuringStrategy.Always } };
+const MEASURING = { droppable: { strategy: MeasuringStrategy.WhileDragging } };
 
 export function Board({
   project,
@@ -141,6 +144,7 @@ export function Board({
   noMatches,
   createdNotice,
   meta,
+  filterKey = "",
 }: BoardProps) {
   const now = useNow();
   const narrow = useMediaQuery("(max-width: 767px)");
@@ -157,18 +161,19 @@ export function Board({
     return m;
   }, [items]);
 
-  // Long Done/Dibatalkan columns render their latest cards only (see visibleCards);
-  // "Tampilkan N lainnya" raises a column's limit by a page.
-  const [limits, setLimits] = useState<Record<string, number>>({});
-  const showMore = useCallback(
-    (statusId: string) => setLimits((l) => ({ ...l, [statusId]: (l[statusId] ?? CAPPED_COLUMN_PAGE) + CAPPED_COLUMN_PAGE })),
-    [],
-  );
+  // A column renders a page of cards (see visibleCards and useColumnPages): Done/Dibatalkan their latest 50,
+  // open columns their first OPEN_COLUMN_PAGE; "Tampilkan N lainnya" (or scrolling an open column to its end)
+  // adds a page. A filter change starts every column over at its first page.
+  const pages = useColumnPages(filterKey);
+  const categoryOf = useMemo(() => new Map(ordered.map((s) => [s.id, s.category])), [ordered]);
+  pages.pinTemps(byStatus, (statusId) => categoryOf.get(statusId));
+  const { showMore: addPage, limitOf, isPinned, pin } = pages;
+  const showMore = useCallback((statusId: string) => addPage(statusId, categoryOf.get(statusId) ?? "done"), [addPage, categoryOf]);
   const shownByStatus = useMemo(() => {
     const m = new Map<string, { shown: Item[]; hidden: number }>();
-    for (const s of ordered) m.set(s.id, visibleCards(byStatus.get(s.id) ?? [], s.category, limits[s.id] ?? CAPPED_COLUMN_PAGE));
+    for (const s of ordered) m.set(s.id, visibleCards(byStatus.get(s.id) ?? [], s.category, limitOf(s.id, s.category), isPinned));
     return m;
-  }, [ordered, byStatus, limits]);
+  }, [ordered, byStatus, limitOf, isPinned]);
 
   // "Dibatalkan" starts collapsed.
   const [open, setOpen] = useState<Record<string, boolean>>({});
@@ -242,7 +247,14 @@ export function Board({
     setTimeout(() => document.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"] a`)?.focus({ preventScroll: false }), 60);
   }, []);
 
-  const moveTo = useCallback((item: Item, status: Status) => void move(item.id, status.id, null), [move]);
+  // "Pindahkan ke…" appends to the end of the column: the card stays rendered there (pinned, not the cards before it).
+  const moveTo = useCallback(
+    (item: Item, status: Status) => {
+      if (item.status_id !== status.id) pin(item.id);
+      void move(item.id, status.id, null);
+    },
+    [move, pin],
+  );
   // Locked cards cannot be lifted (useSortable `disabled`): a reload in flight, or an archived project. The
   // sensors stay the same array (dnd-kit keys an effect on it, which must keep its length).
   const locked = resyncing || readOnly;
@@ -308,11 +320,20 @@ export function Board({
       focusCard(id);
       return;
     }
-    // A capped column: turn the index among the shown cards into one in the whole column.
+    // A capped column: turn the index among the shown cards into one in the whole column. While an open
+    // column shows just its first cards the index is the same in the whole column (past the last shown card
+    // is right after it, not the far end); with a pinned card further down it maps like Done's. A card dropped
+    // into an open column that has more cards stays rendered there (pinned).
     const without = (ids: string[]) => ids.filter((x) => x !== id);
     const whole = without((byStatus.get(t.statusId) ?? []).filter((i) => !isTempItem(i)).map((i) => i.id));
     let index: number | null = t.index;
-    if ((shownByStatus.get(t.statusId)?.hidden ?? 0) > 0) index = fullIndex(without(columns.get(t.statusId) ?? []), whole, t.index);
+    const target = ordered.find((s) => s.id === t.statusId);
+    if ((shownByStatus.get(t.statusId)?.hidden ?? 0) > 0) {
+      const shownWithout = without(columns.get(t.statusId) ?? []);
+      const prefix = target && !isCappedCategory(target.category) && shownWithout.every((x, i) => whole[i] === x);
+      if (target && !isCappedCategory(target.category)) pin(id);
+      if (!prefix) index = fullIndex(shownWithout, whole, t.index);
+    }
     // While a filter hides cards, `whole` is the visible column: the key goes between the visible neighbours.
     void move(id, t.statusId, index, filtered ? whole : undefined).then(() => focusCard(id));
   }
@@ -330,15 +351,17 @@ export function Board({
     const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
     setEdges((e) => (e.left === left && e.right === right ? e : { left, right }));
   }, []);
+  // The observer reports each element once on observe and on every resize (a column growing or shrinking
+  // with its cards), after layout. Reading the row's size from an effect instead forced a layout of the whole
+  // board inside the commit, which made every filter change one long task.
   useEffect(() => {
     const el = row.current;
     if (!el) return;
-    measureEdges();
     const ro = new ResizeObserver(measureEdges);
     ro.observe(el);
     for (const c of el.children) ro.observe(c);
     return () => ro.disconnect();
-  }, [measureEdges, narrow, ordered, items.size]);
+  }, [measureEdges, narrow, ordered]);
 
   // --- mobile: one column at a time -----------------------------------------
   const [picked, setPicked] = useState<string | null>(null);

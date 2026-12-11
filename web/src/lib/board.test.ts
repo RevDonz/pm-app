@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { Item } from "./types";
-import { compareItems, daysLeft, emailStatus, formatDueDate, categoryEmoji, canQuickAdd, fullIndex, visibleCards } from "./board";
+import { compareItems, daysLeft, emailStatus, formatDueDate, categoryEmoji, canQuickAdd, columnPage, fullIndex, OPEN_COLUMN_PAGE, visibleCards } from "./board";
 
 const it = (id: string, sort_key: string) => ({ id, sort_key }) as Item;
 
@@ -86,9 +86,28 @@ describe("visibleCards (long Done/Dibatalkan columns)", () => {
       expect(v.hidden).toBe(2);
     }
   });
-  test("other columns, and short ones, are never capped", () => {
-    expect(visibleCards(col, "started", 3)).toEqual({ shown: col, hidden: 0 });
+  test("short columns are never capped", () => {
+    expect(visibleCards(col, "started", 5)).toEqual({ shown: col, hidden: 0 });
     expect(visibleCards(col, "done", 5)).toEqual({ shown: col, hidden: 0 });
+  });
+  test("an open column shows its first cards, in column order (a prefix), whatever their updated_at", () => {
+    for (const cat of ["backlog", "unstarted", "started", "review", "awaiting_confirmation"] as const) {
+      const v = visibleCards(col, cat, 3);
+      expect(v.shown.map((x) => x.id)).toEqual(["a", "b", "c"]);
+      expect(v.hidden).toBe(2);
+    }
+  });
+  test("an open column also shows a pinned card past its page, in column order; Done ignores pins", () => {
+    const v = visibleCards(col, "started", 2, (c) => c.id === "e");
+    expect(v.shown.map((x) => x.id)).toEqual(["a", "b", "e"]);
+    expect(v.hidden).toBe(2);
+    expect(visibleCards(col, "done", 3, (c) => c.id === "a").shown.map((x) => x.id)).toEqual(["b", "d", "e"]);
+  });
+  test("page sizes: 50 for Done and Dibatalkan, a smaller page for open columns", () => {
+    expect(columnPage("done")).toBe(50);
+    expect(columnPage("cancelled")).toBe(50);
+    expect(columnPage("unstarted")).toBe(OPEN_COLUMN_PAGE);
+    expect(OPEN_COLUMN_PAGE).toBeLessThan(50);
   });
   test("ties on updated_at keep the higher id", () => {
     const tie = [card("a", "a0", "2026-12-01T00:00:00Z"), card("b", "a1", "2026-12-01T00:00:00Z")];

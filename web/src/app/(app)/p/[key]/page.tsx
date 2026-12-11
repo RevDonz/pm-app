@@ -15,7 +15,19 @@ import { ListSortControl, ListView, type ListSort } from "@/components/list/List
 import { useRouteArchived, useRouteProject } from "@/components/project/routeProject";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
-import { EMPTY_FILTER, filterFromSearch, filterItems, isFilterActive, matches, nextFilterSearch, sameEntries, searchString, type FilterUpdate } from "@/lib/filter";
+import {
+  EMPTY_FILTER,
+  filterFromSearch,
+  filterItems,
+  isFilterActive,
+  matches,
+  nextFilterSearch,
+  runningCycleId,
+  sameEntries,
+  searchString,
+  type FilterUpdate,
+  type MatchCtx,
+} from "@/lib/filter";
 import { flashRemote } from "@/lib/remoteFlash";
 import { remoteToastText } from "@/lib/remoteToast";
 import type { SyncEvent } from "@/lib/sync/ProjectSync";
@@ -25,6 +37,7 @@ import { toastQueue } from "@/lib/toasts";
 import type { Item } from "@/lib/types";
 import { useCardMeta } from "@/lib/subtasks";
 import { useMediaQuery } from "@/lib/useMediaQuery";
+import { useTodayWIB } from "@/lib/useNow";
 import { useUser } from "@/lib/user-context";
 
 export default function ProjectPage() {
@@ -57,6 +70,21 @@ function ProjectScreen() {
   const searchKey = search.toString();
   const spec = useMemo(() => filterFromSearch(new URLSearchParams(searchKey)), [searchKey]);
   const filterActive = isFilterActive(spec);
+  // --- filter context (T34): what "me", today, "current" cycle and the status categories mean for matches().
+  const today = useTodayWIB();
+  const currentCycleId = useMemo(() => runningCycleId(state.cycles.values(), today), [state.cycles, today]);
+  const category = useMemo(() => new Map(state.statuses.map((s) => [s.id, s.category])), [state.statuses]);
+  const matchCtx = useMemo<MatchCtx>(() => ({ meId: me.id, today, currentCycleId, category }), [me.id, today, currentCycleId, category]);
+  const ctxNow = useRef(matchCtx);
+  useEffect(() => {
+    ctxNow.current = matchCtx;
+  }, [matchCtx]);
+  const cycleList = useMemo(() => [...state.cycles.values()], [state.cycles]);
+  const moduleList = useMemo(() => [...state.modules.values()], [state.modules]);
+  const filterSources = { fase2: state.fase2, statuses: state.statuses, cycles: cycleList, modules: moduleList, today };
+  // The board starts every column over at its first page when the filter changes (bounded work per change).
+  const filterKey = useMemo(() => JSON.stringify(spec.filters), [spec]);
+  // --- end filter context
 
   // A quick add that the filter hides says so under its input until the next quick add (spec §5.7).
   const [hiddenCreated, setHiddenCreated] = useState<{ statusId: string; key: string; itemId: string } | null>(null);
@@ -67,9 +95,9 @@ function ProjectScreen() {
   const onCreated = useCallback(
     (it: Item) => {
       const now = specNow.current;
-      if (isFilterActive(now) && !matches(it, now, { meId: me.id })) setHiddenCreated({ statusId: it.status_id, key: it.key, itemId: it.id });
+      if (isFilterActive(now) && !matches(it, now, ctxNow.current)) setHiddenCreated({ statusId: it.status_id, key: it.key, itemId: it.id });
     },
-    [me.id],
+    [],
   );
   const create = useCreateItem(project, sync, onCreated);
   const createItem = useCallback(
@@ -79,7 +107,7 @@ function ProjectScreen() {
     },
     [create],
   );
-  const fresh = useMemo(() => filterItems(state.items, spec, { meId: me.id }), [state.items, spec, me.id]);
+  const fresh = useMemo(() => filterItems(state.items, spec, matchCtx), [state.items, spec, matchCtx]);
   // A keystroke that leaves the result as it was keeps the previous Map, so the columns and cards do not re-render.
   const [kept, setKept] = useState(fresh);
   const keep = fresh === kept || sameEntries(fresh, kept);
@@ -161,7 +189,7 @@ function ProjectScreen() {
 
   // Still hidden: the task exists and the current filter leaves it out (a remote change or a cleared filter ends the notice).
   const hiddenItem = hiddenCreated ? state.items.get(hiddenCreated.itemId) : undefined;
-  const stillHidden = !!hiddenItem && filterActive && !matches(hiddenItem, spec, { meId: me.id });
+  const stillHidden = !!hiddenItem && filterActive && !matches(hiddenItem, spec, matchCtx);
   const createdNotice = useMemo(() => {
     if (!hiddenCreated || !stillHidden) return null;
     const node = (
@@ -230,12 +258,22 @@ function ProjectScreen() {
           shown={visible.size}
           total={state.items.size}
           trailing={viewToggle}
+          {...filterSources}
         >
           {view === "list" && <ListSortControl sort={sort} onSortChange={setSort} compact />}
         </FilterBar>
       )}
       {loaded && narrow && (
-        <PhoneFilterBar spec={spec} onChange={setFilter} members={state.members} labels={state.labels} meId={me.id} shown={visible.size} trailing={viewToggle} />
+        <PhoneFilterBar
+          spec={spec}
+          onChange={setFilter}
+          members={state.members}
+          labels={state.labels}
+          meId={me.id}
+          shown={visible.size}
+          trailing={viewToggle}
+          {...filterSources}
+        />
       )}
 
       {state.status === "error" && loaded && (
@@ -302,6 +340,7 @@ function ProjectScreen() {
               noMatches={noMatches}
               createdNotice={createdNotice}
               meta={meta}
+              filterKey={filterKey}
             />
           )}
         </div>

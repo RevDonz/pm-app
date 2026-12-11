@@ -3,8 +3,8 @@
 import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, type SortingStrategy } from "@dnd-kit/sortable";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { memo, type ReactNode } from "react";
-import { CAPPED_COLUMN_PAGE, canQuickAdd, categoryEmoji } from "@/lib/board";
+import { memo, useEffect, useRef, type ReactNode } from "react";
+import { canQuickAdd, categoryEmoji, columnPage, isCappedCategory } from "@/lib/board";
 import { columnDropId } from "@/lib/dnd";
 import type { CardMeta } from "@/lib/subtasks";
 import type { Item, Member, Status } from "@/lib/types";
@@ -27,7 +27,7 @@ export interface ColumnProps {
   items: Item[];
   /** Cards in the column, shown or not (the header count). */
   total: number;
-  /** Cards not rendered; > 0 shows "Tampilkan N lainnya". */
+  /** Cards not rendered; > 0 shows "Tampilkan N lainnya" (an open column also adds a page when it is scrolled to its end). */
   hidden: number;
   onShowMore: (statusId: string) => void;
   members: Member[];
@@ -97,6 +97,24 @@ export const Column = memo(function Column({
 }: ColumnProps) {
   const headingId = `col-${status.id}`;
   const { setNodeRef } = useDroppable({ id: columnDropId(status.id) });
+  // An open column scrolled near its end shows its next page by itself (Done/Dibatalkan keep the button only:
+  // their hidden cards are the oldest, not the next ones down). On a desktop the cards scroll inside the column;
+  // on a phone the page scrolls, so there the viewport is the root.
+  const scroller = useRef<HTMLDivElement>(null);
+  const more = useRef<HTMLButtonElement>(null);
+  const autoMore = hidden > 0 && !collapsed && !isCappedCategory(status.category);
+  useEffect(() => {
+    const el = more.current;
+    if (!autoMore || !el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) onShowMore(status.id);
+      },
+      { root: fullWidth ? null : scroller.current, rootMargin: "0px 0px 400px 0px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [autoMore, fullWidth, onShowMore, status.id, items.length]);
   // The dragged card stays in the list (dimmed); drop positions count the others only.
   let shown = 0;
   const cards = items.flatMap((it) => {
@@ -170,7 +188,7 @@ export const Column = memo(function Column({
             />
           )}
           {notice}
-          <div data-card-scroller className="-mx-1 flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-y-contain px-1 pb-1 [scrollbar-color:var(--border-strong)_transparent] [scrollbar-width:thin]">
+          <div ref={scroller} data-card-scroller className="-mx-1 flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-y-contain px-1 pb-1 [scrollbar-color:var(--border-strong)_transparent] [scrollbar-width:thin]">
             {items.length === 0 ? (
               <ul className="mt-1 flex flex-col gap-2">
                 {dropIndex !== null ? (
@@ -189,11 +207,13 @@ export const Column = memo(function Column({
             )}
             {hidden > 0 && (
               <button
+                ref={more}
                 type="button"
+                aria-label={`Tampilkan ${Math.min(hidden, columnPage(status.category))} lainnya di ${status.name}`}
                 onClick={() => onShowMore(status.id)}
                 className="min-h-11 rounded-control border border-dashed border-border px-3 text-sm font-semibold text-muted hover:border-border-strong hover:text-text md:min-h-9"
               >
-                Tampilkan {Math.min(hidden, CAPPED_COLUMN_PAGE)} lainnya
+                Tampilkan {Math.min(hidden, columnPage(status.category))} lainnya
               </button>
             )}
           </div>

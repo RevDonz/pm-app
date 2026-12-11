@@ -154,7 +154,8 @@ test("api down: the bar appears within 2 s without moving the board, and leaves 
   await recordSys(p);
   await p.goto(`/p/${project.key}`);
   const todo = column(p, "To Do");
-  await expect(todo.getByRole("link", { name: "Kartu 30" })).toBeAttached();
+  // An open column renders its first 15 cards (T34); the rest come as it is scrolled.
+  await expect(todo.getByRole("link", { name: "Kartu 15" })).toBeAttached();
   await live(p);
 
   // The desktop board is exactly one viewport tall (6815512): no window scrollbar, the To Do column scrolls inside.
@@ -187,7 +188,11 @@ test("api down: the bar appears within 2 s without moving the board, and leaves 
   await p.mouse.move(sb.x + sb.width / 2, sb.y + sb.height / 2);
   await p.mouse.wheel(0, 5000);
   await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
-  await expect(todo.getByRole("link", { name: "Kartu 30" })).toBeInViewport();
+  // Near its end the column shows its next cards by itself, offline too; scrolling on reaches the last one.
+  await expect(async () => {
+    await p.mouse.wheel(0, 5000);
+    await expect(todo.getByRole("link", { name: "Kartu 30" })).toBeInViewport({ timeout: 1_000 });
+  }).toPass({ timeout: 10_000 });
   expect((await pageMetrics(p)).scrollY).toBe(0);
   expect(await todo.boundingBox()).toEqual(before.todo);
 

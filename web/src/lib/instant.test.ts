@@ -17,5 +17,14 @@ test("compareInstant: orders mixed 'Z' and '+07:00' stamps by time, not by text"
   expect(compareInstant(utcLater, wibEarlier)).toBeGreaterThan(0);
   expect(compareInstant(wibEarlier, utcLater)).toBeLessThan(0);
   expect(compareInstant("2026-12-11T06:40:46.511Z", "2026-12-11T13:40:46.511+07:00")).toBe(0);
-  expect(compareInstant("b", "a")).toBeGreaterThan(0); // unparsable: text order
+});
+
+test("compareInstant: a stamp that does not parse sorts before every real one, and ties with another such stamp", () => {
+  expect(compareInstant("bukan tanggal", "2026-12-11T06:40:47.000Z")).toBeLessThan(0);
+  expect(compareInstant("2026-12-11T06:40:47.000Z", "bukan tanggal")).toBeGreaterThan(0);
+  expect(compareInstant("b", "a")).toBe(0);
+  expect(compareInstant("", "")).toBe(0);
+  // A total order: sorting never depends on where the bad stamp started.
+  const sorted = ["2026-12-11T06:40:47.000Z", "x", "2026-12-11T06:40:46.000Z"].sort(compareInstant);
+  expect(sorted).toEqual(["x", "2026-12-11T06:40:46.000Z", "2026-12-11T06:40:47.000Z"]);
 });

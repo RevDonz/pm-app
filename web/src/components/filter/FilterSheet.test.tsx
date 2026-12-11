@@ -121,3 +121,83 @@ test("PhoneFilterBar: a box ticked in the sheet and text typed right after, befo
   act(() => box("Fitur").click());
   expect(url.spec).toEqual(spec({ assignee_ids: ["me"], type: ["bug", "feature"], q: "alpha" }));
 });
+
+test("FilterSheet: an outside change while ticks are pending (Hapus filter from the page) shows the URL at once", () => {
+  const { onChange } = fakeUrl();
+  render(EMPTY_FILTER, onChange);
+  act(() => filterButton().click());
+  act(() => box("Saya").click());
+  expect(box("Saya").checked).toBe(true);
+  // Not an echo of the tick: another filter arrives (back/forward, a cleared filter).
+  render(spec({ type: ["bug"] }), onChange);
+  expect(box("Saya").checked).toBe(false);
+  expect(box("Bug").checked).toBe(true);
+});
+
+test("FilterSheet: echoes in another order inside a field still end the pending ticks", () => {
+  const { onChange } = fakeUrl(spec({ type: ["feature"] }));
+  render(spec({ type: ["feature"] }), onChange);
+  act(() => filterButton().click());
+  act(() => box("Bug").click());
+  // The URL lists the same values in another order: the same filter, so the boxes follow the URL again.
+  render(spec({ type: ["bug", "feature"] }), onChange);
+  render(spec({ type: [] }), onChange);
+  expect(box("Bug").checked).toBe(false);
+  expect(box("Fitur").checked).toBe(false);
+});
+
+test("FilterSheet (Fase 2): every field, and an id that no longer exists as a removable chip", () => {
+  const start = spec({ label_ids: ["lab-gone"], cycle_ids: ["cy-gone", "current"] });
+  const { url, onChange } = fakeUrl(start);
+  act(() =>
+    root.render(
+      <PhoneFilterBar
+        spec={start}
+        onChange={onChange}
+        members={[]}
+        labels={[]}
+        meId="me-id"
+        shown={2}
+        fase2
+        statuses={[]}
+        cycles={[]}
+        modules={[]}
+        today="2026-12-16"
+      />,
+    ),
+  );
+  act(() => filterButton().click());
+  const dialog = document.querySelector<HTMLElement>("[role='dialog']")!;
+  expect([...dialog.querySelectorAll("legend")].map((l) => l.textContent)).toEqual([
+    "Penerima tugas",
+    "Label",
+    "Tipe",
+    "Prioritas",
+    "Siklus",
+    "Status",
+    "Modul",
+    "Tenggat",
+    "Tanggal mulai",
+    "Pemohon",
+  ]);
+  const chips = [...dialog.querySelectorAll('ul[aria-label="Filter yang tidak berlaku lagi"] li')].map((li) => li.textContent);
+  expect(chips).toEqual(["Label terhapus", "Siklus terhapus"]);
+  act(() => dialog.querySelector<HTMLButtonElement>('button[aria-label="Hapus filter Label terhapus"]')!.click());
+  expect(url.spec.filters.label_ids).toEqual([]);
+  expect(url.spec.filters.cycle_ids).toEqual(["cy-gone", "current"]);
+  expect(box("Siklus berjalan").checked).toBe(true);
+});
+
+
+test("FilterSheet: a status category from a link or a saved view shows as a removable chip", () => {
+  const start = spec({ categories: ["done", "cancelled"] });
+  const { url, onChange } = fakeUrl(start);
+  act(() => root.render(<PhoneFilterBar spec={start} onChange={onChange} members={[]} labels={[]} meId="me-id" shown={2} fase2 today="2026-12-16" />));
+  expect(filterButton().getAttribute("aria-label")).toBe("Filter, 1 aktif");
+  act(() => filterButton().click());
+  const dialog = document.querySelector<HTMLElement>("[role='dialog']")!;
+  expect(dialog.textContent).toContain("Kategori status");
+  expect([...dialog.querySelectorAll('ul[aria-label="Kategori status"] li')].map((li) => li.textContent)).toEqual(["Kategori: Selesai", "Kategori: Dibatalkan"]);
+  act(() => dialog.querySelector<HTMLButtonElement>('button[aria-label="Hapus filter Kategori: Selesai"]')!.click());
+  expect(url.spec.filters.categories).toEqual(["cancelled"]);
+});
