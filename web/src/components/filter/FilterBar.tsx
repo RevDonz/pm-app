@@ -267,9 +267,9 @@ export function NoFilterMatches({ onClear }: { onClear: () => void }) {
     <section className="mx-auto flex w-full max-w-md shrink-0 flex-col items-center gap-2 rounded-card border border-dashed border-border-strong bg-surface px-6 py-5 text-center">
       <p className="text-base font-semibold">Tidak ada task yang cocok dengan filter.</p>
       <p className="text-sm text-muted">Coba ubah atau hapus sebagian filter.</p>
-      {/* A second "Hapus filter" next to the toolbar's: its name says it clears everything. */}
-      <Button variant="secondary" aria-label="Hapus semua filter" onClick={onClear} className="mt-1">
-        Hapus filter
+      {/* Not a second "Hapus filter" next to the toolbar's: the visible text is the whole name (WCAG 2.5.3). */}
+      <Button variant="secondary" onClick={onClear} className="mt-1">
+        Hapus semua filter
       </Button>
     </section>
   );

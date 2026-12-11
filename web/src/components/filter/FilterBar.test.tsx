@@ -119,8 +119,9 @@ test("NoFilterMatches: its button is told apart from the toolbar's and it sugges
   expect(host.textContent).toContain("Tidak ada task yang cocok dengan filter.");
   expect(host.textContent).toContain("Coba ubah atau hapus sebagian filter.");
   const btn = host.querySelector("button")!;
-  expect(btn.textContent).toBe("Hapus filter");
-  expect(btn.getAttribute("aria-label")).toBe("Hapus semua filter");
+  // Label in name (WCAG 2.5.3): the visible text is the whole name, and it differs from the toolbar's "Hapus filter".
+  expect(btn.textContent).toBe("Hapus semua filter");
+  expect(btn.hasAttribute("aria-label")).toBe(false);
   act(() => btn.click());
   expect(onClear).toHaveBeenCalled();
 });
