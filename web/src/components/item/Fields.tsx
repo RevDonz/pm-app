@@ -191,14 +191,15 @@ function MultiSelect<T extends { id: string }>({
           disabled={disabled}
           className={cn(control, "flex items-center justify-between gap-2 text-left data-[state=open]:border-accent")}
         >
-          <span className="flex min-w-0 flex-wrap items-center gap-1 truncate">{summary}</span>
+          <span className="flex min-w-0 flex-nowrap items-center gap-1 truncate">{summary}</span>
           <ChevronDown aria-hidden className="size-4 shrink-0 text-muted" />
         </Menu.Trigger>
         <Menu.Portal>
           <Menu.Content
             align="start"
             sideOffset={4}
-            className="z-[60] max-h-72 min-w-56 overflow-y-auto rounded-card border border-border bg-surface p-1 shadow-card"
+            collisionPadding={8}
+            className="z-[60] max-h-72 min-w-56 max-w-[min(22rem,var(--radix-dropdown-menu-content-available-width))] overflow-y-auto rounded-card border border-border bg-surface p-1 shadow-card"
           >
             {options.length === 0 && <p className="px-3 py-2 text-sm text-muted">Belum ada pilihan</p>}
             {options.map((o) => {
@@ -209,7 +210,7 @@ function MultiSelect<T extends { id: string }>({
                   checked={on}
                   onSelect={(e) => e.preventDefault()} // stay open: several can be picked
                   onCheckedChange={(v) => onToggle(o.id, v === true)}
-                  className="relative flex min-h-11 cursor-pointer items-center gap-2 rounded-control py-1.5 pl-8 pr-3 text-sm text-text outline-none data-[highlighted]:bg-bg md:min-h-9"
+                  className="relative flex min-h-11 min-w-0 cursor-pointer items-center gap-2 rounded-control py-1.5 pl-8 pr-3 text-sm text-text outline-none data-[highlighted]:bg-bg md:min-h-9"
                 >
                   <Menu.ItemIndicator className="absolute left-2">
                     <Check aria-hidden className="size-4" />
@@ -506,7 +507,9 @@ function ModulesField({
       disabled={disabled}
       error={error}
       onToggle={(id, on) => {
-        const cur = (current()?.module_ids ?? item.module_ids ?? []).filter((x) => modules.has(x));
+        // F3: an absent module_ids is "none", so the latest copy wins even without the key.
+        const live = current() ?? item;
+        const cur = (live.module_ids ?? []).filter((x) => modules.has(x));
         const next = on ? (cur.includes(id) ? cur : [...cur, id]) : cur.filter((x) => x !== id);
         void save("modules", { module_ids: next }, { module_ids: next });
       }}
@@ -515,7 +518,7 @@ function ModulesField({
           <span className="text-muted">Belum ada</span>
         ) : (
           chosen.map((m) => (
-            <span key={m.id} className="max-w-full truncate rounded-chip border border-border bg-bg px-2 text-sm">
+            <span key={m.id} className="min-w-0 truncate rounded-chip border border-border bg-bg px-2 text-sm">
               {m.name}
             </span>
           ))

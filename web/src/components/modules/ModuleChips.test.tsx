@@ -38,6 +38,10 @@ test("module chips: names by name, two then +N; an unknown id is skipped; none i
   const chips = [...host.querySelectorAll("[data-meta='modules'] > span")].map((c) => c.textContent);
   expect(chips).toEqual(["API", "Billing", "+1"]);
   expect(host.querySelector("[role='img']")?.getAttribute("aria-label")).toBe("dan 1 modul lain: Web");
+  // The desktop column shows one name.
+  act(() => root.render(<ModuleChips ids={["m1", "m2", "m3"]} modules={modules} max={1} />));
+  expect([...host.querySelectorAll("[data-meta='modules'] > span")].map((c) => c.textContent)).toEqual(["API", "+2"]);
+  expect(host.querySelector("[role='img']")?.getAttribute("aria-label")).toBe("dan 2 modul lain: Billing, Web");
   act(() => root.render(<ModuleChips ids={undefined} modules={modules} />));
   expect(host.textContent).toBe("–");
 });

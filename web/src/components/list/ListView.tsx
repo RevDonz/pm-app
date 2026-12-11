@@ -217,7 +217,8 @@ export function ListView({
   useNewTaskHotkey(() => input.current);
   // --- T33: the "Modul" column, a per-device choice offered once the project has a module.
   const [moduleCol, setModuleCol] = useModuleColumn();
-  const moduleToggle = modules && modules.size > 0 && items.size > 0 ? <ModuleColumnToggle on={moduleCol} onChange={setModuleCol} /> : null;
+  // Not on a module's own page: every row there has that module.
+  const moduleToggle = modules && modules.size > 0 && items.size > 0 && !module ? <ModuleColumnToggle on={moduleCol} onChange={setModuleCol} /> : null;
   const showModules = !!moduleToggle && moduleCol;
   // --- end T33
 
@@ -392,7 +393,7 @@ export function ListView({
                   );
                 })}
                 {showModules && (
-                  <th scope="col" className="px-3 py-1 text-xs font-semibold uppercase tracking-wide text-muted">
+                  <th scope="col" className="w-40 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-muted">
                     Modul
                   </th>
                 )}
@@ -443,7 +444,7 @@ export function ListView({
                     <td className="whitespace-nowrap px-3 py-2">{formatDueDate(it.due_date) || <span className="text-muted">–</span>}</td>
                     {showModules && (
                       <td className="px-3 py-2">
-                        <ModuleChips ids={it.module_ids} modules={modules!} />
+                        <ModuleChips ids={it.module_ids} modules={modules!} max={1} />
                       </td>
                     )}
                     <td className="px-1 py-1">
