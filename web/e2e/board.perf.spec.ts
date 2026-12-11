@@ -10,11 +10,11 @@ import { ADMIN_STATE_FILE, createProject, ORIGIN, snapshot, statusNamed, type Te
 // this file with E2E_PERF_PROD=1 against it). The time until the count shows
 // the new number is logged too. Under `make e2e` (next dev, React's
 // development build) the same steps run with a looser gate that still catches
-// a return to mounting every card (1.1: 0.5–0.6 s in production).
+// a return to mounting every card (1.1: 0.5–0.6 s in production; T34 dev: ≤ 96 ms).
 test.describe.configure({ timeout: 600_000 });
 
 const PROD = !!process.env.E2E_PERF_PROD;
-const BUDGET_MS = PROD ? 100 : 400;
+const BUDGET_MS = PROD ? 100 : 250;
 const OPEN_PER_COLUMN = 180; // Backlog, To Do, In Progress, In Review: 720 open cards
 const DONE = 120;
 const OPEN_COLUMNS = ["Backlog", "To Do", "In Progress", "In Review"];
