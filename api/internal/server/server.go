@@ -26,6 +26,7 @@ import (
 	"pmapp/internal/projects"
 	"pmapp/internal/realtime"
 	"pmapp/internal/requester"
+	"pmapp/internal/search"
 	"pmapp/internal/workflow"
 )
 
@@ -119,6 +120,7 @@ func New(deps Deps) http.Handler {
 		notifyH.Mount(r)
 		archiveH.Mount(r)
 		intakeH.Mount(r)
+		search.NewHandlers(deps.Pool, sessions).Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		requesterH.Mount(r) // public: no session
 	})

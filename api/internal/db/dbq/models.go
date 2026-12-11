@@ -35,6 +35,7 @@ type Comment struct {
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	EditedAt       pgtype.Timestamptz `json:"edited_at"`
 	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
+	SearchVec      interface{}        `json:"search_vec"`
 }
 
 type Confirmation struct {
@@ -221,6 +222,7 @@ type WorkItem struct {
 	UnarchivedAt       pgtype.Timestamptz `json:"unarchived_at"`
 	IntakeState        *string            `json:"intake_state"`
 	IntakeSnoozedUntil pgtype.Date        `json:"intake_snoozed_until"`
+	SearchVec          interface{}        `json:"search_vec"`
 }
 
 type WorkItemAssignee struct {
