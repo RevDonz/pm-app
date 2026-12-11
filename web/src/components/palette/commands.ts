@@ -128,11 +128,11 @@ export function buildCommands(ctx: CommandContext): CommandSpec[] {
 }
 
 /**
- * With "Pintasan satu tombol" off the single keys do nothing, so their hints go;
- * "Pintasan keyboard (?)" keeps its hint (the row is the way to the overlay).
+ * With "Pintasan satu tombol" off the single keys do nothing, so their hints go,
+ * "?" of "Pintasan keyboard" included (the row itself still opens the overlay).
  */
 export function hideShortcutHints(commands: CommandSpec[]): CommandSpec[] {
-  return commands.map((c) => (c.keys && c.id !== "shortcuts" ? { ...c, keys: undefined } : c));
+  return commands.map((c) => (c.keys ? { ...c, keys: undefined } : c));
 }
 
 /** "G lalu B" / "N" for a shortcut hint. */

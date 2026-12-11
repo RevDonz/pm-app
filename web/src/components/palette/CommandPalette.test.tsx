@@ -298,10 +298,11 @@ test("commands: task ones only with a panel open; 'Arsipkan task' only when arch
   expect(ids({ item: { ...done, intake_state: "accepted" }, statuses: [...statuses], items: [done] })).toContain("status");
 });
 
-test("hideShortcutHints: with the one-key switch off no row shows a key, except 'Pintasan keyboard (?)'", () => {
+test("hideShortcutHints: with the one-key switch off no row shows a key, 'Pintasan keyboard' included (? is off too)", () => {
   const all = buildCommands({ projectKey: "BIL", fase2: true, task: null, shortcutsHelp: true });
   const hidden = hideShortcutHints(all);
-  expect(hidden.filter((c) => c.keys).map((c) => c.id)).toEqual(["shortcuts"]);
+  expect(all.find((c) => c.id === "shortcuts")?.keys).toEqual(["?"]);
+  expect(hidden.filter((c) => c.keys).map((c) => c.id)).toEqual([]);
   expect(hidden.map((c) => c.id)).toEqual(all.map((c) => c.id));
 });
 
