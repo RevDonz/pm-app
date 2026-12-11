@@ -133,7 +133,7 @@ export default function SettingsPage() {
                 key={t.value}
                 className={cn(
                   "inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-control border px-3 text-base md:min-h-10",
-                  theme === t.value ? "border-accent-text bg-accent/15 font-semibold text-accent-text" : "border-border-strong hover:bg-bg",
+                  theme === t.value ? "border-accent-text bg-accent/10 font-semibold text-accent-text" : "border-border-strong hover:bg-bg",
                 )}
               >
                 <input
