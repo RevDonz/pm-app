@@ -824,6 +824,28 @@ describe("socket status and liveness", () => {
     expect(FakeWS.all).toHaveLength(1);
   });
 
+  test("socket: a subscribed frame with protocol 3 marks the app outdated", async () => {
+    startSocket();
+    const ws = last();
+    ws.open();
+    openProject(P, ME);
+    retainProject(P);
+    ws.recv({ type: "subscribed", project_id: P, seq: 3, protocol: 3 });
+    expect(isAppOutdated()).toBe(true);
+  });
+
+  test("socket: a loaded snapshot with protocol 3 marks the app outdated (2 and absent do not)", async () => {
+    fetchSnapshot.mockResolvedValueOnce({ ...snapshot(3), protocol: 2 });
+    const { ws } = await readyProject();
+    expect(isAppOutdated()).toBe(false);
+    fetchSnapshot.mockResolvedValueOnce({ ...snapshot(3), protocol: 3 });
+    ws.recv({ type: "resync_required", project_id: P });
+    ws.recv({ type: "subscribed", project_id: P, seq: 3 }); // frame without protocol: only the snapshot says 3
+    await flush();
+    expect(fetchSnapshot).toHaveBeenCalledTimes(2);
+    expect(isAppOutdated()).toBe(true);
+  });
+
   test("the subscribed frame feeds the server protocol version", async () => {
     startSocket();
     const ws = last();

@@ -77,6 +77,18 @@ const defaultClock: SyncClock = {
   clearTimeout: (h) => globalThis.clearTimeout(h as ReturnType<typeof setTimeout>),
 };
 
+/**
+ * The store keeps item summaries only: a description doc that came along
+ * (an event stored before the lean DTO, a full PATCH response, a 409 body) is
+ * dropped. The panel loads the doc itself (useItemDescription).
+ */
+export function leanItem(it: Item): Item {
+  if (!("description" in it)) return it;
+  const { description: _drop, ...rest } = it as Item & { description?: unknown };
+  void _drop;
+  return rest;
+}
+
 /** Patch helper: shallow-merge fields into one item, if it exists. */
 export function patchItem(id: string, fields: Partial<Item>): Patch {
   return (st) => {
@@ -246,7 +258,7 @@ export class ProjectSync {
       statuses: s.statuses,
       labels: s.labels,
       members: s.members,
-      items: new Map(s.items.map((it) => [it.id, it])),
+      items: new Map(s.items.map((it) => [it.id, leanItem(it)])),
       // A reload is a full reset: comments and activity may have changed
       // unseen. Open detail panels re-seed them (seedItemDetail).
       comments: new Map(),
@@ -385,7 +397,7 @@ export class ProjectSync {
   private putItem(it: Item): boolean {
     const local = this.base.items.get(it.id)?.version ?? 0;
     if (it.version <= Math.max(local, this.deletedItems.get(it.id) ?? 0)) return false;
-    this.base.items.set(it.id, it);
+    this.base.items.set(it.id, leanItem(it));
     return true;
   }
 

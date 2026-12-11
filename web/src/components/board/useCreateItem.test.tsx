@@ -16,7 +16,7 @@ const project: Project = { id: "p1", key: "BIL", name: "Billing", emoji: "💳",
 
 function item(id: string, over: Partial<Item> = {}): Item {
   return {
-    id, project_id: "p1", number: 1, key: "BIL-1", type: "task", title: "t", description: null, status_id: "s-todo",
+    id, project_id: "p1", number: 1, key: "BIL-1", type: "task", title: "t", has_description: false, description_rev: 0, status_id: "s-todo",
     priority: "none", sort_key: "a0", due_date: null, assignee_ids: [], label_ids: [], created_by: "u-me",
     requester: null, bug: null, version: 1, created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z", ...over,
   };

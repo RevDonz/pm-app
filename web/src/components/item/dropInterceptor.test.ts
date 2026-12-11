@@ -4,7 +4,7 @@ import { dialogDropInterceptor, type WorkflowDialogRequest } from "./dropInterce
 
 const mk = (category: StatusCategory): Status => ({ id: `s-${category}`, name: category, category, position: 0, color: "" });
 const item = (over: Partial<Item> = {}): Item => ({
-  id: "i1", project_id: "p1", number: 1, key: "BIL-1", type: "task", title: "T", description: null, status_id: "s-started",
+  id: "i1", project_id: "p1", number: 1, key: "BIL-1", type: "task", title: "T", has_description: false, description_rev: 0, status_id: "s-started",
   priority: "none", sort_key: "a0", due_date: null, assignee_ids: [], label_ids: [], created_by: "u", requester: null, bug: null,
   version: 1, created_at: "", updated_at: "", ...over,
 });
