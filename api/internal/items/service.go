@@ -320,6 +320,13 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 		}
 	}
 
+	// A parent deleted without detaching (Fase 1.1 api, rollback window)
+	// reads as no parent; any write of this row clears the stale pointer.
+	liveParentID, err := liveParent(ctx, q, cur.ParentID)
+	if err != nil {
+		return DTO{}, err
+	}
+	cur.ParentID = liveParentID
 	next := cur
 	var acts []activityEntry
 	log := func(kind string, data any) { acts = append(acts, activityEntry{kind, data}) }

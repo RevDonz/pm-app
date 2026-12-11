@@ -1960,3 +1960,43 @@ func (e *env) load(id uuid.UUID) items.DTO {
 	require.NoError(e.t, err)
 	return d
 }
+
+// A parent soft-deleted without detaching its sub-tasks (a Fase 1.1 api
+// during a rollback window) reads as no parent everywhere.
+func TestDeletedParentReadsAsNoParent(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	parent := e.mustCreate(c, p, `{"title":"induk"}`)
+	kid := e.mustCreate(c, p, `{"title":"anak","parent_id":"`+parent.ID.String()+`"}`)
+	_, err := e.pool.Exec(context.Background(), `UPDATE work_items SET deleted_at = now() WHERE id = $1`, parent.ID)
+	require.NoError(t, err)
+
+	assert.Nil(t, e.load(kid.ID).ParentID, "Load")
+	rec, d := e.get(c, kid.ID)
+	require.Equal(t, 200, rec.Code)
+	assert.Nil(t, d.Item.ParentID, "GET")
+	snap := e.do("GET", "/api/projects/"+p.ID.String()+"/snapshot", "", c)
+	require.Equal(t, 200, snap.Code)
+	assert.NotContains(t, snap.Body.String(), `"parent_id"`, "snapshot")
+
+	// Clearing it is no change; it may become a parent; a new parent logs from null.
+	v := e.load(kid.ID).Version
+	rec, _ = e.patch(c, kid.ID, `{"parent_id":null}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, v, e.load(kid.ID).Version)
+	assert.Empty(t, e.activities(kid.ID, "parent_changed"))
+	other := e.mustCreate(c, p, `{"title":"lain"}`)
+	rec, _ = e.patch(c, other.ID, `{"parent_id":"`+kid.ID.String()+`"}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	newParent := e.mustCreate(c, p, `{"title":"induk baru"}`)
+	rec, _ = e.patch(c, other.ID, `{"parent_id":null}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	rec, d2 := e.patch(c, kid.ID, `{"parent_id":"`+newParent.ID.String()+`"}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, newParent.ID, *d2.ParentID)
+	acts := e.activities(kid.ID, "parent_changed")
+	require.Len(t, acts, 1)
+	assert.JSONEq(t, `{"from":null,"to":{"id":"`+newParent.ID.String()+`","key":"`+newParent.Key+`"}}`, acts[0].Data)
+}

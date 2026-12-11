@@ -655,3 +655,25 @@ func TestArchiveClosedSkipsParentsWithOpenSubtasks(t *testing.T) {
 		assert.NotNil(t, e.load(id).ArchivedAt)
 	}
 }
+
+// Controller ruling on T9: a sub-task waiting for the requester's
+// confirmation is unfinished work ("not closed", ruling F7), so it holds its
+// parent back too.
+func TestArchiveParentWithAwaitingSubtask(t *testing.T) {
+	e := newEnv(t, "BIL")
+	parent := e.done("Induk")
+	b, _ := json.Marshal(map[string]any{"title": "Anak", "parent_id": parent.ID, "requester_email": "sari@kantor.id"})
+	kid := e.createIn(e.p, string(b))
+	rec := e.move(kid.ID, e.status("done"), map[string]any{"completion_note": "Sudah"})
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	require.Equal(t, "awaiting_confirmation", e.category(kid.ID))
+
+	rec = e.action(parent.ID, "archive", "", e.c)
+	require.Equal(t, 409, rec.Code, rec.Body.String())
+	assert.Equal(t, apiErr{"has_open_subtasks", msgOpenSubtasks}, errOf(t, rec))
+
+	code, body := e.archiveClosed(e.status("done"))
+	require.Equal(t, 200, code, string(body))
+	assert.JSONEq(t, `{"archived":0,"skipped":1}`, string(body))
+	assert.Nil(t, e.load(parent.ID).ArchivedAt)
+}

@@ -149,6 +149,14 @@ func IsOpenCategory(category string) bool {
 	return false
 }
 
+// IsNotClosedCategory reports whether a status category is unfinished work:
+// IsOpenCategory plus awaiting_confirmation (ruling F7's "not closed"; done
+// and cancelled are closed). A sub-task in such a status holds its parent
+// back from the archive (Ruling B3).
+func IsNotClosedCategory(category string) bool {
+	return IsOpenCategory(category) || category == "awaiting_confirmation"
+}
+
 // StatusByCategory returns the lowest-position status of the project in category.
 func StatusByCategory(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, category string) (dbq.Status, error) {
 	r, err := q.StatusByCategory(ctx, dbq.StatusByCategoryParams{ProjectID: projectID, Category: category})

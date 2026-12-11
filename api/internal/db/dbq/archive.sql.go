@@ -143,7 +143,7 @@ type ListSubtaskCategoriesRow struct {
 }
 
 // The status categories of the live, unarchived sub-tasks of the given
-// parents; archive.openSubtaskParents applies projects.IsOpenCategory in Go
+// parents; archive.openSubtaskParents applies projects.IsNotClosedCategory in Go
 // (Ruling B3: a parent with an open sub-task cannot be archived). The caller
 // holds the project lock, so no sub-task changes status meanwhile.
 func (q *Queries) ListSubtaskCategories(ctx context.Context, parentIds []uuid.UUID) ([]ListSubtaskCategoriesRow, error) {

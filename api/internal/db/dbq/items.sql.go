@@ -749,6 +749,33 @@ func (q *Queries) ListLatestConfirmations(ctx context.Context, itemIds []uuid.UU
 	return items, nil
 }
 
+const listLiveItemIDs = `-- name: ListLiveItemIDs :many
+SELECT id FROM work_items WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL
+`
+
+// Which of the given items are not deleted. A parent_id pointing at a
+// soft-deleted row (a Fase 1.1 api deleted the parent without detaching its
+// sub-tasks during a rollback window) reads as no parent.
+func (q *Queries) ListLiveItemIDs(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listLiveItemIDs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProjectItems = `-- name: ListProjectItems :many
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,

@@ -93,6 +93,12 @@ SELECT w.id, (p.key || '-' || w.number::text)::text AS key
 FROM work_items w JOIN projects p ON p.id = w.project_id
 WHERE w.id = $1;
 
+-- name: ListLiveItemIDs :many
+-- Which of the given items are not deleted. A parent_id pointing at a
+-- soft-deleted row (a Fase 1.1 api deleted the parent without detaching its
+-- sub-tasks during a rollback window) reads as no parent.
+SELECT id FROM work_items WHERE id = ANY(sqlc.arg(ids)::uuid[]) AND deleted_at IS NULL;
+
 -- name: HasLiveChildren :one
 -- Whether the item is a parent: it has a sub-task that is not deleted
 -- (archived ones count: restoring them must not make two levels).

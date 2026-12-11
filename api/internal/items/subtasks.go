@@ -140,7 +140,13 @@ func checkParent(ctx context.Context, q *dbq.Queries, itemID, projectID uuid.UUI
 		return Row{}, ErrParentArchived()
 	}
 	if parent.ParentID != nil {
-		return Row{}, errInvalidParent(MsgParentIsSubtask)
+		gp, err := liveParent(ctx, q, parent.ParentID)
+		if err != nil {
+			return Row{}, err
+		}
+		if gp != nil {
+			return Row{}, errInvalidParent(MsgParentIsSubtask)
+		}
 	}
 	if itemID != uuid.Nil {
 		has, err := q.HasLiveChildren(ctx, &itemID)
@@ -152,6 +158,48 @@ func checkParent(ctx context.Context, q *dbq.Queries, itemID, projectID uuid.UUI
 		}
 	}
 	return parent, nil
+}
+
+// liveParents returns which parent ids of rows are live (not deleted), in at
+// most one query. A parent_id pointing at a soft-deleted row (the parent was
+// deleted by a Fase 1.1 api, which does not detach sub-tasks) reads as no
+// parent: assemble omits it from the DTO.
+func liveParents(ctx context.Context, q *dbq.Queries, rows []Row) (map[uuid.UUID]bool, error) {
+	var ids []uuid.UUID
+	for _, r := range rows {
+		if r.ParentID != nil {
+			ids = append(ids, *r.ParentID)
+		}
+	}
+	return liveIDs(ctx, q, ids)
+}
+
+func liveIDs(ctx context.Context, q *dbq.Queries, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+	out := map[uuid.UUID]bool{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	live, err := q.ListLiveItemIDs(ctx, uniqueIDs(ids))
+	if err != nil {
+		return nil, fmt.Errorf("items: live parents: %w", err)
+	}
+	for _, id := range live {
+		out[id] = true
+	}
+	return out, nil
+}
+
+// liveParent returns parentID when it names a live item, else nil (see
+// liveParents).
+func liveParent(ctx context.Context, q *dbq.Queries, parentID *uuid.UUID) (*uuid.UUID, error) {
+	if parentID == nil {
+		return nil, nil
+	}
+	live, err := liveIDs(ctx, q, []uuid.UUID{*parentID})
+	if err != nil || !live[*parentID] {
+		return nil, err
+	}
+	return parentID, nil
 }
 
 // itemRef is an item as named in activity data.

@@ -131,8 +131,9 @@ func checkArchivable(ctx context.Context, q *dbq.Queries, cur items.Row) error {
 }
 
 // HasOpenSubtasks reports whether the item has a sub-task that is live (not
-// deleted), not archived and in an open category (projects.IsOpenCategory:
-// backlog, unstarted, started, review; ruling F7). Such a parent is not
+// deleted), not archived and not closed (projects.IsNotClosedCategory:
+// backlog, unstarted, started, review or awaiting_confirmation, ruling F7; a
+// sub-task waiting for the requester is unfinished work). Such a parent is not
 // archivable (Ruling B3): manual archive answers 409 has_open_subtasks,
 // archive-closed and auto-archive skip it. The caller holds the project
 // lock, so no sub-task changes status or parent meanwhile.
@@ -156,7 +157,7 @@ func openSubtaskParents(ctx context.Context, q *dbq.Queries, ids []uuid.UUID) (m
 		return nil, fmt.Errorf("archive: sub-task categories: %w", err)
 	}
 	for _, r := range rows {
-		if projects.IsOpenCategory(r.Category) {
+		if projects.IsNotClosedCategory(r.Category) {
 			out[r.ParentID] = true
 		}
 	}

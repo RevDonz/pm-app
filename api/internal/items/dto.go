@@ -308,6 +308,11 @@ func assemble(ctx context.Context, q *dbq.Queries, key string, rows []Row) ([]DT
 		}
 	}
 
+	parents, err := liveParents(ctx, q, rows)
+	if err != nil {
+		return nil, err
+	}
+
 	out := make([]DTO, len(rows))
 	for i, r := range rows {
 		d := DTO{
@@ -334,7 +339,10 @@ func assemble(ctx context.Context, q *dbq.Queries, key string, rows []Row) ([]DT
 			s := r.StartDate.Time.Format(time.DateOnly)
 			d.StartDate = &s
 		}
-		d.EstimatePoints, d.ParentID = r.EstimatePoints, r.ParentID
+		d.EstimatePoints = r.EstimatePoints
+		if r.ParentID != nil && parents[*r.ParentID] {
+			d.ParentID = r.ParentID
+		}
 		if name, email := strOr(r.RequesterName), strOr(r.RequesterEmail); name != "" || email != "" {
 			d.Requester = &Requester{Name: name, Email: email, Confirmation: confs[r.ID], LastEmail: emails[r.ID]}
 		}
