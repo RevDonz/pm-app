@@ -100,10 +100,11 @@ func projectID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	q := dbq.New(h.pool)
-	query := q.ListViewableProjects
+	query, archived := q.ListViewableProjects, false
 	switch r.URL.Query().Get("archived") {
 	case "", "0":
 	case "1":
+		archived = true
 		query = func(ctx context.Context, userID uuid.UUID) ([]dbq.ListViewableProjectsRow, error) {
 			rows, err := q.ListArchivedViewableProjects(ctx, userID)
 			out := make([]dbq.ListViewableProjectsRow, len(rows))
@@ -118,7 +119,8 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := query(r.Context(), user.ID)
 	if err != nil {
-		slog.Error("projects: list", "err", err)
+		// One handler serves both lists: the log says which query failed.
+		slog.Error("projects: list", "archived", archived, "err", err)
 		httpx.WriteError(w, internalErr())
 		return
 	}
