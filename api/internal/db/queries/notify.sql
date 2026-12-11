@@ -4,7 +4,7 @@ FROM work_items w JOIN projects p ON p.id = w.project_id
 WHERE w.id = $1 AND w.deleted_at IS NULL;
 
 -- name: ListActiveRecipients :many
-SELECT id, email, email_notifications FROM users
+SELECT id, email, email_notify_kinds FROM users
 WHERE id = ANY(sqlc.arg(user_ids)::uuid[]) AND deactivated_at IS NULL;
 
 -- name: InsertNotification :one
@@ -26,6 +26,8 @@ WHERE n.user_id = sqlc.arg(user_id)
   AND pm_can_view_project(p.id, n.user_id)
   AND (NOT sqlc.arg(unread_only)::boolean OR n.read_at IS NULL)
   AND (sqlc.narg(before)::timestamptz IS NULL OR n.created_at < sqlc.narg(before)::timestamptz)
+  AND (sqlc.narg(cursor_at)::timestamptz IS NULL
+       OR (n.created_at, n.id) < (sqlc.narg(cursor_at)::timestamptz, sqlc.narg(cursor_id)::uuid))
 ORDER BY n.created_at DESC, n.id DESC
 LIMIT sqlc.arg(max_rows);
 

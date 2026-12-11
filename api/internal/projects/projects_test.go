@@ -121,10 +121,11 @@ type snapshot struct {
 		Position int    `json:"position"`
 		Color    string `json:"color"`
 	} `json:"statuses"`
-	Labels  []struct{ ID uuid.UUID } `json:"labels"`
-	Members []map[string]any         `json:"members"`
-	Items   []any                    `json:"items"`
-	Seq     int64                    `json:"seq"`
+	Labels   []struct{ ID uuid.UUID } `json:"labels"`
+	Members  []map[string]any         `json:"members"`
+	Items    []any                    `json:"items"`
+	Seq      int64                    `json:"seq"`
+	Protocol *int                     `json:"protocol"`
 }
 
 func (e *env) snapshot(c *http.Cookie, id uuid.UUID) (*httptest.ResponseRecorder, snapshot) {
@@ -238,6 +239,17 @@ func TestSnapshotSeqMatchesEventSeq(t *testing.T) {
 		types = append(types, ty)
 	}
 	assert.Equal(t, []string{"label.created", "label.created"}, types)
+}
+
+func TestSnapshotCarriesProtocol2(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.createProject(c, "BIL", false)
+	rec, s := e.snapshot(c, p.ID)
+	require.Equal(t, 200, rec.Code)
+	require.NotNil(t, s.Protocol, rec.Body.String())
+	assert.Equal(t, 2, *s.Protocol)
 }
 
 func TestInvalidProjectKey422(t *testing.T) {

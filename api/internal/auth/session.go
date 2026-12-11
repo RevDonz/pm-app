@@ -32,8 +32,20 @@ type User struct {
 	Role               string    `json:"role"`
 	AvatarColor        string    `json:"avatar_color"`
 	Theme              string    `json:"theme"`
-	EmailNotifications bool      `json:"email_notifications"`
+	EmailNotifications bool      `json:"email_notifications"` // legacy, kept one release; = len(EmailNotifyKinds) > 0
+	EmailNotifyKinds   []string  `json:"email_notify_kinds"`  // never nil
 }
+
+// nonNil makes a nil slice encode as [] rather than null.
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+// NonNilKinds is nonNil for packages that build a User themselves.
+func NonNilKinds(s []string) []string { return nonNil(s) }
 
 // Sessions stores opaque session tokens (SHA-256 hash only) in PostgreSQL.
 type Sessions struct {
@@ -97,7 +109,7 @@ func (s *Sessions) LookupSession(ctx context.Context, raw string) (u User, sessi
 	}
 	return User{
 		ID: row.UserID, Email: row.Email, Name: row.Name, Handle: row.Handle, Role: row.Role,
-		AvatarColor: row.AvatarColor, Theme: row.Theme, EmailNotifications: row.EmailNotifications,
+		AvatarColor: row.AvatarColor, Theme: row.Theme, EmailNotifications: row.EmailNotifications, EmailNotifyKinds: nonNil(row.EmailNotifyKinds),
 	}, row.SessionID, slid, nil
 }
 

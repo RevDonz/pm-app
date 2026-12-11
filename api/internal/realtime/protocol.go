@@ -9,7 +9,7 @@
 //	  {"type":"presence","project_id":"…","item_id":"…|null"}
 //	  {"type":"ping"}
 //	server → client
-//	  {"type":"subscribed","project_id","seq"}
+//	  {"type":"subscribed","project_id","seq","protocol"}
 //	  {"type":"event","project_id","event":{seq,type,entity_id,version,client_mutation_id,actor_user_id,payload}}
 //	  {"type":"resync_required","project_id"}
 //	  {"type":"presence","project_id","users":[{"user_id","item_id"}]}
@@ -101,6 +101,7 @@ type subscribedMsg struct {
 	Type      string    `json:"type"`
 	ProjectID uuid.UUID `json:"project_id"`
 	Seq       int64     `json:"seq"`
+	Protocol  int       `json:"protocol"` // events.ProtocolVersion
 }
 
 type errorMsg struct {

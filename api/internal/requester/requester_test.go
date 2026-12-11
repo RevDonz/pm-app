@@ -317,7 +317,7 @@ func TestViewExcludesDescriptionAndInternalComments(t *testing.T) {
 	d, raw, cid := e.awaiting(fmt.Sprintf(`,"assignee_ids":["%s"]`, staff))
 
 	desc := `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"RAHASIA-STAGING password=hunter2"}]}]}`
-	rec := e.do("PATCH", "/api/items/"+d.ID.String(), fmt.Sprintf(`{"description":%s,"expected_version":%d}`, desc, d.Version), e.c)
+	rec := e.do("PATCH", "/api/items/"+d.ID.String(), fmt.Sprintf(`{"description":%s,"expected_description_rev":%d}`, desc, d.DescriptionRev), e.c)
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	comment := func(c *http.Cookie, text string, toRequester bool) {
 		body := fmt.Sprintf(`{"body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":%q}]}]},"to_requester":%t}`, text, toRequester)

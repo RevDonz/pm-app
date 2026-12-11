@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -73,9 +74,21 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 		}
 		before = pgtype.Timestamptz{Time: t, Valid: true}
 	}
+	var curAt pgtype.Timestamptz
+	var curID *uuid.UUID
+	if s := r.URL.Query().Get("cursor"); s != "" {
+		at, id, ok := parseCursor(s)
+		if !ok {
+			httpx.WriteError(w, unprocessable("invalid_cursor", "cursor tidak valid"))
+			return
+		}
+		curAt = pgtype.Timestamptz{Time: at, Valid: true}
+		curID = &id
+	}
 	q := dbq.New(h.pool)
 	rows, err := q.ListNotifications(r.Context(), dbq.ListNotificationsParams{
-		UserID: user.ID, UnreadOnly: r.URL.Query().Get("unread") == "true", Before: before, MaxRows: int32(limit),
+		UserID: user.ID, UnreadOnly: r.URL.Query().Get("unread") == "true", Before: before,
+		CursorAt: curAt, CursorID: curID, MaxRows: int32(limit),
 	})
 	if err != nil {
 		h.fail(w, r, err)
@@ -96,7 +109,31 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 			out[i].ReadAt = &t
 		}
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"notifications": out})
+	// next_cursor is the position of the last row of a full page, else null.
+	var next *string
+	if len(rows) == limit {
+		last := rows[len(rows)-1]
+		c := last.CreatedAt.Time.UTC().Format(time.RFC3339Nano) + "," + last.ID.String()
+		next = &c
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"notifications": out, "next_cursor": next})
+}
+
+// parseCursor reads "<created_at RFC3339Nano>,<uuid id>".
+func parseCursor(s string) (time.Time, uuid.UUID, bool) {
+	at, idStr, found := strings.Cut(s, ",")
+	if !found {
+		return time.Time{}, uuid.Nil, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, at)
+	if err != nil {
+		return time.Time{}, uuid.Nil, false
+	}
+	id, err := uuid.Parse(idStr)
+	if err != nil {
+		return time.Time{}, uuid.Nil, false
+	}
+	return t, id, true
 }
 
 func (h *Handlers) unreadCount(w http.ResponseWriter, r *http.Request) {

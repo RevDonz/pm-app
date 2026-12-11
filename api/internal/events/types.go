@@ -11,6 +11,13 @@ import (
 	"github.com/google/uuid"
 )
 
+// ProtocolVersion is the sync protocol the api speaks. It is sent in the
+// snapshot and in the subscribed frame; a client that knows a lower version
+// asks the user to reload (web PROTOCOL_VERSION). 2: lean item DTO with
+// has_description/description_rev, description writes need
+// expected_description_rev.
+const ProtocolVersion = 2
+
 // Event types.
 const (
 	ItemCreated           = "item.created"

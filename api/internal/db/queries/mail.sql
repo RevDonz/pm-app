@@ -70,13 +70,12 @@ WHERE id IN (
 -- name: NotificationEmailBlock :one
 -- Send-time re-check for a notification email: why it must not go out now, or ''.
 -- No row = the notification is gone (user or item deleted, cascade). Plain
--- reads, no locks (the worker already holds the outbox row). Task 11a
--- changes only the third WHEN to NOT (n.kind = ANY(u.email_notify_kinds)).
+-- reads, no locks (the worker already holds the outbox row).
 SELECT (CASE
     WHEN i.deleted_at IS NOT NULL THEN 'task dihapus'
     WHEN u.deactivated_at IS NOT NULL THEN 'penerima nonaktif'
     WHEN NOT pm_can_view_project(i.project_id, u.id) THEN 'penerima tidak lagi bisa melihat proyek'
-    WHEN NOT u.email_notifications THEN 'jenis email dimatikan'
+    WHEN NOT (n.kind = ANY(u.email_notify_kinds)) THEN 'jenis email dimatikan'
     ELSE ''
 END)::text AS reason
 FROM notifications n

@@ -311,24 +311,25 @@ func TestPatchDescriptionVersionConflict409(t *testing.T) {
 	p := e.project(c, "BIL", false)
 	it := e.mustCreate(c, p, `{"title":"Satu"}`)
 
-	// description without expected_version
+	// description without expected_description_rev
 	rec, _ := e.patch(c, it.ID, `{"description":`+doc("a")+`}`)
-	assert.Equal(t, 422, rec.Code)
-	assert.Equal(t, "expected_version_required", errCode(t, rec))
+	assert.Equal(t, 409, rec.Code)
+	assert.Equal(t, "reload_required", errCode(t, rec))
 
-	rec, d := e.patch(c, it.ID, `{"description":`+doc("Halo dunia")+`,"expected_version":1}`)
+	// expected_version is still accepted (alias for one release) but not checked
+	rec, d := e.patch(c, it.ID, `{"description":`+doc("Halo dunia")+`,"expected_description_rev":0,"expected_version":99}`)
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	assert.Equal(t, int64(2), d.Version)
 	var text string
 	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT description_text FROM work_items WHERE id=$1`, it.ID).Scan(&text))
 	assert.Equal(t, "Halo dunia", text)
 
-	// stale version -> 409 with the current DTO
-	rec, _ = e.patch(c, it.ID, `{"description":`+doc("Basi")+`,"expected_version":1}`)
+	// stale description_rev -> 409 with the current full DTO
+	rec, _ = e.patch(c, it.ID, `{"description":`+doc("Basi")+`,"expected_description_rev":0}`)
 	require.Equal(t, 409, rec.Code)
 	var body struct {
 		Error struct{ Code string }
-		Item  items.DTO
+		Item  fullItem
 	}
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	assert.Equal(t, "version_conflict", body.Error.Code)
@@ -337,15 +338,275 @@ func TestPatchDescriptionVersionConflict409(t *testing.T) {
 	assert.JSONEq(t, doc("Halo dunia"), string(body.Item.Description))
 	assert.Len(t, eventsOfType(e.events(p), events.ItemUpdated), 1, "a conflict emits nothing")
 
-	rec, _ = e.patch(c, it.ID, `{"description":{"type":"nope"},"expected_version":2}`)
+	rec, _ = e.patch(c, it.ID, `{"description":{"type":"nope"},"expected_description_rev":1}`)
 	assert.Equal(t, 422, rec.Code)
 	assert.Equal(t, "invalid_description", errCode(t, rec))
 
 	// description null clears
-	rec, d = e.patch(c, it.ID, `{"description":null,"expected_version":2}`)
+	rec, _ = e.patch(c, it.ID, `{"description":null,"expected_description_rev":1}`)
 	require.Equal(t, 200, rec.Code, rec.Body.String())
-	assert.JSONEq(t, `null`, string(d.Description))
-	assert.Equal(t, int64(3), d.Version)
+	full := decodeFull(t, rec.Body.Bytes())
+	assert.JSONEq(t, `null`, string(full.Description))
+	assert.Equal(t, int64(3), full.Version)
+	assert.Equal(t, int32(2), *full.DescriptionRev)
+	assert.False(t, *full.HasDescription)
+}
+
+// fullItem decodes an item JSON with the description fields, whatever the DTO
+// shape: pointers tell "absent" from zero.
+type fullItem struct {
+	items.DTO
+	Description    json.RawMessage `json:"description"`
+	HasDescription *bool           `json:"has_description"`
+	DescriptionRev *int32          `json:"description_rev"`
+}
+
+func decodeFull(t *testing.T, b []byte) fullItem {
+	t.Helper()
+	var f fullItem
+	require.NoError(t, json.Unmarshal(b, &f), string(b))
+	require.NotNil(t, f.HasDescription, "has_description missing: %s", b)
+	require.NotNil(t, f.DescriptionRev, "description_rev missing: %s", b)
+	return f
+}
+
+// keysOf returns the top-level keys of a JSON object.
+func keysOf(t *testing.T, b []byte) map[string]json.RawMessage {
+	t.Helper()
+	var m map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(b, &m), string(b))
+	return m
+}
+
+// setDescription stores a description directly (rev untouched), as Fase-1
+// data that existed before the update.
+func (e *env) setDescription(id uuid.UUID, text string) {
+	e.t.Helper()
+	_, err := e.pool.Exec(context.Background(),
+		`UPDATE work_items SET description=$2::jsonb, description_text=$3 WHERE id=$1`, id, doc(text), text)
+	require.NoError(e.t, err)
+}
+
+type storedDesc struct {
+	Text    string
+	Doc     string
+	Rev     int32
+	Version int64
+}
+
+func (e *env) stored(id uuid.UUID) storedDesc {
+	e.t.Helper()
+	var s storedDesc
+	require.NoError(e.t, e.pool.QueryRow(context.Background(),
+		`SELECT description_text, coalesce(description::text,'null'), description_rev, version FROM work_items WHERE id=$1`, id).
+		Scan(&s.Text, &s.Doc, &s.Rev, &s.Version))
+	return s
+}
+
+func (e *env) eventSeq(p project) int64 {
+	e.t.Helper()
+	var n int64
+	require.NoError(e.t, e.pool.QueryRow(context.Background(), `SELECT event_seq FROM projects WHERE id=$1`, p.ID).Scan(&n))
+	return n
+}
+
+func TestSnapshotItemsAreLean(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	with := e.mustCreate(c, p, `{"title":"Dengan deskripsi"}`)
+	e.mustCreate(c, p, `{"title":"Tanpa deskripsi"}`)
+	e.setDescription(with.ID, "Ada isinya")
+
+	rec := e.do("GET", "/api/projects/"+p.ID.String()+"/snapshot", "", c)
+	require.Equal(t, 200, rec.Code)
+	var snap struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &snap))
+	require.Len(t, snap.Items, 2)
+	got := map[string]bool{}
+	for _, raw := range snap.Items {
+		m := keysOf(t, raw)
+		assert.NotContains(t, m, "description", "snapshot items are lean")
+		f := decodeFull(t, raw)
+		assert.Equal(t, int32(0), *f.DescriptionRev)
+		got[f.Title] = *f.HasDescription
+	}
+	assert.Equal(t, map[string]bool{"Dengan deskripsi": true, "Tanpa deskripsi": false}, got)
+}
+
+func TestItemEventsAreLean(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"Satu"}`)
+	e.setDescription(it.ID, "Isi")
+
+	created := eventsOfType(e.events(p), events.ItemCreated)
+	require.Len(t, created, 1)
+	assert.NotContains(t, keysOf(t, created[0].Payload), "description")
+
+	rec, _ := e.patch(c, it.ID, `{"title":"Dua"}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.NotContains(t, keysOf(t, rec.Body.Bytes()), "description", "a title PATCH answers with the lean DTO")
+	ups := eventsOfType(e.events(p), events.ItemUpdated)
+	require.Len(t, ups, 1)
+	assert.NotContains(t, keysOf(t, ups[0].Payload), "description")
+	f := decodeFull(t, ups[0].Payload)
+	assert.True(t, *f.HasDescription)
+	assert.Equal(t, int32(0), *f.DescriptionRev)
+	assert.Equal(t, "Dua", f.Title)
+}
+
+func TestGetItemReturnsFullDTO(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"Satu"}`)
+	e.setDescription(it.ID, "Isi lengkap")
+
+	rec := e.do("GET", "/api/items/"+it.ID.String(), "", c)
+	require.Equal(t, 200, rec.Code)
+	var body struct {
+		Item json.RawMessage `json:"item"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	f := decodeFull(t, body.Item)
+	assert.JSONEq(t, doc("Isi lengkap"), string(f.Description))
+	assert.Equal(t, int32(0), *f.DescriptionRev)
+	assert.True(t, *f.HasDescription)
+	assert.Equal(t, "Satu", f.Title)
+}
+
+func TestPatchDescriptionBumpsRevOnlyWhenChanged(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"Satu"}`)
+	assert.Equal(t, int32(0), e.stored(it.ID).Rev)
+
+	rec, _ := e.patch(c, it.ID, `{"description":`+doc("Baru")+`,"expected_description_rev":0}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Contains(t, keysOf(t, rec.Body.Bytes()), "description")
+	f := decodeFull(t, rec.Body.Bytes())
+	assert.Equal(t, int32(1), *f.DescriptionRev)
+	assert.JSONEq(t, doc("Baru"), string(f.Description))
+	assert.True(t, *f.HasDescription)
+
+	// the same doc again: no change, rev stays
+	rec, _ = e.patch(c, it.ID, `{"description":`+doc("Baru")+`,"expected_description_rev":1}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	f = decodeFull(t, rec.Body.Bytes())
+	assert.Equal(t, int32(1), *f.DescriptionRev)
+	assert.JSONEq(t, doc("Baru"), string(f.Description))
+
+	// a title-only PATCH leaves the rev and answers lean
+	rec, _ = e.patch(c, it.ID, `{"title":"Dua"}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.NotContains(t, keysOf(t, rec.Body.Bytes()), "description")
+	f = decodeFull(t, rec.Body.Bytes())
+	assert.Equal(t, int32(1), *f.DescriptionRev)
+	assert.Equal(t, int32(1), e.stored(it.ID).Rev)
+
+	// the description event carries the new rev, not the doc
+	ups := eventsOfType(e.events(p), events.ItemUpdated)
+	require.Len(t, ups, 2)
+	assert.NotContains(t, keysOf(t, ups[0].Payload), "description")
+	assert.Equal(t, int32(1), *decodeFull(t, ups[0].Payload).DescriptionRev)
+}
+
+const msgReloadRequired = "Aplikasi sudah diperbarui. Muat ulang halaman untuk menyunting deskripsi."
+
+func TestPatchDescriptionWithoutExpectedRev409ReloadRequired(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"Satu"}`)
+	rec, _ := e.patch(c, it.ID, `{"description":`+doc("Asli")+`,"expected_description_rev":0}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	before, seq := e.stored(it.ID), e.eventSeq(p)
+	require.Equal(t, int32(1), before.Rev)
+
+	rec, _ = e.patch(c, it.ID, fmt.Sprintf(`{"description":%s,"expected_version":%d}`, doc("Baru"), before.Version))
+	require.Equal(t, 409, rec.Code, rec.Body.String())
+	assert.Equal(t, "reload_required", errCode(t, rec))
+	var b struct {
+		Error struct{ Message string } `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &b))
+	assert.Equal(t, msgReloadRequired, b.Error.Message)
+	assert.Equal(t, before, e.stored(it.ID), "nothing written")
+	assert.Equal(t, seq, e.eventSeq(p), "no event")
+
+	// also with other fields: the gate runs before any other work
+	rec, _ = e.patch(c, it.ID, `{"title":"Lain","description":`+doc("Baru")+`}`)
+	assert.Equal(t, 409, rec.Code)
+	assert.Equal(t, "reload_required", errCode(t, rec))
+	assert.Equal(t, before, e.stored(it.ID))
+	assert.Equal(t, seq, e.eventSeq(p))
+}
+
+func TestPatchDescriptionStaleRev409VersionConflictFullDTO(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"Satu"}`)
+	rec, _ := e.patch(c, it.ID, `{"description":`+doc("Punya orang lain")+`,"expected_description_rev":0}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	before, seq := e.stored(it.ID), e.eventSeq(p)
+
+	rec, _ = e.patch(c, it.ID, `{"description":`+doc("Punyaku")+`,"expected_description_rev":0}`)
+	require.Equal(t, 409, rec.Code, rec.Body.String())
+	assert.Equal(t, "version_conflict", errCode(t, rec))
+	var body struct {
+		Item json.RawMessage `json:"item"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	f := decodeFull(t, body.Item)
+	assert.JSONEq(t, doc("Punya orang lain"), string(f.Description))
+	assert.Equal(t, int32(1), *f.DescriptionRev)
+	assert.Equal(t, before, e.stored(it.ID))
+	assert.Equal(t, seq, e.eventSeq(p))
+}
+
+// Review Focus 2: a Fase-1 bundle still open after the api update sends
+// exactly these bodies. It can still edit the title, but can never overwrite
+// a description (it does not know description_rev).
+func TestFaseOneBundleCannotWriteDescriptionButCanEditTitle(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"Lama"}`)
+	e.setDescription(it.ID, "Deskripsi yang sudah ada")
+	orig := e.stored(it.ID)
+
+	cm := "X-Client-Mutation-Id"
+	rec, _ := e.patch(c, it.ID, `{"title":"Baru"}`, cm, uuid.NewString())
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	after := e.stored(it.ID)
+	assert.Equal(t, orig.Doc, after.Doc, "description untouched")
+	assert.Equal(t, orig.Text, after.Text)
+	assert.Equal(t, int32(0), after.Rev)
+	assert.Equal(t, orig.Version+1, after.Version)
+	var title string
+	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT title FROM work_items WHERE id=$1`, it.ID).Scan(&title))
+	assert.Equal(t, "Baru", title)
+
+	seq := e.eventSeq(p)
+	rec, _ = e.patch(c, it.ID, fmt.Sprintf(`{"description":%s,"expected_version":%d}`, doc("Timpa"), after.Version), cm, uuid.NewString())
+	require.Equal(t, 409, rec.Code, rec.Body.String())
+	assert.Equal(t, "reload_required", errCode(t, rec))
+	assert.Contains(t, rec.Body.String(), msgReloadRequired)
+	assert.Equal(t, after, e.stored(it.ID), "description, description_rev and version unchanged")
+	assert.Equal(t, seq, e.eventSeq(p))
 }
 
 func TestPatchOtherFieldsLastWriteWins(t *testing.T) {
@@ -457,8 +718,12 @@ func TestRequesterEmailNormalizedAndValidated(t *testing.T) {
 	assert.Equal(t, "budi@kantor.id", d.Requester.Email)
 	assert.Equal(t, "Budi S", d.Requester.Name)
 
-	// clearing removes the requester (name is cleared with it)
+	// clearing the email keeps the name; clearing the name too removes the requester
 	rec2, d = e.patch(c, it.ID, `{"requester_email":null}`)
+	require.Equal(t, 200, rec2.Code)
+	require.NotNil(t, d.Requester)
+	assert.Equal(t, "", d.Requester.Email)
+	rec2, d = e.patch(c, it.ID, `{"requester_name":null}`)
 	require.Equal(t, 200, rec2.Code)
 	assert.Nil(t, d.Requester)
 	cleared := d.Version
@@ -1073,4 +1338,149 @@ func TestImportedInsertWritesImportHistory(t *testing.T) {
 	require.Len(t, det.Activity, 1)
 	assert.Equal(t, "imported", det.Activity[0].Kind)
 	assert.Contains(t, []string{"", "null"}, string(det.Activity[0].Data), "imported keeps data null")
+}
+
+const cmidHeader = "X-Client-Mutation-Id"
+
+func (e *env) sideEffects(p project) [4]int {
+	e.t.Helper()
+	return [4]int{
+		e.count(`SELECT count(*) FROM project_events WHERE project_id = $1`, p.ID),
+		e.count(`SELECT count(*) FROM activities WHERE project_id = $1`, p.ID),
+		e.count(`SELECT count(*) FROM item_status_history WHERE project_id = $1`, p.ID),
+		e.count(`SELECT count(*) FROM notifications`),
+	}
+}
+
+func TestQuickAddRetrySameMutationIDReturnsSameItem(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	rec, first := e.create(c, p, `{"title":"Satu"}`, cmidHeader, "m-1")
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	before := e.sideEffects(p)
+
+	rec2 := e.do("POST", "/api/projects/"+p.ID.String()+"/items", `{"title":"Satu"}`, c, cmidHeader, "m-1")
+	require.Equal(t, 200, rec2.Code, rec2.Body.String())
+	var again items.DTO
+	require.NoError(t, json.Unmarshal(rec2.Body.Bytes(), &again))
+	assert.Equal(t, first.ID, again.ID)
+	assert.Equal(t, first.Key, again.Key)
+	_, hasDesc := keysOf(t, rec2.Body.Bytes())["description"]
+	assert.False(t, hasDesc, "replay returns the lean DTO")
+	assert.Equal(t, before, e.sideEffects(p))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_items WHERE project_id = $1`, p.ID))
+
+	// the replay shows the item's current state
+	rec3, _ := e.patch(c, first.ID, `{"title":"Berubah"}`)
+	require.Equal(t, 200, rec3.Code)
+	rec4 := e.do("POST", "/api/projects/"+p.ID.String()+"/items", `{"title":"Satu"}`, c, cmidHeader, "m-1")
+	require.Equal(t, 200, rec4.Code)
+	require.NoError(t, json.Unmarshal(rec4.Body.Bytes(), &again))
+	assert.Equal(t, "Berubah", again.Title)
+}
+
+func TestQuickAddRetryAfterDeleteIs404(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	rec, it := e.create(c, p, `{"title":"Satu"}`, cmidHeader, "m-1")
+	require.Equal(t, 201, rec.Code)
+	require.Equal(t, 204, e.do("DELETE", "/api/items/"+it.ID.String(), "", c).Code)
+	before := e.sideEffects(p)
+	rec2 := e.do("POST", "/api/projects/"+p.ID.String()+"/items", `{"title":"Satu"}`, c, cmidHeader, "m-1")
+	assert.Equal(t, 404, rec2.Code)
+	assert.Equal(t, "item_not_found", errCode(t, rec2))
+	assert.Equal(t, before, e.sideEffects(p))
+}
+
+func TestQuickAddSameMutationIDOtherCreatorCreatesNew(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	e.user("b@x.test", "Budi", "admin")
+	ca, cb := e.login("a@x.test"), e.login("b@x.test")
+	p := e.project(ca, "BIL", false)
+	rec, a := e.create(ca, p, `{"title":"A"}`, cmidHeader, "m-1")
+	require.Equal(t, 201, rec.Code)
+	rec, b := e.create(cb, p, `{"title":"B"}`, cmidHeader, "m-1")
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	assert.NotEqual(t, a.ID, b.ID)
+}
+
+func TestQuickAddConcurrentRetriesCreateOne(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	codes := make(chan int, 2)
+	for range 2 {
+		go func() {
+			codes <- e.do("POST", "/api/projects/"+p.ID.String()+"/items", `{"title":"Satu"}`, c, cmidHeader, "m-1").Code
+		}()
+	}
+	got := []int{<-codes, <-codes}
+	assert.ElementsMatch(t, []int{200, 201}, got)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_items WHERE project_id = $1`, p.ID))
+}
+
+func TestImportedItemsStoreNoCreateMutationID(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	adminID := e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	var it items.DTO
+	require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		it, err = items.Insert(ctx, tx, items.InsertInput{
+			ProjectID: p.ID, Title: "Impor", CreatedBy: adminID, Imported: true, SkipEvent: true, ClientMutationID: "m-1",
+		})
+		return err
+	}))
+	assert.Equal(t, 0, e.count(`SELECT count(*) FROM work_items WHERE id = $1 AND create_mutation_id IS NOT NULL`, it.ID))
+	// no header → NULL too
+	rec, plain := e.create(c, p, `{"title":"x"}`)
+	require.Equal(t, 201, rec.Code)
+	assert.Equal(t, 0, e.count(`SELECT count(*) FROM work_items WHERE id = $1 AND create_mutation_id IS NOT NULL`, plain.ID))
+	rec, stored := e.create(c, p, `{"title":"x"}`, cmidHeader, "m-9")
+	require.Equal(t, 201, rec.Code)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_items WHERE id = $1 AND create_mutation_id = 'm-9'`, stored.ID))
+}
+
+func TestRequesterNameWithoutEmailIsStored(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"x","requester_name":"Budi"}`)
+	require.NotNil(t, it.Requester)
+	assert.Equal(t, "Budi", it.Requester.Name)
+	assert.Equal(t, "", it.Requester.Email)
+	assert.Nil(t, it.Requester.Confirmation)
+	assert.Nil(t, it.Requester.LastEmail)
+
+	// clearing the email of an item that has one keeps the name
+	it2 := e.mustCreate(c, p, `{"title":"y","requester_email":"sari@kantor.id","requester_name":"Sari"}`)
+	rec, d := e.patch(c, it2.ID, `{"requester_email":null}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	require.NotNil(t, d.Requester)
+	assert.Equal(t, "Sari", d.Requester.Name)
+	assert.Equal(t, "", d.Requester.Email)
+
+	// without an email the requester flow does not run, and Done is still reachable
+	todo := e.statusID(p, "unstarted")
+	done := e.statusID(p, "done")
+	_ = todo
+	rec = e.do("POST", "/api/items/"+it.ID.String()+"/move", fmt.Sprintf(`{"status_id":%q}`, done), c)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var moved items.DTO
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &moved))
+	assert.Equal(t, done, moved.StatusID)
+	assert.Equal(t, 0, e.count(`SELECT count(*) FROM confirmations WHERE item_id = $1`, it.ID))
+
+	// clearing the name too removes the requester
+	rec, d = e.patch(c, it2.ID, `{"requester_name":null}`)
+	require.Equal(t, 200, rec.Code)
+	assert.Nil(t, d.Requester)
 }

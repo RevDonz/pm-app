@@ -85,7 +85,7 @@ type frame struct {
 }
 
 // Create inserts a notification for each recipient and queues an email for
-// those with email_notifications on. It drops the actor, deactivated users,
+// those whose email_notify_kinds include the kind. It drops the actor, deactivated users,
 // duplicates and users who cannot view the item's project. It does nothing for
 // a deleted item.
 func (s *Service) Create(ctx context.Context, tx pgx.Tx, in Input) error {
@@ -151,7 +151,7 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, in Input) error {
 		if err != nil {
 			return fmt.Errorf("notify: insert: %w", err)
 		}
-		if u.EmailNotifications {
+		if slices.Contains(u.EmailNotifyKinds, in.Kind) {
 			err := mail.Enqueue(ctx, tx, s.renderer, mail.Message{
 				Kind: "notification", To: u.Email, DedupeKey: "notif:" + id.String(), ItemID: &item.ID,
 				Data: mail.NotificationData{Key: itemKey, Title: item.Title, Summary: summary, Text: text, Link: link},

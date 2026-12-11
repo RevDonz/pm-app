@@ -43,7 +43,7 @@ func (s *Service) mintLink(ctx context.Context, q *dbq.Queries, item items.DTO) 
 // SendAwaitingEmail mints a new link and queues the awaiting_confirmation
 // email for the confirmation round.
 func (s *Service) SendAwaitingEmail(ctx context.Context, tx pgx.Tx, item items.DTO, confirmationID uuid.UUID) error {
-	if item.Requester == nil {
+	if !item.Requester.HasEmail() {
 		return errNoRequester
 	}
 	q := dbq.New(tx)
@@ -77,7 +77,7 @@ func (s *Service) SendAwaitingEmail(ctx context.Context, tx pgx.Tx, item items.D
 // SendDeveloperReply mints a new link and queues the developer_reply email for
 // a comment marked "kirim ke pemohon". It works before any confirmation round.
 func (s *Service) SendDeveloperReply(ctx context.Context, tx pgx.Tx, item items.DTO, commentID uuid.UUID) error {
-	if item.Requester == nil {
+	if !item.Requester.HasEmail() {
 		return errNoRequester
 	}
 	q := dbq.New(tx)
@@ -103,7 +103,7 @@ func (s *Service) SendDeveloperReply(ctx context.Context, tx pgx.Tx, item items.
 // SendCancelled queues the cancelled email. It carries no link. item must be
 // loaded after the move so its version makes the dedupe key unique.
 func (s *Service) SendCancelled(ctx context.Context, tx pgx.Tx, item items.DTO) error {
-	if item.Requester == nil {
+	if !item.Requester.HasEmail() {
 		return errNoRequester
 	}
 	return mail.Enqueue(ctx, tx, s.renderer, mail.Message{

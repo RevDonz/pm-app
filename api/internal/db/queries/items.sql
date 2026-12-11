@@ -11,6 +11,9 @@ SELECT * FROM work_items WHERE id = $1 AND deleted_at IS NULL;
 -- name: ListProjectItems :many
 SELECT * FROM work_items WHERE project_id = $1 AND deleted_at IS NULL ORDER BY sort_key, id;
 
+-- name: GetItemDescription :one
+SELECT description FROM work_items WHERE id = $1;
+
 -- name: GetProjectKey :one
 SELECT key FROM projects WHERE id = $1;
 
@@ -22,12 +25,22 @@ SELECT COALESCE(max(sort_key), '')::text AS sort_key FROM work_items WHERE proje
 
 -- name: InsertItem :exec
 INSERT INTO work_items (id, project_id, number, type, title, description, description_text, status_id,
-                        priority, sort_key, due_date, created_by, requester_name, requester_email)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14);
+                        priority, sort_key, due_date, created_by, requester_name, requester_email,
+                        create_mutation_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, sqlc.narg(create_mutation_id));
+
+-- name: GetItemByCreateMutationID :one
+-- Deleted rows included: the caller answers 404 for them. Needs the project lock.
+SELECT id, deleted_at FROM work_items
+WHERE project_id = $1 AND created_by = $2 AND create_mutation_id = $3;
 
 -- name: UpdateItemFields :exec
+-- The only description writer after insert. description_rev is bumped here,
+-- in SQL, whenever the stored doc changes (the right-hand description is the
+-- old value), so no caller can forget it.
 UPDATE work_items SET
     title = $2, type = $3, priority = $4, due_date = $5,
+    description_rev = description_rev + (description IS DISTINCT FROM $6)::int,
     description = $6, description_text = $7,
     requester_name = $8, requester_email = $9,
     bug_severity = $10, bug_app_version = $11, bug_environment = $12, bug_steps = $13,
