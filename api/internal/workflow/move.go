@@ -153,38 +153,38 @@ func (s *Service) Move(ctx context.Context, tx pgx.Tx, in MoveInput) (items.DTO,
 // (the public requester API) that must re-check their own preconditions under
 // the item lock before calling Move; Move's re-lock is idempotent. A deleted
 // item is ErrNotFound.
-func LockItem(ctx context.Context, tx pgx.Tx, itemID uuid.UUID) (dbq.WorkItem, error) {
+func LockItem(ctx context.Context, tx pgx.Tx, itemID uuid.UUID) (items.Row, error) {
 	return lockItem(ctx, dbq.New(tx), itemID)
 }
 
 // lockItem resolves the item's project with a plain read, then locks the
 // project row and the item row in that order. A deleted item is ErrNotFound.
-func lockItem(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) (dbq.WorkItem, error) {
+func lockItem(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) (items.Row, error) {
 	pid, err := q.GetItemProjectID(ctx, itemID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return dbq.WorkItem{}, ErrNotFound
+		return items.Row{}, ErrNotFound
 	}
 	if err != nil {
-		return dbq.WorkItem{}, fmt.Errorf("workflow: item project: %w", err)
+		return items.Row{}, fmt.Errorf("workflow: item project: %w", err)
 	}
 	if _, err := q.LockProject(ctx, pid); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return dbq.WorkItem{}, ErrNotFound
+			return items.Row{}, ErrNotFound
 		}
-		return dbq.WorkItem{}, fmt.Errorf("workflow: lock project: %w", err)
+		return items.Row{}, fmt.Errorf("workflow: lock project: %w", err)
 	}
-	row, err := q.LockItem(ctx, itemID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return dbq.WorkItem{}, ErrNotFound
+	row, err := items.LockLean(ctx, q, itemID)
+	if errors.Is(err, items.ErrNotFound) {
+		return items.Row{}, ErrNotFound
 	}
 	if err != nil {
-		return dbq.WorkItem{}, fmt.Errorf("workflow: lock item: %w", err)
+		return items.Row{}, fmt.Errorf("workflow: lock item: %w", err)
 	}
 	return row, nil
 }
 
 // reorder moves the item within its current column.
-func (s *Service) reorder(ctx context.Context, tx pgx.Tx, cur dbq.WorkItem, in MoveInput) (items.DTO, error) {
+func (s *Service) reorder(ctx context.Context, tx pgx.Tx, cur items.Row, in MoveInput) (items.DTO, error) {
 	q := dbq.New(tx)
 	if in.SortKey == "" || in.SortKey == cur.SortKey {
 		return items.Load(ctx, q, cur.ID)
@@ -203,7 +203,7 @@ func (s *Service) reorder(ctx context.Context, tx pgx.Tx, cur dbq.WorkItem, in M
 }
 
 // transition changes the status according to p.
-func (s *Service) transition(ctx context.Context, tx pgx.Tx, cur dbq.WorkItem, from dbq.GetStatusRow, p plan, in MoveInput) (items.DTO, error) {
+func (s *Service) transition(ctx context.Context, tx pgx.Tx, cur items.Row, from dbq.GetStatusRow, p plan, in MoveInput) (items.DTO, error) {
 	q := dbq.New(tx)
 	sortKey := in.SortKey
 	if sortKey == "" {

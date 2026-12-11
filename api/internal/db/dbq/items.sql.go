@@ -73,20 +73,48 @@ func (q *Queries) DeleteItemLabels(ctx context.Context, arg DeleteItemLabelsPara
 }
 
 const getItem = `-- name: GetItem :one
-SELECT id, project_id, number, type, title, description, description_text, status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note, bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at, deleted_at, description_rev, create_mutation_id FROM work_items WHERE id = $1 AND deleted_at IS NULL
+SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
+       status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at
+FROM work_items WHERE id = $1 AND deleted_at IS NULL
 `
 
-func (q *Queries) GetItem(ctx context.Context, id uuid.UUID) (WorkItem, error) {
+type GetItemRow struct {
+	ID             uuid.UUID          `json:"id"`
+	ProjectID      uuid.UUID          `json:"project_id"`
+	Number         int32              `json:"number"`
+	Type           string             `json:"type"`
+	Title          string             `json:"title"`
+	HasDescription bool               `json:"has_description"`
+	DescriptionRev int32              `json:"description_rev"`
+	StatusID       uuid.UUID          `json:"status_id"`
+	Priority       string             `json:"priority"`
+	SortKey        string             `json:"sort_key"`
+	DueDate        pgtype.Date        `json:"due_date"`
+	CreatedBy      uuid.UUID          `json:"created_by"`
+	RequesterName  *string            `json:"requester_name"`
+	RequesterEmail *string            `json:"requester_email"`
+	CompletionNote *string            `json:"completion_note"`
+	BugSeverity    *string            `json:"bug_severity"`
+	BugAppVersion  *string            `json:"bug_app_version"`
+	BugEnvironment *string            `json:"bug_environment"`
+	BugSteps       *string            `json:"bug_steps"`
+	Version        int64              `json:"version"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) GetItem(ctx context.Context, id uuid.UUID) (GetItemRow, error) {
 	row := q.db.QueryRow(ctx, getItem, id)
-	var i WorkItem
+	var i GetItemRow
 	err := row.Scan(
 		&i.ID,
 		&i.ProjectID,
 		&i.Number,
 		&i.Type,
 		&i.Title,
-		&i.Description,
-		&i.DescriptionText,
+		&i.HasDescription,
+		&i.DescriptionRev,
 		&i.StatusID,
 		&i.Priority,
 		&i.SortKey,
@@ -102,9 +130,6 @@ func (q *Queries) GetItem(ctx context.Context, id uuid.UUID) (WorkItem, error) {
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-		&i.DeletedAt,
-		&i.DescriptionRev,
-		&i.CreateMutationID,
 	)
 	return i, err
 }
@@ -531,26 +556,54 @@ func (q *Queries) ListLatestConfirmations(ctx context.Context, itemIds []uuid.UU
 }
 
 const listProjectItems = `-- name: ListProjectItems :many
-SELECT id, project_id, number, type, title, description, description_text, status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note, bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at, deleted_at, description_rev, create_mutation_id FROM work_items WHERE project_id = $1 AND deleted_at IS NULL ORDER BY sort_key, id
+SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
+       status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at
+FROM work_items WHERE project_id = $1 AND deleted_at IS NULL ORDER BY sort_key, id
 `
 
-func (q *Queries) ListProjectItems(ctx context.Context, projectID uuid.UUID) ([]WorkItem, error) {
+type ListProjectItemsRow struct {
+	ID             uuid.UUID          `json:"id"`
+	ProjectID      uuid.UUID          `json:"project_id"`
+	Number         int32              `json:"number"`
+	Type           string             `json:"type"`
+	Title          string             `json:"title"`
+	HasDescription bool               `json:"has_description"`
+	DescriptionRev int32              `json:"description_rev"`
+	StatusID       uuid.UUID          `json:"status_id"`
+	Priority       string             `json:"priority"`
+	SortKey        string             `json:"sort_key"`
+	DueDate        pgtype.Date        `json:"due_date"`
+	CreatedBy      uuid.UUID          `json:"created_by"`
+	RequesterName  *string            `json:"requester_name"`
+	RequesterEmail *string            `json:"requester_email"`
+	CompletionNote *string            `json:"completion_note"`
+	BugSeverity    *string            `json:"bug_severity"`
+	BugAppVersion  *string            `json:"bug_app_version"`
+	BugEnvironment *string            `json:"bug_environment"`
+	BugSteps       *string            `json:"bug_steps"`
+	Version        int64              `json:"version"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) ListProjectItems(ctx context.Context, projectID uuid.UUID) ([]ListProjectItemsRow, error) {
 	rows, err := q.db.Query(ctx, listProjectItems, projectID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []WorkItem
+	var items []ListProjectItemsRow
 	for rows.Next() {
-		var i WorkItem
+		var i ListProjectItemsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.ProjectID,
 			&i.Number,
 			&i.Type,
 			&i.Title,
-			&i.Description,
-			&i.DescriptionText,
+			&i.HasDescription,
+			&i.DescriptionRev,
 			&i.StatusID,
 			&i.Priority,
 			&i.SortKey,
@@ -566,9 +619,6 @@ func (q *Queries) ListProjectItems(ctx context.Context, projectID uuid.UUID) ([]
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
-			&i.DeletedAt,
-			&i.DescriptionRev,
-			&i.CreateMutationID,
 		); err != nil {
 			return nil, err
 		}
@@ -581,12 +631,43 @@ func (q *Queries) ListProjectItems(ctx context.Context, projectID uuid.UUID) ([]
 }
 
 const lockItem = `-- name: LockItem :one
-SELECT id, project_id, number, type, title, description, description_text, status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note, bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at, deleted_at, description_rev, create_mutation_id FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE
+SELECT id, project_id, number, type, title, description, description_text, description_rev,
+       status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at
+FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE
 `
 
-func (q *Queries) LockItem(ctx context.Context, id uuid.UUID) (WorkItem, error) {
+type LockItemRow struct {
+	ID              uuid.UUID          `json:"id"`
+	ProjectID       uuid.UUID          `json:"project_id"`
+	Number          int32              `json:"number"`
+	Type            string             `json:"type"`
+	Title           string             `json:"title"`
+	Description     []byte             `json:"description"`
+	DescriptionText string             `json:"description_text"`
+	DescriptionRev  int32              `json:"description_rev"`
+	StatusID        uuid.UUID          `json:"status_id"`
+	Priority        string             `json:"priority"`
+	SortKey         string             `json:"sort_key"`
+	DueDate         pgtype.Date        `json:"due_date"`
+	CreatedBy       uuid.UUID          `json:"created_by"`
+	RequesterName   *string            `json:"requester_name"`
+	RequesterEmail  *string            `json:"requester_email"`
+	CompletionNote  *string            `json:"completion_note"`
+	BugSeverity     *string            `json:"bug_severity"`
+	BugAppVersion   *string            `json:"bug_app_version"`
+	BugEnvironment  *string            `json:"bug_environment"`
+	BugSteps        *string            `json:"bug_steps"`
+	Version         int64              `json:"version"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
+// Full row including the description doc; only applyPatch needs it. Explicit
+// column list: never SELECT * from work_items (generated/search columns).
+func (q *Queries) LockItem(ctx context.Context, id uuid.UUID) (LockItemRow, error) {
 	row := q.db.QueryRow(ctx, lockItem, id)
-	var i WorkItem
+	var i LockItemRow
 	err := row.Scan(
 		&i.ID,
 		&i.ProjectID,
@@ -595,6 +676,7 @@ func (q *Queries) LockItem(ctx context.Context, id uuid.UUID) (WorkItem, error) 
 		&i.Title,
 		&i.Description,
 		&i.DescriptionText,
+		&i.DescriptionRev,
 		&i.StatusID,
 		&i.Priority,
 		&i.SortKey,
@@ -610,9 +692,69 @@ func (q *Queries) LockItem(ctx context.Context, id uuid.UUID) (WorkItem, error) 
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-		&i.DeletedAt,
+	)
+	return i, err
+}
+
+const lockItemLean = `-- name: LockItemLean :one
+SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
+       status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at
+FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE
+`
+
+type LockItemLeanRow struct {
+	ID             uuid.UUID          `json:"id"`
+	ProjectID      uuid.UUID          `json:"project_id"`
+	Number         int32              `json:"number"`
+	Type           string             `json:"type"`
+	Title          string             `json:"title"`
+	HasDescription bool               `json:"has_description"`
+	DescriptionRev int32              `json:"description_rev"`
+	StatusID       uuid.UUID          `json:"status_id"`
+	Priority       string             `json:"priority"`
+	SortKey        string             `json:"sort_key"`
+	DueDate        pgtype.Date        `json:"due_date"`
+	CreatedBy      uuid.UUID          `json:"created_by"`
+	RequesterName  *string            `json:"requester_name"`
+	RequesterEmail *string            `json:"requester_email"`
+	CompletionNote *string            `json:"completion_note"`
+	BugSeverity    *string            `json:"bug_severity"`
+	BugAppVersion  *string            `json:"bug_app_version"`
+	BugEnvironment *string            `json:"bug_environment"`
+	BugSteps       *string            `json:"bug_steps"`
+	Version        int64              `json:"version"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
+// Lean row (no description doc), the lock the workflow and requester paths take.
+func (q *Queries) LockItemLean(ctx context.Context, id uuid.UUID) (LockItemLeanRow, error) {
+	row := q.db.QueryRow(ctx, lockItemLean, id)
+	var i LockItemLeanRow
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Number,
+		&i.Type,
+		&i.Title,
+		&i.HasDescription,
 		&i.DescriptionRev,
-		&i.CreateMutationID,
+		&i.StatusID,
+		&i.Priority,
+		&i.SortKey,
+		&i.DueDate,
+		&i.CreatedBy,
+		&i.RequesterName,
+		&i.RequesterEmail,
+		&i.CompletionNote,
+		&i.BugSeverity,
+		&i.BugAppVersion,
+		&i.BugEnvironment,
+		&i.BugSteps,
+		&i.Version,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }

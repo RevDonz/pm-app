@@ -125,7 +125,7 @@ func Load(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) (DTO, error) {
 	if err != nil {
 		return DTO{}, fmt.Errorf("items: load project key: %w", err)
 	}
-	out, err := assemble(ctx, q, key, []dbq.WorkItem{row})
+	out, err := assemble(ctx, q, key, []Row{rowFromGet(row)})
 	if err != nil {
 		return DTO{}, err
 	}
@@ -174,7 +174,11 @@ func LoadProject(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([]DT
 	if err != nil {
 		return nil, fmt.Errorf("items: load project key: %w", err)
 	}
-	return assemble(ctx, q, key, rows)
+	lean := make([]Row, len(rows))
+	for i, r := range rows {
+		lean[i] = rowFromList(r)
+	}
+	return assemble(ctx, q, key, lean)
 }
 
 // LoadProjectAny is LoadProject typed for projects.ItemLoader (the snapshot).
@@ -190,7 +194,7 @@ func LoadProjectAny(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([
 	return out, nil
 }
 
-func assemble(ctx context.Context, q *dbq.Queries, key string, rows []dbq.WorkItem) ([]DTO, error) {
+func assemble(ctx context.Context, q *dbq.Queries, key string, rows []Row) ([]DTO, error) {
 	ids := make([]uuid.UUID, len(rows))
 	for i, r := range rows {
 		ids[i] = r.ID
@@ -234,7 +238,7 @@ func assemble(ctx context.Context, q *dbq.Queries, key string, rows []dbq.WorkIt
 	for i, r := range rows {
 		d := DTO{
 			ID: r.ID, ProjectID: r.ProjectID, Number: r.Number, Key: fmt.Sprintf("%s-%d", key, r.Number),
-			Type: r.Type, Title: r.Title, HasDescription: r.DescriptionText != "", DescriptionRev: r.DescriptionRev,
+			Type: r.Type, Title: r.Title, HasDescription: r.HasDescription, DescriptionRev: r.DescriptionRev,
 			StatusID: r.StatusID, Priority: r.Priority, SortKey: r.SortKey,
 			AssigneeIDs: orEmpty(assignees[r.ID]), LabelIDs: orEmpty(labels[r.ID]), CreatedBy: r.CreatedBy,
 			Version: r.Version, CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time,

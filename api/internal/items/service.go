@@ -261,7 +261,7 @@ func strOr(p *string) string {
 // applyPatch applies req to the locked row cur. The tx must have started with
 // RequireWrite and cur must come from LockItem. It returns the current DTO
 // unchanged (no version bump, no event) when nothing differs.
-func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur dbq.WorkItem, req patchReq, cmid string) (DTO, error) {
+func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur dbq.LockItemRow, req patchReq, cmid string) (DTO, error) {
 	q := dbq.New(tx)
 	// The description write gate runs before any other work: nothing is
 	// written and no event is emitted when it refuses.

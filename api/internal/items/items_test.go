@@ -1484,3 +1484,130 @@ func TestRequesterNameWithoutEmailIsStored(t *testing.T) {
 	require.Equal(t, 200, rec.Code)
 	assert.Nil(t, d.Requester)
 }
+
+// jsonType names the JSON type of a raw value.
+func jsonType(raw json.RawMessage) string {
+	var v any
+	_ = json.Unmarshal(raw, &v)
+	switch v.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "bool"
+	case float64:
+		return "number"
+	case string:
+		return "string"
+	case []any:
+		return "array"
+	}
+	return "object"
+}
+
+// itemKeyTypes is the contract of the lean item DTO: key -> JSON type. Later
+// tasks that add a DTO key extend this map (ruling F2; replaces the byte-exact
+// golden used while the lean-row refactor landed).
+var itemKeyTypes = map[string]string{
+	"id": "string", "project_id": "string", "number": "number", "key": "string", "type": "string",
+	"title": "string", "has_description": "bool", "description_rev": "number", "status_id": "string",
+	"priority": "string", "sort_key": "string", "due_date": "null", "assignee_ids": "array",
+	"label_ids": "array", "created_by": "string", "requester": "null", "bug": "null", "version": "number",
+	"created_at": "string", "updated_at": "string",
+}
+
+func requireKeyTypes(t *testing.T, raw json.RawMessage, want map[string]string, ctx string) {
+	t.Helper()
+	got := map[string]string{}
+	for k, v := range keysOf(t, raw) {
+		got[k] = jsonType(v)
+	}
+	assert.Equal(t, want, got, ctx)
+}
+
+func with(m map[string]string, kv ...string) map[string]string {
+	out := map[string]string{}
+	for k, v := range m {
+		out[k] = v
+	}
+	for i := 0; i+1 < len(kv); i += 2 {
+		out[kv[i]] = kv[i+1]
+	}
+	return out
+}
+
+// TestSnapshotItemKeySet pins the key set and JSON types of the snapshot items
+// and of GET /api/items/{id} for a plain, a bug and a requester item.
+func TestSnapshotItemKeySet(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	bob := e.user("b@x.test", "Bob", "member")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	ctx := context.Background()
+	exec := func(q string, args ...any) {
+		e.t.Helper()
+		_, err := e.pool.Exec(ctx, q, args...)
+		require.NoError(e.t, err)
+	}
+
+	plain := e.mustCreate(c, p, `{"title":"Biasa"}`)
+	bug := e.mustCreate(c, p, `{"title":"Bug lengkap","type":"bug","priority":"high"}`)
+	req := e.mustCreate(c, p, `{"title":"Dari peminta"}`)
+	e.setDescription(plain.ID, "Ada isinya")
+
+	exec(`UPDATE work_items SET bug_severity='major', bug_app_version='1.2.3', bug_environment='production',
+	      bug_steps='langkah 1', due_date='2026-12-24' WHERE id=$1`, bug.ID)
+	exec(`UPDATE work_items SET requester_name='Sari', requester_email='sari@x.test', completion_note='catatan' WHERE id=$1`, req.ID)
+	exec(`INSERT INTO confirmations (id, item_id, round, status, note, expires_at)
+	      VALUES ($1, $2, 1, 'pending', 'mohon cek', '2027-01-01T00:00:00Z')`, uuid.New(), req.ID)
+	exec(`INSERT INTO email_outbox (id, kind, to_email, dedupe_key, subject, html, text, status, item_id, sent_at)
+	      VALUES ($1, 'awaiting_confirmation', 'sari@x.test', 'k1', 's', 'h', 't', 'sent', $2, now())`, uuid.New(), req.ID)
+	exec(`INSERT INTO work_item_assignees (item_id, user_id) VALUES ($1, $2)`, bug.ID, bob)
+
+	rec := e.do("POST", "/api/projects/"+p.ID.String()+"/labels", `{"name":"x","color":"#aabbcc"}`, c)
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	var lab struct{ ID uuid.UUID }
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &lab))
+	exec(`INSERT INTO work_item_labels (item_id, label_id) VALUES ($1, $2)`, bug.ID, lab.ID)
+
+	snap := e.do("GET", "/api/projects/"+p.ID.String()+"/snapshot", "", c)
+	require.Equal(t, 200, snap.Code)
+	var sn struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(snap.Body.Bytes(), &sn))
+	require.Len(t, sn.Items, 3)
+
+	bugKeys := with(itemKeyTypes, "bug", "object", "due_date", "string", "assignee_ids", "array")
+	reqKeys := with(itemKeyTypes, "requester", "object")
+	plainKeys := itemKeyTypes
+	want := map[uuid.UUID]map[string]string{plain.ID: plainKeys, bug.ID: bugKeys, req.ID: reqKeys}
+	for _, raw := range sn.Items {
+		var id struct{ ID uuid.UUID }
+		require.NoError(t, json.Unmarshal(raw, &id))
+		requireKeyTypes(t, raw, want[id.ID], "snapshot "+id.ID.String())
+	}
+	for id, keys := range want {
+		r := e.do("GET", "/api/items/"+id.String(), "", c)
+		require.Equal(t, 200, r.Code)
+		var d struct {
+			Item json.RawMessage `json:"item"`
+		}
+		require.NoError(t, json.Unmarshal(r.Body.Bytes(), &d))
+		requireKeyTypes(t, d.Item, with(keys, "description", map[bool]string{true: "object", false: "null"}[id == plain.ID]), "detail "+id.String())
+	}
+
+	// Nested shapes: bug fields, requester with confirmation and last email.
+	for _, raw := range sn.Items {
+		m := keysOf(t, raw)
+		if rb := m["bug"]; jsonType(rb) == "object" {
+			requireKeyTypes(t, rb, map[string]string{"severity": "string", "app_version": "string", "environment": "string", "steps": "string"}, "bug")
+		}
+		if rq := m["requester"]; jsonType(rq) == "object" {
+			requireKeyTypes(t, rq, map[string]string{"name": "string", "email": "string", "confirmation": "object", "last_email": "object"}, "requester")
+			rm := keysOf(t, rq)
+			requireKeyTypes(t, rm["confirmation"], map[string]string{"id": "string", "round": "number", "status": "string", "expires_at": "string", "note": "string"}, "confirmation")
+			requireKeyTypes(t, rm["last_email"], map[string]string{"outbox_id": "string", "kind": "string", "status": "string", "updated_at": "string"}, "last_email")
+		}
+	}
+}

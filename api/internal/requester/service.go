@@ -197,7 +197,7 @@ func (s *Service) view(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) (V
 
 // locked is a link resolved and re-validated under the item lock.
 type locked struct {
-	item  dbq.WorkItem
+	item  items.Row
 	actor items.Actor
 	name  string
 	email string

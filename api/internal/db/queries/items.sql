@@ -3,13 +3,31 @@
 SELECT project_id FROM work_items WHERE id = $1 AND deleted_at IS NULL;
 
 -- name: LockItem :one
-SELECT * FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
+-- Full row including the description doc; only applyPatch needs it. Explicit
+-- column list: never SELECT * from work_items (generated/search columns).
+SELECT id, project_id, number, type, title, description, description_text, description_rev,
+       status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at
+FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
+
+-- name: LockItemLean :one
+-- Lean row (no description doc), the lock the workflow and requester paths take.
+SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
+       status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at
+FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
 
 -- name: GetItem :one
-SELECT * FROM work_items WHERE id = $1 AND deleted_at IS NULL;
+SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
+       status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at
+FROM work_items WHERE id = $1 AND deleted_at IS NULL;
 
 -- name: ListProjectItems :many
-SELECT * FROM work_items WHERE project_id = $1 AND deleted_at IS NULL ORDER BY sort_key, id;
+SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
+       status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at
+FROM work_items WHERE project_id = $1 AND deleted_at IS NULL ORDER BY sort_key, id;
 
 -- name: GetItemDescription :one
 SELECT description FROM work_items WHERE id = $1;
