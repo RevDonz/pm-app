@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -35,6 +36,7 @@ type InsertInput struct {
 	RequesterEmail   string
 	SortKey          string
 	CreatedBy        uuid.UUID
+	Intake           bool   // an intake request (spec §5.5): pending, in the first backlog (else unstarted) status; StatusID must be nil
 	Imported         bool   // activity "imported", and no activity.created event
 	SkipEvent        bool   // do not emit item.created
 	ClientMutationID string // echoed in item.created
@@ -43,8 +45,9 @@ type InsertInput struct {
 // Insert creates an item. The caller's tx must have started with
 // projects.RequireWrite (the project row lock serialises number allocation and
 // sort keys). It allocates the number, applies defaults, records the initial
-// status in item_status_history, adds the creator and assignees as followers,
-// logs activity and emits item.created. Input values are assumed validated by
+// status in item_status_history (source create, or import), adds the creator
+// and assignees as followers, logs activity and emits item.created, or
+// intake.created for an Intake request. Input values are assumed validated by
 // the caller, except that the requester email is normalized and a default
 // status, priority, type and sort key are filled in.
 func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
@@ -60,6 +63,19 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 		in.Priority = "none"
 	}
 	statusID := in.StatusID
+	var intakeState *string
+	if in.Intake {
+		if statusID != nil {
+			return DTO{}, errors.New("items: an intake request takes no status_id")
+		}
+		st, err := intakeStatus(ctx, q, in.ProjectID)
+		if err != nil {
+			return DTO{}, err
+		}
+		statusID = &st
+		pending := IntakePending
+		intakeState = &pending
+	}
 	if statusID == nil {
 		st, err := projects.StatusByCategory(ctx, q, in.ProjectID, "unstarted")
 		if err != nil {
@@ -114,7 +130,7 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 		ID: id, ProjectID: in.ProjectID, Number: int32(num.ItemSeq), Type: in.Type, Title: in.Title,
 		Description: desc, DescriptionText: descText, StatusID: *statusID, Priority: in.Priority, SortKey: sortKey,
 		DueDate: dateOf(in.DueDate), CreatedBy: in.CreatedBy, RequesterName: name, RequesterEmail: emailPtr,
-		CreateMutationID: createMutationID,
+		CreateMutationID: createMutationID, IntakeState: intakeState,
 	}); err != nil {
 		return DTO{}, fmt.Errorf("items: insert: %w", err)
 	}
@@ -173,6 +189,19 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 		return DTO{}, err
 	}
 	return item, nil
+}
+
+// intakeStatus is where a new intake request waits: the first backlog
+// status of the project, else the first unstarted one.
+func intakeStatus(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) (uuid.UUID, error) {
+	st, err := projects.StatusByCategory(ctx, q, projectID, "backlog")
+	if errors.Is(err, pgx.ErrNoRows) {
+		st, err = projects.StatusByCategory(ctx, q, projectID, "unstarted")
+	}
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("items: intake status: %w", err)
+	}
+	return st.ID, nil
 }
 
 func errInvalidDescription() *httpx.Error {
@@ -263,7 +292,8 @@ func strOr(p *string) string {
 func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur dbq.LockItemRow, req patchReq, cmid string) (DTO, error) {
 	q := dbq.New(tx)
 	// An archived item is read-only for members (PATCH is always a member).
-	if e := gateArchivedAt(cur.ArchivedAt); e != nil {
+	// An intake request is editable (spec §5.5): its PATCH is intake.updated.
+	if e := GateArchived(lockedRow(cur)); e != nil {
 		return DTO{}, e
 	}
 	// The description write gate runs before any other work: nothing is

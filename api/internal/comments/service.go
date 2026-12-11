@@ -158,9 +158,9 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, user auth.User, itemID 
 		return Comment{}, err
 	}
 	// Archived items are read-only for members (requester comments are not
-	// gated: InsertRequesterComment).
-	if item.ArchivedAt != nil {
-		return Comment{}, items.ErrItemArchived()
+	// gated: InsertRequesterComment). Intake requests take comments.
+	if e := items.GateArchived(item); e != nil {
+		return Comment{}, e
 	}
 	if toRequester && !item.Requester.HasEmail() {
 		return Comment{}, errRequesterRequired
@@ -265,18 +265,8 @@ func (s *Service) Edit(ctx context.Context, tx pgx.Tx, user auth.User, projectID
 		return Comment{}, e
 	}
 	q := dbq.New(tx)
-	// The comment of an archived item is read-only too. A plain read is
-	// enough: the caller holds the project lock, which every archive writer
-	// takes first.
-	it, err := q.GetItem(ctx, cur.ItemID)
-	if errors.Is(err, pgx.ErrNoRows) { // cannot happen: LockComment joined the live item
-		return Comment{}, commentNotFound()
-	}
-	if err != nil {
-		return Comment{}, fmt.Errorf("comments: item: %w", err)
-	}
-	if it.ArchivedAt.Valid {
-		return Comment{}, items.ErrItemArchived()
+	if err := gateItemOf(ctx, q, cur); err != nil {
+		return Comment{}, err
 	}
 	row, err := q.UpdateCommentBody(ctx, dbq.UpdateCommentBodyParams{ID: cur.ID, Body: body, BodyText: text})
 	if err != nil {
@@ -314,8 +304,31 @@ func (s *Service) Edit(ctx context.Context, tx pgx.Tx, user auth.User, projectID
 	return c, err
 }
 
-// Delete soft-deletes a locked comment and emits comment.deleted.
+// gateItemOf refuses a member edit or delete of a comment of an archived
+// item (409 item_archived: read-only is read-only, Ruling F21a). A plain read
+// of the item is enough: the caller holds the project lock, which every
+// archive writer takes first.
+func gateItemOf(ctx context.Context, q *dbq.Queries, cur dbq.LockCommentRow) error {
+	it, err := items.GetRow(ctx, q, cur.ItemID)
+	if errors.Is(err, items.ErrNotFound) { // cannot happen: LockComment joined the live item
+		return commentNotFound()
+	}
+	if err != nil {
+		return fmt.Errorf("comments: item: %w", err)
+	}
+	if e := items.GateArchived(it); e != nil {
+		return e
+	}
+	return nil
+}
+
+// Delete soft-deletes a locked comment and emits comment.deleted. The tx
+// holds the project lock (RequireWrite). A comment of an archived item is
+// 409 item_archived.
 func (s *Service) Delete(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID, cur dbq.LockCommentRow, cmid string) error {
+	if err := gateItemOf(ctx, dbq.New(tx), cur); err != nil {
+		return err
+	}
 	ver, err := dbq.New(tx).SoftDeleteComment(ctx, cur.ID)
 	if err != nil {
 		return fmt.Errorf("comments: delete: %w", err)

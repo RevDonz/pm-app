@@ -106,6 +106,9 @@ type createReq struct {
 	RequesterName  string      `json:"requester_name"`
 	RequesterEmail string      `json:"requester_email"`
 	SortKey        string      `json:"sort_key"`
+	// Intake creates a request in the intake queue instead of a board item
+	// (spec §5.5). It picks its own status: status_id with it is 422.
+	Intake bool `json:"intake"`
 }
 
 func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
@@ -125,8 +128,12 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, e)
 		return
 	}
+	if req.Intake && req.StatusID != nil {
+		httpx.WriteError(w, unprocessable("invalid_status", "Status tidak valid"))
+		return
+	}
 	in := InsertInput{ProjectID: pid, CreatedBy: user.ID, StatusID: req.StatusID, SortKey: req.SortKey, ClientMutationID: cmid,
-		Type: req.Type, Priority: req.Priority}
+		Type: req.Type, Priority: req.Priority, Intake: req.Intake}
 	if in.Title, e = normalizeTitle(req.Title); e != nil {
 		httpx.WriteError(w, e)
 		return
@@ -249,6 +256,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
+		// item.created, or intake.created for an intake request.
 		if err := EmitItemChange(ctx, tx, nil, item, &user.ID, cmid); err != nil {
 			return err
 		}

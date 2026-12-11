@@ -505,3 +505,87 @@ func TestArchiveClosedBulkThreshold(t *testing.T) {
 	}
 	assert.Empty(t, e.snapshotIDs())
 }
+
+// Ruling F21a: a comment of an archived item cannot be deleted either
+// (archived items are read-only for members).
+func TestArchivedCommentDeleteIsGated(t *testing.T) {
+	e := newEnv(t, "BIL")
+	d := e.done("Arsip")
+	rec := e.do("POST", "/api/items/"+d.ID.String()+"/comments", commentBody, e.c)
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	var cm struct{ ID uuid.UUID }
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &cm))
+	e.mustAction(d.ID, "archive")
+	n := len(e.events())
+
+	rec = e.do("DELETE", "/api/comments/"+cm.ID.String(), "", e.c)
+	require.Equal(t, 409, rec.Code, rec.Body.String())
+	assert.Equal(t, apiErr{"item_archived", msgArchived}, errOf(t, rec))
+	assert.Len(t, e.events(), n)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM comments WHERE id=$1 AND deleted_at IS NULL`, cm.ID))
+
+	// Restored, the comment can be deleted again.
+	e.mustAction(d.ID, "unarchive")
+	rec = e.do("DELETE", "/api/comments/"+cm.ID.String(), "", e.c)
+	require.Equal(t, 204, rec.Code, rec.Body.String())
+}
+
+// Ruling F21b: resending a failed requester email stays allowed on an
+// archived item (it re-queues an existing email; no member-editable field
+// changes). The version bump of an archived item emits nothing.
+func TestArchivedRequesterResendStaysAllowed(t *testing.T) {
+	e := newEnv(t, "BIL")
+	b, _ := json.Marshal(map[string]string{"title": "Batal", "requester_email": "sari@kantor.id"})
+	d := e.createIn(e.p, string(b))
+	require.Equal(t, 200, e.move(d.ID, e.status("cancelled"), nil).Code)
+	var outbox uuid.UUID
+	require.NoError(t, e.pool.QueryRow(context.Background(),
+		`SELECT id FROM email_outbox WHERE item_id=$1 AND kind='cancelled'`, d.ID).Scan(&outbox))
+	e.exec(`UPDATE email_outbox SET status='failed', attempts=8, last_error='x' WHERE id=$1`, outbox)
+	arch := e.mustAction(d.ID, "archive")
+	n := len(e.events())
+
+	rec := e.do("POST", "/api/items/"+d.ID.String()+"/requester/resend", "", e.c)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE id=$1 AND status='queued'`, outbox))
+	got := e.load(d.ID)
+	assert.Equal(t, arch.Version+1, got.Version)
+	assert.NotNil(t, got.ArchivedAt, "still archived")
+	assert.Empty(t, itemEvents(e.events()[n:], d.ID), "archived → archived emits nothing")
+}
+
+// Ruling F21d: the archive gate precedes the description write gate, so an
+// old bundle editing an archived item's description learns why.
+func TestPatchDescriptionOnArchivedIsItemArchived(t *testing.T) {
+	e := newEnv(t, "BIL")
+	d := e.done("Arsip")
+	arch := e.mustAction(d.ID, "archive")
+	for name, body := range map[string]string{
+		"without rev": `{"description":{"type":"doc","content":[]}}`,
+		"with rev":    `{"description":{"type":"doc","content":[]},"expected_description_rev":0}`,
+	} {
+		rec := e.do("PATCH", "/api/items/"+d.ID.String(), body, e.c)
+		require.Equal(t, 409, rec.Code, name+": "+rec.Body.String())
+		assert.Equal(t, apiErr{"item_archived", msgArchived}, errOf(t, rec), name)
+	}
+	assert.Equal(t, arch.Version, e.load(d.ID).Version)
+}
+
+// Ruling F21d: a public project's archive is readable by any user, member of
+// the project or not (the positive pair of TestArchiveHiddenProject404).
+func TestPublicArchiveListForNonMember(t *testing.T) {
+	e := newEnv(t, "BIL")
+	d := e.done("Arsip publik")
+	e.mustAction(d.ID, "archive")
+	e.user("m@x.test", "Mira", "member")
+	mc := e.login("m@x.test")
+	require.Equal(t, 0, e.count(`SELECT count(*) FROM project_members pm JOIN users u ON u.id = pm.user_id
+		WHERE pm.project_id=$1 AND u.email='m@x.test'`, e.p.ID), "Mira is not a member of the project")
+
+	rec := e.do("GET", "/api/projects/"+e.p.ID.String()+"/archived", "", mc)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var pg struct{ Items []struct{ ID uuid.UUID } }
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &pg))
+	require.Len(t, pg.Items, 1)
+	assert.Equal(t, d.ID, pg.Items[0].ID)
+}

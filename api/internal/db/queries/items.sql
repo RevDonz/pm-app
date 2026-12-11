@@ -5,11 +5,12 @@ SELECT project_id FROM work_items WHERE id = $1 AND deleted_at IS NULL;
 -- name: LockItem :one
 -- Full row including the description doc; only applyPatch needs it. Explicit
 -- column list: never SELECT * from work_items (generated/search columns).
--- archived_at: applyPatch refuses archived items (items.GateArchived).
+-- archived_at: applyPatch refuses archived items (items.GateArchived);
+-- intake_state: the gate helpers read the same form as on items.Row.
 SELECT id, project_id, number, type, title, description, description_text, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
-       archived_at
+       archived_at, intake_state
 FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
 
 -- name: LockItemLean :one
@@ -17,24 +18,29 @@ FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
-       archived_at, unarchived_at
+       archived_at, unarchived_at, intake_state, intake_snoozed_until
 FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
 
 -- name: GetItem :one
--- Archived items included (panel, archive page); deleted ones are not.
+-- Archived and intake items included (panel, archive page, intake); deleted
+-- ones are not.
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
-       archived_at, unarchived_at
+       archived_at, unarchived_at, intake_state, intake_snoozed_until
 FROM work_items WHERE id = $1 AND deleted_at IS NULL;
 
 -- name: ListProjectItems :many
--- The board: items not deleted and not archived (spec §5.0.3).
+-- The board. "On the board" (spec §5.0.3) is defined once, here, and used
+-- verbatim below and by the partial index work_items_live_idx (0017):
+-- ON_BOARD: deleted_at IS NULL AND archived_at IS NULL AND (intake_state IS NULL OR intake_state = 'accepted')
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
-       archived_at, unarchived_at
-FROM work_items WHERE project_id = $1 AND deleted_at IS NULL AND archived_at IS NULL ORDER BY sort_key, id;
+       archived_at, unarchived_at, intake_state, intake_snoozed_until
+FROM work_items
+WHERE project_id = $1 AND deleted_at IS NULL AND archived_at IS NULL AND (intake_state IS NULL OR intake_state = 'accepted')
+ORDER BY sort_key, id;
 
 -- name: GetItemDescription :one
 SELECT description FROM work_items WHERE id = $1;
@@ -49,10 +55,12 @@ UPDATE projects SET item_seq = item_seq + 1 WHERE id = $1 RETURNING item_seq, ke
 SELECT COALESCE(max(sort_key), '')::text AS sort_key FROM work_items WHERE project_id = $1 AND deleted_at IS NULL;
 
 -- name: InsertItem :exec
+-- intake_state is NULL for a board item, 'pending' for an intake request.
 INSERT INTO work_items (id, project_id, number, type, title, description, description_text, status_id,
                         priority, sort_key, due_date, created_by, requester_name, requester_email,
-                        create_mutation_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, sqlc.narg(create_mutation_id));
+                        create_mutation_id, intake_state)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, sqlc.narg(create_mutation_id),
+        sqlc.narg(intake_state));
 
 -- name: GetItemByCreateMutationID :one
 -- Deleted rows included: the caller answers 404 for them. Needs the project lock.

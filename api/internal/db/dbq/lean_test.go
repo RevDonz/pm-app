@@ -1,6 +1,7 @@
 package dbq
 
 import (
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -14,9 +15,10 @@ import (
 func TestLeanItemQueriesHaveNoDescription(t *testing.T) {
 	token := regexp.MustCompile(`[A-Za-z0-9_]+`)
 	for name, q := range map[string]string{
-		"listProjectItems": listProjectItems,
-		"getItem":          getItem,
-		"lockItemLean":     lockItemLean,
+		"listProjectItems":  listProjectItems,
+		"getItem":           getItem,
+		"lockItemLean":      lockItemLean,
+		"listProjectIntake": listProjectIntake,
 	} {
 		t.Run(name, func(t *testing.T) {
 			sel := strings.ReplaceAll(q, "(description_text <> '')", "")
@@ -31,4 +33,23 @@ func TestLeanItemQueriesHaveNoDescription(t *testing.T) {
 			assert.Contains(t, list, "has_description", name)
 		})
 	}
+}
+
+// onBoard is the ON_BOARD expression of queries/items.sql (spec §5.0.3):
+// defined once there as a comment, used verbatim by ListProjectItems and by
+// the partial index work_items_live_idx (0017).
+const onBoard = "deleted_at IS NULL AND archived_at IS NULL AND (intake_state IS NULL OR intake_state = 'accepted')"
+
+func TestListProjectItemsUsesOnBoardExpression(t *testing.T) {
+	assert.Contains(t, listProjectItems, onBoard)
+	src, err := os.ReadFile("../queries/items.sql")
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(string(src), "-- ON_BOARD: "+onBoard+"\n"), "items.sql defines ON_BOARD once")
+	assert.Equal(t, 1, strings.Count(string(src), "-- ON_BOARD:"))
+	mig, err := os.ReadFile("../migrations/0017_intake.up.sql")
+	require.NoError(t, err)
+	assert.Contains(t, strings.Join(strings.Fields(string(mig)), " "), "WHERE "+onBoard+";", "work_items_live_idx uses the same predicate")
+	// The intake list is the other side of the same line.
+	assert.Contains(t, listProjectIntake, "intake_state IN ('pending', 'snoozed')")
+	assert.NotContains(t, listProjectIntake, "accepted")
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -96,6 +97,69 @@ func TestPlaceOfAndRemoved(t *testing.T) {
 	c, err := json.Marshal(arch)
 	require.NoError(t, err)
 	assert.Contains(t, string(c), `"archived_at":`)
+}
+
+func strp(s string) *string { return &s }
+
+// Pending, snoozed and declined requests are in intake; an accepted one is
+// back on the board; deleted still wins (an intake delete is intake.deleted
+// through RouteEvent's intake row).
+func TestPlaceOfIntake(t *testing.T) {
+	d := items.DTO{ID: uuid.New(), Title: "x", Version: 1}
+	for state, want := range map[string]items.Place{
+		"pending": items.PlaceIntake, "snoozed": items.PlaceIntake, "declined": items.PlaceIntake,
+		"accepted": items.PlaceBoard,
+	} {
+		in := d
+		in.IntakeState = strp(state)
+		assert.Equal(t, want, items.PlaceOf(in), state)
+		assert.Equal(t, items.PlaceDeleted, items.PlaceOf(items.Removed(in)), state)
+		b, err := json.Marshal(in)
+		require.NoError(t, err)
+		assert.Contains(t, string(b), `"intake_state":"`+state+`"`)
+	}
+	// Both intake keys are omitted when null (board items keep their key set).
+	b, err := json.Marshal(d)
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), "intake_state")
+	assert.NotContains(t, string(b), "intake_snoozed_until")
+}
+
+// The gate helpers read every form of an item the same way.
+func TestGateHelpers(t *testing.T) {
+	at := time.Now()
+	type form struct {
+		name     string
+		archived bool
+		intake   *string
+	}
+	for _, f := range []form{
+		{"plain", false, nil}, {"archived", true, nil}, {"pending", false, strp("pending")},
+		{"snoozed", false, strp("snoozed")}, {"declined", false, strp("declined")}, {"accepted", false, strp("accepted")},
+	} {
+		d := items.DTO{ID: uuid.New(), IntakeState: f.intake}
+		r := items.Row{ID: d.ID, IntakeState: f.intake}
+		if f.archived {
+			d.ArchivedAt = &at
+			r.ArchivedAt = pgtype.Timestamptz{Time: at, Valid: true}
+		}
+		inIntake := f.intake != nil && *f.intake != "accepted"
+		for _, g := range []items.Gated{d, r} {
+			ea, ei := items.GateArchived(g), items.GateIntake(g)
+			assert.Equal(t, f.archived, ea != nil, f.name)
+			assert.Equal(t, inIntake, ei != nil, f.name)
+			if ea != nil {
+				assert.Equal(t, "item_archived", ea.Code)
+				assert.Equal(t, 409, ea.Status)
+			}
+			if ei != nil {
+				assert.Equal(t, *items.ErrItemInIntake(), *ei)
+				assert.Equal(t, 409, ei.Status)
+				assert.Equal(t, "item_in_intake", ei.Code)
+				assert.Equal(t, "Terima task ini dulu dari Intake.", ei.Message)
+			}
+		}
+	}
 }
 
 // withItem creates a project with one item and passes it to fn, which runs in a tx that

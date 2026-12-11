@@ -17,6 +17,7 @@ import (
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
 	"pmapp/internal/importer/trello"
+	"pmapp/internal/intake"
 	"pmapp/internal/items"
 	"pmapp/internal/mail"
 	"pmapp/internal/members"
@@ -61,7 +62,7 @@ func New(deps Deps) http.Handler {
 	}
 	membersH := members.NewHandlers(deps.Pool, sessions, renderer, deps.Disconnector, deps.BaseURL, deps.TrustedProxies)
 	projectsH := projects.NewHandlers(deps.Pool, sessions, deps.Dispatcher, deps.Broadcaster).
-		WithLoaders(projects.Loaders{Items: items.LoadProjectAny})
+		WithLoaders(projects.Loaders{Items: items.LoadProjectAny, Intake: items.LoadProjectIntakeAny})
 	notifySvc := deps.Notify
 	if notifySvc == nil {
 		var pub notify.UserPublisher // stays a nil interface without a hub
@@ -89,6 +90,7 @@ func New(deps Deps) http.Handler {
 	notifyH := notify.NewHandlers(deps.Pool, sessions)
 	archiveH := archive.NewHandlers(deps.Pool, sessions, deps.Dispatcher)
 	workflowH := workflow.NewHandlers(deps.Pool, sessions, wf)
+	intakeH := intake.NewHandlers(deps.Pool, sessions, wf, deps.Dispatcher)
 	requesterH := requester.NewHandlers(deps.Pool, requester.NewService(wf, notifySvc, renderer.AppName()), deps.Dispatcher, deps.TrustedProxies)
 	if deps.Hub != nil {
 		// Outside /api: the handler checks Origin itself, before the upgrade.
@@ -110,6 +112,7 @@ func New(deps Deps) http.Handler {
 		commentsH.Mount(r)
 		notifyH.Mount(r)
 		archiveH.Mount(r)
+		intakeH.Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		requesterH.Mount(r) // public: no session
 	})

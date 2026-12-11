@@ -60,9 +60,9 @@ func label(actor items.Actor) string {
 // emitted with the new version. items.ErrNotFound when the item is missing
 // or deleted.
 //
-// Gates added with their columns: intake items (T5, Ruling B1: 409
-// item_in_intake) and parents with open sub-tasks (T9, Ruling B3: 409
-// has_open_subtasks) belong in checkArchivable.
+// An intake request (pending, snoozed or declined) is never archivable: 409
+// item_in_intake (Ruling B1), whoever the actor. Parents with open sub-tasks
+// (T9, Ruling B3: 409 has_open_subtasks) belong in checkArchivable too.
 func ArchiveItem(ctx context.Context, tx pgx.Tx, actor items.Actor, itemID uuid.UUID, cmid string) (int64, error) {
 	q := dbq.New(tx)
 	cur, err := items.LockLean(ctx, q, itemID)
@@ -97,8 +97,13 @@ func ArchiveItem(ctx context.Context, tx pgx.Tx, actor items.Actor, itemID uuid.
 }
 
 // checkArchivable refuses an item that may not be archived (cur is locked
-// and not archived).
+// and not archived). The intake gate comes first: a declined request sits in
+// a cancelled status, a pending one in backlog, and both answer
+// item_in_intake rather than archive_not_closed.
 func checkArchivable(ctx context.Context, q *dbq.Queries, cur items.Row) error {
+	if e := items.GateIntake(cur); e != nil {
+		return e
+	}
 	st, err := q.GetStatusInfo(ctx, cur.StatusID)
 	if err != nil {
 		return fmt.Errorf("archive: status: %w", err)

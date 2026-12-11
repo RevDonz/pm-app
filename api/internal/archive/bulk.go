@@ -41,8 +41,10 @@ func errInvalidStatus() *httpx.Error {
 // activity.created); above it the operation is quiet and emits one
 // project.resync {"reason":"archive_closed","items":n} instead (spec §5.0.5a).
 //
-// Eligibility grows with later columns: intake items (T5) are excluded in the
-// lock query, parents with open sub-tasks (T9) are counted in Skipped.
+// Eligibility grows with later columns: intake requests (e.g. declined ones
+// in a cancelled status) are not on the board and are excluded by the lock
+// query (LockArchivableInStatus selects ON_BOARD items only), not counted in
+// Skipped; parents with open sub-tasks (T9) are counted in Skipped.
 func ArchiveColumn(ctx context.Context, tx pgx.Tx, actor items.Actor, projectID, statusID uuid.UUID, cmid string) (ColumnResult, error) {
 	q := dbq.New(tx)
 	st, err := q.GetStatusInfo(ctx, statusID)

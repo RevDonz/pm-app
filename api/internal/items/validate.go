@@ -9,8 +9,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 
+	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
 	"pmapp/internal/rank"
 )
@@ -46,17 +46,62 @@ func ErrItemArchived() *httpx.Error {
 	return &httpx.Error{Status: http.StatusConflict, Code: "item_archived", Message: "Task ini diarsipkan. Pulihkan dulu untuk mengubahnya."}
 }
 
+// ErrItemInIntake is the answer to an action an intake request may not take
+// before it is accepted (spec §5.5: member moves, archive; later parents,
+// sub-tasks, relations and cycles).
+func ErrItemInIntake() *httpx.Error {
+	return &httpx.Error{Status: http.StatusConflict, Code: "item_in_intake", Message: "Terima task ini dulu dari Intake."}
+}
+
+// Gated is any form of an item the gates read: the lean Row (item lock,
+// GetRow), the DTO (Load) and, inside this package, the full LockItem row.
+// The method is unexported, so the set of forms stays here and every gate
+// reads every form the same way.
+type Gated interface {
+	gateState() gateState
+}
+
+// gateState is what the gates decide on.
+type gateState struct {
+	archived    bool
+	intakeState *string
+}
+
+func (r Row) gateState() gateState { return gateState{r.ArchivedAt.Valid, r.IntakeState} }
+func (d DTO) gateState() gateState { return gateState{d.ArchivedAt != nil, d.IntakeState} }
+
+// lockedRow is the full LockItem row (applyPatch) as a Gated form.
+type lockedRow dbq.LockItemRow
+
+func (r lockedRow) gateState() gateState { return gateState{r.ArchivedAt.Valid, r.IntakeState} }
+
 // GateArchived refuses a member write on an archived item: 409 item_archived,
 // else nil. Callers apply it to member actors only (PATCH, member moves,
-// comment create and edit); requester and system actors are never gated, so
-// a confirmation button never dies on internal state (spec §5.0.5). r must
-// come from the item lock, or from a read under the project lock (every
-// archive writer holds it).
-func GateArchived(r Row) *httpx.Error { return gateArchivedAt(r.ArchivedAt) }
-
-func gateArchivedAt(at pgtype.Timestamptz) *httpx.Error {
-	if at.Valid {
+// comment create, edit and delete); requester and system actors are never
+// gated, so a confirmation button never dies on internal state (spec
+// §5.0.5). The item must come from the item lock, or from a read under the
+// project lock (every archive writer holds it).
+//
+// Deliberately not gated (Ruling F21b): POST /api/items/{id}/requester/resend
+// re-queues an existing failed requester email and changes no
+// member-editable field, so it stays allowed on an archived item; item
+// delete stays allowed too.
+func GateArchived(it Gated) *httpx.Error {
+	if it.gateState().archived {
 		return ErrItemArchived()
+	}
+	return nil
+}
+
+// GateIntake refuses an action an intake request (pending, snoozed or
+// declined) may not take: 409 item_in_intake, else nil. Applied to member
+// moves only (requester and system moves are never gated, spec §5.0.5) and
+// to archive, which never takes an intake item (Ruling B1). PATCH, comments,
+// the requester and delete stay allowed. The same lock rule as GateArchived
+// holds: every intake_state writer takes the project lock first.
+func GateIntake(it Gated) *httpx.Error {
+	if InIntake(it.gateState().intakeState) {
+		return ErrItemInIntake()
 	}
 	return nil
 }

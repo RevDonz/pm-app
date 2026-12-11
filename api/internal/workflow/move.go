@@ -85,6 +85,11 @@ type MoveInput struct {
 	NotifyRequesterOnCancel        *bool // nil means true
 	ExpectConfirmationID           *uuid.UUID
 	ClientMutationID               string
+
+	// suppressEmit makes reorder and transition write everything but the
+	// item event: AcceptIntake emits exactly one item.created itself, with
+	// the real before (spec §5.0.5).
+	suppressEmit bool
 }
 
 // Move applies one transition inside tx. Rule violations are 422
@@ -102,7 +107,9 @@ type MoveInput struct {
 // job and call Move directly, e.g. the expiry job selects due confirmations
 // without locking them (or in a separate tx) and lets Move lock and recheck.
 //
-// A member move of an archived item is 409 item_archived (GateArchived).
+// A member move of an archived item is 409 item_archived (GateArchived), of
+// an intake request 409 item_in_intake (GateIntake): only the intake
+// functions of this package move a request's status.
 //
 // A move that lands on the item's current status is a reorder only: no
 // confirmation logic, no status_changed activity and no email; the version is
@@ -119,6 +126,9 @@ func (s *Service) Move(ctx context.Context, tx pgx.Tx, in MoveInput) (items.DTO,
 	// rollback, and its confirm/reject/expiry must still land.
 	if in.Actor.Kind == kindMember {
 		if e := items.GateArchived(cur); e != nil {
+			return items.DTO{}, e
+		}
+		if e := items.GateIntake(cur); e != nil {
 			return items.DTO{}, e
 		}
 	}
@@ -206,6 +216,9 @@ func (s *Service) reorder(ctx context.Context, tx pgx.Tx, cur items.Row, in Move
 	item, err := items.Load(ctx, q, cur.ID)
 	if err != nil {
 		return items.DTO{}, err
+	}
+	if in.suppressEmit {
+		return item, nil
 	}
 	if err := emitInPlace(ctx, tx, item, in.Actor.UserID, in.ClientMutationID); err != nil {
 		return items.DTO{}, err
@@ -316,6 +329,9 @@ func (s *Service) transition(ctx context.Context, tx pgx.Tx, cur items.Row, from
 	item, err := items.Load(ctx, q, cur.ID)
 	if err != nil {
 		return items.DTO{}, err
+	}
+	if in.suppressEmit {
+		return item, nil
 	}
 	if err := emitInPlace(ctx, tx, item, in.Actor.UserID, in.ClientMutationID); err != nil {
 		return items.DTO{}, err

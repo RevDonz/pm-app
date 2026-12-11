@@ -136,6 +136,19 @@ func toLabel(l dbq.Label) Label {
 	return Label{ID: l.ID, ProjectID: l.ProjectID, Name: l.Name, Color: l.Color}
 }
 
+// IsOpenCategory reports whether a status category is open work: backlog,
+// unstarted, started or review (ruling F7). "Not closed" is IsOpenCategory
+// plus awaiting_confirmation; done and cancelled are closed. Targets that a
+// member picks for work to continue (intake accept, bulk moves) use
+// IsOpenCategory, never "not closed".
+func IsOpenCategory(category string) bool {
+	switch category {
+	case "backlog", "unstarted", "started", "review":
+		return true
+	}
+	return false
+}
+
 // StatusByCategory returns the lowest-position status of the project in category.
 func StatusByCategory(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, category string) (dbq.Status, error) {
 	r, err := q.StatusByCategory(ctx, dbq.StatusByCategoryParams{ProjectID: projectID, Category: category})

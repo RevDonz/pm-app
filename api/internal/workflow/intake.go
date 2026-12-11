@@ -1,0 +1,150 @@
+package workflow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"pmapp/internal/db"
+	"pmapp/internal/db/dbq"
+	"pmapp/internal/httpx"
+	"pmapp/internal/items"
+	"pmapp/internal/projects"
+)
+
+// KindIntakeAccepted is the activity of an accepted intake request.
+const KindIntakeAccepted = "intake_accepted"
+
+// ErrNotInIntake answers an intake action on an item that is not in the
+// state the action needs (e.g. accepting a board item, or accepting twice).
+func ErrNotInIntake() *httpx.Error {
+	return &httpx.Error{Status: http.StatusConflict, Code: "not_in_intake", Message: "Task ini tidak ada di Intake."}
+}
+
+// AcceptInput is one "Terima" of an intake request (spec §5.5).
+type AcceptInput struct {
+	ItemID, StatusID uuid.UUID
+	AssignToMe       bool // add Actor as an assignee (and follower)
+	Actor            items.Actor
+	ClientMutationID string
+}
+
+// AcceptIntake puts a pending or snoozed intake request on the board, in the
+// status StatusID, and returns its new version. The caller's tx authorised the
+// actor with RequireWrite (the project lock); the item is locked here in
+// Move's order (project, item), so concurrent accepts serialise and the
+// second one sees the request already accepted (409 not_in_intake).
+//
+// Rules: the request must be pending or snoozed, else 409 not_in_intake; the
+// target must be a status of the project with an open category (backlog,
+// unstarted, started, review), else 422 invalid_status.
+//
+// The status changes through the same transition as a member move (history
+// source move, status_changed activity and notifications) with its event
+// suppressed, or through reorder when the target is the current status. The
+// version is bumped exactly once either way (spec §5.0.5: always, so the
+// client's deletedItems tombstone never holds the item back), intake_state
+// becomes accepted (the snooze date is cleared), the activity
+// intake_accepted is logged, and exactly one event is emitted:
+// EmitItemChange with the real intake before, which routes to item.created
+// with the new version.
+func (s *Service) AcceptIntake(ctx context.Context, tx pgx.Tx, in AcceptInput) (version int64, err error) {
+	q := dbq.New(tx)
+	cur, err := lockItem(ctx, q, in.ItemID)
+	if err != nil {
+		return 0, err
+	}
+	if !items.InIntakeQueue(cur.IntakeState) {
+		return 0, ErrNotInIntake()
+	}
+	to, err := q.GetStatus(ctx, in.StatusID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (to.ProjectID != cur.ProjectID || !projects.IsOpenCategory(to.Category))) {
+		return 0, errInvalidStatus()
+	}
+	if err != nil {
+		return 0, fmt.Errorf("workflow: target status: %w", err)
+	}
+	from, err := q.GetStatus(ctx, cur.StatusID)
+	if err != nil {
+		return 0, fmt.Errorf("workflow: current status: %w", err)
+	}
+	db.OnCommit(ctx, s.dispatcher.Notify)
+	before, err := items.Load(ctx, q, cur.ID)
+	if err != nil {
+		return 0, err
+	}
+
+	// An open target needs none of the member rules (no awaiting redirect,
+	// no close reason, no round), so the plan is the target itself.
+	mv := MoveInput{ItemID: cur.ID, ToStatusID: to.ID, Actor: in.Actor, ClientMutationID: in.ClientMutationID, suppressEmit: true}
+	var moved items.DTO
+	if to.ID == cur.StatusID {
+		moved, err = s.reorder(ctx, tx, cur, mv)
+	} else {
+		moved, err = s.transition(ctx, tx, cur, from, plan{target: to}, mv)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if moved.Version == cur.Version { // reorder without a new sort key
+		if err := q.BumpItemVersion(ctx, cur.ID); err != nil {
+			return 0, fmt.Errorf("workflow: bump version: %w", err)
+		}
+	}
+	if n, err := q.SetIntakeAccepted(ctx, cur.ID); err != nil {
+		return 0, fmt.Errorf("workflow: accept intake: %w", err)
+	} else if n != 1 { // cannot happen: the row is locked and was in the queue
+		return 0, fmt.Errorf("workflow: intake request %s left the queue under its lock", cur.ID)
+	}
+
+	label := in.Actor.Label
+	if in.Actor.Kind == kindSystem {
+		label = systemLabel
+	}
+	if in.AssignToMe && in.Actor.UserID != nil {
+		if err := assignActor(ctx, tx, q, cur, *in.Actor.UserID, label); err != nil {
+			return 0, err
+		}
+	}
+	if err := items.LogActivity(ctx, tx, cur.ProjectID, &cur.ID, in.Actor.UserID, label, KindIntakeAccepted, nil); err != nil {
+		return 0, err
+	}
+
+	after, err := items.Load(ctx, q, cur.ID)
+	if err != nil {
+		return 0, err
+	}
+	if after.Version != cur.Version+1 {
+		return 0, fmt.Errorf("workflow: accept bumped item %s from %d to %d", cur.ID, cur.Version, after.Version)
+	}
+	if err := items.EmitItemChange(ctx, tx, &before, after, in.Actor.UserID, in.ClientMutationID); err != nil {
+		return 0, err
+	}
+	return after.Version, nil
+}
+
+// assignActor adds the actor as an assignee and follower of the item, with
+// the assignee_added activity, unless already assigned. No assignment
+// notification: the actor assigned themself (notify skips the actor anyway).
+// The row write changes no version (accept bumps once for everything).
+func assignActor(ctx context.Context, tx pgx.Tx, q *dbq.Queries, cur items.Row, userID uuid.UUID, label string) error {
+	have, err := q.ListItemAssignees(ctx, []uuid.UUID{cur.ID})
+	if err != nil {
+		return fmt.Errorf("workflow: assignees: %w", err)
+	}
+	if slices.ContainsFunc(have, func(a dbq.WorkItemAssignee) bool { return a.UserID == userID }) {
+		return nil
+	}
+	if err := q.InsertItemAssignee(ctx, dbq.InsertItemAssigneeParams{ItemID: cur.ID, UserID: userID}); err != nil {
+		return fmt.Errorf("workflow: assign: %w", err)
+	}
+	if err := items.Follow(ctx, tx, cur.ID, userID); err != nil {
+		return err
+	}
+	return items.LogActivity(ctx, tx, cur.ProjectID, &cur.ID, &userID, label, "assignee_added", map[string]any{"user_id": userID})
+}

@@ -24,9 +24,11 @@ const (
 )
 
 // PlaceOf returns where d lives. A DTO from Removed is deleted, and that check
-// comes first: deleting an archived item is item.deleted reason "deleted".
-// Load never returns a deleted item; a DTO with archived_at is archived, every
-// other one is on the board. (T5 adds intake, from intake_state.)
+// comes first: deleting an archived item is item.deleted reason "deleted",
+// deleting an intake request intake.deleted. Load never returns a deleted
+// item; a DTO with archived_at is archived, one with intake_state pending,
+// snoozed or declined is in intake, every other one (intake_state null or
+// accepted) is on the board.
 func PlaceOf(d DTO) Place {
 	if d.removed {
 		return PlaceDeleted
@@ -34,7 +36,30 @@ func PlaceOf(d DTO) Place {
 	if d.ArchivedAt != nil {
 		return PlaceArchived
 	}
+	if InIntake(d.IntakeState) {
+		return PlaceIntake
+	}
 	return PlaceBoard
+}
+
+// Intake states (work_items.intake_state; NULL for an ordinary item).
+const (
+	IntakePending  = "pending"
+	IntakeSnoozed  = "snoozed"
+	IntakeDeclined = "declined"
+	IntakeAccepted = "accepted"
+)
+
+// InIntake reports whether an intake_state keeps the item off the board
+// (pending, snoozed or declined). Null and accepted are on the board.
+func InIntake(state *string) bool {
+	return state != nil && *state != IntakeAccepted
+}
+
+// InIntakeQueue reports whether an intake_state is in the screening queue
+// (pending or snoozed): what snapshot.intake lists and accept takes.
+func InIntakeQueue(state *string) bool {
+	return state != nil && (*state == IntakePending || *state == IntakeSnoozed)
 }
 
 // Removed returns a copy of d marked deleted: the after of a soft delete. The
