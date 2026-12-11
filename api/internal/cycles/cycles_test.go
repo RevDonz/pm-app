@@ -108,13 +108,10 @@ func (e *env) post(pid uuid.UUID, body map[string]any) *httptest.ResponseRecorde
 	return e.do("POST", "/api/projects/"+pid.String()+"/cycles", string(b), e.c)
 }
 
+// mustCreate creates a cycle of e.pid (cycleIn for another project).
 func (e *env) mustCreate(name, start, end string) cycles.Cycle {
 	e.t.Helper()
-	rec := e.post(e.pid, map[string]any{"name": name, "start_date": start, "end_date": end})
-	require.Equal(e.t, 201, rec.Code, rec.Body.String())
-	var c cycles.Cycle
-	require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &c))
-	return c
+	return e.cycleIn(e.pid, name, start, end)
 }
 
 func (e *env) patch(id uuid.UUID, body string, c *http.Cookie) *httptest.ResponseRecorder {
