@@ -1,8 +1,7 @@
 "use client";
 
-import * as RadixDialog from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
-import { Fragment, useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useId, useState, type ReactNode } from "react";
 import {
   REQUESTER_NAME,
   REQUESTER_VALUES,
@@ -14,6 +13,7 @@ import {
   type ListField,
 } from "@/lib/filter";
 import { cn } from "@/components/ui/cn";
+import { Popover } from "@/components/ui/Popover";
 import { DateFilterField } from "./DateFilterField";
 import type { FilterOption } from "./FilterBar";
 
@@ -247,73 +247,7 @@ export function FilterChips({ chips, onRemove, large = false, label = "Filter ak
   );
 }
 
-const POPOVER_GAP = 4;
-const VIEWPORT_MARGIN = 8;
-
-/**
- * A non-modal panel under its trigger (Radix Dialog with modal={false}): the
- * focus moves in, Escape or a click outside closes it, the focus returns to the
- * trigger. It is placed with fixed coordinates and kept inside the window, so
- * a trigger near the right edge still shows the whole panel.
- */
-export function FilterPopover({
-  trigger,
-  title,
-  children,
-  className,
-}: {
-  /** The Radix trigger's child (a button, asChild). */
-  trigger: ReactNode;
-  /** The dialog's accessible name. */
-  title: string;
-  children: ReactNode;
-  className?: string;
-}) {
-  const [open, setOpen] = useState(false);
-  const anchor = useRef<HTMLSpanElement>(null);
-  const panel = useRef<HTMLDivElement | null>(null);
-  const [pos, setPos] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
-  const place = useCallback(() => {
-    const a = anchor.current?.getBoundingClientRect();
-    const p = panel.current;
-    if (!a || !p) return;
-    const left = Math.max(VIEWPORT_MARGIN, Math.min(a.left, window.innerWidth - p.offsetWidth - VIEWPORT_MARGIN));
-    const top = a.bottom + POPOVER_GAP;
-    setPos({ top, left, maxHeight: Math.max(160, window.innerHeight - top - VIEWPORT_MARGIN) });
-  }, []);
-  // The portal mounts the panel a render after the dialog opens: place it once it exists (its width is known then).
-  const setPanel = useCallback(
-    (el: HTMLDivElement | null) => {
-      panel.current = el;
-      if (el) place();
-    },
-    [place],
-  );
-  useLayoutEffect(() => {
-    if (!open) return;
-    window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
-    return () => {
-      window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
-    };
-  }, [open, place]);
-  return (
-    <RadixDialog.Root open={open} onOpenChange={setOpen} modal={false}>
-      <span ref={anchor} className="inline-flex">
-        <RadixDialog.Trigger asChild>{trigger}</RadixDialog.Trigger>
-      </span>
-      <RadixDialog.Portal>
-        <RadixDialog.Content
-          ref={setPanel}
-          aria-describedby={undefined}
-          style={pos ? { top: pos.top, left: pos.left, maxHeight: pos.maxHeight } : { visibility: "hidden", top: 0, left: 0 }}
-          className={cn("fixed z-[60] overflow-y-auto overscroll-contain rounded-card border border-border bg-surface p-4 text-text shadow-card", className)}
-        >
-          <RadixDialog.Title className="sr-only">{title}</RadixDialog.Title>
-          {children}
-        </RadixDialog.Content>
-      </RadixDialog.Portal>
-    </RadixDialog.Root>
-  );
+/** The filter bar's popovers (components/ui/Popover; kept under this name for FilterBar). */
+export function FilterPopover(props: { trigger: ReactNode; title: string; children: ReactNode; className?: string }) {
+  return <Popover {...props} />;
 }
