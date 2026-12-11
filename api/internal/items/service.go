@@ -660,16 +660,13 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 		}
 	}
 	for _, uid := range addedAssignees {
-		if err := q.InsertItemAssignee(ctx, dbq.InsertItemAssigneeParams{ItemID: cur.ID, UserID: uid}); err != nil {
+		if err := Assign(ctx, tx, cur.ID, uid); err != nil {
 			return DTO{}, err
 		}
-		if err := Follow(ctx, tx, cur.ID, uid); err != nil {
-			return DTO{}, err
-		}
-		log("assignee_added", map[string]any{"user_id": uid})
+		log(KindAssigneeAdded, map[string]any{"user_id": uid})
 	}
 	for _, uid := range removedAssignees {
-		log("assignee_removed", map[string]any{"user_id": uid})
+		log(KindAssigneeRemoved, map[string]any{"user_id": uid})
 	}
 	if len(removedLabels) > 0 {
 		if err := q.DeleteItemLabels(ctx, dbq.DeleteItemLabelsParams{ItemID: cur.ID, LabelIds: removedLabels}); err != nil {

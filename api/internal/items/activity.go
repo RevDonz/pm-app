@@ -73,6 +73,26 @@ func Follow(ctx context.Context, tx pgx.Tx, itemID, userID uuid.UUID) error {
 	return dbq.New(tx).InsertItemFollower(ctx, dbq.InsertItemFollowerParams{ItemID: itemID, UserID: userID})
 }
 
+// KindAssigneeAdded is the activity of a new assignee, data {"user_id"};
+// KindAssigneeRemoved its removal.
+const (
+	KindAssigneeAdded   = "assignee_added"
+	KindAssigneeRemoved = "assignee_removed"
+)
+
+// Assign adds userID as an assignee of the item and makes them a follower:
+// the row writes every assignment of an existing item shares (PATCH
+// assignee_ids, intake accept "assign to me"). It changes no version and
+// logs nothing: the caller logs KindAssigneeAdded in its own activity order
+// and bumps the version once for the whole change. userID must not be an
+// assignee yet (the primary key would refuse it).
+func Assign(ctx context.Context, tx pgx.Tx, itemID, userID uuid.UUID) error {
+	if err := dbq.New(tx).InsertItemAssignee(ctx, dbq.InsertItemAssigneeParams{ItemID: itemID, UserID: userID}); err != nil {
+		return fmt.Errorf("items: assign: %w", err)
+	}
+	return Follow(ctx, tx, itemID, userID)
+}
+
 // ListActivity returns the last 200 activity rows of the item, oldest first.
 func ListActivity(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) ([]Activity, error) {
 	rows, err := q.ListItemActivity(ctx, &itemID)
