@@ -33,9 +33,10 @@ const off = "border-border-strong bg-surface text-text hover:bg-bg";
 const on = "border-accent-text bg-accent-text text-on-accent";
 
 /**
- * "Estimasi": story points as a radiogroup of chips (arrow keys move and save,
- * like any radio group), "Lainnya…" for any whole number 0–100 and
- * "Kosongkan". Each choice saves at once, optimistically.
+ * "Estimasi": story points as a radiogroup of chips, "Lainnya…" for any whole
+ * number 0–100 and "Kosongkan". Arrow keys (and Home/End) only move focus
+ * between the chips; Space, Enter or a click picks one, so walking the group
+ * sends no PATCH per step. Each pick saves at once, optimistically.
  */
 export function EstimateField({ value, save, error, disabled }: EstimateFieldProps) {
   const id = useId();
@@ -46,8 +47,13 @@ export function EstimateField({ value, save, error, disabled }: EstimateFieldPro
   const [other, setOther] = useState<string | null>(null);
   const [invalid, setInvalid] = useState<string | null>(null);
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
-  // Roving tab stop: the checked chip, else the first.
-  const tabStop = Math.max(0, ESTIMATE_CHOICES.findIndex((n) => n === current));
+  // The chip focus moved to with the arrows (null: none yet).
+  const [focused, setFocused] = useState<number | null>(null);
+  // Roving tab stop: the chip last moved to, else the checked one, else the first.
+  const tabStop = focused ?? Math.max(0, ESTIMATE_CHOICES.findIndex((n) => n === current));
+  // Set once the "Lainnya" input was committed or cancelled: the blur that follows (its unmount, or a
+  // blur handler holding the pre-Enter/Esc text) must not save a second time or save what Esc dropped.
+  const settled = useRef(false);
 
   const set = (n: number | null) => {
     if (n === current) return;
@@ -59,13 +65,14 @@ export function EstimateField({ value, save, error, disabled }: EstimateFieldPro
     const to = e.key === "Home" ? 0 : e.key === "End" ? ESTIMATE_CHOICES.length - 1 : step ? (i + step + ESTIMATE_CHOICES.length) % ESTIMATE_CHOICES.length : -1;
     if (to < 0) return;
     e.preventDefault();
+    setFocused(to);
     refs.current[to]?.focus();
-    set(ESTIMATE_CHOICES[to]);
   };
 
   const commitOther = () => {
-    if (other === null) return;
+    if (other === null || settled.current) return;
     if (other.trim() === "") {
+      settled.current = true;
       setOther(null);
       setInvalid(null);
       return;
@@ -75,6 +82,7 @@ export function EstimateField({ value, save, error, disabled }: EstimateFieldPro
       setInvalid(ESTIMATE_ERROR);
       return;
     }
+    settled.current = true;
     setInvalid(null);
     setOther(null);
     set(n);
@@ -88,7 +96,16 @@ export function EstimateField({ value, save, error, disabled }: EstimateFieldPro
         Estimasi
       </span>
       <div className="flex flex-wrap items-center gap-2">
-        <div role="radiogroup" aria-labelledby={labelId} aria-describedby={shownError ? errId : undefined} className="flex flex-wrap gap-1.5">
+        <div
+          role="radiogroup"
+          aria-labelledby={labelId}
+          aria-describedby={shownError ? errId : undefined}
+          aria-invalid={error ? true : undefined}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(null);
+          }}
+          className="flex flex-wrap gap-1.5"
+        >
           {ESTIMATE_CHOICES.map((n, i) => {
             const checked = n === current;
             return (
@@ -102,7 +119,10 @@ export function EstimateField({ value, save, error, disabled }: EstimateFieldPro
                 aria-checked={checked}
                 tabIndex={i === tabStop ? 0 : -1}
                 disabled={disabled}
-                onClick={() => set(n)}
+                onClick={() => {
+                  setFocused(null);
+                  set(n);
+                }}
                 onKeyDown={(e) => onRadioKey(e, i)}
                 className={cn(chip, checked ? on : off)}
               >
@@ -117,6 +137,7 @@ export function EstimateField({ value, save, error, disabled }: EstimateFieldPro
             disabled={disabled}
             aria-pressed={custom}
             onClick={() => {
+              settled.current = false;
               setOther(custom ? String(current) : "");
               setInvalid(null);
             }}
@@ -140,7 +161,7 @@ export function EstimateField({ value, save, error, disabled }: EstimateFieldPro
               value={other}
               disabled={disabled}
               placeholder="0–100"
-              aria-invalid={invalid ? true : undefined}
+              aria-invalid={shownError ? true : undefined}
               aria-describedby={shownError ? errId : undefined}
               data-esc-scope=""
               onChange={(e) => {
@@ -154,13 +175,14 @@ export function EstimateField({ value, save, error, disabled }: EstimateFieldPro
                   commitOther();
                 } else if (e.key === "Escape") {
                   e.preventDefault();
+                  settled.current = true;
                   setOther(null);
                   setInvalid(null);
                 }
               }}
               className={cn(
                 "min-h-11 w-24 rounded-control border bg-surface px-3 text-base text-text tabular-nums md:min-h-9",
-                invalid ? "border-danger" : "border-border-strong",
+                shownError ? "border-danger focus-visible:outline-danger focus-visible:ring-danger" : "border-border-strong",
               )}
             />
           </span>

@@ -48,9 +48,16 @@ test("EstimateField: radiogroup 1 2 3 5 8 13; Lainnya… accepts 0–100; Kosong
   await act(async () => radios()[4].click());
   expect(save).toHaveBeenLastCalledWith("estimate_points", { estimate_points: 8 }, { estimate_points: 8 });
 
-  // Arrow keys move the choice (radio pattern) and save it.
+  // Arrow keys only move focus (and the tab stop); picking is Space/Enter/click, so no PATCH per step.
   render(8, save);
+  act(() => radios()[4].focus());
   await act(async () => press(radios()[4], "ArrowRight"));
+  expect(document.activeElement).toBe(radios()[5]);
+  expect(radios().map((r) => r.tabIndex)).toEqual([-1, -1, -1, -1, -1, 0]);
+  await act(async () => press(radios()[5], "Home"));
+  expect(document.activeElement).toBe(radios()[0]);
+  expect(save).toHaveBeenCalledTimes(1);
+  await act(async () => radios()[5].click());
   expect(save).toHaveBeenLastCalledWith("estimate_points", { estimate_points: 13 }, { estimate_points: 13 });
 
   // Lainnya…: any whole number 0–100.
@@ -61,6 +68,7 @@ test("EstimateField: radiogroup 1 2 3 5 8 13; Lainnya… accepts 0–100; Kosong
   type(input, "101");
   await act(async () => press(input, "Enter"));
   expect(host.textContent).toContain("Estimasi harus angka 0–100.");
+  expect(input.getAttribute("aria-invalid")).toBe("true");
   expect(save).toHaveBeenCalledTimes(2);
   type(input, "2.5");
   await act(async () => press(input, "Enter"));
@@ -88,4 +96,38 @@ test("EstimateField shows the server's error inline", () => {
   render(5, vi.fn(async () => false), "Estimasi harus angka 0–100.");
   const alert = host.querySelector('[role="alert"]');
   expect(alert?.textContent).toBe("Estimasi harus angka 0–100.");
+});
+
+/** Enter (or Esc) then the blur its unmount causes, before React re-renders: the blur handler still holds the old text. */
+async function keyThenBlur(input: HTMLInputElement, key: string) {
+  await act(async () => {
+    input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    input.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+  });
+}
+
+test("Lainnya…: Enter sends exactly one save, Esc sends none (the blur that follows does not save again)", async () => {
+  const save = render(null);
+  act(() => button("Lainnya…").click());
+  let input = host.querySelector<HTMLInputElement>('input[type="number"]')!;
+  type(input, "21");
+  await keyThenBlur(input, "Enter");
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(save).toHaveBeenCalledWith("estimate_points", { estimate_points: 21 }, { estimate_points: 21 });
+
+  render(null, save);
+  act(() => button("Lainnya…").click());
+  input = host.querySelector<HTMLInputElement>('input[type="number"]')!;
+  type(input, "40");
+  await keyThenBlur(input, "Escape");
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(host.querySelector('input[type="number"]')).toBeNull();
+
+  // Opening it again is a fresh entry: a blur commits as before.
+  act(() => button("Lainnya…").click());
+  input = host.querySelector<HTMLInputElement>('input[type="number"]')!;
+  type(input, "7");
+  await act(async () => void input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(save).toHaveBeenLastCalledWith("estimate_points", { estimate_points: 7 }, { estimate_points: 7 });
 });
