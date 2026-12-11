@@ -34,8 +34,18 @@ const isLost = (err: unknown) => err instanceof ApiError && (err.code === "timeo
  * unless it has ended (ruling B3, F31); the temporary card guesses the same.
  * `cycleId` (the quick add on a cycle's page, spec §5.2 ruling "token input cepat") sends cycle_id;
  * `moduleId` (the quick add on a module's page, spec §5.8) sends module_ids [moduleId].
+ *
+ * `opts.intake` (the Intake page's "Catat permintaan…", spec §5.5) records a
+ * request instead: `intake: true`, no status or sort key (the api puts it in
+ * the first backlog status), and the temporary row waits in the intake list.
  */
-export function useCreateItem(project: Pick<Project, "id" | "key">, sync: ProjectSync, onCreated?: (item: Item) => void) {
+export function useCreateItem(
+  project: Pick<Project, "id" | "key">,
+  sync: ProjectSync,
+  onCreated?: (item: Item) => void,
+  opts?: { intake?: boolean }, // --- T31
+) {
+  const intake = !!opts?.intake; // --- T31
   const me = useUser();
   const created = useRef(onCreated);
   useEffect(() => {
@@ -57,7 +67,7 @@ export function useCreateItem(project: Pick<Project, "id" | "key">, sync: Projec
         last = col.at(-1)?.sort_key;
       }
       let sortKey: string | undefined;
-      if (statusId) {
+      if (statusId && !intake) {
         try {
           sortKey = between(last);
         } catch {
@@ -98,8 +108,12 @@ export function useCreateItem(project: Pick<Project, "id" | "key">, sync: Projec
         ...(parentId ? { parent_id: parentId } : {}),
         ...(inherited ? { cycle_id: inherited } : {}),
         ...(moduleId ? { module_ids: [moduleId] } : {}),
+        ...(intake ? { intake_state: "pending" as const } : {}), // --- T31
       };
-      sync.applyOptimistic(cmid, (s) => ({ ...s, items: new Map(s.items).set(temp.id, temp) }));
+      sync.applyOptimistic(cmid, (s) =>
+        // --- T31: a request waits in the intake list, never on the board.
+        intake ? { ...s, intake: new Map(s.intake).set(temp.id, temp) } : { ...s, items: new Map(s.items).set(temp.id, temp) },
+      );
       const post = () =>
         apiFetch<Item>(`/api/projects/${encodeURIComponent(project.id)}/items`, {
           method: "POST",
@@ -108,7 +122,7 @@ export function useCreateItem(project: Pick<Project, "id" | "key">, sync: Projec
           json: {
             type: parsed.type,
             title: parsed.title,
-            status_id: statusId ?? undefined,
+            status_id: intake ? undefined : (statusId ?? undefined),
             priority: parsed.priority,
             assignee_ids: parsed.assigneeIds.length ? parsed.assigneeIds : undefined,
             requester_email: parsed.requesterEmail,
@@ -116,6 +130,7 @@ export function useCreateItem(project: Pick<Project, "id" | "key">, sync: Projec
             parent_id: parentId,
             ...(cycleId ? { cycle_id: cycleId } : {}),
             ...(moduleId ? { module_ids: [moduleId] } : {}),
+            ...(intake ? { intake: true } : {}), // --- T31
           },
         });
       let dto: Item;
@@ -141,6 +156,6 @@ export function useCreateItem(project: Pick<Project, "id" | "key">, sync: Projec
       }
       return null;
     },
-    [me.id, project.id, project.key, sync],
+    [me.id, project.id, project.key, sync, intake],
   );
 }

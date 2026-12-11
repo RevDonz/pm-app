@@ -1,7 +1,7 @@
 "use client";
 
-import { Upload as UploadIcon } from "lucide-react";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Upload as UploadIcon, X } from "lucide-react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError } from "@/lib/api";
 import { retryNow } from "@/lib/sync/socket";
 import { RECOVERED_TEXT, SYS_TEXT } from "@/lib/sysbar";
@@ -13,6 +13,7 @@ import { presenceText } from "@/lib/itemFields";
 import { sortedStatuses } from "@/lib/board";
 import { NOT_FOUND, useItemLookup } from "@/lib/lookup";
 import { inIntake, itemReadOnly, relationsWritable } from "@/lib/readOnly";
+import { intakeChip } from "@/lib/intake"; // --- T31
 import { showSnackbar } from "@/lib/snackbar";
 import { copyTaskLink } from "@/lib/taskLink";
 import { childrenOf, isBlocked } from "@/lib/subtasks";
@@ -64,6 +65,14 @@ export interface ItemPanelProps {
   hrefFor?: (item: Item) => string;
   /** Opens another item on a plain click (see Card's onOpen). */
   onOpen?: (item: Item) => void;
+  // --- T31
+  /**
+   * The Intake page (spec §5.5): `bar` is the action bar of the shown request;
+   * `inline` (≥ 1280 px) puts the panel in the page's split view, non-modal,
+   * with the bar on top; otherwise it is the usual sheet with the bar sticky at its foot.
+   */
+  intake?: { bar: (item: Item) => ReactNode; inline: boolean };
+  // --- end T31
 }
 
 /**
@@ -73,7 +82,7 @@ export interface ItemPanelProps {
  * silently: every way out (Esc, overlay, close button, another ?item=) asks first.
  * The same goes for a comment that was typed but not sent.
  */
-export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpen }: ItemPanelProps) {
+export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpen, intake }: ItemPanelProps) {
   // The key being shown. It follows the URL, except that a dirty editor holds on until the user decides.
   const [shownKey, setShownKey] = useState(itemKey);
   const [dirtyKinds, setDirtyKinds] = useState<DirtyKinds>(NO_DIRTY);
@@ -157,8 +166,68 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
     else showSnackbar({ text: res.message, statusId: it.status_id });
   };
 
+  // --- T31: the panel's content, in the sheet or (Intake split view) inline.
+  const intakeBar = intake && item ? { node: intake.bar(item), placement: intake.inline ? ("top" as const) : ("bottom" as const) } : undefined;
+  const content = (
+    <>
+      <SysAnnouncer />
+      {item ? (
+        <PanelBody
+          key={item.id}
+          item={item}
+          project={project}
+          onDirtyChange={setKindDirty}
+          onDelete={() => setDeleting({ item, busy: false, error: null })}
+          onArchive={() => void archive(item)}
+          hrefFor={hrefFor}
+          onOpen={onOpen}
+          intakeBar={intakeBar}
+        />
+      ) : archiving ? null : deleting?.busy ? (
+        <p role="status" className="mt-16 text-center text-lg font-semibold">
+          Menghapus {deleting.item.key}…
+        </p>
+      ) : lookup.status === "loading" ? (
+        <p role="status" className="mt-16 text-center text-sm text-muted">
+          Memuat task…
+        </p>
+      ) : lookup.status === "error" ? (
+        <div role="alert" className="mt-16 flex flex-col items-center gap-3 text-center">
+          <p className="text-lg font-semibold">{lookup.error}</p>
+          <Button variant="secondary" onClick={lookup.retry}>
+            Coba lagi
+          </Button>
+        </div>
+      ) : (
+        <p role="status" className="mt-16 text-center text-lg font-semibold">
+          {NOT_FOUND}
+        </p>
+      )}
+    </>
+  );
+  // --- end T31
+
   return (
     <>
+      {intake?.inline ? (
+        // --- T31: non-modal, in the Intake page's split view; the page around it stays usable.
+        <section
+          aria-label={item ? `${item.key} ${item.title}` : shownKey}
+          data-intake-panel
+          className="relative flex h-full min-h-0 flex-col overflow-hidden rounded-card border border-border bg-surface text-text shadow-card"
+        >
+          {content}
+          <button
+            type="button"
+            aria-label="Tutup"
+            onClick={requestClose}
+            className="absolute right-3 top-3 z-30 inline-flex size-9 items-center justify-center rounded-control bg-surface text-muted hover:bg-bg hover:text-text"
+          >
+            <X aria-hidden className="size-4" />
+          </button>
+        </section>
+      ) : (
+      // (The sheet below is left at its old indentation on purpose: a small diff in a file other lanes edit.)
       <Dialog
         open
         onOpenChange={(open) => !open && requestClose()}
@@ -188,39 +257,10 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
           if ((e.target as HTMLElement | null)?.closest?.("[data-esc-scope]")) e.preventDefault();
         }}
       >
-        <SysAnnouncer />
-        {item ? (
-          <PanelBody
-            key={item.id}
-            item={item}
-            project={project}
-            onDirtyChange={setKindDirty}
-            onDelete={() => setDeleting({ item, busy: false, error: null })}
-            onArchive={() => void archive(item)}
-            hrefFor={hrefFor}
-            onOpen={onOpen}
-          />
-        ) : archiving ? null : deleting?.busy ? (
-          <p role="status" className="mt-16 text-center text-lg font-semibold">
-            Menghapus {deleting.item.key}…
-          </p>
-        ) : lookup.status === "loading" ? (
-          <p role="status" className="mt-16 text-center text-sm text-muted">
-            Memuat task…
-          </p>
-        ) : lookup.status === "error" ? (
-          <div role="alert" className="mt-16 flex flex-col items-center gap-3 text-center">
-            <p className="text-lg font-semibold">{lookup.error}</p>
-            <Button variant="secondary" onClick={lookup.retry}>
-              Coba lagi
-            </Button>
-          </div>
-        ) : (
-          <p role="status" className="mt-16 text-center text-lg font-semibold">
-            {NOT_FOUND}
-          </p>
-        )}
+        {content}
       </Dialog>
+      )}
+      {/* --- end T31 */}
       <Dialog
         open={deleting !== null}
         onOpenChange={(open) => !open && !deleting?.busy && setDeleting(null)}
@@ -349,6 +389,7 @@ function PanelBody({
   onArchive,
   hrefFor,
   onOpen,
+  intakeBar,
 }: {
   item: Item;
   project: ProjectState;
@@ -357,6 +398,8 @@ function PanelBody({
   onArchive: () => void;
   hrefFor?: (item: Item) => string;
   onOpen?: (item: Item) => void;
+  /** --- T31: the Intake page's action bar, on top (split view) or sticky at the foot (sheet). */
+  intakeBar?: { node: ReactNode; placement: "top" | "bottom" };
 }) {
   const me = useUser();
   const { sync, members, labels, statuses, resyncing, presence, setOpenItem } = project;
@@ -416,6 +459,9 @@ function PanelBody({
   const fase2 = project.fase2;
   const locked = resyncing || readOnly;
   const sysMsg = useSysMessage();
+  // --- T31: an intake request (pending, snoozed, declined; spec §5.5): its state in place of the status chip;
+  // no Status, Siklus, Sub-task or Relasi controls (the api answers 409 item_in_intake anyway).
+  const request = inIntake(item);
 
   const [open, setOpen] = useState<Record<SectionKey, boolean>>(() => {
     const phone = typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches;
@@ -496,20 +542,28 @@ function PanelBody({
           </p>
         </div>
       )}
+      {intakeBar?.placement === "top" && intakeBar.node}
       <header className="flex flex-col gap-2">
         {/* Phones: only this row keeps clear of the sheet's close button (absolute, top right); the title gets the full width. */}
         <div className="flex flex-wrap items-center gap-2 text-sm text-muted max-md:pr-11">
           <h2 tabIndex={-1} data-panel-heading className="font-semibold outline-none">
             {item.key}
           </h2>
-          {status && <Chip>{status.name}</Chip>}
+          {/* --- T31 */}
+          {request ? (
+            <Chip tone={item.intake_state === "pending" ? "accent" : "neutral"} data-intake-chip>
+              {intakeChip(item)}
+            </Chip>
+          ) : (
+            status && <Chip>{status.name}</Chip>
+          )}
           {blocked && <BlockedChip />}
           <div className="ml-auto">
             <ItemActionsMenu
               itemKey={item.key}
               disabled={resyncing}
               onDelete={readOnly ? undefined : onDelete}
-              onMakeSubtask={fase2 && !readOnly ? () => setMakingSubtask(true) : undefined}
+              onMakeSubtask={fase2 && !readOnly && !request ? () => setMakingSubtask(true) : undefined}
               onCopyLink={copyLink}
               archive={archiveOffer}
             />
@@ -576,7 +630,7 @@ function PanelBody({
         readOnly={readOnly}
       />
 
-      {fase2 && !item.parent_id && (
+      {fase2 && !item.parent_id && !request && (
         <SubtasksSection
           subtasks={subtasks}
           statuses={statuses}
@@ -601,7 +655,7 @@ function PanelBody({
         />
       )}
 
-      {fase2 && (
+      {fase2 && !request && (
         <RelationsSection
           item={item}
           project={projectRef}
@@ -677,6 +731,7 @@ function PanelBody({
       )}
 
       <AttachNotice notice={paste.notice} onView={viewAttachments} onDismiss={paste.dismiss} />
+      {intakeBar?.placement === "bottom" && intakeBar.node}
 
       {fase2 && (
         <MakeSubtaskDialog
