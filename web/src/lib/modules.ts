@@ -35,11 +35,18 @@ export function moduleShare(p: TaskCounts): number {
   return open > 0 ? Math.min(1, Math.max(0, p.done / open)) : 0;
 }
 
-/** "5 dari 8 poin selesai" (the points of cancelled tasks leave the denominator); "Belum ada estimasi poin". */
+/** "5 dari 8 poin selesai" (the points of cancelled tasks leave the denominator); "Belum ada estimasi poin"; "Semua dibatalkan". */
 export function pointsProgressText(p: PointCounts): string {
+  if (p.points_total === 0) return "Belum ada estimasi poin";
   const open = p.points_total - p.points_cancelled;
-  if (open <= 0 && p.points_done === 0) return "Belum ada estimasi poin";
-  return `${p.points_done} dari ${Math.max(open, p.points_done)} poin selesai`;
+  if (open <= 0) return "Semua dibatalkan";
+  return `${p.points_done} dari ${open} poin selesai`;
+}
+
+/** The filled part of the points bar, 0–1. */
+export function pointsShare(p: PointCounts): number {
+  const open = p.points_total - p.points_cancelled;
+  return open > 0 ? Math.min(1, Math.max(0, p.points_done / open)) : 0;
 }
 
 /** "Target 20 Jan"; given `today`, the year is added when it is not today's ("Target 20 Jan 2027"), like the cycle dates. */

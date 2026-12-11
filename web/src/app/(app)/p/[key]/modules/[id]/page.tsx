@@ -18,7 +18,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
 import { useLookupInvalidation } from "@/lib/lookup";
-import { moduleProgressOf, moduleProgressText, moduleShare, pointsProgressText, startText, targetText, withModule } from "@/lib/modules";
+import { moduleProgressOf, moduleProgressText, moduleShare, pointsProgressText, pointsShare, startText, targetText, withModule } from "@/lib/modules";
 import { useCardMeta } from "@/lib/subtasks";
 import { retryProject } from "@/lib/sync/socket";
 import { useProject } from "@/lib/sync/useProject";
@@ -143,10 +143,6 @@ function ModuleScreen() {
 
   const writable = !archived;
   const dates = [mod.start_date && startText(mod.start_date, today), mod.target_date && targetText(mod.target_date, today)].filter(Boolean).join(" · ");
-  const pointsShare = (() => {
-    const open = progress.points_total - progress.points_cancelled;
-    return open > 0 ? Math.min(1, progress.points_done / open) : 0;
-  })();
 
   return (
     <div className={cn("flex flex-col gap-5", state.resyncing && "opacity-60")} aria-busy={state.resyncing || undefined}>
@@ -205,7 +201,7 @@ function ModuleScreen() {
         </h3>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <ProgressBar label="Task" share={moduleShare(progress)} text={moduleProgressText(progress)} />
-          <ProgressBar label="Poin" share={pointsShare} text={pointsProgressText(progress)} />
+          <ProgressBar label="Poin" share={pointsShare(progress)} text={pointsProgressText(progress)} />
         </div>
         {progress.cancelled > 0 && <p className="text-xs text-muted">Task yang dibatalkan tidak dihitung.</p>}
       </section>

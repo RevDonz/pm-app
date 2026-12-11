@@ -6,6 +6,7 @@ import {
   moduleProgressText,
   moduleShare,
   pointsProgressText,
+  pointsShare,
   sortModules,
   targetText,
   validateModuleDraft,
@@ -62,6 +63,9 @@ describe("progress", () => {
 
   test("pointsProgressText without points; moduleShare without tasks", () => {
     expect(pointsProgressText({ points_total: 0, points_done: 0, points_cancelled: 0 })).toBe("Belum ada estimasi poin");
+    expect(pointsProgressText({ points_total: 8, points_done: 0, points_cancelled: 8 })).toBe("Semua dibatalkan");
+    expect(pointsShare({ points_total: 16, points_done: 5, points_cancelled: 8 })).toBeCloseTo(5 / 8);
+    expect(pointsShare({ points_total: 0, points_done: 0, points_cancelled: 0 })).toBe(0);
     expect(moduleShare({ total: 0, done: 0, cancelled: 0 })).toBe(0);
     expect(moduleShare({ total: 2, done: 0, cancelled: 2 })).toBe(0);
   });
