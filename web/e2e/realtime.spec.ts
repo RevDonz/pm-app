@@ -10,6 +10,7 @@ import {
   createItem,
   createMember,
   createProject,
+  ensureApiUp,
   dragCard,
   killApi,
   lift,
@@ -62,6 +63,9 @@ test.beforeAll(async ({ browser }) => {
   adminState = JSON.parse(readFileSync(ADMIN_STATE_FILE, "utf8"));
   member = await createMember(browser, adminState, "Budi");
 });
+
+// A test that fails while the api is down must not hand the next test a restarting api.
+test.afterEach(() => ensureApiUp());
 
 /** Marks the document so a later reload is detectable. */
 const markPage = (p: Page) => p.evaluate(() => ((window as unknown as { __noReload: boolean }).__noReload = true));
@@ -175,6 +179,7 @@ test("reconnect after api restart resumes without stale board", async ({ a, b, p
 
 test("toast shown on B not on A", async ({ a, b, project }) => {
   const item = await seed(a, project, "Kabar baru");
+  const marker = await seed(a, project, "Penanda", "In Review");
   await openBoth(a, b, project, "Kabar baru");
 
   // A card B can see only flashes: no toast.
@@ -186,10 +191,13 @@ test("toast shown on B not on A", async ({ a, b, project }) => {
   // Dibatalkan is collapsed on B, so the card is not on screen: toast.
   await dragCard(a, cardIn(a, "In Progress", "Kabar baru"), column(a, "Dibatalkan"));
   await expect(b.getByText(`${ADMIN_NAME} mengubah ${item.key}`)).toBeVisible({ timeout: 2000 });
-  // A never gets a toast for its own move. This is the one negative that needs a
-  // wait: give a wrongly delivered toast time to show (B's arrived within ~100 ms).
-  await a.waitForTimeout(500);
-  await expect(a.getByText(/mengubah|membuat \d+ perubahan/)).toHaveCount(0);
+  // A never gets a toast for its own move. Rather than wait a while, make A prove it has
+  // handled that event: events reach a board in project order, so once A shows a later
+  // change from B (on a card A can see: a flash, no toast), its own move came through before
+  // it, and a wrongly delivered toast (shown at once, for 4 s) would be on screen now.
+  await moveViaApi(b.request, marker.id, statusNamed(await snapshot(a.request, project.id), "In Progress").id);
+  await expect(cardIn(a, "In Progress", "Penanda")).toHaveCount(1);
+  await expect(a.getByText(new RegExp(`${ADMIN_NAME} (mengubah|membuat \\d+ perubahan)`))).toHaveCount(0);
 });
 
 test("new project appears in B sidebar without reload", async ({ a, b }) => {

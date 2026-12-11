@@ -7,6 +7,7 @@ import {
   column,
   createItem,
   createProject,
+  ensureApiUp,
   expectNoPageOverflow,
   killApi,
   live,
@@ -52,6 +53,9 @@ const test = base.extend<{ project: TestProject; open: (opts?: Parameters<Browse
 test.beforeAll(() => {
   adminState = JSON.parse(readFileSync(ADMIN_STATE_FILE, "utf8"));
 });
+
+// A test that fails while the api is down must not hand the next test a restarting api.
+test.afterEach(() => ensureApiUp());
 
 async function seed(p: Page, project: TestProject, count: number, prefix = "Kartu") {
   const todo = statusNamed(await snapshot(p.request, project.id), "To Do");
@@ -113,7 +117,11 @@ async function apiBack(p: Page, sock: { allow(): void }, old: number): Promise<v
   const healthyAt = Date.now();
   sock.allow();
   await expect(sysbar(p)).toBeHidden({ timeout: REMOVE_MS });
-  const goneAt = (await sysLog(p)).findLast((e) => e.bar === "")!.t;
+  // The first empty-bar record after the last non-empty one: later records (the socket opening) come after it.
+  const log = await sysLog(p);
+  const gone = log.slice(log.findLastIndex((e) => e.bar !== "") + 1).find((e) => e.bar === "");
+  expect(gone, "a record of the bar going away").toBeDefined();
+  const goneAt = gone!.t;
   console.log(`sysbar: gone ${goneAt - healthyAt} ms after the api was healthy`);
   expect(goneAt - healthyAt).toBeLessThan(REMOVE_MS);
   await live(p);
@@ -159,6 +167,8 @@ test("api down: the bar appears within 2 s without moving the board, and leaves 
 
   const { old, leftAt } = await apiDown(p, sock);
   await expectBarSoon(p, leftAt);
+  // The copy itself, spelled out once (spec §5.1), not only through SYS_TEXT.
+  await expect(sysbar(p)).toContainText("Menyambung ulang… Halaman akan diperbarui otomatis.");
 
   // The 24 px strip sits in main's top padding: right of the sidebar, above the page heading, nothing moved.
   const bar = (await sysbar(p).boundingBox())!;
