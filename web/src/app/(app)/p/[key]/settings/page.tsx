@@ -2,16 +2,17 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
 import { DEFAULT_LABEL_COLOR } from "@/lib/labelPalette";
 import { archivedProjectsKey, projectsKey, useUsers } from "@/lib/queries";
 import { useProject } from "@/lib/sync/useProject";
 import type { Label, Member, Project } from "@/lib/types";
 import { useUser } from "@/lib/user-context";
-import { useRouteProject } from "@/components/project/routeProject";
+import { useRouteArchived, useRouteProject } from "@/components/project/routeProject";
 import { AutoArchiveSetting } from "@/components/settings/AutoArchiveSetting";
 import { DangerZone } from "@/components/settings/DangerZone";
+import { StatusSettings } from "@/components/settings/StatusSettings";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { ColorPicker } from "@/components/ui/ColorPicker";
@@ -30,6 +31,9 @@ function Settings({ project }: { project: Project }) {
   const admin = me.role === "admin";
   const state = useProject(project.id);
   const p = state.project ?? project;
+  const archived = useRouteArchived();
+  // Task counts per status refresh when tasks move on the board or in intake.
+  const itemsVersion = useMemo(() => [state.items, state.intake], [state.items, state.intake]);
 
   return (
     <div className="flex w-full max-w-3xl flex-col gap-8">
@@ -61,7 +65,21 @@ function Settings({ project }: { project: Project }) {
           Anda tidak lagi punya akses ke proyek ini
         </p>
       ) : (
-        <Labels project={p} labels={state.labels} loading={state.project === null} />
+        <>
+          {/* Custom statuses need a protocol 3 api (hidden after a rollback); a skeleton until the snapshot says. */}
+          {(state.fase2 || state.project === null) && (
+            <StatusSettings
+              projectId={p.id}
+              statuses={state.statuses}
+              ready={state.project !== null}
+              sync={state.sync}
+              mode={archived ? "archived" : admin ? "admin" : "member"}
+              resyncing={state.resyncing}
+              itemsVersion={itemsVersion}
+            />
+          )}
+          <Labels project={p} labels={state.labels} loading={state.project === null} />
+        </>
       )}
       {/* Fase 2 settings need a protocol 3 api (hidden after a rollback). */}
       {state.fase2 && <AutoArchiveSetting project={p} admin={admin} />}
