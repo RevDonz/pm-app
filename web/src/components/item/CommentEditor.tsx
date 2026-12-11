@@ -6,6 +6,7 @@ import { docText } from "@/lib/comments";
 import type { Json, Member } from "@/lib/types";
 import { cn } from "@/components/ui/cn";
 import { buildExtensions, FILE_GUARD, MentionEnv, MentionListbox, type Popup } from "./Editor";
+import { COMMENT_PASTE_SCOPE } from "./usePasteToAttach";
 
 const EMPTY_DOC = { type: "doc", content: [{ type: "paragraph" }] };
 
@@ -94,8 +95,8 @@ export function CommentEditor({ members, label, initialDoc, disabled = false, au
   const setBox = useCallback((el: HTMLElement | null) => env.setBox(el), [env]);
 
   return (
-    // data-attach-paste: an image pasted here is announced as a task attachment, not a comment one (usePasteToAttach).
-    <div ref={setBox} className="relative" data-attach-paste="comment">
+    // An image pasted here is announced as a task attachment, not a comment one (usePasteToAttach).
+    <div ref={setBox} className="relative" {...{ [COMMENT_PASTE_SCOPE]: "comment" }}>
       <div
         className={cn(
           "rounded-control border border-border-strong bg-surface px-3 py-2 text-base text-text transition-colors duration-150 ease-out",

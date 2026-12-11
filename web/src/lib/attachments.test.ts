@@ -7,6 +7,7 @@ import {
   MAX_FILE_BYTES,
   pastedFile,
   pastedImages,
+  resetUploads,
   resetUploadsForTest,
   startUploads,
   thumbUrl,
@@ -116,4 +117,12 @@ test("60 files on an empty task: the first 50 upload, the last 10 are refused", 
   const files = Array.from({ length: 60 }, (_, i) => new File(["x"], `f${i + 1}.pdf`, { type: "application/pdf" }));
   startUploads(qc, "it-1", files);
   expect(xhrs.map((x) => x.headers["X-File-Name"])).toEqual(files.slice(0, 50).map((f) => f.name));
+});
+
+test("resetUploads (sign-out) aborts every upload in flight", () => {
+  const qc = new QueryClient();
+  startUploads(qc, "it-1", [new File(["x"], "a.png", { type: "image/png" }), new File(["x"], "b.png", { type: "image/png" })]);
+  expect(xhrs).toHaveLength(2);
+  resetUploads();
+  expect(xhrs.map((x) => x.aborted)).toEqual([true, true]);
 });

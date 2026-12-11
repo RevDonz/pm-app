@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
+import { resetUploads } from "@/lib/attachments";
 import { clearAllDrafts } from "@/lib/descriptionDraft";
 import { clearAllRecent } from "@/lib/recentItems";
 import { meKey } from "@/lib/queries";
@@ -21,6 +22,7 @@ function LoginForm() {
   // Arriving here means signed out: drop anything cached for the previous session.
   useEffect(() => {
     qc.clear();
+    resetUploads(); // Task 29: uploads in flight of the previous session
     clearAllDrafts();
     clearAllRecent(); // Task 36: the palette's recent task keys
   }, [qc]);

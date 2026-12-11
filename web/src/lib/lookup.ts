@@ -150,14 +150,16 @@ export function lookupIdsOf(e: SyncEvent): string[] {
 
 /**
  * Marks stale every lookup entry (by key or by id) of these items, or of the
- * whole project (another project's entries, by key or by id, are left alone).
+ * whole project (another project's entries, by key or by id, are left alone;
+ * a by-id entry that has no answer yet is taken as this project's).
  */
 export function invalidateLookups(qc: QueryClient, which: { ids: ReadonlySet<string> } | { projectId: string }): void {
   void qc.invalidateQueries({
     predicate: (q) => {
       if (q.queryKey[0] !== "lookup") return false;
       const data = q.state.data as LookupResult | undefined;
-      if ("projectId" in which) return data?.project.id === which.projectId;
+      // A by-id entry without data (it failed) is of the project on screen too (see fetchById): ask it again.
+      if ("projectId" in which) return data ? data.project.id === which.projectId : q.queryKey[1] === "id";
       const id = data?.item.id ?? (q.queryKey[1] === "id" ? String(q.queryKey[2]) : undefined);
       return id !== undefined && which.ids.has(id);
     },

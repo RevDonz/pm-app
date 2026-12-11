@@ -110,6 +110,8 @@ test("events touching an item make its lookup copies stale (by key and by id); a
   // By id: one of this project's (not touched by an event), one of another project's (another open board's ends).
   qc.setQueryData(lookupIdQueryKey("i9"), { item: item(9), project: ref });
   qc.setQueryData(lookupIdQueryKey("x2"), { item: item(2, { id: "x2", project_id: "p2" }), project: { ...ref, id: "p2", key: "XX" } });
+  // A by-id entry that failed (no data): taken as this project's, asked again on a snapshot.
+  await qc.prefetchQuery({ queryKey: lookupIdQueryKey("i404"), queryFn: () => Promise.reject(new Error("gone")), retry: false });
   const stale = (k: readonly unknown[]) => qc.getQueryState(k)?.isInvalidated ?? false;
   function Probe() {
     useLookupInvalidation(sync);
@@ -140,6 +142,7 @@ test("events touching an item make its lookup copies stale (by key and by id); a
   expect(stale(lookupIdQueryKey("i9"))).toBe(true);
   expect(stale(lookupQueryKey("XX-1"))).toBe(false);
   expect(stale(lookupIdQueryKey("x2"))).toBe(false);
+  expect(stale(lookupIdQueryKey("i404"))).toBe(true);
 });
 
 test("useItemsById asks for at most 20 ends at once (LOOKUP_BY_ID_MAX); the rest stay unresolved", async () => {

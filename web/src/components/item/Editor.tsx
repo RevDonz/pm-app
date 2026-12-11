@@ -103,7 +103,6 @@ export function buildExtensions(env: MentionEnv) {
   ];
 }
 
-/** The @mention suggestion list under the caret. Rows are 44px tall on touch screens. */
 /**
  * editorProps for both editors: an image paste or a file drop never goes into
  * the text (spec §5.6 "Ruling (tempel)"; there is no image node). Inside the
@@ -117,6 +116,7 @@ export const FILE_GUARD = {
   handleDrop: (_view: unknown, e: DragEvent) => (e.dataTransfer?.files?.length ?? 0) > 0,
 };
 
+/** The @mention suggestion list under the caret. Rows are 44px tall on touch screens. */
 export function MentionListbox({ popup, id }: { popup: Popup; id: string }) {
   return (
     <ul

@@ -28,7 +28,6 @@ export const TOO_LARGE = "Ukuran file maksimal 20 MB.";
 export const TOO_MANY = "Maksimal 50 lampiran per task.";
 export const INTERRUPTED = "Unggahan terputus. Coba lagi.";
 export const LOAD_FAILED = "Lampiran tidak bisa dimuat.";
-export const DISABLED = "Lampiran tidak tersedia di server ini.";
 export const DELETE_FAILED = "Lampiran belum bisa dihapus. Coba lagi.";
 export const PASTED = "Gambar ditambahkan sebagai lampiran.";
 export const PASTED_IN_COMMENT = "Gambar ditambahkan sebagai lampiran task, bukan di komentar.";
@@ -327,9 +326,16 @@ export function useUploads(itemId: string): Upload[] {
   );
 }
 
-/** Tests: forget every upload (without aborting). */
-export function resetUploadsForTest(): void {
+/** Signed out (logout, the login page): every upload in flight is aborted and forgotten. */
+export function resetUploads(): void {
+  const all = uploads;
   publishUploads([]);
+  for (const u of all) u.ctl?.abort();
+}
+
+/** Tests: resetUploads, and forget that uploads were off. */
+export function resetUploadsForTest(): void {
+  resetUploads();
   disabled = false;
   for (const l of disabledListeners) l();
 }

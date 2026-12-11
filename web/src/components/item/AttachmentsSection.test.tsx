@@ -271,3 +271,59 @@ test("an event that lands while the list is being fetched is not lost when the (
   await settle();
   expect([...section()!.querySelectorAll("img")].map((i) => i.getAttribute("alt"))).toEqual(["a1.png", "baru.png"]);
 });
+
+function drag(target: Element, type: string) {
+  const ev = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(ev, "dataTransfer", { value: { types: ["Files"], files: [new File(["x"], "a.png", { type: "image/png" })], dropEffect: "" } });
+  act(() => target.dispatchEvent(ev));
+  return ev;
+}
+
+test("a read-only panel refuses a file drop (no upload) without letting the browser open the file", async () => {
+  list = [att("a1")];
+  await render(item({ attachment_count: 1, archived_at: "2026-12-11T00:00:00Z" }), false);
+  expect(drag(section()!, "dragover").defaultPrevented).toBe(true);
+  expect(drag(section()!, "drop").defaultPrevented).toBe(true);
+  expect(xhrs).toHaveLength(0);
+});
+
+test("Batal goes at 100% (the body is sent; the api may already have it)", async () => {
+  await render();
+  choose([new File(["x"], "nama.png", { type: "image/png" })]);
+  act(() => xhrs[0].progress(100, 100));
+  expect(host.querySelector('[role="progressbar"]')!.textContent).toBe("nama.png · Mengunggah… 100%");
+  expect(button("Batal")).toBeUndefined();
+});
+
+test("at 50 attachments the drop area becomes the limit note, without the file button", async () => {
+  list = Array.from({ length: 50 }, (_, i) => att(`p${i}`, { file_name: `p${i}.pdf`, content_type: "application/pdf", has_preview: false }));
+  await render(item({ attachment_count: 50 }));
+  expect(section()!.textContent).toContain("Sudah 50 lampiran, batas per task. Hapus salah satu untuk menambah.");
+  expect(section()!.textContent).not.toContain("Seret file");
+  expect(section()!.querySelector('input[type="file"]')).toBeNull();
+});
+
+test("a thumbnail that fails to load becomes a neutral file tile; the menu sits over the tile, the name takes the full width", async () => {
+  list = [att("a1")];
+  await render(item({ attachment_count: 1 }));
+  const tile = section()!.querySelector('[data-attachment-tile="a1"]')!;
+  expect(tile.querySelector('button[aria-label="Aksi untuk a1.png"]')!.className).toContain("absolute right-1 top-1 size-11 rounded-full bg-surface/90 text-text shadow-card md:size-8");
+  act(() => tile.querySelector("img")!.dispatchEvent(new Event("error")));
+  expect(tile.querySelector("img")).toBeNull();
+  expect(tile.querySelector("[data-thumb-broken]")).not.toBeNull();
+  expect(tile.querySelector("button")!.getAttribute("aria-label")).toBe("a1.png");
+});
+
+test("the paste notice keeps its 8 s while the panel re-renders, then goes", async () => {
+  await render();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    paste(section()!, { files: [new File(["x"], "image.png", { type: "image/png" })] });
+    act(() => vi.advanceTimersByTime(5000));
+    act(() => xhrs[0].progress(50, 100)); // re-renders the panel
+    act(() => vi.advanceTimersByTime(3100));
+    expect(host.querySelector("[data-attach-notice]")!.textContent).toBe("");
+  } finally {
+    vi.useRealTimers();
+  }
+});

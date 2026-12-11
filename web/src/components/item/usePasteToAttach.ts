@@ -1,7 +1,7 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import { dragHasFiles, PASTED, PASTED_IN_COMMENT, pastedFile, pastedImages, startUploads, useUploads, useUploadsDisabled } from "@/lib/attachments";
 
 /** Marks the comment editor (and an edited comment's box): an image pasted there gets the comment wording. */
@@ -38,8 +38,10 @@ export interface PasteToAttach {
  *  - a paste that carries text is left alone (lib/attachments pastedImages);
  *  - files dragged over the panel show the drop overlay and are uploaded on
  *    drop (a drop never reaches an editor or the browser's "open file").
- * `enabled` false (an archived task or project, uploads off, a resync): no
- * upload and no overlay; pastes and drops pass through untouched.
+ * `enabled` false (an archived task or project, or an api below protocol 3)
+ * and uploads off on the server: no upload and no overlay; a paste passes
+ * through untouched, and a file dragged over the panel is still refused
+ * (no drop: the browser must not open the file in place of the app).
  */
 export function usePasteToAttach(itemId: string, enabled: boolean): PasteToAttach {
   const qc = useQueryClient();
@@ -76,10 +78,10 @@ export function usePasteToAttach(itemId: string, enabled: boolean): PasteToAttac
   );
   const onDragOverCapture = useCallback(
     (e: DragEvent<HTMLElement>) => {
-      if (!on || !dragHasFiles(e.dataTransfer)) return;
+      if (!dragHasFiles(e.dataTransfer)) return;
       e.preventDefault(); // allows the drop (and keeps an editor's drop cursor out of it)
       e.stopPropagation();
-      e.dataTransfer.dropEffect = "copy";
+      e.dataTransfer.dropEffect = on ? "copy" : "none";
     },
     [on],
   );
@@ -93,9 +95,10 @@ export function usePasteToAttach(itemId: string, enabled: boolean): PasteToAttac
   );
   const onDropCapture = useCallback(
     (e: DragEvent<HTMLElement>) => {
-      if (!on || !dragHasFiles(e.dataTransfer)) return;
-      e.preventDefault();
+      if (!dragHasFiles(e.dataTransfer)) return;
+      e.preventDefault(); // read-only too: no upload, but the browser must not open the file
       e.stopPropagation();
+      if (!on) return;
       depth.current = 0;
       setDragging(false);
       const files = Array.from(e.dataTransfer.files ?? []);
@@ -126,11 +129,13 @@ export function usePasteToAttach(itemId: string, enabled: boolean): PasteToAttac
   if (notice && failedText) setNotice({ ...notice, text: failedText, failed: true });
 
   const dismiss = useCallback(() => setNotice(null), []);
+  // One object per notice (the bar's 8 s timer and its hover hold key on it).
+  const shown = useMemo(() => notice && { text: notice.text, failed: notice.failed }, [notice]);
 
   return {
     panelProps: { onPasteCapture, onDragEnterCapture, onDragOverCapture, onDragLeaveCapture, onDropCapture },
     dragging: on && dragging,
-    notice: notice && { text: notice.text, failed: notice.failed },
+    notice: shown,
     dismiss,
   };
 }
