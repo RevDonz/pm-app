@@ -550,6 +550,13 @@ func TestPatchDescriptionWithoutExpectedRev409ReloadRequired(t *testing.T) {
 	assert.Equal(t, "reload_required", errCode(t, rec))
 	assert.Equal(t, before, e.stored(it.ID))
 	assert.Equal(t, seq, e.eventSeq(p))
+
+	// The most dangerous old-tab shape: "save empty" as a JSON null.
+	rec, _ = e.patch(c, it.ID, fmt.Sprintf(`{"description":null,"expected_version":%d}`, before.Version))
+	assert.Equal(t, 409, rec.Code, rec.Body.String())
+	assert.Equal(t, "reload_required", errCode(t, rec))
+	assert.Equal(t, before, e.stored(it.ID), "the description is not cleared")
+	assert.Equal(t, seq, e.eventSeq(p))
 }
 
 func TestPatchDescriptionStaleRev409VersionConflictFullDTO(t *testing.T) {
