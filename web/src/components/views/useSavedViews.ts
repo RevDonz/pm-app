@@ -70,6 +70,18 @@ function writeUrl(pathname: string, params: URLSearchParams, push: boolean) {
   else window.history.replaceState(null, "", url);
 }
 
+// The project page registers its pick here, so the palette applies a view the same way as the views menu
+// (history API, no server round trip, the "view deleted" notice cleared). One project page at a time.
+const pickers = new Map<string, (v: SavedView) => void>();
+
+/** Applies `v` through the open project page's own pick; false when that page is not on screen. */
+export function pickViewOnPage(projectId: string, v: SavedView): boolean {
+  const pick = pickers.get(projectId);
+  if (!pick) return false;
+  pick(v);
+  return true;
+}
+
 /**
  * The saved views of the project on screen and what the toolbar does with
  * them: pick one (its filter, layout and sort go into the URL with sv=<id>),
@@ -152,6 +164,13 @@ export function useSavedViews(src: SavedViewsSource) {
     },
     [pathname],
   );
+  useEffect(() => {
+    const own = (v: SavedView) => pick(v);
+    pickers.set(projectId, own);
+    return () => {
+      if (pickers.get(projectId) === own) pickers.delete(projectId);
+    };
+  }, [projectId, pick]);
 
   const known = useMemo(
     () => ({

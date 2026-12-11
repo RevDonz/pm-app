@@ -17,6 +17,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useMoveItem } from "@/components/board/useMoveItem";
+import { pickViewOnPage } from "@/components/views/useSavedViews";
 import { useItemPatch, type FieldName } from "@/components/item/useItemPatch";
 import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
 import { Button } from "@/components/ui/Button";
@@ -572,7 +573,11 @@ function PaletteView({ state, dispatch, opener, help, scope, runnerRef, openPale
       recent={recent && recent.session === state.session ? recent.entries : null}
       onOpenTask={onOpenTask}
       onOpenProject={(p) => router.push(`/p/${encodeURIComponent(p.key)}`)}
-      onOpenView={(v) => projectPath && router.push(`${projectPath}?${searchString(viewToSearch(v, new URLSearchParams()))}`)}
+      onOpenView={(v) => {
+        // On the project page: its own pick (like the views menu); from another page of the project, navigate there.
+        if (!scope || pickViewOnPage(scope.project.id, v)) return;
+        router.push(`/p/${encodeURIComponent(scope.project.key)}?${searchString(viewToSearch(v, new URLSearchParams()))}`);
+      }}
       onCommand={onCommand}
       onOption={onOption}
     />
