@@ -143,3 +143,23 @@ test("only the text is announced; without the column heading focus goes to the f
   act(() => vi.advanceTimersByTime(SNACKBAR_MS + 1));
   expect(box()).toBeNull();
 });
+
+// --- T31 fix round 1 (from the T30 re-review)
+test("a snackbar that replaces one under the pointer or the focus is paused too", () => {
+  act(() => showSnackbar({ text: "TK-1 diarsipkan." }));
+  act(() => {
+    box()!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body }));
+  });
+  act(() => showSnackbar({ text: "TK-2 diarsipkan." }));
+  act(() => vi.advanceTimersByTime(SNACKBAR_MS * 3));
+  expect(region().textContent).toContain("TK-2 diarsipkan.");
+  act(() => {
+    box()!.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
+  });
+
+  act(() => showSnackbar({ text: "TK-3 diarsipkan.", action: { label: "Urungkan", run: () => {} } }));
+  act(() => button("Urungkan")!.focus());
+  act(() => showSnackbar({ text: "TK-4 diarsipkan.", action: { label: "Urungkan", run: () => {} } }));
+  act(() => vi.advanceTimersByTime(SNACKBAR_MS * 3));
+  expect(region().textContent).toContain("TK-4 diarsipkan.");
+});

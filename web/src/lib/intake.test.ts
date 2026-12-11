@@ -11,6 +11,8 @@ vi.mock("./api", async (orig) => ({ ...(await orig<typeof import("./api")>()), a
 const intake = await import("./intake");
 const { ProjectSync } = await import("./sync/ProjectSync");
 const { ApiError } = await import("./api");
+const { QueryClient } = await import("@tanstack/react-query");
+const { lookupQueryKey } = await import("./search");
 import type { Activity, Cycle, Item, Project, Status } from "./types";
 
 const {
@@ -204,10 +206,10 @@ describe("actions", () => {
 
   test("Buka lagi: POST reopen (the intake.updated echo brings it back to Menunggu)", async () => {
     mocks.apiFetch.mockResolvedValueOnce({ id: "i1", version: 5 });
-    expect(await reopenIntake("i1")).toEqual({ ok: true });
+    expect(await reopenIntake(syncWith(), "i1")).toEqual({ ok: true });
     expect(mocks.apiFetch.mock.calls[0][0]).toBe("/api/items/i1/intake/reopen");
     mocks.apiFetch.mockRejectedValueOnce(new ApiError(409, "project_archived", "Proyek ini diarsipkan. Admin bisa memulihkannya."));
-    expect(await reopenIntake("i1")).toEqual({ ok: false, message: "Proyek ini diarsipkan. Admin bisa memulihkannya." });
+    expect(await reopenIntake(syncWith(), "i1")).toEqual({ ok: false, message: "Proyek ini diarsipkan. Admin bisa memulihkannya." });
   });
 
   test("while the board resyncs, no action is sent", async () => {
@@ -223,5 +225,49 @@ describe("actions", () => {
     await fetchDeclinedPage("p1", "2026-12-10T00:00:00Z,abc");
     expect(mocks.apiFetch.mock.calls[0][0]).toBe("/api/projects/p1/intake?state=declined");
     expect(mocks.apiFetch.mock.calls[1][0]).toBe("/api/projects/p1/intake?state=declined&cursor=2026-12-10T00%3A00%3A00Z%2Cabc");
+  });
+});
+
+// --- Fix round 1 (T31 review)
+describe("page logic", () => {
+  const { nextKeyAfter, declinedRefreshNeeded, afterReopen, declinedQueryKey: dq } = intake;
+  const ev = (type: string, payload: unknown, actor = "u-other") => ({ seq: 9, type, entity_id: (payload as { id?: string })?.id ?? null, version: 4, client_mutation_id: null, actor_user_id: actor, payload });
+
+  test("nextKeyAfter: the next row, else the previous one, else none", () => {
+    const rows = [item({ id: "a", key: "T-1" }), item({ id: "b", key: "T-2" }), item({ id: "c", key: "T-3" })];
+    expect(nextKeyAfter(rows, "a")).toBe("T-2");
+    expect(nextKeyAfter(rows, "c")).toBe("T-2");
+    expect(nextKeyAfter([rows[0]], "a")).toBeNull();
+    expect(nextKeyAfter(rows, "zz")).toBeNull();
+  });
+
+  test("F14: a REMOTE decline, a reopen of a held row, a snapshot or a resync refresh Ditolak; other edits do not", () => {
+    const held = (id: string) => id === "d1";
+    expect(declinedRefreshNeeded(ev("intake.updated", item({ id: "x", intake_state: "declined" })), held)).toBe(true);
+    expect(declinedRefreshNeeded(ev("intake.updated", item({ id: "d1", intake_state: "pending" })), held)).toBe(true);
+    expect(declinedRefreshNeeded(ev("intake.deleted", { id: "d1" }), held)).toBe(true);
+    expect(declinedRefreshNeeded(null, held)).toBe(true);
+    expect(declinedRefreshNeeded(ev("project.resync", {}), held)).toBe(true);
+    expect(declinedRefreshNeeded(ev("intake.updated", item({ id: "x", intake_state: "pending" })), held)).toBe(false);
+    expect(declinedRefreshNeeded(ev("item.updated", item({ id: "d1" })), held)).toBe(false);
+  });
+
+  test("afterReopen: off the Ditolak cache, and the panel's lookup copy reads pending (no second Buka lagi)", () => {
+    const qc = new QueryClient();
+    const d1 = item({ id: "d1", key: "BIL-7", intake_state: "declined" });
+    const d2 = item({ id: "d2", key: "BIL-8", intake_state: "declined" });
+    qc.setQueryData(dq("p1"), { pages: [{ items: [d1, d2], next_cursor: null }], pageParams: [null] });
+    qc.setQueryData(lookupQueryKey("BIL-7"), { item: { ...d1, description: null }, project: { id: "p1", key: "BIL", name: "Billing" } });
+    afterReopen(qc, "p1", d1);
+    const pages = qc.getQueryData<{ pages: { items: Item[] }[] }>(dq("p1"))!.pages;
+    expect(pages[0].items.map((x) => x.id)).toEqual(["d2"]);
+    expect(qc.getQueryData<{ item: Item }>(lookupQueryKey("bil-7"))!.item.intake_state).toBe("pending");
+  });
+
+  test("Buka lagi waits while the board resyncs", async () => {
+    const sync = syncWith();
+    sync.beginResync();
+    expect(await reopenIntake(sync, "d1")).toMatchObject({ ok: false });
+    expect(mocks.apiFetch).not.toHaveBeenCalled();
   });
 });

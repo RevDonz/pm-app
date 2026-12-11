@@ -18,7 +18,7 @@ const EMAIL_KIND: Record<string, string> = {
 };
 
 /** An unsaved requester name or email when the task became read-only. */
-export const REQUESTER_DRAFT_DROPPED = "Perubahan pemohon yang belum disimpan dibuang karena task ini sekarang hanya bisa dibaca.";
+export const REQUESTER_DRAFT_DROPPED = "Perubahan data pemohon yang belum disimpan dibuang karena task ini sekarang hanya bisa dibaca.";
 
 export interface RequesterSectionProps {
   item: Item;

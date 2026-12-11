@@ -26,6 +26,8 @@ export interface FilterSheetProps extends FilterSources {
   meId: string;
   /** Tasks that match, for "Lihat N task". */
   shown: number;
+  /** What the rows are: "task" (default) or "permintaan" (Intake). */
+  noun?: string;
   /** Gets the focus back when the sheet closes (the "Filter" button: the sheet has no Radix trigger). */
   returnFocus?: RefObject<HTMLElement | null>;
   /** The api speaks protocol 3: the Fase 2 fields show. */
@@ -50,6 +52,7 @@ export function FilterSheet({
   labels,
   meId,
   shown,
+  noun = "task",
   returnFocus,
   fase2 = false,
   statuses,
@@ -129,7 +132,7 @@ export function FilterSheet({
           }}
           className="min-w-0 flex-1"
         >
-          Lihat {shown} task
+          Lihat {shown} {noun}
         </Button>
       </div>
     </Dialog>
@@ -143,6 +146,8 @@ export interface PhoneFilterBarProps extends FilterSources {
   labels: Label[];
   meId: string;
   shown: number;
+  /** What the rows are: "task" (default) or "permintaan" (Intake). */
+  noun?: string;
   fase2?: boolean;
   /** The row's last control (the Papan | Daftar switch, spec §5.4). */
   trailing?: ReactNode;
@@ -151,18 +156,18 @@ export interface PhoneFilterBarProps extends FilterSources {
 }
 
 /** Phones (< 768 px): one row above the column tabs, the search box and "Filter · N", which opens FilterSheet. */
-export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown, fase2, statuses, cycles, modules, today, trailing, views }: PhoneFilterBarProps) {
+export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown, noun = "task", fase2, statuses, cycles, modules, today, trailing, views }: PhoneFilterBarProps) {
   const { draft, typed, update, clear } = useSearchDraft(spec, onChange);
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const count = activeFilterCount(spec);
   return (
-    <div role="search" aria-label="Filter task" className="flex shrink-0 items-center gap-2">
+    <div role="search" aria-label={`Filter ${noun}`} className="flex shrink-0 items-center gap-2">
       <div className="relative min-w-0 flex-1">
         <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
         <input
           type="search"
-          aria-label="Cari task"
+          aria-label={`Cari ${noun}`}
           placeholder="Cari kode atau judul"
           value={draft}
           onChange={(e) => typed(e.target.value)}
@@ -200,6 +205,7 @@ export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown, f
         labels={labels}
         meId={meId}
         shown={shown}
+        noun={noun}
         returnFocus={button}
         fase2={fase2}
         statuses={statuses}

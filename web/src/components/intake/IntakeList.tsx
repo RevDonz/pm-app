@@ -53,6 +53,8 @@ export interface IntakeListProps {
   /** Declined rows: Buka lagi (absent in an archived project). */
   onReopen?: (item: Item) => void;
   reopening?: ReadonlySet<string>;
+  /** While the board resyncs: Buka lagi waits. */
+  disabled?: boolean;
 }
 
 /**
@@ -60,7 +62,7 @@ export interface IntakeListProps {
  * "dicatat {relatif} oleh {nama}"; snoozed rows say until when; declined rows
  * offer **Buka lagi**. The whole row opens the request (its title is the link).
  */
-export function IntakeList({ tab, rows, members, meId, now, selectedId, hrefFor, onOpen, onReopen, reopening }: IntakeListProps) {
+export function IntakeList({ tab, rows, members, meId, now, selectedId, hrefFor, onOpen, onReopen, reopening, disabled = false }: IntakeListProps) {
   return (
     <ul aria-label={LIST_NAME[tab]} className="overflow-hidden rounded-card border border-border bg-surface">
       {rows.map((it) => {
@@ -111,6 +113,7 @@ export function IntakeList({ tab, rows, members, meId, now, selectedId, hrefFor,
               <Button
                 variant="secondary"
                 loading={reopening?.has(it.id)}
+                disabled={disabled}
                 onClick={() => onReopen(it)}
                 aria-label={`Buka lagi ${it.key}`}
                 className="relative z-10 shrink-0"

@@ -9,7 +9,7 @@ import { useCreateItem } from "@/components/board/useCreateItem";
 import { FilterBar } from "@/components/filter/FilterBar";
 import { PhoneFilterBar } from "@/components/filter/FilterSheet";
 import { AcceptDialog } from "@/components/intake/AcceptDialog";
-import { DeclineDialog, type DeclineInput } from "@/components/intake/DeclineDialog";
+import { DeclineDialog, type DeclinedBefore, type DeclineInput } from "@/components/intake/DeclineDialog";
 import { DuplicateDialog } from "@/components/intake/DuplicateDialog";
 import { IntakeActionBar } from "@/components/intake/IntakeActionBar";
 import { IntakeList, IntakeSkeleton } from "@/components/intake/IntakeList";
@@ -24,6 +24,9 @@ import { EMPTY_FILTER, filterFromSearch, isFilterActive, matches, nextFilterSear
 import {
   acceptCycles,
   acceptIntake,
+  afterReopen,
+  declinedRefreshNeeded,
+  nextKeyAfter,
   declinedBefore,
   declinedQueryKey,
   declineIntake,
@@ -76,22 +79,31 @@ type DialogState = { kind: "accept" | "decline" | "duplicate" | "date"; item: It
  * requester again): its activity in the store, else GET /api/items/{id}
  * (joining the panel's own request when one is in flight).
  */
-function useDeclinedBefore(item: Item | null, activity: Map<string, Activity[]>): boolean {
-  const [fetched, setFetched] = useState<{ id: string; yes: boolean } | null>(null);
-  const id = item?.requester?.email ? item.id : null;
+function useDeclinedBefore(open: { item: Item } | null, activity: Map<string, Activity[]>): { known: DeclinedBefore; checking: boolean } {
+  // Asked afresh for every dialog opened (`open` is the dialog's state object): a copy from an earlier one may be old.
+  const [fetched, setFetched] = useState<{ open: object; yes: boolean | null } | null>(null);
+  const item = open?.item ?? null;
+  // The store's activity proves a decline when it has one; its absence proves nothing (it may hold only the
+  // rows streamed since), so then the item's activity is read (joining the panel's request when one is in flight).
+  const storeSays = item ? declinedBefore(activity.get(item.id)) : false;
+  // Only a request with a requester email can cost a second email.
+  const id = item?.requester?.email && !storeSays ? item.id : null;
   useEffect(() => {
-    if (!id) return;
+    if (!id || !open) return;
     let off = false;
     loadItemDetail(id).then(
-      (d) => !off && setFetched({ id, yes: declinedBefore(d.activity) }),
-      () => {},
+      (d) => !off && setFetched({ open, yes: declinedBefore(d.activity) }),
+      // Could not be read: unknown, so the dialog warns to be safe.
+      () => !off && setFetched({ open, yes: null }),
     );
     return () => {
       off = true;
     };
-  }, [id]);
-  if (!item) return false;
-  return declinedBefore(activity.get(item.id)) || (fetched?.id === item.id && fetched.yes);
+  }, [id, open]);
+  if (storeSays) return { known: true, checking: false };
+  if (!id) return { known: false, checking: false };
+  const got = fetched?.open === open ? fetched : null;
+  return got ? { known: got.yes, checking: false } : { known: null, checking: true };
 }
 
 function IntakeScreen() {
@@ -148,12 +160,8 @@ function IntakeScreen() {
     () =>
       sync.onApplied((e) => {
         const key = declinedQueryKey(project.id);
-        if (e === null || e.type === "project.resync") return void qc.invalidateQueries({ queryKey: key });
-        if (e.type !== "intake.updated" && e.type !== "intake.deleted") return;
-        const p = (e.payload ?? {}) as { id?: string; intake_state?: string };
-        const id = p.id ?? e.entity_id;
-        const held = qc.getQueryData<InfiniteData<DeclinedPage>>(key)?.pages.some((pg) => pg.items.some((x) => x.id === id));
-        if (p.intake_state === "declined" || held) void qc.invalidateQueries({ queryKey: key });
+        const held = (id: string) => !!qc.getQueryData<InfiniteData<DeclinedPage>>(key)?.pages.some((pg) => pg.items.some((x) => x.id === id));
+        if (declinedRefreshNeeded(e, held)) void qc.invalidateQueries({ queryKey: key });
       }),
     [sync, qc, project.id],
   );
@@ -224,10 +232,7 @@ function IntakeScreen() {
   }, [shown]);
   const nextAfter = useCallback(
     (it: Item): string | null => {
-      if (!wide) return null;
-      const list = shownNow.current;
-      const i = list.findIndex((x) => x.id === it.id);
-      return i < 0 ? null : ((list[i + 1] ?? list[i - 1])?.key ?? null);
+      return wide ? nextKeyAfter(shownNow.current, it.id) : null;
     },
     [wide],
   );
@@ -241,7 +246,7 @@ function IntakeScreen() {
   const [dialog, setDialog] = useState<DialogState>(null);
   const [reopening, setReopening] = useState<ReadonlySet<string>>(new Set());
   const boardItems = useMemo(() => [...state.items.values()], [state.items]);
-  const priorDecline = useDeclinedBefore(dialog && (dialog.kind === "decline" || dialog.kind === "duplicate") ? dialog.item : null, state.activity);
+  const priorDecline = useDeclinedBefore(dialog && (dialog.kind === "decline" || dialog.kind === "duplicate") ? dialog : null, state.activity);
   const refreshDeclined = useCallback(() => void qc.invalidateQueries({ queryKey: declinedQueryKey(project.id) }), [qc, project.id]);
 
   const accept = async (it: Item, input: AcceptInput): Promise<string | null> => {
@@ -266,15 +271,14 @@ function IntakeScreen() {
     showSnackbar({ text: `${it.key} ditolak.` });
     return null;
   };
-  const duplicate = async (it: Item, input: { item_id: string; notify_requester?: boolean }): Promise<string | null> => {
+  const duplicate = async (it: Item, input: { item_id: string; notify_requester?: boolean }, target: Item): Promise<string | null> => {
     const next = nextAfter(it);
-    const of = state.items.get(input.item_id)?.key;
     const res = await duplicateIntake(sync, it.id, input);
     if (!res.ok) return res.message;
     setDialog(null);
     moveOn(next);
     refreshDeclined();
-    showSnackbar({ text: of ? `${it.key} ditandai duplikat dari ${of}.` : `${it.key} ditandai duplikat.` });
+    showSnackbar({ text: `${it.key} ditandai duplikat dari ${target.key}.` });
     return null;
   };
   const snooze = async (it: Item, until: string): Promise<string | null> => {
@@ -290,18 +294,15 @@ function IntakeScreen() {
   const reopen = async (it: Item) => {
     if (reopening.has(it.id)) return;
     setReopening((s) => new Set(s).add(it.id));
-    const res = await reopenIntake(it.id);
+    const res = await reopenIntake(sync, it.id);
     setReopening((s) => {
       const n = new Set(s);
       n.delete(it.id);
       return n;
     });
     if (!res.ok) return showSnackbar({ text: res.message });
-    // Off the Ditolak list at once; the intake.updated echo brings it to Menunggu.
-    qc.setQueryData<InfiniteData<DeclinedPage>>(declinedQueryKey(project.id), (d) =>
-      d && { ...d, pages: d.pages.map((p) => ({ ...p, items: p.items.filter((x) => x.id !== it.id) })) },
-    );
-    refreshDeclined();
+    // Off the Ditolak list at once, the panel's copy reads pending; the intake.updated echo brings it to Menunggu.
+    afterReopen(qc, project.id, it);
     showSnackbar({ text: `${it.key} dibuka lagi.` });
   };
 
@@ -392,6 +393,7 @@ function IntakeScreen() {
         onOpen={openItem}
         onReopen={archived ? undefined : (it) => void reopen(it)}
         reopening={reopening}
+        disabled={state.resyncing}
       />
       {tab === "declined" && declined.hasNextPage && (
         <div className="mt-3 flex justify-center">
@@ -467,11 +469,23 @@ function IntakeScreen() {
         })}
       </div>
 
+      {/* An empty tab has nothing to filter (a filter set elsewhere still shows, so it can be cleared). */}
       {loaded &&
+        (rows.length > 0 || filterActive) &&
         (narrow ? (
-          <PhoneFilterBar spec={spec} onChange={setFilter} members={state.members} labels={state.labels} meId={me.id} shown={shown.length} />
+          <PhoneFilterBar spec={spec} onChange={setFilter} members={state.members} labels={state.labels} meId={me.id} shown={shown.length} noun="permintaan" />
         ) : (
-          <FilterBar spec={spec} onChange={setFilter} members={state.members} labels={state.labels} meId={me.id} shown={shown.length} total={rows.length} />
+          <FilterBar
+            spec={spec}
+            onChange={setFilter}
+            members={state.members}
+            labels={state.labels}
+            meId={me.id}
+            shown={shown.length}
+            // Ditolak pages 50 at a time: while more pages wait, the total is not known.
+            total={tab === "declined" && declined.hasNextPage ? null : rows.length}
+            noun="permintaan"
+          />
         ))}
 
       <div className={cn(wide && "grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_minmax(28rem,1.15fr)] gap-4")}>
@@ -486,12 +500,13 @@ function IntakeScreen() {
         </div>
         {wide && (
           <div className="min-h-0 min-w-0">
-            {panel ?? (
+            {panel ??
+              (shown.length > 0 && (
               <div className="flex h-full min-h-48 flex-col items-center justify-center gap-2 rounded-card border border-dashed border-border px-6 text-center text-sm text-muted">
                 <Inbox aria-hidden className="size-6" />
                 Pilih permintaan untuk melihat detail dan menyaringnya.
               </div>
-            )}
+              ))}
           </div>
         )}
       </div>
@@ -507,15 +522,22 @@ function IntakeScreen() {
         />
       )}
       {dialog?.kind === "decline" && (
-        <DeclineDialog item={dialog.item} declinedBefore={priorDecline} onDecline={(input) => decline(dialog.item, input)} onClose={() => setDialog(null)} />
+        <DeclineDialog
+          item={dialog.item}
+          declinedBefore={priorDecline.known}
+          checking={priorDecline.checking}
+          onDecline={(input) => decline(dialog.item, input)}
+          onClose={() => setDialog(null)}
+        />
       )}
       {dialog?.kind === "duplicate" && (
         <DuplicateDialog
           item={dialog.item}
           project={project}
           items={boardItems}
-          declinedBefore={priorDecline}
-          onDuplicate={(input) => duplicate(dialog.item, input)}
+          declinedBefore={priorDecline.known}
+          checking={priorDecline.checking}
+          onDuplicate={(input, target) => duplicate(dialog.item, input, target)}
           onClose={() => setDialog(null)}
         />
       )}

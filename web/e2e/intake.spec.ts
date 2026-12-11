@@ -184,12 +184,16 @@ test("decline with a reason notifies the requester (Mailpit)", async ({ a, proje
   // Reopened, then declined again: the requester would get a second email, and the dialog says so.
   await bar(a, req.key).getByRole("button", { name: "Buka lagi" }).click();
   await expect(row(a, req.key)).toHaveCount(0);
+  // The open panel never offers Buka lagi again: it reads pending at once (before the echo, too).
+  await expect(bar(a, req.key).getByRole("button", { name: "Terima" })).toBeVisible();
+  await expect(bar(a, req.key).getByRole("button", { name: "Buka lagi" })).toHaveCount(0);
+  await expect(panel.locator("[data-intake-chip]")).toHaveText("Menunggu disaring");
   await tab(a, /^Menunggu/).click();
   await row(a, req.key).getByRole("link").click();
   await expect(panel.locator("[data-intake-chip]")).toHaveText("Menunggu disaring");
   await bar(a, req.key).getByRole("button", { name: "Tolak" }).click();
   await expect(dialog.locator("[data-second-email]")).toHaveText(
-    "Permintaan ini pernah ditolak, jadi pemohon sudah menerima email pembatalan. Bila dicentang, pemohon akan menerima email kedua.",
+    "Permintaan ini pernah ditolak sebelumnya, jadi pemohon mungkin sudah menerima email pembatalan. Bila tetap dicentang, pemohon akan menerima email lagi.",
   );
   await dialog.getByLabel("Beri tahu pemohon lewat email bahwa permintaannya dibatalkan.").uncheck();
   await expect(dialog.locator("[data-second-email]")).toHaveCount(0);
@@ -207,8 +211,9 @@ test("snooze 'Besok' moves it to Ditunda; Buka lagi brings a declined request ba
   await live(a);
   await expect(tab(a, /^Menunggu \(1\)$/)).toBeVisible();
   await expect(tab(a, /^Ditunda \(0\)$/)).toBeVisible();
+  await expect(a.getByRole("search", { name: "Filter permintaan" }).getByTestId("filter-count")).toHaveText("Menampilkan 1 dari 1 permintaan");
   await row(a, first.key).getByRole("link").click();
-  await bar(a, first.key).getByRole("button", { name: `Aksi lain untuk permintaan ${first.key}` }).click();
+  await bar(a, first.key).getByRole("button", { name: `Tandai duplikat atau tunda ${first.key}` }).click();
   await a.getByRole("menuitem", { name: "Tunda" }).click();
   const besok = wibDate(1);
   await a.getByRole("menuitem", { name: new RegExp(`^Besok\\s*${weekdayDayMonth(besok)}$`) }).click();
@@ -225,6 +230,8 @@ test("snooze 'Besok' moves it to Ditunda; Buka lagi brings a declined request ba
   await expect(row(a, second.key)).toHaveCount(0);
   await expect(a.locator("[data-snackbar]")).toContainText(`${second.key} dibuka lagi.`);
   await expect(a.getByText("Belum ada yang ditolak.")).toBeVisible();
+  // An empty tab has nothing to filter.
+  await expect(a.getByRole("search", { name: "Filter permintaan" })).toHaveCount(0);
   await tab(a, /^Menunggu \(1\)$/).click();
   await expect(row(a, second.key)).toBeVisible();
 });

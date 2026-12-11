@@ -328,8 +328,10 @@ export interface FilterBarProps extends FilterSources {
   meId: string;
   /** Tasks that match. */
   shown: number;
-  /** Tasks in the project. */
-  total: number;
+  /** Tasks in the project; null when not known (a list still paging): "Menampilkan 12 permintaan". */
+  total: number | null;
+  /** What the rows are, in the count and the labels: "task" (default) or "permintaan" (Intake). */
+  noun?: string;
   /** The api speaks protocol 3: the Fase 2 fields (Siklus, Status, Modul, dates, Pemohon) show. */
   fase2?: boolean;
   /** Extra controls after the filters (the List's sort). */
@@ -351,7 +353,7 @@ export interface FilterBarProps extends FilterSources {
  * - 768–1279 px: one "Filter · N" button opens every field in a popover; the
  *   active filters are removable chips on a second row (only when any).
  */
-export function FilterBar({ spec, onChange, members, labels, meId, shown, total, fase2 = false, statuses, cycles, modules, today, children, trailing, leading }: FilterBarProps) {
+export function FilterBar({ spec, onChange, members, labels, meId, shown, total, noun = "task", fase2 = false, statuses, cycles, modules, today, children, trailing, leading }: FilterBarProps) {
   const f = spec.filters;
   const wide = useMediaQuery("(min-width: 1280px)");
 
@@ -361,7 +363,7 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
   const toggle = (field: ListField, value: string, on: boolean) => change((latest) => toggleField(latest, field, value, on));
 
   const active = isFilterActive(spec);
-  const countText = `Menampilkan ${shown} dari ${total} task`;
+  const countText = total === null ? `Menampilkan ${shown} ${noun}` : `Menampilkan ${shown} dari ${total} ${noun}`;
 
   // Read the count out once the filter has settled, not on every keystroke or on load.
   const [said, setSaid] = useState("");
@@ -404,14 +406,14 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
   );
 
   return (
-    <div role="search" aria-label="Filter task" className="flex shrink-0 flex-col gap-2">
+    <div role="search" aria-label={`Filter ${noun}`} className="flex shrink-0 flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
         {leading}
         <div className="relative w-56 min-w-40 max-w-72 flex-1">
           <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
           <input
             type="search"
-            aria-label="Cari task"
+            aria-label={`Cari ${noun}`}
             placeholder="Cari kode atau judul"
             value={draft}
             onChange={(e) => typed(e.target.value)}

@@ -58,7 +58,7 @@ const NOTIFY = "Beri tahu pemohon lewat email bahwa permintaannya dibatalkan.";
 const REASON = "Alasan (opsional, dicatat sebagai komentar internal)";
 
 describe("DeclineDialog", () => {
-  function mount(item: Item, declinedBefore = false, result: string | null = null) {
+  function mount(item: Item, declinedBefore: boolean | null = false, result: string | null = null) {
     const onDecline = vi.fn(async () => result);
     const onClose = vi.fn();
     act(() => root.render(<DeclineDialog item={item} declinedBefore={declinedBefore} onDecline={onDecline} onClose={onClose} />));
@@ -102,12 +102,29 @@ describe("DeclineDialog", () => {
 
   test("declined before: a warning that the requester gets a second email, only while the email goes out", () => {
     mount(withRequester, true);
-    const warning = "Permintaan ini pernah ditolak, jadi pemohon sudah menerima email pembatalan. Bila dicentang, pemohon akan menerima email kedua.";
+    const warning = "Permintaan ini pernah ditolak sebelumnya, jadi pemohon mungkin sudah menerima email pembatalan. Bila tetap dicentang, pemohon akan menerima email lagi.";
     expect(text()).toContain(warning);
     click(field(NOTIFY));
     expect(text()).not.toContain(warning);
     act(() => root.render(<DeclineDialog item={base} declinedBefore onDecline={vi.fn()} onClose={vi.fn()} />));
     expect(text()).not.toContain(warning); // no email, no second email
+  });
+
+  // --- T31 fix round 1
+  test("unknown (the check failed): the warning shows to be safe; while checking, Tolak waits", async () => {
+    mount(withRequester, null);
+    expect(document.querySelector("[data-second-email]")).not.toBeNull();
+    const onDecline = vi.fn(async () => null);
+    act(() => root.render(<DeclineDialog item={withRequester} declinedBefore={null} checking onDecline={onDecline} onClose={vi.fn()} />));
+    expect(button("Tolak")?.disabled).toBe(true);
+    await act(async () => click(button("Tolak")));
+    expect(onDecline).not.toHaveBeenCalled();
+    // No email goes out: nothing to wait for.
+    click(field(NOTIFY));
+    expect(button("Tolak")?.disabled).toBe(false);
+    act(() => root.render(<DeclineDialog item={withRequester} declinedBefore={false} onDecline={onDecline} onClose={vi.fn()} />));
+    click(field(NOTIFY));
+    expect(document.querySelector("[data-second-email]")).toBeNull();
   });
 
   test("the reason is capped at 1000 characters (the api's limit)", () => {
@@ -166,6 +183,6 @@ describe("DuplicateDialog", () => {
     expect(text()).toContain("BIL-9");
     expect((field(NOTIFY) as HTMLInputElement).checked).toBe(true);
     await act(async () => click(button("Tandai duplikat")));
-    expect(onDuplicate).toHaveBeenCalledWith({ item_id: "t9", notify_requester: true });
+    expect(onDuplicate).toHaveBeenCalledWith({ item_id: "t9", notify_requester: true }, target);
   });
 });

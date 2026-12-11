@@ -6,11 +6,13 @@
 // the echo does the rest (accept → item.created on the board; decline,
 // duplicate → ConfirmedDTO `removed`; snooze, reopen → intake.updated).
 
+import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import { ApiError, apiFetch, newMutationId } from "./api";
 import type { ActionResult } from "./archive";
 import { sortedStatuses } from "./board";
 import { compareInstant } from "./instant";
-import { patchItem, removeItem, type ProjectSync } from "./sync/ProjectSync";
+import { lookupQueryKey, type LookupResult } from "./search";
+import { patchItem, removeItem, type ProjectSync, type SyncEvent } from "./sync/ProjectSync";
 import type { Activity, Cycle, Item, Status, StatusCategory } from "./types";
 import { addDays, formatWeekdayDayMonth, todayWIB } from "./wib";
 
@@ -205,7 +207,8 @@ export function snoozeIntake(sync: ProjectSync, itemId: string, until: string): 
 }
 
 /** POST …/intake/reopen (a declined request, not in the store): the intake.updated echo brings it back to Menunggu. */
-export async function reopenIntake(itemId: string): Promise<ActionResult> {
+export async function reopenIntake(sync: ProjectSync, itemId: string): Promise<ActionResult> {
+  if (sync.getState().resyncing) return { ok: false, message: RESYNC_MESSAGE };
   try {
     await post(itemId, "reopen", newMutationId());
     return { ok: true };
@@ -229,4 +232,40 @@ export function fetchDeclinedPage(projectId: string, cursor: string | null, sign
   const params = new URLSearchParams({ state: "declined" });
   if (cursor) params.set("cursor", cursor);
   return apiFetch<DeclinedPage>(`/api/projects/${encodeURIComponent(projectId)}/intake?${params.toString()}`, { signal, timeoutMs: INTAKE_TIMEOUT_MS });
+}
+
+// --- page logic (the Intake page; unit-tested here) ---------------------------
+
+/** After a request left the list: the row after it, else the one before, else none. */
+export function nextKeyAfter(rows: readonly Pick<Item, "id" | "key">[], id: string): string | null {
+  const i = rows.findIndex((x) => x.id === id);
+  return i < 0 ? null : ((rows[i + 1] ?? rows[i - 1])?.key ?? null);
+}
+
+/**
+ * Ruling F14: the Ditolak list is out of date after a snapshot or a resync, a
+ * request declined by anyone (intake.updated declined), or any intake event on
+ * a row it holds (`held`: reopened or deleted elsewhere).
+ */
+export function declinedRefreshNeeded(e: SyncEvent | null, held: (id: string) => boolean): boolean {
+  if (e === null || e.type === "project.resync") return true;
+  if (e.type !== "intake.updated" && e.type !== "intake.deleted") return false;
+  const p = (e.payload ?? {}) as { id?: string; intake_state?: string };
+  const id = p.id ?? e.entity_id;
+  return p.intake_state === "declined" || (!!id && held(id));
+}
+
+/**
+ * A reopen succeeded: the row leaves every Ditolak page at once, and the
+ * panel's lookup copy reads pending, so it never offers Buka lagi again while
+ * the intake.updated echo is on its way (the server is pending already).
+ */
+export function afterReopen(qc: QueryClient, projectId: string, item: Pick<Item, "id" | "key">): void {
+  qc.setQueryData<InfiniteData<DeclinedPage>>(declinedQueryKey(projectId), (d) =>
+    d && { ...d, pages: d.pages.map((p) => ({ ...p, items: p.items.filter((x) => x.id !== item.id) })) },
+  );
+  qc.setQueryData<LookupResult>(lookupQueryKey(item.key), (d) =>
+    d && d.item.id === item.id ? { ...d, item: { ...d.item, intake_state: "pending", intake_snoozed_until: null } } : d,
+  );
+  void qc.invalidateQueries({ queryKey: declinedQueryKey(projectId) });
 }
