@@ -7,6 +7,8 @@ import type { Item, Project, Status } from "@/lib/types";
 import { AwaitingDialog } from "./AwaitingDialog";
 import { CancelDialog } from "./CancelDialog";
 import { CloseWithoutConfirmationDialog } from "./CloseWithoutConfirmationDialog";
+import { useMoveItem } from "@/components/board/useMoveItem";
+import { useWorkflowDialogs } from "./useWorkflowDialogs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -216,5 +218,45 @@ describe("CancelDialog", () => {
     act(() => root.render(<CancelDialog item={withRequester} onResolve={onResolve} />));
     click(button("Kembali"));
     expect(onResolve).toHaveBeenCalledWith(null);
+  });
+});
+
+describe("the awaiting dialog around a failed move", () => {
+  function mountFlow(item: Item) {
+    const sync = syncWith(item);
+    let move!: ReturnType<typeof useMoveItem>["move"];
+    function Flow() {
+      const { interceptor, dialogs } = useWorkflowDialogs(sync, [status]);
+      move = useMoveItem(project, sync, interceptor).move;
+      return <>{dialogs}</>;
+    }
+    act(() => root.render(<Flow />));
+    return { sync, start: () => act(() => void move(item.id, status.id, null)) };
+  }
+
+  test("awaiting dialog stays open with its note and the error when the move fails", async () => {
+    mocks.apiFetch.mockRejectedValueOnce(new ApiError(422, "workflow_invalid", "Gagal memindahkan task dari server"));
+    const { start } = mountFlow(withRequester);
+    await start();
+    type(field("Catatan untuk pemohon"), "Sudah beres");
+    await act(async () => click(button("Kirim")));
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(1);
+    expect(text()).toContain("Kirim konfirmasi ke pemohon");
+    expect(field("Catatan untuk pemohon")!.value).toBe("Sudah beres");
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Gagal memindahkan task dari server");
+    expect(button("Kirim")!.disabled).toBe(false);
+  });
+
+  test("submitting again after a failed move resends it with the note", async () => {
+    mocks.apiFetch.mockRejectedValueOnce(new ApiError(500, "internal", "Gagal"));
+    const { start } = mountFlow(withRequester);
+    await start();
+    type(field("Catatan untuk pemohon"), "Sudah beres");
+    await act(async () => click(button("Kirim")));
+    mocks.apiFetch.mockResolvedValueOnce({ ...withRequester, status_id: status.id, version: 2 });
+    await act(async () => click(button("Kirim")));
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(2);
+    expect(mocks.apiFetch.mock.calls[1][1].json).toMatchObject({ status_id: status.id, completion_note: "Sudah beres" });
+    expect(text()).not.toContain("Kirim konfirmasi ke pemohon"); // success closes it
   });
 });

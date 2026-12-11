@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
 import { daysLeft } from "@/lib/board";
 import { checkName, NO_EMAIL_NOTE, checkRequesterEmail, confirmationLabel, emailStatusText } from "@/lib/requester";
@@ -24,10 +24,12 @@ export interface RequesterSectionProps {
   error?: string;
   clearError: (field: FieldName) => void;
   disabled: boolean;
+  /** True while the name or email draft differs from the saved value. */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 /** Who asked for this task, how their confirmation stands and whether the last email reached them. */
-export function RequesterSection({ item, sync, save, error, clearError, disabled }: RequesterSectionProps) {
+export function RequesterSection({ item, sync, save, error, clearError, disabled, onDirtyChange }: RequesterSectionProps) {
   const id = useId();
   const now = useNow(60_000);
   const r = item.requester;
@@ -37,6 +39,13 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
   const [local, setLocal] = useState<{ name?: string; email?: string }>({});
   const [resending, setResending] = useState(false);
   const [resendMsg, setResendMsg] = useState<string | null>(null);
+
+  const dirty = (nameDraft !== null && nameDraft.trim() !== (r?.name ?? "")) || (emailDraft !== null && emailDraft.trim().toLowerCase() !== (r?.email ?? ""));
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+  // Leaving (another item, the panel closing after "Buang") must not leave the flag raised.
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
   const commitEmail = async () => {
     if (emailDraft === null) return;

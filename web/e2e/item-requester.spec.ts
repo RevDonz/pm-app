@@ -172,6 +172,25 @@ test("a typed comment is not lost when the panel closes", async ({ a, project })
   await expect(panel(a)).toBeHidden();
 });
 
+test("an unsaved requester email (blur commits a valid one, so use an invalid one) asks before the panel closes", async ({ a, project }) => {
+  const item = await seed(a, project, "Draf pemohon");
+  await a.goto(`/p/${project.key}?item=${item.key}`);
+  await expect(panel(a)).toBeVisible();
+  await live(a);
+  await panel(a).getByRole("textbox", { name: "Email pemohon" }).fill("bukan-email");
+
+  await panel(a).getByRole("button", { name: "Tutup", exact: true }).click();
+  const confirm = a.getByRole("dialog", { name: "Buang perubahan pemohon?" });
+  await expect(confirm).toBeVisible();
+  await expect(confirm).toContainText("Nama atau email pemohon yang belum disimpan akan hilang.");
+  await confirm.getByRole("button", { name: "Lanjut menyunting" }).click();
+  await expect(panel(a).getByRole("textbox", { name: "Email pemohon" })).toHaveValue("bukan-email");
+
+  await panel(a).getByRole("button", { name: "Tutup", exact: true }).click();
+  await confirm.getByRole("button", { name: "Buang" }).click();
+  await expect(panel(a)).toBeHidden();
+});
+
 test("awaiting dialog requires requester email then sends", async ({ a, project }) => {
   const item = await seed(a, project, "Selesai perlu konfirmasi");
   await openBoard(a, project, "Selesai perlu konfirmasi");

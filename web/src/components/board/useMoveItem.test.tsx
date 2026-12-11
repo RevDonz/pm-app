@@ -204,4 +204,18 @@ describe("useMoveItem", () => {
     expect(hook.error).toBe(RESYNC_MESSAGE);
     expect(hook.pending.has("a")).toBe(false);
   });
+
+  test("optimistic move stamps updated_at so a capped Done column shows the card", async () => {
+    const sync = setup([item("a", "s-todo", "a0")]);
+    mount(sync);
+    let during = "";
+    mocks.apiFetch.mockImplementation(async () => {
+      during = sync.getState().items.get("a")!.updated_at;
+      return item("a", "s-done", "a0", { version: 2 });
+    });
+    const before = Date.now();
+    await act(() => hook.move("a", "s-done", null));
+    expect(during).not.toBe("2026-12-10T00:00:00Z");
+    expect(Date.parse(during)).toBeGreaterThanOrEqual(before);
+  });
 });

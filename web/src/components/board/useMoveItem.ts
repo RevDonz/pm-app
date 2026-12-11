@@ -17,7 +17,14 @@ export interface MoveExtras {
 }
 
 /** Runs before a move is sent. `null` cancels it. */
-export type DropInterceptor = (item: Item, toStatus: Status) => Promise<MoveExtras | null>;
+export interface DropInterceptor {
+  (item: Item, toStatus: Status): Promise<MoveExtras | null>;
+  /**
+   * Called by useMoveItem once the move request settled (after the interceptor answered with extras):
+   * `error` is null on success; `retry` sends the same move again, re-entering the interceptor.
+   */
+  settled?: (itemId: string, outcome: { error: string | null; retry: () => void }) => void;
+}
 
 /** A move that gets no answer for this long is rolled back: the card must not stay locked forever. */
 export const MOVE_TIMEOUT_MS = 15_000;
@@ -57,7 +64,7 @@ export function useMoveItem(project: Project, sync: ProjectSync, interceptor: Dr
   }, []);
 
   const move = useCallback(
-    async (itemId: string, toStatusId: string, index: number | null) => {
+    async (itemId: string, toStatusId: string, index: number | null): Promise<void> => {
       const first = sync.getState();
       const item = first.items.get(itemId);
       const to = first.statuses.find((s) => s.id === toStatusId);
@@ -70,6 +77,7 @@ export function useMoveItem(project: Project, sync: ProjectSync, interceptor: Dr
       inflight.current.add(itemId);
       setPending(new Set(inflight.current));
       setError(null);
+      let outcome: { error: string | null } | null = null; // set once the interceptor answered with extras
       try {
         let extras: MoveExtras | null;
         try {
@@ -79,6 +87,7 @@ export function useMoveItem(project: Project, sync: ProjectSync, interceptor: Dr
           return;
         }
         if (!extras) return;
+        outcome = { error: FAILED_MESSAGE };
 
         // Neighbours are read after the interceptor: a dialog can take a while.
         const st = sync.getState();
@@ -87,6 +96,7 @@ export function useMoveItem(project: Project, sync: ProjectSync, interceptor: Dr
         if (st.resyncing) {
           // A reload started while the card was in the air; the board is not live, so the drop is not sent.
           setError(RESYNC_MESSAGE);
+          outcome = { error: RESYNC_MESSAGE };
           return;
         }
         const col = [...st.items.values()]
@@ -104,7 +114,7 @@ export function useMoveItem(project: Project, sync: ProjectSync, interceptor: Dr
         sync.applyOptimistic(cmid, (s) => {
           const c = s.items.get(itemId);
           if (!c) return s;
-          return { ...s, items: new Map(s.items).set(itemId, { ...c, status_id: toStatusId, sort_key: sortKey ?? c.sort_key }) };
+          return { ...s, items: new Map(s.items).set(itemId, { ...c, status_id: toStatusId, sort_key: sortKey ?? c.sort_key, updated_at: new Date().toISOString() }) };
         });
         try {
           const dto = await apiFetch<Item>(`/api/items/${encodeURIComponent(itemId)}/move`, {
@@ -116,13 +126,17 @@ export function useMoveItem(project: Project, sync: ProjectSync, interceptor: Dr
           sync.confirm(cmid, { item: dto });
           const landed = sync.getState().statuses.find((s) => s.id === dto.status_id);
           if (landed?.category === "done" && cur.status_id !== dto.status_id) celebrateIfAllowed();
+          outcome = { error: null };
         } catch (err) {
           sync.rollback(cmid);
           // On a timeout the server may still have applied the move: the echo or a resync corrects the board.
-          setError(err instanceof ApiError && err.code !== "timeout" ? err.message : FAILED_MESSAGE);
+          const message = err instanceof ApiError && err.code !== "timeout" ? err.message : FAILED_MESSAGE;
+          setError(message);
+          outcome = { error: message };
         }
       } finally {
         release(itemId);
+        if (outcome) interceptor.settled?.(itemId, { error: outcome.error, retry: () => void move(itemId, toStatusId, index) });
       }
     },
     [interceptor, release, sync],

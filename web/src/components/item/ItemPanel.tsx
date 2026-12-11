@@ -30,6 +30,10 @@ type ProjectState = ReturnType<typeof useProject>;
 
 const NO_ACTIVITY: ActivityRow[] = [];
 
+type DirtyKind = "description" | "comment" | "requester";
+type DirtyKinds = Record<DirtyKind, boolean>;
+const NO_DIRTY: DirtyKinds = { description: false, comment: false, requester: false };
+
 export interface ItemPanelProps {
   /** `KEY-N` from the `item` search param. */
   itemKey: string;
@@ -49,10 +53,10 @@ export interface ItemPanelProps {
 export function ItemPanel({ itemKey, project, onClose, onOpenKey }: ItemPanelProps) {
   // The key being shown. It follows the URL, except that a dirty editor holds on until the user decides.
   const [shownKey, setShownKey] = useState(itemKey);
-  const [dirtyKinds, setDirtyKinds] = useState<{ description: boolean; comment: boolean }>({ description: false, comment: false });
-  const dirty = dirtyKinds.description || dirtyKinds.comment;
+  const [dirtyKinds, setDirtyKinds] = useState<DirtyKinds>(NO_DIRTY);
+  const dirty = dirtyKinds.description || dirtyKinds.comment || dirtyKinds.requester;
   const setKindDirty = useCallback(
-    (kind: "description" | "comment", on: boolean) => setDirtyKinds((cur) => (cur[kind] === on ? cur : { ...cur, [kind]: on })),
+    (kind: DirtyKind, on: boolean) => setDirtyKinds((cur) => (cur[kind] === on ? cur : { ...cur, [kind]: on })),
     [],
   );
   const [closing, setClosing] = useState(false);
@@ -74,7 +78,7 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey }: ItemPanelPro
   const requestClose = () => (dirty ? setClosing(true) : onClose());
   const discard = () => {
     if (dirtyKinds.description && itemId) discardDraft(itemId, user.id);
-    setDirtyKinds({ description: false, comment: false });
+    setDirtyKinds(NO_DIRTY);
     if (switching) setShownKey(itemKey);
     else {
       setClosing(false);
@@ -91,7 +95,7 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey }: ItemPanelPro
     const res = await deleteItem(project.sync, deleting.item.id);
     if (res.ok) {
       setDeleting(null);
-      setDirtyKinds({ description: false, comment: false });
+      setDirtyKinds(NO_DIRTY);
       onClose();
     } else {
       setDeleting((cur) => cur && { ...cur, busy: false, error: res.message });
@@ -172,13 +176,19 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey }: ItemPanelPro
   );
 }
 
-function discardTitle(k: { description: boolean; comment: boolean }): string {
-  if (k.description && k.comment) return "Buang perubahan?";
+function discardTitle(k: DirtyKinds): string {
+  if (k.requester && !k.description && !k.comment) return "Buang perubahan pemohon?";
+  if ([k.description, k.comment, k.requester].filter(Boolean).length > 1) return "Buang perubahan?";
   return k.comment ? "Buang komentar yang belum dikirim?" : "Buang perubahan deskripsi?";
 }
 
-function discardText(k: { description: boolean; comment: boolean }): string {
-  if (k.description && k.comment) return "Deskripsi yang belum disimpan dan komentar yang belum dikirim akan hilang.";
+function discardText(k: DirtyKinds): string {
+  if (k.requester && !k.description && !k.comment) return "Nama atau email pemohon yang belum disimpan akan hilang.";
+  if ([k.description, k.comment, k.requester].filter(Boolean).length > 1) {
+    const parts = [k.description && "deskripsi yang belum disimpan", k.comment && "komentar yang belum dikirim", k.requester && "nama atau email pemohon yang belum disimpan"].filter(Boolean) as string[];
+    const text = parts.join(", ").replace(/, ([^,]*)$/, " dan $1");
+    return `${text[0].toUpperCase()}${text.slice(1)} akan hilang.`;
+  }
   return k.comment ? "Komentar yang belum dikirim akan hilang." : "Deskripsi yang belum disimpan akan hilang.";
 }
 
@@ -253,7 +263,7 @@ function PanelBody({
 }: {
   item: Item;
   project: ProjectState;
-  onDirtyChange: (kind: "description" | "comment", dirty: boolean) => void;
+  onDirtyChange: (kind: DirtyKind, dirty: boolean) => void;
   onDelete: () => void;
 }) {
   const me = useUser();
@@ -298,6 +308,7 @@ function PanelBody({
   const activity = project.activity.get(item.id) ?? NO_ACTIVITY;
   const comments = useMemo(() => commentsOf(project.comments, item.id), [project.comments, item.id]);
   const onDescriptionDirty = useCallback((d: boolean) => onDirtyChange("description", d), [onDirtyChange]);
+  const onRequesterDirty = useCallback((d: boolean) => onDirtyChange("requester", d), [onDirtyChange]);
   const onCommentDirty = useCallback((d: boolean) => onDirtyChange("comment", d), [onDirtyChange]);
   const ctx = useMemo(() => ({ members, statuses, labels }), [members, statuses, labels]);
 
@@ -333,7 +344,7 @@ function PanelBody({
 
       <Fields item={item} members={members} labels={labels} current={current} save={patch.save} errors={patch.errors} disabled={resyncing} />
       {item.type === "bug" && <BugFields item={item} save={patch.save} error={patch.errors.bug} disabled={resyncing} />}
-      <RequesterSection item={item} sync={sync} save={patch.save} error={patch.errors.requester} clearError={patch.clearError} disabled={resyncing} />
+      <RequesterSection item={item} sync={sync} save={patch.save} error={patch.errors.requester} clearError={patch.clearError} disabled={resyncing} onDirtyChange={onRequesterDirty} />
       <DescriptionEditor item={item} userId={me.id} description={description} members={members} sync={sync} remoteName={remoteName} disabled={resyncing} onDirtyChange={onDescriptionDirty} />
       <Comments item={item} members={members} sync={sync} comments={comments} loading={!seed.seeded} disabled={resyncing} onDirtyChange={onCommentDirty} />
 
