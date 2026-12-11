@@ -266,10 +266,13 @@ test("1440px split view is non-modal; 1024px opens a sheet with the sticky bar",
   await expect(a.getByRole("dialog").locator('[data-intake-bar="bottom"]')).toBeVisible();
 });
 
-// T37 registers the shortcut and turns this on.
-test.fixme("N on the intake page focuses 'Catat permintaan…'", async ({ a, project }) => {
+// Spec §5.11 (Task 37): N on this page focuses the request quick add.
+test("N on the intake page focuses 'Catat permintaan…'", async ({ a, project }) => {
   await a.goto(`/p/${project.key}/intake`);
   await live(a);
+  const quick = a.getByRole("combobox", { name: "Catat permintaan" });
+  await expect(quick).toBeEnabled();
   await a.keyboard.press("n");
-  await expect(a.getByRole("combobox", { name: "Catat permintaan" })).toBeFocused();
+  await expect(quick).toBeFocused();
+  await expect(quick).toHaveValue("");
 });
