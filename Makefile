@@ -2,7 +2,7 @@ COMPOSE_DEV := docker compose -f compose.dev.yml
 DEV_DATABASE_URL := postgres://pm:pm@localhost:55432/pm?sslmode=disable
 SQLC_VERSION := v1.31.1
 
-.PHONY: dev-up dev-down api test-api sqlc migrate rank-vectors web test-web e2e-reset e2e e2e-webkit
+.PHONY: seed-search dev-up dev-down api test-api sqlc migrate rank-vectors web test-web e2e-reset e2e e2e-webkit
 
 dev-up:
 	$(COMPOSE_DEV) up -d --wait
@@ -36,6 +36,9 @@ test-web:
 E2E_DATABASE_URL := postgres://pm:pm@localhost:55432/pm_e2e?sslmode=disable
 E2E_API_ENV := DATABASE_URL='$(E2E_DATABASE_URL)' BASE_URL=http://localhost:8780 \
 	SMTP_HOST=localhost SMTP_PORT=1785 SMTP_FROM=pm-app@localhost
+
+seed-search:
+	cd api && DATABASE_URL='$(E2E_DATABASE_URL)' go run ./cmd/seedsearch
 
 e2e-reset:
 	$(COMPOSE_DEV) exec -T postgres psql -U pm -d postgres -v ON_ERROR_STOP=1 \
