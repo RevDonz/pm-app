@@ -10,6 +10,8 @@ import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
 import { FormError } from "@/components/ui/FormError";
 import { Input } from "@/components/ui/Input";
+import { useShortcutsHelp } from "@/components/shortcuts/ShortcutsProvider";
+import { useSingleKeyShortcuts } from "@/lib/shortcuts";
 
 const THEMES: Array<{ value: ThemePref; label: string }> = [
   { value: "light", label: "Terang" },
@@ -183,6 +185,43 @@ export default function SettingsPage() {
         </div>
         <FormError message={kindsError} />
       </section>
+
+      <ShortcutsSetting />
     </div>
+  );
+}
+
+/** Task 37: "Pintasan satu tombol" (per device; WCAG 2.1.4). The "?" overlay links here (#pintasan). */
+function ShortcutsSetting() {
+  const [on, setOn] = useSingleKeyShortcuts();
+  const help = useShortcutsHelp();
+  return (
+    <section id="pintasan" aria-labelledby="pintasan-judul" className="flex scroll-mt-6 flex-col gap-3">
+      <h2 id="pintasan-judul" className="text-lg font-semibold">
+        Pintasan keyboard
+      </h2>
+      <label className="flex min-h-11 cursor-pointer items-center gap-3 text-base">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={on}
+          onChange={(e) => setOn(e.target.checked)}
+          aria-describedby="pintasan-help"
+          className="size-5 accent-[var(--color-accent-text)]"
+        />
+        Pintasan satu tombol
+      </label>
+      <p id="pintasan-help" className="text-sm text-muted">
+        Tombol seperti N, / dan G lalu B langsung menjalankan perintah. Matikan bila Anda memakai pembaca layar atau sering salah tekan.
+        Ctrl K (⌘ K di Mac) dan Esc tetap aktif. Berlaku di perangkat ini saja.
+      </p>
+      {help && (
+        <div>
+          <Button type="button" variant="secondary" onClick={help.openHelp}>
+            Lihat semua pintasan
+          </Button>
+        </div>
+      )}
+    </section>
   );
 }

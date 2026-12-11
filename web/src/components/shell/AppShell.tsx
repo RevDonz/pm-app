@@ -7,6 +7,7 @@ import { startSocket, useSocketStatus } from "@/lib/sync/socket";
 import { toastQueue } from "@/lib/toasts";
 import { useUser } from "@/lib/user-context";
 import { PaletteProvider, usePalette } from "@/components/palette/PaletteProvider";
+import { ShortcutsProvider } from "@/components/shortcuts/ShortcutsProvider"; // Task 37
 import { Dialog } from "@/components/ui/Dialog";
 import { Snackbar } from "@/components/ui/Snackbar";
 import { TooltipProvider } from "@/components/ui/Tooltip";
@@ -18,7 +19,11 @@ import { Toasts } from "./Toasts";
 export function AppShell({ children }: { children: ReactNode }) {
   return (
     <PaletteProvider>
-      <Shell>{children}</Shell>
+      {/* --- Task 37: single-key shortcuts and the "?" overlay (they run palette commands). */}
+      <ShortcutsProvider>
+        <Shell>{children}</Shell>
+      </ShortcutsProvider>
+      {/* --- end Task 37 */}
     </PaletteProvider>
   );
 }
