@@ -22,6 +22,7 @@ import { DescriptionEditor } from "./Editor";
 import { Fields, TitleField } from "./Fields";
 import { ItemActionsMenu } from "./ItemActionsMenu";
 import { RequesterSection } from "./RequesterSection";
+import { discardDraft } from "@/lib/descriptionDraft";
 import { loadItemDetail, useItemDescription } from "./useItemDescription";
 import { useItemPatch } from "./useItemPatch";
 
@@ -71,6 +72,7 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey }: ItemPanelPro
 
   const requestClose = () => (dirty ? setClosing(true) : onClose());
   const discard = () => {
+    if (dirtyKinds.description && itemId) discardDraft(itemId);
     setDirtyKinds({ description: false, comment: false });
     if (switching) setShownKey(itemKey);
     else {
