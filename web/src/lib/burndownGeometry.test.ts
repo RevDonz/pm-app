@@ -39,14 +39,16 @@ test("burndownGeometry: an upcoming cycle has no today; one day sits in the midd
 });
 
 test("niceMax, ticks and sparse labels", () => {
-  expect(niceMax(0)).toBe(4);
-  expect(niceMax(3)).toBe(4);
-  expect(niceMax(7)).toBe(8);
-  expect(niceMax(12)).toBe(20);
-  expect(niceMax(32)).toBe(40);
-  expect(niceMax(130)).toBe(200);
+  // At most 5 gridline steps of 1, 2, 5 × 10^k; small values keep a 0–4 scale.
+  expect(niceMax(0)).toEqual({ max: 4, step: 1 });
+  expect(niceMax(3)).toEqual({ max: 4, step: 1 });
+  expect(niceMax(7)).toEqual({ max: 8, step: 2 });
+  expect(niceMax(10)).toEqual({ max: 10, step: 2 });
+  expect(niceMax(12)).toEqual({ max: 15, step: 5 });
+  expect(niceMax(32)).toEqual({ max: 40, step: 10 });
+  expect(niceMax(130)).toEqual({ max: 150, step: 50 });
   const g = burndownGeometry([day("2026-12-14", 12, 12, 12)], 100, 100);
-  expect(g.ticks).toEqual([0, 5, 10, 15, 20]);
+  expect(g.ticks).toEqual([0, 5, 10, 15]);
   // 14 days on 300 px with labels at least 36 px apart: every 2nd day; on 600 px every day.
   expect(sparseLabelStep(14, 300, 36)).toBe(2);
   expect(sparseLabelStep(14, 600, 36)).toBe(1);

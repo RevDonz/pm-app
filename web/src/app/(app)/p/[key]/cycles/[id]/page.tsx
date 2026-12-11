@@ -298,7 +298,7 @@ function BurndownSection({ cycle, today, phone, hasTasks }: { cycle: Cycle; toda
     body = asTable ? (
       <BurndownTable data={data} cycleName={cycle.name} />
     ) : (
-      <div className="pt-10">
+      <div className="pt-8">
         <BurndownChart data={data} todayIdx={idx} showToday={cs === "current"} height={phone ? 200 : 240} />
       </div>
     );

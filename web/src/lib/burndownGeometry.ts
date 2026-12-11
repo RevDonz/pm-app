@@ -42,20 +42,23 @@ export interface Geometry {
   y: (v: number) => number;
 }
 
-const TICKS = 4;
+/** Most gridline steps above 0. */
+const MAX_STEPS = 5;
 
-/** The smallest 4 × step ≥ v, step from 1, 2, 5 × 10^k (integers only: points and counts are whole). */
-export function niceMax(v: number): number {
-  const raw = Math.max(v, 1) / TICKS;
-  let step = 1;
+/**
+ * The y scale's top and gridline step: the smallest step from 1, 2, 5 × 10^k
+ * that covers v in at most 5 steps (integers only: points and counts are
+ * whole); 0–4 by ones for small values, so a flat or tiny chart keeps a scale.
+ */
+export function niceMax(v: number): { max: number; step: number } {
+  if (v <= 4) return { max: 4, step: 1 };
   for (let mag = 1; ; mag *= 10) {
-    const s = [1, 2, 5].map((m) => m * mag).find((c) => c >= raw);
-    if (s !== undefined) {
-      step = s;
-      break;
+    for (const m of [1, 2, 5]) {
+      const step = m * mag;
+      const n = Math.ceil(v / step);
+      if (n <= MAX_STEPS) return { max: n * step, step };
     }
   }
-  return step * TICKS;
 }
 
 const r = (n: number) => Math.round(n * 100) / 100;
@@ -74,7 +77,7 @@ export function burndownGeometry(days: Day[], width: number, height: number): Ge
   const n = days.length;
   let max = 0;
   for (const d of days) max = Math.max(max, d.ideal, d.scope ?? 0, d.remaining ?? 0);
-  const yMax = niceMax(max);
+  const { max: yMax, step } = niceMax(max);
   const x = (i: number) => (n <= 1 ? width / 2 : (i * width) / (n - 1));
   const y = (v: number) => height - (v / yMax) * height;
   const known = days.map((d, i) => ({ d, i })).filter(({ d }) => d.scope !== null && d.remaining !== null);
@@ -86,7 +89,7 @@ export function burndownGeometry(days: Day[], width: number, height: number): Ge
     todayX: last ? r(x(last.i)) : null,
     points: days.map((d, i) => ({ x: r(x(i)), y: r(y(d.remaining ?? d.ideal)), day: d })),
     yMax,
-    ticks: Array.from({ length: TICKS + 1 }, (_, k) => (yMax / TICKS) * k),
+    ticks: Array.from({ length: yMax / step + 1 }, (_, k) => k * step),
     y,
   };
 }
