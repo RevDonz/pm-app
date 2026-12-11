@@ -36,6 +36,10 @@ test("PhoneFilterBar: 'Filter · N' counts the active fields, the badge hides at
   expect(filterButton().textContent).toBe("Filter");
   render(spec({ assignee_ids: ["me"], type: ["bug", "task"] }));
   expect(filterButton().textContent).toBe("Filter · 2");
+  // The "·" is not read out: the name says the count in words and still starts with the visible "Filter".
+  expect(filterButton().getAttribute("aria-label")).toBe("Filter, 2 aktif");
+  render(EMPTY_FILTER);
+  expect(filterButton().getAttribute("aria-label")).toBe("Filter");
 });
 
 test("FilterSheet: a tick applies at once, stays ticked until the URL answers, and a second quick tick keeps the first", () => {

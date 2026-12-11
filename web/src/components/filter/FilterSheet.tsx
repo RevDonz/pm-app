@@ -114,6 +114,8 @@ export function FilterSheet({ open, onOpenChange, filters, write, clear, members
       title="Filter"
       variant="sheet"
       // Above the system bar when it is up, else above the home indicator (the larger of the two, not their sum).
+      // env(safe-area-inset-bottom) is 0 unless the viewport meta has viewport-fit=cover (reverted in 0f5be8b):
+      // keep it, it only matters if cover is enabled again.
       className="px-4 pt-5 max-md:pb-[max(var(--sysbar-h,0px),env(safe-area-inset-bottom))]"
     >
       <div className="-mx-4 mt-4 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain border-t border-border px-4 py-4">
@@ -183,10 +185,12 @@ export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown }:
         ref={button}
         type="button"
         aria-haspopup="dialog"
+        // Some voices read the "·" aloud; the name still starts with the visible "Filter" (WCAG 2.5.3).
+        aria-label={count ? `Filter, ${count} aktif` : "Filter"}
         onClick={() => setOpen(true)}
         className={cn(
           "inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-control border px-3 text-base font-semibold",
-          count ? "border-accent bg-accent/10 text-accent-text" : "border-border bg-surface text-text",
+          count ? "border-accent bg-accent/10 text-accent-text" : "border-border-strong bg-surface text-text",
         )}
       >
         <SlidersHorizontal aria-hidden className="size-4" />

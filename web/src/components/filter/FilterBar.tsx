@@ -61,7 +61,8 @@ function FilterMenu({
         className={cn(
           "inline-flex min-h-9 items-center gap-1.5 rounded-control border px-3 text-sm font-semibold transition-colors duration-150 ease-out",
           "data-[state=open]:border-accent",
-          count ? "border-accent bg-accent/10 text-accent-text" : "border-border bg-surface text-text hover:bg-bg",
+          // Inactive: the form-control outline (border-strong), like the search box beside it.
+          count ? "border-accent bg-accent/10 text-accent-text" : "border-border-strong bg-surface text-text hover:bg-bg",
         )}
       >
         {short ?? label}
