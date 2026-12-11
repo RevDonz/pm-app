@@ -41,7 +41,7 @@ export function ParentRow({ item, parent, project, hrefFor, onOpen, save, error,
 
   return (
     <div className="flex flex-col gap-1">
-      <div data-parent-row className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 text-sm">
+      <div data-parent-row className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
         <span className="text-muted">
           <span aria-hidden>↳ </span>Sub-task dari
         </span>
@@ -76,7 +76,7 @@ export function ParentRow({ item, parent, project, hrefFor, onOpen, save, error,
         </Button>
       </div>
       {error && (
-        <p role="alert" className="px-2 text-xs font-semibold text-danger">
+        <p role="alert" className="text-xs font-semibold text-danger">
           {error}
         </p>
       )}
@@ -156,7 +156,7 @@ export function MakeSubtaskDialog({ open, onOpenChange, item, project, items, sa
           onPick={(p) => void pick(p)}
           label="Task induk"
           placeholder={`Kode atau judul, misalnya ${project.key}-12 atau 12`}
-          disabled={busy}
+          busy={busy}
           autoFocus={!phone}
         />
         {shownError && (

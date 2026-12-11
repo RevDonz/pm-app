@@ -54,6 +54,9 @@ export interface RelationEntry {
 
 export type RelationGroups = Partial<Record<RelationGroup, RelationEntry[]>>;
 
+/** Where the other ends are looked up: a Map, or a getter over several (the board, then the lookup cache). */
+export type ItemSource = Pick<ReadonlyMap<string, Item>, "get">;
+
 function placeOf(itemId: string, r: Relation): { group: RelationGroup; otherId: string } | null {
   const from = r.from_item_id === itemId;
   const to = r.to_item_id === itemId;
@@ -74,7 +77,7 @@ function placeOf(itemId: string, r: Relation): { group: RelationGroup; otherId: 
  * The item's relations by group, oldest first within a group. Only the
  * non-empty groups are present, in RELATION_GROUPS order.
  */
-export function groupRelations(itemId: string, relations: Iterable<Relation>, items: Map<string, Item>): RelationGroups {
+export function groupRelations(itemId: string, relations: Iterable<Relation>, items: ItemSource): RelationGroups {
   const by = new Map<RelationGroup, RelationEntry[]>();
   for (const r of relations) {
     const p = placeOf(itemId, r);
@@ -108,7 +111,7 @@ export function relatedIds(groups: RelationGroups): Set<string> {
   return out;
 }
 
-/** "(arsip)" / "(ditolak di Intake)" after the key, or null. */
+/** "arsip" / "ditolak di Intake" (in brackets after the key in the row sentence), or null. */
 export function entryNote(e: RelationEntry): string | null {
   if (e.declinedIntake) return "ditolak di Intake";
   if (e.archived) return "arsip";
@@ -150,7 +153,7 @@ export function removeRelationPatch(id: string): Patch {
 }
 
 export const RELATION_TIMEOUT_MS = 15_000;
-export const ADD_FAILED = "Gagal menambah relasi.";
+export const ADD_FAILED = "Gagal menambah relasi. Coba lagi.";
 export const REMOVE_FAILED = "Gagal menghapus relasi.";
 const RESYNC_MESSAGE = "Papan sedang disinkronkan, coba lagi";
 

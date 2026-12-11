@@ -82,7 +82,9 @@ function key(k: string) {
 
 test("TaskPicker finds by key and title, excludes the item itself, and says 'Task tidak ditemukan.' for an unknown key", async () => {
   const onPick = render();
-  expect(input().getAttribute("aria-label")).toBe("Task terkait");
+  // A visible label names the combobox.
+  const label = host.querySelector<HTMLLabelElement>(`label[for="${input().id}"]`);
+  expect(label?.textContent).toBe("Task terkait");
 
   // By key: the full key, or just its number.
   type("TK-2");
@@ -119,7 +121,7 @@ test("TaskPicker finds by key and title, excludes the item itself, and says 'Tas
   expect(host.textContent).toContain("Task tidak ditemukan.");
 });
 
-test("archived tasks come from the archive search, labelled 'arsip'; the parent picker (active only) never asks", async () => {
+test("archived tasks come from the archive search, labelled 'Arsip'; the parent picker (active only) never asks", async () => {
   const archived = item(40, "Kasir versi lama", { archived_at: "2026-12-01T00:00:00Z" });
   fetchMock.mockImplementation(async () => json({ results: [{ item: archived, project: { id: "p1", key: "TK", name: "Toko", emoji: "" }, match: "title", snippet: null }] }));
   const onPick = render();
@@ -127,7 +129,7 @@ test("archived tasks come from the archive search, labelled 'arsip'; the parent 
   await afterDebounce();
   expect(optionTexts()).toHaveLength(2);
   expect(optionTexts()[1]).toContain("TK-40");
-  expect(optionTexts()[1]).toContain("arsip");
+  expect(optionTexts()[1]).toContain("Arsip");
   act(() => options()[1].click());
   expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ id: "i40" }));
 

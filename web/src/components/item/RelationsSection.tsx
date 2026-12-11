@@ -31,7 +31,7 @@ import { EMPTY_ROW_CLASS, PanelSection } from "./PanelSection";
 import { TaskPicker } from "./TaskPicker";
 
 // Phones: the title takes the first line, status · key · note the second (like the sub-task rows).
-const titleClass = "min-w-0 break-words text-sm font-semibold max-md:order-first max-md:basis-full md:flex-1 md:truncate";
+const titleClass = "min-w-0 break-words text-sm font-semibold max-md:order-first max-md:basis-full md:flex-1";
 
 export interface RelationsSectionProps {
   item: Item;
@@ -70,10 +70,13 @@ export function RelationsSection({ item, project, items, relations, statuses, sy
     return out.sort();
   }, [item.id, relations, items]);
   const resolved = useItemsById(missing, project);
-  const groups = useMemo(() => {
-    const all = resolved.size === 0 ? items : new Map([...items, ...resolved]);
-    return groupRelations(item.id, relations.values(), all);
-  }, [item.id, relations, items, resolved]);
+  const groups = useMemo(
+    () => groupRelations(item.id, relations.values(), resolved.size === 0 ? items : { get: (id: string) => items.get(id) ?? resolved.get(id) }),
+    [item.id, relations, items, resolved],
+  );
+  // The add popover's state lives here: the first relation turns the one-row section into the full one, which
+  // mounts the trigger elsewhere; the open popover, its request and its error must survive that.
+  const addState = useAddState();
   const count = RELATION_GROUPS.reduce((n, g) => n + (groups[g]?.length ?? 0), 0);
 
   const remove = async (r: Relation) => {
@@ -89,7 +92,17 @@ export function RelationsSection({ item, project, items, relations, statuses, sy
   };
 
   const add = (
-    <AddRelation item={item} project={project} items={items} groups={groups} sync={sync} disabled={disabled} empty={count === 0} onAdded={() => setError(null)} />
+    <AddRelation
+      state={addState}
+      item={item}
+      project={project}
+      items={items}
+      groups={groups}
+      sync={sync}
+      disabled={disabled}
+      empty={count === 0}
+      onAdded={() => setError(null)}
+    />
   );
 
   if (count === 0) {
@@ -171,13 +184,18 @@ function RelationGroupList({
               <span id={textId} className="sr-only">
                 {relationRowText(group, e)}
               </span>
-              {/* Desktop: a fixed status column; phones: no empty gap before the key. */}
-              <span className={cn("shrink-0 md:w-28", (!st || e.declinedIntake) && "max-md:hidden")}>
-                {st && !e.declinedIntake && (
-                  <Chip>
-                    <span aria-hidden>{categoryEmoji(st.category)}</span>
-                    {st.name}
-                  </Chip>
+              {/* Desktop: a fixed status column; phones: no empty gap before the key. A declined request has no
+                  board status: its column says where it went. */}
+              <span className={cn("shrink-0 md:w-28", !st && !e.declinedIntake && "max-md:hidden")}>
+                {e.declinedIntake ? (
+                  <Chip className="text-muted">Ditolak di Intake</Chip>
+                ) : (
+                  st && (
+                    <Chip>
+                      <span aria-hidden>{categoryEmoji(st.category)}</span>
+                      {st.name}
+                    </Chip>
+                  )
                 )}
               </span>
               <span className="shrink-0 text-xs font-semibold text-muted tabular-nums">{other?.key ?? ""}</span>
@@ -199,7 +217,7 @@ function RelationGroupList({
               ) : (
                 <span className={cn(titleClass, "text-muted")}>…</span>
               )}
-              {note && <span className="shrink-0 text-xs text-muted">({note})</span>}
+              {note && !e.declinedIntake && <span className="shrink-0 text-xs text-muted">({note})</span>}
               {writable && (
                 <button
                   type="button"
@@ -225,7 +243,19 @@ function RelationGroupList({
  * task picker (board and archive, F5). Picking adds the relation; the api's
  * refusal (cycle, duplicate both ways, exists, …) stays in the popover.
  */
+type AddState = ReturnType<typeof useAddState>;
+
+function useAddState() {
+  const [open, setOpen] = useState(false);
+  const [kind, setKind] = useState<RequestKind>("relates_to");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [text, setText] = useState("");
+  return { open, setOpen, kind, setKind, busy, setBusy, error, setError, text, setText };
+}
+
 function AddRelation({
+  state,
   item,
   project,
   items,
@@ -235,6 +265,7 @@ function AddRelation({
   empty,
   onAdded,
 }: {
+  state: AddState;
   item: Item;
   project: ProjectRef;
   items: Map<string, Item>;
@@ -245,10 +276,7 @@ function AddRelation({
   onAdded: () => void;
 }) {
   const phone = useMediaQuery("(max-width: 767px)");
-  const [open, setOpen] = useState(false);
-  const [kind, setKind] = useState<RequestKind>("relates_to");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { open, setOpen, kind, setKind, busy, setBusy, error, setError, text, setText } = state;
   const kindName = useId();
 
   const exclude = useMemo(() => [item.id, ...(groups[GROUP_OF_KIND[kind]] ?? []).map((e) => e.otherId)], [item.id, groups, kind]);
@@ -257,7 +285,10 @@ function AddRelation({
   const setShown = (o: boolean) => {
     if (busy && !o) return;
     setOpen(o);
-    if (!o) setError(null);
+    if (!o) {
+      setError(null);
+      setText("");
+    }
   };
   const pick = async (other: Item) => {
     if (busy) return;
@@ -268,6 +299,7 @@ function AddRelation({
     if (res.ok) {
       onAdded();
       setOpen(false);
+      setText("");
     } else setError(res.message);
   };
 
@@ -275,12 +307,12 @@ function AddRelation({
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       <fieldset className="flex flex-col gap-2">
         <legend className="mb-2 text-sm font-semibold text-text">Jenis relasi</legend>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2 max-md:grid max-md:grid-cols-2">
           {ADD_KINDS.map((k) => (
             <label
               key={k.kind}
               className={cn(
-                "relative inline-flex min-h-11 cursor-pointer items-center rounded-chip border px-3 text-sm font-semibold transition-colors duration-150 ease-out md:min-h-8",
+                "relative inline-flex min-h-11 cursor-pointer items-center justify-center rounded-chip border px-3 text-sm font-semibold transition-colors duration-150 ease-out md:min-h-8",
                 "has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent",
                 kind === k.kind ? "border-accent bg-accent/15 text-accent-text" : "border-border text-muted hover:bg-bg hover:text-text",
               )}
@@ -309,7 +341,9 @@ function AddRelation({
         onPick={(it) => void pick(it)}
         label="Cari task"
         includeArchived
-        disabled={busy}
+        busy={busy}
+        text={text}
+        onTextChange={setText}
         autoFocus={!phone}
       />
       {error && (

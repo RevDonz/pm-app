@@ -2,13 +2,14 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useState } from "react";
+import { NOT_FOUND } from "@/lib/lookup";
 import { localTaskMatches, SEARCH_DEBOUNCE_MS, searchErrorText } from "@/lib/palette";
 import { MAX_QUERY_CHARS, searchItems } from "@/lib/search";
 import { parseParentKey } from "@/lib/subtasks";
 import type { Item } from "@/lib/types";
+import { Chip } from "@/components/ui/Chip";
 import { cn } from "@/components/ui/cn";
 
-export const NOT_FOUND = "Task tidak ditemukan.";
 /** Rows shown at most (the board's best matches first, then the archive's). */
 export const PICKER_MAX = 8;
 const ARCHIVE_STALE_MS = 30_000;
@@ -22,7 +23,7 @@ export interface TaskPickerProps {
   /** Never offered: the item itself, and whatever the caller rules out. */
   exclude: Iterable<string>;
   onPick: (item: Item) => void;
-  /** The combobox's accessible name. */
+  /** The combobox's visible label. */
   label: string;
   /**
    * Also search the project's archived tasks (GET /api/search scope=archived,
@@ -31,13 +32,17 @@ export interface TaskPickerProps {
    */
   includeArchived?: boolean;
   placeholder?: string;
-  disabled?: boolean;
+  /** A pick is being saved: the input stays focused (read-only), options do nothing. */
+  busy?: boolean;
   autoFocus?: boolean;
+  /** Controlled text (the caller keeps it across a remount); uncontrolled when omitted. */
+  text?: string;
+  onTextChange?: (text: string) => void;
 }
 
-/** Text after the debounce; "" at once when cleared. */
+/** Text after the debounce ("" until then, also on mount); "" at once when cleared. */
 function useDebounced(text: string, ms: number): string {
-  const [shown, setShown] = useState(text);
+  const [shown, setShown] = useState("");
   useEffect(() => {
     if (text === "") return;
     const t = setTimeout(() => setShown(text), ms);
@@ -53,10 +58,29 @@ function useDebounced(text: string, ms: number): string {
  * The list sits under the input (not a popup), so it works the same inside a
  * popover and inside a phone sheet.
  */
-export function TaskPicker({ projectId, projectKey, items, exclude, onPick, label, includeArchived = false, placeholder, disabled, autoFocus }: TaskPickerProps) {
+export function TaskPicker({
+  projectId,
+  projectKey,
+  items,
+  exclude,
+  onPick,
+  label,
+  includeArchived = false,
+  placeholder,
+  busy = false,
+  autoFocus,
+  text: textProp,
+  onTextChange,
+}: TaskPickerProps) {
   const uid = useId();
   const listId = `${uid}-list`;
-  const [text, setText] = useState("");
+  const inputId = `${uid}-input`;
+  const [ownText, setOwnText] = useState("");
+  const text = textProp ?? ownText;
+  const setText = (t: string) => {
+    if (textProp === undefined) setOwnText(t);
+    onTextChange?.(t);
+  };
   const [active, setActive] = useState<{ text: string; index: number }>({ text: "", index: -1 });
   const q = text.trim();
   const asKey = q === "" ? null : parseParentKey(q, projectKey);
@@ -106,14 +130,17 @@ export function TaskPicker({ projectId, projectKey, items, exclude, onPick, labe
     document.getElementById(optId(next))?.scrollIntoView({ block: "nearest" });
   };
   const pick = (it: Item) => {
-    if (!disabled) onPick(it);
+    if (!busy) onPick(it);
   };
 
   return (
     <div className="flex min-h-0 flex-col gap-2">
+      <label htmlFor={inputId} className="text-sm font-semibold text-text">
+        {label}
+      </label>
       <input
+        id={inputId}
         role="combobox"
-        aria-label={label}
         aria-expanded={rows.length > 0}
         aria-controls={listId}
         aria-autocomplete="list"
@@ -122,7 +149,9 @@ export function TaskPicker({ projectId, projectKey, items, exclude, onPick, labe
         autoCorrect="off"
         spellCheck={false}
         autoFocus={autoFocus}
-        disabled={disabled}
+        // Read-only, not disabled, while a pick is saved: the focus stays here for the next try after a refusal.
+        readOnly={busy}
+        aria-busy={busy || undefined}
         maxLength={MAX_QUERY_CHARS}
         value={text}
         placeholder={placeholder ?? "Ketik kode atau judul task"}
@@ -142,7 +171,7 @@ export function TaskPicker({ projectId, projectKey, items, exclude, onPick, labe
             if (row) pick(row.item);
           }
         }}
-        className="min-h-11 w-full rounded-control border border-border-strong bg-surface px-3 text-base text-text placeholder:text-muted md:min-h-9 md:text-sm"
+        className="min-h-11 w-full rounded-control border border-border-strong bg-surface px-3 text-base text-text placeholder:text-muted read-only:opacity-70 md:min-h-9 md:text-sm"
       />
       <ul id={listId} role="listbox" aria-label={label} className="flex min-h-0 flex-col gap-0.5 overflow-y-auto overscroll-contain">
         {rows.map(({ item: it, archived: inArchive }, i) => {
@@ -153,7 +182,7 @@ export function TaskPicker({ projectId, projectKey, items, exclude, onPick, labe
               id={optId(i)}
               role="option"
               aria-selected={on}
-              aria-disabled={disabled || undefined}
+              aria-disabled={busy || undefined}
               data-task-option={it.key}
               onMouseDown={(e) => e.preventDefault()}
               onMouseMove={() => !on && setActive({ text, index: i })}
@@ -161,14 +190,12 @@ export function TaskPicker({ projectId, projectKey, items, exclude, onPick, labe
               className={cn(
                 "flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-2 py-1.5 text-sm md:min-h-9",
                 on ? "bg-accent/10 shadow-[inset_3px_0_0_var(--accent)]" : "hover:bg-bg",
-                disabled && "cursor-not-allowed opacity-60",
+                busy && "cursor-progress opacity-60",
               )}
             >
               <span className="shrink-0 text-xs font-semibold text-muted tabular-nums">{it.key}</span>
               <span className="min-w-0 flex-1 truncate text-text">{it.title}</span>
-              {inArchive && (
-                <span className="shrink-0 rounded-chip border border-border px-1.5 text-xs font-semibold leading-5 text-muted">arsip</span>
-              )}
+              {inArchive && <Chip className="shrink-0 text-muted">Arsip</Chip>}
             </li>
           );
         })}

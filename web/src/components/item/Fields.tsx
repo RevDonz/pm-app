@@ -55,7 +55,6 @@ function Field({ label, htmlFor, error, hint, children }: { label: string; htmlF
   );
 }
 
-/** Inline title: commit on blur or Enter, Esc puts the saved title back. */
 /**
  * Fits a textarea's height to its text: on every change of `value`, and when
  * its width changes (a rotated phone, the panel resized). A box that is not
@@ -83,6 +82,7 @@ function useAutoHeight(ref: RefObject<HTMLTextAreaElement | null>, value: string
   }, [ref, value]);
 }
 
+/** Inline title: commit on blur or Enter, Esc puts the saved title back. */
 export function TitleField({ item, save, error, disabled }: Pick<FieldsProps, "item" | "save" | "disabled"> & { error?: string }) {
   const id = useId();
   const [draft, setDraft] = useState<string | null>(null);
@@ -141,13 +141,13 @@ export function TitleField({ item, save, error, disabled }: Pick<FieldsProps, "i
           }
         }}
         className={cn(
-          "block w-full resize-none overflow-hidden rounded-control border border-transparent bg-transparent px-2 py-1 text-2xl font-bold text-text",
+          "-mx-2 block w-[calc(100%+1rem)] resize-none overflow-hidden rounded-control border border-transparent bg-transparent px-2 py-1 text-2xl font-bold text-text",
           "transition-colors duration-150 ease-out hover:border-border focus:border-border-strong",
           (invalid || error) && "border-danger",
         )}
       />
       {(invalid || error) && (
-        <p id={`${id}-error`} role="alert" className="px-2 text-xs font-semibold text-danger">
+        <p id={`${id}-error`} role="alert" className="text-xs font-semibold text-danger">
           {invalid ?? error}
         </p>
       )}
