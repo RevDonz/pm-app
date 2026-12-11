@@ -63,6 +63,7 @@ func (h *Handlers) Mount(r chi.Router) {
 			r.Use(auth.RequireAdmin)
 			r.Post("/invites", h.createInvite)
 			r.Delete("/users/{id}", h.deactivateUser)
+			r.Patch("/users/{id}", h.changeRole)
 		})
 	})
 }

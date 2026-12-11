@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -638,4 +639,335 @@ func TestAdminReactivate(t *testing.T) {
 	assert.False(t, changed, "already active")
 	_, err = members.Reactivate(ctx, e.pool, "nobody@x.test")
 	assert.ErrorIs(t, err, members.ErrUserNotFound)
+}
+
+// ---- Task 10a: role change and the last-admin guard ----
+
+func (e *env) roleOf(id uuid.UUID) string {
+	var r string
+	require.NoError(e.t, e.pool.QueryRow(context.Background(), `SELECT role FROM users WHERE id=$1`, id).Scan(&r))
+	return r
+}
+
+func TestChangeRoleOnlyAdmin(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	mid := e.user("m@x.test", "Mia", "rahasia123", "member")
+	mc := e.login("m@x.test", "rahasia123")
+	rec := e.do("PATCH", "/api/users/"+mid.String(), `{"role":"admin"}`, mc, "")
+	require.Equal(t, 403, rec.Code, rec.Body.String())
+	code, _ := errCode(t, rec)
+	assert.Equal(t, "forbidden", code)
+	assert.Equal(t, "member", e.roleOf(mid))
+}
+
+func TestChangeRolePromoteAndDemote(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	bid := e.user("b@x.test", "Budi", "rahasia123", "member")
+	ac := e.login("a@x.test", "rahasia123")
+	roleInList := func() string {
+		rec := e.do("GET", "/api/users", "", ac, "")
+		require.Equal(t, 200, rec.Code)
+		var us []struct{ ID, Role string }
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &us))
+		for _, u := range us {
+			if u.ID == bid.String() {
+				return u.Role
+			}
+		}
+		return ""
+	}
+	rec := e.do("PATCH", "/api/users/"+bid.String(), `{"role":"admin"}`, ac, "")
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.ElementsMatch(t, []string{"id", "name", "handle", "email", "role", "avatar_color"}, keys(got))
+	assert.Equal(t, "admin", got["role"])
+	assert.Equal(t, "admin", roleInList())
+
+	rec = e.do("PATCH", "/api/users/"+bid.String(), `{"role":"member"}`, ac, "")
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, "member", roleInList())
+
+	// Unchanged role: 200, nothing written.
+	rec = e.do("PATCH", "/api/users/"+bid.String(), `{"role":"member"}`, ac, "")
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, "member", roleInList())
+}
+
+func TestChangeRoleTakesEffectAtOnce(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	bid := e.user("b@x.test", "Budi", "rahasia123", "admin")
+	ac := e.login("a@x.test", "rahasia123")
+	bc := e.login("b@x.test", "rahasia123")
+	require.Equal(t, 201, e.do("POST", "/api/invites", `{"email":"n1@x.test","role":"member"}`, bc, "").Code)
+	require.Equal(t, 200, e.do("PATCH", "/api/users/"+bid.String(), `{"role":"member"}`, ac, "").Code)
+	rec := e.do("POST", "/api/invites", `{"email":"n2@x.test","role":"member"}`, bc, "")
+	assert.Equal(t, 403, rec.Code, rec.Body.String())
+}
+
+func TestChangeRoleDeactivatedUser404(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	bid := e.user("b@x.test", "Budi", "rahasia123", "member")
+	ac := e.login("a@x.test", "rahasia123")
+	require.Equal(t, 204, e.do("DELETE", "/api/users/"+bid.String(), "", ac, "").Code)
+	rec := e.do("PATCH", "/api/users/"+bid.String(), `{"role":"admin"}`, ac, "")
+	require.Equal(t, 404, rec.Code, rec.Body.String())
+	code, msg := errCode(t, rec)
+	assert.Equal(t, "user_not_found", code)
+	assert.Equal(t, "Pengguna tidak ditemukan", msg)
+	assert.Equal(t, "member", e.roleOf(bid))
+	assert.Equal(t, 404, e.do("PATCH", "/api/users/"+uuid.NewString(), `{"role":"admin"}`, ac, "").Code)
+	assert.Equal(t, 404, e.do("PATCH", "/api/users/not-a-uuid", `{"role":"admin"}`, ac, "").Code)
+}
+
+func TestChangeRoleInvalid422(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	bid := e.user("b@x.test", "Budi", "rahasia123", "member")
+	ac := e.login("a@x.test", "rahasia123")
+	for _, body := range []string{`{"role":"owner"}`, `{"role":""}`, `{}`} {
+		rec := e.do("PATCH", "/api/users/"+bid.String(), body, ac, "")
+		require.Equal(t, 422, rec.Code, body+" "+rec.Body.String())
+		code, msg := errCode(t, rec)
+		assert.Equal(t, "invalid_role", code)
+		assert.Equal(t, "Peran harus admin atau member", msg)
+	}
+	assert.Equal(t, "member", e.roleOf(bid))
+}
+
+func TestDemoteLastAdmin409(t *testing.T) {
+	e := newEnv(t)
+	aid := e.user("a@x.test", "Adi", "rahasia123", "admin")
+	e.user("m@x.test", "Mia", "rahasia123", "member")
+	ac := e.login("a@x.test", "rahasia123")
+	rec := e.do("PATCH", "/api/users/"+aid.String(), `{"role":"member"}`, ac, "")
+	require.Equal(t, 409, rec.Code, rec.Body.String())
+	code, msg := errCode(t, rec)
+	assert.Equal(t, "last_admin", code)
+	assert.Equal(t, "Harus ada minimal satu admin aktif.", msg)
+	assert.Equal(t, "admin", e.roleOf(aid))
+}
+
+func TestDeactivateOtherAdminWhileOneRemains(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	bid := e.user("b@x.test", "Budi", "rahasia123", "admin")
+	ac := e.login("a@x.test", "rahasia123")
+	assert.Equal(t, 204, e.do("DELETE", "/api/users/"+bid.String(), "", ac, "").Code)
+}
+
+// Deterministic race harness (R10): a test transaction holds the admin-set
+// lock; the requests under test are started and observed blocked on it
+// (pg_locks, advisory, not granted) before the lock is released.
+
+// holdAdminLock takes the admin-set lock in its own transaction and returns the release func.
+func (e *env) holdAdminLock() (release func()) {
+	e.t.Helper()
+	ctx := context.Background()
+	tx, err := e.pool.Begin(ctx)
+	require.NoError(e.t, err)
+	_, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, members.LockAdminSetKey)
+	require.NoError(e.t, err)
+	released := false
+	release = func() {
+		if !released {
+			released = true
+			require.NoError(e.t, tx.Rollback(ctx))
+		}
+	}
+	e.t.Cleanup(release)
+	return release
+}
+
+// waitBlocked blocks until exactly n sessions wait for the admin-set lock.
+func (e *env) waitBlocked(n int) {
+	e.t.Helper()
+	require.Eventually(e.t, func() bool {
+		var c int
+		require.NoError(e.t, e.pool.QueryRow(context.Background(),
+			`SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted AND classid=0 AND objid=$1::oid AND objsubid=1`,
+			members.LockAdminSetKey).Scan(&c))
+		return c == n
+	}, 10*time.Second, 5*time.Millisecond)
+}
+
+type call struct {
+	method, path, body string
+	cookie             *http.Cookie
+}
+
+// race fires both calls while the lock is held, waits until both are blocked
+// on it, releases it, and returns the responses (each within 5 s: no deadlock).
+func (e *env) race(c1, c2 call) [2]*httptest.ResponseRecorder {
+	e.t.Helper()
+	release := e.holdAdminLock()
+	var out [2]*httptest.ResponseRecorder
+	done := make(chan int, 2)
+	for i, c := range []call{c1, c2} {
+		go func() { out[i] = e.do(c.method, c.path, c.body, c.cookie, ""); done <- i }()
+	}
+	e.waitBlocked(2)
+	release()
+	for range 2 {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			e.t.Fatal("request did not finish within 5s: deadlock?")
+		}
+	}
+	return out
+}
+
+func codesOf(t *testing.T, recs [2]*httptest.ResponseRecorder) (okN, lastAdminN int) {
+	t.Helper()
+	for _, r := range recs {
+		switch {
+		case r.Code == 200 || r.Code == 204:
+			okN++
+		case r.Code == 409:
+			code, _ := errCode(t, r)
+			if code == "last_admin" {
+				lastAdminN++
+			}
+		}
+	}
+	return
+}
+
+func (e *env) activeAdmins() int {
+	var n int
+	require.NoError(e.t, e.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM users WHERE role='admin' AND deactivated_at IS NULL`).Scan(&n))
+	return n
+}
+
+func TestConcurrentMutualDemotionKeepsOneAdmin(t *testing.T) {
+	e := newEnv(t)
+	aid := e.user("a@x.test", "Adi", "rahasia123", "admin")
+	bid := e.user("b@x.test", "Budi", "rahasia123", "admin")
+	ac := e.login("a@x.test", "rahasia123")
+	bc := e.login("b@x.test", "rahasia123")
+	for round := 0; round < 20; round++ {
+		_, err := e.pool.Exec(context.Background(), `UPDATE users SET role='admin' WHERE id = ANY($1)`, []uuid.UUID{aid, bid})
+		require.NoError(t, err)
+		recs := e.race(
+			call{"PATCH", "/api/users/" + bid.String(), `{"role":"member"}`, ac},
+			call{"PATCH", "/api/users/" + aid.String(), `{"role":"member"}`, bc},
+		)
+		okN, la := codesOf(t, recs)
+		require.Equal(t, 1, okN, "round %d: %s | %s", round, recs[0].Body.String(), recs[1].Body.String())
+		require.Equal(t, 1, la, "round %d", round)
+		require.Equal(t, 1, e.activeAdmins(), "round %d", round)
+	}
+}
+
+func TestConcurrentMutualDeactivationKeepsOneAdmin(t *testing.T) {
+	e := newEnv(t)
+	aid := e.user("a@x.test", "Adi", "rahasia123", "admin")
+	bid := e.user("b@x.test", "Budi", "rahasia123", "admin")
+	ac := e.login("a@x.test", "rahasia123")
+	bc := e.login("b@x.test", "rahasia123")
+	recs := e.race(
+		call{"DELETE", "/api/users/" + bid.String(), "", ac},
+		call{"DELETE", "/api/users/" + aid.String(), "", bc},
+	)
+	okN, la := codesOf(t, recs)
+	assert.Equal(t, 1, okN, "%s | %s", recs[0].Body.String(), recs[1].Body.String())
+	assert.Equal(t, 1, la)
+	assert.Equal(t, 1, e.activeAdmins())
+}
+
+func TestConcurrentDeactivateAndDemoteKeepsOneAdmin(t *testing.T) {
+	e := newEnv(t)
+	aid := e.user("a@x.test", "Adi", "rahasia123", "admin")
+	bid := e.user("b@x.test", "Budi", "rahasia123", "admin")
+	ac := e.login("a@x.test", "rahasia123")
+	bc := e.login("b@x.test", "rahasia123")
+	recs := e.race(
+		call{"DELETE", "/api/users/" + bid.String(), "", ac},
+		call{"PATCH", "/api/users/" + aid.String(), `{"role":"member"}`, bc},
+	)
+	okN, la := codesOf(t, recs)
+	assert.Equal(t, 1, okN, "%s | %s", recs[0].Body.String(), recs[1].Body.String())
+	assert.Equal(t, 1, la)
+	assert.Equal(t, 1, e.activeAdmins())
+}
+
+func TestChangeRoleInvalidRoleByMemberStill403(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	mid := e.user("m@x.test", "Mia", "rahasia123", "member")
+	mc := e.login("m@x.test", "rahasia123")
+	rec := e.do("PATCH", "/api/users/"+mid.String(), `{"role":"owner"}`, mc, "")
+	require.Equal(t, 403, rec.Code, rec.Body.String())
+}
+
+// raceOrdered starts c1, waits until it is queued on the admin-set lock, then
+// starts c2 and waits for it too (waiters are granted in queue order), so the
+// outcome order is observed, not assumed.
+func (e *env) raceOrdered(c1, c2 call) [2]*httptest.ResponseRecorder {
+	e.t.Helper()
+	release := e.holdAdminLock()
+	var out [2]*httptest.ResponseRecorder
+	done := make(chan int, 2)
+	for i, c := range []call{c1, c2} {
+		go func() { out[i] = e.do(c.method, c.path, c.body, c.cookie, ""); done <- i }()
+		e.waitBlocked(i + 1)
+	}
+	release()
+	for range 2 {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			e.t.Fatal("request did not finish within 5s: deadlock?")
+		}
+	}
+	return out
+}
+
+// A demoted admin's in-flight requests (authorised before the demotion
+// committed) must not re-promote anyone.
+func TestDemotedActorCannotRepromoteInFlight(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	bid := e.user("b@x.test", "Budi", "rahasia123", "admin")
+	cid := e.user("c@x.test", "Cici", "rahasia123", "member")
+	ac := e.login("a@x.test", "rahasia123")
+	bc := e.login("b@x.test", "rahasia123")
+	recs := e.raceOrdered(
+		call{"PATCH", "/api/users/" + bid.String(), `{"role":"member"}`, ac},
+		call{"PATCH", "/api/users/" + bid.String(), `{"role":"admin"}`, bc},
+	)
+	assert.Equal(t, 200, recs[0].Code, recs[0].Body.String())
+	assert.Equal(t, 403, recs[1].Code, recs[1].Body.String())
+	assert.Equal(t, "member", e.roleOf(bid))
+
+	// Same for promoting an accomplice, and for deactivating.
+	_, err := e.pool.Exec(context.Background(), `UPDATE users SET role='admin' WHERE id=$1`, bid)
+	require.NoError(t, err)
+	recs = e.raceOrdered(
+		call{"PATCH", "/api/users/" + bid.String(), `{"role":"member"}`, ac},
+		call{"PATCH", "/api/users/" + cid.String(), `{"role":"admin"}`, bc},
+	)
+	assert.Equal(t, 200, recs[0].Code)
+	assert.Equal(t, 403, recs[1].Code, recs[1].Body.String())
+	assert.Equal(t, "member", e.roleOf(cid))
+
+	_, err = e.pool.Exec(context.Background(), `UPDATE users SET role='admin' WHERE id=$1`, bid)
+	require.NoError(t, err)
+	recs = e.raceOrdered(
+		call{"PATCH", "/api/users/" + bid.String(), `{"role":"member"}`, ac},
+		call{"DELETE", "/api/users/" + cid.String(), "", bc},
+	)
+	assert.Equal(t, 200, recs[0].Code)
+	assert.Equal(t, 403, recs[1].Code, recs[1].Body.String())
+	assert.Equal(t, 0, func() int {
+		var n int
+		_ = e.pool.QueryRow(context.Background(), `SELECT count(*) FROM users WHERE id=$1 AND deactivated_at IS NOT NULL`, cid).Scan(&n)
+		return n
+	}())
 }
