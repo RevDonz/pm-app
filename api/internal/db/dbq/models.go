@@ -191,30 +191,31 @@ type User struct {
 }
 
 type WorkItem struct {
-	ID              uuid.UUID          `json:"id"`
-	ProjectID       uuid.UUID          `json:"project_id"`
-	Number          int32              `json:"number"`
-	Type            string             `json:"type"`
-	Title           string             `json:"title"`
-	Description     []byte             `json:"description"`
-	DescriptionText string             `json:"description_text"`
-	StatusID        uuid.UUID          `json:"status_id"`
-	Priority        string             `json:"priority"`
-	SortKey         string             `json:"sort_key"`
-	DueDate         pgtype.Date        `json:"due_date"`
-	CreatedBy       uuid.UUID          `json:"created_by"`
-	RequesterName   *string            `json:"requester_name"`
-	RequesterEmail  *string            `json:"requester_email"`
-	CompletionNote  *string            `json:"completion_note"`
-	BugSeverity     *string            `json:"bug_severity"`
-	BugAppVersion   *string            `json:"bug_app_version"`
-	BugEnvironment  *string            `json:"bug_environment"`
-	BugSteps        *string            `json:"bug_steps"`
-	Version         int64              `json:"version"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
-	DeletedAt       pgtype.Timestamptz `json:"deleted_at"`
-	DescriptionRev  int32              `json:"description_rev"`
+	ID               uuid.UUID          `json:"id"`
+	ProjectID        uuid.UUID          `json:"project_id"`
+	Number           int32              `json:"number"`
+	Type             string             `json:"type"`
+	Title            string             `json:"title"`
+	Description      []byte             `json:"description"`
+	DescriptionText  string             `json:"description_text"`
+	StatusID         uuid.UUID          `json:"status_id"`
+	Priority         string             `json:"priority"`
+	SortKey          string             `json:"sort_key"`
+	DueDate          pgtype.Date        `json:"due_date"`
+	CreatedBy        uuid.UUID          `json:"created_by"`
+	RequesterName    *string            `json:"requester_name"`
+	RequesterEmail   *string            `json:"requester_email"`
+	CompletionNote   *string            `json:"completion_note"`
+	BugSeverity      *string            `json:"bug_severity"`
+	BugAppVersion    *string            `json:"bug_app_version"`
+	BugEnvironment   *string            `json:"bug_environment"`
+	BugSteps         *string            `json:"bug_steps"`
+	Version          int64              `json:"version"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt        pgtype.Timestamptz `json:"deleted_at"`
+	DescriptionRev   int32              `json:"description_rev"`
+	CreateMutationID *string            `json:"create_mutation_id"`
 }
 
 type WorkItemAssignee struct {

@@ -418,3 +418,59 @@ func TestListLimitAndBefore(t *testing.T) {
 	}
 	assert.Equal(t, 401, e.do("GET", "/api/notifications", "", nil).Code)
 }
+
+func TestListCursorPaginatesTiesByID(t *testing.T) {
+	e := newEnv(t)
+	bob := e.user("bob@x.test", "Bob", "member")
+	bobC := e.login("bob@x.test")
+	it := e.item(e.p, `"`)
+	for i := 0; i < 3; i++ {
+		require.NoError(t, e.create(notify.Input{UserIDs: []uuid.UUID{bob}, ItemID: it.ID, Kind: notify.KindCommented, Actor: items.Actor{Label: "X"}}))
+	}
+	_, err := e.pool.Exec(context.Background(), `UPDATE notifications SET created_at = '2026-01-02T03:04:05.123456Z' WHERE user_id = $1`, bob)
+	require.NoError(t, err)
+
+	page := func(q string) ([]map[string]any, *string) {
+		rec := e.do("GET", "/api/notifications"+q, "", bobC)
+		require.Equal(t, 200, rec.Code, rec.Body.String())
+		var b struct {
+			Notifications []map[string]any `json:"notifications"`
+			NextCursor    *string          `json:"next_cursor"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &b))
+		return b.Notifications, b.NextCursor
+	}
+	p1, c1 := page("?limit=2")
+	require.Len(t, p1, 2)
+	require.NotNil(t, c1)
+	p2, c2 := page("?limit=2&cursor=" + url.QueryEscape(*c1))
+	require.Len(t, p2, 1)
+	assert.Nil(t, c2, "short page ends the list")
+	seen := map[any]bool{}
+	for _, n := range append(p1, p2...) {
+		assert.False(t, seen[n["id"]], "no repeats")
+		seen[n["id"]] = true
+	}
+	assert.Len(t, seen, 3)
+
+	for _, bad := range []string{"kemarin", "2026-01-02T03:04:05Z", "2026-01-02T03:04:05Z,bukan-uuid", ",", "x,y,z"} {
+		rec := e.do("GET", "/api/notifications?cursor="+url.QueryEscape(bad), "", bobC)
+		assert.Equal(t, 422, rec.Code, bad)
+		assert.Contains(t, rec.Body.String(), "invalid_cursor", bad)
+		assert.Contains(t, rec.Body.String(), "cursor tidak valid", bad)
+	}
+}
+
+func TestListBeforeStillAccepted(t *testing.T) {
+	e := newEnv(t)
+	bob := e.user("bob@x.test", "Bob", "member")
+	bobC := e.login("bob@x.test")
+	it := e.item(e.p, `"`)
+	for i := 0; i < 2; i++ {
+		require.NoError(t, e.create(notify.Input{UserIDs: []uuid.UUID{bob}, ItemID: it.ID, Kind: notify.KindCommented, Actor: items.Actor{Label: "X"}}))
+		time.Sleep(5 * time.Millisecond)
+	}
+	all := e.list(bobC, "")
+	require.Len(t, all, 2)
+	assert.Len(t, e.list(bobC, "?before="+url.QueryEscape(all[0]["created_at"].(string))), 1)
+}

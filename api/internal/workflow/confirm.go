@@ -35,7 +35,7 @@ func (s *Service) startRound(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, n
 	if err != nil {
 		return err
 	}
-	if item.Requester == nil {
+	if !item.Requester.HasEmail() {
 		return errRequesterRequired()
 	}
 	if err := s.SendAwaitingEmail(ctx, tx, item, id); err != nil {
@@ -51,7 +51,7 @@ func (s *Service) startRound(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, n
 // email: the pending round is cancelled and a new one, keeping the previous
 // note, is emailed to the new address. The PATCH bumps the version and emits.
 func (s *Service) OnRequesterEmailChanged(ctx context.Context, tx pgx.Tx, item items.DTO) error {
-	if item.Requester == nil {
+	if !item.Requester.HasEmail() {
 		return nil
 	}
 	db.OnCommit(ctx, s.dispatcher.Notify)

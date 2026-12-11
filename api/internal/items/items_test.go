@@ -718,8 +718,12 @@ func TestRequesterEmailNormalizedAndValidated(t *testing.T) {
 	assert.Equal(t, "budi@kantor.id", d.Requester.Email)
 	assert.Equal(t, "Budi S", d.Requester.Name)
 
-	// clearing removes the requester (name is cleared with it)
+	// clearing the email keeps the name; clearing the name too removes the requester
 	rec2, d = e.patch(c, it.ID, `{"requester_email":null}`)
+	require.Equal(t, 200, rec2.Code)
+	require.NotNil(t, d.Requester)
+	assert.Equal(t, "", d.Requester.Email)
+	rec2, d = e.patch(c, it.ID, `{"requester_name":null}`)
 	require.Equal(t, 200, rec2.Code)
 	assert.Nil(t, d.Requester)
 	cleared := d.Version
@@ -1334,4 +1338,149 @@ func TestImportedInsertWritesImportHistory(t *testing.T) {
 	require.Len(t, det.Activity, 1)
 	assert.Equal(t, "imported", det.Activity[0].Kind)
 	assert.Contains(t, []string{"", "null"}, string(det.Activity[0].Data), "imported keeps data null")
+}
+
+const cmidHeader = "X-Client-Mutation-Id"
+
+func (e *env) sideEffects(p project) [4]int {
+	e.t.Helper()
+	return [4]int{
+		e.count(`SELECT count(*) FROM project_events WHERE project_id = $1`, p.ID),
+		e.count(`SELECT count(*) FROM activities WHERE project_id = $1`, p.ID),
+		e.count(`SELECT count(*) FROM item_status_history WHERE project_id = $1`, p.ID),
+		e.count(`SELECT count(*) FROM notifications`),
+	}
+}
+
+func TestQuickAddRetrySameMutationIDReturnsSameItem(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	rec, first := e.create(c, p, `{"title":"Satu"}`, cmidHeader, "m-1")
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	before := e.sideEffects(p)
+
+	rec2 := e.do("POST", "/api/projects/"+p.ID.String()+"/items", `{"title":"Satu"}`, c, cmidHeader, "m-1")
+	require.Equal(t, 200, rec2.Code, rec2.Body.String())
+	var again items.DTO
+	require.NoError(t, json.Unmarshal(rec2.Body.Bytes(), &again))
+	assert.Equal(t, first.ID, again.ID)
+	assert.Equal(t, first.Key, again.Key)
+	_, hasDesc := keysOf(t, rec2.Body.Bytes())["description"]
+	assert.False(t, hasDesc, "replay returns the lean DTO")
+	assert.Equal(t, before, e.sideEffects(p))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_items WHERE project_id = $1`, p.ID))
+
+	// the replay shows the item's current state
+	rec3, _ := e.patch(c, first.ID, `{"title":"Berubah"}`)
+	require.Equal(t, 200, rec3.Code)
+	rec4 := e.do("POST", "/api/projects/"+p.ID.String()+"/items", `{"title":"Satu"}`, c, cmidHeader, "m-1")
+	require.Equal(t, 200, rec4.Code)
+	require.NoError(t, json.Unmarshal(rec4.Body.Bytes(), &again))
+	assert.Equal(t, "Berubah", again.Title)
+}
+
+func TestQuickAddRetryAfterDeleteIs404(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	rec, it := e.create(c, p, `{"title":"Satu"}`, cmidHeader, "m-1")
+	require.Equal(t, 201, rec.Code)
+	require.Equal(t, 204, e.do("DELETE", "/api/items/"+it.ID.String(), "", c).Code)
+	before := e.sideEffects(p)
+	rec2 := e.do("POST", "/api/projects/"+p.ID.String()+"/items", `{"title":"Satu"}`, c, cmidHeader, "m-1")
+	assert.Equal(t, 404, rec2.Code)
+	assert.Equal(t, "item_not_found", errCode(t, rec2))
+	assert.Equal(t, before, e.sideEffects(p))
+}
+
+func TestQuickAddSameMutationIDOtherCreatorCreatesNew(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	e.user("b@x.test", "Budi", "admin")
+	ca, cb := e.login("a@x.test"), e.login("b@x.test")
+	p := e.project(ca, "BIL", false)
+	rec, a := e.create(ca, p, `{"title":"A"}`, cmidHeader, "m-1")
+	require.Equal(t, 201, rec.Code)
+	rec, b := e.create(cb, p, `{"title":"B"}`, cmidHeader, "m-1")
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	assert.NotEqual(t, a.ID, b.ID)
+}
+
+func TestQuickAddConcurrentRetriesCreateOne(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	codes := make(chan int, 2)
+	for range 2 {
+		go func() {
+			codes <- e.do("POST", "/api/projects/"+p.ID.String()+"/items", `{"title":"Satu"}`, c, cmidHeader, "m-1").Code
+		}()
+	}
+	got := []int{<-codes, <-codes}
+	assert.ElementsMatch(t, []int{200, 201}, got)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_items WHERE project_id = $1`, p.ID))
+}
+
+func TestImportedItemsStoreNoCreateMutationID(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	adminID := e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	var it items.DTO
+	require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		it, err = items.Insert(ctx, tx, items.InsertInput{
+			ProjectID: p.ID, Title: "Impor", CreatedBy: adminID, Imported: true, SkipEvent: true, ClientMutationID: "m-1",
+		})
+		return err
+	}))
+	assert.Equal(t, 0, e.count(`SELECT count(*) FROM work_items WHERE id = $1 AND create_mutation_id IS NOT NULL`, it.ID))
+	// no header → NULL too
+	rec, plain := e.create(c, p, `{"title":"x"}`)
+	require.Equal(t, 201, rec.Code)
+	assert.Equal(t, 0, e.count(`SELECT count(*) FROM work_items WHERE id = $1 AND create_mutation_id IS NOT NULL`, plain.ID))
+	rec, stored := e.create(c, p, `{"title":"x"}`, cmidHeader, "m-9")
+	require.Equal(t, 201, rec.Code)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_items WHERE id = $1 AND create_mutation_id = 'm-9'`, stored.ID))
+}
+
+func TestRequesterNameWithoutEmailIsStored(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"x","requester_name":"Budi"}`)
+	require.NotNil(t, it.Requester)
+	assert.Equal(t, "Budi", it.Requester.Name)
+	assert.Equal(t, "", it.Requester.Email)
+	assert.Nil(t, it.Requester.Confirmation)
+	assert.Nil(t, it.Requester.LastEmail)
+
+	// clearing the email of an item that has one keeps the name
+	it2 := e.mustCreate(c, p, `{"title":"y","requester_email":"sari@kantor.id","requester_name":"Sari"}`)
+	rec, d := e.patch(c, it2.ID, `{"requester_email":null}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	require.NotNil(t, d.Requester)
+	assert.Equal(t, "Sari", d.Requester.Name)
+	assert.Equal(t, "", d.Requester.Email)
+
+	// without an email the requester flow does not run, and Done is still reachable
+	todo := e.statusID(p, "unstarted")
+	done := e.statusID(p, "done")
+	_ = todo
+	rec = e.do("POST", "/api/items/"+it.ID.String()+"/move", fmt.Sprintf(`{"status_id":%q}`, done), c)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var moved items.DTO
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &moved))
+	assert.Equal(t, done, moved.StatusID)
+	assert.Equal(t, 0, e.count(`SELECT count(*) FROM confirmations WHERE item_id = $1`, it.ID))
+
+	// clearing the name too removes the requester
+	rec, d = e.patch(c, it2.ID, `{"requester_name":null}`)
+	require.Equal(t, 200, rec.Code)
+	assert.Nil(t, d.Requester)
 }

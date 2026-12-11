@@ -74,13 +74,17 @@ type FullDTO struct {
 }
 
 // Requester is the external person who asked for the work. It is null on the
-// DTO when the item has no requester email.
+// DTO when the item has neither a requester name nor an email; Email is ""
+// when only the name is set (the requester flow needs the email).
 type Requester struct {
 	Name         string        `json:"name"`
 	Email        string        `json:"email"`
 	Confirmation *Confirmation `json:"confirmation"`
 	LastEmail    *LastEmail    `json:"last_email"`
 }
+
+// HasEmail reports whether r can be emailed. It is safe on a nil receiver.
+func (r *Requester) HasEmail() bool { return r != nil && r.Email != "" }
 
 // Confirmation is the latest confirmation round of the item, in any status.
 type Confirmation struct {
@@ -239,12 +243,8 @@ func assemble(ctx context.Context, q *dbq.Queries, key string, rows []dbq.WorkIt
 			s := r.DueDate.Time.Format(time.DateOnly)
 			d.DueDate = &s
 		}
-		if r.RequesterEmail != nil && *r.RequesterEmail != "" {
-			name := ""
-			if r.RequesterName != nil {
-				name = *r.RequesterName
-			}
-			d.Requester = &Requester{Name: name, Email: *r.RequesterEmail, Confirmation: confs[r.ID], LastEmail: emails[r.ID]}
+		if name, email := strOr(r.RequesterName), strOr(r.RequesterEmail); name != "" || email != "" {
+			d.Requester = &Requester{Name: name, Email: email, Confirmation: confs[r.ID], LastEmail: emails[r.ID]}
 		}
 		if r.Type == "bug" || r.BugSeverity != nil || r.BugAppVersion != nil || r.BugEnvironment != nil || r.BugSteps != nil {
 			d.Bug = &Bug{Severity: r.BugSeverity, AppVersion: r.BugAppVersion, Environment: r.BugEnvironment, Steps: r.BugSteps}

@@ -73,7 +73,7 @@ func (q *Queries) DeleteItemLabels(ctx context.Context, arg DeleteItemLabelsPara
 }
 
 const getItem = `-- name: GetItem :one
-SELECT id, project_id, number, type, title, description, description_text, status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note, bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at, deleted_at, description_rev FROM work_items WHERE id = $1 AND deleted_at IS NULL
+SELECT id, project_id, number, type, title, description, description_text, status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note, bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at, deleted_at, description_rev, create_mutation_id FROM work_items WHERE id = $1 AND deleted_at IS NULL
 `
 
 func (q *Queries) GetItem(ctx context.Context, id uuid.UUID) (WorkItem, error) {
@@ -104,7 +104,32 @@ func (q *Queries) GetItem(ctx context.Context, id uuid.UUID) (WorkItem, error) {
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.DescriptionRev,
+		&i.CreateMutationID,
 	)
+	return i, err
+}
+
+const getItemByCreateMutationID = `-- name: GetItemByCreateMutationID :one
+SELECT id, deleted_at FROM work_items
+WHERE project_id = $1 AND created_by = $2 AND create_mutation_id = $3
+`
+
+type GetItemByCreateMutationIDParams struct {
+	ProjectID        uuid.UUID `json:"project_id"`
+	CreatedBy        uuid.UUID `json:"created_by"`
+	CreateMutationID *string   `json:"create_mutation_id"`
+}
+
+type GetItemByCreateMutationIDRow struct {
+	ID        uuid.UUID          `json:"id"`
+	DeletedAt pgtype.Timestamptz `json:"deleted_at"`
+}
+
+// Deleted rows included: the caller answers 404 for them. Needs the project lock.
+func (q *Queries) GetItemByCreateMutationID(ctx context.Context, arg GetItemByCreateMutationIDParams) (GetItemByCreateMutationIDRow, error) {
+	row := q.db.QueryRow(ctx, getItemByCreateMutationID, arg.ProjectID, arg.CreatedBy, arg.CreateMutationID)
+	var i GetItemByCreateMutationIDRow
+	err := row.Scan(&i.ID, &i.DeletedAt)
 	return i, err
 }
 
@@ -201,25 +226,27 @@ func (q *Queries) InsertActivity(ctx context.Context, arg InsertActivityParams) 
 
 const insertItem = `-- name: InsertItem :exec
 INSERT INTO work_items (id, project_id, number, type, title, description, description_text, status_id,
-                        priority, sort_key, due_date, created_by, requester_name, requester_email)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                        priority, sort_key, due_date, created_by, requester_name, requester_email,
+                        create_mutation_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 `
 
 type InsertItemParams struct {
-	ID              uuid.UUID   `json:"id"`
-	ProjectID       uuid.UUID   `json:"project_id"`
-	Number          int32       `json:"number"`
-	Type            string      `json:"type"`
-	Title           string      `json:"title"`
-	Description     []byte      `json:"description"`
-	DescriptionText string      `json:"description_text"`
-	StatusID        uuid.UUID   `json:"status_id"`
-	Priority        string      `json:"priority"`
-	SortKey         string      `json:"sort_key"`
-	DueDate         pgtype.Date `json:"due_date"`
-	CreatedBy       uuid.UUID   `json:"created_by"`
-	RequesterName   *string     `json:"requester_name"`
-	RequesterEmail  *string     `json:"requester_email"`
+	ID               uuid.UUID   `json:"id"`
+	ProjectID        uuid.UUID   `json:"project_id"`
+	Number           int32       `json:"number"`
+	Type             string      `json:"type"`
+	Title            string      `json:"title"`
+	Description      []byte      `json:"description"`
+	DescriptionText  string      `json:"description_text"`
+	StatusID         uuid.UUID   `json:"status_id"`
+	Priority         string      `json:"priority"`
+	SortKey          string      `json:"sort_key"`
+	DueDate          pgtype.Date `json:"due_date"`
+	CreatedBy        uuid.UUID   `json:"created_by"`
+	RequesterName    *string     `json:"requester_name"`
+	RequesterEmail   *string     `json:"requester_email"`
+	CreateMutationID *string     `json:"create_mutation_id"`
 }
 
 func (q *Queries) InsertItem(ctx context.Context, arg InsertItemParams) error {
@@ -238,6 +265,7 @@ func (q *Queries) InsertItem(ctx context.Context, arg InsertItemParams) error {
 		arg.CreatedBy,
 		arg.RequesterName,
 		arg.RequesterEmail,
+		arg.CreateMutationID,
 	)
 	return err
 }
@@ -503,7 +531,7 @@ func (q *Queries) ListLatestConfirmations(ctx context.Context, itemIds []uuid.UU
 }
 
 const listProjectItems = `-- name: ListProjectItems :many
-SELECT id, project_id, number, type, title, description, description_text, status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note, bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at, deleted_at, description_rev FROM work_items WHERE project_id = $1 AND deleted_at IS NULL ORDER BY sort_key, id
+SELECT id, project_id, number, type, title, description, description_text, status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note, bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at, deleted_at, description_rev, create_mutation_id FROM work_items WHERE project_id = $1 AND deleted_at IS NULL ORDER BY sort_key, id
 `
 
 func (q *Queries) ListProjectItems(ctx context.Context, projectID uuid.UUID) ([]WorkItem, error) {
@@ -540,6 +568,7 @@ func (q *Queries) ListProjectItems(ctx context.Context, projectID uuid.UUID) ([]
 			&i.UpdatedAt,
 			&i.DeletedAt,
 			&i.DescriptionRev,
+			&i.CreateMutationID,
 		); err != nil {
 			return nil, err
 		}
@@ -552,7 +581,7 @@ func (q *Queries) ListProjectItems(ctx context.Context, projectID uuid.UUID) ([]
 }
 
 const lockItem = `-- name: LockItem :one
-SELECT id, project_id, number, type, title, description, description_text, status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note, bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at, deleted_at, description_rev FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE
+SELECT id, project_id, number, type, title, description, description_text, status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note, bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at, deleted_at, description_rev, create_mutation_id FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE
 `
 
 func (q *Queries) LockItem(ctx context.Context, id uuid.UUID) (WorkItem, error) {
@@ -583,6 +612,7 @@ func (q *Queries) LockItem(ctx context.Context, id uuid.UUID) (WorkItem, error) 
 		&i.UpdatedAt,
 		&i.DeletedAt,
 		&i.DescriptionRev,
+		&i.CreateMutationID,
 	)
 	return i, err
 }

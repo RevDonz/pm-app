@@ -178,11 +178,32 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var out DTO
+	replay := false
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		if e := projects.RequireWrite(ctx, tx, user, pid); e != nil {
 			return e
 		}
 		q := dbq.New(tx)
+		// A retry of the same quick-add (same creator, same mutation id) gets
+		// the existing item back. The project lock taken above serialises
+		// concurrent retries, so the lookup cannot miss a row being inserted.
+		if cmid != "" {
+			prev, err := q.GetItemByCreateMutationID(ctx, dbq.GetItemByCreateMutationIDParams{
+				ProjectID: pid, CreatedBy: user.ID, CreateMutationID: &cmid})
+			if err == nil {
+				if prev.DeletedAt.Valid {
+					return itemNotFound()
+				}
+				if out, err = Load(ctx, q, prev.ID); err != nil {
+					return err
+				}
+				replay = true
+				return nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
 		if in.StatusID != nil {
 			st, err := q.GetStatusInfo(ctx, *in.StatusID)
 			if errors.Is(err, pgx.ErrNoRows) || (err == nil && st.ProjectID != pid) {
@@ -235,6 +256,10 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		out = item
 		return nil
 	}) {
+		return
+	}
+	if replay {
+		httpx.WriteJSON(w, http.StatusOK, out)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusCreated, out)

@@ -94,6 +94,14 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 			n = localPart(email)
 		}
 		name, emailPtr = &n, &email
+	} else if in.RequesterName != "" {
+		// A name alone is stored; the requester flow keys off the email.
+		n := in.RequesterName
+		name = &n
+	}
+	var createMutationID *string
+	if in.ClientMutationID != "" && !in.Imported {
+		createMutationID = &in.ClientMutationID
 	}
 	num, err := q.NextItemNumber(ctx, in.ProjectID)
 	if err != nil {
@@ -107,6 +115,7 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 		ID: id, ProjectID: in.ProjectID, Number: int32(num.ItemSeq), Type: in.Type, Title: in.Title,
 		Description: desc, DescriptionText: descText, StatusID: *statusID, Priority: in.Priority, SortKey: sortKey,
 		DueDate: dateOf(in.DueDate), CreatedBy: in.CreatedBy, RequesterName: name, RequesterEmail: emailPtr,
+		CreateMutationID: createMutationID,
 	}); err != nil {
 		return DTO{}, fmt.Errorf("items: insert: %w", err)
 	}
@@ -375,16 +384,17 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 	if newEmail == "" && oldEmail != "" && st.Category == "awaiting_confirmation" {
 		return DTO{}, unprocessable("requester_required", MsgRequesterRequired)
 	}
-	if newEmail == "" {
-		newName = ""
-	} else if newName == "" {
+	if newEmail != "" && newName == "" {
 		newName = localPart(newEmail)
 	}
 	emailChanged := newEmail != oldEmail
 	if emailChanged || newName != oldName {
 		next.RequesterEmail, next.RequesterName = nil, nil
 		if newEmail != "" {
-			next.RequesterEmail, next.RequesterName = &newEmail, &newName
+			next.RequesterEmail = &newEmail
+		}
+		if newName != "" {
+			next.RequesterName = &newName
 		}
 		log("requester_changed", map[string]any{
 			"from": map[string]string{"name": oldName, "email": oldEmail},

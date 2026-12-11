@@ -129,14 +129,18 @@ WHERE n.user_id = $1
   AND pm_can_view_project(p.id, n.user_id)
   AND (NOT $2::boolean OR n.read_at IS NULL)
   AND ($3::timestamptz IS NULL OR n.created_at < $3::timestamptz)
+  AND ($4::timestamptz IS NULL
+       OR (n.created_at, n.id) < ($4::timestamptz, $5::uuid))
 ORDER BY n.created_at DESC, n.id DESC
-LIMIT $4
+LIMIT $6
 `
 
 type ListNotificationsParams struct {
 	UserID     uuid.UUID          `json:"user_id"`
 	UnreadOnly bool               `json:"unread_only"`
 	Before     pgtype.Timestamptz `json:"before"`
+	CursorAt   pgtype.Timestamptz `json:"cursor_at"`
+	CursorID   *uuid.UUID         `json:"cursor_id"`
 	MaxRows    int32              `json:"max_rows"`
 }
 
@@ -160,6 +164,8 @@ func (q *Queries) ListNotifications(ctx context.Context, arg ListNotificationsPa
 		arg.UserID,
 		arg.UnreadOnly,
 		arg.Before,
+		arg.CursorAt,
+		arg.CursorID,
 		arg.MaxRows,
 	)
 	if err != nil {

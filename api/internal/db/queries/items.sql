@@ -25,8 +25,14 @@ SELECT COALESCE(max(sort_key), '')::text AS sort_key FROM work_items WHERE proje
 
 -- name: InsertItem :exec
 INSERT INTO work_items (id, project_id, number, type, title, description, description_text, status_id,
-                        priority, sort_key, due_date, created_by, requester_name, requester_email)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14);
+                        priority, sort_key, due_date, created_by, requester_name, requester_email,
+                        create_mutation_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, sqlc.narg(create_mutation_id));
+
+-- name: GetItemByCreateMutationID :one
+-- Deleted rows included: the caller answers 404 for them. Needs the project lock.
+SELECT id, deleted_at FROM work_items
+WHERE project_id = $1 AND created_by = $2 AND create_mutation_id = $3;
 
 -- name: UpdateItemFields :exec
 -- The only description writer after insert. description_rev is bumped here,
