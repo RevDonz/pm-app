@@ -29,6 +29,7 @@ import (
 	"pmapp/internal/items"
 	"pmapp/internal/mutation"
 	"pmapp/internal/projects"
+	"pmapp/internal/relations"
 	"pmapp/internal/richtext"
 	"pmapp/internal/wib"
 	"pmapp/internal/workflow"
@@ -69,6 +70,7 @@ func (h *Handlers) Mount(r chi.Router) {
 		r.Post("/items/{id}/intake/decline", h.decline)
 		r.Post("/items/{id}/intake/snooze", h.snooze)
 		r.Post("/items/{id}/intake/reopen", h.reopen)
+		r.Post("/items/{id}/intake/duplicate", h.duplicate)
 		r.Get("/projects/{id}/intake", h.list)
 	})
 }
@@ -308,6 +310,57 @@ func (h *Handlers) snooze(w http.ResponseWriter, r *http.Request) {
 func (h *Handlers) reopen(w http.ResponseWriter, r *http.Request) {
 	h.act(w, r, func(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID, cmid string) (int64, error) {
 		return h.wf.ReopenIntake(ctx, tx, itemID, memberActor(user), cmid)
+	})
+}
+
+// KindIntakeDuplicate is the activity logged on the declined request:
+// {"item":{"id","key"}} names the task it duplicates.
+const KindIntakeDuplicate = "intake_duplicate"
+
+type duplicateReq struct {
+	ItemID          uuid.UUID `json:"item_id"`
+	NotifyRequester *bool     `json:"notify_requester"`
+}
+
+// duplicate serves POST /api/items/{id}/intake/duplicate {"item_id",
+// "notify_requester"?}: decline the request (workflow.DeclineIntake, no
+// reason), then a duplicate_of relation from it to the active task item_id of
+// the same project: the one relation an intake request may start (spec §5.2),
+// which the general relation endpoint refuses. All in one tx: an unusable
+// target (422 invalid_relation) leaves the request untouched.
+func (h *Handlers) duplicate(w http.ResponseWriter, r *http.Request) {
+	var req duplicateReq
+	if e := httpx.DecodeJSON(r, &req); e != nil {
+		httpx.WriteError(w, e)
+		return
+	}
+	h.act(w, r, func(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID, cmid string) (int64, error) {
+		actor := memberActor(user)
+		ver, err := h.wf.DeclineIntake(ctx, tx, workflow.DeclineInput{
+			ItemID: itemID, NotifyRequester: req.NotifyRequester, Actor: actor, ClientMutationID: cmid,
+		})
+		if err != nil {
+			return 0, err
+		}
+		pid, err := dbq.New(tx).GetItemProjectID(ctx, itemID)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := relations.Create(ctx, tx, relations.CreateInput{
+			ProjectID: pid, Source: itemID, Target: req.ItemID, Kind: relations.KindDuplicateOf,
+			Actor: actor, ClientMutationID: cmid, FromIntakeDuplicate: true,
+		}); err != nil {
+			return 0, err
+		}
+		ref, err := dbq.New(tx).GetItemRef(ctx, req.ItemID)
+		if err != nil {
+			return 0, err
+		}
+		if err := items.LogActivity(ctx, tx, pid, &itemID, actor.UserID, user.Name, KindIntakeDuplicate,
+			map[string]any{"item": map[string]any{"id": ref.ID, "key": ref.Key}}); err != nil {
+			return 0, err
+		}
+		return ver, nil
 	})
 }
 
