@@ -70,7 +70,7 @@ func errDates() *httpx.Error {
 }
 
 func errDate() *httpx.Error {
-	return unprocessable("invalid_module_date", "Tanggal harus berformat YYYY-MM-DD.")
+	return unprocessable("invalid_module_date", "Tanggal tidak valid. Pilih ulang tanggal mulai dan target.")
 }
 
 func dateStr(d pgtype.Date) *string {

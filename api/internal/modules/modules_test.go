@@ -225,6 +225,9 @@ func TestModuleCRUD(t *testing.T) {
 	assert.Equal(t, 422, rec.Code)
 	rec = e.do("POST", "/api/projects/"+e.pid.String()+"/modules", `{"name":"Z","start_date":"2027-02-01","target_date":"2027-01-01"}`, e.c)
 	assert.Equal(t, 422, rec.Code)
+	rec = e.do("POST", "/api/projects/"+e.pid.String()+"/modules", `{"name":"Z","start_date":"1 Jan","target_date":"2027-01-02"}`, e.c)
+	require.Equal(t, 422, rec.Code)
+	assert.Equal(t, apiErr{"invalid_module_date", "Tanggal tidak valid. Pilih ulang tanggal mulai dan target."}, errOf(t, rec))
 
 	// PATCH: rename bumps the version and emits module.updated; a no-op does neither.
 	rec = e.do("PATCH", "/api/modules/"+m.ID.String(), `{"name":"API v2","target_date":null}`, e.c)
