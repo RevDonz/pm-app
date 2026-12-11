@@ -433,7 +433,8 @@ export function sameFilter(a: FilterSpecV1, b: FilterSpecV1): boolean {
 
 /** Same filter, each field compared as a set (the same values in any order). */
 export function sameFilterIgnoringOrder(a: FilterSpecV1, b: FilterSpecV1): boolean {
-  return sameWith(a, b, (p, q) => p.length === q.length && p.every((v) => q.includes(v)) && q.every((v) => p.includes(v)));
+  // Repeats do not count either: a stored list may hold the same id twice.
+  return sameWith(a, b, (p, q) => p.every((v) => q.includes(v)) && q.every((v) => p.includes(v)));
 }
 
 // --- Updates -----------------------------------------------------------------

@@ -249,7 +249,7 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
 
   // Personal views are behind REST, in the same cache as the toolbar's views menu (lib/views.ts; refetched on
   // views_changed and on every reconnect). Shared ones are in the store.
-  const personal = usePersonalViews(project.id, st.fase2);
+  const personal = usePersonalViews(project.id, me.id, st.fase2);
   const views = useMemo(() => [...st.views.values(), ...(personal.data ?? [])].sort((a, b) => a.name.localeCompare(b.name, "id")), [st.views, personal.data]);
 
   const closePanel = useCallback(() => {

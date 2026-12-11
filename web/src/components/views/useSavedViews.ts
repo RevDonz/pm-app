@@ -11,22 +11,31 @@ import {
   deleteView,
   filterBytes,
   isViewModified,
+  layoutOf,
   MAX_VIEW_FILTER_BYTES,
   MAX_VIEWS,
   patchView,
   personalViewsKey,
+  pruneRecent,
   resolveActiveView,
   sanitizeForSave,
   sortFromSearch,
   SV_PARAM,
   usePersonalViews,
   VIEW_DELETED_NOTICE,
+  VIEW_NOT_FOUND_NOTICE,
+  viewSpecForSave,
   viewToSearch,
+  withUrlLessFields,
   type ViewInput,
 } from "@/lib/views";
 
 export interface SavedViewsSource {
   projectId: string;
+  /** The signed-in user: personal views are cached per user. */
+  meId: string;
+  /** The layout a URL without `view=` shows (Daftar on phones, Papan above). */
+  defaultLayout: "board" | "list";
   /** The project is archived: shared views are read-only (409 project_archived), personal ones stay writable. */
   archived: boolean;
   /** The api speaks protocol 3 (saved views exist). */
@@ -67,14 +76,21 @@ function writeUrl(pathname: string, params: URLSearchParams, push: boolean) {
  * "Semua task", save the current filter as a view, save changes, revert,
  * rename, share a personal view as a shared copy, delete. A view in use that
  * disappears (deleted by someone else, or in another tab) falls back to
- * "Semua task" with "Tampilan ini sudah dihapus.".
+ * "Semua task" with "Tampilan ini sudah dihapus."; an sv= id never resolved
+ * here (a stale link) falls back with "Tampilan tidak ditemukan." after one
+ * refetch of the personal views. Deleting the view in use yourself falls
+ * back without a notice.
  */
 export function useSavedViews(src: SavedViewsSource) {
-  const { projectId, archived, fase2, shared: sharedMap, searchKey, pathname } = src;
+  const { projectId, meId, defaultLayout, archived, fase2, shared: sharedMap, searchKey, pathname } = src;
   const qc = useQueryClient();
-  const personalQuery = usePersonalViews(projectId, fase2);
-  // Answers of this tab's own requests: newer than the store until the echo (shared) or the refetch (personal) arrives.
+  const personalKey = personalViewsKey(projectId, meId);
+  const personalQuery = usePersonalViews(projectId, meId, fase2);
+  // Answers of this tab's own requests: newer than the store until the echo (shared) or the refetch (personal)
+  // holds them. Then they are dropped: from there on, absence from the source means deleted.
   const [recent, setRecent] = useState<SavedView[]>([]);
+  const caughtUp = pruneRecent(recent, sharedMap.values(), personalQuery.data);
+  if (caughtUp.length !== recent.length) setRecent(caughtUp);
   const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -93,22 +109,40 @@ export function useSavedViews(src: SavedViewsSource) {
 
   const params = useMemo(() => new URLSearchParams(searchKey), [searchKey]);
   const svId = params.get(SV_PARAM);
-  const { view: active, missing } = resolveActiveView(svId, sharedAll, personal, personalQuery.isSuccess);
-  const modified = active ? isViewModified(active, params) : false;
+  const { view: active, missing: absent } = resolveActiveView(svId, sharedAll, personal, personalQuery.isSuccess);
+  const modified = active ? isViewModified(active, params, defaultLayout) : false;
 
-  // The view in use is gone: back to "Semua task", once, with the notice.
+  // Ids resolved in this session: one of them gone was deleted; any other id is "not found".
+  const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
+  if (active && !seen.has(active.id)) setSeen((s) => new Set(s).add(active.id));
+  // An id never resolved may be a personal view made a moment ago in another tab: refetch once before giving up.
+  const [checkedFor, setCheckedFor] = useState<string | null>(null);
+  const unknownId = absent && fase2 && svId !== null && !seen.has(svId) ? svId : null;
+  useEffect(() => {
+    if (!unknownId || checkedFor === unknownId) return;
+    let live = true;
+    void qc.refetchQueries({ queryKey: personalViewsKey(projectId, meId), exact: true }).finally(() => {
+      if (live) setCheckedFor(unknownId);
+    });
+    return () => {
+      live = false;
+    };
+  }, [unknownId, checkedFor, qc, projectId, meId]);
+  const missing = absent && fase2 && svId !== null && (seen.has(svId) || checkedFor === svId);
+
+  // The view in use is gone: back to "Semua task", once, with the notice (none when this user deleted it).
   const [fellBackFrom, setFellBackFrom] = useState<string | null>(null);
-  if (missing && fase2 && svId && fellBackFrom !== svId) {
+  if (missing && svId && fellBackFrom !== svId) {
     setFellBackFrom(svId);
-    setNotice(VIEW_DELETED_NOTICE);
+    if (!removed.has(svId)) setNotice(seen.has(svId) ? VIEW_DELETED_NOTICE : VIEW_NOT_FOUND_NOTICE);
   }
   useEffect(() => {
-    if (missing && fase2) writeUrl(pathname, allTasksSearch(new URLSearchParams(window.location.search)), false);
-  }, [missing, fase2, pathname]);
+    if (missing) writeUrl(pathname, allTasksSearch(new URLSearchParams(window.location.search)), false);
+  }, [missing, pathname]);
 
   const current = () => new URLSearchParams(window.location.search);
   const remember = (v: SavedView) => setRecent((r) => [...r.filter((x) => x.id !== v.id), v]);
-  const refreshPersonal = () => void qc.invalidateQueries({ queryKey: personalViewsKey(projectId) });
+  const refreshPersonal = () => void qc.invalidateQueries({ queryKey: personalKey });
 
   const pick = useCallback(
     (v: SavedView | null) => {
@@ -130,23 +164,30 @@ export function useSavedViews(src: SavedViewsSource) {
     [src.members, src.labels, src.statuses, src.cycles, src.modules],
   );
 
-  /** The current URL as a view body (sanitized filter, layout, sort), and how many filter values were left out. */
+  /**
+   * The current URL as a view body (sanitized filter, layout, sort), and how many filter values were left out.
+   * The fields the URL cannot carry (intake_states) come from the view in use, so saving it keeps them.
+   */
   const draft = useCallback(() => {
     const cur = current();
-    const { spec, dropped } = sanitizeForSave(filterFromSearch(cur), known);
-    const layout: "board" | "list" = cur.get("view") === "list" || (cur.get("view") !== "board" && window.matchMedia?.("(max-width: 767px)").matches) ? "list" : "board";
-    return { filter: spec, layout, sort: sortFromSearch(cur), dropped, tooBig: filterBytes(spec) > MAX_VIEW_FILTER_BYTES };
-  }, [known]);
+    const { spec, dropped } = sanitizeForSave(withUrlLessFields(filterFromSearch(cur), active), known);
+    return { filter: spec, layout: layoutOf(cur, defaultLayout), sort: sortFromSearch(cur), dropped, tooBig: filterBytes(spec) > MAX_VIEW_FILTER_BYTES };
+  }, [known, active, defaultLayout]);
+
+  /** `v` as a view body, for its shared copy ("Bagikan ke tim"). */
+  const draftOf = useCallback(
+    (v: SavedView) => {
+      const { spec, dropped } = sanitizeForSave(viewSpecForSave(v), known);
+      return { filter: spec, layout: v.layout, sort: v.sort ?? null, dropped, tooBig: filterBytes(spec) > MAX_VIEW_FILTER_BYTES };
+    },
+    [known],
+  );
 
   /** POST a new view from the current URL (or from `from`, for "Bagikan ke tim"); it becomes the view in use. */
   const create = useCallback(
     async (name: string, scope: "personal" | "shared", from?: SavedView): Promise<SavedView> => {
-      const body: ViewInput = from
-        ? { name, scope, filter: sanitizeForSave(normalizeView(from), known).spec, layout: from.layout, sort: from.sort ?? null }
-        : (() => {
-            const d = draft();
-            return { name, scope, filter: d.filter, layout: d.layout, sort: d.sort };
-          })();
+      const d = from ? draftOf(from) : draft();
+      const body: ViewInput = { name, scope, filter: d.filter, layout: d.layout, sort: d.sort };
       const v = await createView(projectId, body);
       remember(v);
       if (v.scope === "personal") refreshPersonal();
@@ -155,7 +196,7 @@ export function useSavedViews(src: SavedViewsSource) {
       return v;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [projectId, known, draft, pathname],
+    [projectId, draft, draftOf, pathname],
   );
 
   const saveChanges = useCallback(async () => {
@@ -180,7 +221,7 @@ export function useSavedViews(src: SavedViewsSource) {
       if (out.scope === "personal") refreshPersonal();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [projectId],
+    [projectId, meId],
   );
 
   const remove = useCallback(
@@ -194,15 +235,17 @@ export function useSavedViews(src: SavedViewsSource) {
       if (cur.get(SV_PARAM) === v.id) writeUrl(pathname, allTasksSearch(cur), false);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [projectId, pathname],
+    [projectId, meId, pathname],
   );
 
   return {
     fase2,
     shared: sharedAll,
     personal,
-    personalLoading: personalQuery.isPending && fase2,
-    personalError: personalQuery.isError,
+    // "Coba lagi" after an error refetches: "Memuat…" again until it answers.
+    personalLoading: fase2 && (personalQuery.isPending || (personalQuery.isError && personalQuery.isFetching)),
+    personalError: personalQuery.isError && !personalQuery.isFetching,
+    retryPersonal: () => void personalQuery.refetch(),
     active,
     modified,
     notice,
@@ -212,6 +255,7 @@ export function useSavedViews(src: SavedViewsSource) {
     personalFull: personal.length >= MAX_VIEWS,
     pick,
     draft,
+    draftOf,
     create,
     saveChanges,
     revert,
@@ -221,7 +265,3 @@ export function useSavedViews(src: SavedViewsSource) {
 }
 
 export type SavedViews = ReturnType<typeof useSavedViews>;
-
-function normalizeView(v: SavedView) {
-  return filterFromSearch(viewToSearch(v, new URLSearchParams()));
-}

@@ -1,8 +1,8 @@
 // Saved views (spec §5.9): a named filter, Papan/Daftar layout and List sort.
 // Shared views live in the project's store (snapshot + view.* events);
-// personal ones only behind REST, cached under ["views", projectId,
+// personal ones only behind REST, cached under ["views", projectId, meId,
 // "personal"] and refetched on views_changed and on every reconnect
-// (lib/sync/socket.ts). The view in use is `sv=<id>` in the URL, next to the
+// (lib/sync/socket.ts invalidates the prefix ["views", projectId]). The view in use is `sv=<id>` in the URL, next to the
 // filter params (lib/filter.ts), `view=` and `sort=`.
 
 "use client";
@@ -37,14 +37,18 @@ export const MAX_VIEWS = 50;
 export const MAX_VIEW_NAME = 60;
 export const MAX_VIEW_FILTER_BYTES = 8 << 10;
 
+/** The view in use was resolved earlier in this session and is gone now. */
 export const VIEW_DELETED_NOTICE = "Tampilan ini sudah dihapus.";
+/** An sv= id this session never resolved (a stale or foreign link): the same answer whatever the reason. */
+export const VIEW_NOT_FOUND_NOTICE = "Tampilan tidak ditemukan.";
 
-export const personalViewsKey = (projectId: string) => ["views", projectId, "personal"] as const;
+/** Personal views are the signed-in user's: the cache is scoped by user so another account in this tab never reads them. */
+export const personalViewsKey = (projectId: string, meId: string) => ["views", projectId, meId, "personal"] as const;
 
 /** The user's personal views of a project (GET /api/projects/{id}/views?scope=personal). */
-export function usePersonalViews(projectId: string, enabled = true) {
+export function usePersonalViews(projectId: string, meId: string, enabled = true) {
   return useQuery({
-    queryKey: personalViewsKey(projectId),
+    queryKey: personalViewsKey(projectId, meId),
     queryFn: async () => (await apiFetch<{ views: SavedView[] }>(`/api/projects/${encodeURIComponent(projectId)}/views?scope=personal`)).views,
     enabled,
     staleTime: 30_000,
@@ -96,13 +100,41 @@ export function allTasksSearch(current: URLSearchParams): URLSearchParams {
   return out;
 }
 
-const trimmedQ = (s: FilterSpecV1): FilterSpecV1 => ({ v: 1, filters: { ...s.filters, q: (s.filters.q ?? "").trim() } });
+/** q trimmed, and without the fields the URL cannot carry (intake_states): what the URL and a view can be compared on. */
+const comparable = (s: FilterSpecV1): FilterSpecV1 => {
+  const filters = { ...s.filters };
+  delete filters.intake_states;
+  return { v: 1, filters: { ...filters, q: (filters.q ?? "").trim() } };
+};
 
-/** The URL no longer shows `v` as saved: another filter (order inside a field aside), sort, or Papan/Daftar. */
-export function isViewModified(v: SavedView, current: URLSearchParams): boolean {
-  if (!sameFilterIgnoringOrder(trimmedQ(viewFilter(v)), trimmedQ(filterFromSearch(current)))) return true;
-  if ((current.get("view") ?? "") !== v.layout) return true;
+/** The layout the URL shows: `view=` when it is one, else the page's default (Daftar on phones, Papan above). */
+export function layoutOf(current: URLSearchParams, defaultLayout: "board" | "list"): "board" | "list" {
+  const asked = current.get("view");
+  return asked === "list" || asked === "board" ? asked : defaultLayout;
+}
+
+/**
+ * The URL no longer shows `v` as saved: another filter (each field compared
+ * as a set: order and repeats aside), sort, or Papan/Daftar. Fields the URL
+ * cannot carry (intake_states) are not compared; a URL without `view=` shows
+ * `defaultLayout`.
+ */
+export function isViewModified(v: SavedView, current: URLSearchParams, defaultLayout: "board" | "list" = "board"): boolean {
+  if (!sameFilterIgnoringOrder(comparable(viewFilter(v)), comparable(filterFromSearch(current)))) return true;
+  if (layoutOf(current, defaultLayout) !== v.layout) return true;
   return sortParam(sortFromSearch(current)) !== sortParam(v.sort ?? null);
+}
+
+/** `spec` with the fields of `from`'s filter that the URL cannot carry (intake_states), so saving from the URL keeps them. */
+export function withUrlLessFields(spec: FilterSpecV1, from: SavedView | null | undefined): FilterSpecV1 {
+  const intake = from ? viewFilter(from).filters.intake_states : undefined;
+  if (!intake?.length) return spec;
+  return { v: 1, filters: { ...spec.filters, intake_states: [...intake] } };
+}
+
+/** The view's filter as the toolbar would save it: through the URL's whitelist and caps, plus its URL-less fields. */
+export function viewSpecForSave(v: SavedView): FilterSpecV1 {
+  return withUrlLessFields(filterFromSearch(viewToSearch(v, new URLSearchParams())), v);
 }
 
 /**
@@ -112,6 +144,19 @@ export function isViewModified(v: SavedView, current: URLSearchParams): boolean 
  * or a stale link); only once the personal views have loaded, so a slow or
  * failed fetch never drops the user's view.
  */
+/**
+ * `recent` without the entries their source has caught up with: the store
+ * (shared) or the personal views query holding that id at the same version
+ * or newer. From then on the source alone says whether the view exists, so a
+ * view deleted elsewhere is not kept alive by this tab's old answer.
+ */
+export function pruneRecent(recent: readonly SavedView[], shared: Iterable<SavedView>, personal: readonly SavedView[] | undefined): SavedView[] {
+  if (recent.length === 0) return recent as SavedView[];
+  const held = new Map<string, number>();
+  for (const v of [...shared, ...(personal ?? [])]) held.set(v.id, Math.max(held.get(v.id) ?? -Infinity, v.version));
+  return recent.filter((r) => !((held.get(r.id) ?? -Infinity) >= r.version));
+}
+
 export function resolveActiveView(
   svId: string | null,
   shared: Iterable<SavedView>,
@@ -171,12 +216,28 @@ export function sanitizeForSave(spec: FilterSpecV1, known: KnownIds): { spec: Fi
   if (f.due) out.due = { ...f.due };
   if (f.start) out.start = { ...f.start };
   if (f.requester === "with" || f.requester === "without") out.requester = f.requester;
+  // Not in the URL, but a view written through the api may hold it (the Intake tab's states): kept, valid values only.
+  const intake = keep(f.intake_states, (v) => (INTAKE_STATES as readonly string[]).includes(v));
+  if (intake.length) out.intake_states = intake;
   return { spec: { v: 1, filters: out }, dropped };
 }
 
-/** UTF-8 size of the spec as JSON, close to the api's stored canonical form (capped at 8 KB). */
+/** api/internal/filter validate.go intakeStates. */
+const INTAKE_STATES = ["pending", "snoozed", "declined"] as const;
+
+/**
+ * Size of the spec as the api stores it (Go's json.Marshal, capped at 8 KB):
+ * UTF-8 JSON, where Go writes < > & and U+2028/U+2029 as \u00XX escapes of 6
+ * bytes each (JSON.stringify keeps them as 1 and 3 bytes).
+ */
 export function filterBytes(spec: FilterSpecV1): number {
-  return new TextEncoder().encode(JSON.stringify(spec)).length;
+  const json = JSON.stringify(spec);
+  let extra = 0;
+  for (const ch of json) {
+    if (ch === "<" || ch === ">" || ch === "&") extra += 5;
+    else if (ch === "\u2028" || ch === "\u2029") extra += 3;
+  }
+  return new TextEncoder().encode(json).length + extra;
 }
 
 export interface ViewInput {

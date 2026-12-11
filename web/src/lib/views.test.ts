@@ -6,11 +6,15 @@ import {
   filterBytes,
   isViewModified,
   MAX_VIEW_FILTER_BYTES,
+  personalViewsKey,
+  pruneRecent,
   resolveActiveView,
   sanitizeForSave,
   sortFromSearch,
   VIEW_DELETED_NOTICE,
+  viewSpecForSave,
   viewToSearch,
+  withUrlLessFields,
 } from "./views";
 
 const ME = "0190a000-0000-7000-8000-00000000000a";
@@ -149,5 +153,56 @@ describe("views", () => {
     });
     expect(dropped).toBe(6);
     expect(filterBytes(out)).toBeLessThan(MAX_VIEW_FILTER_BYTES);
+  });
+
+  test("pruneRecent drops this tab's answers once the store or the personal query holds them, so a later delete is seen", () => {
+    const mine = view({ id: "p1", version: 2 });
+    const team = view({ id: "s1", scope: "shared", version: 1 });
+    // Not held yet (the echo or the refetch has not arrived): kept.
+    expect(pruneRecent([mine, team], [], [])).toEqual([mine, team]);
+    // Held at an older version: kept (it is newer).
+    expect(pruneRecent([mine], [], [{ ...mine, version: 1 }])).toEqual([mine]);
+    // Held at the same version or newer: dropped.
+    expect(pruneRecent([mine, team], [team], [mine])).toEqual([]);
+    expect(pruneRecent([team], [{ ...team, version: 3 }], undefined)).toEqual([]);
+    // After that, the view deleted elsewhere is gone from every source: missing.
+    const left = pruneRecent([team], [team], []);
+    expect(resolveActiveView("s1", [], [], true, left)).toEqual({ view: null, missing: true });
+  });
+
+  test("isViewModified: repeats in a stored list, URL-less fields (intake_states) and a URL without view= are not changes", () => {
+    const base = (view().filter as FilterSpecV1).filters;
+    const dup = view({ layout: "board", sort: null, filter: { v: 1, filters: { ...base, type: ["bug", "bug"], intake_states: ["pending"] } } });
+    const url = viewToSearch(dup, new URLSearchParams());
+    expect(isViewModified(dup, url)).toBe(false);
+    // A hand-made link: sv and the filter, no view= (the page's default layout).
+    const bare = new URLSearchParams(url);
+    bare.delete("view");
+    expect(isViewModified(dup, bare, "board")).toBe(false);
+    expect(isViewModified(dup, bare, "list")).toBe(true);
+  });
+
+  test("saving keeps the fields the URL cannot carry; the share copy comes from the view itself", () => {
+    const base = (view().filter as FilterSpecV1).filters;
+    const v = view({ filter: { v: 1, filters: { ...base, intake_states: ["pending", "bogus"] } } });
+    expect(withUrlLessFields(filterFromSearch(viewToSearch(v, new URLSearchParams())), v).filters.intake_states).toEqual(["pending", "bogus"]);
+    expect(withUrlLessFields(EMPTY_FILTER, null)).toBe(EMPTY_FILTER);
+    const known = { members: new Set([ME]), labels: new Set([LABEL]), statuses: new Set<string>(), cycles: new Set<string>(), modules: new Set<string>() };
+    const { spec, dropped } = sanitizeForSave(viewSpecForSave(v), known);
+    expect(spec.filters.intake_states).toEqual(["pending"]);
+    expect(spec.filters.type).toEqual(["bug"]);
+    expect(dropped).toBe(1);
+  });
+
+  test("filterBytes counts < > & and U+2028/2029 as Go's 6-byte escapes", () => {
+    const spec = (q: string): FilterSpecV1 => ({ v: 1, filters: { ...EMPTY_FILTER.filters, q } });
+    const plain = filterBytes(spec(""));
+    expect(filterBytes(spec("a"))).toBe(plain + 1);
+    expect(filterBytes(spec("<>&"))).toBe(plain + 18);
+    expect(filterBytes(spec("\u2028\u2029"))).toBe(plain + 12);
+  });
+
+  test("personal views are cached per user", () => {
+    expect(personalViewsKey("p1", ME)).toEqual(["views", "p1", ME, "personal"]);
   });
 });

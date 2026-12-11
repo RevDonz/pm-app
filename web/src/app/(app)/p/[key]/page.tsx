@@ -136,6 +136,8 @@ function ProjectScreen({ project }: { project: Project }) {
   );
   const views = useSavedViews({
     projectId: project.id,
+    meId: me.id,
+    defaultLayout: narrow ? "list" : "board",
     archived: !!(state.project ?? project).archived_at,
     fase2: state.fase2,
     shared: state.views,
