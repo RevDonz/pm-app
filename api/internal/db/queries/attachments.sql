@@ -38,8 +38,7 @@ ORDER BY created_at, id;
 -- name: GetAttachmentForServe :one
 -- One attachment of a live item, with what serving needs. A soft-deleted item
 -- yields no row (the same 404 as a missing attachment).
-SELECT a.id, a.project_id, a.item_id, a.file_name, a.content_type, a.size_bytes, a.sha256,
-       a.storage_key, a.thumb_key, i.archived_at
+SELECT a.project_id, a.file_name, a.content_type, a.sha256, a.storage_key, a.thumb_key
 FROM attachments a
 JOIN work_items i ON i.id = a.item_id AND i.deleted_at IS NULL
 WHERE a.id = $1;
@@ -96,11 +95,26 @@ ON CONFLICT (storage_key) DO NOTHING;
 -- For a batch of stored keys: whether any attachment row references it as
 -- storage_key or thumb_key, and when it was recorded as deleted (null: never).
 -- One statement, so one snapshot: a key is referenced or already recorded,
--- never neither because a delete committed in between.
+-- never neither because a delete committed in between. Set-based: each table
+-- is read once per batch (storage_key by its unique index; thumb_key, which
+-- has no index, by one scan), never once per key.
+WITH ref AS (
+    SELECT storage_key AS key FROM attachments WHERE storage_key = ANY(sqlc.arg(keys)::text[])
+    UNION
+    SELECT thumb_key FROM attachments WHERE thumb_key = ANY(sqlc.arg(keys)::text[])
+), del AS (
+    SELECT key, min(deleted_at) AS deleted_at FROM (
+        SELECT storage_key AS key, deleted_at FROM deleted_attachments WHERE storage_key = ANY(sqlc.arg(keys)::text[])
+        UNION ALL
+        SELECT thumb_key, deleted_at FROM deleted_attachments WHERE thumb_key = ANY(sqlc.arg(keys)::text[])
+    ) d GROUP BY key
+)
 SELECT k.key::text AS key,
-       EXISTS (SELECT 1 FROM attachments a WHERE a.storage_key = k.key OR a.thumb_key = k.key)::boolean AS referenced,
-       (SELECT min(d.deleted_at) FROM deleted_attachments d WHERE d.storage_key = k.key OR d.thumb_key = k.key)::timestamptz AS deleted_at
-FROM unnest(sqlc.arg(keys)::text[]) AS k(key);
+       (ref.key IS NOT NULL)::boolean AS referenced,
+       del.deleted_at::timestamptz AS deleted_at
+FROM unnest(sqlc.arg(keys)::text[]) AS k(key)
+LEFT JOIN ref ON ref.key = k.key
+LEFT JOIN del ON del.key = k.key;
 
 -- name: ListExpiredDeletedAttachments :many
 -- Rows whose grace ended, oldest first.

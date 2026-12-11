@@ -76,7 +76,8 @@ func inspect(ctx context.Context, st storage.Store, key, contentType string) (pv
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > MaxPixels {
 		return preview{}, nil
 	}
-	var progressive, interlaced, webpPacked bool
+	var progressive, interlaced bool
+	webp := webpLossy
 	orientation := 1
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return preview{}, nil
@@ -88,7 +89,7 @@ func inspect(ctx context.Context, st storage.Store, key, contentType string) (pv
 	case "png":
 		interlaced = pngInterlaced(f)
 	case "webp":
-		webpPacked = webpTransforms(f)
+		webp = webpKindOf(f)
 	}
 	w, h := int32(cfg.Width), int32(cfg.Height) //nolint:gosec // ≤ MaxPixels
 	if orientation >= 5 {
@@ -96,7 +97,7 @@ func inspect(ctx context.Context, st storage.Store, key, contentType string) (pv
 	}
 	out := preview{width: &w, height: &h}
 
-	cost := decodeCost(cfg, format, progressive, interlaced, webpPacked)
+	cost := decodeCost(cfg, format, progressive, interlaced, webp)
 	if cost > DecodeBudget {
 		slog.Info("attachments: image too costly to decode, stored without preview", "format", format, "bytes", cost)
 		return out, nil
@@ -130,15 +131,17 @@ func inspect(ctx context.Context, st storage.Store, key, contentType string) (pv
 // the coefficients when progressive) and a lossless WebP that declares
 // transforms (color indexing keeps the index image and the expanded one:
 // ≈ 8 bytes per pixel; the bitstream's later transforms cannot be read
-// without decoding it, so any transform counts). webpTransforms says that.
-func decodeCost(cfg image.Config, format string, progressive, interlaced, webpTransforms bool) int64 {
+// without decoding it, so any transform counts). webp says which.
+func decodeCost(cfg image.Config, format string, progressive, interlaced bool, webp webpKind) int64 {
 	px := int64(cfg.Width) * int64(cfg.Height)
 	bpp := bytesPerPixel(cfg.ColorModel)
 	switch {
 	case format == "jpeg" && cfg.ColorModel == color.CMYKModel:
 		bpp = 8
-	case format == "webp" && webpTransforms && cfg.ColorModel == color.NRGBAModel:
-		bpp = 8
+	case format == "webp" && webp == webpTransformed:
+		bpp = 8 // whatever DecodeConfig reports: a VP8X wrapper hides the VP8L image behind a YCbCr config
+	case format == "webp" && webp == webpLossless:
+		bpp = 4
 	}
 	cost := px * bpp
 	if format == "jpeg" && progressive {
@@ -185,36 +188,57 @@ func components(m color.Model) int64 {
 	return 3
 }
 
-// webpTransforms reports whether a lossless WebP declares any transform: the
-// first bit after the VP8L header. A file it cannot parse (no VP8L chunk,
-// truncated, a lossy file) answers true, the conservative side; the caller
-// only asks for NRGBA images, which are lossless.
-func webpTransforms(r io.ReadSeeker) bool {
+// webpKind classifies a WebP by what its full decode holds.
+type webpKind int
+
+const (
+	// webpLossy is VP8 (YCbCr, plus an alpha plane): the config's model is right.
+	webpLossy webpKind = iota
+	// webpLossless is VP8L without transforms: the NRGBA result, 4 B/px.
+	webpLossless
+	// webpTransformed is VP8L declaring a transform (color indexing keeps
+	// the index image next to the expanded one): ≈ 8 B/px.
+	webpTransformed
+)
+
+// webpKindOf walks the RIFF chunks to the image chunk. DecodeConfig is not
+// trusted for this: for a VP8X file it answers YCbCr/NYCbCrA without looking
+// at the VP8L chunk inside, while the decode yields NRGBA. For VP8L it reads
+// the first bit after the header (a transform follows); later transforms
+// cannot be read without decoding, so any transform counts. A file it
+// cannot parse answers webpTransformed, the conservative side.
+func webpKindOf(r io.ReadSeeker) webpKind {
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
-		return true
+		return webpTransformed
 	}
 	var riff [12]byte
 	if _, err := io.ReadFull(r, riff[:]); err != nil || string(riff[:4]) != "RIFF" || string(riff[8:]) != "WEBP" {
-		return true
+		return webpTransformed
 	}
 	for range 16 { // a handful of chunks (VP8X, ICCP, ALPH...) precede the image
 		var ch [8]byte
 		if _, err := io.ReadFull(r, ch[:]); err != nil {
-			return true
+			return webpTransformed
 		}
 		size := int64(binary.LittleEndian.Uint32(ch[4:]))
-		if string(ch[:4]) == "VP8L" {
+		switch string(ch[:4]) {
+		case "VP8 ":
+			return webpLossy
+		case "VP8L":
 			var b [6]byte
 			if _, err := io.ReadFull(r, b[:]); err != nil || b[0] != 0x2f {
-				return true
+				return webpTransformed
 			}
-			return b[5]&1 != 0
+			if b[5]&1 != 0 {
+				return webpTransformed
+			}
+			return webpLossless
 		}
 		if _, err := r.Seek(size+size&1, io.SeekCurrent); err != nil {
-			return true
+			return webpTransformed
 		}
 	}
-	return true
+	return webpTransformed
 }
 
 // pngInterlaced reads the interlace method of a PNG's IHDR (signature 8,

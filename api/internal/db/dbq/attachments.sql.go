@@ -13,10 +13,23 @@ import (
 )
 
 const classifyBlobKeys = `-- name: ClassifyBlobKeys :many
+WITH ref AS (
+    SELECT storage_key AS key FROM attachments WHERE storage_key = ANY($1::text[])
+    UNION
+    SELECT thumb_key FROM attachments WHERE thumb_key = ANY($1::text[])
+), del AS (
+    SELECT key, min(deleted_at) AS deleted_at FROM (
+        SELECT storage_key AS key, deleted_at FROM deleted_attachments WHERE storage_key = ANY($1::text[])
+        UNION ALL
+        SELECT thumb_key, deleted_at FROM deleted_attachments WHERE thumb_key = ANY($1::text[])
+    ) d GROUP BY key
+)
 SELECT k.key::text AS key,
-       EXISTS (SELECT 1 FROM attachments a WHERE a.storage_key = k.key OR a.thumb_key = k.key)::boolean AS referenced,
-       (SELECT min(d.deleted_at) FROM deleted_attachments d WHERE d.storage_key = k.key OR d.thumb_key = k.key)::timestamptz AS deleted_at
+       (ref.key IS NOT NULL)::boolean AS referenced,
+       del.deleted_at::timestamptz AS deleted_at
 FROM unnest($1::text[]) AS k(key)
+LEFT JOIN ref ON ref.key = k.key
+LEFT JOIN del ON del.key = k.key
 `
 
 type ClassifyBlobKeysRow struct {
@@ -28,7 +41,9 @@ type ClassifyBlobKeysRow struct {
 // For a batch of stored keys: whether any attachment row references it as
 // storage_key or thumb_key, and when it was recorded as deleted (null: never).
 // One statement, so one snapshot: a key is referenced or already recorded,
-// never neither because a delete committed in between.
+// never neither because a delete committed in between. Set-based: each table
+// is read once per batch (storage_key by its unique index; thumb_key, which
+// has no index, by one scan), never once per key.
 func (q *Queries) ClassifyBlobKeys(ctx context.Context, keys []string) ([]ClassifyBlobKeysRow, error) {
 	rows, err := q.db.Query(ctx, classifyBlobKeys, keys)
 	if err != nil {
@@ -81,24 +96,19 @@ func (q *Queries) DeleteDeletedAttachments(ctx context.Context, keys []string) e
 }
 
 const getAttachmentForServe = `-- name: GetAttachmentForServe :one
-SELECT a.id, a.project_id, a.item_id, a.file_name, a.content_type, a.size_bytes, a.sha256,
-       a.storage_key, a.thumb_key, i.archived_at
+SELECT a.project_id, a.file_name, a.content_type, a.sha256, a.storage_key, a.thumb_key
 FROM attachments a
 JOIN work_items i ON i.id = a.item_id AND i.deleted_at IS NULL
 WHERE a.id = $1
 `
 
 type GetAttachmentForServeRow struct {
-	ID          uuid.UUID          `json:"id"`
-	ProjectID   uuid.UUID          `json:"project_id"`
-	ItemID      uuid.UUID          `json:"item_id"`
-	FileName    string             `json:"file_name"`
-	ContentType string             `json:"content_type"`
-	SizeBytes   int64              `json:"size_bytes"`
-	Sha256      []byte             `json:"sha256"`
-	StorageKey  string             `json:"storage_key"`
-	ThumbKey    *string            `json:"thumb_key"`
-	ArchivedAt  pgtype.Timestamptz `json:"archived_at"`
+	ProjectID   uuid.UUID `json:"project_id"`
+	FileName    string    `json:"file_name"`
+	ContentType string    `json:"content_type"`
+	Sha256      []byte    `json:"sha256"`
+	StorageKey  string    `json:"storage_key"`
+	ThumbKey    *string   `json:"thumb_key"`
 }
 
 // One attachment of a live item, with what serving needs. A soft-deleted item
@@ -107,16 +117,12 @@ func (q *Queries) GetAttachmentForServe(ctx context.Context, id uuid.UUID) (GetA
 	row := q.db.QueryRow(ctx, getAttachmentForServe, id)
 	var i GetAttachmentForServeRow
 	err := row.Scan(
-		&i.ID,
 		&i.ProjectID,
-		&i.ItemID,
 		&i.FileName,
 		&i.ContentType,
-		&i.SizeBytes,
 		&i.Sha256,
 		&i.StorageKey,
 		&i.ThumbKey,
-		&i.ArchivedAt,
 	)
 	return i, err
 }

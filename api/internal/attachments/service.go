@@ -209,10 +209,10 @@ func itemNotFound() *httpx.Error {
 	return &httpx.Error{Status: http.StatusNotFound, Code: "item_not_found", Message: "Task tidak ditemukan"}
 }
 
-// checkWritable is the gate the pre-check and the transaction share: the
-// item is live (row from GetRow or the item lock), not archived, its project
-// not archived, and it has room for one more attachment.
-func checkWritable(ctx context.Context, q *dbq.Queries, row items.Row) error {
+// checkNotArchived is the archive half of every attachment write (upload and
+// delete): the item is not archived (409 item_archived) and its project is
+// not archived (409 project_archived).
+func checkNotArchived(ctx context.Context, q *dbq.Queries, row items.Row) error {
 	if e := items.GateArchived(row); e != nil {
 		return e
 	}
@@ -222,6 +222,16 @@ func checkWritable(ctx context.Context, q *dbq.Queries, row items.Row) error {
 	}
 	if archived {
 		return errProjectArchived()
+	}
+	return nil
+}
+
+// checkWritable is the gate the pre-check and the transaction share: the
+// item is live (row from GetRow or the item lock), not archived, its project
+// not archived, and it has room for one more attachment.
+func checkWritable(ctx context.Context, q *dbq.Queries, row items.Row) error {
+	if err := checkNotArchived(ctx, q, row); err != nil {
+		return err
 	}
 	n, err := q.CountItemAttachments(ctx, row.ID)
 	if err != nil {

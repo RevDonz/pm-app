@@ -60,6 +60,10 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if e := projects.Require(r.Context(), q, user, pid); e != nil {
+		if e.Status != http.StatusNotFound {
+			httpx.WriteError(w, e)
+			return
+		}
 		httpx.WriteError(w, itemNotFound()) // the same answer for hidden and missing
 		return
 	}
@@ -236,15 +240,8 @@ func removeInTx(ctx context.Context, tx pgx.Tx, user auth.User, id, pid, itemID 
 	if err != nil {
 		return err
 	}
-	if e := items.GateArchived(row); e != nil {
-		return e
-	}
-	archived, err := q.ProjectIsArchived(ctx, pid)
-	if err != nil {
-		return fmt.Errorf("attachments: project archived: %w", err)
-	}
-	if archived {
-		return errProjectArchived()
+	if err := checkNotArchived(ctx, q, row); err != nil {
+		return err
 	}
 	a, err := q.LockAttachment(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {

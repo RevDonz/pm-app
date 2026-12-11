@@ -852,28 +852,30 @@ func TestDecodeCostEstimate(t *testing.T) {
 		cfg                     image.Config
 		format                  string
 		progressive, interlaced bool
-		webpTransforms          bool
+		webp                    int
 		want                    int64
 	}{
-		"baseline YCbCr JPEG":         {cfg(color.YCbCrModel), "jpeg", false, false, false, px * 3},
-		"progressive YCbCr JPEG":      {cfg(color.YCbCrModel), "jpeg", true, false, false, px*3 + px*4*3},
-		"baseline CMYK JPEG":          {cfg(color.CMYKModel), "jpeg", false, false, false, px * 8}, // applyBlack holds the planes and the CMYK image
-		"progressive CMYK JPEG":       {cfg(color.CMYKModel), "jpeg", true, false, false, px*8 + px*4*4},
-		"lossless WebP, no transform": {cfg(color.NRGBAModel), "webp", false, false, false, px * 4},
-		"lossless WebP, transforms":   {cfg(color.NRGBAModel), "webp", false, false, true, px * 8},
-		"lossy WebP ignores the flag": {cfg(color.YCbCrModel), "webp", false, false, true, px * 3},
-		"progressive gray JPEG":       {cfg(color.GrayModel), "jpeg", true, false, false, px*1 + px*4*1},
-		"RGBA PNG":                    {cfg(color.RGBAModel), "png", false, false, false, px * 4},
-		"16-bit PNG":                  {cfg(color.NRGBA64Model), "png", false, false, false, px * 8},
-		"interlaced 16-bit PNG":       {cfg(color.RGBA64Model), "png", false, true, false, px * 8 * 2},
-		"paletted GIF":                {cfg(color.Palette{color.Black, color.White}), "gif", false, false, false, px},
-		"unknown model":               {cfg(color.ModelFunc(func(c color.Color) color.Color { return c })), "webp", false, false, false, px * 4},
+		"baseline YCbCr JPEG":         {cfg(color.YCbCrModel), "jpeg", false, false, attachments.WebPLossy, px * 3},
+		"progressive YCbCr JPEG":      {cfg(color.YCbCrModel), "jpeg", true, false, attachments.WebPLossy, px*3 + px*4*3},
+		"baseline CMYK JPEG":          {cfg(color.CMYKModel), "jpeg", false, false, attachments.WebPLossy, px * 8}, // applyBlack holds the planes and the CMYK image
+		"progressive CMYK JPEG":       {cfg(color.CMYKModel), "jpeg", true, false, attachments.WebPLossy, px*8 + px*4*4},
+		"lossless WebP, no transform": {cfg(color.NRGBAModel), "webp", false, false, attachments.WebPLossless, px * 4},
+		"VP8X lossless (YCbCr cfg)":   {cfg(color.YCbCrModel), "webp", false, false, attachments.WebPLossless, px * 4},
+		"VP8X lossless + transforms":  {cfg(color.NYCbCrAModel), "webp", false, false, attachments.WebPTransformed, px * 8},
+		"lossless WebP, transforms":   {cfg(color.NRGBAModel), "webp", false, false, attachments.WebPTransformed, px * 8},
+		"lossy WebP":                  {cfg(color.YCbCrModel), "webp", false, false, attachments.WebPLossy, px * 3},
+		"progressive gray JPEG":       {cfg(color.GrayModel), "jpeg", true, false, attachments.WebPLossy, px*1 + px*4*1},
+		"RGBA PNG":                    {cfg(color.RGBAModel), "png", false, false, attachments.WebPLossy, px * 4},
+		"16-bit PNG":                  {cfg(color.NRGBA64Model), "png", false, false, attachments.WebPLossy, px * 8},
+		"interlaced 16-bit PNG":       {cfg(color.RGBA64Model), "png", false, true, attachments.WebPLossy, px * 8 * 2},
+		"paletted GIF":                {cfg(color.Palette{color.Black, color.White}), "gif", false, false, attachments.WebPLossy, px},
+		"unknown model":               {cfg(color.ModelFunc(func(c color.Color) color.Color { return c })), "webp", false, false, attachments.WebPLossy, px * 4},
 	} {
-		assert.Equal(t, c.want, attachments.DecodeCost(c.cfg, c.format, c.progressive, c.interlaced, c.webpTransforms), name)
+		assert.Equal(t, c.want, attachments.DecodeCost(c.cfg, c.format, c.progressive, c.interlaced, c.webp), name)
 	}
-	assert.Less(t, attachments.DecodeCost(cfg(color.NRGBA64Model), "png", false, false, false), int64(attachments.DecodeBudget))
-	assert.Greater(t, attachments.DecodeCost(cfg(color.YCbCrModel), "jpeg", true, false, false), int64(attachments.DecodeBudget))
-	assert.Greater(t, attachments.DecodeCost(cfg(color.CMYKModel), "jpeg", true, false, false), int64(attachments.DecodeBudget))
+	assert.Less(t, attachments.DecodeCost(cfg(color.NRGBA64Model), "png", false, false, attachments.WebPLossy), int64(attachments.DecodeBudget))
+	assert.Greater(t, attachments.DecodeCost(cfg(color.YCbCrModel), "jpeg", true, false, attachments.WebPLossy), int64(attachments.DecodeBudget))
+	assert.Greater(t, attachments.DecodeCost(cfg(color.CMYKModel), "jpeg", true, false, attachments.WebPLossy), int64(attachments.DecodeBudget))
 }
 
 // A 38.5 MP progressive JPEG (~580 MB to decode) is over the budget: it is
@@ -977,17 +979,22 @@ func vp8l(w, h int, transform bool, transformType byte) []byte {
 	return out
 }
 
-func TestWebPTransformDetection(t *testing.T) {
-	assert.False(t, attachments.WebPTransforms(bytes.NewReader(vp8l(100, 100, false, 0))), "no transform")
+func TestWebPKindDetection(t *testing.T) {
+	kind := func(b []byte) int { return attachments.WebPKind(bytes.NewReader(b)) }
+	assert.Equal(t, attachments.WebPLossless, kind(vp8l(100, 100, false, 0)), "no transform")
 	for ty := byte(0); ty < 4; ty++ {
-		assert.True(t, attachments.WebPTransforms(bytes.NewReader(vp8l(100, 100, true, ty))), "transform type %d", ty)
+		assert.Equal(t, attachments.WebPTransformed, kind(vp8l(100, 100, true, ty)), "transform type %d", ty)
 	}
-	// Chunks before VP8L (VP8X, ICCP) are skipped, odd sizes are padded.
-	pre := []byte("RIFF\x00\x00\x00\x00WEBPICCP\x03\x00\x00\x00abc\x00")
-	v := vp8l(10, 10, true, 3)
-	assert.True(t, attachments.WebPTransforms(bytes.NewReader(append(pre, v[12:]...))))
+	// VP8X wrapper (DecodeConfig answers YCbCr there) with the VP8L chunk inside; ICCP padded.
+	vp8x := append([]byte("RIFF\x00\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00"), make([]byte, 10)...)
+	vp8x = append(vp8x, []byte("ICCP\x03\x00\x00\x00abc\x00")...)
+	assert.Equal(t, attachments.WebPLossless, kind(append(append([]byte{}, vp8x...), vp8l(10, 10, false, 0)[12:]...)))
+	assert.Equal(t, attachments.WebPTransformed, kind(append(append([]byte{}, vp8x...), vp8l(10, 10, true, 3)[12:]...)))
+	// Lossy.
+	lossy := []byte("RIFF\x00\x00\x00\x00WEBPVP8 \x04\x00\x00\x00abcd")
+	assert.Equal(t, attachments.WebPLossy, kind(lossy))
 	// Anything unparsable is the conservative answer.
-	assert.True(t, attachments.WebPTransforms(bytes.NewReader([]byte("RIFF"))))
-	assert.True(t, attachments.WebPTransforms(bytes.NewReader(nil)))
-	assert.True(t, attachments.WebPTransforms(bytes.NewReader(v[:20])))
+	assert.Equal(t, attachments.WebPTransformed, kind([]byte("RIFF")))
+	assert.Equal(t, attachments.WebPTransformed, kind(nil))
+	assert.Equal(t, attachments.WebPTransformed, kind(vp8l(10, 10, true, 3)[:20]))
 }

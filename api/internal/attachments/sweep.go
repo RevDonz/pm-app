@@ -130,9 +130,16 @@ func Sweep(ctx context.Context, pool *pgxpool.Pool, st storage.Store, now time.T
 				if k == nil {
 					continue
 				}
+				existed := false
+				if f, err := st.Open(ctx, *k); err == nil {
+					_ = f.Close()
+					existed = true // the walk missed it or failed to delete it
+				}
 				if err := st.Delete(ctx, *k); err != nil && !errors.Is(err, storage.ErrInvalidKey) {
 					slog.Warn("attachments sweep: delete blob of a deleted row", "err", err)
 					ok = false
+				} else if existed {
+					res.Blobs++
 				}
 			}
 			if ok {

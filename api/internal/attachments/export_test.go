@@ -14,12 +14,19 @@ func JPEGOrientation(r io.Reader) int { return jpegOrientation(r) }
 func JPEGProgressive(r io.Reader) bool { return scanJPEG(r).progressive }
 
 // DecodeCost exposes the decode memory estimate.
-func DecodeCost(cfg image.Config, format string, progressive, interlaced, webpTransforms bool) int64 {
-	return decodeCost(cfg, format, progressive, interlaced, webpTransforms)
+func DecodeCost(cfg image.Config, format string, progressive, interlaced bool, webp int) int64 {
+	return decodeCost(cfg, format, progressive, interlaced, webpKind(webp))
 }
 
-// WebPTransforms exposes the VP8L transform detection.
-func WebPTransforms(r io.ReadSeeker) bool { return webpTransforms(r) }
+// The webpKind values.
+const (
+	WebPLossy       = int(webpLossy)
+	WebPLossless    = int(webpLossless)
+	WebPTransformed = int(webpTransformed)
+)
+
+// WebPKind exposes the WebP classification.
+func WebPKind(r io.ReadSeeker) int { return int(webpKindOf(r)) }
 
 // DecodesStarted is the number of full decodes begun so far.
 func DecodesStarted() int64 { return decodesStarted.Load() }

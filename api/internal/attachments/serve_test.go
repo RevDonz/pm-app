@@ -39,6 +39,9 @@ func TestServeHeaders(t *testing.T) {
 	}
 	for label, c := range cases {
 		d := created(t, e.upload(it.ID, c.name, bytes.NewReader(c.body)))
+		if label == "png" {
+			require.True(t, d.HasPreview, "the png case exercises the thumb path")
+		}
 		check := func(rec *httptest.ResponseRecorder, wantType string) {
 			t.Helper()
 			require.Equal(t, http.StatusOK, rec.Code, label)
@@ -147,8 +150,13 @@ func TestServeHidesFromNonViewers(t *testing.T) {
 			}
 		}
 	}
+	// A hidden user's matching If-None-Match gets 404, never a 304.
+	etag := e.get("/api/attachments/"+att[f.Private].String(), cookie[f.Member]).Header().Get("ETag")
+	require.NotEmpty(t, etag)
+	rec := e.get("/api/attachments/"+att[f.Private].String(), cookie[f.NonMember], "If-None-Match", etag)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
 	// The same answer for an id that never existed, and for a deleted task.
-	rec := e.get("/api/attachments/"+uuid.Must(uuid.NewV7()).String(), cookie[f.Member])
+	rec = e.get("/api/attachments/"+uuid.Must(uuid.NewV7()).String(), cookie[f.Member])
 	assert.Equal(t, apiErr{"attachment_not_found", "Lampiran tidak ditemukan."}, errOf(t, rec))
 	assert.Equal(t, http.StatusNotFound, e.get("/api/attachments/bukan-uuid", cookie[f.Member]).Code)
 	e.exec(`UPDATE work_items SET deleted_at = now() WHERE project_id = $1`, f.Public)
@@ -229,6 +237,14 @@ func TestDeleteAttachment(t *testing.T) {
 	assert.Equal(t, 1, e.count(`SELECT count(*) FROM deleted_attachments WHERE storage_key=$1 AND thumb_key=$2 AND deleted_at > now() - interval '1 minute'`, sk, *tk))
 	assert.Len(t, e.files("attachments"), blobs, "the blobs stay for the sweep")
 	assert.Equal(t, http.StatusNotFound, e.get("/api/attachments/"+d.ID.String(), e.c).Code)
+
+	// An attachment of a soft-deleted task cannot be deleted (404).
+	gone := e.item("Terhapus")
+	g := created(t, e.upload(gone.ID, "g.txt", strings.NewReader("g")))
+	e.exec(`UPDATE work_items SET deleted_at = now() WHERE id=$1`, gone.ID)
+	rec = e.do("DELETE", "/api/attachments/"+g.ID.String(), nil, e.c, "X-Client-Mutation-Id", "cm-g")
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, "attachment_not_found", errOf(t, rec).Code)
 
 	evs := ofType(e.events(), events.AttachmentDeleted)
 	require.Len(t, evs, 1)
