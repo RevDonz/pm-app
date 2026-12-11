@@ -358,12 +358,12 @@ function LoadedEditor({ item, userId, description, members, sync, remoteName, di
     reconcile(item);
   }, [editor, item, reconcile]);
 
-  // A (re)fetched doc arrived.
+  // A (re)fetched doc arrived, or the edits that kept it out were undone (`dirty`: a clean editor never stays behind).
   useEffect(() => {
     if (!editor || loaded.current.baseline === "" || description.rev <= loaded.current.rev) return;
     if (dirtyRef.current) setNotice(true);
     else load(editor, description.doc, description.rev);
-  }, [editor, description.doc, description.rev, load]);
+  }, [editor, description.doc, description.rev, dirty, load]);
 
   const send = useCallback(
     (body: unknown) =>
