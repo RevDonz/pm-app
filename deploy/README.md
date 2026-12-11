@@ -151,7 +151,7 @@ Vhost contoh mematikan `access_log` dan menurunkan `error_log` ke `crit`, karena
 
 ```bash
 cd pm-app
-git pull
+git fetch && git checkout <tag-atau-commit>   # worktree detached: bukan `git pull`
 $DC up -d --build --no-deps api   # migrasi jalan otomatis
 $DC up -d --build --no-deps web
 deploy/smoke.sh https://pm.example.co.id
@@ -228,8 +228,14 @@ Update ini menjalankan migrasi `0012`–`0022` (otomatis saat api start; databas
 
 1. **Pakai `$DC` yang benar** untuk varian server ini, untuk **semua** perintah (di belakang reverse proxy: **kedua** file compose).
 2. **Catat commit yang sedang berjalan** (untuk rollback): `git rev-parse HEAD > ../pm-app-pra-2.commit`
-3. **Backup** ke folder tersendiri: `BACKUP_DIR=backups/pra-fase-2 deploy/backup.sh`. Harus berakhir dengan `backup ok: ...` (database **dan** volume `uploads`). Tanpa backup ini tidak ada jalan kembali ke Fase 1.
-4. **Update: api dulu, baru web:**
+3. **Backup** ke folder tersendiri: `BACKUP_DIR=backups/pra-fase-2 deploy/backup.sh`. Harus berakhir dengan `backup ok: ...` (database **dan** volume `uploads`). Periksa arsip uploads terbaca: `tar tzf backups/pra-fase-2/uploads-<tanggal>.tgz | head`. Tanpa backup ini tidak ada jalan kembali ke Fase 1.
+4. **Cek pemilik volume uploads.** Api Fase 2 menolak start bila `UPLOAD_DIR` tidak bisa dipakai. Hasil harus `65532:65532 ...`:
+   ```bash
+   docker run --rm -v pm-app_uploads:/data alpine:3 stat -c '%u:%g %a' /data
+   # bila bukan 65532:65532:
+   docker run --rm -v pm-app_uploads:/data alpine:3 chown -R 65532:65532 /data
+   ```
+5. **Update: api dulu, baru web:**
    ```bash
    git fetch && git checkout <tag-atau-commit-Fase-2>
    $DC up -d --build --no-deps api   # migrasi 0012–0022 jalan di sini
@@ -237,11 +243,11 @@ Update ini menjalankan migrasi `0012`–`0022` (otomatis saat api start; databas
    $DC up -d --build --no-deps web
    deploy/smoke.sh https://pm.example.co.id
    ```
-   `smoke.sh` kini juga memeriksa `GET /api/search` dan `GET /api/attachments/<id>` tanpa sesi harus `401`. Bila api gagal start karena migrasi: **jangan perbaiki database dengan tangan**; lakukan rollback di bawah.
-5. **Umumkan ke tim: muat ulang semua tab pm-app yang masih terbuka.** Tab lama menampilkan "Versi baru pm-app sudah tersedia…"; muat ulang supaya memakai aplikasi Fase 2.
-6. **Kirim satu email uji** (bila `SMTP_HOST` diisi) seperti di langkah 7 Fase 1.1, dan cek `email_outbox`.
+   `smoke.sh` kini juga memeriksa `GET /api/search` dan `GET /api/attachments/<id>` tanpa sesi harus `401`. Bila api gagal start karena migrasi: **jangan perbaiki database dengan tangan**; lakukan rollback di bawah. Bila log berisi `UPLOAD_DIR is not usable`: perbaiki pemilik volume seperti langkah 4 lalu `$DC up -d api`; **jangan rollback**.
+6. **Umumkan ke tim: muat ulang semua tab pm-app yang masih terbuka.** Tab lama menampilkan "Versi baru pm-app sudah tersedia…"; muat ulang supaya memakai aplikasi Fase 2.
+7. **Kirim satu email uji** (bila `SMTP_HOST` diisi) seperti di langkah 7 Fase 1.1, dan cek `email_outbox`.
 
-Memori api: compose kini memberi api `mem_limit: 1g` dan `GOMEMLIMIT=768MiB` (`compose.prod.yml`, berlaku juga untuk varian reverse proxy karena file itu hanya menimpa `TRUSTED_PROXIES`). Pratinjau lampiran gambar mendekode gambar dengan anggaran 512 MiB; gambar di atas anggaran tidak dapat thumbnail, filenya tetap tersimpan. Bila server punya RAM kecil, sesuaikan keduanya bersama (`GOMEMLIMIT` < `mem_limit`).
+Memori api: compose kini memberi api `mem_limit: 1g` (`memswap_limit` sama, tanpa swap) dan `GOMEMLIMIT=768MiB` (`compose.prod.yml`, berlaku juga untuk varian reverse proxy karena file itu hanya menimpa `TRUSTED_PROXIES`). Pratinjau lampiran gambar mendekode gambar dengan anggaran 512 MiB; gambar di atas anggaran tidak dapat thumbnail, filenya tetap tersimpan. Bila server punya RAM kecil, sesuaikan keduanya bersama (`GOMEMLIMIT` < `mem_limit`).
 
 Lampiran disimpan di volume `uploads` (`/data/uploads` di container api) dan sudah termasuk dalam `deploy/backup.sh`.
 
@@ -252,14 +258,17 @@ Pemeriksaan sebelum rilis (belum ada CI): jalankan `govulncheck ./...` di folder
 Urutan: **web dulu, baru api.**
 
 ```bash
-git checkout <commit-Fase-1.1-atau-lebih-baru>   # commit yang dicatat di langkah 2
+git checkout "$(cat ../pm-app-pra-2.commit)"   # commit dari langkah 2 (harus Fase 1.1 dengan Task 15)
 $DC up -d --build --no-deps web
 $DC up -d --build --no-deps api
+deploy/smoke.sh https://pm.example.co.id
 ```
+
+Lalu minta tim memuat ulang semua tab pm-app.
 
 - **Api ke image Fase 1.1** hanya boleh bila image itu memuat Fase 1.1 Task 15 (`db.Migrate` mengizinkan database yang lebih baru: api mencatat `database schema is newer than this binary's migrations` dan melewati migrasi). Image 1.1 lebih lama dari Task 15 crashloop pada database `0022`.
 - **Api ke image Fase 1** tidak bisa dengan database yang sudah dimigrasi: wajib **restore backup pra-update** dan kembalikan kedua image, persis seperti [Rollback dari Fase 1.1 ke Fase 1](#rollback-dari-fase-11-ke-fase-1) (pakai `backups/pra-fase-2/` dan `../pm-app-pra-2.commit`; semua data sejak update hilang).
-- **Penurunan yang diterima selama api 1.1 berjalan di database `0022`:** task yang diarsipkan dan task intake muncul kembali di papan; tidak ada pencarian, lampiran, atau siklus; login dan notifikasi tetap normal (sampai trigger `0013`).
+- **Penurunan yang diterima selama api 1.1 berjalan di database `0022`:** task yang diarsipkan dan task intake muncul kembali di papan; tidak ada pencarian, lampiran, atau siklus; login dan notifikasi tetap normal (berkat trigger `0013` yang menjaga kolom `email_notifications`).
 - **Rekonsiliasi pada start Fase 2 berikutnya:** task terarsip yang berstatus kategori terbuka dikembalikan sebagai "Sistem", dan baris lampiran milik task yang sudah dihapus disapu.
 
 ## Backup harian
