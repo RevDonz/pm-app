@@ -335,8 +335,10 @@ test("admin promotes a member to Admin and back", async ({ a }) => {
   await a.goto("/admin/members");
   const select = a.getByLabel(`Peran ${who.name}`);
   await expect(select).toHaveValue("member");
+  await select.focus();
   await select.selectOption("admin");
   await expect(select).toHaveValue("admin");
+  await expect(select).toBeFocused(); // the select stays enabled (and focused) while saving
   await a.reload();
   await expect(a.getByLabel(`Peran ${who.name}`)).toHaveValue("admin");
   await a.getByLabel(`Peran ${who.name}`).selectOption("member");
@@ -344,13 +346,36 @@ test("admin promotes a member to Admin and back", async ({ a }) => {
   await expect(a.getByLabel(`Peran ${who.name}`)).toHaveValue("member");
 });
 
-test("the last admin cannot be demoted or deactivated", async ({ a }) => {
+test("the last admin has Anggota disabled with a hint", async ({ a }) => {
   expect((await usersOf(a)).filter((u) => u.role === "admin")).toHaveLength(1);
   await a.goto("/admin/members");
   const own = a.getByLabel("Peran Admin E2E");
   await expect(own).toHaveValue("admin");
   await expect(own.locator("option[value=member]")).toBeDisabled();
   await expect(a.getByText("Harus ada minimal satu admin aktif.")).toBeVisible();
+});
+
+test("a refused role change shows the server's reason in the row (409 last_admin, then 403)", async ({ a }) => {
+  const who = await createMember(a.context().browser()!, adminState, "Gita");
+  await a.goto("/admin/members");
+  const select = a.getByLabel(`Peran ${who.name}`);
+  const row = a.getByRole("listitem").filter({ has: select });
+  await expect(select).toHaveValue("member");
+
+  let reply: { status: number; code: string; message: string } = { status: 409, code: "last_admin", message: "pesan server" };
+  await a.route(`**/api/users/*`, (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    return route.fulfill({ status: reply.status, contentType: "application/json", body: JSON.stringify({ error: { code: reply.code, message: reply.message } }) });
+  });
+
+  await select.selectOption("admin");
+  await expect(row.getByRole("alert")).toHaveText("Harus ada minimal satu admin aktif.");
+  await expect(select).toHaveValue("member");
+
+  reply = { status: 403, code: "forbidden", message: "Anda tidak punya akses" };
+  await select.selectOption("admin");
+  await expect(row.getByRole("alert")).toHaveText("Anda tidak punya akses");
+  await expect(select).toHaveValue("member");
 });
 
 test("demoting yourself asks first and lands on the home page", async ({ a, browser }) => {
@@ -376,6 +401,8 @@ test("demoting yourself asks first and lands on the home page", async ({ a, brow
   await select.selectOption("member");
   await b.getByRole("dialog", { name: "Turunkan peran Anda jadi Anggota?" }).getByRole("button", { name: "Ya, turunkan" }).click();
   await expect(b).toHaveURL(/\/$/);
+  await expect(b.getByRole("heading", { name: "Navigasi utama" })).toBeVisible();
+  await expect(b.getByText("Anda tidak punya akses")).toHaveCount(0);
   await expect(b.getByRole("link", { name: "Admin" })).toHaveCount(0);
   await b.goto("/admin/members");
   await expect(b.getByText("Anda tidak punya akses")).toBeVisible();

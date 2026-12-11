@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
+import { LAST_ADMIN_MESSAGE, isLastAdmin, roleErrorMessage } from "@/lib/members";
 import { meKey, usersKey, useUsers } from "@/lib/queries";
 import type { Role, User } from "@/lib/types";
 import { useUser } from "@/lib/user-context";
@@ -32,7 +33,6 @@ function Members() {
   const users = useUsers();
   const [target, setTarget] = useState<User | null>(null);
   const [demoting, setDemoting] = useState<{ user: User; select: HTMLSelectElement } | null>(null);
-  const activeAdmins = users.data?.filter((u) => u.role === "admin").length ?? 0;
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-8">
@@ -66,7 +66,7 @@ function Members() {
                 key={u.id}
                 user={u}
                 isMe={u.id === me.id}
-                lastAdmin={u.role === "admin" && activeAdmins <= 1}
+                lastAdmin={isLastAdmin(users.data, u)}
                 onDeactivate={() => setTarget(u)}
                 onAskDemoteSelf={(select) => setDemoting({ user: u, select })}
               />
@@ -80,8 +80,6 @@ function Members() {
     </div>
   );
 }
-
-const LAST_ADMIN = "Harus ada minimal satu admin aktif.";
 
 function MemberRow({
   user: u,
@@ -99,6 +97,8 @@ function MemberRow({
   const qc = useQueryClient();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Shown while the PATCH is in flight; null = follow the server's value.
+  const [pending, setPending] = useState<Role | null>(null);
   const selectRef = useRef<HTMLSelectElement>(null);
 
   async function change(role: Role) {
@@ -106,13 +106,17 @@ function MemberRow({
     setError(null);
     if (isMe && role === "member") return onAskDemoteSelf(selectRef.current!);
     setBusy(true);
+    setPending(role);
     try {
       await apiFetch(`/api/users/${encodeURIComponent(u.id)}`, { method: "PATCH", json: { role }, mutationId: newMutationId() });
       await qc.invalidateQueries({ queryKey: usersKey });
     } catch (err) {
-      setError(err instanceof ApiError && err.code === "last_admin" ? LAST_ADMIN : msg(err));
+      setPending(null);
+      setError(roleErrorMessage(err));
+      if (err instanceof ApiError && err.status === 403) await qc.invalidateQueries({ queryKey: meKey });
       await qc.invalidateQueries({ queryKey: usersKey });
     } finally {
+      setPending(null);
       setBusy(false);
     }
   }
@@ -132,10 +136,10 @@ function MemberRow({
         ref={selectRef}
         aria-label={`Peran ${u.name}`}
         aria-describedby={lastAdmin || error ? hintId : undefined}
-        value={u.role}
-        disabled={busy}
+        value={pending ?? u.role}
+        aria-busy={busy}
         onChange={(e) => change(e.target.value as Role)}
-        className="min-h-11 rounded-control border border-border-strong bg-surface px-3 text-base md:min-h-10"
+        className={`min-h-11 rounded-control border border-border-strong bg-surface px-3 text-base md:min-h-10${busy ? " opacity-60" : ""}`}
       >
         <option value="admin">Admin</option>
         <option value="member" disabled={lastAdmin}>
@@ -148,9 +152,14 @@ function MemberRow({
         </Button>
       )}
       {(lastAdmin || error) && (
-        <p id={hintId} role={error ? "alert" : undefined} className={error ? "w-full text-sm font-semibold text-danger" : "w-full text-sm text-muted"}>
-          {error ?? LAST_ADMIN}
-        </p>
+        <div id={hintId} className="flex w-full flex-col gap-1 text-sm">
+          {lastAdmin && <p className="text-muted">{LAST_ADMIN_MESSAGE}</p>}
+          {error && (
+            <p role="alert" className="font-semibold text-danger">
+              {error}
+            </p>
+          )}
+        </div>
       )}
     </li>
   );
@@ -167,11 +176,14 @@ function DemoteSelfDialog({ user, returnFocus, onClose }: { user: User; returnFo
     setError(null);
     try {
       await apiFetch(`/api/users/${encodeURIComponent(user.id)}`, { method: "PATCH", json: { role: "member" }, mutationId: newMutationId() });
-      qc.setQueryData<User>(meKey, (cur) => (cur ? { ...cur, role: "member" } : cur));
-      await qc.invalidateQueries({ queryKey: usersKey });
-      router.push("/");
+      // Leave first: updating `me` while still on this page would flash "Anda tidak punya akses".
+      router.replace("/");
+      void qc.invalidateQueries({ queryKey: meKey });
+      void qc.invalidateQueries({ queryKey: usersKey });
     } catch (err) {
-      setError(err instanceof ApiError && err.code === "last_admin" ? LAST_ADMIN : msg(err));
+      setError(roleErrorMessage(err));
+      // 403: someone already demoted us; the page must fall to the no-access view.
+      if (err instanceof ApiError && err.status === 403) await qc.invalidateQueries({ queryKey: meKey });
       setBusy(false);
     }
   }
@@ -278,7 +290,7 @@ function DeactivateDialog({ user, onClose }: { user: User; onClose: () => void }
       await qc.invalidateQueries({ queryKey: usersKey });
       onClose();
     } catch (err) {
-      setError(err instanceof ApiError && err.code === "cannot_deactivate_self" ? "Anda tidak bisa menonaktifkan diri sendiri" : msg(err));
+      setError(err instanceof ApiError && err.code === "cannot_deactivate_self" ? "Anda tidak bisa menonaktifkan diri sendiri" : roleErrorMessage(err));
       setBusy(false);
     }
   }
