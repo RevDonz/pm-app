@@ -3,6 +3,7 @@ package mail
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net"
 	"time"
@@ -22,6 +23,9 @@ type smtpSender struct {
 	username string
 	password string
 	from     string
+	// implicitTLS is true for port 465 (TLS from the first byte); rootCAs is test-only.
+	implicitTLS bool
+	rootCAs     *x509.CertPool
 }
 
 // NewSMTPSender builds a Sender from config. Port 587 uses STARTTLS, 465
@@ -30,7 +34,7 @@ func NewSMTPSender(cfg config.Config) Sender { return NewSMTPSenderWithTimeout(c
 
 // NewSMTPSenderWithTimeout is NewSMTPSender with a custom timeout (tests).
 func NewSMTPSenderWithTimeout(cfg config.Config, d time.Duration) Sender {
-	return &smtpSender{timeout: d, host: cfg.SMTPHost, port: cfg.SMTPPort, username: cfg.SMTPUsername, password: cfg.SMTPPassword, from: cfg.SMTPFrom}
+	return &smtpSender{timeout: d, host: cfg.SMTPHost, port: cfg.SMTPPort, username: cfg.SMTPUsername, password: cfg.SMTPPassword, from: cfg.SMTPFrom, implicitTLS: cfg.SMTPPort == 465}
 }
 
 func (s *smtpSender) Send(ctx context.Context, to, subject, html, text string) error {
@@ -46,8 +50,8 @@ func (s *smtpSender) Send(ctx context.Context, to, subject, html, text string) e
 	dial := func(dctx context.Context, network, addr string) (net.Conn, error) {
 		var conn net.Conn
 		var err error
-		if s.username != "" && s.port == 465 {
-			conn, err = (&tls.Dialer{Config: &tls.Config{ServerName: s.host, MinVersion: tls.VersionTLS12}}).DialContext(dctx, network, addr)
+		if s.username != "" && s.implicitTLS {
+			conn, err = (&tls.Dialer{Config: &tls.Config{ServerName: s.host, MinVersion: tls.VersionTLS12, RootCAs: s.rootCAs}}).DialContext(dctx, network, addr)
 		} else {
 			conn, err = (&net.Dialer{}).DialContext(dctx, network, addr)
 		}
@@ -60,14 +64,23 @@ func (s *smtpSender) Send(ctx context.Context, to, subject, html, text string) e
 	switch {
 	case s.username == "":
 		opts = append(opts, gomail.WithTLSPolicy(gomail.NoTLS))
-	case s.port == 465:
+	case s.implicitTLS:
 		opts = append(opts, gomail.WithSSL())
 	default:
 		opts = append(opts, gomail.WithTLSPolicy(gomail.TLSMandatory))
 	}
 	if s.username != "" {
-		opts = append(opts, gomail.WithSMTPAuth(gomail.SMTPAuthAutoDiscover),
-			gomail.WithUsername(s.username), gomail.WithPassword(s.password))
+		auth := gomail.WithSMTPAuth(gomail.SMTPAuthAutoDiscover)
+		if s.implicitTLS {
+			// go-mail marks a connection as encrypted only when it made the TLS
+			// dial itself, and we dial (to be able to close the socket), so
+			// auto-discovery would offer SCRAM/CRAM only. The connection is TLS:
+			// state go-mail's own encrypted preference order explicitly.
+			auth = gomail.WithOpportunisticSMTPAuth(
+				gomail.SMTPAuthSCRAMSHA256PLUS, gomail.SMTPAuthSCRAMSHA256, gomail.SMTPAuthSCRAMSHA1PLUS, gomail.SMTPAuthSCRAMSHA1,
+				gomail.SMTPAuthNTLM, gomail.SMTPAuthCramMD5, gomail.SMTPAuthPlain, gomail.SMTPAuthLogin)
+		}
+		opts = append(opts, auth, gomail.WithUsername(s.username), gomail.WithPassword(s.password))
 	}
 	c, err := gomail.NewClient(s.host, opts...)
 	if err != nil {

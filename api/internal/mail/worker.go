@@ -77,7 +77,7 @@ func (w *Worker) blockReason(ctx context.Context, row dbq.ClaimEmailsRow) (reaso
 		return "notifikasi tidak ada", true
 	}
 	if err != nil {
-		slog.Error("mail: notification re-check, leaving row leased", "outbox_id", row.ID, "err", err)
+		slog.Error("mail: notification re-check failed, leaving row leased (retried after lease)", "outbox_id", row.ID, "err", err)
 		return "", false
 	}
 	return reason, true
