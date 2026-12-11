@@ -3,6 +3,7 @@ package cycles
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -162,30 +163,106 @@ type Progress struct {
 	Modules []ModuleProgress `json:"modules"`
 }
 
+// endedGrace is how long after its last T an ended cycle waits before its
+// progress is cached: a write committed a moment before T (DB clock) is
+// read by then whatever the skew to the api's clock.
+const endedGrace = time.Minute
+
+// maxCachedProgress bounds a ProgressCache; when full it starts over.
+const maxCachedProgress = 4096
+
+// ProgressCache keeps the progress of ended cycles (final review M3). An
+// ended cycle's current is read at its last T (00:00 WIB after its end
+// date), and history is only ever appended at the time of the write, so
+// once now is past T (plus endedGrace) the answer never changes; a PATCH of
+// its dates bumps the version, which is part of the key, and a deleted cycle
+// is simply never asked for again. With it GET /progress reads the history
+// of the cycles that are still running (and of each ended one once per
+// process) instead of every cycle ever created. Safe for concurrent use.
+type ProgressCache struct {
+	mu sync.Mutex
+	m  map[progressKey]CycleProgress
+}
+
+type progressKey struct {
+	id      uuid.UUID
+	version int64
+}
+
+func (c *ProgressCache) get(cy Cycle) (CycleProgress, bool) {
+	if c == nil {
+		return CycleProgress{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p, ok := c.m[progressKey{cy.ID, cy.Version}]
+	return p, ok
+}
+
+func (c *ProgressCache) put(cy Cycle, p CycleProgress) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil || len(c.m) >= maxCachedProgress {
+		c.m = map[progressKey]CycleProgress{}
+	}
+	c.m[progressKey{cy.ID, cy.Version}] = p
+}
+
+// endedAt reports whether c's progress can no longer change at now.
+func endedAt(c Cycle, now time.Time) (bool, error) {
+	t, err := lastReadAt(c, now)
+	if err != nil {
+		return false, err
+	}
+	return t.Before(now.Add(-endedGrace)), nil
+}
+
 // LoadProgress summarises every cycle (start date order) and module (name
 // order) of a project at now. The caller checked the project is visible.
-func LoadProgress(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, now time.Time) (Progress, error) {
+// Ended cycles come from cache when it holds them (nil: no cache); only the
+// others' history is read.
+func LoadProgress(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, now time.Time, cache *ProgressCache) (Progress, error) {
 	out := Progress{Cycles: []CycleProgress{}, Modules: []ModuleProgress{}}
 	cs, err := q.ListProjectCycles(ctx, projectID)
 	if err != nil {
 		return out, fmt.Errorf("cycles: list: %w", err)
 	}
 	all := make([]Cycle, len(cs))
+	cached := make(map[uuid.UUID]CycleProgress, len(cs))
+	var todo []Cycle
 	for i, r := range cs {
 		all[i] = toDTO(r.ID, r.ProjectID, r.Name, r.Goal, r.StartDate, r.EndDate, r.Version, r.CreatedAt)
+		if p, ok := cache.get(all[i]); ok {
+			cached[all[i].ID] = p
+		} else {
+			todo = append(todo, all[i])
+		}
 	}
-	h, err := loadHistory(ctx, q, all, now)
+	h, err := loadHistory(ctx, q, todo, now)
 	if err != nil {
 		return out, err
 	}
 	parts := h.split()
 	for _, c := range all {
+		if p, ok := cached[c.ID]; ok {
+			out.Cycles = append(out.Cycles, p)
+			continue
+		}
 		b, err := burndownOf(c, now, "", parts[c.ID])
 		if err != nil {
 			return out, err
 		}
-		out.Cycles = append(out.Cycles, CycleProgress{CycleID: c.ID, Metric: b.Metric,
-			Scope: b.Current.Scope, Remaining: b.Current.Remaining, Done: b.Current.Done})
+		p := CycleProgress{CycleID: c.ID, Metric: b.Metric,
+			Scope: b.Current.Scope, Remaining: b.Current.Remaining, Done: b.Current.Done}
+		out.Cycles = append(out.Cycles, p)
+		if ended, err := endedAt(c, now); err != nil {
+			return out, err
+		} else if ended {
+			cache.put(c, p)
+		}
 	}
 	ms, err := q.ModuleProgress(ctx, projectID)
 	if err != nil {
