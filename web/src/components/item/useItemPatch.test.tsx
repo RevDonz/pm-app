@@ -227,4 +227,17 @@ describe("useItemPatch lookup copy: races and the server's answer", () => {
     });
     expect(shown().priority).toBe("high");
   });
+
+  test("requests leave in the order of the saves, even while a lookup refetch is being cancelled (round 3)", async () => {
+    const { qc, shown } = mountLookup();
+    void qc.fetchQuery({ queryKey: lookupQueryKey("BIL-9"), queryFn: () => new Promise(() => {}), staleTime: 0 }).catch(() => {});
+    mocks.apiFetch.mockReturnValue(new Promise(() => {}));
+    await act(async () => {
+      void hook.save("priority", { priority: "high" }, { priority: "high" });
+      void hook.save("priority", { priority: "urgent" }, { priority: "urgent" });
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    });
+    expect(mocks.apiFetch.mock.calls.map((c) => (c[1] as { json: { priority: string } }).json.priority)).toEqual(["high", "urgent"]);
+    expect(shown().priority).toBe("urgent");
+  });
 });

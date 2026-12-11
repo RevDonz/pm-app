@@ -34,6 +34,8 @@ export type FieldName =
 let saveSeq = 0;
 const lastWrite = new Map<string, number>();
 const inFlight = new Map<string, Map<number, Partial<Item>>>();
+/** The saves of `itemId` still in flight, oldest first. */
+const pendingOf = (itemId: string): [number, Partial<Item>][] => [...(inFlight.get(itemId) ?? new Map<number, Partial<Item>>()).entries()].sort((a, b) => a[0] - b[0]);
 const fieldKey = (itemId: string, k: string) => `${itemId}\u0000${k}`;
 
 /** The copy after the server's answer: replaced by it (F3: a cleared optional field is an absent key), the full item's description kept, with the saves still in flight laid over it. */
@@ -78,6 +80,14 @@ export function useItemPatch(sync: ProjectSync, itemId: string) {
       const st = sync.getState();
       const offStore = qc && !st.items.has(itemId) && !st.intake.has(itemId) ? qc : null;
       const seq = ++saveSeq;
+      // The request leaves now, before any wait below: requests reach the api in the order of the saves.
+      const request = apiFetch<Item>(`/api/items/${encodeURIComponent(itemId)}`, {
+        method: "PATCH",
+        mutationId: cmid,
+        timeoutMs: PATCH_TIMEOUT_MS,
+        json: body,
+      });
+      request.catch(() => {}); // awaited below; this only keeps an early failure from reading as unhandled
       let before: Item | undefined;
       if (offStore) {
         before = lookupItem(offStore, itemId);
@@ -89,10 +99,11 @@ export function useItemPatch(sync: ProjectSync, itemId: string) {
           // A refetch in flight would land its older answer over this write (and its cancel would revert it).
           const cancelling = cancelLookups(offStore, itemId);
           if (cancelling) await cancelling;
-          patchLookups(offStore, itemId, (it) => ({ ...it, ...optimistic }));
+          // Every save still in flight, oldest first: a write delayed by the cancel never puts an older value on top.
+          patchLookups(offStore, itemId, (it) => Object.assign({ ...it }, ...pendingOf(itemId).map(([, p]) => p)));
         }
       }
-      const later = () => [...(inFlight.get(itemId) ?? new Map<number, Partial<Item>>()).entries()].filter(([n]) => n > seq).map(([, p]) => p);
+      const later = () => pendingOf(itemId).filter(([n]) => n > seq).map(([, p]) => p);
       const done = () => {
         for (const k of Object.keys(optimistic)) if (lastWrite.get(fieldKey(itemId, k)) === seq) lastWrite.delete(fieldKey(itemId, k));
         const mine = inFlight.get(itemId);
@@ -100,12 +111,7 @@ export function useItemPatch(sync: ProjectSync, itemId: string) {
         if (mine && mine.size === 0) inFlight.delete(itemId);
       };
       try {
-        const dto = await apiFetch<Item>(`/api/items/${encodeURIComponent(itemId)}`, {
-          method: "PATCH",
-          mutationId: cmid,
-          timeoutMs: PATCH_TIMEOUT_MS,
-          json: body,
-        });
+        const dto = await request;
         sync.confirm(cmid, { item: dto });
         // The answer replaces the copy unless an echo already brought a later version; newer saves stay on top.
         if (offStore && before) patchLookups(offStore, itemId, (it) => (it.version > dto.version ? it : answered(it, dto, later())));
