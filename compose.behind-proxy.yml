@@ -1,0 +1,26 @@
+# Override for running behind a host reverse proxy (nginx/Apache/... that already
+# owns ports 80/443 and terminates TLS). Caddy serves plain HTTP on a loopback port.
+# Run:  docker compose -f compose.prod.yml -f compose.behind-proxy.yml --env-file .env up -d --build
+# See deploy/README.md, section "Di belakang reverse proxy (nginx host)".
+services:
+  caddy:
+    # Only the host proxy may reach Caddy: loopback, single HTTP port.
+    ports: !override
+      - "127.0.0.1:${PROXY_PORT:-8787}:80"
+    volumes: !override
+      - ./deploy/Caddyfile.behind-proxy:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  api:
+    environment:
+      # caddy + the `frontend` gateway (= the host proxy as Caddy sees it through
+      # the published port). Must match `trusted_proxies` in Caddyfile.behind-proxy.
+      TRUSTED_PROXIES: 172.30.80.10/32,172.30.80.1/32
+
+networks:
+  frontend:
+    ipam:
+      config: !override
+        - subnet: 172.30.80.0/24
+          gateway: 172.30.80.1

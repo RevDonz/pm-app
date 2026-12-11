@@ -1,0 +1,84 @@
+# Caddyfile for running BEHIND a host reverse proxy (e.g. nginx with certbot,
+# fronted by Cloudflare). Used by compose.behind-proxy.yml; see deploy/README.md
+# section "Di belakang reverse proxy (nginx host)".
+#
+# Differences from deploy/Caddyfile:
+#   - plain HTTP only (`http://{$DOMAIN}`, `auto_https off`): the host proxy
+#     terminates TLS, Caddy never requests certificates;
+#   - `trusted_proxies` = the `frontend` network gateway. The host proxy reaches
+#     Caddy through a port published on 127.0.0.1, so Caddy sees the gateway
+#     (172.30.80.1) as the peer. Only from that peer does Caddy keep the incoming
+#     X-Forwarded-For (it appends the peer); from anyone else it replaces it.
+#     The api then trusts caddy + gateway (TRUSTED_PROXIES) and walks the header
+#     from the right, landing on the IP the host proxy wrote.
+#   The host proxy MUST overwrite X-Forwarded-For with the real client address
+#   (nginx: `proxy_set_header X-Forwarded-For $remote_addr;`), never append.
+#
+# Everything else (no access log, redacting error-log filter, security headers)
+# is identical to deploy/Caddyfile. Keep the two files in sync.
+
+{
+	# No admin API socket: config changes need `docker compose restart caddy`.
+	admin off
+
+	# TLS is terminated by the host proxy.
+	auto_https off
+
+	servers {
+		trusted_proxies static 172.30.80.1/32
+		trusted_proxies_strict
+	}
+
+	log {
+		format filter {
+			wrap json
+			fields {
+				request>uri delete
+				request>headers>Cookie delete
+				request>headers>Authorization delete
+				request>headers>Referer delete
+			}
+		}
+	}
+}
+
+http://{$DOMAIN} {
+	encode zstd gzip
+
+	# `defer` applies these after the upstream answered, so they cannot be
+	# clobbered by (or duplicate) what Next.js sets. HSTS is still sent: the
+	# browser reaches the site over https through the host proxy.
+	header {
+		X-Content-Type-Options nosniff
+		Strict-Transport-Security "max-age=31536000"
+		# `?` = only when the upstream did not set one (keeps Next's no-referrer
+		# on /invite and /reset-password).
+		?Referrer-Policy strict-origin-when-cross-origin
+		-Server
+		defer
+	}
+
+	# The requester page carries its token in the URL: never send a Referer.
+	@requester path /r/*
+	header @requester {
+		Referrer-Policy no-referrer
+		defer
+	}
+
+	handle /api/* {
+		reverse_proxy api:8781 {
+			flush_interval -1
+		}
+	}
+
+	# WebSocket upgrade (reverse_proxy proxies it natively).
+	handle /ws {
+		reverse_proxy api:8781 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+}
