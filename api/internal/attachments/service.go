@@ -6,7 +6,7 @@
 // and (for raster images) given a JPEG thumbnail, and only then a short
 // mutation transaction takes the project and item locks, re-checks and
 // records the row. When that transaction fails the blobs are deleted best
-// effort; the attachment sweep (Task 13) removes whatever is left.
+// effort; the attachment sweep (Sweep) removes whatever is left.
 package attachments
 
 import (
@@ -59,7 +59,7 @@ const (
 	// holds its estimate (decodeCost: pixels × bytes per pixel, plus 4 bytes
 	// per pixel per component of DCT coefficients for a progressive JPEG,
 	// doubled for an interlaced PNG): a 40 MP progressive YCbCr JPEG needs
-	// ~600 MB, a CMYK one ~800 MB, a 16-bit RGBA PNG 320 MB. An image whose
+	// ~600 MB, a baseline CMYK one 320 MB (960 MB progressive), a 16-bit RGBA PNG 320 MB. An image whose
 	// estimate exceeds the budget is stored without a preview.
 	DecodeBudget = 512 << 20
 	// DecodeWait is how long an upload waits for its share of DecodeBudget;

@@ -12,6 +12,43 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const classifyBlobKeys = `-- name: ClassifyBlobKeys :many
+SELECT k.key::text AS key,
+       EXISTS (SELECT 1 FROM attachments a WHERE a.storage_key = k.key OR a.thumb_key = k.key)::boolean AS referenced,
+       (SELECT min(d.deleted_at) FROM deleted_attachments d WHERE d.storage_key = k.key OR d.thumb_key = k.key)::timestamptz AS deleted_at
+FROM unnest($1::text[]) AS k(key)
+`
+
+type ClassifyBlobKeysRow struct {
+	Key        string             `json:"key"`
+	Referenced bool               `json:"referenced"`
+	DeletedAt  pgtype.Timestamptz `json:"deleted_at"`
+}
+
+// For a batch of stored keys: whether any attachment row references it as
+// storage_key or thumb_key, and when it was recorded as deleted (null: never).
+// One statement, so one snapshot: a key is referenced or already recorded,
+// never neither because a delete committed in between.
+func (q *Queries) ClassifyBlobKeys(ctx context.Context, keys []string) ([]ClassifyBlobKeysRow, error) {
+	rows, err := q.db.Query(ctx, classifyBlobKeys, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ClassifyBlobKeysRow
+	for rows.Next() {
+		var i ClassifyBlobKeysRow
+		if err := rows.Scan(&i.Key, &i.Referenced, &i.DeletedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countItemAttachments = `-- name: CountItemAttachments :one
 SELECT count(*)::int AS n FROM attachments WHERE item_id = $1
 `
@@ -23,6 +60,86 @@ func (q *Queries) CountItemAttachments(ctx context.Context, itemID uuid.UUID) (i
 	var n int32
 	err := row.Scan(&n)
 	return n, err
+}
+
+const deleteAttachment = `-- name: DeleteAttachment :exec
+DELETE FROM attachments WHERE id = $1
+`
+
+func (q *Queries) DeleteAttachment(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteAttachment, id)
+	return err
+}
+
+const deleteDeletedAttachments = `-- name: DeleteDeletedAttachments :exec
+DELETE FROM deleted_attachments WHERE storage_key = ANY($1::text[])
+`
+
+func (q *Queries) DeleteDeletedAttachments(ctx context.Context, keys []string) error {
+	_, err := q.db.Exec(ctx, deleteDeletedAttachments, keys)
+	return err
+}
+
+const getAttachmentForServe = `-- name: GetAttachmentForServe :one
+SELECT a.id, a.project_id, a.item_id, a.file_name, a.content_type, a.size_bytes, a.sha256,
+       a.storage_key, a.thumb_key, i.archived_at
+FROM attachments a
+JOIN work_items i ON i.id = a.item_id AND i.deleted_at IS NULL
+WHERE a.id = $1
+`
+
+type GetAttachmentForServeRow struct {
+	ID          uuid.UUID          `json:"id"`
+	ProjectID   uuid.UUID          `json:"project_id"`
+	ItemID      uuid.UUID          `json:"item_id"`
+	FileName    string             `json:"file_name"`
+	ContentType string             `json:"content_type"`
+	SizeBytes   int64              `json:"size_bytes"`
+	Sha256      []byte             `json:"sha256"`
+	StorageKey  string             `json:"storage_key"`
+	ThumbKey    *string            `json:"thumb_key"`
+	ArchivedAt  pgtype.Timestamptz `json:"archived_at"`
+}
+
+// One attachment of a live item, with what serving needs. A soft-deleted item
+// yields no row (the same 404 as a missing attachment).
+func (q *Queries) GetAttachmentForServe(ctx context.Context, id uuid.UUID) (GetAttachmentForServeRow, error) {
+	row := q.db.QueryRow(ctx, getAttachmentForServe, id)
+	var i GetAttachmentForServeRow
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.ItemID,
+		&i.FileName,
+		&i.ContentType,
+		&i.SizeBytes,
+		&i.Sha256,
+		&i.StorageKey,
+		&i.ThumbKey,
+		&i.ArchivedAt,
+	)
+	return i, err
+}
+
+const getAttachmentItem = `-- name: GetAttachmentItem :one
+SELECT a.item_id, a.project_id
+FROM attachments a
+JOIN work_items i ON i.id = a.item_id AND i.deleted_at IS NULL
+WHERE a.id = $1
+`
+
+type GetAttachmentItemRow struct {
+	ItemID    uuid.UUID `json:"item_id"`
+	ProjectID uuid.UUID `json:"project_id"`
+}
+
+// Resolves an attachment to its item before any lock is taken (the item of an
+// attachment never changes).
+func (q *Queries) GetAttachmentItem(ctx context.Context, id uuid.UUID) (GetAttachmentItemRow, error) {
+	row := q.db.QueryRow(ctx, getAttachmentItem, id)
+	var i GetAttachmentItemRow
+	err := row.Scan(&i.ItemID, &i.ProjectID)
+	return i, err
 }
 
 const insertAttachment = `-- name: InsertAttachment :one
@@ -101,6 +218,170 @@ func (q *Queries) ListAttachmentCounts(ctx context.Context, itemIds []uuid.UUID)
 	return items, nil
 }
 
+const listExpiredDeletedAttachments = `-- name: ListExpiredDeletedAttachments :many
+SELECT storage_key, thumb_key FROM deleted_attachments
+WHERE deleted_at < $1::timestamptz
+ORDER BY deleted_at, storage_key
+LIMIT $2::int
+`
+
+type ListExpiredDeletedAttachmentsParams struct {
+	Before pgtype.Timestamptz `json:"before"`
+	Batch  int32              `json:"batch"`
+}
+
+type ListExpiredDeletedAttachmentsRow struct {
+	StorageKey string  `json:"storage_key"`
+	ThumbKey   *string `json:"thumb_key"`
+}
+
+// Rows whose grace ended, oldest first.
+func (q *Queries) ListExpiredDeletedAttachments(ctx context.Context, arg ListExpiredDeletedAttachmentsParams) ([]ListExpiredDeletedAttachmentsRow, error) {
+	rows, err := q.db.Query(ctx, listExpiredDeletedAttachments, arg.Before, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExpiredDeletedAttachmentsRow
+	for rows.Next() {
+		var i ListExpiredDeletedAttachmentsRow
+		if err := rows.Scan(&i.StorageKey, &i.ThumbKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listItemAttachments = `-- name: ListItemAttachments :many
+SELECT id, item_id, file_name, content_type, size_bytes, width, height,
+       (thumb_key IS NOT NULL)::boolean AS has_preview, uploader_user_id, created_at
+FROM attachments
+WHERE item_id = $1
+ORDER BY created_at, id
+`
+
+type ListItemAttachmentsRow struct {
+	ID             uuid.UUID          `json:"id"`
+	ItemID         uuid.UUID          `json:"item_id"`
+	FileName       string             `json:"file_name"`
+	ContentType    string             `json:"content_type"`
+	SizeBytes      int64              `json:"size_bytes"`
+	Width          *int32             `json:"width"`
+	Height         *int32             `json:"height"`
+	HasPreview     bool               `json:"has_preview"`
+	UploaderUserID uuid.UUID          `json:"uploader_user_id"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
+// The attachments of a live item in upload order (GET /items/{id}/attachments).
+func (q *Queries) ListItemAttachments(ctx context.Context, itemID uuid.UUID) ([]ListItemAttachmentsRow, error) {
+	rows, err := q.db.Query(ctx, listItemAttachments, itemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListItemAttachmentsRow
+	for rows.Next() {
+		var i ListItemAttachmentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ItemID,
+			&i.FileName,
+			&i.ContentType,
+			&i.SizeBytes,
+			&i.Width,
+			&i.Height,
+			&i.HasPreview,
+			&i.UploaderUserID,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockAttachment = `-- name: LockAttachment :one
+SELECT id, item_id, project_id, file_name, storage_key, thumb_key FROM attachments WHERE id = $1 FOR UPDATE
+`
+
+type LockAttachmentRow struct {
+	ID         uuid.UUID `json:"id"`
+	ItemID     uuid.UUID `json:"item_id"`
+	ProjectID  uuid.UUID `json:"project_id"`
+	FileName   string    `json:"file_name"`
+	StorageKey string    `json:"storage_key"`
+	ThumbKey   *string   `json:"thumb_key"`
+}
+
+// Under the project and item locks: the row to delete.
+func (q *Queries) LockAttachment(ctx context.Context, id uuid.UUID) (LockAttachmentRow, error) {
+	row := q.db.QueryRow(ctx, lockAttachment, id)
+	var i LockAttachmentRow
+	err := row.Scan(
+		&i.ID,
+		&i.ItemID,
+		&i.ProjectID,
+		&i.FileName,
+		&i.StorageKey,
+		&i.ThumbKey,
+	)
+	return i, err
+}
+
+const moveDeletedItemsAttachments = `-- name: MoveDeletedItemsAttachments :execrows
+WITH victim AS (
+    SELECT a.id FROM attachments a
+    JOIN work_items i ON i.id = a.item_id AND i.deleted_at IS NOT NULL
+    ORDER BY a.id
+    LIMIT $1::int
+    FOR UPDATE OF a SKIP LOCKED
+), gone AS (
+    DELETE FROM attachments a USING victim v WHERE a.id = v.id RETURNING a.storage_key, a.thumb_key
+)
+INSERT INTO deleted_attachments (storage_key, thumb_key)
+SELECT storage_key, thumb_key FROM gone
+ON CONFLICT (storage_key) DO NOTHING
+`
+
+// The sweep's safety net: rows left on soft-deleted tasks (a deleter that did
+// not call DeleteForItem, an older api) move to deleted_attachments, at most
+// sqlc.arg(batch) per call.
+func (q *Queries) MoveDeletedItemsAttachments(ctx context.Context, batch int32) (int64, error) {
+	result, err := q.db.Exec(ctx, moveDeletedItemsAttachments, batch)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const moveItemAttachmentsToDeleted = `-- name: MoveItemAttachmentsToDeleted :execrows
+WITH gone AS (
+    DELETE FROM attachments WHERE item_id = $1 RETURNING storage_key, thumb_key
+)
+INSERT INTO deleted_attachments (storage_key, thumb_key)
+SELECT storage_key, thumb_key FROM gone
+ON CONFLICT (storage_key) DO NOTHING
+`
+
+// Deleting a task: its attachment rows become deleted_attachments rows in the
+// same transaction (the blobs stay for the sweep).
+func (q *Queries) MoveItemAttachmentsToDeleted(ctx context.Context, itemID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, moveItemAttachmentsToDeleted, itemID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const projectIsArchived = `-- name: ProjectIsArchived :one
 SELECT (archived_at IS NOT NULL)::boolean AS archived FROM projects WHERE id = $1
 `
@@ -112,6 +393,23 @@ func (q *Queries) ProjectIsArchived(ctx context.Context, id uuid.UUID) (bool, er
 	var archived bool
 	err := row.Scan(&archived)
 	return archived, err
+}
+
+const recordDeletedAttachment = `-- name: RecordDeletedAttachment :exec
+INSERT INTO deleted_attachments (storage_key, thumb_key) VALUES ($1, $2)
+ON CONFLICT (storage_key) DO NOTHING
+`
+
+type RecordDeletedAttachmentParams struct {
+	StorageKey string  `json:"storage_key"`
+	ThumbKey   *string `json:"thumb_key"`
+}
+
+// The blobs of a deleted row wait in deleted_attachments for the sweep's
+// 24-hour grace; deleted_at is the moment of this call.
+func (q *Queries) RecordDeletedAttachment(ctx context.Context, arg RecordDeletedAttachmentParams) error {
+	_, err := q.db.Exec(ctx, recordDeletedAttachment, arg.StorageKey, arg.ThumbKey)
+	return err
 }
 
 const userIsActive = `-- name: UserIsActive :one

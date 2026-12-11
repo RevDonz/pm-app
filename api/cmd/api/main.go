@@ -228,7 +228,7 @@ func serve() error {
 			return nil
 		})
 	}
-	runner := jobs.NewRunner(pool, jobs.DefaultJobs(jobs.Deps{Pool: pool, Workflow: wf}))
+	runner := jobs.NewRunner(pool, jobs.DefaultJobs(jobs.Deps{Pool: pool, Workflow: wf, Store: store}))
 	workers.Go(func() error {
 		runner.Run(workCtx)
 		return nil

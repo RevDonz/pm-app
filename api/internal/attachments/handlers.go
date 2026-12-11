@@ -49,6 +49,10 @@ func (h *Handlers) Mount(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(auth.RequireUser(h.sessions))
 		r.Post("/items/{id}/attachments", h.upload)
+		r.Get("/items/{id}/attachments", h.list)
+		r.Get("/attachments/{id}", h.download)
+		r.Get("/attachments/{id}/thumb", h.thumbnail)
+		r.Delete("/attachments/{id}", h.remove)
 	})
 }
 

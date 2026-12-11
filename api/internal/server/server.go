@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -92,6 +93,7 @@ func New(deps Deps) http.Handler {
 	if hooks.OnRequesterEmailChanged == nil {
 		hooks.OnRequesterEmailChanged = wf.OnRequesterEmailChanged
 	}
+	hooks.OnDelete = slices.Concat(hooks.OnDelete, []func(context.Context, pgx.Tx, items.DTO) error{attachments.DeleteForItem})
 	itemsH := items.NewHandlers(deps.Pool, sessions, deps.Dispatcher, hooks).WithCommentLoader(comments.ListAny)
 	commentsSvc := comments.NewService(notifySvc, wf)
 	commentsH := comments.NewHandlers(deps.Pool, sessions, commentsSvc, deps.Dispatcher)

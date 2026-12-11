@@ -852,24 +852,28 @@ func TestDecodeCostEstimate(t *testing.T) {
 		cfg                     image.Config
 		format                  string
 		progressive, interlaced bool
+		webpTransforms          bool
 		want                    int64
 	}{
-		"baseline YCbCr JPEG":    {cfg(color.YCbCrModel), "jpeg", false, false, px * 3},
-		"progressive YCbCr JPEG": {cfg(color.YCbCrModel), "jpeg", true, false, px*3 + px*4*3},
-		"baseline CMYK JPEG":     {cfg(color.CMYKModel), "jpeg", false, false, px * 4},
-		"progressive CMYK JPEG":  {cfg(color.CMYKModel), "jpeg", true, false, px*4 + px*4*4},
-		"progressive gray JPEG":  {cfg(color.GrayModel), "jpeg", true, false, px*1 + px*4*1},
-		"RGBA PNG":               {cfg(color.RGBAModel), "png", false, false, px * 4},
-		"16-bit PNG":             {cfg(color.NRGBA64Model), "png", false, false, px * 8},
-		"interlaced 16-bit PNG":  {cfg(color.RGBA64Model), "png", false, true, px * 8 * 2},
-		"paletted GIF":           {cfg(color.Palette{color.Black, color.White}), "gif", false, false, px},
-		"unknown model":          {cfg(color.ModelFunc(func(c color.Color) color.Color { return c })), "webp", false, false, px * 4},
+		"baseline YCbCr JPEG":         {cfg(color.YCbCrModel), "jpeg", false, false, false, px * 3},
+		"progressive YCbCr JPEG":      {cfg(color.YCbCrModel), "jpeg", true, false, false, px*3 + px*4*3},
+		"baseline CMYK JPEG":          {cfg(color.CMYKModel), "jpeg", false, false, false, px * 8}, // applyBlack holds the planes and the CMYK image
+		"progressive CMYK JPEG":       {cfg(color.CMYKModel), "jpeg", true, false, false, px*8 + px*4*4},
+		"lossless WebP, no transform": {cfg(color.NRGBAModel), "webp", false, false, false, px * 4},
+		"lossless WebP, transforms":   {cfg(color.NRGBAModel), "webp", false, false, true, px * 8},
+		"lossy WebP ignores the flag": {cfg(color.YCbCrModel), "webp", false, false, true, px * 3},
+		"progressive gray JPEG":       {cfg(color.GrayModel), "jpeg", true, false, false, px*1 + px*4*1},
+		"RGBA PNG":                    {cfg(color.RGBAModel), "png", false, false, false, px * 4},
+		"16-bit PNG":                  {cfg(color.NRGBA64Model), "png", false, false, false, px * 8},
+		"interlaced 16-bit PNG":       {cfg(color.RGBA64Model), "png", false, true, false, px * 8 * 2},
+		"paletted GIF":                {cfg(color.Palette{color.Black, color.White}), "gif", false, false, false, px},
+		"unknown model":               {cfg(color.ModelFunc(func(c color.Color) color.Color { return c })), "webp", false, false, false, px * 4},
 	} {
-		assert.Equal(t, c.want, attachments.DecodeCost(c.cfg, c.format, c.progressive, c.interlaced), name)
+		assert.Equal(t, c.want, attachments.DecodeCost(c.cfg, c.format, c.progressive, c.interlaced, c.webpTransforms), name)
 	}
-	assert.Less(t, attachments.DecodeCost(cfg(color.NRGBA64Model), "png", false, false), int64(attachments.DecodeBudget))
-	assert.Greater(t, attachments.DecodeCost(cfg(color.YCbCrModel), "jpeg", true, false), int64(attachments.DecodeBudget))
-	assert.Greater(t, attachments.DecodeCost(cfg(color.CMYKModel), "jpeg", true, false), int64(attachments.DecodeBudget))
+	assert.Less(t, attachments.DecodeCost(cfg(color.NRGBA64Model), "png", false, false, false), int64(attachments.DecodeBudget))
+	assert.Greater(t, attachments.DecodeCost(cfg(color.YCbCrModel), "jpeg", true, false, false), int64(attachments.DecodeBudget))
+	assert.Greater(t, attachments.DecodeCost(cfg(color.CMYKModel), "jpeg", true, false, false), int64(attachments.DecodeBudget))
 }
 
 // A 38.5 MP progressive JPEG (~580 MB to decode) is over the budget: it is
@@ -953,4 +957,37 @@ func TestSourceHasNoRawFormatCharacters(t *testing.T) {
 			}
 		}
 	}
+}
+
+// vp8l builds the start of a lossless WebP: RIFF, a VP8L chunk with the
+// 5-byte header and then bits. transform sets the first bit after the header
+// ("a transform follows", whose type is the next two bits).
+func vp8l(w, h int, transform bool, transformType byte) []byte {
+	hdr := uint32(w-1) | uint32(h-1)<<14
+	chunk := []byte{0x2f, byte(hdr), byte(hdr >> 8), byte(hdr >> 16), byte(hdr >> 24)}
+	var b byte
+	if transform {
+		b = 1 | transformType<<1
+	}
+	chunk = append(chunk, b, 0, 0, 0)
+	out := []byte("RIFF\x00\x00\x00\x00WEBPVP8L")
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(chunk)))
+	out = append(out, chunk...)
+	binary.LittleEndian.PutUint32(out[4:], uint32(len(out)-8))
+	return out
+}
+
+func TestWebPTransformDetection(t *testing.T) {
+	assert.False(t, attachments.WebPTransforms(bytes.NewReader(vp8l(100, 100, false, 0))), "no transform")
+	for ty := byte(0); ty < 4; ty++ {
+		assert.True(t, attachments.WebPTransforms(bytes.NewReader(vp8l(100, 100, true, ty))), "transform type %d", ty)
+	}
+	// Chunks before VP8L (VP8X, ICCP) are skipped, odd sizes are padded.
+	pre := []byte("RIFF\x00\x00\x00\x00WEBPICCP\x03\x00\x00\x00abc\x00")
+	v := vp8l(10, 10, true, 3)
+	assert.True(t, attachments.WebPTransforms(bytes.NewReader(append(pre, v[12:]...))))
+	// Anything unparsable is the conservative answer.
+	assert.True(t, attachments.WebPTransforms(bytes.NewReader([]byte("RIFF"))))
+	assert.True(t, attachments.WebPTransforms(bytes.NewReader(nil)))
+	assert.True(t, attachments.WebPTransforms(bytes.NewReader(v[:20])))
 }

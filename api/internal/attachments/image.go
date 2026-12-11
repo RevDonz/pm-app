@@ -3,6 +3,7 @@ package attachments
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
@@ -75,7 +76,7 @@ func inspect(ctx context.Context, st storage.Store, key, contentType string) (pv
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > MaxPixels {
 		return preview{}, nil
 	}
-	var progressive, interlaced bool
+	var progressive, interlaced, webpPacked bool
 	orientation := 1
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return preview{}, nil
@@ -86,6 +87,8 @@ func inspect(ctx context.Context, st storage.Store, key, contentType string) (pv
 		orientation, progressive = m.orientation, m.progressive
 	case "png":
 		interlaced = pngInterlaced(f)
+	case "webp":
+		webpPacked = webpTransforms(f)
 	}
 	w, h := int32(cfg.Width), int32(cfg.Height) //nolint:gosec // ≤ MaxPixels
 	if orientation >= 5 {
@@ -93,7 +96,7 @@ func inspect(ctx context.Context, st storage.Store, key, contentType string) (pv
 	}
 	out := preview{width: &w, height: &h}
 
-	cost := decodeCost(cfg, format, progressive, interlaced)
+	cost := decodeCost(cfg, format, progressive, interlaced, webpPacked)
 	if cost > DecodeBudget {
 		slog.Info("attachments: image too costly to decode, stored without preview", "format", format, "bytes", cost)
 		return out, nil
@@ -121,9 +124,23 @@ func inspect(ctx context.Context, st storage.Store, key, contentType string) (pv
 // component (int32 per sample: 4 bytes per pixel per component), and twice
 // the pixels for an interlaced PNG (the passes and the final image). The
 // thumbnail's few MB are left out.
-func decodeCost(cfg image.Config, format string, progressive, interlaced bool) int64 {
+//
+// Two cases hold more than the result: a baseline CMYK JPEG (applyBlack keeps
+// the four decoded planes next to the CMYK image: ≈ 8 bytes per pixel, plus
+// the coefficients when progressive) and a lossless WebP that declares
+// transforms (color indexing keeps the index image and the expanded one:
+// ≈ 8 bytes per pixel; the bitstream's later transforms cannot be read
+// without decoding it, so any transform counts). webpTransforms says that.
+func decodeCost(cfg image.Config, format string, progressive, interlaced, webpTransforms bool) int64 {
 	px := int64(cfg.Width) * int64(cfg.Height)
-	cost := px * bytesPerPixel(cfg.ColorModel)
+	bpp := bytesPerPixel(cfg.ColorModel)
+	switch {
+	case format == "jpeg" && cfg.ColorModel == color.CMYKModel:
+		bpp = 8
+	case format == "webp" && webpTransforms && cfg.ColorModel == color.NRGBAModel:
+		bpp = 8
+	}
+	cost := px * bpp
 	if format == "jpeg" && progressive {
 		cost += px * 4 * components(cfg.ColorModel)
 	}
@@ -166,6 +183,38 @@ func components(m color.Model) int64 {
 		return 4
 	}
 	return 3
+}
+
+// webpTransforms reports whether a lossless WebP declares any transform: the
+// first bit after the VP8L header. A file it cannot parse (no VP8L chunk,
+// truncated, a lossy file) answers true, the conservative side; the caller
+// only asks for NRGBA images, which are lossless.
+func webpTransforms(r io.ReadSeeker) bool {
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return true
+	}
+	var riff [12]byte
+	if _, err := io.ReadFull(r, riff[:]); err != nil || string(riff[:4]) != "RIFF" || string(riff[8:]) != "WEBP" {
+		return true
+	}
+	for range 16 { // a handful of chunks (VP8X, ICCP, ALPH...) precede the image
+		var ch [8]byte
+		if _, err := io.ReadFull(r, ch[:]); err != nil {
+			return true
+		}
+		size := int64(binary.LittleEndian.Uint32(ch[4:]))
+		if string(ch[:4]) == "VP8L" {
+			var b [6]byte
+			if _, err := io.ReadFull(r, b[:]); err != nil || b[0] != 0x2f {
+				return true
+			}
+			return b[5]&1 != 0
+		}
+		if _, err := r.Seek(size+size&1, io.SeekCurrent); err != nil {
+			return true
+		}
+	}
+	return true
 }
 
 // pngInterlaced reads the interlace method of a PNG's IHDR (signature 8,
