@@ -77,33 +77,9 @@ func ArchiveColumn(ctx context.Context, tx pgx.Tx, actor items.Actor, projectID,
 		}
 	}
 	skipped := len(locked) - len(rows)
-	// The real before of every item, in a handful of batched queries.
-	befores, err := items.LoadRows(ctx, q, projectID, rows)
+	n, err := archiveRows(ctx, tx, q, projectID, rows, actor, cmid, ResyncReasonArchiveClosed)
 	if err != nil {
 		return ColumnResult{}, err
 	}
-
-	b := items.NewBulkEmitter(projectID, len(befores))
-	lbl := label(actor)
-	for _, before := range befores {
-		// The version is bumped here, before the emitter sees the change
-		// (ruling F18).
-		ver, at, err := setArchived(ctx, q, before.ID)
-		if err != nil {
-			return ColumnResult{}, err
-		}
-		if err := b.LogActivity(ctx, tx, before.ID, actor.UserID, lbl, KindArchived, nil); err != nil {
-			return ColumnResult{}, err
-		}
-		// SetItemArchived changes only archived_at, version and updated_at.
-		after := before
-		after.Version, after.ArchivedAt, after.UpdatedAt = ver, &at, at
-		if err := b.Change(ctx, tx, &before, after, actor.UserID, cmid); err != nil {
-			return ColumnResult{}, err
-		}
-	}
-	if err := b.Finish(ctx, tx, actor.UserID, cmid, ResyncReasonArchiveClosed); err != nil {
-		return ColumnResult{}, err
-	}
-	return ColumnResult{Archived: len(befores), Skipped: skipped}, nil
+	return ColumnResult{Archived: n, Skipped: skipped}, nil
 }

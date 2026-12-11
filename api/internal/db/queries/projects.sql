@@ -45,10 +45,15 @@ WHERE p.archived_at IS NULL
 ORDER BY p.name, p.id;
 
 -- name: UpdateProject :one
+-- set_auto_archive_days tells absent (keep) from null (off) for
+-- auto_archive_days; the handler validated the value (7/14/30/60/90).
 UPDATE projects SET
     name = COALESCE(sqlc.narg(name)::text, name),
     emoji = COALESCE(sqlc.narg(emoji)::text, emoji),
-    is_private = COALESCE(sqlc.narg(is_private)::boolean, is_private)
+    is_private = COALESCE(sqlc.narg(is_private)::boolean, is_private),
+    auto_archive_days = CASE WHEN sqlc.arg(set_auto_archive_days)::boolean
+                             THEN sqlc.narg(auto_archive_days)::smallint
+                             ELSE auto_archive_days END
 WHERE id = sqlc.arg(id)
 RETURNING id, key, name, emoji, is_private, created_at;
 

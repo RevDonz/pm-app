@@ -1,11 +1,13 @@
 package projects
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -156,6 +158,40 @@ type patchReq struct {
 	Name      *string `json:"name"`
 	Emoji     *string `json:"emoji"`
 	IsPrivate *bool   `json:"is_private"`
+	// AutoArchiveDays is the project's auto-archive setting (spec §5.3):
+	// absent keeps it, null turns it off, else one of AutoArchiveDayChoices.
+	// Only the Fase 2 web sends it.
+	AutoArchiveDays optInt `json:"auto_archive_days"`
+}
+
+// AutoArchiveDayChoices are the values projects.auto_archive_days may take
+// (the CHECK of migration 0016); null means off.
+var AutoArchiveDayChoices = []int{7, 14, 30, 60, 90}
+
+func invalidAutoArchiveDays() *httpx.Error {
+	return apiErr(http.StatusUnprocessableEntity, "invalid_auto_archive_days", "Pilihan arsip otomatis tidak valid.")
+}
+
+// optInt is a JSON integer field that tells absent (Set false) from null
+// (Set true, Val nil), like items.Opt (which projects cannot import: items
+// imports projects).
+type optInt struct {
+	Set bool
+	Val *int
+}
+
+func (o *optInt) UnmarshalJSON(b []byte) error {
+	o.Set = true
+	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
+		o.Val = nil
+		return nil
+	}
+	var v int
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	o.Val = &v
+	return nil
 }
 
 func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
@@ -181,13 +217,24 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, invalidEmoji())
 		return
 	}
+	var autoArchiveDays *int16
+	if req.AutoArchiveDays.Val != nil {
+		d := *req.AutoArchiveDays.Val
+		if !slices.Contains(AutoArchiveDayChoices, d) {
+			httpx.WriteError(w, invalidAutoArchiveDays())
+			return
+		}
+		v := int16(d)
+		autoArchiveDays = &v
+	}
 	var out Project
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
 		if e := RequireWrite(ctx, tx, user, id); e != nil {
 			return e
 		}
-		row, err := q.UpdateProject(ctx, dbq.UpdateProjectParams{ID: id, Name: req.Name, Emoji: req.Emoji, IsPrivate: req.IsPrivate})
+		row, err := q.UpdateProject(ctx, dbq.UpdateProjectParams{ID: id, Name: req.Name, Emoji: req.Emoji, IsPrivate: req.IsPrivate,
+			SetAutoArchiveDays: req.AutoArchiveDays.Set, AutoArchiveDays: autoArchiveDays})
 		if err != nil {
 			return err
 		}

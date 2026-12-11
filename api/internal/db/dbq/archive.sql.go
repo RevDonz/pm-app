@@ -131,6 +131,154 @@ func (q *Queries) ListArchivedItems(ctx context.Context, arg ListArchivedItemsPa
 	return items, nil
 }
 
+const listAutoArchiveCandidates = `-- name: ListAutoArchiveCandidates :many
+SELECT w.id FROM work_items w JOIN statuses s ON s.id = w.status_id
+WHERE w.project_id = $1
+  AND w.deleted_at IS NULL AND w.archived_at IS NULL
+  AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
+  AND s.category = ANY($2::text[])
+  AND greatest(
+        COALESCE((SELECT max(h.at) FROM item_status_history h WHERE h.item_id = w.id), w.created_at),
+        w.unarchived_at) < $3::timestamptz
+ORDER BY w.id
+`
+
+type ListAutoArchiveCandidatesParams struct {
+	ProjectID  uuid.UUID          `json:"project_id"`
+	Categories []string           `json:"categories"`
+	Cutoff     pgtype.Timestamptz `json:"cutoff"`
+}
+
+// The ids of the items auto-archive may take, in id order (the lock order):
+// live, unarchived, ON_BOARD (intake requests never: Ruling B1 / F22a), in a
+// status whose category is one of categories (done, cancelled: archive.Closed),
+// and whose clock (Ruling B2: greatest of the last status change and the last
+// restore) is older than cutoff, which the caller computes in Go (WIB, §3).
+// An item without a history row (none should exist: 0008 backfilled every
+// item) counts from created_at. Parents with an open sub-task are filtered in
+// Go (projects.IsNotClosedCategory, Ruling B3/F23) and counted as skipped.
+// The caller holds the project lock: every writer of status_id, archived_at,
+// intake_state and the history takes it first, so the list stays true until
+// commit; the items are then locked one by one in this order.
+func (q *Queries) ListAutoArchiveCandidates(ctx context.Context, arg ListAutoArchiveCandidatesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listAutoArchiveCandidates, arg.ProjectID, arg.Categories, arg.Cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAutoArchiveProjects = `-- name: ListAutoArchiveProjects :many
+SELECT id FROM projects
+WHERE archived_at IS NULL AND auto_archive_days IS NOT NULL
+ORDER BY id
+`
+
+// The projects the hourly auto-archive round visits: not archived, with
+// auto_archive_days set. Read without a lock; AutoArchive re-reads both
+// columns under the project lock (LockAutoArchiveProject).
+func (q *Queries) ListAutoArchiveProjects(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listAutoArchiveProjects)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReconcileCandidates = `-- name: ListReconcileCandidates :many
+SELECT w.id FROM work_items w JOIN statuses s ON s.id = w.status_id
+WHERE w.project_id = $1
+  AND w.archived_at IS NOT NULL AND w.deleted_at IS NULL
+  AND NOT (s.category = ANY($2::text[]))
+ORDER BY w.id
+LIMIT $3
+`
+
+type ListReconcileCandidatesParams struct {
+	ProjectID  uuid.UUID `json:"project_id"`
+	Categories []string  `json:"categories"`
+	Lim        int32     `json:"lim"`
+}
+
+// The ids of one project's archived, live items outside the given (closed)
+// categories, in id order (the lock order), at most lim. The caller holds the
+// project lock.
+func (q *Queries) ListReconcileCandidates(ctx context.Context, arg ListReconcileCandidatesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listReconcileCandidates, arg.ProjectID, arg.Categories, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReconcileProjects = `-- name: ListReconcileProjects :many
+SELECT DISTINCT w.project_id::uuid AS project_id
+FROM work_items w JOIN statuses s ON s.id = w.status_id
+WHERE w.archived_at IS NOT NULL AND w.deleted_at IS NULL
+  AND NOT (s.category = ANY($1::text[]))
+ORDER BY 1
+`
+
+// Projects with an archived, live item outside the given (closed)
+// categories: the Fase 1.1 api, rolled back for a while, showed archived
+// items on the board and may have moved some (spec §5.0.6). Archived projects
+// included. Read without a lock; Reconcile re-reads under the project lock.
+func (q *Queries) ListReconcileProjects(ctx context.Context, categories []string) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listReconcileProjects, categories)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var project_id uuid.UUID
+		if err := rows.Scan(&project_id); err != nil {
+			return nil, err
+		}
+		items = append(items, project_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSubtaskCategories = `-- name: ListSubtaskCategories :many
 SELECT w.parent_id::uuid AS parent_id, s.category
 FROM work_items w JOIN statuses s ON s.id = w.status_id
@@ -270,6 +418,27 @@ func (q *Queries) LockArchivableInStatus(ctx context.Context, arg LockArchivable
 	return items, nil
 }
 
+const lockAutoArchiveProject = `-- name: LockAutoArchiveProject :one
+SELECT auto_archive_days, (archived_at IS NOT NULL)::boolean AS archived
+FROM projects WHERE id = $1 FOR NO KEY UPDATE
+`
+
+type LockAutoArchiveProjectRow struct {
+	AutoArchiveDays *int16 `json:"auto_archive_days"`
+	Archived        bool   `json:"archived"`
+}
+
+// The project lock of one auto-archive transaction (the same row lock as
+// LockProject, so it serialises with every member mutation), with the
+// setting as it is now: an admin may have turned it off, or archived the
+// project, since ListAutoArchiveProjects.
+func (q *Queries) LockAutoArchiveProject(ctx context.Context, id uuid.UUID) (LockAutoArchiveProjectRow, error) {
+	row := q.db.QueryRow(ctx, lockAutoArchiveProject, id)
+	var i LockAutoArchiveProjectRow
+	err := row.Scan(&i.AutoArchiveDays, &i.Archived)
+	return i, err
+}
+
 const setItemArchived = `-- name: SetItemArchived :one
 
 UPDATE work_items SET archived_at = now(), version = version + 1, updated_at = now()
@@ -298,13 +467,20 @@ func (q *Queries) SetItemArchived(ctx context.Context, id uuid.UUID) (SetItemArc
 const setItemUnarchived = `-- name: SetItemUnarchived :one
 UPDATE work_items SET archived_at = NULL, unarchived_at = now(), version = version + 1, updated_at = now()
 WHERE id = $1 AND deleted_at IS NULL AND archived_at IS NOT NULL
-RETURNING version
+RETURNING version, updated_at
 `
 
-// unarchived_at restarts the auto-archive clock (Ruling B2).
-func (q *Queries) SetItemUnarchived(ctx context.Context, id uuid.UUID) (int64, error) {
+type SetItemUnarchivedRow struct {
+	Version   int64              `json:"version"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+// unarchived_at restarts the auto-archive clock (Ruling B2). updated_at is
+// returned so a bulk caller (Reconcile) can build the after DTO without a
+// reload (the UPDATE changes nothing else the DTO carries).
+func (q *Queries) SetItemUnarchived(ctx context.Context, id uuid.UUID) (SetItemUnarchivedRow, error) {
 	row := q.db.QueryRow(ctx, setItemUnarchived, id)
-	var version int64
-	err := row.Scan(&version)
-	return version, err
+	var i SetItemUnarchivedRow
+	err := row.Scan(&i.Version, &i.UpdatedAt)
+	return i, err
 }

@@ -581,16 +581,21 @@ const updateProject = `-- name: UpdateProject :one
 UPDATE projects SET
     name = COALESCE($1::text, name),
     emoji = COALESCE($2::text, emoji),
-    is_private = COALESCE($3::boolean, is_private)
-WHERE id = $4
+    is_private = COALESCE($3::boolean, is_private),
+    auto_archive_days = CASE WHEN $4::boolean
+                             THEN $5::smallint
+                             ELSE auto_archive_days END
+WHERE id = $6
 RETURNING id, key, name, emoji, is_private, created_at
 `
 
 type UpdateProjectParams struct {
-	Name      *string   `json:"name"`
-	Emoji     *string   `json:"emoji"`
-	IsPrivate *bool     `json:"is_private"`
-	ID        uuid.UUID `json:"id"`
+	Name               *string   `json:"name"`
+	Emoji              *string   `json:"emoji"`
+	IsPrivate          *bool     `json:"is_private"`
+	SetAutoArchiveDays bool      `json:"set_auto_archive_days"`
+	AutoArchiveDays    *int16    `json:"auto_archive_days"`
+	ID                 uuid.UUID `json:"id"`
 }
 
 type UpdateProjectRow struct {
@@ -602,11 +607,15 @@ type UpdateProjectRow struct {
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
+// set_auto_archive_days tells absent (keep) from null (off) for
+// auto_archive_days; the handler validated the value (7/14/30/60/90).
 func (q *Queries) UpdateProject(ctx context.Context, arg UpdateProjectParams) (UpdateProjectRow, error) {
 	row := q.db.QueryRow(ctx, updateProject,
 		arg.Name,
 		arg.Emoji,
 		arg.IsPrivate,
+		arg.SetAutoArchiveDays,
+		arg.AutoArchiveDays,
 		arg.ID,
 	)
 	var i UpdateProjectRow

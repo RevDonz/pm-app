@@ -2,12 +2,14 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/archive"
 	"pmapp/internal/events"
 	"pmapp/internal/intake"
 	"pmapp/internal/mail"
@@ -39,7 +41,7 @@ type PruneFunc func(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time
 const (
 	lockExpire          int64 = 0x706d_0001
 	lockPrune           int64 = 0x706d_0002
-	lockAutoArchive     int64 = 0x706d_0003 // reserved: registered in DefaultJobs by its task
+	lockAutoArchive     int64 = 0x706d_0003
 	lockUnsnooze        int64 = 0x706d_0004
 	lockAttachmentSweep int64 = 0x706d_0005 // reserved: registered in DefaultJobs by its task
 )
@@ -53,8 +55,9 @@ type Deps struct {
 }
 
 // DefaultJobs is the production schedule: auto-close every minute, unsnooze
-// intake requests every 10 minutes, event and sent-email pruning every 6
-// hours.
+// intake requests every 10 minutes, reconcile and auto-archive every hour,
+// event and sent-email pruning every 6 hours. New jobs are appended (tests
+// address the existing ones by index).
 func DefaultJobs(d Deps) []Job {
 	pool, wf, prune := d.Pool, d.Workflow, d.Prune
 	if prune == nil {
@@ -98,6 +101,25 @@ func DefaultJobs(d Deps) []Job {
 				slog.Info("jobs: snoozed intake requests reopened", "count", n)
 			}
 			return err
+		}},
+		// Every round first restores archived items a rolled-back api moved
+		// out of Selesai/Dibatalkan (spec §5.0.6), then auto-archives.
+		{Name: "auto-archive", LockID: lockAutoArchive, Interval: time.Hour, Run: func(ctx context.Context) error {
+			restored, rerr := archive.Reconcile(ctx, pool)
+			if restored > 0 {
+				slog.Info("jobs: archived items restored by reconcile", "count", restored)
+			}
+			if rerr != nil {
+				rerr = fmt.Errorf("reconcile archive: %w", rerr)
+			}
+			res, err := archive.AutoArchive(ctx, pool, time.Now())
+			if res.Archived > 0 || res.Skipped > 0 {
+				slog.Info("jobs: items auto-archived", "projects", res.Projects, "count", res.Archived, "skipped", res.Skipped)
+			}
+			if err != nil {
+				err = fmt.Errorf("auto-archive: %w", err)
+			}
+			return errors.Join(rerr, err)
 		}},
 	}
 }

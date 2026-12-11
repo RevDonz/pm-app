@@ -11,10 +11,12 @@ WHERE id = $1 AND deleted_at IS NULL AND archived_at IS NULL
 RETURNING version, archived_at;
 
 -- name: SetItemUnarchived :one
--- unarchived_at restarts the auto-archive clock (Ruling B2).
+-- unarchived_at restarts the auto-archive clock (Ruling B2). updated_at is
+-- returned so a bulk caller (Reconcile) can build the after DTO without a
+-- reload (the UPDATE changes nothing else the DTO carries).
 UPDATE work_items SET archived_at = NULL, unarchived_at = now(), version = version + 1, updated_at = now()
 WHERE id = $1 AND deleted_at IS NULL AND archived_at IS NOT NULL
-RETURNING version;
+RETURNING version, updated_at;
 
 -- name: ListArchivedItems :many
 -- One page of the archive page, newest archive first, keyset on
@@ -62,3 +64,63 @@ FOR UPDATE;
 SELECT w.parent_id::uuid AS parent_id, s.category
 FROM work_items w JOIN statuses s ON s.id = w.status_id
 WHERE w.parent_id = ANY(sqlc.arg(parent_ids)::uuid[]) AND w.deleted_at IS NULL AND w.archived_at IS NULL;
+
+-- name: ListAutoArchiveProjects :many
+-- The projects the hourly auto-archive round visits: not archived, with
+-- auto_archive_days set. Read without a lock; AutoArchive re-reads both
+-- columns under the project lock (LockAutoArchiveProject).
+SELECT id FROM projects
+WHERE archived_at IS NULL AND auto_archive_days IS NOT NULL
+ORDER BY id;
+
+-- name: LockAutoArchiveProject :one
+-- The project lock of one auto-archive transaction (the same row lock as
+-- LockProject, so it serialises with every member mutation), with the
+-- setting as it is now: an admin may have turned it off, or archived the
+-- project, since ListAutoArchiveProjects.
+SELECT auto_archive_days, (archived_at IS NOT NULL)::boolean AS archived
+FROM projects WHERE id = $1 FOR NO KEY UPDATE;
+
+-- name: ListAutoArchiveCandidates :many
+-- The ids of the items auto-archive may take, in id order (the lock order):
+-- live, unarchived, ON_BOARD (intake requests never: Ruling B1 / F22a), in a
+-- status whose category is one of categories (done, cancelled: archive.Closed),
+-- and whose clock (Ruling B2: greatest of the last status change and the last
+-- restore) is older than cutoff, which the caller computes in Go (WIB, §3).
+-- An item without a history row (none should exist: 0008 backfilled every
+-- item) counts from created_at. Parents with an open sub-task are filtered in
+-- Go (projects.IsNotClosedCategory, Ruling B3/F23) and counted as skipped.
+-- The caller holds the project lock: every writer of status_id, archived_at,
+-- intake_state and the history takes it first, so the list stays true until
+-- commit; the items are then locked one by one in this order.
+SELECT w.id FROM work_items w JOIN statuses s ON s.id = w.status_id
+WHERE w.project_id = sqlc.arg(project_id)
+  AND w.deleted_at IS NULL AND w.archived_at IS NULL
+  AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
+  AND s.category = ANY(sqlc.arg(categories)::text[])
+  AND greatest(
+        COALESCE((SELECT max(h.at) FROM item_status_history h WHERE h.item_id = w.id), w.created_at),
+        w.unarchived_at) < sqlc.arg(cutoff)::timestamptz
+ORDER BY w.id;
+
+-- name: ListReconcileProjects :many
+-- Projects with an archived, live item outside the given (closed)
+-- categories: the Fase 1.1 api, rolled back for a while, showed archived
+-- items on the board and may have moved some (spec §5.0.6). Archived projects
+-- included. Read without a lock; Reconcile re-reads under the project lock.
+SELECT DISTINCT w.project_id::uuid AS project_id
+FROM work_items w JOIN statuses s ON s.id = w.status_id
+WHERE w.archived_at IS NOT NULL AND w.deleted_at IS NULL
+  AND NOT (s.category = ANY(sqlc.arg(categories)::text[]))
+ORDER BY 1;
+
+-- name: ListReconcileCandidates :many
+-- The ids of one project's archived, live items outside the given (closed)
+-- categories, in id order (the lock order), at most lim. The caller holds the
+-- project lock.
+SELECT w.id FROM work_items w JOIN statuses s ON s.id = w.status_id
+WHERE w.project_id = sqlc.arg(project_id)
+  AND w.archived_at IS NOT NULL AND w.deleted_at IS NULL
+  AND NOT (s.category = ANY(sqlc.arg(categories)::text[]))
+ORDER BY w.id
+LIMIT sqlc.arg(lim);

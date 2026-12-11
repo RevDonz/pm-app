@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
+	"pmapp/internal/archive"
 	"pmapp/internal/auth"
 	"pmapp/internal/config"
 	"pmapp/internal/db"
@@ -191,6 +192,15 @@ func serve() error {
 		_ = workers.Wait() // before pool.Close (deferred above)
 	}()
 
+	// Roll forward after a rollback window (spec §5.0.6): archived items the
+	// Fase 1.1 api moved out of Selesai/Dibatalkan go back to the board,
+	// before this instance serves a snapshot. It is idempotent and safe with
+	// another instance starting at once (project locks); a failure is logged,
+	// not fatal: the hourly auto-archive round runs it again.
+	if err := reconcileArchive(ctx, pool); err != nil {
+		slog.Error("archive reconcile at start", "err", err)
+	}
+
 	renderer := mail.NewRenderer(cfg.AppName, cfg.BaseURL)
 	// The single workflow instance: the item hooks and the move endpoints use
 	// it, and Task 14 hands it to the mail worker and the expiry job.
@@ -252,6 +262,19 @@ func serve() error {
 		_ = workers.Wait()
 		return err
 	}
+}
+
+// reconcileArchiveTimeout bounds the start-up reconcile.
+const reconcileArchiveTimeout = 2 * time.Minute
+
+func reconcileArchive(ctx context.Context, pool *pgxpool.Pool) error {
+	ctx, cancel := context.WithTimeout(ctx, reconcileArchiveTimeout)
+	defer cancel()
+	n, err := archive.Reconcile(ctx, pool)
+	if n > 0 {
+		slog.Info("archive reconcile at start: items restored to the board", "count", n)
+	}
+	return err
 }
 
 // isLocalHost reports whether an SMTP host is the local machine.
