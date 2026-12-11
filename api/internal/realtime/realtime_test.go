@@ -58,7 +58,7 @@ func newEnv(t *testing.T) *env {
 	go func() { d.Run(ctx); close(done) }()
 	h := server.New(server.Deps{
 		Pool: pool, BaseURL: baseURL, Dispatcher: d, Hub: hub,
-		Broadcaster: hub, Disconnector: hub,
+		Broadcaster: hub, Disconnector: hub, SessionDisconnector: hub,
 		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
 	})
 	srv := httptest.NewServer(h)
@@ -719,6 +719,24 @@ func TestDisconnectUserSendsSessionRevoked(t *testing.T) {
 	o.next("pong")
 }
 
+func TestLogoutDisconnectsOnlyThatSession(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	uid, s1 := e.user("member")
+	s2, err := auth.NewSessions(e.pool).Create(context.Background(), uid)
+	require.NoError(t, err)
+	c1, c2 := e.dial(s1), e.dial(s2)
+	for _, c := range []*client{c1, c2} {
+		c.send(map[string]string{"type": "ping"})
+		c.next("pong")
+	}
+	require.Equal(t, http.StatusNoContent, e.api("POST", "/api/auth/logout", "", s1))
+	c1.next("session_revoked")
+	assert.Equal(t, websocket.StatusPolicyViolation, c1.expectClose())
+	c2.send(map[string]string{"type": "ping"})
+	c2.next("pong")
+}
+
 func TestSessionRevalidatedPeriodically(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -728,7 +746,8 @@ func TestSessionRevalidatedPeriodically(t *testing.T) {
 	c.send(map[string]string{"type": "ping"})
 	c.next("pong")
 	// Logout in another api container: only the DB row goes away.
-	require.NoError(t, auth.NewSessions(e.pool).Revoke(context.Background(), sess))
+	_, err := auth.NewSessions(e.pool).Revoke(context.Background(), sess)
+	require.NoError(t, err)
 	c.next("session_revoked")
 	assert.Equal(t, websocket.StatusPolicyViolation, c.expectClose())
 }

@@ -59,13 +59,15 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (uuid.UU
 	return id, err
 }
 
-const deleteSessionByHash = `-- name: DeleteSessionByHash :exec
-DELETE FROM sessions WHERE token_hash = $1
+const deleteSessionByHash = `-- name: DeleteSessionByHash :one
+DELETE FROM sessions WHERE token_hash = $1 RETURNING id
 `
 
-func (q *Queries) DeleteSessionByHash(ctx context.Context, tokenHash []byte) error {
-	_, err := q.db.Exec(ctx, deleteSessionByHash, tokenHash)
-	return err
+func (q *Queries) DeleteSessionByHash(ctx context.Context, tokenHash []byte) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, deleteSessionByHash, tokenHash)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const deleteSessionsForUser = `-- name: DeleteSessionsForUser :exec

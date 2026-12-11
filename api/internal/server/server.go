@@ -34,12 +34,14 @@ type Deps struct {
 	TrustedProxies []netip.Prefix
 	Mail           *mail.Renderer       // nil: a renderer with the default app name is built
 	Disconnector   members.Disconnector // nil: no-op; main wires the realtime hub
-	Dispatcher     *events.Dispatcher   // nil: events are stored but not pushed; main wires it
-	Broadcaster    projects.Broadcaster // nil: no-op; main wires the realtime hub
-	Hub            *realtime.Hub        // nil: GET /ws is not mounted
-	ItemHooks      items.Hooks          // nil funcs are skipped; main wires notify. A nil OnRequesterEmailChanged gets Workflow's hook.
-	Workflow       *workflow.Service    // nil: built from Mail, BaseURL and Dispatcher; main passes its single instance
-	Notify         *notify.Service      // nil: built from Mail, BaseURL and Hub; main passes its single instance
+	// SessionDisconnector closes one session's sockets on logout (nil: no-op).
+	SessionDisconnector auth.SessionDisconnector
+	Dispatcher          *events.Dispatcher   // nil: events are stored but not pushed; main wires it
+	Broadcaster         projects.Broadcaster // nil: no-op; main wires the realtime hub
+	Hub                 *realtime.Hub        // nil: GET /ws is not mounted
+	ItemHooks           items.Hooks          // nil funcs are skipped; main wires notify. A nil OnRequesterEmailChanged gets Workflow's hook.
+	Workflow            *workflow.Service    // nil: built from Mail, BaseURL and Dispatcher; main passes its single instance
+	Notify              *notify.Service      // nil: built from Mail, BaseURL and Hub; main passes its single instance
 }
 
 func New(deps Deps) http.Handler {
@@ -51,7 +53,7 @@ func New(deps Deps) http.Handler {
 		httpx.WriteError(w, &httpx.Error{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "Metode tidak diizinkan"})
 	})
 	sessions := auth.NewSessions(deps.Pool).SetCookieSecure(deps.CookieSecure)
-	authH := auth.NewHandlers(deps.Pool, sessions, deps.TrustedProxies)
+	authH := auth.NewHandlers(deps.Pool, sessions, deps.TrustedProxies).WithSessionDisconnector(deps.SessionDisconnector)
 	renderer := deps.Mail
 	if renderer == nil {
 		renderer = mail.NewRenderer("pm-app", deps.BaseURL)

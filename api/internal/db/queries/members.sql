@@ -21,6 +21,10 @@ RETURNING email, role;
 -- name: GetActiveUserByEmail :one
 SELECT id, email FROM users WHERE email = $1 AND deactivated_at IS NULL;
 
+-- name: CountRecentPasswordResets :one
+SELECT count(*) FROM password_resets
+WHERE user_id = $1 AND created_at > now() - interval '1 hour';
+
 -- name: ExpireUnusedResets :exec
 UPDATE password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL;
 

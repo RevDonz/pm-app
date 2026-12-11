@@ -371,6 +371,31 @@ func TestPasswordResetSkipsDeactivatedUser(t *testing.T) {
 	assert.Equal(t, 0, e.outboxCount("password_reset", "a@x.test"))
 }
 
+func TestPasswordResetThrottledPerAddress(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "member")
+	for i := range 4 {
+		rec := e.do("POST", "/api/auth/password-reset", `{"email":"a@x.test"}`, nil, "10.0.0.1:1000")
+		require.Equal(t, 202, rec.Code, i)
+		assert.JSONEq(t, `{"ok":true}`, rec.Body.String())
+	}
+	assert.Equal(t, 3, e.outboxCount("password_reset", "a@x.test"))
+}
+
+func TestPasswordResetThrottleKeepsResponseIdentical(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "member")
+	for range 3 {
+		require.Equal(t, 202, e.do("POST", "/api/auth/password-reset", `{"email":"a@x.test"}`, nil, "10.0.0.1:1000").Code)
+	}
+	throttled := e.do("POST", "/api/auth/password-reset", `{"email":"a@x.test"}`, nil, "10.0.0.1:1000")
+	unknown := e.do("POST", "/api/auth/password-reset", `{"email":"nope@x.test"}`, nil, "10.0.0.1:1000")
+	assert.Equal(t, 202, throttled.Code)
+	assert.Equal(t, throttled.Code, unknown.Code)
+	assert.Equal(t, unknown.Body.String(), throttled.Body.String())
+	assert.Equal(t, 3, e.outboxCount("password_reset", "a@x.test"))
+}
+
 func TestPasswordResetRateLimited(t *testing.T) {
 	e := newEnv(t)
 	for i := range 5 {
