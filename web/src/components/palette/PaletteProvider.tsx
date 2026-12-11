@@ -29,12 +29,13 @@ import { usePersonalViews, viewToSearch } from "@/lib/views";
 import { INITIAL_PALETTE, paletteKeyAction, paletteReducer, type LevelId, type PaletteAction, type PaletteState } from "@/lib/palette";
 import { useProjects } from "@/lib/queries";
 import { pushRecent, recentKeys, resolveRecent, type RecentEntry } from "@/lib/recentItems";
+import { afterTaskPanelCloses, pageQuickAdd, useSingleKeyShortcuts } from "@/lib/shortcuts";
 import { fetchLookup, lookupQueryKey, type LookupResult, type ProjectRef } from "@/lib/search";
 import { useProject } from "@/lib/sync/useProject";
 import type { Item, Priority, Project, SavedView, ThemePref } from "@/lib/types";
 import { useUpdateMe } from "@/lib/useUpdateMe";
 import { useUser } from "@/lib/user-context";
-import { buildCommands, commandHref, levelOptions, type CommandId, type CommandSpec, type LevelOption } from "./commands";
+import { buildCommands, commandHref, hideShortcutHints, levelOptions, type CommandId, type CommandSpec, type LevelOption } from "./commands";
 import { CommandPalette } from "./CommandPalette";
 
 export interface PaletteApi {
@@ -151,12 +152,12 @@ function PaletteRoot(props: RootProps) {
   const route = routeProject(pathname);
   const project = route ? (projects.data?.find((p) => p.key === route.key) ?? null) : null;
   if (project && route) {
-    return <ProjectScope key={project.id} {...props} project={project} taskPage={route.taskPage} itemKey={route.taskPage ? search.get("item") : null} />;
+    // The open task panel: ?item= on the board and list, and on the pages that open one too (Intake, cycle and module detail).
+    return <ProjectScope key={project.id} {...props} project={project} taskPage={route.taskPage} itemKey={search.get("item")} />;
   }
   return <PaletteView {...props} scope={null} />;
 }
 
-const QUICK_ADD = 'input[placeholder="+ Tambah task…"]';
 
 /** Waits (polling) until `find` answers, then calls `then`; gives up after `ms`. */
 function whenFound<T>(find: () => T | null | undefined, then: (v: T) => void, ms = 5_000) {
@@ -246,8 +247,10 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
   const item = useMemo(() => {
     if (!itemKey) return null;
     for (const it of st.items.values()) if (it.key === itemKey) return it;
+    // An intake request open on the Intake page (its split view or sheet).
+    for (const it of st.intake.values()) if (it.key === itemKey) return it;
     return null;
-  }, [st.items, itemKey]);
+  }, [st.items, st.intake, itemKey]);
   const patch = useItemPatch(sync, item?.id ?? "");
   const [notice, setNotice] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<{ item: Item; busy: boolean; error: string | null } | null>(null);
@@ -272,7 +275,8 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
   }, [pathname]);
 
   const toggleIn = (key: "assignee_ids" | "label_ids", id: string): string[] => {
-    const cur = (item && sync.getState().items.get(item.id)?.[key]) ?? [];
+    const now = item && (sync.getState().items.get(item.id) ?? sync.getState().intake.get(item.id));
+    const cur = now?.[key] ?? [];
     return cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
   };
 
@@ -458,25 +462,16 @@ function PaletteView({ state, dispatch, opener, help, scope, runnerRef, openPale
     const focusQuickAdd = () => {
       // The board's own N handler picks the right column; then make sure a quick add has focus.
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "n", bubbles: true, cancelable: true }));
-      if (!(document.activeElement instanceof HTMLInputElement)) {
-        const input = [...document.querySelectorAll<HTMLInputElement>(QUICK_ADD)].find((el) => !el.disabled && el.offsetParent !== null);
-        input?.focus();
-      }
+      if (!(document.activeElement instanceof HTMLInputElement)) pageQuickAdd()?.focus();
     };
     if (!projectPath) return;
-    const panel = document.querySelector("[data-panel-heading]")?.closest('[role="dialog"]');
-    if (pathname !== projectPath) {
-      router.push(projectPath);
-      whenFound(() => document.querySelector(QUICK_ADD), () => setTimeout(focusQuickAdd, 0));
-    } else if (panel) {
-      // Close the panel through its own button: unsaved text still asks first (then nothing more happens).
-      panel.querySelector<HTMLButtonElement>('button[aria-label="Tutup"]')?.click();
-      whenFound(
-        () => !document.querySelector("[data-panel-heading]") && !document.querySelector('[role="dialog"], [role="alertdialog"]'),
-        () => setTimeout(focusQuickAdd, 0),
-        3_000,
-      );
-    } else focusQuickAdd();
+    // An open task sheet closes through its own flow first (unsaved text still asks; "Lanjut menyunting" stops here).
+    afterTaskPanelCloses(() => {
+      if (window.location.pathname !== projectPath) {
+        router.push(projectPath);
+        whenFound(() => pageQuickAdd(), () => setTimeout(focusQuickAdd, 0));
+      } else focusQuickAdd();
+    });
   };
 
   const onCommand = (id: CommandId) => {
@@ -506,6 +501,7 @@ function PaletteView({ state, dispatch, opener, help, scope, runnerRef, openPale
   };
 
   const commands = scope ? scope.commands(help !== null) : buildCommands({ projectKey: null, fase2: false, task: null, shortcutsHelp: help !== null });
+  const [oneKey] = useSingleKeyShortcuts();
   const meTheme = me.theme;
 
   // Task 37: a shortcut runs a command exactly as choosing it here would.
@@ -539,7 +535,7 @@ function PaletteView({ state, dispatch, opener, help, scope, runnerRef, openPale
       statusName={scope?.statusName ?? (() => null)}
       projects={projects.data ?? []}
       views={scope?.views ?? []}
-      commands={commands}
+      commands={oneKey ? commands : hideShortcutHints(commands)}
       levelOptions={(level) =>
         scope ? scope.levelOptions(level) : levelOptions(level, { item: null, statuses: [], members: [], labels: [], cycles: [], meId: me.id, theme: meTheme })
       }

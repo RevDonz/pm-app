@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { INITIAL_PALETTE, paletteReducer } from "@/lib/palette";
 import type { Item, Project, SearchResult } from "@/lib/types";
 import { ARCHIVE_IN_INTAKE, ARCHIVE_NOT_CLOSED, ARCHIVE_OPEN_SUBTASKS } from "@/lib/archive";
-import { taskArchiveBlockReason, buildCommands, keysText, levelOptions } from "./commands";
+import { taskArchiveBlockReason, buildCommands, hideShortcutHints, keysText, levelOptions } from "./commands";
 import { CommandPalette, LIVE_DELAY_MS, SEARCH_DEBOUNCE_MS, type CommandPaletteProps } from "./CommandPalette";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -290,6 +290,19 @@ test("commands: task ones only with a panel open; 'Arsipkan task' only when arch
   expect(taskArchiveBlockReason({ item: done, statuses: [...statuses], items: [done, child] })).toBe(ARCHIVE_OPEN_SUBTASKS);
   expect(ids({ item: done, statuses: [...statuses], items: [done, child] })).not.toContain("archive");
   expect(taskArchiveBlockReason({ item: done, statuses: [...statuses], items: [done, { ...child, status_id: "done" }] })).toBeNull();
+
+
+  // An intake request (Intake page, Task 37's A/I/P/L there): no status, cycle or archive; assign, priority and labels stay.
+  const request = ids({ item: { ...done, intake_state: "pending" }, statuses: [...statuses], items: [] });
+  expect(request.slice(0, 7)).toEqual(["assign", "assign-me", "priority", "labels", "copy-link", "delete", "new-task"]);
+  expect(ids({ item: { ...done, intake_state: "accepted" }, statuses: [...statuses], items: [done] })).toContain("status");
+});
+
+test("hideShortcutHints: with the one-key switch off no row shows a key, except 'Pintasan keyboard (?)'", () => {
+  const all = buildCommands({ projectKey: "BIL", fase2: true, task: null, shortcutsHelp: true });
+  const hidden = hideShortcutHints(all);
+  expect(hidden.filter((c) => c.keys).map((c) => c.id)).toEqual(["shortcuts"]);
+  expect(hidden.map((c) => c.id)).toEqual(all.map((c) => c.id));
 });
 
 test("levelOptions: an ended cycle is not offered unless the task is in it; the current value is checked", () => {

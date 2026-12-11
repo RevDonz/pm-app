@@ -191,7 +191,8 @@ test("'Ubah status…' to Menunggu Konfirmasi opens the awaiting dialog", async 
 test("opening a task from the palette focuses the panel heading; phone opens a full-screen sheet", async ({ browser, a, project }) => {
   await seed(a, project, "Rapikan gudang cabang");
   await a.goto("/inbox");
-  await a.getByRole("button", { name: "Cari atau jalankan perintah" }).click();
+  // Desktop: the sidebar button, named by its visible text ("Cari… Ctrl K") plus "atau jalankan perintah".
+  await a.getByRole("button", { name: /^Cari… .*atau jalankan perintah$/ }).click();
   await combobox(a).fill("gudang cabang");
   await expect(taskRows(a).first()).toContainText("Rapikan gudang cabang");
   await combobox(a).press("Enter");

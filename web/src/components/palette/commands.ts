@@ -6,7 +6,7 @@ import { PRIORITY_LABEL, sortedStatuses } from "@/lib/board";
 import type { LevelId } from "@/lib/palette";
 import type { Cycle, Item, Label, Member, Priority, Status } from "@/lib/types";
 import { archiveBlockReason } from "@/lib/archive";
-import { itemReadOnly } from "@/lib/readOnly";
+import { inIntake, itemReadOnly } from "@/lib/readOnly";
 import { todayWIB } from "@/lib/wib";
 
 export type CommandId =
@@ -88,19 +88,21 @@ export function buildCommands(ctx: CommandContext): CommandSpec[] {
   if (t) {
     // A read-only task (archived, or of an archived project) takes no writes: only its link can be copied.
     const writable = !taskReadOnly(t);
+    // An intake request has no status, cycle or archive yet (spec §5.5: those controls are hidden; the api answers 409 item_in_intake).
+    const request = inIntake(t.item);
     if (writable) {
+      if (!request) out.push({ id: "status", label: "Ubah status…", keys: ["S"], level: "status", keywords: "pindahkan" });
       out.push(
-        { id: "status", label: "Ubah status…", keys: ["S"], level: "status", keywords: "pindahkan" },
         { id: "assign", label: "Tugaskan ke…", keys: ["A"], level: "assign", keywords: "assignee anggota" },
         { id: "assign-me", label: "Tugaskan ke saya", keys: ["I"], keywords: "assignee" },
         { id: "priority", label: "Ubah prioritas…", keys: ["P"], level: "priority" },
         { id: "labels", label: "Ubah label…", keys: ["L"], level: "labels" },
       );
-      if (ctx.fase2) out.push({ id: "cycle", label: "Pindah ke siklus…", level: "cycle", keywords: "sprint" });
+      if (ctx.fase2 && !request) out.push({ id: "cycle", label: "Pindah ke siklus…", level: "cycle", keywords: "sprint" });
     }
     out.push({ id: "copy-link", label: "Salin tautan task", keywords: "link url" });
     if (writable) {
-      if (ctx.fase2 && taskArchiveBlockReason(t) === null) out.push({ id: "archive", label: "Arsipkan task" });
+      if (ctx.fase2 && !request && taskArchiveBlockReason(t) === null) out.push({ id: "archive", label: "Arsipkan task" });
       out.push({ id: "delete", label: "Hapus task", danger: true });
     }
   }
@@ -123,6 +125,14 @@ export function buildCommands(ctx: CommandContext): CommandSpec[] {
   out.push({ id: "theme", label: "Ganti tema", level: "theme", keywords: "terang gelap sistem mode" });
   if (ctx.shortcutsHelp) out.push({ id: "shortcuts", label: "Pintasan keyboard", keys: ["?"], keywords: "bantuan shortcut" });
   return out;
+}
+
+/**
+ * With "Pintasan satu tombol" off the single keys do nothing, so their hints go;
+ * "Pintasan keyboard (?)" keeps its hint (the row is the way to the overlay).
+ */
+export function hideShortcutHints(commands: CommandSpec[]): CommandSpec[] {
+  return commands.map((c) => (c.keys && c.id !== "shortcuts" ? { ...c, keys: undefined } : c));
 }
 
 /** "G lalu B" / "N" for a shortcut hint. */
