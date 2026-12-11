@@ -119,30 +119,36 @@ test("useCycleCount keeps the last settled count while a refetch runs (the note 
   vi.unstubAllGlobals();
 });
 
-test("useCycleCount drops the held count when the list changed since it settled (a task left the cycle): no false note", async () => {
+test("useCycleCount, in the real order: the list shrinks, the settle window, the refetch, the answer: never a false count", async () => {
   vi.useRealTimers();
   let hold: (() => void) | null = null;
   let calls = 0;
   const fetchMock = vi.fn(async () => {
     calls++;
-    if (calls === 1) return answer("count", 3);
+    // 4 in scope, 3 listed: 1 archived. Then a task leaves the cycle: 3 in scope, 2 listed: still 1 archived.
+    if (calls === 1) return answer("count", 4);
     await new Promise<void>((r) => (hold = r));
-    return answer("count", 2);
+    return answer("count", 3);
   });
   vi.stubGlobal("fetch", fetchMock);
   const qc = new QueryClient();
   const seen: { scope: number | null; settled: boolean }[] = [];
   const Probe = countProbe(seen);
-  act(() => root.render(<QueryClientProvider client={qc}><Probe listed={3} /></QueryClientProvider>));
-  await vi.waitFor(() => expect(seen.at(-1)).toEqual({ scope: 3, settled: true }));
-  // A task leaves the cycle: the list drops to 2 at once, the burndown refetches.
+  const render = (listed: number) => act(() => root.render(<QueryClientProvider client={qc}><Probe listed={listed} /></QueryClientProvider>));
+  render(3);
+  await vi.waitFor(() => expect(seen.at(-1)).toEqual({ scope: 4, settled: true }));
+
+  // 1. The store drops the task at once; the refetch waits for the settle window (no fetch yet).
+  render(2);
+  expect(calls).toBe(1);
+  expect(seen.at(-1)).toEqual({ scope: null, settled: false }); // 4 − 2 would read "2 task lain … diarsipkan"
+  // 2. The refetch runs.
   await act(async () => void qc.invalidateQueries({ queryKey: burndownKey("c1", "default") }));
-  act(() => root.render(<QueryClientProvider client={qc}><Probe listed={2} /></QueryClientProvider>));
   await vi.waitFor(() => expect(hold).not.toBeNull());
   await act(async () => new Promise((r) => setTimeout(r, 20)));
-  // The held 3 against a list of 2 would read "1 task lain … diarsipkan": nothing until the answer settles.
   expect(seen.at(-1)).toEqual({ scope: null, settled: false });
+  // 3. The answer: the right count again.
   await act(async () => hold!());
-  await vi.waitFor(() => expect(seen.at(-1)).toEqual({ scope: 2, settled: true }));
+  await vi.waitFor(() => expect(seen.at(-1)).toEqual({ scope: 3, settled: true }));
   vi.unstubAllGlobals();
 });

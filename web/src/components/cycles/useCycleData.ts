@@ -48,23 +48,26 @@ export function useBurndown(cycleId: string, metric: "points" | "count" | null, 
 /**
  * The cycle's scope in tasks now (the cycle page's "N task lain … diarsipkan" note). The chart's default answer
  * is reused when it already is in tasks (same query key: one request); otherwise ?metric=count, shared with the
- * chart once the user picks Jumlah task. `settled`: the count comes from an answer for today that was not being
- * refetched, so the note never shows a number from a placeholder. During a refetch (after every item event) the
- * last settled count of this cycle stays, so the note does not disappear and come back, but only while the list
- * still has the length it had then (`listed`): a task that just left the cycle shrinks the list before the
- * answer, and the old count would read as one more archived task.
+ * chart once the user picks Jumlah task.
+ *
+ * Each new answer (`dataUpdatedAt` changed, not a placeholder, not being replaced) is recorded with the list's
+ * length at the moment it arrived (`listed`). A count is returned only while the list still has that length:
+ * - a refetch with the list unchanged keeps the note (no blink after every item event);
+ * - a task that leaves the cycle shrinks the list at once, ~400 ms before the refetch even starts
+ *   (useCycleInvalidation's settle window): nothing is returned until the new answer, never a false number.
  */
 export function useCycleCount(cycleId: string, today: string, enabled: boolean, listed: number): { scope: number | null; settled: boolean } {
   const byDefault = useBurndown(cycleId, null, today, enabled);
   const reuse = byDefault.data?.metric === "count";
   const byCount = useBurndown(cycleId, "count", today, enabled && !!byDefault.data && !reuse);
   const q = reuse ? byDefault : byCount;
-  const fresh = !!q.data && (reuse || q.data.metric === "count") && !q.isFetching && !q.isPlaceholderData ? q.data.current.scope : null;
-  // The last settled count, kept per cycle (state derived during render, as React documents for previous values).
-  const [kept, setKept] = useState<{ cycleId: string; scope: number; listed: number } | null>(null);
-  if (fresh !== null && (kept?.cycleId !== cycleId || kept.scope !== fresh || kept.listed !== listed)) setKept({ cycleId, scope: fresh, listed });
-  if (fresh !== null) return { scope: fresh, settled: true };
-  if (enabled && kept?.cycleId === cycleId && kept.listed === listed) return { scope: kept.scope, settled: true };
+  const usable = !!q.data && (reuse || q.data.metric === "count") && !q.isPlaceholderData && !q.isFetching;
+  // State derived during render (React's documented pattern for values from earlier renders).
+  const [rec, setRec] = useState<{ cycleId: string; at: number; scope: number; listed: number } | null>(null);
+  const isNew = usable && (rec?.cycleId !== cycleId || rec.at !== q.dataUpdatedAt);
+  if (isNew) setRec({ cycleId, at: q.dataUpdatedAt, scope: q.data!.current.scope, listed });
+  const now = isNew ? { cycleId, scope: q.data!.current.scope, listed } : rec;
+  if (enabled && now?.cycleId === cycleId && now.listed === listed) return { scope: now.scope, settled: true };
   return { scope: null, settled: false };
 }
 
