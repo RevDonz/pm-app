@@ -106,9 +106,13 @@ func New(deps Deps) http.Handler {
 	}
 	// A deleted item (an intake request too) takes its relations in the same
 	// tx, without events; the clients drop them on item.deleted/intake.deleted.
+	// Its module memberships go too (final review M7), likewise silent.
 	hooks.OnDelete = append(hooks.OnDelete[:len(hooks.OnDelete):len(hooks.OnDelete)],
 		func(ctx context.Context, tx pgx.Tx, item items.DTO) error {
 			return relations.DeleteForItem(ctx, dbq.New(tx), item.ID)
+		},
+		func(ctx context.Context, tx pgx.Tx, item items.DTO) error {
+			return modules.DeleteForItem(ctx, dbq.New(tx), item.ID)
 		})
 	hooks.OnDelete = slices.Concat(hooks.OnDelete, []func(context.Context, pgx.Tx, items.DTO) error{attachments.DeleteForItem})
 	itemsH := items.NewHandlers(deps.Pool, sessions, deps.Dispatcher, hooks).WithCommentLoader(comments.ListAny)

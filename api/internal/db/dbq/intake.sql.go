@@ -180,16 +180,25 @@ const listIntakeReconcileProjects = `-- name: ListIntakeReconcileProjects :many
 SELECT DISTINCT w.project_id::uuid AS project_id
 FROM work_items w JOIN statuses s ON s.id = w.status_id
 WHERE w.deleted_at IS NULL
-  AND ((w.intake_state IN ('pending', 'snoozed') AND s.category NOT IN ('backlog', 'unstarted'))
+  AND ((w.intake_state IN ('pending', 'snoozed') AND s.category NOT IN ('backlog', 'unstarted')
+        AND (s.category NOT IN ('started', 'review')
+             OR (SELECT h.source FROM item_status_history h WHERE h.item_id = w.id
+                 ORDER BY h.at DESC, h.id DESC LIMIT 1) IS DISTINCT FROM 'reassign'))
        OR (w.intake_state = 'declined' AND s.category <> 'cancelled'))
 ORDER BY 1
 `
 
-// Projects with a live intake request whose status category is not where
-// intake keeps it: pending or snoozed outside backlog/unstarted, declined
-// outside cancelled. Only a rolled-back Fase 1.1 api (which shows intake
-// requests on the board) moves them there (final review I1). Read without a
-// lock; ReconcileIntake re-reads under the project lock.
+// Projects with a live intake request that a rolled-back Fase 1.1 api (which
+// shows intake requests on the board) moved out of where intake keeps it
+// (final review I1):
+//   - pending or snoozed outside backlog/unstarted. Fase 2 itself moves a
+//     request only by deleting its status (ReassignStatus, history source
+//     'reassign', open categories only, ruling F22b), so a request in
+//     started/review counts only when its latest status-history row is not
+//     a reassign; one in awaiting_confirmation/done/cancelled always counts;
+//   - declined outside cancelled (Fase 2 never moves one there).
+//
+// Read without a lock; ReconcileIntake re-reads under the project lock.
 func (q *Queries) ListIntakeReconcileProjects(ctx context.Context) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, listIntakeReconcileProjects)
 	if err != nil {
@@ -321,7 +330,10 @@ SELECT w.id, w.project_id, w.number, w.type, w.title, (w.description_text <> '')
        w.start_date, w.estimate_points, w.parent_id, w.cycle_id
 FROM work_items w JOIN statuses s ON s.id = w.status_id
 WHERE w.project_id = $1 AND w.deleted_at IS NULL
-  AND ((w.intake_state IN ('pending', 'snoozed') AND s.category NOT IN ('backlog', 'unstarted'))
+  AND ((w.intake_state IN ('pending', 'snoozed') AND s.category NOT IN ('backlog', 'unstarted')
+        AND (s.category NOT IN ('started', 'review')
+             OR (SELECT h.source FROM item_status_history h WHERE h.item_id = w.id
+                 ORDER BY h.at DESC, h.id DESC LIMIT 1) IS DISTINCT FROM 'reassign'))
        OR (w.intake_state = 'declined' AND s.category <> 'cancelled'))
 ORDER BY w.id
 LIMIT $2
@@ -366,7 +378,7 @@ type LockIntakeReconcileCandidatesRow struct {
 	CycleID            *uuid.UUID         `json:"cycle_id"`
 }
 
-// At most lim of one project's stranded intake requests (as
+// At most lim of one project's stranded intake requests (the predicate of
 // ListIntakeReconcileProjects), locked in id order. Lean columns of
 // items.Row. The caller holds the project lock.
 func (q *Queries) LockIntakeReconcileCandidates(ctx context.Context, arg LockIntakeReconcileCandidatesParams) ([]LockIntakeReconcileCandidatesRow, error) {

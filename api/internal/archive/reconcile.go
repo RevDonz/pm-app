@@ -59,6 +59,16 @@ func Reconcile(ctx context.Context, pool *pgxpool.Pool, notify func()) (int, err
 	if err != nil {
 		return 0, fmt.Errorf("archive: list reconcile projects: %w", err)
 	}
+	return reconcileEach(ctx, pool, notify, pids, "reconcile", reconcileProject)
+}
+
+// reconcileEach runs step (at most reconcileBatch items per transaction) for
+// each project, up to maxReconcileRounds transactions per project, and
+// returns how many items the steps changed. notify is called after each
+// commit that changed something. A failing project is logged and does not
+// stop the others; the errors are joined.
+func reconcileEach(ctx context.Context, pool *pgxpool.Pool, notify func(), pids []uuid.UUID, what string,
+	step func(ctx context.Context, tx pgx.Tx, projectID uuid.UUID) (int, error)) (int, error) {
 	total := 0
 	var errs []error
 	for _, pid := range pids {
@@ -69,15 +79,15 @@ func Reconcile(ctx context.Context, pool *pgxpool.Pool, notify func()) (int, err
 			var n int
 			err := db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
-				n, err = reconcileProject(ctx, tx, pid)
+				n, err = step(ctx, tx, pid)
 				if err == nil && n > 0 && notify != nil {
 					db.OnCommit(ctx, notify)
 				}
 				return err
 			})
 			if err != nil {
-				slog.Error("archive: reconcile project", "project", pid, "err", err)
-				errs = append(errs, fmt.Errorf("archive: reconcile project %s: %w", pid, err))
+				slog.Error("archive: "+what+" project", "project", pid, "err", err)
+				errs = append(errs, fmt.Errorf("archive: %s project %s: %w", what, pid, err))
 				break
 			}
 			total += n

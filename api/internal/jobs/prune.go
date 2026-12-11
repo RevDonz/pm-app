@@ -118,15 +118,22 @@ func DefaultJobs(d Deps) []Job {
 			}
 			return err
 		}},
-		// Every round first restores archived items a rolled-back api moved
-		// out of Selesai/Dibatalkan (spec §5.0.6), then auto-archives.
+		// Every round first repairs what a rolled-back api left (spec §5.0.6:
+		// archived items moved out of Selesai/Dibatalkan, intake requests it
+		// moved, module memberships of items it deleted), then auto-archives.
 		{Name: "auto-archive", LockID: lockAutoArchive, Interval: time.Hour, Run: func(ctx context.Context) error {
-			restored, rerr := archive.Reconcile(ctx, pool, d.Notify)
-			if restored > 0 {
-				slog.Info("jobs: archived items restored by reconcile", "count", restored)
+			rf, rerr := archive.RollForward(ctx, pool, d.Notify)
+			if rf.Restored > 0 {
+				slog.Info("jobs: archived items restored by reconcile", "count", rf.Restored)
+			}
+			if rf.Accepted > 0 {
+				slog.Info("jobs: stranded intake requests accepted by reconcile", "count", rf.Accepted)
+			}
+			if rf.Memberships > 0 {
+				slog.Info("jobs: module memberships of deleted items removed", "count", rf.Memberships)
 			}
 			if rerr != nil {
-				rerr = fmt.Errorf("reconcile archive: %w", rerr)
+				rerr = fmt.Errorf("reconcile: %w", rerr)
 			}
 			res, err := archive.AutoArchive(ctx, pool, time.Now(), d.Notify)
 			switch {

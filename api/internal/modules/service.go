@@ -327,3 +327,13 @@ func dateEq(a, b pgtype.Date) bool {
 	}
 	return a.Time.Equal(b.Time)
 }
+
+// DeleteForItem is the items.Hooks.OnDelete step that removes a deleted
+// item's module memberships, without events or module version bumps (the
+// clients drop the item on item.deleted/intake.deleted; final review M7).
+func DeleteForItem(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) error {
+	if err := q.DeleteModuleMembershipsForItem(ctx, itemID); err != nil {
+		return fmt.Errorf("modules: delete for item: %w", err)
+	}
+	return nil
+}

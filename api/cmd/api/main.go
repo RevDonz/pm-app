@@ -292,11 +292,22 @@ const reconcileArchiveTimeout = 2 * time.Minute
 func reconcileArchive(ctx context.Context, pool *pgxpool.Pool, notify func()) error {
 	ctx, cancel := context.WithTimeout(ctx, reconcileArchiveTimeout)
 	defer cancel()
-	n, err := archive.Reconcile(ctx, pool, notify)
-	if n > 0 {
-		slog.Info("archive reconcile at start: items restored to the board", "count", n)
-	}
+	res, err := archive.RollForward(ctx, pool, notify)
+	logRollForward("reconcile at start", res)
 	return err
+}
+
+// logRollForward logs what an archive.RollForward run repaired.
+func logRollForward(when string, res archive.RollForwardResult) {
+	if res.Restored > 0 {
+		slog.Info(when+": archived items restored to the board", "count", res.Restored)
+	}
+	if res.Accepted > 0 {
+		slog.Info(when+": stranded intake requests accepted", "count", res.Accepted)
+	}
+	if res.Memberships > 0 {
+		slog.Info(when+": module memberships of deleted items removed", "count", res.Memberships)
+	}
 }
 
 // isLocalHost reports whether an SMTP host is the local machine.
