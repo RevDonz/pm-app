@@ -16,11 +16,34 @@ export const menuContent = "z-[60] min-w-56 max-w-[min(20rem,calc(100vw-2rem))] 
 /**
  * "Tunda" in the action bar's ⋯ menu: a submenu "Tunda sampai…" with Besok ·
  * Senin depan · 1 bulan lagi (WIB dates, lib/intake snoozePresets, each shown
- * with its day) · Pilih tanggal…. Must sit inside a Menu.Content.
+ * with its day) · Pilih tanggal…. Must sit inside a Menu.Content. `inline`
+ * (phones): the same items as a labelled group of that menu, no submenu.
  */
-export function SnoozeMenu({ onSnooze, onPickDate }: { onSnooze: (until: string) => void; onPickDate: () => void }) {
+export function SnoozeMenu({ onSnooze, onPickDate, inline = false }: { onSnooze: (until: string) => void; onPickDate: () => void; inline?: boolean }) {
   // Computed when the submenu renders, so a menu left open past midnight is at most one render stale.
   const presets = snoozePresets();
+  if (inline) {
+    // Phones: a side submenu would run off a 390 px screen; the same choices as a group in the menu itself.
+    return (
+      <Menu.Group aria-label="Tunda sampai…">
+        <Menu.Separator className="my-1 h-px bg-border" />
+        <Menu.Label className="flex items-center gap-2 px-3 pb-1 pt-2 text-xs font-semibold text-muted">
+          <Clock aria-hidden className="size-3.5" />
+          Tunda sampai…
+        </Menu.Label>
+        {presets.map((p) => (
+          <Menu.Item key={p.label} onSelect={() => onSnooze(p.until)} className={menuItem}>
+            <span className="flex-1">{p.label}</span>
+            <span className="text-xs font-normal tabular-nums text-muted">{formatWeekdayDayMonth(p.until)}</span>
+          </Menu.Item>
+        ))}
+        <Menu.Item onSelect={onPickDate} className={menuItem}>
+          <CalendarDays aria-hidden className="size-4 text-muted" />
+          Pilih tanggal…
+        </Menu.Item>
+      </Menu.Group>
+    );
+  }
   return (
     <Menu.Sub>
       <Menu.SubTrigger className={menuItem}>

@@ -3,6 +3,7 @@
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { Copy, MoreHorizontal, RotateCcw } from "lucide-react";
 import type { Item } from "@/lib/types";
+import { useMediaQuery } from "@/lib/useMediaQuery";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
 import { menuContent, menuItem, SnoozeMenu } from "./SnoozeMenu";
@@ -38,6 +39,7 @@ export function IntakeActionBar({
   actions: IntakeActions;
 }) {
   const declined = item.intake_state === "declined";
+  const phone = useMediaQuery("(max-width: 767px)");
   return (
     <div
       role="toolbar"
@@ -81,7 +83,7 @@ export function IntakeActionBar({
                   <Copy aria-hidden className="size-4 text-muted" />
                   Tandai duplikat…
                 </Menu.Item>
-                <SnoozeMenu onSnooze={actions.onSnooze} onPickDate={actions.onPickDate} />
+                <SnoozeMenu onSnooze={actions.onSnooze} onPickDate={actions.onPickDate} inline={phone} />
               </Menu.Content>
             </Menu.Portal>
           </Menu.Root>
