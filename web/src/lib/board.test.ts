@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { Item } from "./types";
-import { compareItems, daysLeft, emailStatus, formatDueDate, categoryEmoji, canQuickAdd, columnPage, fullIndex, OPEN_COLUMN_PAGE, visibleCards } from "./board";
+import { compareItems, daysLeft, emailStatus, formatDueDate, categoryEmoji, canQuickAdd, columnPage, fullIndex, OPEN_COLUMN_PAGE, openColumnIndex, visibleCards } from "./board";
 
 const it = (id: string, sort_key: string) => ({ id, sort_key }) as Item;
 
@@ -146,3 +146,22 @@ describe("fullIndex (drop index on a capped column → index in the whole column
     expect(fullIndex(full, full, 5)).toBeNull();
   });
 });
+
+describe("openColumnIndex (drop index on an open column: its first cards plus pinned ones)", () => {
+  // Whole column without the dragged card: a b c d e f; shown: a b (the page) and e (pinned).
+  const full = ["a", "b", "c", "d", "e", "f"];
+  test("only the first cards shown: the same index, past the last one right after it", () => {
+    expect(openColumnIndex(["a", "b"], full, 0)).toBe(0);
+    expect(openColumnIndex(["a", "b"], full, 1)).toBe(1);
+    expect(openColumnIndex(["a", "b"], full, 2)).toBe(2);
+  });
+  test("a pinned card further down: before it lands before it, past it right after it (not the column end)", () => {
+    expect(openColumnIndex(["a", "b", "e"], full, 2)).toBe(4);
+    expect(openColumnIndex(["a", "b", "e"], full, 3)).toBe(5);
+    expect(openColumnIndex(["a", "b", "e"], ["a", "b", "c", "d", "e", "f", "g"], 3)).toBe(5);
+  });
+  test("an empty column takes the top", () => {
+    expect(openColumnIndex([], [], 0)).toBe(0);
+  });
+});
+

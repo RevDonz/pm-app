@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   createContext,
@@ -24,6 +24,7 @@ import { Dialog } from "@/components/ui/Dialog";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
 import { deleteItem } from "@/lib/deleteItem";
 import { searchString } from "@/lib/filter";
+import { usePersonalViews, viewToSearch } from "@/lib/views";
 import { INITIAL_PALETTE, paletteKeyAction, paletteReducer, type LevelId, type PaletteAction, type PaletteState } from "@/lib/palette";
 import { useProjects } from "@/lib/queries";
 import { pushRecent, recentKeys, resolveRecent, type RecentEntry } from "@/lib/recentItems";
@@ -223,7 +224,7 @@ function Notice({ text, onDone }: { text: string; onDone: () => void }) {
 
 /** The palette on a project route: local search, views and the open task's commands, run with the board's own hooks. */
 function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; itemKey: string | null }) {
-  const { project, itemKey, state: palette } = props;
+  const { project, itemKey } = props;
   const me = useUser();
   const st = useProject(project.id);
   const { sync } = st;
@@ -245,14 +246,9 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
     if (openKey) pushRecent(me.id, openKey);
   }, [openKey, me.id]);
 
-  // Personal views are behind REST; fetched while the palette is open (shared ones are in the store).
-  const personal = useQuery({
-    queryKey: ["palette-views", project.id],
-    queryFn: async () => (await apiFetch<{ views: SavedView[] }>(`/api/projects/${encodeURIComponent(project.id)}/views`)).views,
-    enabled: palette.open && st.fase2,
-    staleTime: 0,
-    retry: false,
-  });
+  // Personal views are behind REST, in the same cache as the toolbar's views menu (lib/views.ts; refetched on
+  // views_changed and on every reconnect). Shared ones are in the store.
+  const personal = usePersonalViews(project.id, me.id, st.fase2);
   const views = useMemo(() => [...st.views.values(), ...(personal.data ?? [])].sort((a, b) => a.name.localeCompare(b.name, "id")), [st.views, personal.data]);
 
   const closePanel = useCallback(() => {
@@ -530,7 +526,7 @@ function PaletteView({ state, dispatch, opener, help, scope }: RootProps & { sco
       recent={recent && recent.session === state.session ? recent.entries : null}
       onOpenTask={onOpenTask}
       onOpenProject={(p) => router.push(`/p/${encodeURIComponent(p.key)}`)}
-      onOpenView={(v) => projectPath && router.push(`${projectPath}?sv=${encodeURIComponent(v.id)}`)}
+      onOpenView={(v) => projectPath && router.push(`${projectPath}?${searchString(viewToSearch(v, new URLSearchParams()))}`)}
       onCommand={onCommand}
       onOption={onOption}
     />

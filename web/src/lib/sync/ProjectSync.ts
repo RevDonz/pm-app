@@ -70,7 +70,7 @@ export interface SyncState {
   relations: Map<string, Relation>;
   cycles: Map<string, Cycle>;
   modules: Map<string, Module>;
-  /** Shared views only; personal views live behind REST (["views", projectId, "personal"]). */
+  /** Shared views only; personal views live behind REST (["views", projectId, meId, "personal"]). */
   views: Map<string, SavedView>;
   /** The api speaks protocol 3 or later (snapshot.protocol): Fase 2 UI may show. False against a 1.1 api (rollback). */
   fase2: boolean;

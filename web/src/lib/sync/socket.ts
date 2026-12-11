@@ -13,7 +13,8 @@
 //     error internal / a client-detected gap, stop on error forbidden;
 //   - presence (debounced), notifications, projects_changed, session_revoked;
 //   - personal saved views (never in the project event log): the user frame
-//     views_changed invalidates ["views", project_id, "personal"], and every
+//     views_changed invalidates ["views", project_id] (personal views are
+//     ["views", project_id, meId, "personal"]), and every
 //     reconnect invalidates ["views"] (a views_changed may have been missed);
 //   - keep outbound frames under the server's inbound limit (burst 20, 5/s).
 //
@@ -803,7 +804,7 @@ function schedulePresence(projectId: string, e: Entry) {
   }, PRESENCE_DEBOUNCE_MS);
 }
 
-/** TanStack Query key root of saved views; personal ones are ["views", projectId, "personal"]. */
+/** TanStack Query key root of saved views; personal ones are ["views", projectId, meId, "personal"]. */
 const VIEWS_KEY = ["views"] as const;
 
 function invalidateProjects() {
@@ -886,7 +887,7 @@ function handleFrame(data: unknown) {
       // The owner's personal views changed (another tab, or this one): any of
       // the user's projects, open here or not.
       if (typeof f.project_id === "string" && f.project_id !== "") {
-        void queryClient?.invalidateQueries({ queryKey: [...VIEWS_KEY, f.project_id, "personal"] });
+        void queryClient?.invalidateQueries({ queryKey: [...VIEWS_KEY, f.project_id] });
       }
       return;
     case "session_revoked":

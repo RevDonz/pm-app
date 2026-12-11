@@ -421,10 +421,10 @@ describe("socket", () => {
     // The first open is not a reconnect.
     expect(inval).not.toHaveBeenCalledWith({ queryKey: ["views"] });
     ws.recv({ type: "views_changed", project_id: P });
-    expect(inval).toHaveBeenCalledWith({ queryKey: ["views", P, "personal"] });
+    expect(inval).toHaveBeenCalledWith({ queryKey: ["views", P] });
     // A frame for a project this tab does not have open is still the user's: invalidate it too (cheap, no fetch without observers).
     ws.recv({ type: "views_changed", project_id: "p-other" });
-    expect(inval).toHaveBeenCalledWith({ queryKey: ["views", "p-other", "personal"] });
+    expect(inval).toHaveBeenCalledWith({ queryKey: ["views", "p-other"] });
     inval.mockClear();
 
     ws.serverClose(1001);

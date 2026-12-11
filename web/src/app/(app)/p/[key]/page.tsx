@@ -1,5 +1,6 @@
 "use client";
 
+import { X } from "lucide-react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Board } from "@/components/board/Board";
@@ -11,7 +12,7 @@ import { ViewToggle, type View } from "@/components/board/ViewToggle";
 import { HiddenCreatedNotice, hiddenCreatedText } from "@/components/board/HiddenCreatedNotice";
 import { FilterBar, NoFilterMatches } from "@/components/filter/FilterBar";
 import { PhoneFilterBar } from "@/components/filter/FilterSheet";
-import { ListSortControl, ListView, type ListSort } from "@/components/list/ListView";
+import { LIST_SORT_KEYS, ListSortControl, ListView, type ListSort } from "@/components/list/ListView";
 import { useRouteArchived, useRouteProject } from "@/components/project/routeProject";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
@@ -39,7 +40,11 @@ import type { Item } from "@/lib/types";
 import { useCardMeta } from "@/lib/subtasks";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import { useTodayWIB } from "@/lib/useNow";
+import { sortFromSearch, withSort } from "@/lib/views";
+import { useSavedViews } from "@/components/views/useSavedViews";
+import { ViewsMenu } from "@/components/views/ViewsMenu";
 import { useUser } from "@/lib/user-context";
+
 
 export default function ProjectPage() {
   return (
@@ -65,7 +70,6 @@ function ProjectScreen() {
   const workflow = useWorkflowDialogs(sync, state.statuses);
   const content = useRef<HTMLDivElement>(null);
   const me = useUser();
-  const [sort, setSort] = useState<ListSort>(null);
   // Diblokir, sub-task progress and parent keys come from the whole project, not the filtered view.
   const meta = useCardMeta(state.items, state.relations, state.statuses);
 
@@ -87,6 +91,35 @@ function ProjectScreen() {
   const filterSources = { fase2: state.fase2, statuses: state.statuses, cycles: cycleList, modules: moduleList, today };
   // The board starts every column over at its first page when the filter changes (bounded work per change).
   const filterKey = useMemo(() => JSON.stringify(spec.filters), [spec]);
+
+  // --- saved views (T35): the List sort lives in the URL (sort=due / sort=-due) next to the filter and sv=<id>.
+  const sort = useMemo<ListSort>(() => {
+    const s = sortFromSearch(new URLSearchParams(searchKey));
+    return s && (LIST_SORT_KEYS as readonly string[]).includes(s.key) ? (s as ListSort) : null;
+  }, [searchKey]);
+  const setSort = useCallback(
+    (s: ListSort) => {
+      const qs = searchString(withSort(new URLSearchParams(window.location.search), s));
+      window.history.replaceState(null, "", qs ? `${pathname}?${qs}` : pathname);
+    },
+    [pathname],
+  );
+  const views = useSavedViews({
+    projectId: project.id,
+    meId: me.id,
+    defaultLayout: narrow ? "list" : "board",
+    archived: !!(state.project ?? project).archived_at,
+    fase2: state.fase2,
+    shared: state.views,
+    searchKey,
+    pathname,
+    members: state.members,
+    labels: state.labels,
+    statuses: state.statuses,
+    cycles: cycleList,
+    modules: moduleList,
+  });
+  // --- end saved views
   // --- end filter context
 
   // A quick add that the filter hides says so under its input until the next quick add (spec §5.7).
@@ -262,6 +295,7 @@ function ProjectScreen() {
           total={state.items.size}
           trailing={viewToggle}
           {...filterSources}
+          leading={state.fase2 ? <ViewsMenu views={views} /> : undefined}
         >
           {view === "list" && <ListSortControl sort={sort} onSortChange={setSort} compact />}
         </FilterBar>
@@ -276,7 +310,21 @@ function ProjectScreen() {
           shown={visible.size}
           trailing={viewToggle}
           {...filterSources}
+          views={state.fase2 ? <ViewsMenu views={views} variant="sheet" /> : undefined}
         />
+      )}
+      {loaded && views.notice && (
+        <p role="status" className="flex items-center gap-2 text-sm text-muted">
+          {views.notice}
+          <button
+            type="button"
+            aria-label="Tutup pemberitahuan"
+            onClick={views.dismissNotice}
+            className="inline-flex size-9 shrink-0 items-center justify-center rounded-control text-muted hover:bg-bg hover:text-text max-md:size-11"
+          >
+            <X aria-hidden className="size-4" />
+          </button>
+        </p>
       )}
 
       {state.status === "error" && loaded && (

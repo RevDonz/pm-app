@@ -89,6 +89,22 @@ export function fullIndex(shownWithout: string[], fullWithout: string[], index: 
   return at < 0 ? null : at;
 }
 
+/**
+ * The drop index for an open column (its first cards, plus pinned ones further
+ * down): right before the shown card the drop lands in front of, and past the
+ * last shown card right after it (not the far end of the column, where hidden
+ * cards may follow). With only the first cards shown this is the same index.
+ */
+export function openColumnIndex(shownWithout: string[], fullWithout: string[], index: number): number {
+  const before = shownWithout[index];
+  if (before !== undefined) {
+    const at = fullWithout.indexOf(before);
+    if (at >= 0) return at;
+  }
+  const last = shownWithout[Math.min(index, shownWithout.length) - 1];
+  return last === undefined ? 0 : fullWithout.indexOf(last) + 1;
+}
+
 export function sortedStatuses(statuses: Status[]): Status[] {
   return [...statuses].sort((a, b) => a.position - b.position || (a.id < b.id ? -1 : 1));
 }
