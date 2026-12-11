@@ -30,6 +30,10 @@ export interface Project {
   emoji: string;
   is_private: boolean;
   created_at: string;
+  /** Fase 2: set while the project is archived; absent from a 1.1 api. */
+  archived_at?: string | null;
+  /** Fase 2: 7/14/30/60/90 days, or null (off); absent from a 1.1 api. */
+  auto_archive_days?: number | null;
 }
 
 export type StatusCategory =
@@ -68,6 +72,7 @@ export interface Member {
 }
 
 export type ItemType = "task" | "bug" | "feature";
+export type IntakeState = "pending" | "snoozed" | "declined" | "accepted";
 export type Priority = "none" | "low" | "medium" | "high" | "urgent";
 
 /** items.Confirmation: latest confirmation round, any status. */
@@ -130,6 +135,24 @@ export interface Item {
   version: number;
   created_at: string;
   updated_at: string;
+  // Fase 2 (protocol 3). The api omits each of these when null/empty/zero
+  // (ruling F3), and a 1.1 api never sends them: read a missing key as
+  // null / [] / 0. An item.updated that clears one carries no key, so the
+  // store replaces items whole, never merges over the old one.
+  /** YYYY-MM-DD */
+  start_date?: string | null;
+  /** 0–100 */
+  estimate_points?: number | null;
+  parent_id?: string | null;
+  cycle_id?: string | null;
+  module_ids?: string[];
+  attachment_count?: number;
+  /** null/absent for a board item; "accepted" items are on the board. */
+  intake_state?: IntakeState | null;
+  /** YYYY-MM-DD */
+  intake_snoozed_until?: string | null;
+  /** Only set on lookup and archive-page DTOs, never in the board store. */
+  archived_at?: string | null;
 }
 
 /** items.FullDTO: GET /api/items/{id}, a PATCH that sent description, the 409 version_conflict body. */
@@ -178,6 +201,109 @@ export interface Notification {
   excerpt: string | null;
 }
 
+export type RelationKind = "blocks" | "relates_to" | "duplicate_of";
+
+/** relations.DTO: from_item_id <kind> to_item_id ("A blocks B"). */
+export interface Relation {
+  id: string;
+  project_id: string;
+  kind: RelationKind;
+  from_item_id: string;
+  to_item_id: string;
+  created_at: string;
+}
+
+/** cycles.Cycle */
+export interface Cycle {
+  id: string;
+  project_id: string;
+  name: string;
+  goal: string | null;
+  /** YYYY-MM-DD */
+  start_date: string;
+  /** YYYY-MM-DD */
+  end_date: string;
+  version: number;
+  created_at: string;
+}
+
+/** modules.DTO */
+export interface Module {
+  id: string;
+  project_id: string;
+  name: string;
+  description: string | null;
+  lead_user_id: string | null;
+  /** YYYY-MM-DD */
+  start_date: string | null;
+  /** YYYY-MM-DD */
+  target_date: string | null;
+  version: number;
+  created_at: string;
+}
+
+export type ViewScope = "personal" | "shared";
+
+/** views.Sort (sort is absent when the view has none). */
+export interface ViewSort {
+  key: string;
+  dir: "asc" | "desc";
+}
+
+/** views.DTO. Shared views live in the snapshot and the event log; personal ones only behind REST. */
+export interface SavedView {
+  id: string;
+  project_id: string;
+  scope: ViewScope;
+  owner_user_id: string;
+  name: string;
+  /** A filter spec (v: 1); typed by the filter module. */
+  filter: Json;
+  layout: "board" | "list";
+  sort?: ViewSort | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  updated_by: string | null;
+}
+
+/** attachments.DTO */
+export interface Attachment {
+  id: string;
+  item_id: string;
+  file_name: string;
+  content_type: string;
+  size_bytes: number;
+  width: number | null;
+  height: number | null;
+  has_preview: boolean;
+  uploader_user_id: string;
+  created_at: string;
+}
+
+/** search.Segment: one piece of a snippet; hit pieces matched the query. */
+export interface Segment {
+  text: string;
+  hit: boolean;
+}
+
+/** search.ProjectRef */
+export interface SearchProjectRef {
+  id: string;
+  key: string;
+  name: string;
+  emoji: string;
+}
+
+/** search.Result (GET /api/search). */
+export interface SearchResult {
+  item: Item;
+  project: SearchProjectRef;
+  match: "key" | "title" | "description" | "comment";
+  /** null for key and title matches. */
+  snippet: Segment[] | null;
+}
+
 /** projects.Snapshot (GET /projects/{id}/snapshot) */
 export interface Snapshot {
   project: Project;
@@ -185,6 +311,15 @@ export interface Snapshot {
   labels: Label[];
   members: Member[];
   items: Item[];
+  // Fase 2 (protocol 3); absent from a 1.1 api.
+  /** Intake requests (pending/snoozed). */
+  intake?: Item[];
+  /** Relations whose two items are not deleted. */
+  relations?: Relation[];
+  cycles?: Cycle[];
+  modules?: Module[];
+  /** Shared views only. */
+  views?: SavedView[];
   seq: number;
   /** events.ProtocolVersion of the api; absent on an api older than protocol 2. */
   protocol?: number;
