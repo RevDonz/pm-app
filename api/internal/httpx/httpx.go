@@ -37,11 +37,17 @@ func DecodeJSON(r *http.Request, dst any) *Error {
 	if err := dec.Decode(dst); err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
-			return &Error{Status: http.StatusRequestEntityTooLarge, Code: "payload_too_large", Message: "Permintaan terlalu besar"}
+			return ErrPayloadTooLarge()
 		}
 		return ErrInvalidJSON()
 	}
 	return nil
+}
+
+// ErrPayloadTooLarge is 413 payload_too_large: a body over the endpoint's
+// limit.
+func ErrPayloadTooLarge() *Error {
+	return &Error{Status: http.StatusRequestEntityTooLarge, Code: "payload_too_large", Message: "Permintaan terlalu besar"}
 }
 
 // ErrInvalidJSON is 400 invalid_json: a body that is not valid JSON or has
