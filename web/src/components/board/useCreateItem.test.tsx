@@ -22,9 +22,10 @@ function item(id: string, over: Partial<Item> = {}): Item {
   };
 }
 
-function setup(items: Item[] = []) {
+function setup(items: Item[] = [], extra: Partial<Snapshot> = {}) {
   const sync = new ProjectSync("p1", "u-me");
   const snap: Snapshot = {
+    ...extra,
     project,
     statuses: [{ id: "s-todo", name: "To Do", category: "unstarted", position: 1, color: "#000" }],
     labels: [],
@@ -38,7 +39,7 @@ function setup(items: Item[] = []) {
 
 let host: HTMLDivElement;
 let root: Root;
-let create: (raw: string, statusId: string | null) => Promise<string | null>;
+let create: (raw: string, statusId: string | null, parentId?: string) => Promise<string | null>;
 
 function mount(sync: ProjectSync, onCreated?: (item: Item) => void) {
   function Probe() {
@@ -62,6 +63,30 @@ afterEach(() => {
 const ids = (s: ProjectSync) => [...s.getState().items.values()].map((i) => i.id);
 
 describe("quick-add create", () => {
+  test("a sub-task sends parent_id and no cycle_id; the temporary card guesses the parent's open cycle only", async () => {
+    const cycle = (id: string, end: string) => ({ id, project_id: "p1", name: id, goal: null, start_date: "2020-01-01", end_date: end, version: 1, created_at: "2020-01-01T00:00:00Z" });
+    const sync = setup([item("parent", { cycle_id: "c-open" }), item("old", { cycle_id: "c-ended" })], {
+      protocol: 3,
+      cycles: [cycle("c-open", "2999-12-31"), cycle("c-ended", "2020-01-31")],
+    });
+    mount(sync);
+    let temp: Item | undefined;
+    mocks.apiFetch.mockImplementation(async () => {
+      temp = [...sync.getState().items.values()].find((i) => i.id.startsWith("tmp-"));
+      throw new ApiError(422, "invalid_parent", "Sub-task tidak bisa punya sub-task.");
+    });
+    expect(await create("Anak", "s-todo", "parent")).toBe("Sub-task tidak bisa punya sub-task.");
+    const body = mocks.apiFetch.mock.calls[0][1].json;
+    expect(body.parent_id).toBe("parent");
+    expect("cycle_id" in body).toBe(false); // the server copies the parent's cycle (ruling B3)
+    expect(temp?.parent_id).toBe("parent");
+    expect(temp?.cycle_id).toBe("c-open");
+
+    await create("Anak lama", "s-todo", "old");
+    expect(temp?.parent_id).toBe("old");
+    expect(temp?.cycle_id).toBeUndefined(); // an ended cycle is not inherited (F31)
+  });
+
   test("an API error removes the temp card, returns the message and leaves nothing pending", async () => {
     const sync = setup();
     mount(sync);

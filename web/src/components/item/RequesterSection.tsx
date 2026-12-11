@@ -26,13 +26,17 @@ export interface RequesterSectionProps {
   disabled: boolean;
   /** True while the name or email draft differs from the saved value. */
   onDirtyChange?: (dirty: boolean) => void;
+  /** Inside a PanelSection: no own heading or top rule. */
+  bare?: boolean;
 }
 
 /** Who asked for this task, how their confirmation stands and whether the last email reached them. */
-export function RequesterSection({ item, sync, save, error, clearError, disabled, onDirtyChange }: RequesterSectionProps) {
+export function RequesterSection({ item, sync, save, error, clearError, disabled, onDirtyChange, bare = false }: RequesterSectionProps) {
   const id = useId();
   const now = useNow(60_000);
   const r = item.requester;
+  // Inside a PanelSection the section (and its header) is outside: no second region.
+  const Wrap = bare ? "div" : "section";
   // What is typed but not saved yet (null = show the saved value).
   const [nameDraft, setNameDraft] = useState<string | null>(null);
   const [emailDraft, setEmailDraft] = useState<string | null>(null);
@@ -109,10 +113,12 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
   const emailError = local.email ?? error;
 
   return (
-    <section aria-labelledby={`${id}-title`} className="flex flex-col gap-3 border-t border-border pt-4">
-      <h3 id={`${id}-title`} className="text-base font-bold text-text">
-        Pemohon
-      </h3>
+    <Wrap aria-labelledby={bare ? undefined : `${id}-title`} className={bare ? "flex flex-col gap-3" : "flex flex-col gap-3 border-t border-border pt-4"}>
+      {!bare && (
+        <h3 id={`${id}-title`} className="text-base font-bold text-text">
+          Pemohon
+        </h3>
+      )}
       <div className="grid gap-3 sm:grid-cols-2">
         <Input
           label="Nama pemohon"
@@ -176,6 +182,6 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
           {resendMsg}
         </p>
       )}
-    </section>
+    </Wrap>
   );
 }

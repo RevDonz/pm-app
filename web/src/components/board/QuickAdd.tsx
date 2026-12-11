@@ -21,13 +21,15 @@ export interface QuickAddProps {
   disabled?: boolean;
   inputRef?: Ref<HTMLInputElement>;
   className?: string;
+  /** Default "+ Tambah task…". */
+  placeholder?: string;
 }
 
 /**
  * One-line task entry. Enter submits and the input keeps focus for the next
  * entry; "@" offers the project's members (arrow keys + Enter or Tab to pick).
  */
-export function QuickAdd({ label, members, onSubmit, disabled = false, inputRef, className }: QuickAddProps) {
+export function QuickAdd({ label, members, onSubmit, disabled = false, inputRef, className, placeholder = "+ Tambah task…" }: QuickAddProps) {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   /** Highlighted suggestion; -1 until the arrow keys are used (then Enter still submits). */
@@ -117,7 +119,7 @@ export function QuickAdd({ label, members, onSubmit, disabled = false, inputRef,
         enterKeyHint="send"
         disabled={disabled}
         value={text}
-        placeholder="+ Tambah task…"
+        placeholder={placeholder}
         onChange={(e) => {
           setText(e.target.value);
           setError(null);

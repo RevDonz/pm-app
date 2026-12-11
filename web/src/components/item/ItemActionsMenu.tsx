@@ -1,10 +1,26 @@
 "use client";
 
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import { MoreHorizontal, Trash2 } from "lucide-react";
+import { ListTree, MoreHorizontal, Trash2 } from "lucide-react";
 
-/** The detail panel's overflow menu ("⋯"). Today it holds the destructive "Hapus task". */
-export function ItemActionsMenu({ itemKey, disabled, onDelete }: { itemKey: string; disabled?: boolean; onDelete: () => void }) {
+const itemClass = "flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-3 text-sm font-semibold outline-none md:min-h-9";
+
+/**
+ * The detail panel's overflow menu ("⋯"): "Jadikan sub-task dari…" (when
+ * offered) and the destructive "Hapus task".
+ */
+export function ItemActionsMenu({
+  itemKey,
+  disabled,
+  onDelete,
+  onMakeSubtask,
+}: {
+  itemKey: string;
+  disabled?: boolean;
+  onDelete: () => void;
+  /** Opens the parent picker; absent when the panel cannot offer it (a 1.1 api, an archived project). */
+  onMakeSubtask?: () => void;
+}) {
   return (
     <Menu.Root modal={false}>
       <Menu.Trigger
@@ -15,11 +31,17 @@ export function ItemActionsMenu({ itemKey, disabled, onDelete }: { itemKey: stri
         <MoreHorizontal aria-hidden className="size-4" />
       </Menu.Trigger>
       <Menu.Portal>
-        <Menu.Content align="end" sideOffset={4} className="z-[60] min-w-44 rounded-card border border-border bg-surface p-1 shadow-card">
-          <Menu.Item
-            onSelect={onDelete}
-            className="flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-3 text-sm font-semibold text-danger outline-none data-[highlighted]:bg-danger-bg md:min-h-9"
-          >
+        <Menu.Content align="end" sideOffset={4} className="z-[60] min-w-52 rounded-card border border-border bg-surface p-1 shadow-card">
+          {onMakeSubtask && (
+            <>
+              <Menu.Item onSelect={onMakeSubtask} className={`${itemClass} text-text data-[highlighted]:bg-bg`}>
+                <ListTree aria-hidden className="size-4 text-muted" />
+                Jadikan sub-task dari…
+              </Menu.Item>
+              <Menu.Separator className="my-1 h-px bg-border" />
+            </>
+          )}
+          <Menu.Item onSelect={onDelete} className={`${itemClass} text-danger data-[highlighted]:bg-danger-bg`}>
             <Trash2 aria-hidden className="size-4" />
             Hapus task
           </Menu.Item>

@@ -1,12 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { ApiError } from "@/lib/api";
 import { retryNow } from "@/lib/sync/socket";
 import { RECOVERED_TEXT, SYS_TEXT } from "@/lib/sysbar";
 import { commentsOf } from "@/lib/comments";
 import { deleteItem } from "@/lib/deleteItem";
 import { presenceText } from "@/lib/itemFields";
+import { sortedStatuses } from "@/lib/board";
+import { childrenOf, isBlocked } from "@/lib/subtasks";
 import type { SyncEvent } from "@/lib/sync/ProjectSync";
 import type { useProject } from "@/lib/sync/useProject";
 import type { Activity as ActivityRow, Item } from "@/lib/types";
@@ -15,12 +17,18 @@ import { Button } from "@/components/ui/Button";
 import { Chip } from "@/components/ui/Chip";
 import { Dialog } from "@/components/ui/Dialog";
 import { useRecovered, useSysMessage } from "@/components/shell/SystemBar";
+import { BlockedChip } from "@/components/board/MetaChips";
+import { useCreateItem } from "@/components/board/useCreateItem";
+import { RouteProjectContext } from "@/components/project/routeProject";
 import { Activity } from "./Activity";
 import { BugFields } from "./BugFields";
 import { Comments } from "./Comments";
 import { DescriptionEditor } from "./Editor";
 import { Fields, TitleField } from "./Fields";
 import { ItemActionsMenu } from "./ItemActionsMenu";
+import { PanelSection } from "./PanelSection";
+import { MakeSubtaskDialog, ParentRow } from "./ParentRow";
+import { SubtasksSection } from "./SubtasksSection";
 import { RequesterSection } from "./RequesterSection";
 import { discardDraft } from "@/lib/descriptionDraft";
 import { loadItemDetail, useItemDescription } from "./useItemDescription";
@@ -41,6 +49,10 @@ export interface ItemPanelProps {
   onClose: () => void;
   /** Points the URL back at another item (when a switch is declined). */
   onOpenKey: (key: string) => void;
+  /** Link to another item's panel (parent, sub-tasks); defaults to `?item=KEY`. */
+  hrefFor?: (item: Item) => string;
+  /** Opens another item on a plain click (see Card's onOpen). */
+  onOpen?: (item: Item) => void;
 }
 
 /**
@@ -50,7 +62,7 @@ export interface ItemPanelProps {
  * silently: every way out (Esc, overlay, close button, another ?item=) asks first.
  * The same goes for a comment that was typed but not sent.
  */
-export function ItemPanel({ itemKey, project, onClose, onOpenKey }: ItemPanelProps) {
+export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpen }: ItemPanelProps) {
   // The key being shown. It follows the URL, except that a dirty editor holds on until the user decides.
   const [shownKey, setShownKey] = useState(itemKey);
   const [dirtyKinds, setDirtyKinds] = useState<DirtyKinds>(NO_DIRTY);
@@ -131,7 +143,15 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey }: ItemPanelPro
       >
         <SysAnnouncer />
         {item ? (
-          <PanelBody key={item.id} item={item} project={project} onDirtyChange={setKindDirty} onDelete={() => setDeleting({ item, busy: false, error: null })} />
+          <PanelBody
+            key={item.id}
+            item={item}
+            project={project}
+            onDirtyChange={setKindDirty}
+            onDelete={() => setDeleting({ item, busy: false, error: null })}
+            hrefFor={hrefFor}
+            onOpen={onOpen}
+          />
         ) : deleting?.busy ? (
           <p role="status" className="mt-16 text-center text-lg font-semibold">
             Menghapus {deleting.item.key}…
@@ -255,16 +275,26 @@ function useSeedDetail(project: ProjectState, itemId: string) {
   return { seeded, failed, retry: useCallback(() => setAttempt((n) => n + 1), []) };
 }
 
+/** Sections below the description; on a phone they all start folded (spec §7, this plan's choice). */
+type SectionKey = "subtasks" | "requester" | "comments" | "activity";
+
+const OFFLINE_COMMENTS = "Anda sedang offline. Komentar dimuat saat koneksi kembali.";
+const FAILED_COMMENTS = "Komentar belum bisa dimuat.";
+
 function PanelBody({
   item,
   project,
   onDirtyChange,
   onDelete,
+  hrefFor,
+  onOpen,
 }: {
   item: Item;
   project: ProjectState;
   onDirtyChange: (kind: DirtyKind, dirty: boolean) => void;
   onDelete: () => void;
+  hrefFor?: (item: Item) => string;
+  onOpen?: (item: Item) => void;
 }) {
   const me = useUser();
   const { sync, members, labels, statuses, resyncing, presence, setOpenItem } = project;
@@ -312,6 +342,40 @@ function PanelBody({
   const onCommentDirty = useCallback((d: boolean) => onDirtyChange("comment", d), [onDirtyChange]);
   const ctx = useMemo(() => ({ members, statuses, labels }), [members, statuses, labels]);
 
+  // An archived project (live, from the route): the Fase 2 controls added here offer no writes.
+  // T30 makes the rest of the panel read-only with the same rule.
+  const route = useContext(RouteProjectContext);
+  const archived = route ? route.archived : !!project.project?.archived_at;
+  const fase2 = project.fase2;
+  const locked = resyncing || archived;
+  const sysMsg = useSysMessage();
+
+  const [open, setOpen] = useState<Record<SectionKey, boolean>>(() => {
+    const phone = typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches;
+    return { subtasks: !phone, requester: !phone, comments: !phone, activity: !phone };
+  });
+  const toggle = (k: SectionKey) => setOpen((o) => ({ ...o, [k]: !o[k] }));
+  const [addingSub, setAddingSub] = useState(false);
+  const [makingSubtask, setMakingSubtask] = useState(false);
+
+  const subtasks = useMemo(() => childrenOf(project.items, item.id), [project.items, item.id]);
+  const parent = item.parent_id ? project.items.get(item.parent_id) : undefined;
+  const memberMap = useMemo(() => new Map(members.map((m) => [m.id, m])), [members]);
+  const blocked = useMemo(() => {
+    const cats = new Map(statuses.map((st) => [st.id, st.category]));
+    return isBlocked(item.id, project.relations, project.items, (id) => cats.get(id));
+  }, [item.id, project.relations, project.items, statuses]);
+  const projectRef = useMemo(
+    () => project.project ?? { id: item.project_id, key: item.key.slice(0, item.key.lastIndexOf("-")) },
+    [project.project, item.project_id, item.key],
+  );
+  const create = useCreateItem(projectRef, sync);
+  // Same default status as the List's quick add: the first "unstarted" one.
+  const firstUnstarted = useMemo(() => sortedStatuses(statuses).find((st) => st.category === "unstarted")?.id ?? null, [statuses]);
+  const createSubtask = useCallback((text: string) => create(text, firstUnstarted, item.id), [create, firstUnstarted, item.id]);
+
+  const commentsUnavailable = seed.seeded ? null : sysMsg === "offline" ? OFFLINE_COMMENTS : seed.failed ? FAILED_COMMENTS : null;
+
   return (
     // Phone: the system bar covers the bottom of this full-screen sheet; keep the last rows scrollable past it.
     <div
@@ -324,11 +388,20 @@ function PanelBody({
             {item.key}
           </h2>
           {status && <Chip>{status.name}</Chip>}
+          {blocked && <BlockedChip />}
           <div className="ml-auto">
-            <ItemActionsMenu itemKey={item.key} disabled={resyncing} onDelete={onDelete} />
+            <ItemActionsMenu
+              itemKey={item.key}
+              disabled={resyncing}
+              onDelete={onDelete}
+              onMakeSubtask={fase2 && !archived ? () => setMakingSubtask(true) : undefined}
+            />
           </div>
         </div>
         <TitleField item={item} save={patch.save} error={patch.errors.title} disabled={resyncing} />
+        {fase2 && item.parent_id && (
+          <ParentRow item={item} parent={parent} hrefFor={hrefFor} onOpen={onOpen} save={patch.save} error={patch.errors.parent} disabled={locked} />
+        )}
         {presenceLine && (
           <p role="status" className="text-sm text-muted">
             {presenceLine}
@@ -342,12 +415,70 @@ function PanelBody({
         <SysFailingRow />
       </header>
 
-      <Fields item={item} members={members} labels={labels} current={current} save={patch.save} errors={patch.errors} disabled={resyncing} />
+      <Fields
+        item={item}
+        members={members}
+        labels={labels}
+        current={current}
+        save={patch.save}
+        errors={patch.errors}
+        disabled={resyncing}
+        fase2={fase2}
+        locked={archived}
+      />
       {item.type === "bug" && <BugFields item={item} save={patch.save} error={patch.errors.bug} disabled={resyncing} />}
-      <RequesterSection item={item} sync={sync} save={patch.save} error={patch.errors.requester} clearError={patch.clearError} disabled={resyncing} onDirtyChange={onRequesterDirty} />
       <DescriptionEditor item={item} userId={me.id} description={description} members={members} sync={sync} remoteName={remoteName} disabled={resyncing} onDirtyChange={onDescriptionDirty} />
-      <Comments item={item} members={members} sync={sync} comments={comments} loading={!seed.seeded} disabled={resyncing} onDirtyChange={onCommentDirty} />
 
+      {fase2 && !item.parent_id && (
+        <SubtasksSection
+          subtasks={subtasks}
+          statuses={statuses}
+          members={members}
+          memberMap={memberMap}
+          cycles={project.cycles}
+          open={open.subtasks}
+          onToggle={() => toggle("subtasks")}
+          adding={addingSub}
+          onAdd={() => {
+            setAddingSub(true);
+            setOpen((o) => ({ ...o, subtasks: true }));
+          }}
+          onCreate={createSubtask}
+          hrefFor={hrefFor}
+          onOpen={onOpen}
+          disabled={locked}
+          readOnly={archived}
+        />
+      )}
+
+      <PanelSection title="Pemohon" open={open.requester} onToggle={() => toggle("requester")}>
+        <RequesterSection
+          item={item}
+          sync={sync}
+          save={patch.save}
+          error={patch.errors.requester}
+          clearError={patch.clearError}
+          disabled={resyncing}
+          onDirtyChange={onRequesterDirty}
+          bare
+        />
+      </PanelSection>
+
+      <PanelSection title="Komentar" count={comments.length || null} open={open.comments} onToggle={() => toggle("comments")}>
+        <Comments
+          item={item}
+          members={members}
+          sync={sync}
+          comments={comments}
+          loading={!seed.seeded}
+          unavailable={commentsUnavailable}
+          disabled={resyncing}
+          onDirtyChange={onCommentDirty}
+          bare
+        />
+      </PanelSection>
+
+      {/* Comments and activity come from one request: its failure (with the retry) stays in view, folded or not. */}
       {seed.failed ? (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-control bg-danger-bg px-3 py-2 text-sm text-danger">
           <span className="font-semibold">{seed.failed}</span>
@@ -356,7 +487,22 @@ function PanelBody({
           </Button>
         </div>
       ) : (
-        <Activity rows={activity} ctx={ctx} loading={!seed.seeded} />
+        <PanelSection title="Aktivitas" open={open.activity} onToggle={() => toggle("activity")} keepMounted={false}>
+          <Activity rows={activity} ctx={ctx} loading={!seed.seeded} bare />
+        </PanelSection>
+      )}
+
+      {fase2 && (
+        <MakeSubtaskDialog
+          open={makingSubtask}
+          onOpenChange={setMakingSubtask}
+          item={item}
+          projectKey={projectRef.key}
+          items={project.items}
+          save={patch.save}
+          error={patch.errors.parent}
+          clearError={() => patch.clearError("parent")}
+        />
       )}
     </div>
   );

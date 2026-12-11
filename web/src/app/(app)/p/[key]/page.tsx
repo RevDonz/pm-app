@@ -311,7 +311,7 @@ function ProjectScreen() {
         {createdNotice && hiddenCreated ? hiddenCreatedText(hiddenCreated.key) : ""}
       </p>
       {workflow.dialogs}
-      {loaded && itemKey && <ItemPanel itemKey={itemKey} project={state} onClose={closePanel} onOpenKey={openKey} />}
+      {loaded && itemKey && <ItemPanel itemKey={itemKey} project={state} onClose={closePanel} onOpenKey={openKey} hrefFor={itemHref} onOpen={openItem} />}
     </div>
   );
 }

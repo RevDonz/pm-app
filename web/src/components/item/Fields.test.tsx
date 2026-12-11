@@ -1,0 +1,89 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Item } from "@/lib/types";
+import { Fields } from "./Fields";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let host: HTMLDivElement;
+let root: Root;
+beforeEach(() => {
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+function item(over: Partial<Item> = {}): Item {
+  return {
+    id: "i1", project_id: "p1", number: 7, key: "BIL-7", type: "task", title: "t", status_id: "s", priority: "none", sort_key: "a0",
+    due_date: "2026-12-20", assignee_ids: [], label_ids: [], created_by: "u", requester: null, bug: null, version: 1,
+    created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z", ...over,
+  };
+}
+
+function render(it: Item, save = vi.fn(async () => true), errors = {}, fase2 = true) {
+  act(() =>
+    root.render(<Fields item={it} members={[]} labels={[]} current={() => it} save={save} errors={errors} disabled={false} fase2={fase2} />),
+  );
+  return save;
+}
+
+const byLabel = (text: string) => {
+  const label = [...host.querySelectorAll("label")].find((l) => l.textContent === text);
+  return label ? (document.getElementById(label.htmlFor) as HTMLInputElement) : null;
+};
+
+function typeDate(input: HTMLInputElement, value: string) {
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  act(() => {
+    set.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+const enter = (el: HTMLElement) => act(() => void el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+
+test("start date after due shows 'Tanggal mulai harus sebelum atau sama dengan tenggat.' inline", async () => {
+  const save = render(item());
+  const start = byLabel("Tanggal mulai")!;
+  const due = byLabel("Tenggat")!;
+  // "Tanggal mulai" sits next to "Tenggat".
+  expect(start.closest("[data-field]")!.nextElementSibling).toBe(due.closest("[data-field]"));
+
+  typeDate(start, "2026-12-21");
+  await act(async () => enter(start));
+  expect(save).not.toHaveBeenCalled();
+  const alert = start.closest("[data-field]")!.querySelector('[role="alert"]');
+  expect(alert?.textContent).toBe("Tanggal mulai harus sebelum atau sama dengan tenggat.");
+  expect(start.getAttribute("aria-invalid")).toBe("true");
+  expect(start.value).toBe("2026-12-21"); // what was typed stays next to the error
+
+  // The same day is fine.
+  typeDate(start, "2026-12-20");
+  expect(start.closest("[data-field]")!.querySelector('[role="alert"]')).toBeNull();
+  await act(async () => enter(start));
+  expect(save).toHaveBeenCalledWith("start_date", { start_date: "2026-12-20" }, { start_date: "2026-12-20" });
+
+  // A due date before the start date is refused on the due field.
+  render(item({ start_date: "2026-12-15" }), save);
+  const due2 = byLabel("Tenggat")!;
+  typeDate(due2, "2026-12-10");
+  await act(async () => enter(due2));
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(due2.closest("[data-field]")!.querySelector('[role="alert"]')?.textContent).toBe("Tanggal mulai harus sebelum atau sama dengan tenggat.");
+});
+
+test("the server's invalid_dates and invalid_estimate show inline; a 1.1 api hides the new fields", () => {
+  render(item(), vi.fn(async () => false), { start_date: "Tanggal mulai harus sebelum atau sama dengan tenggat.", estimate_points: "Estimasi harus angka 0–100." });
+  const alerts = [...host.querySelectorAll('[role="alert"]')].map((a) => a.textContent);
+  expect(alerts).toEqual(["Tanggal mulai harus sebelum atau sama dengan tenggat.", "Estimasi harus angka 0–100."]);
+
+  render(item(), vi.fn(async () => true), {}, false);
+  expect(byLabel("Tanggal mulai")).toBeNull();
+  expect(host.querySelector('[role="radiogroup"]')).toBeNull();
+  expect(byLabel("Tenggat")).not.toBeNull();
+});

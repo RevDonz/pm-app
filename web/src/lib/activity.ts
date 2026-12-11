@@ -79,6 +79,30 @@ export function activityText(row: Activity, ctx: ActivityCtx): string {
       if (from) return `${who} menghapus tenggat`;
       return `${who} mengubah tenggat`;
     }
+    case "start_changed": {
+      const from = formatDueDate(str(d.from));
+      const to = formatDueDate(str(d.to));
+      if (to && from) return `${who} mengubah tanggal mulai dari ${from} menjadi ${to}`;
+      if (to) return `${who} menetapkan tanggal mulai ${to}`;
+      if (from) return `${who} menghapus tanggal mulai`;
+      return `${who} mengubah tanggal mulai`;
+    }
+    case "estimate_changed": {
+      const from = typeof d.from === "number" ? d.from : null;
+      const to = typeof d.to === "number" ? d.to : null;
+      if (to !== null && from !== null) return `${who} mengubah estimasi dari ${from} menjadi ${to} poin`;
+      if (to !== null) return `${who} menetapkan estimasi ${to} poin`;
+      if (from !== null) return `${who} menghapus estimasi`;
+      return `${who} mengubah estimasi`;
+    }
+    case "parent_changed": {
+      const from = str(asData(d.from).key);
+      const to = str(asData(d.to).key);
+      if (to && from) return `${who} memindahkan task ini dari ${from} ke induk ${to}`;
+      if (to) return `${who} menjadikan task ini sub-task dari ${to}`;
+      if (from) return `${who} melepas task ini dari induk ${from}`;
+      return `${who} mengubah induk task ini`;
+    }
     case "requester_changed": {
       const from = requesterPart(d.from);
       const to = requesterPart(d.to);

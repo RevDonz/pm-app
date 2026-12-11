@@ -1,0 +1,87 @@
+"use client";
+
+import { ChevronRight, Plus } from "lucide-react";
+import { useId, type ReactNode } from "react";
+import { cn } from "@/components/ui/cn";
+
+export interface PanelSectionProps {
+  title: string;
+  /** Shown after the title: "Sub-task · 2/5", "Relasi · 3". */
+  count?: string | number | null;
+  open: boolean;
+  onToggle: () => void;
+  /**
+   * Set while the section is empty: the whole section is one row "+ {label}"
+   * (spec §5.2) instead of a header and a body.
+   */
+  emptyAction?: { label: string; onClick: () => void; disabled?: boolean } | null;
+  /**
+   * Keep the body mounted while folded (default): drafts in it (a comment, a
+   * sub-task being typed) survive folding. False remounts it on unfold.
+   */
+  keepMounted?: boolean;
+  children?: ReactNode;
+}
+
+/**
+ * A foldable section of the item panel below the description. The header is
+ * a disclosure button (aria-expanded) inside the heading; the chevron turns
+ * when open.
+ */
+export function PanelSection({ title, count, open, onToggle, emptyAction, keepMounted = true, children }: PanelSectionProps) {
+  const id = useId();
+  const headId = `${id}-head`;
+  const bodyId = `${id}-body`;
+  const shownCount = count === null || count === undefined || count === "" ? null : count;
+
+  if (emptyAction) {
+    return (
+      <section aria-labelledby={headId} data-panel-section={title} className="border-t border-border pt-2">
+        <h3 id={headId} className="sr-only">
+          {title}
+        </h3>
+        <button
+          type="button"
+          onClick={emptyAction.onClick}
+          disabled={emptyAction.disabled}
+          className={cn(
+            "flex min-h-11 w-full items-center gap-2 rounded-control px-2 text-left text-sm font-semibold text-muted md:min-h-9",
+            "transition-colors duration-150 ease-out hover:bg-bg hover:text-text disabled:cursor-not-allowed disabled:opacity-60",
+          )}
+        >
+          <Plus aria-hidden className="size-4" />
+          {emptyAction.label}
+        </button>
+      </section>
+    );
+  }
+
+  return (
+    <section aria-labelledby={headId} data-panel-section={title} className="flex flex-col gap-2 border-t border-border pt-2">
+      <h3 className="text-sm font-semibold text-text">
+        <button
+          id={headId}
+          type="button"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          onClick={onToggle}
+          className="-mx-2 flex min-h-11 w-[calc(100%+1rem)] items-center gap-1 rounded-control px-2 text-left transition-colors duration-150 ease-out hover:bg-bg md:min-h-9"
+        >
+          <ChevronRight aria-hidden className={cn("size-4 shrink-0 text-muted transition-transform duration-150 motion-reduce:transition-none", open && "rotate-90")} />
+          <span>{title}</span>
+          {shownCount !== null && (
+            <>
+              {" "}
+              <span className="font-normal text-muted tabular-nums">· {shownCount}</span>
+            </>
+          )}
+        </button>
+      </h3>
+      {(open || keepMounted) && (
+        <div id={bodyId} hidden={!open} className="flex flex-col gap-3 pb-1">
+          {children}
+        </div>
+      )}
+    </section>
+  );
+}

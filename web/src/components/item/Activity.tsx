@@ -13,8 +13,9 @@ const STICK_PX = 24;
  * The item's activity, oldest first, newest at the bottom. New rows scroll
  * into view only when the reader was already at the bottom.
  */
-export function Activity({ rows, ctx, loading }: { rows: ActivityRow[]; ctx: ActivityCtx; loading: boolean }) {
+export function Activity({ rows, ctx, loading, bare = false }: { rows: ActivityRow[]; ctx: ActivityCtx; loading: boolean; bare?: boolean }) {
   const now = useNow(30_000);
+  const Wrap = bare ? "div" : "section";
   const sorted = useMemo(() => sortActivity(rows), [rows]);
   const scroller = useRef<HTMLOListElement>(null);
   const stuck = useRef(true);
@@ -29,10 +30,12 @@ export function Activity({ rows, ctx, loading }: { rows: ActivityRow[]; ctx: Act
   }, [sorted.length]);
 
   return (
-    <section aria-labelledby="item-activity-title" className="flex flex-col gap-2">
-      <h3 id="item-activity-title" className="text-sm font-semibold text-text">
-        Aktivitas
-      </h3>
+    <Wrap aria-labelledby={bare ? undefined : "item-activity-title"} className="flex flex-col gap-2">
+      {!bare && (
+        <h3 id="item-activity-title" className="text-sm font-semibold text-text">
+          Aktivitas
+        </h3>
+      )}
       {sorted.length === 0 ? (
         <p className="text-sm text-muted">{loading ? "Memuat aktivitas…" : "Belum ada aktivitas."}</p>
       ) : (
@@ -58,6 +61,6 @@ export function Activity({ rows, ctx, loading }: { rows: ActivityRow[]; ctx: Act
           ))}
         </ol>
       )}
-    </section>
+    </Wrap>
   );
 }

@@ -25,7 +25,11 @@ export interface CommentsProps {
   /** This item's comments, oldest first (temp comments of an unconfirmed send included). */
   comments: Comment[];
   loading: boolean;
+  /** Why the comments cannot load right now (offline, a failed load); shown instead of "Memuat komentar…". */
+  unavailable?: string | null;
   disabled: boolean;
+  /** Inside a PanelSection: no own heading (the section's header names it). */
+  bare?: boolean;
   /** Whether there is an unsent draft or an edit in progress (the panel guards closing on it). */
   onDirtyChange: (dirty: boolean) => void;
 }
@@ -38,11 +42,13 @@ function authorOf(c: Comment, members: Member[]): { name: string; member: Member
 }
 
 /** Comments of an item with the composer: oldest first, a "Kirim ke pemohon" reply option, live through comment.* events. */
-export function Comments({ item, members, sync, comments, loading, disabled, onDirtyChange }: CommentsProps) {
+export function Comments({ item, members, sync, comments, loading, unavailable = null, disabled, bare = false, onDirtyChange }: CommentsProps) {
   const me = useUser();
   const id = useId();
   const now = useNow(30_000);
   const hasRequester = !!item.requester?.email;
+  // Inside a PanelSection the section (and its header) is outside: no second region.
+  const Wrap = bare ? "div" : "section";
 
   const editorRef = useRef<TipTapEditor | null>(null);
   const setEditor = useCallback((ed: TipTapEditor | null) => {
@@ -99,13 +105,15 @@ export function Comments({ item, members, sync, comments, loading, disabled, onD
   };
 
   return (
-    <section aria-labelledby={`${id}-title`} className="flex flex-col gap-3">
-      <h3 id={`${id}-title`} className="text-sm font-semibold text-text">
-        Komentar
-      </h3>
+    <Wrap aria-labelledby={bare ? undefined : `${id}-title`} className="flex flex-col gap-3">
+      {!bare && (
+        <h3 id={`${id}-title`} className="text-sm font-semibold text-text">
+          Komentar
+        </h3>
+      )}
 
       {comments.length === 0 ? (
-        <p className="text-sm text-muted">{loading ? "Memuat komentar…" : "Belum ada komentar."}</p>
+        <p className="text-sm text-muted">{loading ? (unavailable ?? "Memuat komentar…") : "Belum ada komentar."}</p>
       ) : (
         <ol aria-label="Daftar komentar" className="flex flex-col gap-2">
           {comments.map((c) => (
@@ -164,7 +172,7 @@ export function Comments({ item, members, sync, comments, loading, disabled, onD
           </Button>
         </div>
       </Dialog>
-    </section>
+    </Wrap>
   );
 }
 

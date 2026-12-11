@@ -44,6 +44,15 @@ describe("activityText", () => {
     ["due_changed set", row("due_changed", { from: null, to: "2026-12-25" }), "Andi menetapkan tenggat 25 Des 2026"],
     ["due_changed change", row("due_changed", { from: "2026-12-25", to: "2027-01-02" }), "Andi mengubah tenggat dari 25 Des 2026 menjadi 2 Jan 2027"],
     ["due_changed clear", row("due_changed", { from: "2026-12-25", to: null }), "Andi menghapus tenggat"],
+    ["start_changed set", row("start_changed", { from: null, to: "2026-12-14" }), "Andi menetapkan tanggal mulai 14 Des 2026"],
+    ["start_changed change", row("start_changed", { from: "2026-12-14", to: "2026-12-16" }), "Andi mengubah tanggal mulai dari 14 Des 2026 menjadi 16 Des 2026"],
+    ["start_changed clear", row("start_changed", { from: "2026-12-14", to: null }), "Andi menghapus tanggal mulai"],
+    ["estimate_changed set", row("estimate_changed", { from: null, to: 3 }), "Andi menetapkan estimasi 3 poin"],
+    ["estimate_changed change", row("estimate_changed", { from: 3, to: 0 }), "Andi mengubah estimasi dari 3 menjadi 0 poin"],
+    ["estimate_changed clear", row("estimate_changed", { from: 5, to: null }), "Andi menghapus estimasi"],
+    ["parent_changed set", row("parent_changed", { from: null, to: { id: "p", key: "BIL-140" } }), "Andi menjadikan task ini sub-task dari BIL-140"],
+    ["parent_changed move", row("parent_changed", { from: { id: "p", key: "BIL-140" }, to: { id: "q", key: "BIL-150" } }), "Andi memindahkan task ini dari BIL-140 ke induk BIL-150"],
+    ["parent_changed clear", row("parent_changed", { from: { id: "p", key: "BIL-140" }, to: null }), "Andi melepas task ini dari induk BIL-140"],
     [
       "requester_changed set",
       row("requester_changed", { from: { name: "", email: "" }, to: { name: "Sari", email: "sari@x.id" } }),
@@ -87,7 +96,7 @@ describe("activityText", () => {
       "created", "title_changed", "status_changed", "priority_changed", "assignee_added", "assignee_removed",
       "label_added", "label_removed", "due_changed", "requester_changed", "type_changed", "comment_added",
       "confirmation_sent", "confirmation_confirmed", "confirmation_rejected", "confirmation_expired",
-      "closed_without_confirmation", "email_failed", "imported",
+      "closed_without_confirmation", "email_failed", "imported", "start_changed", "estimate_changed", "parent_changed",
     ]) {
       expect(kinds.has(k), k).toBe(true);
     }
@@ -101,6 +110,9 @@ describe("activityText", () => {
   it("survives malformed data", () => {
     expect(activityText(row("status_changed", "oops"), ctx)).toBe("Andi memindahkan task ini");
     expect(activityText(row("due_changed", null), ctx)).toBe("Andi mengubah tenggat");
+    expect(activityText(row("start_changed", null), ctx)).toBe("Andi mengubah tanggal mulai");
+    expect(activityText(row("estimate_changed", "x"), ctx)).toBe("Andi mengubah estimasi");
+    expect(activityText(row("parent_changed", null), ctx)).toBe("Andi mengubah induk task ini");
   });
 });
 

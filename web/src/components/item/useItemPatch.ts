@@ -10,7 +10,22 @@ export const PATCH_TIMEOUT_MS = 15_000;
 export const RESYNC_MESSAGE = "Papan sedang disinkronkan, coba lagi";
 export const FAILED_MESSAGE = "Gagal menyimpan perubahan";
 
-export type FieldName = "title" | "type" | "priority" | "due_date" | "assignees" | "labels" | "bug" | "description" | "requester";
+export type FieldName =
+  | "title"
+  | "type"
+  | "priority"
+  | "due_date"
+  | "assignees"
+  | "labels"
+  | "bug"
+  | "description"
+  | "requester"
+  // Fase 2 (spec §5.2, §5.7, §5.8)
+  | "start_date"
+  | "estimate_points"
+  | "parent"
+  | "cycle"
+  | "modules";
 
 /**
  * Optimistic last-write-wins PATCH of item fields: applyOptimistic(cmid) → PATCH

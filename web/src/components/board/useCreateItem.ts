@@ -8,6 +8,7 @@ import { between } from "@/lib/rank";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Project } from "@/lib/types";
 import { useUser } from "@/lib/user-context";
+import { todayWIB } from "@/lib/wib";
 
 export const TEMP_PREFIX = "tmp-";
 export const isTempItem = (it: Pick<Item, "id">) => it.id.startsWith(TEMP_PREFIX);
@@ -27,8 +28,12 @@ const isLost = (err: unknown) => err instanceof ApiError && (err.code === "timeo
  * Resolves to an error message to show under the input, or null on success;
  * on failure the temporary card is rolled back. `onCreated` gets the confirmed
  * DTO once per created task (the page uses it to say when a filter hides it).
+ *
+ * `parentId` (the panel's sub-task quick add) creates a sub-task: the request
+ * sends parent_id and no cycle_id, so the server copies the parent's cycle
+ * unless it has ended (ruling B3, F31); the temporary card guesses the same.
  */
-export function useCreateItem(project: Project, sync: ProjectSync, onCreated?: (item: Item) => void) {
+export function useCreateItem(project: Pick<Project, "id" | "key">, sync: ProjectSync, onCreated?: (item: Item) => void) {
   const me = useUser();
   const created = useRef(onCreated);
   useEffect(() => {
@@ -37,7 +42,7 @@ export function useCreateItem(project: Project, sync: ProjectSync, onCreated?: (
   // The mutation id of a submission whose outcome is unknown, per column + text: resubmitting the identical text reuses it.
   const unsure = useRef(new Map<string, { cmid: string; at: number }>());
   return useCallback(
-    async (raw: string, statusId: string | null): Promise<string | null> => {
+    async (raw: string, statusId: string | null, parentId?: string): Promise<string | null> => {
       const st = sync.getState();
       const parsed = parseQuickAdd(raw, { members: st.members });
       if (parsed.error) return "Format email pemohon tidak valid";
@@ -58,7 +63,10 @@ export function useCreateItem(project: Project, sync: ProjectSync, onCreated?: (
         }
       }
 
-      const retryKey = `${statusId ?? ""}\n${raw.trim()}`;
+      const retryKey = `${statusId ?? ""}\n${parentId ?? ""}\n${raw.trim()}`;
+      const parentCycle = parentId ? st.items.get(parentId)?.cycle_id : null;
+      const cycle = parentCycle ? st.cycles.get(parentCycle) : undefined;
+      const inherited = cycle && cycle.end_date >= todayWIB() ? cycle.id : null;
       const prev = unsure.current.get(retryKey);
       const cmid = prev && Date.now() - prev.at < REUSE_WINDOW_MS ? prev.cmid : newMutationId();
       const now = new Date().toISOString();
@@ -85,6 +93,8 @@ export function useCreateItem(project: Project, sync: ProjectSync, onCreated?: (
         version: 0,
         created_at: now,
         updated_at: now,
+        ...(parentId ? { parent_id: parentId } : {}),
+        ...(inherited ? { cycle_id: inherited } : {}),
       };
       sync.applyOptimistic(cmid, (s) => ({ ...s, items: new Map(s.items).set(temp.id, temp) }));
       const post = () =>
@@ -100,6 +110,7 @@ export function useCreateItem(project: Project, sync: ProjectSync, onCreated?: (
             assignee_ids: parsed.assigneeIds.length ? parsed.assigneeIds : undefined,
             requester_email: parsed.requesterEmail,
             sort_key: sortKey,
+            parent_id: parentId,
           },
         });
       let dto: Item;

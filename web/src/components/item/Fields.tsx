@@ -8,6 +8,7 @@ import { parseDueInput, validateTitle } from "@/lib/itemFields";
 import type { Item, ItemType, Label, Member, Priority } from "@/lib/types";
 import { Avatar } from "@/components/ui/Avatar";
 import { cn } from "@/components/ui/cn";
+import { EstimateField } from "./EstimateField";
 import type { FieldName } from "./useItemPatch";
 
 export interface FieldsProps {
@@ -19,7 +20,14 @@ export interface FieldsProps {
   save: (field: FieldName, body: Record<string, unknown>, optimistic: Partial<Item>) => Promise<boolean>;
   errors: Partial<Record<FieldName, string>>;
   disabled: boolean;
+  /** The api speaks protocol 3: show start date and estimate (hidden against a 1.1 api). */
+  fase2?: boolean;
+  /** An archived project: the Fase 2 fields cannot be changed (T30 extends this to the whole panel). */
+  locked?: boolean;
 }
+
+/** invalid_dates (spec §5.2), also checked here before anything is sent. */
+export const DATES_ERROR = "Tanggal mulai harus sebelum atau sama dengan tenggat.";
 
 const control = cn(
   "min-h-11 w-full rounded-control border border-border-strong bg-surface px-3 text-base text-text md:min-h-10",
@@ -28,7 +36,7 @@ const control = cn(
 
 function Field({ label, htmlFor, error, hint, children }: { label: string; htmlFor?: string; error?: string; hint?: ReactNode; children: ReactNode }) {
   return (
-    <div className="flex min-w-0 flex-col gap-1">
+    <div data-field className="flex min-w-0 flex-col gap-1">
       {htmlFor ? (
         <label htmlFor={htmlFor} className="text-sm font-semibold text-text">
           {label}
@@ -179,27 +187,89 @@ function MultiSelect<T extends { id: string }>({
 const TYPES: ItemType[] = ["task", "bug", "feature"];
 const PRIORITIES: Priority[] = ["none", "low", "medium", "high", "urgent"];
 
-/** Type, priority, due date, assignees and labels: each saves on its own, optimistically. */
-export function Fields({ item, members, labels, current, save, errors, disabled }: FieldsProps) {
+/**
+ * A date field that saves once, on blur or Enter (the native input fires a
+ * change per typed digit). `check` refuses a value before it is sent; what was
+ * typed then stays next to the error.
+ */
+function DateField({
+  label,
+  value,
+  disabled,
+  error,
+  check,
+  onSave,
+}: {
+  label: string;
+  value: string;
+  disabled: boolean;
+  error?: string;
+  check?: (next: string | null) => string | null;
+  onSave: (next: string | null) => void;
+}) {
+  const id = useId();
+  const [draft, setDraft] = useState<string | null>(null);
+  const [bad, setBad] = useState(false);
+  const [invalid, setInvalid] = useState<string | null>(null);
+  const commit = () => {
+    if (draft === null || bad) {
+      setDraft(null);
+      setBad(false);
+      return;
+    }
+    const c = parseDueInput(draft);
+    if (!c.ok || c.value === (value || null)) {
+      setDraft(null);
+      setInvalid(null);
+      return;
+    }
+    const refused = check?.(c.value) ?? null;
+    if (refused) {
+      setInvalid(refused);
+      return;
+    }
+    setDraft(null);
+    setInvalid(null);
+    onSave(c.value);
+  };
+  const shown = invalid ?? error;
+  return (
+    <Field label={label} htmlFor={id} error={shown} hint={value ? formatDueDate(value) : undefined}>
+      <input
+        id={id}
+        type="date"
+        value={draft ?? value}
+        disabled={disabled}
+        aria-invalid={shown ? true : undefined}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          setBad(e.target.validity.badInput);
+          setInvalid(null);
+        }}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            commit();
+          }
+        }}
+        className={cn(control, shown && "border-danger")}
+      />
+    </Field>
+  );
+}
+
+/** Type, priority, assignees, labels, start date, due date and estimate: each saves on its own, optimistically. */
+export function Fields({ item, members, labels, current, save, errors, disabled, fase2 = false, locked = false }: FieldsProps) {
   const typeId = useId();
   const priorityId = useId();
-  const dueId = useId();
   const due = item.due_date ? item.due_date.slice(0, 10) : "";
-  // The native input fires change per typed digit: keep a draft and save once, on blur or Enter.
-  const [dueDraft, setDueDraft] = useState<string | null>(null);
-  const [dueBad, setDueBad] = useState(false);
-  const commitDue = () => {
-    const draft = dueDraft;
-    const bad = dueBad;
-    setDueDraft(null);
-    setDueBad(false);
-    if (draft === null || bad) return;
-    const c = parseDueInput(draft);
-    if (!c.ok || c.value === (due || null)) return;
-    void save("due_date", { due_date: c.value }, { due_date: c.value });
-  };
+  const start = item.start_date ?? "";
   const assignees = item.assignee_ids.map((id) => members.find((m) => m.id === id)).filter((m): m is Member => !!m);
   const chosenLabels = item.label_ids.map((id) => labels.find((l) => l.id === id)).filter((l): l is Label => !!l);
+  // Read at commit time: the other date may have changed since this render.
+  const latestDue = () => current()?.due_date?.slice(0, 10) ?? null;
+  const latestStart = () => current()?.start_date ?? null;
 
   const toggle = (field: "assignees" | "labels", key: "assignee_ids" | "label_ids", id: string, on: boolean) => {
     const cur = current()?.[key] ?? item[key];
@@ -208,7 +278,7 @@ export function Fields({ item, members, labels, current, save, errors, disabled 
   };
 
   return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
       <Field label="Tipe" htmlFor={typeId} error={errors.type}>
         <select
           id={typeId}
@@ -292,28 +362,35 @@ export function Fields({ item, members, labels, current, save, errors, disabled 
           </>
         )}
       />
-      <Field label="Tenggat" htmlFor={dueId} error={errors.due_date} hint={due ? formatDueDate(due) : undefined}>
-        <div className="flex items-center gap-2">
-          <input
-            id={dueId}
-            type="date"
-            value={dueDraft ?? due}
-            disabled={disabled}
-            onChange={(e) => {
-              setDueDraft(e.target.value);
-              setDueBad(e.target.validity.badInput);
-            }}
-            onBlur={commitDue}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                commitDue();
-              }
-            }}
-            className={control}
-          />
+      {fase2 && (
+        <DateField
+          label="Tanggal mulai"
+          value={start}
+          disabled={disabled || locked}
+          error={errors.start_date}
+          check={(next) => {
+            const d = latestDue();
+            return next && d && next > d ? DATES_ERROR : null;
+          }}
+          onSave={(next) => void save("start_date", { start_date: next }, { start_date: next })}
+        />
+      )}
+      <DateField
+        label="Tenggat"
+        value={due}
+        disabled={disabled}
+        error={errors.due_date}
+        check={(next) => {
+          const st = fase2 ? latestStart() : null;
+          return next && st && st > next ? DATES_ERROR : null;
+        }}
+        onSave={(next) => void save("due_date", { due_date: next }, { due_date: next })}
+      />
+      {fase2 && (
+        <div className="md:col-span-2">
+          <EstimateField value={item.estimate_points} save={save} error={errors.estimate_points} disabled={disabled || locked} />
         </div>
-      </Field>
+      )}
     </div>
   );
 }
