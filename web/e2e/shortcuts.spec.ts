@@ -202,7 +202,7 @@ test("the ? overlay passes axe", async ({ a, project }) => {
   await expect(a.getByRole("switch", { name: "Pintasan satu tombol" })).toBeChecked();
 });
 
-test("N on a cycle page with a task open: the panel closes, then the board's quick add gets focus", async ({ a, project }) => {
+test("N on a cycle page with a task open: the panel closes, then the cycle's quick add (or, in an ended cycle, the board's) gets focus", async ({ a, project }) => {
   const res = await a.request.post(`/api/projects/${project.id}/cycles`, {
     headers: { Origin: ORIGIN },
     data: { name: "Sprint pintasan", start_date: wibDay(-1), end_date: wibDay(10) },
@@ -216,10 +216,24 @@ test("N on a cycle page with a task open: the panel closes, then the board's qui
   });
   expect(made.status()).toBe(201);
   const it = await made.json();
+  const cyclePage = `/p/${project.key}/cycles/${cycle.id}`;
 
-  await a.goto(`/p/${project.key}/cycles/${cycle.id}?item=${it.key}`);
+  // An open cycle: its own list quick add (the panel's inputs are not the page's).
+  await a.goto(`${cyclePage}?item=${it.key}`);
   await live(a);
   await expect(heading(a)).toHaveText(it.key);
+  await a.keyboard.press("n");
+  await expect(heading(a)).toHaveCount(0);
+  await expect(a.getByRole("combobox", { name: "Tambah task", exact: true })).toBeFocused();
+  await expect(a).toHaveURL(new RegExp(`/cycles/${cycle.id}`));
+
+  // An ended cycle takes no new tasks and has no quick add: after the panel closes, N goes to the board.
+  const ended = await a.request.patch(`/api/cycles/${cycle.id}`, { headers: { Origin: ORIGIN }, data: { start_date: wibDay(-14), end_date: wibDay(-1) } });
+  expect(ended.status(), await ended.text()).toBeLessThan(300);
+  await a.goto(`${cyclePage}?item=${it.key}`);
+  await live(a);
+  await expect(heading(a)).toHaveText(it.key);
+  await expect(a.getByRole("combobox", { name: "Tambah task", exact: true })).toHaveCount(0);
   await a.keyboard.press("n");
   await expect(heading(a)).toHaveCount(0);
   await expect(a).toHaveURL(new RegExp(`/p/${project.key}$`));
@@ -366,7 +380,7 @@ for (const [view, size] of [
           await p.goto(url);
           await live(p);
           await expect(p.locator("html")).toHaveAttribute("data-theme", theme);
-          if (url === `/p/${project.key}`) await expect(cardIn(p, "To Do", "Kartu untuk axe")).toBeVisible();
+          if (url === `/p/${project.key}`) await expect(p.locator("main [data-item-id]").first()).toBeAttached();
           const r = await new AxeBuilder({ page: p }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
           expect(
             r.violations.map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.target.join(" ")) })),
