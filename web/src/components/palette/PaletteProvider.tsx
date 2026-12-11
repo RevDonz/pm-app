@@ -253,7 +253,7 @@ export function PaletteNotice({ text, onDone }: { text: string; onDone: () => vo
 
 /**
  * The task the palette's commands act on: the store's copy of `itemKey` (board or intake), else a declined
- * request of this project that the open panel read through the lookup cache. Read from that cache only, never
+ * request or an archived task of this project that the open panel read through the lookup cache. Read from that cache only, never
  * fetched here: a task that leaves the store optimistically (archive, delete, accept) asks the api nothing more.
  */
 export function usePaletteTask(items: Map<string, Item>, intake: Map<string, Item>, itemKey: string | null, projectId: string): Item | null {
@@ -270,8 +270,9 @@ export function usePaletteTask(items: Map<string, Item>, intake: Map<string, Ite
     queryFn: ({ signal }) => fetchLookup(itemKey!, signal),
     enabled: false,
   }).data;
-  const declined = !stored && cached && cached.project.id === projectId && cached.item.intake_state === "declined" ? cached.item : null;
-  return stored ?? declined;
+  // A declined request (the api still takes PATCH and delete) or an archived task (read-only: its link only).
+  const offStore = !stored && cached && cached.project.id === projectId && (cached.item.intake_state === "declined" || !!cached.item.archived_at) ? cached.item : null;
+  return stored ?? offStore;
 }
 
 /** The palette on a project route: local search, views and the open task's commands, run with the board's own hooks. */

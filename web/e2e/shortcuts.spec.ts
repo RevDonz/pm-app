@@ -266,6 +266,8 @@ test("A and I work in the Intake page's split view (an inline panel, not a dialo
   }).toPass({ timeout: 10_000 });
 });
 
+// An archived task's panel keeps a read-only task scope in the palette (its link only: "Salin tautan task"), and
+// so does any task of an archived project: S, A and I are not offered there, so they open nothing and change nothing.
 test("S, A and I do nothing on an archived task or in an archived project", async ({ a, project }) => {
   const snap = await snapshot(a.request, project.id);
   const done = await seed(a, project, "Sudah diarsipkan");
@@ -305,6 +307,12 @@ test("S, A and I do nothing on an archived task or in an archived project", asyn
   await live(a);
   await expect(a.locator("[data-archived-banner]")).toBeVisible();
   await nothing();
+  // Ctrl+K still offers the archived task's link (the panel's lookup copy), and no write.
+  await a.keyboard.press("Control+k");
+  await expect(palette(a).getByRole("option", { name: /Salin tautan task/ })).toBeVisible();
+  await expect(palette(a).getByRole("option", { name: /Ubah status|Tugaskan|Hapus task|Arsipkan/ })).toHaveCount(0);
+  await a.keyboard.press("Escape");
+  await expect(palette(a)).toHaveCount(0);
 
   const pa = await a.request.post(`/api/projects/${project.id}/archive`, { headers: { Origin: ORIGIN } });
   expect(pa.status(), await pa.text()).toBe(200);

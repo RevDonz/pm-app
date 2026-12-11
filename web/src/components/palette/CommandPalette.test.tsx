@@ -300,6 +300,8 @@ test("commands: task ones only with a panel open; 'Arsipkan task' only when arch
   const request = ids({ item: { ...done, intake_state: "pending" }, statuses: [...statuses], items: [] });
   expect(request.slice(0, 7)).toEqual(["assign", "assign-me", "priority", "labels", "copy-link", "delete", "new-task"]);
   // A declined one (Intake › Ditolak, lookup only): the api still takes PATCH and delete on it, never a move, cycle or archive.
+  // An archived task (Arsip page, lookup only): read-only, so only its link (round 3).
+  expect(ids({ item: { ...done, archived_at: "2026-12-10T00:00:00Z" }, statuses: [...statuses], items: [] }).filter((c) => !c.startsWith("go-") && c !== "new-task" && c !== "theme")).toEqual(["copy-link"]);
   const declinedIds = ids({ item: { ...done, intake_state: "declined" }, statuses: [...statuses], items: [] });
   expect(declinedIds.slice(0, 6)).toEqual(["assign", "assign-me", "priority", "labels", "copy-link", "delete"]);
   expect(ids({ item: { ...done, intake_state: "accepted" }, statuses: [...statuses], items: [done] })).toContain("status");

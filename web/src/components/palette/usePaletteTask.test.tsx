@@ -63,4 +63,18 @@ test("the palette's task: the store's copy, else a declined request from the pan
   });
   expect(got).toBeNull();
   expect(fetchMock).not.toHaveBeenCalled();
+
+  // An archived task open from the Arsip page (round 3): found too; the commands then offer only "Salin tautan task".
+  await act(async () => {
+    qc.setQueryData(lookupQueryKey("BIL-9"), { item: { ...declined, intake_state: null, archived_at: "2026-12-10T00:00:00Z" }, project: ref });
+    await new Promise((r) => setTimeout(r, 5));
+  });
+  expect(got).toMatchObject({ key: "BIL-9", archived_at: "2026-12-10T00:00:00Z" });
+  // Another project's copy: not the palette's task here.
+  await act(async () => {
+    qc.setQueryData(lookupQueryKey("BIL-9"), { item: { ...declined, archived_at: "2026-12-10T00:00:00Z" }, project: { ...ref, id: "p2" } });
+    await new Promise((r) => setTimeout(r, 5));
+  });
+  expect(got).toBeNull();
+  expect(fetchMock).not.toHaveBeenCalled();
 });
