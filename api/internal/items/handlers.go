@@ -102,6 +102,7 @@ type createReq struct {
 	Priority       string      `json:"priority"`
 	AssigneeIDs    []uuid.UUID `json:"assignee_ids"`
 	LabelIDs       []uuid.UUID `json:"label_ids"`
+	ModuleIDs      []uuid.UUID `json:"module_ids"`
 	DueDate        *string     `json:"due_date"`
 	RequesterName  string      `json:"requester_name"`
 	RequesterEmail string      `json:"requester_email"`
@@ -205,6 +206,11 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if in.ModuleIDs, e = dedupeIDs(req.ModuleIDs, "invalid_module", MsgInvalidModule); e != nil {
+		httpx.WriteError(w, e)
+		return
+	}
+
 	var out DTO
 	replay := false
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
@@ -261,6 +267,15 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 			}
 			if len(ok) != len(in.LabelIDs) {
 				return unprocessable("invalid_label", "Label tidak valid")
+			}
+		}
+		if len(in.ModuleIDs) > 0 {
+			names, e := moduleNamesIn(ctx, q, pid, in.ModuleIDs)
+			if e != nil {
+				return e
+			}
+			if len(names) != len(in.ModuleIDs) {
+				return unprocessable("invalid_module", MsgInvalidModule)
 			}
 		}
 		if in.ParentID != nil {

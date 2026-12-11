@@ -85,6 +85,10 @@ type DTO struct {
 	StartDate      *string    `json:"start_date,omitempty"`
 	EstimatePoints *int16     `json:"estimate_points,omitempty"`
 	ParentID       *uuid.UUID `json:"parent_id,omitempty"`
+	// ModuleIDs are the modules the item belongs to (spec §5.8), sorted by
+	// id; omitted when empty (snapshot size, ruling F3): clients read a
+	// missing key as [].
+	ModuleIDs []uuid.UUID `json:"module_ids,omitempty"`
 
 	removed bool `json:"-"` // set by Removed: the after of a soft delete (PlaceOf)
 }
@@ -289,6 +293,14 @@ func assemble(ctx context.Context, q *dbq.Queries, key string, rows []Row) ([]DT
 	for _, l := range ls {
 		labels[l.ItemID] = append(labels[l.ItemID], l.LabelID)
 	}
+	modules := map[uuid.UUID][]uuid.UUID{}
+	ms, err := q.ListItemModules(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("items: load modules: %w", err)
+	}
+	for _, m := range ms {
+		modules[m.ItemID] = append(modules[m.ItemID], m.ModuleID)
+	}
 	confs := map[uuid.UUID]*Confirmation{}
 	cs, err := q.ListLatestConfirmations(ctx, ids)
 	if err != nil {
@@ -340,6 +352,7 @@ func assemble(ctx context.Context, q *dbq.Queries, key string, rows []Row) ([]DT
 			d.StartDate = &s
 		}
 		d.EstimatePoints = r.EstimatePoints
+		d.ModuleIDs = modules[r.ID] // nil when none: omitted from the JSON
 		if r.ParentID != nil && parents[*r.ParentID] {
 			d.ParentID = r.ParentID
 		}

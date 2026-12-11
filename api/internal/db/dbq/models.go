@@ -107,6 +107,20 @@ type Label struct {
 	Color     string    `json:"color"`
 }
 
+type Module struct {
+	ID          uuid.UUID          `json:"id"`
+	ProjectID   uuid.UUID          `json:"project_id"`
+	Name        string             `json:"name"`
+	Description *string            `json:"description"`
+	LeadUserID  *uuid.UUID         `json:"lead_user_id"`
+	StartDate   pgtype.Date        `json:"start_date"`
+	TargetDate  pgtype.Date        `json:"target_date"`
+	Version     int64              `json:"version"`
+	CreatedBy   uuid.UUID          `json:"created_by"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
 type Notification struct {
 	ID          uuid.UUID          `json:"id"`
 	UserID      uuid.UUID          `json:"user_id"`
@@ -249,4 +263,9 @@ type WorkItemFollower struct {
 type WorkItemLabel struct {
 	ItemID  uuid.UUID `json:"item_id"`
 	LabelID uuid.UUID `json:"label_id"`
+}
+
+type WorkItemModule struct {
+	ItemID   uuid.UUID `json:"item_id"`
+	ModuleID uuid.UUID `json:"module_id"`
 }
