@@ -126,6 +126,57 @@ describe("useMoveItem", () => {
     expect(end).not.toBe("a3");
   });
 
+  test("a retried filtered move keeps the visible neighbours (settled retry and bail retry)", async () => {
+    // To Do (full): h0 a0, v1 a1, h1 a2, v2 a3. Visible: v1, v2. Drop x between v1 and v2 (index 1 among them).
+    const sync = setup([
+      item("h0", "s-todo", "a0"), item("v1", "s-todo", "a1"), item("h1", "s-todo", "a2"),
+      item("v2", "s-todo", "a3"), item("x", "s-doing", "a0"),
+    ]);
+    let retry: (() => void) | null = null;
+    const interceptor: DropInterceptor = Object.assign(async () => ({}), {
+      settled: (_id: string, o: { error: string | null; retry: () => void }) => {
+        retry = o.error ? o.retry : null;
+      },
+    });
+    mount(sync, interceptor);
+    mocks.apiFetch.mockRejectedValueOnce(new ApiError(500, "internal", "Gagal"));
+    await act(() => hook.move("x", "s-todo", 1, ["v1", "v2"]));
+    expect(retry).not.toBeNull();
+
+    mocks.apiFetch.mockClear();
+    mocks.apiFetch.mockImplementation(async (_p: string, init: { json: { sort_key: string } }) => item("x", "s-todo", init.json.sort_key, { version: 2 }));
+    await act(async () => {
+      retry!();
+      await Promise.resolve();
+    });
+    await act(async () => {});
+    const key = mocks.apiFetch.mock.calls[0][1].json.sort_key as string;
+    // Index 1 among the visible cards = between v1 (a1) and v2 (a3); without `among` it would land after h0 (a0..a1).
+    expect(key > "a1" && key < "a3").toBe(true);
+    expect(key).not.toBe("a2");
+
+    // The bail path (a resync before the drop) hands back a retry with the same neighbours too.
+    const sync2 = setup([
+      item("h0", "s-todo", "a0"), item("v1", "s-todo", "a1"), item("h1", "s-todo", "a2"),
+      item("v2", "s-todo", "a3"), item("x", "s-doing", "a0"),
+    ]);
+    mount(sync2, interceptor);
+    sync2.beginResync();
+    retry = null;
+    await act(() => hook.move("x", "s-todo", 1, ["v1", "v2"]));
+    expect(retry).not.toBeNull();
+    sync2.setSnapshot({ project, statuses, labels: [], members: [], items: [...sync2.getState().items.values()], seq: 11 });
+    mocks.apiFetch.mockClear();
+    await act(async () => {
+      retry!();
+      await Promise.resolve();
+    });
+    await act(async () => {});
+    const key2 = mocks.apiFetch.mock.calls[0][1].json.sort_key as string;
+    expect(key2 > "a1" && key2 < "a3").toBe(true);
+    expect(key2).not.toBe("a2");
+  });
+
   test("the response is the truth: a redirect to awaiting stays in awaiting and does not celebrate", async () => {
     const sync = setup([item("a", "s-doing", "a0")]);
     mount(sync);

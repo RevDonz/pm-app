@@ -147,13 +147,15 @@ export default function SettingsPage() {
             ))}
           </div>
         </fieldset>
+        {/* Only theme saves report here now: email preferences have their own queue and error below. */}
+        <FormError message={prefError} />
       </section>
 
       <section aria-labelledby="notif" className="flex flex-col gap-3">
         <h2 id="notif" className="text-lg font-semibold">
           Notifikasi
         </h2>
-        <fieldset className="flex flex-col gap-1">
+        <fieldset className="flex flex-col gap-1" aria-describedby="email-help">
           <legend className="mb-1 text-sm font-semibold">Kirim email ke Anda saat:</legend>
           {EMAIL_KINDS.map((k) => (
             <label key={k.kind} className="flex min-h-11 cursor-pointer items-center gap-3 text-base">
@@ -168,7 +170,9 @@ export default function SettingsPage() {
             </label>
           ))}
         </fieldset>
-        <p className="text-sm text-muted">Notifikasi di dalam aplikasi tetap selalu muncul.</p>
+        <p id="email-help" className="text-sm text-muted">
+          Notifikasi di dalam aplikasi tetap selalu muncul.
+        </p>
         <div className="flex items-center gap-3">
           <Button type="button" variant="secondary" onClick={() => setKinds(noneOn ? DEFAULT_EMAIL_KINDS : [])}>
             {noneOn ? "Kembalikan ke bawaan" : "Matikan semua email"}
@@ -178,7 +182,6 @@ export default function SettingsPage() {
           </p>
         </div>
         <FormError message={kindsError} />
-        <FormError message={prefError} />
       </section>
     </div>
   );

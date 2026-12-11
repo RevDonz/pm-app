@@ -156,6 +156,10 @@ let failures = 0;
 let lastOpenAt = 0;
 /** Bumped on every connect/close/stop: an auth probe from an older close is stale. */
 let closeGen = 0;
+/** The auth probe of the last close is still in flight (no socket, no reconnect timer yet). */
+let probing = false;
+/** retryNow came during that probe: connect as soon as it says the session is fine. */
+let retryAfterProbe = false;
 let listening = false;
 
 // Liveness (only while open).
@@ -224,7 +228,8 @@ export function useSocketStatus(): SocketStatus {
 
 /**
  * "Coba lagi" (and the browser's online event): reset the backoff and the
- * failure counter and connect at once. An open socket is kept and probed.
+ * failure counter and connect at once. An open socket is kept and probed;
+ * while the auth probe of a close is in flight, connect right after it.
  */
 export function retryNow(): void {
   if (halted || starts === 0) return;
@@ -236,7 +241,20 @@ export function retryNow(): void {
     probe();
     return;
   }
-  if (ws) abandon(ws); // an attempt still in flight may be stuck on the old network
+  if (!ws && probing) {
+    // A close is still being checked: a gone session must reach /login without a reconnecting notice.
+    retryAfterProbe = true;
+    if (status === "failing") setStatus("reconnecting"); // a notice is up already: show that the button worked
+    return;
+  }
+  if (ws) {
+    // An attempt still in flight may be stuck on the old network. A closing socket (opened, close handshake
+    // pending) never reaches onClose once abandoned: stop its timers here, or they close the new attempt.
+    stopLiveness();
+    clearOutbound();
+    for (const e of entries.values()) e.subscribed = false;
+    abandon(ws);
+  }
   ws = null;
   setStatus(tried ? "reconnecting" : "connecting");
   connect();
@@ -355,6 +373,8 @@ function connect() {
   if (reconnectTimer) clearTimeout(reconnectTimer);
   reconnectTimer = null;
   closeGen++;
+  probing = false;
+  retryAfterProbe = false;
   openedAt = null;
   let opened = false;
   const sock = deps.createWebSocket(deps.url());
@@ -428,12 +448,17 @@ function onClose(opened: boolean, immediate = false) {
   if (opened) lastOpenAt = Date.now(); // it was open until now
   if (halted || starts === 0) return;
   const gen = ++closeGen;
+  probing = true;
+  retryAfterProbe = false;
   void probeAuth().then((ok) => {
     if (gen !== closeGen || halted || starts === 0) return;
+    probing = false;
+    const retry = retryAfterProbe;
+    retryAfterProbe = false;
     if (!ok) return halt();
-    if (!opened) failures++;
+    if (!opened && !retry) failures++; // a retry reset the counter after this close
     setStatus(isFailing() ? "failing" : "reconnecting");
-    if (immediate) connect();
+    if (immediate || retry) connect();
     else scheduleReconnect();
   });
 }
@@ -469,6 +494,7 @@ function scheduleReconnect() {
 function halt() {
   halted = true;
   closeGen++;
+  probing = false;
   if (reconnectTimer) clearTimeout(reconnectTimer);
   reconnectTimer = null;
   const sock = ws;
@@ -481,6 +507,8 @@ function halt() {
 
 function teardown() {
   closeGen++;
+  probing = false;
+  retryAfterProbe = false;
   removeBrowserListeners();
   if (reconnectTimer) clearTimeout(reconnectTimer);
   reconnectTimer = null;

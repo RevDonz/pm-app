@@ -153,7 +153,7 @@ export function SystemBar() {
       >
         {msg && (
           <div className="relative flex min-h-11 flex-wrap items-center gap-x-2 px-4 py-1 md:h-full md:min-h-0 md:flex-nowrap md:py-0">
-            <p className="min-w-0 flex-1 py-1 font-medium md:truncate md:py-0" title={SYS_TEXT[msg]}>
+            <p className="min-w-0 flex-1 py-1 font-medium max-md:basis-full md:truncate md:py-0" title={SYS_TEXT[msg]}>
               {SYS_SHORT_TEXT[msg] ? (
                 <>
                   <span className="md:sr-only">{SYS_TEXT[msg]}</span>
@@ -167,6 +167,8 @@ export function SystemBar() {
             </p>
             {(msg === "failing" || msg === "outdated") && (
               // Phones: the buttons get their own row under the text, aligned with it (the bar stays two compact rows at 360 px).
+              // Both the text and this row are basis-full there: with the text at flex-1 (basis 0) alone, the −12 px margin
+              // let both fit on one line and squeezed the text to a few pixels.
               <div data-sysbar-actions className="flex shrink-0 gap-x-1 max-md:-ml-3 max-md:basis-full">
                 {msg === "failing" && <BarButton onClick={retryNow}>Coba lagi</BarButton>}
                 <BarButton onClick={() => window.location.reload()}>Muat ulang</BarButton>

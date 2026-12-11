@@ -149,6 +149,25 @@ describe("DescriptionEditor", () => {
     expect(simpan()!.disabled).toBe(true);
   });
 
+  test("emptying the description sends null with expected_description_rev; reload_required writes nothing locally", async () => {
+    setCachedDescription("i1", 3, doc("Isi"));
+    const it = item({ has_description: true, description_rev: 3 });
+    const sync = render(it);
+    await flush();
+    const ed = (textbox() as unknown as { editor: { commands: { clearContent: (emit?: boolean) => boolean } } }).editor;
+    await act(async () => void ed.commands.clearContent(true));
+    expect(simpan()!.disabled).toBe(false);
+    mocks.apiFetch.mockRejectedValueOnce(new ApiError(409, "reload_required", "Aplikasi sudah diperbarui. Muat ulang halaman untuk menyunting deskripsi."));
+    await act(async () => simpan()!.click());
+    await flush();
+    const [, init] = mocks.apiFetch.mock.calls[0];
+    // The "save empty" shape always carries the rev: never the old bundle's bare {"description": null}.
+    expect(init.json).toEqual({ description: null, expected_description_rev: 3 });
+    expect(host.textContent).toContain(RELOAD_NOTE);
+    expect(sync.getState().items.get("i1")).toEqual(it);
+    expect(getCachedDescription("i1", 3)).toEqual(doc("Isi"));
+  });
+
   test("a reload_required answer locks the editor with the same note", async () => {
     render(item());
     await flush();
@@ -222,6 +241,36 @@ describe("DescriptionEditor save and conflicts", () => {
     expect(mocks.apiFetch).not.toHaveBeenCalled();
     expect(host.textContent).toContain("Ada perubahan dari orang lain");
     expect(textbox()!.textContent).toContain("Punya saya");
+  });
+
+  test("a newer doc that arrived over unsaved edits loads once the edits are undone", async () => {
+    setCachedDescription("i1", 1, doc("Versi 1"));
+    const it = item({ has_description: true, description_rev: 1 });
+    const sync = render(it);
+    await flush();
+    // Clean: a newer rev refetches. The user starts typing before the response is in.
+    const res = deferred<unknown>();
+    mocks.apiFetch.mockReturnValueOnce(res.promise);
+    const next = { ...it, version: 2, description_rev: 2 };
+    act(() => root.render(<Harness it={next} sync={sync} />));
+    await flush();
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(1);
+    await type("Punya saya ");
+    await act(async () => {
+      res.resolve({ item: full(next, doc("Versi 2")), comments: [], activity: [] });
+      await res.promise;
+    });
+    await flush();
+    expect(host.textContent).toContain("Ada perubahan dari orang lain");
+    expect(textbox()!.textContent).toContain("Punya saya");
+    // Undoing the edits makes the editor clean again: it must not stay behind the doc it already has.
+    const ed = (textbox() as unknown as { editor: { commands: { undo: () => boolean } } }).editor;
+    await act(async () => void ed.commands.undo());
+    await flush();
+    expect(textbox()!.textContent).toBe("Versi 2");
+    expect(host.textContent).not.toContain("Ada perubahan dari orang lain");
+    expect(simpan()!.disabled).toBe(true);
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(1);
   });
 
   test("409 version_conflict: Muat versi terbaru loads the doc from the 409 body", async () => {
