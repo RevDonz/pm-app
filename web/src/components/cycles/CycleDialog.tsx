@@ -20,7 +20,6 @@ export interface CycleDialogProps {
   cycle?: Cycle;
   /** The create defaults (defaultCycleDraft). */
   draft?: CycleDraft;
-  onSaved?: (c: Cycle) => void;
 }
 
 /** Phones get secondary dialogs as a sheet (global constraint), clear of the bottom system bar. */
@@ -45,7 +44,7 @@ const fieldClass = cn(
   "transition-colors duration-150 ease-out md:min-h-10",
 );
 
-function CycleFormBody({ onOpenChange, projectId, cycle, draft, onSaved }: CycleDialogProps) {
+function CycleFormBody({ onOpenChange, projectId, cycle, draft }: CycleDialogProps) {
   const uid = useId();
   const [form, setForm] = useState<CycleForm>(() =>
     cycle
@@ -92,9 +91,10 @@ function CycleFormBody({ onOpenChange, projectId, cycle, draft, onSaved }: Cycle
     setBusy(true);
     setErrors({});
     try {
-      const saved = cycle ? await patchCycle(cycle.id, body) : await createCycle(projectId, body);
+      // The store gets the cycle from its echo (cycle.created / cycle.updated).
+      if (cycle) await patchCycle(cycle.id, body);
+      else await createCycle(projectId, body);
       onOpenChange(false);
-      onSaved?.(saved);
     } catch (err) {
       setErrors(cycleErrorText(err));
     } finally {

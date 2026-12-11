@@ -600,7 +600,6 @@ function PanelBody({
         errors={patch.errors}
         disabled={resyncing}
         fase2={fase2}
-        locked={readOnly}
         // --- T31: an intake request joins no cycle or module before it is accepted (spec §5.5).
         cycles={request ? undefined : project.cycles}
         modules={request ? undefined : project.modules}

@@ -104,13 +104,6 @@ export function groupRelations(itemId: string, relations: Iterable<Relation>, it
   return out;
 }
 
-/** The ids of every other end of the item's relations. */
-export function relatedIds(groups: RelationGroups): Set<string> {
-  const out = new Set<string>();
-  for (const list of Object.values(groups)) for (const e of list ?? []) out.add(e.otherId);
-  return out;
-}
-
 /** "arsip" / "ditolak di Intake" (in brackets after the key in the row sentence), or null. */
 export function entryNote(e: RelationEntry): string | null {
   if (e.declinedIntake) return "ditolak di Intake";

@@ -26,8 +26,6 @@ export interface FieldsProps {
   disabled: boolean;
   /** The api speaks protocol 3: show start date and estimate (hidden against a 1.1 api). */
   fase2?: boolean;
-  /** An archived project: the Fase 2 fields cannot be changed. */
-  locked?: boolean;
   /**
    * A read-only task (lib/readOnly itemReadOnly: archived, or of an archived
    * project): every field is shown as text, not as a disabled control (spec §5.3).
@@ -401,7 +399,7 @@ function ReadOnlyFields({ item, members, labels, fase2 = false, cycles, modules 
   );
 }
 
-function EditableFields({ item, members, labels, current, save, errors, disabled, fase2 = false, locked = false, cycles, modules }: FieldsProps) {
+function EditableFields({ item, members, labels, current, save, errors, disabled, fase2 = false, cycles, modules }: FieldsProps) {
   const typeId = useId();
   const priorityId = useId();
   const due = item.due_date ? item.due_date.slice(0, 10) : "";
@@ -507,7 +505,7 @@ function EditableFields({ item, members, labels, current, save, errors, disabled
         <DateField
           label="Tanggal mulai"
           value={start}
-          disabled={disabled || locked}
+          disabled={disabled}
           error={errors.start_date}
           check={(next) => {
             const d = latestDue();
@@ -528,14 +526,14 @@ function EditableFields({ item, members, labels, current, save, errors, disabled
         onSave={(next) => void save("due_date", { due_date: next }, { due_date: next })}
       />
       {/* --- T32: "Siklus (sprint)" */}
-      {fase2 && cycles && !inIntake(item) && <CycleField item={item} cycles={cycles} save={save} error={errors.cycle} disabled={disabled || locked} />}
+      {fase2 && cycles && !inIntake(item) && <CycleField item={item} cycles={cycles} save={save} error={errors.cycle} disabled={disabled} />}
       {/* --- end T32 */}
       {/* --- T33: "Modul" */}
-      {fase2 && modules && <ModulesField item={item} modules={modules} current={current} save={save} error={errors.modules} disabled={disabled || locked} />}
+      {fase2 && modules && <ModulesField item={item} modules={modules} current={current} save={save} error={errors.modules} disabled={disabled} />}
       {/* --- end T33 */}
       {fase2 && (
         <div className="md:col-span-2">
-          <EstimateField value={item.estimate_points} save={save} error={errors.estimate_points} disabled={disabled || locked} />
+          <EstimateField value={item.estimate_points} save={save} error={errors.estimate_points} disabled={disabled} />
         </div>
       )}
     </div>

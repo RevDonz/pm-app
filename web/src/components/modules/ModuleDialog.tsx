@@ -19,7 +19,6 @@ export interface ModuleDialogProps {
   members: Member[];
   /** Edit this module; absent: create one. */
   module?: Module;
-  onSaved?: (m: Module) => void;
 }
 
 /** Buat modul / Ubah modul (spec §5.8): Nama, Deskripsi, Penanggung jawab, Mulai, Target; Simpan. */
@@ -39,7 +38,7 @@ const fieldClass = cn(
 );
 const border = (bad: unknown) => (bad ? "border-danger" : "border-border-strong hover:border-muted");
 
-function ModuleFormBody({ onOpenChange, projectId, members, module, onSaved }: ModuleDialogProps) {
+function ModuleFormBody({ onOpenChange, projectId, members, module }: ModuleDialogProps) {
   const uid = useId();
   const [form, setForm] = useState<ModuleForm>(() => ({
     name: module?.name ?? "",
@@ -81,9 +80,10 @@ function ModuleFormBody({ onOpenChange, projectId, members, module, onSaved }: M
     setBusy(true);
     setErrors({});
     try {
-      const saved = module ? await patchModule(module.id, body) : await createModule(projectId, body);
+      // The store gets the module from its echo (module.created / module.updated).
+      if (module) await patchModule(module.id, body);
+      else await createModule(projectId, body);
       onOpenChange(false);
-      onSaved?.(saved);
     } catch (err) {
       setErrors(moduleErrorText(err));
     } finally {

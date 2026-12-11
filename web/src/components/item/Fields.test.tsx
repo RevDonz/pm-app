@@ -132,11 +132,11 @@ test("Modul: a multi-select of the project's modules by name; ticking sends the 
   // An id the store no longer knows (deleted meanwhile) is not sent back: the api would refuse it as new.
   expect(save).toHaveBeenCalledWith("modules", { module_ids: ["m1", "m2"] }, { module_ids: ["m1", "m2"] });
 
-  // Without modules (a 1.1 api, or none passed) there is no field; an archived project locks it.
+  // Without modules (a 1.1 api, or none passed) there is no field; a reload in flight disables it.
   act(() => root.render(<Fields item={it} members={[]} labels={[]} current={() => it} save={save} errors={{}} disabled={false} fase2={false} modules={modules} />));
   expect(byLabel("Modul")).toBeNull();
   act(() =>
-    root.render(<Fields item={it} members={[]} labels={[]} current={() => it} save={save} errors={{ modules: "Modul tidak valid." }} disabled={false} fase2 locked modules={modules} />),
+    root.render(<Fields item={it} members={[]} labels={[]} current={() => it} save={save} errors={{ modules: "Modul tidak valid." }} disabled fase2 modules={modules} />),
   );
   expect((byLabel("Modul") as unknown as HTMLButtonElement).disabled).toBe(true);
   expect(host.textContent).toContain("Modul tidak valid.");
