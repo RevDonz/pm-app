@@ -16,10 +16,11 @@ import (
 )
 
 // TestEmailNotificationsTriggerFollowsKinds: the legacy boolean is derived from
-// email_notify_kinds by a trigger (0013), whatever the writer says.
+// email_notify_kinds by a trigger (0013), whatever the writer says. The
+// column and trigger exist until 0024 drops them, so the test runs there.
 func TestEmailNotificationsTriggerFollowsKinds(t *testing.T) {
 	url := testutil.NewEmptyDBURL(t)
-	require.NoError(t, db.Migrate(url))
+	require.NoError(t, db.MigrateTo(url, versionBefore(t, 24)))
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, url)
 	require.NoError(t, err)
