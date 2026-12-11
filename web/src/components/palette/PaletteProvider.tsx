@@ -18,10 +18,9 @@ import {
 import { createPortal } from "react-dom";
 import { useMoveItem } from "@/components/board/useMoveItem";
 import { pickViewOnPage } from "@/components/views/useSavedViews";
+import { DeleteTaskDialog, type DeleteTaskState } from "@/components/item/DeleteTaskDialog";
 import { useItemPatch, type FieldName } from "@/components/item/useItemPatch";
 import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
-import { Button } from "@/components/ui/Button";
-import { Dialog } from "@/components/ui/Dialog";
 import { announceArchived, archiveItem } from "@/lib/archive";
 import { copyTaskLink } from "@/lib/taskLink";
 import { deleteItem } from "@/lib/deleteItem";
@@ -261,7 +260,7 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
   const item: Item | null = stored ?? declined;
   const patch = useItemPatch(sync, item?.id ?? "");
   const [notice, setNotice] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState<{ item: Item; busy: boolean; error: string | null } | null>(null);
+  const [deleting, setDeleting] = useState<DeleteTaskState | null>(null);
   const pathname = usePathname();
 
   // "Terakhir dibuka": every task whose panel opens, wherever it was opened from.
@@ -410,31 +409,16 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
     <>
       <PaletteView {...props} scope={scope} />
       {workflow.dialogs}
-      <Dialog
-        open={deleting !== null}
-        onOpenChange={(open) => !open && !deleting?.busy && setDeleting(null)}
-        title={deleting ? `Hapus ${deleting.item.key}?` : "Hapus task?"}
-        description="Task akan hilang dari papan untuk semua orang."
+      <DeleteTaskDialog
+        state={deleting}
+        onCancel={() => setDeleting(null)}
+        onConfirm={() => void confirmDelete()}
         onCloseAutoFocus={(e) => {
           // Cancelled: back to the panel. Deleted: the panel closed and gave focus back itself.
           e.preventDefault();
           document.querySelector<HTMLElement>("[data-panel-heading]")?.focus();
         }}
-      >
-        {deleting?.error && (
-          <p role="alert" className="mt-3 rounded-control bg-danger-bg px-3 py-2 text-sm font-semibold text-danger">
-            {deleting.error}
-          </p>
-        )}
-        <div className="mt-4 flex flex-wrap justify-end gap-2">
-          <Button variant="secondary" disabled={deleting?.busy} onClick={() => setDeleting(null)}>
-            Batal
-          </Button>
-          <Button variant="danger" loading={deleting?.busy} onClick={() => void confirmDelete()}>
-            Hapus
-          </Button>
-        </div>
-      </Dialog>
+      />
       {shown && <Notice text={shown} onDone={clearNotice} />}
     </>
   );

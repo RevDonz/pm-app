@@ -42,6 +42,7 @@ import { MakeSubtaskDialog, ParentRow } from "./ParentRow";
 import { RelationsSection } from "./RelationsSection";
 import { SubtasksSection } from "./SubtasksSection";
 import { RequesterSection } from "./RequesterSection";
+import { DeleteTaskDialog, type DeleteTaskState } from "./DeleteTaskDialog";
 import { discardDraft } from "@/lib/descriptionDraft";
 import { loadItemDetail, useItemDescription } from "./useItemDescription";
 import { useItemPatch } from "./useItemPatch";
@@ -94,7 +95,7 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
   );
   const [closing, setClosing] = useState(false);
   // "Hapus task": the item being confirmed, then deleted (optimistic: it leaves the board at once).
-  const [deleting, setDeleting] = useState<{ item: Item; busy: boolean; error: string | null } | null>(null);
+  const [deleting, setDeleting] = useState<DeleteTaskState | null>(null);
   // "Arsipkan": the task leaves the board at once and the panel closes; no lookup of it meanwhile.
   const [archiving, setArchiving] = useState(false);
   if (itemKey !== shownKey && !dirty) setShownKey(itemKey);
@@ -267,26 +268,7 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
       </Dialog>
       )}
       {/* --- end T31 */}
-      <Dialog
-        open={deleting !== null}
-        onOpenChange={(open) => !open && !deleting?.busy && setDeleting(null)}
-        title={deleting ? `Hapus ${deleting.item.key}?` : "Hapus task?"}
-        description="Task akan hilang dari papan untuk semua orang."
-      >
-        {deleting?.error && (
-          <p role="alert" className="mt-3 rounded-control bg-danger-bg px-3 py-2 text-sm font-semibold text-danger">
-            {deleting.error}
-          </p>
-        )}
-        <div className="mt-4 flex flex-wrap justify-end gap-2">
-          <Button variant="secondary" disabled={deleting?.busy} onClick={() => setDeleting(null)}>
-            Batal
-          </Button>
-          <Button variant="danger" loading={deleting?.busy} onClick={() => void confirmDelete()}>
-            Hapus
-          </Button>
-        </div>
-      </Dialog>
+      <DeleteTaskDialog state={deleting} onCancel={() => setDeleting(null)} onConfirm={() => void confirmDelete()} />
       <Dialog open={closing || switching} onOpenChange={(open) => !open && keepEditing()} title={discardTitle(dirtyKinds)} description={discardText(dirtyKinds)}>
         <div className="mt-4 flex flex-wrap justify-end gap-2">
           <Button variant="secondary" onClick={keepEditing}>
