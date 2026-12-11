@@ -207,7 +207,9 @@ test("an archived task link opens the panel from lookup", async ({ a, project })
   await terkait.filter({ hasText: lama.key }).getByRole("link", { name: "Format laporan lama" }).click();
   expect((await lookedUp).status()).toBe(200);
   await expect(a).toHaveURL(new RegExp(`item=${lama.key}$`));
-  await expect(panel(a).getByRole("textbox", { name: "Judul" })).toHaveValue("Format laporan lama");
+  // Read-only (T30): the title is text, under the archived banner.
+  await expect(panel(a).locator("[data-panel-title]")).toHaveText("Format laporan lama");
+  await expect(panel(a).locator("[data-archived-banner]")).toBeVisible();
   // No new relations from an archived task.
   await expect(groupRows(a, "Terkait").first()).toContainText(laporan.key);
   await expect(relSection(a).getByRole("button", { name: "Tambah relasi" })).toHaveCount(0);
@@ -221,7 +223,8 @@ test("an archived task link opens the panel from lookup", async ({ a, project })
   const again = a.waitForResponse((r) => r.url().includes(`/api/items/lookup?key=${laporan.key}`));
   await archive(a.request, project, laporan);
   expect((await again).status()).toBe(200);
-  await expect(panel(a).getByRole("textbox", { name: "Judul" })).toHaveValue("Laporan harian");
+  await expect(panel(a).locator("[data-panel-title]")).toHaveText("Laporan harian");
+  await expect(panel(a).getByRole("textbox", { name: "Judul" })).toHaveCount(0);
   await expect(relSection(a).getByRole("button", { name: "Tambah relasi" })).toHaveCount(0);
   await expect(a.locator(`[data-item-id="${laporan.id}"]`)).toHaveCount(0);
 });
