@@ -4,6 +4,7 @@
 import { formatDueDate, PRIORITY_LABEL, TYPE_LABEL } from "./board";
 import { compareInstant } from "./instant";
 import type { Activity, Label, Member, Status } from "./types";
+import { formatWeekdayDayMonth } from "./wib";
 
 export interface ActivityCtx {
   members: Member[];
@@ -128,6 +129,24 @@ export function activityText(row: Activity, ctx: ActivityCtx): string {
       const reason = str(d.reason);
       return `${who} menutup tanpa konfirmasi pemohon${reason ? `: ${reason}` : ""}`;
     }
+    // --- T31: the intake actions (spec §5.5)
+    case "intake_accepted":
+      return `${who} menerima permintaan ini ke papan`;
+    case "intake_declined": {
+      const reason = str(d.reason);
+      return `${who} menolak permintaan ini${reason ? `: ${reason}` : ""}`;
+    }
+    case "intake_duplicate": {
+      const of = str(asData(d.item).key);
+      return of ? `${who} menandai permintaan ini sebagai duplikat dari ${of}` : `${who} menandai permintaan ini sebagai duplikat`;
+    }
+    case "intake_snoozed": {
+      const until = str(d.until);
+      return /^\d{4}-\d{2}-\d{2}$/.test(until) ? `${who} menunda permintaan ini sampai ${formatWeekdayDayMonth(until)}` : `${who} menunda permintaan ini`;
+    }
+    case "intake_reopened":
+      return `${who} membuka lagi permintaan ini`;
+    // --- end T31
     case "email_failed":
       return `${who}: email ke ${str(d.to)} gagal terkirim`;
     default:

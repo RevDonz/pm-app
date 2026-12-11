@@ -102,6 +102,19 @@ describe("activityText", () => {
     }
   });
 
+  // --- T31: the intake actions (spec §5.5)
+  it("intake: accepted, declined (with its reason), duplicate, snoozed, reopened (also by the system)", () => {
+    expect(activityText(row("intake_accepted"), ctx)).toBe("Andi menerima permintaan ini ke papan");
+    expect(activityText(row("intake_declined"), ctx)).toBe("Andi menolak permintaan ini");
+    expect(activityText(row("intake_declined", { reason: "Sudah ada" }), ctx)).toBe("Andi menolak permintaan ini: Sudah ada");
+    expect(activityText(row("intake_duplicate", { item: { id: "x", key: "BIL-9" } }), ctx)).toBe("Andi menandai permintaan ini sebagai duplikat dari BIL-9");
+    expect(activityText(row("intake_duplicate", null), ctx)).toBe("Andi menandai permintaan ini sebagai duplikat");
+    expect(activityText(row("intake_snoozed", { until: "2026-12-22" }), ctx)).toBe("Andi menunda permintaan ini sampai Sel, 22 Des");
+    expect(activityText(row("intake_snoozed", null), ctx)).toBe("Andi menunda permintaan ini");
+    expect(activityText(row("intake_reopened", null, sys), ctx)).toBe("Sistem membuka lagi permintaan ini");
+  });
+  // --- end T31
+
   it("names the actor from the snapshot when the stored label is missing, else 'Sistem'", () => {
     expect(activityText(row("created", null, { actor_label: null }), ctx)).toBe("Andi membuat task ini");
     expect(activityText(row("created", null, { actor_user_id: null, actor_label: null }), ctx)).toBe("Sistem membuat task ini");
