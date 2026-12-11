@@ -667,7 +667,7 @@ test("a long open column renders its first 15 cards; a quick add at its end is r
   expect((await created).status()).toBe(201);
   await expect(col.getByRole("img", { name: "21 task" })).toBeVisible();
   await expect(cardIn(page, "To Do", "Paling baru")).toBeAttached();
-  await expect(cardIn(page, "To Do", "Antre 16")).toBeAttached(); // the cards in between came with it
+  await expect(cardIn(page, "To Do", "Antre 16")).toHaveCount(0); // only the new card is added, not the ones before it
 });
 
 test("a card dragged into an open column of more than 15 lands where it was dropped and is rendered there", async ({ page }) => {
@@ -683,17 +683,18 @@ test("a card dragged into an open column of more than 15 lands where it was drop
   await live(page);
 
   const moved = page.waitForResponse((r) => /\/api\/items\/[^/]+\/move$/.test(r.url()) && r.request().method() === "POST");
-  await dragCard(page, cardIn(page, "In Progress", "Pindahan"), cardIn(page, "To Do", "Antre 10"));
+  // A card in view (the column scrolls inside; one scrolled out of it is not a target).
+  await dragCard(page, cardIn(page, "In Progress", "Pindahan"), cardIn(page, "To Do", "Antre 03"));
   expect((await moved).status()).toBe(200);
   await expect(cardIn(page, "To Do", "Pindahan")).toBeVisible();
 
-  // The server's order and the rendered order agree: the card sits next to "Antre 10", where it was dropped.
+  // The server's order and the rendered order agree: the card sits next to "Antre 03", where it was dropped.
   const items = (await snapshot(page.request, id)).items
     .filter((i) => i.status_id === todo)
     .sort((a, b) => (a.sort_key < b.sort_key ? -1 : a.sort_key > b.sort_key ? 1 : a.id < b.id ? -1 : 1));
   const order = items.map((i) => i.title);
   const at = order.indexOf("Pindahan");
-  expect([order[at - 1], order[at + 1]]).toContain("Antre 10");
+  expect([order[at - 1], order[at + 1]]).toContain("Antre 03");
   expect(at).toBeLessThan(15);
   const shown = await col.locator("[data-item-id]").evaluateAll((els) => els.map((e) => e.getAttribute("data-item-id")));
   expect(shown).toEqual(items.slice(0, shown.length).map((i) => i.id));
