@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { burndownGeometry, formatAmount, niceMax, sparseLabelStep, summaryText, todayIndex, tooltipText, type Burndown, type Day } from "./burndownGeometry";
+import { archivedInCycleText, burndownGeometry, formatAmount, idealNote, niceMax, sparseLabelStep, summaryText, todayIndex, tooltipText, type Burndown, type Day } from "./burndownGeometry";
 
 const day = (date: string, scope: number | null, remaining: number | null, ideal: number): Day => ({ date, scope, remaining, ideal });
 
@@ -81,4 +81,21 @@ test("todayIndex, tooltipText and formatAmount", () => {
   expect(tooltipText(days[2], "count")).toBe("Rab 16 Des · ideal 0 task");
   expect(formatAmount(12.857)).toBe("12,9");
   expect(formatAmount(4)).toBe("4");
+});
+
+test("idealNote: only when the first day's scope is 0 and a later day has scope (tasks joined after day 1, spec §5.7 ruling)", () => {
+  const b = (days: Day[]): Burndown => ({ metric: "count", days, current: { scope: 0, remaining: 0, done: 0 } });
+  expect(idealNote(b([day("2026-12-07", 0, 0, 0), day("2026-12-08", 5, 5, 0), day("2026-12-09", null, null, 0)]))).toBe(
+    "Garis ideal dihitung dari task yang ada di akhir hari pertama.",
+  );
+  expect(idealNote(b([day("2026-12-07", 4, 4, 4), day("2026-12-08", 6, 6, 0)]))).toBeNull();
+  expect(idealNote(b([day("2026-12-07", 0, 0, 0), day("2026-12-08", 0, 0, 0)]))).toBeNull();
+  expect(idealNote(b([]))).toBeNull();
+});
+
+test("archivedInCycleText: the tasks the burndown counts that the list cannot show (archived, spec §5.7)", () => {
+  expect(archivedInCycleText(144, 122)).toBe("22 task lain di siklus ini sudah diarsipkan. Task arsip tetap dihitung di burndown.");
+  expect(archivedInCycleText(122, 122)).toBeNull();
+  // The list may run ahead of the burndown answer (a task just added): no note, never a negative number.
+  expect(archivedInCycleText(3, 4)).toBeNull();
 });

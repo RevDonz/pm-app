@@ -134,3 +134,23 @@ export function tooltipText(d: Day, metric: string): string {
 
 /** "15 Des": the x labels and the table's dates. */
 export const axisDate = (date: string) => formatDayMonth(date);
+
+/**
+ * The note under the chart when every task joined after the first day: the ideal line starts from the scope at
+ * the END of day 1 (spec §5.7 ruling), so it lies flat at 0. The line itself stays as the ruling defines it.
+ */
+export function idealNote(b: Burndown): string | null {
+  const first = b.days[0]?.scope ?? null;
+  if (first !== 0 || !b.days.some((d) => (d.scope ?? 0) > 0)) return null;
+  return "Garis ideal dihitung dari task yang ada di akhir hari pertama.";
+}
+
+/**
+ * The cycle's task list shows the tasks on the board; the burndown also counts the archived ones (spec §5.7:
+ * "Item arsip … tetap dihitung di siklusnya"). `scope` is the burndown's current count (metric count), `listed`
+ * the list's length. A list that runs ahead of the answer (a task just added) gets no note.
+ */
+export function archivedInCycleText(scope: number, listed: number): string | null {
+  const n = scope - listed;
+  return n > 0 ? `${n} task lain di siklus ini sudah diarsipkan. Task arsip tetap dihitung di burndown.` : null;
+}
