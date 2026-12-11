@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import type { Bug, Item } from "@/lib/types";
 import { cn } from "@/components/ui/cn";
 import type { FieldName } from "./useItemPatch";
@@ -29,10 +29,46 @@ export interface BugFieldsProps {
   save: (field: FieldName, body: Record<string, unknown>, optimistic: Partial<Item>) => Promise<boolean>;
   error?: string;
   disabled: boolean;
+  /** A read-only task: the four values as text (spec §5.3). */
+  readOnly?: boolean;
+}
+
+const label = (pairs: readonly (readonly [string, string])[], v: string | null) => pairs.find(([k]) => k === v)?.[1] ?? null;
+
+/** Bug-only fields; as text on a read-only task. */
+export function BugFields(props: BugFieldsProps) {
+  return props.readOnly ? <BugText item={props.item} /> : <EditableBugFields {...props} />;
+}
+
+function BugText({ item }: { item: Item }) {
+  const bug = item.bug ?? EMPTY;
+  const none = <span className="text-muted">Belum diisi</span>;
+  const rows: [string, ReactNode][] = [
+    ["Tingkat keparahan", label(SEVERITIES, bug.severity) ?? none],
+    ["Environment", label(ENVIRONMENTS, bug.environment) ?? none],
+    ["Versi aplikasi", bug.app_version || none],
+  ];
+  return (
+    <section aria-label="Detail bug" className="flex flex-col gap-3 rounded-card border border-border p-3">
+      <h3 className="px-1 text-sm font-semibold text-text">🐞 Detail bug</h3>
+      <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {rows.map(([k, v]) => (
+          <div key={k} className="flex min-w-0 flex-col gap-1">
+            <dt className="text-sm font-semibold text-text">{k}</dt>
+            <dd className="break-words text-base text-text">{v}</dd>
+          </div>
+        ))}
+        <div className="flex min-w-0 flex-col gap-1 sm:col-span-2">
+          <dt className="text-sm font-semibold text-text">Langkah mereproduksi</dt>
+          <dd className="whitespace-pre-wrap break-words text-base text-text">{bug.steps || none}</dd>
+        </div>
+      </dl>
+    </section>
+  );
 }
 
 /** Bug-only fields. They save as one `bug` object: the server replaces all four. */
-export function BugFields({ item, save, error, disabled }: BugFieldsProps) {
+function EditableBugFields({ item, save, error, disabled }: BugFieldsProps) {
   const ids = [useId(), useId(), useId(), useId()];
   const bug = item.bug ?? EMPTY;
   const [version, setVersion] = useState<string | null>(null);

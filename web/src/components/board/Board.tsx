@@ -31,6 +31,7 @@ import { useNow } from "@/lib/useNow";
 import { cn } from "@/components/ui/cn";
 import { CardPreview } from "./Card";
 import { EmptyProject } from "./EmptyProject";
+import { ArchiveColumnDialog } from "./ArchiveColumnDialog";
 import { Column } from "./Column";
 import { useNewTaskHotkey } from "./QuickAdd";
 import { useColumnPages } from "./useColumnPages";
@@ -66,6 +67,12 @@ export interface BoardProps {
   meta?: ReadonlyMap<string, CardMeta>;
   /** Changes with the filter: every column goes back to its first page (the work a filter change does stays bounded). */
   filterKey?: string;
+  /**
+   * Every task of the project (the store, unfiltered): with it, Selesai/Dibatalkan columns that hold tasks offer
+   * "Arsipkan semua di kolom ini…" (the api archives the whole status, whatever the filter shows). Absent: not offered
+   * (a 1.1 api, an archived project).
+   */
+  archiveFrom?: Map<string, Item>;
 }
 
 const SCREEN_READER_INSTRUCTIONS: ScreenReaderInstructions = {
@@ -145,6 +152,7 @@ export function Board({
   createdNotice,
   meta,
   filterKey = "",
+  archiveFrom,
 }: BoardProps) {
   const now = useNow();
   const narrow = useMediaQuery("(max-width: 767px)");
@@ -388,6 +396,16 @@ export function Board({
     if (focus) tabs.current.get(next.id)?.focus();
   }
 
+  // "Arsipkan semua di kolom ini…": tasks per status over the whole project (not the filtered view).
+  const totals = useMemo(() => {
+    const m = new Map<string, number>();
+    if (archiveFrom) for (const it of archiveFrom.values()) m.set(it.status_id, (m.get(it.status_id) ?? 0) + 1);
+    return m;
+  }, [archiveFrom]);
+  const [archivingColumn, setArchivingColumn] = useState<Status | null>(null);
+  const archiveAll = useCallback((s: Status) => setArchivingColumn(s), []);
+  const offerArchive = !!archiveFrom && !readOnly;
+
   const renderColumn = (s: Status, mobile: boolean) => {
     const collapsible = s.category === "cancelled" && !mobile;
     const view = shownByStatus.get(s.id);
@@ -420,6 +438,7 @@ export function Board({
         fullWidth={mobile}
         notice={createdNotice?.statusId === s.id ? createdNotice.node : undefined}
         meta={meta}
+        onArchiveAll={offerArchive && (totals.get(s.id) ?? 0) > 0 ? archiveAll : undefined}
       />
     );
   };
@@ -530,6 +549,14 @@ export function Board({
             {edges.left && <div aria-hidden className="pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-bg to-transparent" />}
             {edges.right && <div aria-hidden className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-bg to-transparent" />}
           </div>
+        )}
+        {offerArchive && (
+          <ArchiveColumnDialog
+            projectId={project.id}
+            status={archivingColumn}
+            count={archivingColumn ? (totals.get(archivingColumn.id) ?? 0) : 0}
+            onClose={() => setArchivingColumn(null)}
+          />
         )}
         <DragOverlay dropAnimation={null}>
           {activeItem && activeCategory ? <CardPreview item={activeItem} category={activeCategory} members={memberMap} now={now} meta={meta?.get(activeItem.id)} /> : null}

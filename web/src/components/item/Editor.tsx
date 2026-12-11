@@ -16,6 +16,7 @@ import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, ItemFull, Json, Member } from "@/lib/types";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
+import { RichText } from "./RichText";
 import type { ItemDescription } from "./useItemDescription";
 import { PATCH_TIMEOUT_MS } from "./useItemPatch";
 
@@ -159,6 +160,8 @@ export interface DescriptionEditorProps {
   disabled?: boolean;
   /** Reports unsaved edits, so the panel can guard every way of closing. */
   onDirtyChange?: (dirty: boolean) => void;
+  /** A read-only task (archived, or of an archived project): the doc as text, no editor (spec §5.3). */
+  readOnly?: boolean;
 }
 
 /** Unsaved edits reach sessionStorage this long after the last keystroke (and at once on pagehide/unmount). */
@@ -173,14 +176,18 @@ const FRAME = "rounded-control border border-border-strong bg-surface px-3 py-2"
  * SKELETON_DELAY_MS, so a fast load never flashes), an error with "Coba lagi",
  * or the editor once the doc is there.
  */
-export function DescriptionEditor({ item, userId, description, members, sync, remoteName, disabled = false, onDirtyChange }: DescriptionEditorProps) {
+export function DescriptionEditor({ item, userId, description, members, sync, remoteName, disabled = false, onDirtyChange, readOnly = false }: DescriptionEditorProps) {
   const titleId = useId();
   return (
     <section aria-labelledby={titleId} className="flex flex-col gap-2">
       <h3 id={titleId} className="text-sm font-semibold text-text">
         Deskripsi
       </h3>
-      {description.state === "ready" ? (
+      {description.state === "ready" && readOnly ? (
+        <div data-description-text className="text-base text-text">
+          {description.doc ? <RichText doc={description.doc} /> : <p className="text-sm text-muted">Belum ada deskripsi.</p>}
+        </div>
+      ) : description.state === "ready" ? (
         <>
           <LoadedEditor
             item={item}

@@ -6,11 +6,13 @@ import { ApiError } from "@/lib/api";
 import { retryNow } from "@/lib/sync/socket";
 import { RECOVERED_TEXT, SYS_TEXT } from "@/lib/sysbar";
 import { commentsOf } from "@/lib/comments";
+import { announceArchived, archiveBlockReason, archiveItem } from "@/lib/archive";
 import { deleteItem } from "@/lib/deleteItem";
 import { presenceText } from "@/lib/itemFields";
 import { sortedStatuses } from "@/lib/board";
 import { NOT_FOUND, useItemLookup } from "@/lib/lookup";
-import { itemReadOnly, relationsWritable } from "@/lib/readOnly";
+import { inIntake, itemReadOnly, relationsWritable } from "@/lib/readOnly";
+import { showSnackbar } from "@/lib/snackbar";
 import { childrenOf, isBlocked } from "@/lib/subtasks";
 import type { SyncEvent } from "@/lib/sync/ProjectSync";
 import type { useProject } from "@/lib/sync/useProject";
@@ -24,6 +26,7 @@ import { BlockedChip } from "@/components/board/MetaChips";
 import { useCreateItem } from "@/components/board/useCreateItem";
 import { RouteProjectContext } from "@/components/project/routeProject";
 import { Activity } from "./Activity";
+import { ArchivedBanner } from "./ArchivedBanner";
 import { AttachmentsSection, AttachNotice } from "./AttachmentsSection";
 import { BugFields } from "./BugFields";
 import { Comments } from "./Comments";
@@ -80,6 +83,8 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
   const [closing, setClosing] = useState(false);
   // "Hapus task": the item being confirmed, then deleted (optimistic: it leaves the board at once).
   const [deleting, setDeleting] = useState<{ item: Item; busy: boolean; error: string | null } | null>(null);
+  // "Arsipkan": the task leaves the board at once and the panel closes; no lookup of it meanwhile.
+  const [archiving, setArchiving] = useState(false);
   if (itemKey !== shownKey && !dirty) setShownKey(itemKey);
   const switching = itemKey !== shownKey && dirty;
 
@@ -92,7 +97,7 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
   // Not in the store (archived, a declined request, a key typed into the URL): the lookup cache, never the store,
   // asked afresh each time (a task that just left the board must not show an older cached copy).
   // Not while deleting: the optimistic delete takes it off the board before the server has.
-  const lookup = useItemLookup(storeItem || deleting ? null : shownKey, { fresh: true });
+  const lookup = useItemLookup(storeItem || deleting || archiving ? null : shownKey, { fresh: true });
   const projectId = project.project?.id;
   const lookedUp = lookup.status === "found" && (!projectId || lookup.data.project.id === projectId) ? lookup.data.item : undefined;
   // Once found, a copy the store holds live (it came back meanwhile) wins over the lookup's.
@@ -106,6 +111,7 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
   // The panel is driven by the URL, so Radix has no trigger to give focus back to: remember the opener.
   const [opener] = useState(() => (typeof document === "undefined" ? null : document.activeElement));
   const itemId = item?.id;
+  const statusId = item?.status_id;
 
   const user = useUser();
   const requestClose = () => (dirty ? setClosing(true) : onClose());
@@ -135,6 +141,18 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
     }
   };
 
+  const archive = async (it: Item) => {
+    if (archiving) return;
+    setArchiving(true);
+    // Optimistic: the card is gone from the board before the panel closes (lib/archive).
+    const done = archiveItem(project.sync, it.id);
+    setDirtyKinds(NO_DIRTY);
+    onClose();
+    const res = await done;
+    if (res.ok) announceArchived(it);
+    else showSnackbar({ text: res.message, statusId: it.status_id });
+  };
+
   return (
     <>
       <Dialog
@@ -154,7 +172,9 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
         onCloseAutoFocus={(e) => {
           e.preventDefault();
           const card = itemId ? document.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(itemId)}"] a`) : null;
-          const target = opener instanceof HTMLElement && opener.isConnected && opener !== document.body ? opener : card;
+          // The card left the board (archived, deleted): its column's heading instead.
+          const heading = statusId ? document.querySelector<HTMLElement>(`[data-column-heading="${CSS.escape(statusId)}"]`) : null;
+          const target = opener instanceof HTMLElement && opener.isConnected && opener !== document.body ? opener : (card ?? heading);
           target?.focus();
         }}
         onEscapeKeyDown={(e) => {
@@ -170,10 +190,11 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
             project={project}
             onDirtyChange={setKindDirty}
             onDelete={() => setDeleting({ item, busy: false, error: null })}
+            onArchive={() => void archive(item)}
             hrefFor={hrefFor}
             onOpen={onOpen}
           />
-        ) : deleting?.busy ? (
+        ) : archiving ? null : deleting?.busy ? (
           <p role="status" className="mt-16 text-center text-lg font-semibold">
             Menghapus {deleting.item.key}…
           </p>
@@ -319,6 +340,7 @@ function PanelBody({
   project,
   onDirtyChange,
   onDelete,
+  onArchive,
   hrefFor,
   onOpen,
 }: {
@@ -326,6 +348,7 @@ function PanelBody({
   project: ProjectState;
   onDirtyChange: (kind: DirtyKind, dirty: boolean) => void;
   onDelete: () => void;
+  onArchive: () => void;
   hrefFor?: (item: Item) => string;
   onOpen?: (item: Item) => void;
 }) {
@@ -367,7 +390,11 @@ function PanelBody({
   }, [presence, members, item.id, me.id]);
   const presenceLine = presenceText(others);
 
-  const current = useCallback(() => sync.getState().items.get(item.id), [sync, item.id]);
+  // The live copy (board or intake request); a task opened through the lookup (archived) has none and is read-only.
+  const current = useCallback(() => {
+    const st = sync.getState();
+    return st.items.get(item.id) ?? st.intake.get(item.id);
+  }, [sync, item.id]);
   const activity = project.activity.get(item.id) ?? NO_ACTIVITY;
   const comments = useMemo(() => commentsOf(project.comments, item.id), [project.comments, item.id]);
   const onDescriptionDirty = useCallback((d: boolean) => onDirtyChange("description", d), [onDirtyChange]);
@@ -375,8 +402,8 @@ function PanelBody({
   const onCommentDirty = useCallback((d: boolean) => onDirtyChange("comment", d), [onDirtyChange]);
   const ctx = useMemo(() => ({ members, statuses, labels }), [members, statuses, labels]);
 
-  // An archived project (live, from the route) or an archived task (lib/readOnly, the palette's rule): the Fase 2
-  // controls added here offer no writes. T30 makes the rest of the panel read-only with the same rule.
+  // An archived project (live, from the route) or an archived task (lib/readOnly, the palette's rule): the whole
+  // panel is read-only (fields as text; only Unduh, Salin tautan and Pulihkan act).
   const route = useContext(RouteProjectContext);
   const projectArchived = route ? route.archived : !!project.project?.archived_at;
   const readOnly = itemReadOnly(item, projectArchived);
@@ -423,6 +450,27 @@ function PanelBody({
     });
   }, []);
 
+  // Arsipkan (spec §5.3): offered on a writable task that is not an intake request; disabled with the reason.
+  const archiveOffer = useMemo(() => {
+    if (!fase2 || readOnly || inIntake(item)) return undefined;
+    const cats = new Map(statuses.map((st) => [st.id, st.category]));
+    return { reason: archiveBlockReason(item, cats.get(item.status_id), project.items.values(), (id) => cats.get(id)), onArchive };
+  }, [fase2, readOnly, item, statuses, project.items, onArchive]);
+  const [copied, setCopied] = useState<string | null>(null);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(null), 4_000);
+    return () => clearTimeout(t);
+  }, [copied]);
+  const copyLink = () => {
+    const url = `${window.location.origin}/p/${encodeURIComponent(projectRef.key)}?item=${encodeURIComponent(item.key)}`;
+    if (!navigator.clipboard) return setCopied("Gagal menyalin tautan.");
+    navigator.clipboard.writeText(url).then(
+      () => setCopied("Tautan task disalin."),
+      () => setCopied("Gagal menyalin tautan."),
+    );
+  };
+
   const commentsUnavailable = seed.seeded ? null : sysMsg === "offline" ? OFFLINE_COMMENTS : seed.failed ? FAILED_COMMENTS : null;
 
   return (
@@ -443,6 +491,7 @@ function PanelBody({
         </div>
       )}
       <header className="flex flex-col gap-2">
+        {readOnly && <ArchivedBanner itemId={item.id} archivedAt={item.archived_at} projectArchived={projectArchived} />}
         {/* Phones: only this row keeps clear of the sheet's close button (absolute, top right); the title gets the full width. */}
         <div className="flex flex-wrap items-center gap-2 text-sm text-muted max-md:pr-11">
           <h2 tabIndex={-1} data-panel-heading className="font-semibold outline-none">
@@ -454,12 +503,14 @@ function PanelBody({
             <ItemActionsMenu
               itemKey={item.key}
               disabled={resyncing}
-              onDelete={onDelete}
+              onDelete={readOnly ? undefined : onDelete}
               onMakeSubtask={fase2 && !readOnly ? () => setMakingSubtask(true) : undefined}
+              onCopyLink={copyLink}
+              archive={archiveOffer}
             />
           </div>
         </div>
-        <TitleField item={item} save={patch.save} error={patch.errors.title} disabled={resyncing} />
+        <TitleField item={item} save={patch.save} error={patch.errors.title} disabled={resyncing} readOnly={readOnly} />
         {fase2 && item.parent_id && (
           <ParentRow
             item={item}
@@ -470,7 +521,13 @@ function PanelBody({
             save={patch.save}
             error={patch.errors.parent}
             disabled={locked}
+            readOnly={readOnly}
           />
+        )}
+        {copied && (
+          <p role="status" className="text-sm font-semibold text-muted">
+            {copied}
+          </p>
         )}
         {presenceLine && (
           <p role="status" className="text-sm text-muted">
@@ -495,9 +552,20 @@ function PanelBody({
         disabled={resyncing}
         fase2={fase2}
         locked={readOnly}
+        readOnly={readOnly}
       />
-      {item.type === "bug" && <BugFields item={item} save={patch.save} error={patch.errors.bug} disabled={resyncing} />}
-      <DescriptionEditor item={item} userId={me.id} description={description} members={members} sync={sync} remoteName={remoteName} disabled={resyncing} onDirtyChange={onDescriptionDirty} />
+      {item.type === "bug" && <BugFields item={item} save={patch.save} error={patch.errors.bug} disabled={resyncing} readOnly={readOnly} />}
+      <DescriptionEditor
+        item={item}
+        userId={me.id}
+        description={description}
+        members={members}
+        sync={sync}
+        remoteName={remoteName}
+        disabled={resyncing}
+        onDirtyChange={onDescriptionDirty}
+        readOnly={readOnly}
+      />
 
       {fase2 && !item.parent_id && (
         <SubtasksSection
@@ -566,6 +634,7 @@ function PanelBody({
           disabled={resyncing}
           onDirtyChange={onRequesterDirty}
           bare
+          readOnly={readOnly}
         />
       </PanelSection>
 
@@ -580,6 +649,7 @@ function PanelBody({
           disabled={resyncing}
           onDirtyChange={onCommentDirty}
           bare
+          readOnly={readOnly}
         />
       </PanelSection>
 

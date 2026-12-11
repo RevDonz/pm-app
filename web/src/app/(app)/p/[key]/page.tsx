@@ -392,6 +392,7 @@ function ProjectScreen() {
               createdNotice={createdNotice}
               meta={meta}
               filterKey={filterKey}
+              archiveFrom={state.fase2 ? state.items : undefined}
             />
           )}
         </div>

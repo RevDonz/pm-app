@@ -28,10 +28,15 @@ export interface RequesterSectionProps {
   onDirtyChange?: (dirty: boolean) => void;
   /** Inside a PanelSection: no own heading or top rule. */
   bare?: boolean;
+  /**
+   * A read-only task: name and email as text. "Kirim ulang" stays (the api
+   * allows a resend on an archived task and in an archived project, F21b/F32b).
+   */
+  readOnly?: boolean;
 }
 
 /** Who asked for this task, how their confirmation stands and whether the last email reached them. */
-export function RequesterSection({ item, sync, save, error, clearError, disabled, onDirtyChange, bare = false }: RequesterSectionProps) {
+export function RequesterSection({ item, sync, save, error, clearError, disabled, onDirtyChange, bare = false, readOnly = false }: RequesterSectionProps) {
   const id = useId();
   const now = useNow(60_000);
   const r = item.requester;
@@ -119,34 +124,50 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
           Pemohon
         </h3>
       )}
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Input
-          label="Nama pemohon"
-          value={nameDraft ?? r?.name ?? ""}
-          disabled={disabled}
-          autoComplete="off"
-          error={local.name}
-          onChange={(e) => setNameDraft(e.target.value)}
-          onBlur={() => void commitName()}
-          onKeyDown={enter(() => void commitName())}
-        />
-        <Input
-          label="Email pemohon"
-          type="email"
-          inputMode="email"
-          autoComplete="off"
-          value={emailDraft ?? r?.email ?? ""}
-          disabled={disabled}
-          error={emailError}
-          onChange={(e) => {
-            setEmailDraft(e.target.value);
-            setLocal((l) => ({ ...l, email: undefined }));
-            clearError("requester");
-          }}
-          onBlur={() => void commitEmail()}
-          onKeyDown={enter(() => void commitEmail())}
-        />
-      </div>
+      {readOnly ? (
+        <dl className="grid gap-3 sm:grid-cols-2">
+          {(
+            [
+              ["Nama pemohon", r?.name],
+              ["Email pemohon", r?.email],
+            ] as const
+          ).map(([k, v]) => (
+            <div key={k} className="flex min-w-0 flex-col gap-1">
+              <dt className="text-sm font-semibold text-text">{k}</dt>
+              <dd className="break-words text-base text-text">{v || <span className="text-muted">Belum ada</span>}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Input
+            label="Nama pemohon"
+            value={nameDraft ?? r?.name ?? ""}
+            disabled={disabled}
+            autoComplete="off"
+            error={local.name}
+            onChange={(e) => setNameDraft(e.target.value)}
+            onBlur={() => void commitName()}
+            onKeyDown={enter(() => void commitName())}
+          />
+          <Input
+            label="Email pemohon"
+            type="email"
+            inputMode="email"
+            autoComplete="off"
+            value={emailDraft ?? r?.email ?? ""}
+            disabled={disabled}
+            error={emailError}
+            onChange={(e) => {
+              setEmailDraft(e.target.value);
+              setLocal((l) => ({ ...l, email: undefined }));
+              clearError("requester");
+            }}
+            onBlur={() => void commitEmail()}
+            onKeyDown={enter(() => void commitEmail())}
+          />
+        </div>
+      )}
 
       {r && !r.email && <p className="text-xs text-muted">{NO_EMAIL_NOTE}</p>}
 

@@ -32,6 +32,8 @@ export interface CommentsProps {
   bare?: boolean;
   /** Whether there is an unsent draft or an edit in progress (the panel guards closing on it). */
   onDirtyChange: (dirty: boolean) => void;
+  /** A read-only task: the comments only (no composer, no Sunting/Hapus; the api answers 409 item_archived). */
+  readOnly?: boolean;
 }
 
 function authorOf(c: Comment, members: Member[]): { name: string; member: Member | null } {
@@ -42,7 +44,7 @@ function authorOf(c: Comment, members: Member[]): { name: string; member: Member
 }
 
 /** Comments of an item with the composer: oldest first, a "Kirim ke pemohon" reply option, live through comment.* events. */
-export function Comments({ item, members, sync, comments, loading, unavailable = null, disabled, bare = false, onDirtyChange }: CommentsProps) {
+export function Comments({ item, members, sync, comments, loading, unavailable = null, disabled, bare = false, onDirtyChange, readOnly = false }: CommentsProps) {
   const me = useUser();
   const id = useId();
   const now = useNow(30_000);
@@ -122,7 +124,7 @@ export function Comments({ item, members, sync, comments, loading, unavailable =
               comment={c}
               members={members}
               now={now}
-              mine={c.kind === "member" && c.author_user_id === me.id && !isTempComment(c)}
+              mine={!readOnly && c.kind === "member" && c.author_user_id === me.id && !isTempComment(c)}
               onEditing={setEditingId}
               onEdit={(body) => editComment(sync, c.id, body)}
               onDelete={() => setDeleting(c)}
@@ -138,29 +140,31 @@ export function Comments({ item, members, sync, comments, loading, unavailable =
         </p>
       )}
 
-      <div className="flex flex-col gap-2">
-        <CommentEditor members={members} label="Komentar baru" disabled={disabled} onSubmit={() => void send()} onContent={setHasText} onEditor={setEditor} />
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <Button onClick={() => void send()} disabled={!hasText || disabled}>
-            Kirim komentar
-          </Button>
-          {hasRequester && (
-            <div className="flex min-h-11 items-center gap-2 md:min-h-9">
-              <input
-                id={`${id}-to-requester`}
-                type="checkbox"
-                checked={toRequester}
-                onChange={(e) => setToRequester(e.target.checked)}
-                className="size-5 accent-[var(--accent)] md:size-4"
-              />
-              <label htmlFor={`${id}-to-requester`} className="text-sm text-text">
-                Kirim ke pemohon
-              </label>
-            </div>
-          )}
-          <span className="text-xs text-muted">Ketik @ untuk menyebut anggota · Ctrl+Enter</span>
+      {!readOnly && (
+        <div className="flex flex-col gap-2">
+          <CommentEditor members={members} label="Komentar baru" disabled={disabled} onSubmit={() => void send()} onContent={setHasText} onEditor={setEditor} />
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <Button onClick={() => void send()} disabled={!hasText || disabled}>
+              Kirim komentar
+            </Button>
+            {hasRequester && (
+              <div className="flex min-h-11 items-center gap-2 md:min-h-9">
+                <input
+                  id={`${id}-to-requester`}
+                  type="checkbox"
+                  checked={toRequester}
+                  onChange={(e) => setToRequester(e.target.checked)}
+                  className="size-5 accent-[var(--accent)] md:size-4"
+                />
+                <label htmlFor={`${id}-to-requester`} className="text-sm text-text">
+                  Kirim ke pemohon
+                </label>
+              </div>
+            )}
+            <span className="text-xs text-muted">Ketik @ untuk menyebut anggota · Ctrl+Enter</span>
+          </div>
         </div>
-      </div>
+      )}
 
       <Dialog open={!!deleting} onOpenChange={(open) => !open && setDeleting(null)} title="Hapus komentar?" description="Komentar yang dihapus tidak bisa dikembalikan.">
         <div className="mt-4 flex flex-wrap justify-end gap-2">

@@ -74,7 +74,11 @@ function render(itemKey: string) {
 async function settle() {
   for (let i = 0; i < 8; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)));
 }
-const title = () => document.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')?.value;
+/** The title: an editable textarea, or text on a read-only (archived) task. */
+const title = () =>
+  document.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')?.value ?? document.querySelector('[role="dialog"] [data-panel-title]')?.textContent;
+const banner = () => document.querySelector('[role="dialog"] [data-archived-banner]')?.textContent ?? null;
+const controls = () => document.querySelectorAll('[role="dialog"] input, [role="dialog"] select, [role="dialog"] textarea, [role="dialog"] [contenteditable="true"]').length;
 const addRelationButton = () => [...document.querySelectorAll('[role="dialog"] button')].find((b) => b.textContent === "Tambah relasi");
 const lookups = () => fetchMock.mock.calls.filter((c) => String(c[0]).startsWith("/api/items/lookup")).length;
 
@@ -93,8 +97,12 @@ test("a task archived under the open panel is asked again (a primed, older looku
   expect(sync.getState().items.has("i7")).toBe(false);
   expect(lookups()).toBe(1);
   expect(title()).toBe("Laporan harian (diarsipkan)");
-  // Read-only: no relation writes on an archived task.
+  // Read-only: no relation writes on an archived task; the banner names the WIB day (03:00Z = 10:00 WIB, 11 Des).
   expect(addRelationButton()).toBeUndefined();
+  expect(banner()).toContain("Task ini diarsipkan pada 11 Des 2026.");
+  // Every field is text: no input, select, textarea or editor anywhere in the panel (not disabled controls).
+  expect(controls()).toBe(0);
+  expect(document.querySelector('[role="dialog"] [data-readonly-fields]')).not.toBeNull();
   // The looked-up copy never entered the store.
   expect(sync.getState().items.has("i7")).toBe(false);
   expect(sync.getState().intake.has("i7")).toBe(false);
@@ -104,4 +112,5 @@ test("a task archived under the open panel is asked again (a primed, older looku
   await settle();
   expect(title()).toBe("Laporan harian v2");
   expect(addRelationButton()).toBeDefined();
+  expect(banner()).toBeNull();
 });

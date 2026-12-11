@@ -2,8 +2,10 @@
 
 import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, type SortingStrategy } from "@dnd-kit/sortable";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import * as Menu from "@radix-ui/react-dropdown-menu";
+import { Archive, ChevronDown, ChevronRight, MoreHorizontal } from "lucide-react";
 import { memo, useEffect, useRef, type ReactNode } from "react";
+import { isClosedCategory } from "@/lib/archive";
 import { canQuickAdd, categoryEmoji, columnPage, isCappedCategory } from "@/lib/board";
 import { columnDropId } from "@/lib/dnd";
 import type { CardMeta } from "@/lib/subtasks";
@@ -64,6 +66,8 @@ export interface ColumnProps {
   notice?: ReactNode;
   /** Per-card meta (Diblokir, sub-tasks, parent) by item id. */
   meta?: ReadonlyMap<string, CardMeta>;
+  /** "Arsipkan semua di kolom ini…" for a Selesai/Dibatalkan column with tasks (absent: not offered). */
+  onArchiveAll?: (status: Status) => void;
 }
 
 /** Memoised: during a drag only the columns whose drop position changes re-render (Board passes stable props). */
@@ -94,6 +98,7 @@ export const Column = memo(function Column({
   fullWidth,
   notice,
   meta,
+  onArchiveAll,
 }: ColumnProps) {
   const headingId = `col-${status.id}`;
   const { setNodeRef } = useDroppable({ id: columnDropId(status.id) });
@@ -161,21 +166,27 @@ export const Column = memo(function Column({
         fullWidth ? "w-full" : "max-h-full w-72 shrink-0",
       )}
     >
-      <h3 id={headingId} className="text-lg font-bold">
-        {onToggle ? (
-          <button
-            type="button"
-            onClick={() => onToggle(status.id)}
-            aria-expanded={!collapsed}
-            className="flex min-h-11 w-full items-center gap-2 rounded-control px-2 hover:bg-bg md:min-h-9"
-          >
-            {collapsed ? <ChevronRight aria-hidden className="size-4 text-muted" /> : <ChevronDown aria-hidden className="size-4 text-muted" />}
-            {title}
-          </button>
-        ) : (
-          <span className="flex min-h-9 items-center gap-2 px-2">{title}</span>
+      <div className="flex items-center gap-1">
+        {/* data-column-heading: where focus goes back to once a task of this column is archived (lib/snackbar). */}
+        <h3 id={headingId} tabIndex={-1} data-column-heading={status.id} className="min-w-0 flex-1 rounded-control text-lg font-bold">
+          {onToggle ? (
+            <button
+              type="button"
+              onClick={() => onToggle(status.id)}
+              aria-expanded={!collapsed}
+              className="flex min-h-11 w-full items-center gap-2 rounded-control px-2 hover:bg-bg md:min-h-9"
+            >
+              {collapsed ? <ChevronRight aria-hidden className="size-4 text-muted" /> : <ChevronDown aria-hidden className="size-4 text-muted" />}
+              {title}
+            </button>
+          ) : (
+            <span className="flex min-h-9 items-center gap-2 px-2">{title}</span>
+          )}
+        </h3>
+        {onArchiveAll && isClosedCategory(status.category) && (
+          <ColumnMenu status={status} onArchiveAll={onArchiveAll} />
         )}
-      </h3>
+      </div>
       {!collapsed && (
         <>
           {!readOnly && canQuickAdd(status.category) && (
@@ -222,3 +233,28 @@ export const Column = memo(function Column({
     </section>
   );
 });
+
+/** The ⋯ menu of a Selesai/Dibatalkan column: "Arsipkan semua di kolom ini…" (spec §5.3). */
+function ColumnMenu({ status, onArchiveAll }: { status: Status; onArchiveAll: (status: Status) => void }) {
+  return (
+    <Menu.Root modal={false}>
+      <Menu.Trigger
+        aria-label={`Aksi kolom ${status.name}`}
+        className="inline-flex size-11 shrink-0 items-center justify-center rounded-control text-muted transition-colors duration-150 ease-out hover:bg-bg hover:text-text data-[state=open]:bg-bg data-[state=open]:text-text md:size-9"
+      >
+        <MoreHorizontal aria-hidden className="size-4" />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Content align="end" sideOffset={4} className="z-[60] min-w-56 rounded-card border border-border bg-surface p-1 shadow-card">
+          <Menu.Item
+            onSelect={() => onArchiveAll(status)}
+            className="flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-3 text-sm font-semibold text-text outline-none data-[highlighted]:bg-bg md:min-h-9"
+          >
+            <Archive aria-hidden className="size-4 text-muted" />
+            Arsipkan semua di kolom ini…
+          </Menu.Item>
+        </Menu.Content>
+      </Menu.Portal>
+    </Menu.Root>
+  );
+}

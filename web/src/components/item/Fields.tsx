@@ -22,8 +22,13 @@ export interface FieldsProps {
   disabled: boolean;
   /** The api speaks protocol 3: show start date and estimate (hidden against a 1.1 api). */
   fase2?: boolean;
-  /** An archived project: the Fase 2 fields cannot be changed (T30 extends this to the whole panel). */
+  /** An archived project: the Fase 2 fields cannot be changed. */
   locked?: boolean;
+  /**
+   * A read-only task (lib/readOnly itemReadOnly: archived, or of an archived
+   * project): every field is shown as text, not as a disabled control (spec §5.3).
+   */
+  readOnly?: boolean;
 }
 
 /** invalid_dates (spec §5.2), also checked here before anything is sent. */
@@ -83,7 +88,18 @@ function useAutoHeight(ref: RefObject<HTMLTextAreaElement | null>, value: string
 }
 
 /** Inline title: commit on blur or Enter, Esc puts the saved title back. */
-export function TitleField({ item, save, error, disabled }: Pick<FieldsProps, "item" | "save" | "disabled"> & { error?: string }) {
+export function TitleField({ item, save, error, disabled, readOnly = false }: Pick<FieldsProps, "item" | "save" | "disabled" | "readOnly"> & { error?: string }) {
+  if (readOnly) {
+    return (
+      <p data-panel-title className="break-words text-2xl font-bold text-text">
+        {item.title}
+      </p>
+    );
+  }
+  return <EditableTitle item={item} save={save} error={error} disabled={disabled} />;
+}
+
+function EditableTitle({ item, save, error, disabled }: Pick<FieldsProps, "item" | "save" | "disabled"> & { error?: string }) {
   const id = useId();
   const [draft, setDraft] = useState<string | null>(null);
   const [invalid, setInvalid] = useState<string | null>(null);
@@ -293,7 +309,61 @@ function DateField({
 }
 
 /** Type, priority, assignees, labels, start date, due date and estimate: each saves on its own, optimistically. */
-export function Fields({ item, members, labels, current, save, errors, disabled, fase2 = false, locked = false }: FieldsProps) {
+export function Fields(props: FieldsProps) {
+  return props.readOnly ? <ReadOnlyFields {...props} /> : <EditableFields {...props} />;
+}
+
+const NONE = <span className="font-normal text-muted">Belum ada</span>;
+
+/** One read-only field: its label and its value as text. */
+function TextField({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div data-field className="flex min-w-0 flex-col gap-1">
+      <dt className="text-sm font-semibold text-text">{label}</dt>
+      <dd className="flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1 text-base text-text">{children}</dd>
+    </div>
+  );
+}
+
+/** The fields of a read-only task, as text (no disabled controls; spec §5.3 "Panel item arsip"). */
+function ReadOnlyFields({ item, members, labels, fase2 = false }: FieldsProps) {
+  const assignees = item.assignee_ids.map((id) => members.find((m) => m.id === id)).filter((m): m is Member => !!m);
+  const chosenLabels = item.label_ids.map((id) => labels.find((l) => l.id === id)).filter((l): l is Label => !!l);
+  const due = item.due_date ? formatDueDate(item.due_date.slice(0, 10)) : "";
+  const start = item.start_date ? formatDueDate(item.start_date) : "";
+  const estimate = item.estimate_points ?? null;
+  return (
+    <dl data-readonly-fields className="grid grid-cols-1 gap-3 md:grid-cols-2">
+      <TextField label="Tipe">{TYPE_LABEL[item.type]}</TextField>
+      <TextField label="Prioritas">{PRIORITY_LABEL[item.priority]}</TextField>
+      <TextField label="Penerima tugas">
+        {assignees.length === 0
+          ? NONE
+          : assignees.map((m) => (
+              <span key={m.id} className="inline-flex items-center gap-1">
+                <Avatar name={m.name} color={m.avatar_color} size="sm" />
+                <span className="text-sm">{m.name}</span>
+              </span>
+            ))}
+      </TextField>
+      <TextField label="Label">
+        {chosenLabels.length === 0
+          ? NONE
+          : chosenLabels.map((l) => (
+              <span key={l.id} className="inline-flex items-center gap-1 text-sm">
+                <span aria-hidden className="size-2.5 rounded-full" style={{ backgroundColor: l.color }} />
+                {l.name}
+              </span>
+            ))}
+      </TextField>
+      {fase2 && <TextField label="Tanggal mulai">{start || NONE}</TextField>}
+      <TextField label="Tenggat">{due || NONE}</TextField>
+      {fase2 && <TextField label="Estimasi">{estimate === null ? NONE : <span className="tabular-nums">{estimate}</span>}</TextField>}
+    </dl>
+  );
+}
+
+function EditableFields({ item, members, labels, current, save, errors, disabled, fase2 = false, locked = false }: FieldsProps) {
   const typeId = useId();
   const priorityId = useId();
   const due = item.due_date ? item.due_date.slice(0, 10) : "";

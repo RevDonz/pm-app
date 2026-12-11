@@ -30,10 +30,12 @@ export interface ParentRowProps {
   save: Save;
   error?: string;
   disabled: boolean;
+  /** A read-only task: the link only, no "Lepas dari induk". */
+  readOnly?: boolean;
 }
 
 /** "↳ Sub-task dari BIL-140 Judul induk" (a link) + "Lepas dari induk", under the title of a sub-task. */
-export function ParentRow({ item, parent, project, hrefFor, onOpen, save, error, disabled }: ParentRowProps) {
+export function ParentRow({ item, parent, project, hrefFor, onOpen, save, error, disabled, readOnly = false }: ParentRowProps) {
   // A parent that is not on the board (archived): its key and title through the lookup cache (F10).
   const off = useItemById(parent ? null : item.parent_id!, project);
   const shown = parent ?? off.item;
@@ -66,14 +68,16 @@ export function ParentRow({ item, parent, project, hrefFor, onOpen, save, error,
             {shown?.archived_at && <span className="font-normal text-muted"> (arsip)</span>}
           </span>
         )}
-        <Button
-          variant="ghost"
-          disabled={disabled}
-          onClick={() => void save("parent", { parent_id: null }, { parent_id: null })}
-          className="ml-auto px-2 text-sm text-muted hover:text-text"
-        >
-          Lepas dari induk
-        </Button>
+        {!readOnly && (
+          <Button
+            variant="ghost"
+            disabled={disabled}
+            onClick={() => void save("parent", { parent_id: null }, { parent_id: null })}
+            className="ml-auto px-2 text-sm text-muted hover:text-text"
+          >
+            Lepas dari induk
+          </Button>
+        )}
       </div>
       {error && (
         <p role="alert" className="text-xs font-semibold text-danger">
