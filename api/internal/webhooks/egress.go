@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -20,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"pmapp/internal/config"
 	"pmapp/internal/httpx"
 )
 
@@ -86,23 +88,18 @@ type Result struct {
 
 // AllowEntry is one WEBHOOK_ALLOW_HOSTS entry: a host (name or IP literal)
 // with an optional port, or a CIDR (Prefix valid).
-type AllowEntry struct {
-	Host   string
-	Port   uint16 // 0: the entry names no port, so 443 and 8443 only
-	Prefix netip.Prefix
-}
+type AllowEntry = config.AllowHost
 
 // AllowList is the parsed WEBHOOK_ALLOW_HOSTS. It never opens a floor.
 type AllowList []AllowEntry
 
-// ParseAllowHosts parses WEBHOOK_ALLOW_HOSTS entries: "host", "host:port",
-// "[v6]:port", a bare IP, or a CIDR in network form. config.Load applies
-// the same rules (config.checkAllowHost) without importing this package;
-// TestParseAllowHostsAgreesWithConfig keeps the two in step.
-func ParseAllowHosts(entries []string) (AllowList, error) {
+// ParseAllowHosts parses WEBHOOK_ALLOW_HOSTS entries with
+// config.ParseAllowHost, the one parser config.Load also validates with.
+// allowBroad is WEBHOOK_ALLOW_BROAD (CIDRs wider than /16 or /48).
+func ParseAllowHosts(entries []string, allowBroad bool) (AllowList, error) {
 	out := make(AllowList, 0, len(entries))
 	for _, raw := range entries {
-		e, err := parseAllowEntry(raw)
+		e, err := config.ParseAllowHost(raw, allowBroad)
 		if err != nil {
 			return nil, fmt.Errorf("WEBHOOK_ALLOW_HOSTS entry %q: %w", raw, err)
 		}
@@ -111,159 +108,89 @@ func ParseAllowHosts(entries []string) (AllowList, error) {
 	return out, nil
 }
 
-func parseAllowEntry(raw string) (AllowEntry, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return AllowEntry{}, errors.New("empty")
-	}
-	if strings.Contains(s, "/") {
-		p, err := netip.ParsePrefix(s)
-		if err != nil {
-			return AllowEntry{}, errors.New("not a CIDR")
-		}
-		if p.Addr().Is4In6() || p != p.Masked() {
-			return AllowEntry{}, errors.New("CIDR must be a network address (host bits zero, no IPv4-mapped form)")
-		}
-		return AllowEntry{Prefix: p}, nil
-	}
-	if a, err := netip.ParseAddr(s); err == nil { // bare IP, IPv6 without brackets
-		if a.Zone() != "" || a.Is4In6() {
-			return AllowEntry{}, errors.New("IP with a zone or in IPv4-mapped form")
-		}
-		return AllowEntry{Host: a.String()}, nil
-	}
-	host, port, bracketed := s, uint16(0), strings.HasPrefix(s, "[")
-	if h, p, err := net.SplitHostPort(s); err == nil {
-		n, err := strconv.ParseUint(p, 10, 16)
-		if err != nil || n == 0 {
-			return AllowEntry{}, errors.New("port must be 1-65535")
-		}
-		host, port = h, uint16(n)
-	} else if bracketed && strings.HasSuffix(s, "]") {
-		host = s[1 : len(s)-1]
-	}
-	if a, err := netip.ParseAddr(host); err == nil {
-		if a.Zone() != "" || a.Is4In6() || bracketed != a.Is6() {
-			return AllowEntry{}, errors.New("brackets only around an IPv6 literal, without a zone")
-		}
-		return AllowEntry{Host: a.String(), Port: port}, nil
-	}
-	if bracketed {
-		return AllowEntry{}, errors.New("brackets only around an IPv6 literal")
-	}
-	host = normalizeHostname(host)
-	if !validHostname(host) {
-		return AllowEntry{}, errors.New("not a host name")
-	}
-	return AllowEntry{Host: host, Port: port}, nil
-}
-
-func normalizeHostname(h string) string {
-	return strings.TrimSuffix(strings.ToLower(h), ".")
-}
-
-// validHostname: LDH labels (plus "_"), 1-63 bytes each, ≤ 253 in all, and
-// a last label that is not all digits (such a name is an IP in disguise,
-// e.g. "2130706433" or "0x7f.1", which some resolvers turn into 127.0.0.1).
-func validHostname(h string) bool {
-	if h == "" || len(h) > 253 {
-		return false
-	}
-	labels := strings.Split(h, ".")
-	for _, l := range labels {
-		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
-			return false
-		}
-		for i := 0; i < len(l); i++ {
-			c := l[i]
-			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
-				return false
-			}
-		}
-	}
-	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
-}
-
 // specialPurpose is the IANA IPv4 and IPv6 Special-Purpose Address
 // Registries, every row, plus the multicast blocks (their own registries).
 // Read 2026-12-12 from iana.org: IPv4 registry last updated 2026-12-08,
 // IPv6 registry last updated 2025-10-09. An address in any row is refused
 // unless the allowlist names it, whatever the row's "Globally Reachable"
 // column says — the rule is positive, so a new row only ever narrows it.
-// The IPv6 rows that embed an IPv4 address are checked as that IPv4
-// (see embeddedV4) rather than refused outright.
+// ::ffff:0:0/96 and 64:ff9b::/96 are checked as the IPv4 they carry;
+// the other rows that embed an IPv4 (6to4, Teredo, local-use NAT64) are
+// refused, and their embedded IPv4 is still held against the floors.
 var specialPurpose = []struct {
 	Prefix       netip.Prefix
 	Source, Date string
 }{
-	{pfx("0.0.0.0/8"), "IANA IPv4 Special-Purpose Registry: \"This network\" (RFC 791 §3.2)", read},
-	{pfx("0.0.0.0/32"), "IANA IPv4 Special-Purpose Registry: \"This host on this network\" (RFC 1122 §3.2.1.3)", read},
-	{pfx("10.0.0.0/8"), "IANA IPv4 Special-Purpose Registry: Private-Use (RFC 1918)", read},
-	{pfx("100.64.0.0/10"), "IANA IPv4 Special-Purpose Registry: Shared Address Space / CGNAT (RFC 6598)", read},
-	{pfx("127.0.0.0/8"), "IANA IPv4 Special-Purpose Registry: Loopback (RFC 1122 §3.2.1.3)", read},
-	{pfx("169.254.0.0/16"), "IANA IPv4 Special-Purpose Registry: Link Local (RFC 3927)", read},
-	{pfx("172.16.0.0/12"), "IANA IPv4 Special-Purpose Registry: Private-Use (RFC 1918)", read},
-	{pfx("192.0.0.0/24"), "IANA IPv4 Special-Purpose Registry: IETF Protocol Assignments (RFC 6890 §2.1)", read},
-	{pfx("192.0.0.0/29"), "IANA IPv4 Special-Purpose Registry: IPv4 Service Continuity Prefix (RFC 7335)", read},
-	{pfx("192.0.0.8/32"), "IANA IPv4 Special-Purpose Registry: IPv4 dummy address (RFC 7600)", read},
-	{pfx("192.0.0.9/32"), "IANA IPv4 Special-Purpose Registry: Port Control Protocol Anycast (RFC 7723)", read},
-	{pfx("192.0.0.10/32"), "IANA IPv4 Special-Purpose Registry: TURN Anycast (RFC 8155)", read},
-	{pfx("192.0.0.170/32"), "IANA IPv4 Special-Purpose Registry: NAT64/DNS64 Discovery (RFC 8880, RFC 7050 §2.2)", read},
-	{pfx("192.0.0.171/32"), "IANA IPv4 Special-Purpose Registry: NAT64/DNS64 Discovery (RFC 8880, RFC 7050 §2.2)", read},
-	{pfx("192.0.2.0/24"), "IANA IPv4 Special-Purpose Registry: Documentation TEST-NET-1 (RFC 5737)", read},
-	{pfx("192.31.196.0/24"), "IANA IPv4 Special-Purpose Registry: AS112-v4 (RFC 7535)", read},
-	{pfx("192.52.193.0/24"), "IANA IPv4 Special-Purpose Registry: AMT (RFC 7450)", read},
-	{pfx("192.88.99.0/24"), "IANA IPv4 Special-Purpose Registry: Deprecated 6to4 Relay Anycast (RFC 7526)", read},
-	{pfx("192.88.99.2/32"), "IANA IPv4 Special-Purpose Registry: 6a44-relay anycast address (RFC 6751)", read},
-	{pfx("192.168.0.0/16"), "IANA IPv4 Special-Purpose Registry: Private-Use (RFC 1918)", read},
-	{pfx("192.175.48.0/24"), "IANA IPv4 Special-Purpose Registry: Direct Delegation AS112 Service (RFC 7534)", read},
-	{pfx("198.18.0.0/15"), "IANA IPv4 Special-Purpose Registry: Benchmarking (RFC 2544)", read},
-	{pfx("198.51.100.0/24"), "IANA IPv4 Special-Purpose Registry: Documentation TEST-NET-2 (RFC 5737)", read},
-	{pfx("203.0.113.0/24"), "IANA IPv4 Special-Purpose Registry: Documentation TEST-NET-3 (RFC 5737)", read},
-	{pfx("224.0.0.0/4"), "IANA IPv4 Multicast Address Space Registry (RFC 5771)", read},
-	{pfx("240.0.0.0/4"), "IANA IPv4 Special-Purpose Registry: Reserved (RFC 1112 §4)", read},
-	{pfx("255.255.255.255/32"), "IANA IPv4 Special-Purpose Registry: Limited Broadcast (RFC 8190, RFC 919 §7)", read},
+	{pfx("0.0.0.0/8"), "IANA IPv4 Special-Purpose Registry: \"This network\" (RFC 791 §3.2)", registryReadDate},
+	{pfx("0.0.0.0/32"), "IANA IPv4 Special-Purpose Registry: \"This host on this network\" (RFC 1122 §3.2.1.3)", registryReadDate},
+	{pfx("10.0.0.0/8"), "IANA IPv4 Special-Purpose Registry: Private-Use (RFC 1918)", registryReadDate},
+	{pfx("100.64.0.0/10"), "IANA IPv4 Special-Purpose Registry: Shared Address Space / CGNAT (RFC 6598)", registryReadDate},
+	{pfx("127.0.0.0/8"), "IANA IPv4 Special-Purpose Registry: Loopback (RFC 1122 §3.2.1.3)", registryReadDate},
+	{pfx("169.254.0.0/16"), "IANA IPv4 Special-Purpose Registry: Link Local (RFC 3927)", registryReadDate},
+	{pfx("172.16.0.0/12"), "IANA IPv4 Special-Purpose Registry: Private-Use (RFC 1918)", registryReadDate},
+	{pfx("192.0.0.0/24"), "IANA IPv4 Special-Purpose Registry: IETF Protocol Assignments (RFC 6890 §2.1)", registryReadDate},
+	{pfx("192.0.0.0/29"), "IANA IPv4 Special-Purpose Registry: IPv4 Service Continuity Prefix (RFC 7335)", registryReadDate},
+	{pfx("192.0.0.8/32"), "IANA IPv4 Special-Purpose Registry: IPv4 dummy address (RFC 7600)", registryReadDate},
+	{pfx("192.0.0.9/32"), "IANA IPv4 Special-Purpose Registry: Port Control Protocol Anycast (RFC 7723)", registryReadDate},
+	{pfx("192.0.0.10/32"), "IANA IPv4 Special-Purpose Registry: TURN Anycast (RFC 8155)", registryReadDate},
+	{pfx("192.0.0.170/32"), "IANA IPv4 Special-Purpose Registry: NAT64/DNS64 Discovery (RFC 8880, RFC 7050 §2.2)", registryReadDate},
+	{pfx("192.0.0.171/32"), "IANA IPv4 Special-Purpose Registry: NAT64/DNS64 Discovery (RFC 8880, RFC 7050 §2.2)", registryReadDate},
+	{pfx("192.0.2.0/24"), "IANA IPv4 Special-Purpose Registry: Documentation TEST-NET-1 (RFC 5737)", registryReadDate},
+	{pfx("192.31.196.0/24"), "IANA IPv4 Special-Purpose Registry: AS112-v4 (RFC 7535)", registryReadDate},
+	{pfx("192.52.193.0/24"), "IANA IPv4 Special-Purpose Registry: AMT (RFC 7450)", registryReadDate},
+	{pfx("192.88.99.0/24"), "IANA IPv4 Special-Purpose Registry: Deprecated 6to4 Relay Anycast (RFC 7526)", registryReadDate},
+	{pfx("192.88.99.2/32"), "IANA IPv4 Special-Purpose Registry: 6a44-relay anycast address (RFC 6751)", registryReadDate},
+	{pfx("192.168.0.0/16"), "IANA IPv4 Special-Purpose Registry: Private-Use (RFC 1918)", registryReadDate},
+	{pfx("192.175.48.0/24"), "IANA IPv4 Special-Purpose Registry: Direct Delegation AS112 Service (RFC 7534)", registryReadDate},
+	{pfx("198.18.0.0/15"), "IANA IPv4 Special-Purpose Registry: Benchmarking (RFC 2544)", registryReadDate},
+	{pfx("198.51.100.0/24"), "IANA IPv4 Special-Purpose Registry: Documentation TEST-NET-2 (RFC 5737)", registryReadDate},
+	{pfx("203.0.113.0/24"), "IANA IPv4 Special-Purpose Registry: Documentation TEST-NET-3 (RFC 5737)", registryReadDate},
+	{pfx("224.0.0.0/4"), "IANA IPv4 Multicast Address Space Registry (RFC 5771)", registryReadDate},
+	{pfx("240.0.0.0/4"), "IANA IPv4 Special-Purpose Registry: Reserved (RFC 1112 §4)", registryReadDate},
+	{pfx("255.255.255.255/32"), "IANA IPv4 Special-Purpose Registry: Limited Broadcast (RFC 8190, RFC 919 §7)", registryReadDate},
 
-	{pfx("::1/128"), "IANA IPv6 Special-Purpose Registry: Loopback Address (RFC 4291)", read},
-	{pfx("::/128"), "IANA IPv6 Special-Purpose Registry: Unspecified Address (RFC 4291)", read},
-	{pfx("::ffff:0:0/96"), "IANA IPv6 Special-Purpose Registry: IPv4-mapped Address (RFC 4291)", read},
-	{pfx("64:ff9b::/96"), "IANA IPv6 Special-Purpose Registry: IPv4-IPv6 Translation (RFC 6052)", read},
-	{pfx("64:ff9b:1::/48"), "IANA IPv6 Special-Purpose Registry: IPv4-IPv6 Translation, local use (RFC 8215)", read},
-	{pfx("100::/64"), "IANA IPv6 Special-Purpose Registry: Discard-Only Address Block (RFC 6666)", read},
-	{pfx("100:0:0:1::/64"), "IANA IPv6 Special-Purpose Registry: Dummy IPv6 Prefix (RFC 9780)", read},
-	{pfx("2001::/23"), "IANA IPv6 Special-Purpose Registry: IETF Protocol Assignments (RFC 2928)", read},
-	{pfx("2001::/32"), "IANA IPv6 Special-Purpose Registry: TEREDO (RFC 4380, RFC 8190)", read},
-	{pfx("2001:1::1/128"), "IANA IPv6 Special-Purpose Registry: Port Control Protocol Anycast (RFC 7723)", read},
-	{pfx("2001:1::2/128"), "IANA IPv6 Special-Purpose Registry: TURN Anycast (RFC 8155)", read},
-	{pfx("2001:1::3/128"), "IANA IPv6 Special-Purpose Registry: DNS-SD SRP Anycast (RFC 9665)", read},
-	{pfx("2001:2::/48"), "IANA IPv6 Special-Purpose Registry: Benchmarking (RFC 5180)", read},
-	{pfx("2001:3::/32"), "IANA IPv6 Special-Purpose Registry: AMT (RFC 7450)", read},
-	{pfx("2001:4:112::/48"), "IANA IPv6 Special-Purpose Registry: AS112-v6 (RFC 7535)", read},
-	{pfx("2001:10::/28"), "IANA IPv6 Special-Purpose Registry: Deprecated, previously ORCHID (RFC 4843)", read},
-	{pfx("2001:20::/28"), "IANA IPv6 Special-Purpose Registry: ORCHIDv2 (RFC 7343)", read},
-	{pfx("2001:30::/28"), "IANA IPv6 Special-Purpose Registry: Drone Remote ID Protocol Entity Tags (RFC 9374)", read},
-	{pfx("2001:db8::/32"), "IANA IPv6 Special-Purpose Registry: Documentation (RFC 3849)", read},
-	{pfx("2002::/16"), "IANA IPv6 Special-Purpose Registry: 6to4 (RFC 3056)", read},
-	{pfx("2620:4f:8000::/48"), "IANA IPv6 Special-Purpose Registry: Direct Delegation AS112 Service (RFC 7534)", read},
-	{pfx("3fff::/20"), "IANA IPv6 Special-Purpose Registry: Documentation (RFC 9637)", read},
-	{pfx("5f00::/16"), "IANA IPv6 Special-Purpose Registry: Segment Routing (SRv6) SIDs (RFC 9602)", read},
-	{pfx("fc00::/7"), "IANA IPv6 Special-Purpose Registry: Unique-Local (RFC 4193, RFC 8190)", read},
-	{pfx("fe80::/10"), "IANA IPv6 Special-Purpose Registry: Link-Local Unicast (RFC 4291)", read},
-	{pfx("ff00::/8"), "IANA IPv6 Multicast Address Space Registry (RFC 4291)", read},
+	{pfx("::1/128"), "IANA IPv6 Special-Purpose Registry: Loopback Address (RFC 4291)", registryReadDate},
+	{pfx("::/128"), "IANA IPv6 Special-Purpose Registry: Unspecified Address (RFC 4291)", registryReadDate},
+	{pfx("::ffff:0:0/96"), "IANA IPv6 Special-Purpose Registry: IPv4-mapped Address (RFC 4291)", registryReadDate},
+	{pfx("64:ff9b::/96"), "IANA IPv6 Special-Purpose Registry: IPv4-IPv6 Translation (RFC 6052)", registryReadDate},
+	{pfx("64:ff9b:1::/48"), "IANA IPv6 Special-Purpose Registry: IPv4-IPv6 Translation, local use (RFC 8215)", registryReadDate},
+	{pfx("100::/64"), "IANA IPv6 Special-Purpose Registry: Discard-Only Address Block (RFC 6666)", registryReadDate},
+	{pfx("100:0:0:1::/64"), "IANA IPv6 Special-Purpose Registry: Dummy IPv6 Prefix (RFC 9780)", registryReadDate},
+	{pfx("2001::/23"), "IANA IPv6 Special-Purpose Registry: IETF Protocol Assignments (RFC 2928)", registryReadDate},
+	{pfx("2001::/32"), "IANA IPv6 Special-Purpose Registry: TEREDO (RFC 4380, RFC 8190)", registryReadDate},
+	{pfx("2001:1::1/128"), "IANA IPv6 Special-Purpose Registry: Port Control Protocol Anycast (RFC 7723)", registryReadDate},
+	{pfx("2001:1::2/128"), "IANA IPv6 Special-Purpose Registry: TURN Anycast (RFC 8155)", registryReadDate},
+	{pfx("2001:1::3/128"), "IANA IPv6 Special-Purpose Registry: DNS-SD SRP Anycast (RFC 9665)", registryReadDate},
+	{pfx("2001:2::/48"), "IANA IPv6 Special-Purpose Registry: Benchmarking (RFC 5180)", registryReadDate},
+	{pfx("2001:3::/32"), "IANA IPv6 Special-Purpose Registry: AMT (RFC 7450)", registryReadDate},
+	{pfx("2001:4:112::/48"), "IANA IPv6 Special-Purpose Registry: AS112-v6 (RFC 7535)", registryReadDate},
+	{pfx("2001:10::/28"), "IANA IPv6 Special-Purpose Registry: Deprecated, previously ORCHID (RFC 4843)", registryReadDate},
+	{pfx("2001:20::/28"), "IANA IPv6 Special-Purpose Registry: ORCHIDv2 (RFC 7343)", registryReadDate},
+	{pfx("2001:30::/28"), "IANA IPv6 Special-Purpose Registry: Drone Remote ID Protocol Entity Tags (RFC 9374)", registryReadDate},
+	{pfx("2001:db8::/32"), "IANA IPv6 Special-Purpose Registry: Documentation (RFC 3849)", registryReadDate},
+	{pfx("2002::/16"), "IANA IPv6 Special-Purpose Registry: 6to4 (RFC 3056)", registryReadDate},
+	{pfx("2620:4f:8000::/48"), "IANA IPv6 Special-Purpose Registry: Direct Delegation AS112 Service (RFC 7534)", registryReadDate},
+	{pfx("3fff::/20"), "IANA IPv6 Special-Purpose Registry: Documentation (RFC 9637)", registryReadDate},
+	{pfx("5f00::/16"), "IANA IPv6 Special-Purpose Registry: Segment Routing (SRv6) SIDs (RFC 9602)", registryReadDate},
+	{pfx("fc00::/7"), "IANA IPv6 Special-Purpose Registry: Unique-Local (RFC 4193, RFC 8190)", registryReadDate},
+	{pfx("fe80::/10"), "IANA IPv6 Special-Purpose Registry: Link-Local Unicast (RFC 4291)", registryReadDate},
+	{pfx("ff00::/8"), "IANA IPv6 Multicast Address Space Registry (RFC 4291)", registryReadDate},
 }
 
-// read is the date the registries above were read.
-const read = "2026-12-12"
+// registryReadDate is the date the registries above were read.
+const registryReadDate = "2026-12-12"
 
 // floorPrefixes can never be reached, whatever WEBHOOK_ALLOW_HOSTS says
 // (§5.9.4): loopback (only WEBHOOK_TEST_LOOPBACK opens it), link-local and
-// metadata, and the four compose subnets (§5.7, X-17). 0.0.0.0/8 and ::
-// are added as loopback equivalents: Linux connects 0.0.0.0 to the local
-// host.
+// cloud metadata, and the four compose subnets (§5.7, X-17). 0.0.0.0/8
+// and :: are loopback equivalents (Linux connects 0.0.0.0 to the local
+// host). Metadata outside link-local (AppSec ruling, fix round 1): AWS
+// IPv6 IMDS fd00:ec2::254, Alibaba 100.100.100.200, Oracle 192.0.0.192.
 var floorPrefixes = []netip.Prefix{
 	pfx("127.0.0.0/8"), pfx("::1/128"),
 	pfx("0.0.0.0/8"), pfx("::/128"),
 	pfx("169.254.0.0/16"), pfx("fe80::/10"),
+	pfx("fd00:ec2::254/128"), pfx("100.100.100.200/32"), pfx("192.0.0.192/32"),
 	pfx("172.30.80.0/24"), pfx("172.30.81.0/24"), pfx("172.30.82.0/24"), pfx("172.30.83.0/24"),
 }
 
@@ -274,8 +201,10 @@ var floorAddrPorts = []netip.AddrPort{
 }
 
 var (
-	global6       = pfx("2000::/3")
-	ipv4Compat    = pfx("::/96") // deprecated IPv4-compatible addresses: refused
+	global6 = pfx("2000::/3")
+	// ::/96 (deprecated IPv4-compatible) lies outside 2000::/3 and is
+	// refused by that rule already; the explicit test documents §5.9.4.
+	ipv4Compat    = pfx("::/96")
 	nat64         = pfx("64:ff9b::/96")
 	nat64Local    = pfx("64:ff9b:1::/48")
 	sixToFour     = pfx("2002::/16")
@@ -292,7 +221,8 @@ func isDefaultPort(p uint16) bool { return p == defaultPorts[0] || p == defaultP
 // embeddedV4 returns the IPv4 addresses an IPv6 address carries and true,
 // when it is in a prefix whose traffic ends at an IPv4 host. For the
 // local-use NAT64 prefix the translator's layout is unknown, so every RFC
-// 6052 layout that fits in the /48 is returned and all must pass.
+// 6052 layout that fits in the /48 is returned. isFloor holds every one
+// against the floors; publicAddr accepts only the 64:ff9b::/96 form.
 func embeddedV4(ip netip.Addr) ([]netip.Addr, bool) {
 	if !ip.Is6() {
 		return nil, false
@@ -338,13 +268,14 @@ func publicAddr(ip netip.Addr) bool {
 	if ip.Is4() {
 		return publicV4(ip)
 	}
-	if v4s, ok := embeddedV4(ip); ok {
-		for _, a := range v4s {
-			if !publicV4(a) {
-				return false
-			}
-		}
-		return true
+	if nat64.Contains(ip) { // well-known NAT64: judged as the IPv4 it carries
+		v4s, _ := embeddedV4(ip)
+		return publicV4(v4s[0])
+	}
+	if sixToFour.Contains(ip) || teredo.Contains(ip) || nat64Local.Contains(ip) {
+		// Tunnels and local translators: refused outright (AppSec ruling).
+		// Their table rows refuse them too; this keeps the rule explicit.
+		return false
 	}
 	if ipv4Compat.Contains(ip) || !global6.Contains(ip) {
 		return false
@@ -394,12 +325,15 @@ type Guard struct {
 	transport *http.Transport
 	client    *http.Client
 
+	// dialFunc makes the final connect with d, the guard's dialer whose
+	// Control re-checks the connected address; tests swap it.
+	dialFunc func(ctx context.Context, d *net.Dialer, network, addr string) (net.Conn, error)
+
 	// test hooks (export_test.go)
-	testRedirect func(netip.AddrPort) string
-	testTLS      *tls.Config
-	testConnect  time.Duration
-	testTotal    time.Duration
-	onBodyRead   func(n int64)
+	testTLS     *tls.Config
+	testConnect time.Duration
+	testTotal   time.Duration
+	onBodyRead  func(n int64)
 }
 
 // NewGuard returns a guard on the system resolver (no DNS cache of its own).
@@ -407,10 +341,17 @@ func NewGuard(allow AllowList, testLoopback bool) *Guard {
 	return &Guard{
 		Allow:        allow,
 		TestLoopback: testLoopback,
-		Lookup: func(ctx context.Context, host string) ([]netip.Addr, error) {
-			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-		},
+		Lookup:       defaultLookup,
 	}
+}
+
+// defaultLookup is the system resolver; the guard keeps no DNS cache.
+func defaultLookup(ctx context.Context, host string) ([]netip.Addr, error) {
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+func dialWith(ctx context.Context, d *net.Dialer, network, addr string) (net.Conn, error) {
+	return d.DialContext(ctx, network, addr)
 }
 
 func (g *Guard) connectTimeout() time.Duration {
@@ -441,8 +382,12 @@ func (g *Guard) init() {
 			TLSClientConfig:     tlsCfg,
 			TLSHandshakeTimeout: g.connectTimeout(),
 			// One connection per POST: every connection is dialled, and so
-			// checked, under the policy of the request that uses it.
+			// checked, under the policy of the request that uses it. NEVER
+			// enable keep-alives or ForceAttemptHTTP2: a reused or HTTP/2
+			// coalesced connection would carry a request that the per-request
+			// policy never checked.
 			DisableKeepAlives:      true,
+			ForceAttemptHTTP2:      false,
 			MaxResponseHeaderBytes: maxBodyRead,
 		}
 		g.client = &http.Client{
@@ -479,8 +424,8 @@ func (g *Guard) parse(raw string) (*target, error) {
 	} else if a, err := netip.ParseAddr(host); err == nil && a.Is4() {
 		host = a.String()
 	} else {
-		host = normalizeHostname(host)
-		if !validHostname(host) {
+		host = config.NormalizeHostname(host)
+		if !config.ValidHostname(host) {
 			return nil, ErrInvalidURL
 		}
 	}
@@ -570,9 +515,7 @@ func (g *Guard) resolve(ctx context.Context, host string) ([]netip.Addr, error) 
 	}
 	lookup := g.Lookup
 	if lookup == nil {
-		lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
-			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-		}
+		lookup = defaultLookup
 	}
 	ctx, cancel := context.WithTimeout(ctx, g.connectTimeout())
 	defer cancel()
@@ -625,7 +568,10 @@ func (g *Guard) dialContext(ctx context.Context, network, addr string) (net.Conn
 	}
 	ips, err := g.resolve(ctx, strings.TrimSuffix(host, "."))
 	if err != nil {
-		return nil, err
+		// The owner sees "blocked" for both, so delivery results are no
+		// oracle for internal names; the log keeps the difference.
+		slog.Info("webhooks: egress refused", "reason", "resolve", "host", host, "err", err)
+		return nil, errBlocked
 	}
 	ctx, cancel := context.WithTimeout(ctx, g.connectTimeout())
 	defer cancel()
@@ -635,14 +581,11 @@ func (g *Guard) dialContext(ctx context.Context, network, addr string) (net.Conn
 		if g.check(pol, ap) != nil {
 			continue
 		}
-		if g.testRedirect != nil {
-			if to := g.testRedirect(ap); to != "" {
-				var d net.Dialer
-				return d.DialContext(ctx, "tcp", to)
-			}
+		dial := g.dialFunc
+		if dial == nil {
+			dial = dialWith
 		}
-		d := net.Dialer{Control: g.controlFor(pol)}
-		conn, err := d.DialContext(ctx, network, ap.String())
+		conn, err := dial(ctx, &net.Dialer{Control: g.controlFor(pol)}, network, ap.String())
 		if err == nil {
 			return conn, nil
 		}
@@ -650,6 +593,9 @@ func (g *Guard) dialContext(ctx context.Context, network, addr string) (net.Conn
 		if ctx.Err() != nil {
 			break
 		}
+	}
+	if errors.Is(lastErr, errBlocked) {
+		slog.Info("webhooks: egress refused", "reason", "blocked_address", "host", host)
 	}
 	return nil, lastErr
 }

@@ -19,7 +19,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"pmapp/internal/config"
 	"pmapp/internal/webhooks"
 )
 
@@ -49,9 +48,40 @@ func lookupAll(ip string) func(context.Context, string) ([]netip.Addr, error) {
 
 func allow(t *testing.T, entries ...string) webhooks.AllowList {
 	t.Helper()
-	a, err := webhooks.ParseAllowHosts(entries)
+	a, err := webhooks.ParseAllowHosts(entries, false)
 	require.NoError(t, err)
 	return a
+}
+
+// allowBroad parses as with WEBHOOK_ALLOW_BROAD=1.
+func allowBroad(t *testing.T, entries ...string) webhooks.AllowList {
+	t.Helper()
+	a, err := webhooks.ParseAllowHosts(entries, true)
+	require.NoError(t, err)
+	return a
+}
+
+// redirectDial is a dial func for tests: it runs the guard's own Control on
+// the address the guard asked for (as the socket would), then connects to
+// the loopback listener mapped to that address. Unmapped addresses fail the
+// test: no test touches the real network.
+func redirectDial(t *testing.T, to map[string]string) func(context.Context, *net.Dialer, string, string) (net.Conn, error) {
+	return func(ctx context.Context, d *net.Dialer, network, addr string) (net.Conn, error) {
+		if d.Control == nil {
+			t.Errorf("guard dialer has no Control")
+			return nil, errors.New("no control")
+		}
+		if err := d.Control(network, addr, nil); err != nil {
+			return nil, err
+		}
+		target, ok := to[addr]
+		if !ok {
+			t.Errorf("unexpected dial to %s", addr)
+			return nil, errors.New("unexpected dial")
+		}
+		var plain net.Dialer
+		return plain.DialContext(ctx, "tcp", target)
+	}
 }
 
 func lastAddr(p netip.Prefix) netip.Addr {
@@ -139,17 +169,24 @@ func TestEmbeddedIPv4CheckedAsIPv4(t *testing.T) {
 		"2001:0:4136:e378:8000:63bf:f5ff:fffe", // Teredo, client 10.0.0.1
 		"2001:0:a00:1:8000:63bf:a247:27dd",     // Teredo, server 10.0.0.1
 		"::a00:1", "::5db8:d822",               // ::/96 (IPv4-compatible): refused
+		// 6to4, Teredo and local-use NAT64 are refused outright, even with a public IPv4 inside.
+		"2002:5db8:d822::1",
+		"2001:0:4136:e378:8000:63bf:a247:27dd", // Teredo, server 65.54.227.120, client 93.184.216.34
+		"64:ff9b:1:5db8:d800:2200::",
 	} {
 		assert.ErrorIs(t, g.CheckDial("https://example.com", ap(ip, 443)), webhooks.ErrBlocked, ip)
 	}
-	for _, ip := range []string{
-		"::ffff:" + publicV4, "64:ff9b::5db8:d822", "2002:5db8:d822::1",
-		"2001:0:4136:e378:8000:63bf:a247:27dd", // Teredo, server 65.54.227.120, client 93.184.216.34
-	} {
+	for _, ip := range []string{"::ffff:" + publicV4, "64:ff9b::5db8:d822"} {
 		assert.NoError(t, g.CheckDial("https://example.com", ap(ip, 443)), ip)
 	}
+	// Only an operator CIDR opens 6to4; its embedded floors stay shut.
+	g = &webhooks.Guard{Allow: allowBroad(t, "2002::/16"), Lookup: lookupAll(publicV4)}
+	assert.NoError(t, g.CheckDial("https://example.com", ap("2002:5db8:d822::1", 443)))
+	assert.ErrorIs(t, g.CheckDial("https://example.com", ap("2002:a9fe:a9fe::1", 443)), webhooks.ErrBlocked)
+	assert.ErrorIs(t, g.CheckDial("https://example.com", ap("2002:7f00:1::1", 443)), webhooks.ErrBlocked)
+	assert.ErrorIs(t, g.CheckDial("https://example.com", ap("2002:ac1e:5102::1", 443)), webhooks.ErrBlocked) // 172.30.81.2
 	// An allowlisted CIDR matches the address itself, never a translated form.
-	g = &webhooks.Guard{Allow: allow(t, "10.0.0.0/8"), Lookup: lookupAll(publicV4)}
+	g = &webhooks.Guard{Allow: allow(t, "10.0.0.0/16"), Lookup: lookupAll(publicV4)}
 	assert.NoError(t, g.CheckDial("https://example.com", ap("::ffff:10.0.0.1", 443)))
 	assert.ErrorIs(t, g.CheckDial("https://example.com", ap("64:ff9b::a00:1", 443)), webhooks.ErrBlocked)
 	assert.ErrorIs(t, g.CheckDial("https://example.com", ap("2002:a00:1::1", 443)), webhooks.ErrBlocked)
@@ -182,7 +219,7 @@ func TestPortsCheckedAtDial(t *testing.T) {
 }
 
 func TestAllowListCannotOpenFloors(t *testing.T) {
-	open := &webhooks.Guard{Allow: allow(t, "172.16.0.0/12", "127.0.0.0/8"), Lookup: lookupAll(publicV4)}
+	open := &webhooks.Guard{Allow: allowBroad(t, "172.16.0.0/12", "127.0.0.0/8"), Lookup: lookupAll(publicV4)}
 	for _, addr := range []string{"172.30.81.2:8790", "172.30.81.3:1235", "172.30.80.5:443", "172.30.82.9:443", "172.30.83.250:8443", "127.0.0.1:443"} {
 		assert.ErrorIs(t, open.CheckDial("https://x.example.com", addr), webhooks.ErrBlocked, addr)
 	}
@@ -191,7 +228,7 @@ func TestAllowListCannotOpenFloors(t *testing.T) {
 	assert.ErrorIs(t, closed.CheckDial("https://x.example.com", "172.20.0.5:443"), webhooks.ErrBlocked)
 
 	// Every floor, at both ends, against the widest entries there are.
-	wide := &webhooks.Guard{Allow: allow(t, "0.0.0.0/0", "::/0"), Lookup: lookupAll(publicV4)}
+	wide := &webhooks.Guard{Allow: allowBroad(t, "0.0.0.0/0", "::/0"), Lookup: lookupAll(publicV4)}
 	for _, p := range webhooks.FloorPrefixes() {
 		for _, a := range []netip.Addr{p.Masked().Addr(), lastAddr(p)} {
 			addr := netip.AddrPortFrom(a, 443).String()
@@ -211,6 +248,20 @@ func TestAllowListCannotOpenFloors(t *testing.T) {
 		assert.ErrorIs(t, host.CheckDial(raw, fp.String()), webhooks.ErrBlocked, fp.String())
 		assert.ErrorIs(t, host.ValidateURL(context.Background(), raw), webhooks.ErrURLRejected, fp.String())
 	}
+	// Cloud metadata endpoints are floors too.
+	for _, ip := range []string{"fd00:ec2::254", "100.100.100.200", "192.0.0.192", "169.254.169.254", "::ffff:100.100.100.200"} {
+		assert.ErrorIs(t, wide.CheckDial("https://x.example.com", ap(ip, 443)), webhooks.ErrBlocked, ip)
+		meta := &webhooks.Guard{Allow: allow(t, "meta.kantor.local"), Lookup: lookupAll(ip)}
+		assert.ErrorIs(t, meta.CheckDial("https://meta.kantor.local", ap(ip, 443)), webhooks.ErrBlocked, ip)
+		assert.ErrorIs(t, meta.ValidateURL(context.Background(), "https://meta.kantor.local"), webhooks.ErrURLRejected, ip)
+	}
+	ula := &webhooks.Guard{Allow: allow(t, "fd00:ec2::/48", "100.100.0.0/16", "192.0.0.0/24"), Lookup: lookupAll(publicV4)}
+	assert.NoError(t, ula.CheckDial("https://x.example.com", ap("fd00:ec2::253", 443)))
+	assert.NoError(t, ula.CheckDial("https://x.example.com", ap("100.100.100.201", 443)))
+	assert.ErrorIs(t, ula.CheckDial("https://x.example.com", ap("fd00:ec2::254", 443)), webhooks.ErrBlocked)
+	assert.ErrorIs(t, ula.CheckDial("https://x.example.com", ap("100.100.100.200", 443)), webhooks.ErrBlocked)
+	assert.ErrorIs(t, ula.CheckDial("https://x.example.com", ap("192.0.0.192", 443)), webhooks.ErrBlocked)
+
 	// A host entry opens its host, never the floors.
 	named := &webhooks.Guard{Allow: allow(t, "meta.kantor.local"), Lookup: lookupAll("169.254.169.254")}
 	assert.ErrorIs(t, named.CheckDial("https://meta.kantor.local", "169.254.169.254:443"), webhooks.ErrBlocked)
@@ -245,13 +296,7 @@ func TestAllowDecisionIsPerRequest(t *testing.T) {
 		"hooks.kantor.local": {"10.20.0.5"},
 		"public.example.com": {"10.20.0.5"},
 	})
-	target := netip.MustParseAddrPort("10.20.0.5:443")
-	webhooks.SetDialRedirect(g, func(a netip.AddrPort) string {
-		if a == target {
-			return srv.Listener.Addr().String()
-		}
-		return ""
-	})
+	webhooks.SetDialFunc(g, redirectDial(t, map[string]string{"10.20.0.5:443": srv.Listener.Addr().String()}))
 	webhooks.SetTestTLS(g, &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // test receiver
 
 	const n = 20
@@ -292,9 +337,9 @@ func TestDNSRebindingBlockedAtDial(t *testing.T) {
 				}
 				return []netip.Addr{netip.MustParseAddr(rebound)}, nil
 			}
-			webhooks.SetDialRedirect(g, func(netip.AddrPort) string {
+			webhooks.SetDialFunc(g, func(context.Context, *net.Dialer, string, string) (net.Conn, error) {
 				t.Errorf("a rebound address reached the dialer")
-				return ""
+				return nil, errors.New("reached")
 			})
 			require.NoError(t, g.ValidateURL(context.Background(), "https://rebind.example.com/hook"))
 			r := g.Post(context.Background(), "https://rebind.example.com/hook", []byte(`{}`), nil)
@@ -368,11 +413,11 @@ func TestEnvProxyIgnored(t *testing.T) {
 	// keeps the proxy at zero connections.
 	g := webhooks.NewGuard(allow(t, "hooks.kantor.local:9000"), true)
 	g.Lookup = lookupMap(map[string][]string{"hooks.kantor.local": {"10.20.0.5"}})
-	webhooks.SetDialRedirect(g, func(a netip.AddrPort) string {
-		if a == netip.MustParseAddrPort("10.20.0.5:9000") {
-			return recv.Listener.Addr().String()
+	webhooks.SetDialFunc(g, func(ctx context.Context, d *net.Dialer, network, addr string) (net.Conn, error) {
+		if addr == "10.20.0.5:9000" {
+			return redirectDial(t, map[string]string{addr: recv.Listener.Addr().String()})(ctx, d, network, addr)
 		}
-		return ""
+		return d.DialContext(ctx, network, addr) // a proxy dial would land here
 	})
 	require.True(t, webhooks.TransportProxyIsNil(g))
 	r := g.Post(context.Background(), "http://hooks.kantor.local:9000/hook", []byte(`{}`), nil)
@@ -437,7 +482,7 @@ func TestURLFormat(t *testing.T) {
 
 func TestHTTPOnlyThroughAnEntry(t *testing.T) {
 	ctx := context.Background()
-	g := &webhooks.Guard{Allow: allow(t, "10.0.0.0/8"), Lookup: lookupMap(map[string][]string{
+	g := &webhooks.Guard{Allow: allow(t, "10.1.0.0/16"), Lookup: lookupMap(map[string][]string{
 		"pub.example.com": {publicV4}, "office.kantor.local": {"10.1.2.3"},
 	})}
 	assert.NoError(t, g.ValidateURL(ctx, "http://office.kantor.local:8443/hook"))
@@ -540,48 +585,24 @@ func TestDefaultTimeouts(t *testing.T) {
 	assert.Equal(t, 10*time.Second, webhooks.TotalTimeout)
 }
 
+// The parser is config.ParseAllowHost (tested there); this checks the
+// list wrapper and that the broad switch reaches it.
 func TestParseAllowHosts(t *testing.T) {
-	for _, ok := range []string{
-		"hooks.kantor.local", "hooks.kantor.local:9000", "HOOKS.Kantor.Local.", "10.1.2.3", "10.1.2.3:8080",
-		"fd00::1", "[fd00::1]", "[fd00::1]:9000", "10.0.0.0/8", "fd00::/8", "172.16.0.0/12", "bot_1.kantor.local",
-	} {
-		_, err := webhooks.ParseAllowHosts([]string{ok})
-		assert.NoError(t, err, ok)
+	a, err := webhooks.ParseAllowHosts([]string{"hooks.kantor.local:9000", "10.20.0.0/16"}, false)
+	require.NoError(t, err)
+	assert.Equal(t, webhooks.AllowList{
+		{Host: "hooks.kantor.local", Port: 9000},
+		{Prefix: netip.MustParsePrefix("10.20.0.0/16")},
+	}, a)
+	for _, bad := range []string{"https://x", "10.1.2.3/8", "*.kantor.local", ""} {
+		_, err := webhooks.ParseAllowHosts([]string{"ok.kantor.local", bad}, false)
+		assert.Error(t, err, bad)
 	}
-	for _, bad := range []string{
-		"", " ", "https://hooks.kantor.local", "hooks.kantor.local:0", "hooks.kantor.local:70000", "hooks.kantor.local:x",
-		"hooks.kantor.local/hook", "10.1.2.3/8", "10.0.0.0/33", "*.kantor.local", "a..b", "-", "user@host",
-		"fe80::1%eth0", "[fe80::1%eth0]:80", "::ffff:10.0.0.0/104", "10.0.0.0/8:443", "[hooks.kantor.local]",
-		"host:", ":9000", strings.Repeat("a", 64) + ".local",
-	} {
-		_, err := webhooks.ParseAllowHosts([]string{bad})
-		assert.Error(t, err, "%q", bad)
-	}
-}
-
-// config.Load cannot import webhooks; its WEBHOOK_ALLOW_HOSTS check must
-// accept exactly what ParseAllowHosts accepts.
-func TestParseAllowHostsAgreesWithConfig(t *testing.T) {
-	for _, k := range []string{"HTTP_ADDR", "APP_NAME", "SMTP_HOST", "SMTP_PORT", "SMTP_USERNAME", "SMTP_PASSWORD",
-		"SMTP_FROM", "COOKIE_SECURE", "UPLOAD_DIR", "TRUSTED_PROXIES", "WEBHOOK_TEST_LOOPBACK"} {
-		t.Setenv(k, "")
-	}
-	t.Setenv("DATABASE_URL", "postgres://x")
-	t.Setenv("BASE_URL", "https://pm.example.com")
-	for _, e := range []string{
-		"hooks.kantor.local", "hooks.kantor.local:9000", "HOOKS.Kantor.Local.", "10.1.2.3", "10.1.2.3:8080",
-		"fd00::1", "[fd00::1]", "[fd00::1]:9000", "10.0.0.0/8", "fd00::/8", "bot_1.kantor.local",
-		"https://hooks.kantor.local", "hooks.kantor.local:0", "hooks.kantor.local:70000", "hooks.kantor.local:x",
-		"hooks.kantor.local/hook", "10.1.2.3/8", "10.0.0.0/33", "*.kantor.local", "a..b", "-", "user@host",
-		"fe80::1%eth0", "[fe80::1%eth0]:80", "::ffff:10.0.0.0/104", "10.0.0.0/8:443", "[hooks.kantor.local]",
-		"host:", ":9000", strings.Repeat("a", 64) + ".local", "a." + strings.Repeat("b.", 126) + "c",
-		"[10.1.2.3]", "[10.1.2.3]:80", "::ffff:10.1.2.3", "01.2.3.4", "1.2.3", "hooks.kantor.local:+80",
-		"hooks.kantor.local:080", "_", "a-.b", ".a", "localhost", "127.0.0.1",
-	} {
-		_, perr := webhooks.ParseAllowHosts([]string{e})
-		t.Setenv("WEBHOOK_ALLOW_HOSTS", e)
-		_, cerr := config.Load()
-		assert.Equal(t, perr == nil, cerr == nil, "%q: ParseAllowHosts=%v config=%v", e, perr, cerr)
+	for _, broad := range []string{"10.0.0.0/15", "172.16.0.0/12", "fd00::/47", "::/0"} {
+		_, err := webhooks.ParseAllowHosts([]string{broad}, false)
+		assert.Error(t, err, broad)
+		_, err = webhooks.ParseAllowHosts([]string{broad}, true)
+		assert.NoError(t, err, broad)
 	}
 }
 
@@ -594,4 +615,89 @@ func TestValidateURLHonoursContext(t *testing.T) {
 	defer cancel()
 	err := g.ValidateURL(ctx, "https://slow.example.com")
 	assert.True(t, errors.Is(err, webhooks.ErrURLRejected))
+}
+
+// The socket-level defence on its own: the pre-dial check passes (the
+// resolver says public), but the connection the dialer makes lands on
+// another address (a stale or poisoned path). Only net.Dialer.Control,
+// which sees the connected address, can stop it.
+func TestControlBlocksConnectedAddress(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	var accepted atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			_ = c.Close()
+		}
+	}()
+	g := webhooks.NewGuard(nil, false)
+	g.Lookup = lookupAll(publicV4)
+	var asked []string
+	webhooks.SetDialFunc(g, func(ctx context.Context, d *net.Dialer, network, addr string) (net.Conn, error) {
+		asked = append(asked, addr)
+		return d.DialContext(ctx, network, ln.Addr().String()) // the guard's own dialer, Control included
+	})
+	require.NoError(t, g.ValidateURL(context.Background(), "https://public.example.com/hook"))
+	r := g.Post(context.Background(), "https://public.example.com/hook", []byte(`{}`), nil)
+	assert.Equal(t, []string{publicV4 + ":443"}, asked, "the pre-dial check let the public address through")
+	assert.Equal(t, webhooks.KindBlocked, r.ErrKind, "%+v", r)
+	assert.Equal(t, "Alamat tujuan diblokir.", r.Err)
+	assert.Zero(t, accepted.Load(), "Control must refuse before connect")
+}
+
+// The owner sees the same result for a name that does not resolve and for
+// a name that resolves to a forbidden address (no oracle for internal names).
+func TestResolveFailureLooksBlocked(t *testing.T) {
+	g := webhooks.NewGuard(nil, false)
+	g.Lookup = lookupMap(map[string][]string{"db.example.com": {"172.30.80.2"}, "empty.example.com": {}})
+	webhooks.SetDialFunc(g, func(context.Context, *net.Dialer, string, string) (net.Conn, error) {
+		t.Errorf("nothing may be dialled")
+		return nil, errors.New("dialled")
+	})
+	ctx := context.Background()
+	nx := g.Post(ctx, "https://nx.example.com/hook", nil, nil)
+	db := g.Post(ctx, "https://db.example.com/hook", nil, nil)
+	empty := g.Post(ctx, "https://empty.example.com/hook", nil, nil)
+	for _, r := range []webhooks.Result{nx, db, empty} {
+		assert.Equal(t, webhooks.KindBlocked, r.ErrKind)
+		assert.Equal(t, "Alamat tujuan diblokir.", r.Err)
+		assert.Zero(t, r.Status)
+	}
+}
+
+func TestResponseHeaderFlood(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for i := range 200 {
+			w.Header().Set(fmt.Sprintf("X-Flood-%d", i), strings.Repeat("a", 1000))
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	g := webhooks.NewGuard(nil, true)
+	start := time.Now()
+	r := g.Post(context.Background(), srv.URL+"/hook", nil, nil)
+	assert.Zero(t, r.Status, "%+v", r)
+	assert.Equal(t, webhooks.KindConnect, r.ErrKind)
+	assert.Less(t, time.Since(start), 5*time.Second)
+}
+
+func TestConnectTimeout(t *testing.T) {
+	g := webhooks.NewGuard(nil, false)
+	g.Lookup = lookupAll(publicV4)
+	webhooks.SetTimeouts(g, 200*time.Millisecond, 5*time.Second)
+	webhooks.SetDialFunc(g, func(ctx context.Context, _ *net.Dialer, _, _ string) (net.Conn, error) {
+		<-ctx.Done() // a black-holed SYN
+		return nil, ctx.Err()
+	})
+	start := time.Now()
+	r := g.Post(context.Background(), "https://slow.example.com/hook", nil, nil)
+	assert.Equal(t, webhooks.KindTimeout, r.ErrKind, "%+v", r)
+	assert.Equal(t, "Waktu habis", r.Err)
+	assert.Less(t, time.Since(start), 1500*time.Millisecond, "the connect timeout, not the total one, ended the dial")
 }

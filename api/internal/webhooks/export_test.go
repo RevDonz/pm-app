@@ -1,7 +1,9 @@
 package webhooks
 
 import (
+	"context"
 	"crypto/tls"
+	"net"
 	"net/netip"
 	"time"
 )
@@ -41,10 +43,12 @@ func (g *Guard) CheckDial(rawURL, addr string) error {
 	return g.controlFor(t.pol)("tcp", addr, nil)
 }
 
-// SetDialRedirect makes the guard connect to redirect(ap) (a loopback test
-// listener) after ap passed every check; "" keeps the real dial. Must be
-// called before the first Post.
-func SetDialRedirect(g *Guard, redirect func(ap netip.AddrPort) string) { g.testRedirect = redirect }
+// SetDialFunc replaces the final connect. f receives the guard's own
+// net.Dialer (Control set) and the checked address. Must be called before
+// the first Post.
+func SetDialFunc(g *Guard, f func(ctx context.Context, d *net.Dialer, network, addr string) (net.Conn, error)) {
+	g.dialFunc = f
+}
 
 // SetTestTLS replaces the TLS client config. Must be called before the
 // first Post.
