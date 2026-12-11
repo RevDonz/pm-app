@@ -15,8 +15,30 @@ export const SEARCH_DEBOUNCE_MS = 250;
 /** "Mencari…" shows, and the live region speaks, once a state has lasted this long. */
 export const LIVE_DELAY_MS = 150;
 
+/**
+ * What a keydown means to the palette: "toggle" for Ctrl+K / ⌘K, "swallow" for
+ * its auto-repeat (still kept from the browser and the editor), null otherwise.
+ * e.code too: on a non-Latin layout e.key is another letter.
+ */
+export function paletteKeyAction(e: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "repeat">): "toggle" | "swallow" | null {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return null;
+  if (e.key.toLowerCase() !== "k" && e.code !== "KeyK") return null;
+  return e.repeat ? "swallow" : "toggle";
+}
+
 /** Nested lists a command can open inside the palette. */
 export type LevelId = "status" | "assign" | "priority" | "labels" | "cycle" | "theme" | "archive";
+
+/** The input's placeholder inside a level. */
+export const LEVEL_PLACEHOLDER: Record<LevelId, string> = {
+  status: "Cari status…",
+  assign: "Cari anggota…",
+  priority: "Cari prioritas…",
+  labels: "Cari label…",
+  cycle: "Cari siklus…",
+  theme: "Cari tema…",
+  archive: "Cari di arsip…",
+};
 
 export const LEVEL_TITLE: Record<LevelId, string> = {
   status: "Ubah status",

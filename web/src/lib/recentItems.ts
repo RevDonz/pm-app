@@ -8,7 +8,17 @@ import type { ItemFull } from "./types";
 
 export const RECENT_MAX = 5;
 
-export const recentStorageKey = (userId: string) => `pm-recent:${userId}`;
+const PREFIX = "pm-recent:";
+export const recentStorageKey = (userId: string) => `${PREFIX}${userId}`;
+
+/** Forgets every user's recent keys on this device (logout, the login page). */
+export function clearAllRecent(): void {
+  try {
+    for (const k of Object.keys(localStorage)) if (k.startsWith(PREFIX)) localStorage.removeItem(k);
+  } catch {
+    /* storage disabled */
+  }
+}
 
 function read(userId: string): string[] {
   try {

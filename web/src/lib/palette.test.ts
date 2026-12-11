@@ -163,3 +163,16 @@ test("liveText and searchErrorText", () => {
   expect(searchErrorText(new ApiError(500, "internal", "Terjadi kesalahan pada server"))).toBe("Pencarian gagal. Coba lagi.");
   expect(searchErrorText(new ApiError(0, "network", "x"))).toBe("Pencarian gagal. Coba lagi.");
 });
+
+test("paletteKeyAction: Ctrl+K and ⌘K toggle, a held key is swallowed, other chords pass", async () => {
+  const { paletteKeyAction } = await import("./palette");
+  const k = (o: Partial<KeyboardEvent>) => ({ key: "k", code: "KeyK", ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, repeat: false, ...o });
+  expect(paletteKeyAction(k({ ctrlKey: true }))).toBe("toggle");
+  expect(paletteKeyAction(k({ metaKey: true }))).toBe("toggle");
+  expect(paletteKeyAction(k({ metaKey: true, key: "K" }))).toBe("toggle");
+  expect(paletteKeyAction(k({ ctrlKey: true, key: "л" }))).toBe("toggle"); // Cyrillic layout, same physical key
+  expect(paletteKeyAction(k({ ctrlKey: true, repeat: true }))).toBe("swallow");
+  expect(paletteKeyAction(k({}))).toBeNull();
+  expect(paletteKeyAction(k({ ctrlKey: true, shiftKey: true }))).toBeNull();
+  expect(paletteKeyAction(k({ ctrlKey: true, key: "j", code: "KeyJ" }))).toBeNull();
+});

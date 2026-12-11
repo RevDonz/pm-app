@@ -24,7 +24,7 @@ import { Dialog } from "@/components/ui/Dialog";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
 import { deleteItem } from "@/lib/deleteItem";
 import { searchString } from "@/lib/filter";
-import { INITIAL_PALETTE, paletteReducer, type LevelId, type PaletteAction, type PaletteState } from "@/lib/palette";
+import { INITIAL_PALETTE, paletteKeyAction, paletteReducer, type LevelId, type PaletteAction, type PaletteState } from "@/lib/palette";
 import { useProjects } from "@/lib/queries";
 import { pushRecent, recentKeys, resolveRecent, type RecentEntry } from "@/lib/recentItems";
 import { fetchLookup, lookupQueryKey, type LookupResult, type ProjectRef } from "@/lib/search";
@@ -52,12 +52,6 @@ export function usePalette(): PaletteApi {
   const api = useContext(PaletteContext);
   if (!api) throw new Error("usePalette outside PaletteProvider");
   return api;
-}
-
-/** Ctrl+K, or ⌘K on a Mac. e.code too: on a non-Latin layout e.key is another letter. */
-function isPaletteKey(e: KeyboardEvent): boolean {
-  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return false;
-  return e.key.toLowerCase() === "k" || e.code === "KeyK";
 }
 
 /**
@@ -93,9 +87,12 @@ export function PaletteProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!isPaletteKey(e) || e.repeat) return;
+      const action = paletteKeyAction(e);
+      if (!action) return;
+      // Also for a held key: the browser's own Ctrl+K and the editor's Mod-k never see it.
       e.preventDefault();
       e.stopPropagation();
+      if (action === "swallow") return;
       if (isOpen.current) dispatch({ type: "close" });
       else api.open();
     };
@@ -203,6 +200,7 @@ const TASK_COMMANDS: ReadonlySet<CommandId> = new Set(["status", "assign", "assi
 /** The panel save hook has no "cycle" field name yet; errors are only shown by this host. */
 const CYCLE_FIELD = "cycle" as string as FieldName;
 const ARCHIVE_TIMEOUT_MS = 15_000;
+const RECENT_LOOKUP_STALE_MS = 30_000;
 const NOTICE_MS = 5_000;
 
 /** Short feedback of a palette command. Rendered inside the open task panel when there is one (the rest of the page is hidden from screen readers then). */
@@ -377,7 +375,12 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
     statusName: (it) => (it.project_id === project.id ? (statuses.find((s) => s.id === it.status_id)?.name ?? null) : null),
     views,
     commands: (shortcutsHelp) =>
-      buildCommands({ projectKey: project.key, fase2: st.fase2, task: item ? { item, statuses, items: st.items.values() } : null, shortcutsHelp }),
+      buildCommands({
+        projectKey: project.key,
+        fase2: st.fase2,
+        task: item ? { item, statuses, items: st.items.values(), projectArchived: !!(st.project ?? project).archived_at } : null,
+        shortcutsHelp,
+      }),
     levelOptions: (level) =>
       levelOptions(level, { item, statuses, members: st.members, labels: st.labels, cycles: st.cycles.values(), meId: me.id, theme: me.theme }),
     onTaskCommand,
@@ -433,9 +436,9 @@ function PaletteView({ state, dispatch, opener, help, scope }: RootProps & { sco
     if (!state.open) return;
     const session = state.session;
     let live = true;
-    // staleTime 0: asked again on every opening, so access lost since the last one shows at once.
+    // 30 s: lookups share a 60/min limit with the panel; access lost is noticed within that.
     const lookup = (k: string) =>
-      qc.fetchQuery<LookupResult>({ queryKey: lookupQueryKey(k), queryFn: ({ signal }) => fetchLookup(k, signal), staleTime: 0, retry: false });
+      qc.fetchQuery<LookupResult>({ queryKey: lookupQueryKey(k), queryFn: ({ signal }) => fetchLookup(k, signal), staleTime: RECENT_LOOKUP_STALE_MS, retry: false });
     void resolveRecent(recentKeys(me.id), lookup).then((entries) => {
       if (live) setRecent({ session, entries });
     });

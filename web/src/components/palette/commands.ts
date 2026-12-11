@@ -47,6 +47,17 @@ export interface TaskContext {
   statuses: Status[];
   /** Every item of the store (for open sub-tasks). */
   items: Iterable<Item>;
+  /** The project is archived: read-only, so nothing is archived or deleted from it. */
+  projectArchived?: boolean;
+}
+
+/**
+ * The task is read-only (an archived task, or any task of an archived project):
+ * no "Arsipkan task" and no "Hapus task" (the panel's read-only rule; in an
+ * archived project the api answers 409 project_archived).
+ */
+export function taskReadOnly(t: TaskContext): boolean {
+  return !!t.projectArchived || !!t.item.archived_at;
 }
 
 export interface CommandContext {
@@ -94,8 +105,10 @@ export function buildCommands(ctx: CommandContext): CommandSpec[] {
     );
     if (ctx.fase2) out.push({ id: "cycle", label: "Pindah ke siklus…", level: "cycle", keywords: "sprint" });
     out.push({ id: "copy-link", label: "Salin tautan task", keywords: "link url" });
-    if (ctx.fase2 && archiveBlockReason(t) === null) out.push({ id: "archive", label: "Arsipkan task" });
-    out.push({ id: "delete", label: "Hapus task", danger: true });
+    if (!taskReadOnly(t)) {
+      if (ctx.fase2 && archiveBlockReason(t) === null) out.push({ id: "archive", label: "Arsipkan task" });
+      out.push({ id: "delete", label: "Hapus task", danger: true });
+    }
   }
   if (ctx.projectKey) {
     out.push(

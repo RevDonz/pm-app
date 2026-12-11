@@ -47,3 +47,14 @@ test("resolveRecent drops keys answering 404", async () => {
   expect(out[0].project.key).toBe("AB");
   expect(lookup).toHaveBeenCalledTimes(4);
 });
+
+test("clearAllRecent forgets every user's keys and nothing else", async () => {
+  const { clearAllRecent } = await import("./recentItems");
+  pushRecent("u1", "AB-1");
+  pushRecent("u2", "BC-2");
+  localStorage.setItem("pm-theme", "dark");
+  clearAllRecent();
+  expect(recentKeys("u1")).toEqual([]);
+  expect(recentKeys("u2")).toEqual([]);
+  expect(localStorage.getItem("pm-theme")).toBe("dark");
+});

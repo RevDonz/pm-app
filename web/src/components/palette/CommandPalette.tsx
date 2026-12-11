@@ -7,6 +7,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 import {
   breadcrumb,
   highlight,
+  LEVEL_PLACEHOLDER,
   LEVEL_TITLE,
   LIVE_DELAY_MS,
   SEARCH_DEBOUNCE_MS,
@@ -122,7 +123,7 @@ const searchQueryKey = (scope: SearchScope, q: string) => ["search", scope, q] a
  * keystroke itself), cached briefly, cancelled when the text moves on. The
  * request leaves straight from the timer; the query below then observes it.
  */
-function useServerSearch(text: string, scope: SearchScope, enabled: boolean) {
+function useServerSearch(text: string, scope: SearchScope, enabled: boolean, composing: boolean) {
   const qc = useQueryClient();
   const want = enabled ? text : "";
   const [asked, setAsked] = useState<{ scope: SearchScope; q: string }>({ scope, q: "" });
@@ -152,6 +153,13 @@ function useServerSearch(text: string, scope: SearchScope, enabled: boolean) {
   );
 
   useEffect(() => {
+    // An IME composition is not a word yet: nothing is asked (or left pending) until it ends.
+    if (composing) {
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = null;
+      timerFor.current = null;
+      return;
+    }
     const sameText = lastText.current === want;
     lastText.current = want;
     if (want === "") {
@@ -163,7 +171,7 @@ function useServerSearch(text: string, scope: SearchScope, enabled: boolean) {
     if (asked.q === want && asked.scope === scope) return;
     // A new scope for the same words ("Cari di arsip") asks at once; typing waits.
     schedule(scope, want, sameText ? 0 : SEARCH_DEBOUNCE_MS);
-  }, [want, scope, asked, schedule]);
+  }, [want, scope, asked, schedule, composing]);
   useEffect(
     () => () => {
       if (timer.current) clearTimeout(timer.current);
@@ -207,7 +215,7 @@ function Marked({ segments }: { segments: Segment[] }) {
     <>
       {segments.map((s, i) =>
         s.hit ? (
-          <mark key={i} className="rounded-[3px] bg-accent/20 px-0.5 text-inherit">
+          <mark key={i} className="rounded-[3px] bg-accent/20 px-0.5 text-text">
             {s.text}
           </mark>
         ) : (
@@ -225,18 +233,35 @@ interface Opt {
   select: () => void;
   /** Counts as a result for "{n} hasil". */
   result: boolean;
+  /** The current value of a level (highlighted first when the level opens). */
+  checked?: boolean;
 }
 
 interface Group {
   label: string;
+  /** The label is read, not shown. */
+  hiddenLabel?: boolean;
   /** Shown instead of options (aria-hidden; the live region speaks). */
   note?: ReactNode;
   opts: Opt[];
 }
 
-function TaskLine({ row, q, project, status }: { row: TaskRow; q: string; project: ProjectRef | null; status: string | null }) {
+/** The project of a row from another project: emoji and name, truncated. */
+function ProjectChip({ project, className }: { project: ProjectRef; className?: string }) {
+  return (
+    <span className={cn("max-w-[10rem] shrink-0 items-center gap-1 rounded-chip border border-border bg-bg px-2 text-[11px] font-semibold leading-5 text-muted", className)}>
+      <span className="sr-only">, proyek </span>
+      <span aria-hidden>{project.emoji}</span>
+      <span className="truncate">{project.name}</span>
+    </span>
+  );
+}
+
+function TaskLine({ row, q, project, foreign, status }: { row: TaskRow; q: string; project: ProjectRef | null; foreign: boolean; status: string | null }) {
   const it = row.item;
   const where = row.match === "comment" ? "di komentar" : row.match === "description" ? "di deskripsi" : null;
+  const snippet = where && row.snippet && row.snippet.length > 0 ? row.snippet : null;
+  const chip = foreign && project;
   return (
     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
       <span className="flex min-w-0 items-center gap-2">
@@ -249,13 +274,8 @@ function TaskLine({ row, q, project, status }: { row: TaskRow; q: string; projec
         <span className="min-w-0 flex-1 truncate text-text">
           <Marked segments={highlight(it.title, q)} />
         </span>
-        {project && (
-          <span className="hidden shrink-0 items-center gap-1 rounded-chip border border-border bg-bg px-2 text-[11px] font-semibold leading-5 text-muted sm:inline-flex">
-            <span className="sr-only">, proyek </span>
-            <span aria-hidden>{project.emoji}</span>
-            {project.key}
-          </span>
-        )}
+        {/* Another project's row: its project takes the status slot (desktop; phones show it on the second line). */}
+        {chip && <ProjectChip project={chip} className="hidden md:inline-flex" />}
         {status && (
           <span className="shrink-0 rounded-chip bg-accent/15 px-2 text-[11px] font-semibold leading-5 text-accent-text">
             <span className="sr-only">, status </span>
@@ -268,10 +288,15 @@ function TaskLine({ row, q, project, status }: { row: TaskRow; q: string; projec
           </span>
         )}
       </span>
-      {where && row.snippet && row.snippet.length > 0 && (
-        <span className="truncate pl-7 text-xs text-muted">
-          <span className="sr-only">, </span>
-          {where}: …<Marked segments={row.snippet} />…
+      {(snippet || chip) && (
+        <span className={cn("min-w-0 items-center gap-2 pl-7", snippet ? "flex" : "flex md:hidden")}>
+          {chip && <ProjectChip project={chip} className="inline-flex md:hidden" />}
+          {snippet && (
+            <span className="min-w-0 flex-1 truncate text-xs text-muted group-aria-selected:text-text">
+              <span className="sr-only">, </span>
+              {where}: …<Marked segments={snippet} />…
+            </span>
+          )}
         </span>
       )}
     </span>
@@ -299,6 +324,33 @@ function KeysHint({ keys }: { keys: string[] }) {
 }
 
 /**
+ * Phones: the height the on-screen keyboard takes from the layout viewport,
+ * as --kb-h on the palette (visualViewport; 0 without one or on desktop).
+ */
+function useKeyboardInset(ref: RefObject<HTMLElement | null>, open: boolean) {
+  useEffect(() => {
+    const vv = typeof window === "undefined" ? null : window.visualViewport;
+    if (!open || !vv) return;
+    let frame = 0;
+    const update = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const kb = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+        ref.current?.style.setProperty("--kb-h", `${kb}px`);
+      });
+    };
+    update();
+    vv.addEventListener("resize", update);
+    vv.addEventListener("scroll", update);
+    return () => {
+      cancelAnimationFrame(frame);
+      vv.removeEventListener("resize", update);
+      vv.removeEventListener("scroll", update);
+    };
+  }, [ref, open]);
+}
+
+/**
  * The Ctrl+K palette (spec §5.11): a combobox over one listbox of grouped
  * options, with nested levels for commands that pick a value. Desktop: a
  * centred dialog; phones: a full-screen sheet. Controlled by the provider.
@@ -307,12 +359,16 @@ export function CommandPalette(props: CommandPaletteProps) {
   const { state, dispatch } = props;
   const focusAfter = useRef<FocusIntent>({ kind: "opener" });
   const runAfter = useRef<(() => void) | null>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  useKeyboardInset(contentRef, state.open);
 
   return (
     <RadixDialog.Root open={state.open} onOpenChange={(open) => !open && dispatch({ type: "close" })}>
       <RadixDialog.Portal>
-        <RadixDialog.Overlay className="fixed inset-0 z-[60] bg-overlay" />
+        {/* Phones: the system bar stays visible below the sheet and its overlay. */}
+        <RadixDialog.Overlay className="fixed inset-0 z-[60] bg-overlay max-md:bottom-[var(--sysbar-h,0px)]" />
         <RadixDialog.Content
+          ref={contentRef}
           data-palette
           aria-describedby={undefined}
           onOpenAutoFocus={(e) => {
@@ -321,7 +377,9 @@ export function CommandPalette(props: CommandPaletteProps) {
           }}
           onEscapeKeyDown={(e) => {
             // Esc goes up one level; at the top it closes (through the state, like every other way out).
+            // During an IME composition Esc belongs to the IME (it cancels the candidate).
             e.preventDefault();
+            if (e.isComposing || e.keyCode === 229) return;
             dispatch({ type: "escape" });
           }}
           onCloseAutoFocus={(e) => {
@@ -341,8 +399,9 @@ export function CommandPalette(props: CommandPaletteProps) {
           }}
           className={cn(
             "fixed z-[61] flex flex-col bg-surface text-text shadow-card outline-none",
-            // Phones: a full-screen sheet. Desktop: a centred box near the top.
-            "inset-0 max-md:pb-[var(--sysbar-h,0px)]",
+            // Phones: a full-screen sheet that ends above the system bar, or above the on-screen keyboard
+            // (--kb-h, useKeyboardInset) so the last row stays reachable. Desktop: a centred box near the top.
+            "inset-x-0 top-0 bottom-[max(var(--sysbar-h,0px),var(--kb-h,0px))] md:bottom-auto",
             "md:inset-auto md:left-1/2 md:top-[12vh] md:max-h-[min(36rem,76vh)] md:w-[min(40rem,calc(100vw-2rem))] md:-translate-x-1/2 md:rounded-card md:border md:border-border",
           )}
         >
@@ -372,7 +431,8 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
   // Task search: the top level (not ">") asks the active scope, the archive level the archived one.
   const { text, scope, enabled: searching } = searchFor(state.query, level);
   const commandsOnly = level === null && parseQuery(state.query).commandsOnly;
-  const server = useServerSearch(text, scope, searching);
+  const [composing, setComposing] = useState(false);
+  const server = useServerSearch(text, scope, searching, composing);
 
   const groups = useMemo<Group[]>(() => {
     const out: Group[] = [];
@@ -394,12 +454,13 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
     });
     const taskOpt = (row: TaskRow, prefix: "task" | "recent"): Opt => {
       const project = row.project ?? props.currentProject;
-      const status = props.statusName(row.item);
+      const foreign = !!project && project.id !== props.currentProject?.id;
+      const status = foreign ? null : props.statusName(row.item);
       return {
         id: `${prefix}-${row.item.id}`,
         kind: prefix,
         result: true,
-        node: <TaskLine row={row} q={text} project={project} status={status} />,
+        node: <TaskLine row={row} q={text} project={project} foreign={foreign} status={status} />,
         select: () => {
           if (project) choose({ kind: "task", key: row.item.key }, () => props.onOpenTask(row.item, project));
         },
@@ -415,6 +476,7 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
           id: `lvl-${level}-${o.id}`,
           kind: "level",
           result: true,
+          checked: !!o.checked,
           node: (
             <>
               {o.emoji && (
@@ -433,7 +495,8 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
           ),
           select: () => choose(level === "theme" ? { kind: "opener" } : { kind: "panel" }, () => props.onOption(level, o.id)),
         }));
-      out.push({ label: LEVEL_TITLE[level], opts });
+      // The breadcrumb already names the level: its group label is for screen readers only.
+      out.push({ label: LEVEL_TITLE[level], hiddenLabel: true, opts });
       return out;
     }
 
@@ -458,7 +521,10 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
           result: false,
           node: (
             <>
-              <span className="min-w-0 flex-1 font-semibold text-danger">{server.error}</span>
+              <span className="min-w-0 flex-1 font-semibold text-danger">
+                {server.error}
+                <span className="hidden font-normal text-muted md:inline"> · Enter untuk coba lagi</span>
+              </span>
               <RotateCw aria-hidden className="size-4 shrink-0 text-muted" />
             </>
           ),
@@ -537,7 +603,8 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
   // The highlighted option: back to the first whenever the query or the level changes.
   const resetKey = `${level ?? ""}|${state.query}`;
   const [active, setActive] = useState<{ key: string; index: number }>({ key: resetKey, index: 0 });
-  const index = active.key === resetKey ? Math.min(active.index, flat.length - 1) : 0;
+  const firstIndex = level !== null && level !== "archive" && text === "" ? Math.max(0, flat.findIndex((o) => o.checked)) : 0;
+  const index = active.key === resetKey ? Math.min(active.index, flat.length - 1) : Math.min(firstIndex, flat.length - 1);
   const activeOpt = index >= 0 ? flat[index] : undefined;
   const optId = (o: Opt) => `${uid}-${o.id}`;
 
@@ -559,7 +626,7 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
   };
 
   const crumb = breadcrumb(state);
-  const placeholder = level === null ? "Cari task, proyek, atau perintah…" : level === "archive" ? "Cari di arsip…" : `${LEVEL_TITLE[level]}…`;
+  const placeholder = level === null ? "Cari task, proyek, atau perintah…" : LEVEL_PLACEHOLDER[level];
 
   return (
     <>
@@ -585,7 +652,12 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
           placeholder={placeholder}
           onChange={(e) => {
             dispatch({ type: "query", query: e.target.value });
-            server.typed(e.target.value, level);
+            if (!(e.nativeEvent as InputEvent).isComposing) server.typed(e.target.value, level);
+          }}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={(e) => {
+            setComposing(false);
+            server.typed(e.currentTarget.value, level);
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return;
@@ -621,7 +693,7 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
           return (
             <div key={gi} role="group" aria-labelledby={g.label ? headId : undefined} aria-label={g.label ? undefined : "Arsip"} className={cn(gi > 0 && "mt-2")}>
               {g.label && (
-                <div id={headId} className="px-2 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-muted">
+                <div id={headId} className={g.hiddenLabel ? "sr-only" : "px-2 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-muted"}>
                   {g.label}
                 </div>
               )}
@@ -644,12 +716,12 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
                     onMouseMove={() => !on && setActive({ key: resetKey, index: i })}
                     onClick={() => o.select()}
                     className={cn(
-                      "flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-2 py-1.5 text-base md:min-h-9",
-                      on ? "bg-accent/10 text-text" : "text-text",
+                      "group flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-2 py-1.5 text-base md:min-h-9",
+                      on ? "bg-accent/10 text-text shadow-[inset_3px_0_0_var(--accent)]" : "text-text",
                     )}
                   >
                     {o.node}
-                    {on && <CornerDownLeft aria-hidden className="hidden size-3.5 shrink-0 text-muted md:block" />}
+                    <CornerDownLeft aria-hidden className={cn("hidden size-3.5 shrink-0 text-muted md:block", !on && "invisible")} />
                   </div>
                 );
               })}

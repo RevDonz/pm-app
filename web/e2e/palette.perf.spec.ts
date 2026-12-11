@@ -5,18 +5,16 @@ import { expect, test } from "@playwright/test";
 import { SEARCH_DEBOUNCE_MS } from "../src/lib/palette";
 import { ADMIN_STATE_FILE, ORIGIN, WIDE } from "./helpers";
 
-// Spec §8: Ctrl+K finds a task among 10,000 in under 300 ms, from the last
-// keystroke to the first server row on screen, debounce included. That budget
-// was written for the spec's 100 ms debounce (§5.11); ruling F26 raised the
-// debounce to at least 250 ms (the api's 60 searches/min). So the part after
-// the debounce keeps the spec's share, 300 - 100 = 200 ms (server + render),
-// and the total is reported next to it. See task-36-report.md.
+// Ruling F34 (supersedes spec §8's "< 300 ms including a 100 ms debounce"): the
+// F26 debounce (250 ms) stays; the gate is at most 200 ms from the search
+// request leaving to the first server row on screen, and the total (last
+// keystroke to first row, debounce included) is logged against 450 ms on the
+// dev server.
 test.describe.configure({ timeout: 120_000 });
 
 const E2E_DATABASE_URL = "postgres://pm:pm@localhost:55432/pm_e2e?sslmode=disable";
-const SPEC_TOTAL_MS = 300;
-const SPEC_DEBOUNCE_MS = 100;
-const AFTER_DEBOUNCE_BUDGET_MS = SPEC_TOTAL_MS - SPEC_DEBOUNCE_MS;
+const AFTER_REQUEST_BUDGET_MS = 200;
+const TOTAL_TARGET_MS = 450;
 // Keys, words, a two-word query and a comment-only word of the seed (api/internal/search/seed.go).
 const QUERIES = ["PERF-4242", "pembayaran", "faktur bulanan", "rekonsiliasi", "sinkronkan gudang"];
 
@@ -41,7 +39,7 @@ test.beforeAll(async () => {
   });
 });
 
-test("five queries: last keystroke to the first server row within the debounce + 200 ms", async ({ browser }) => {
+test("five queries: request to first server row < 200 ms, keystroke to first row <= 450 ms (F34)", async ({ browser }) => {
   const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: JSON.parse(readFileSync(ADMIN_STATE_FILE, "utf8")), viewport: WIDE });
   const page = await ctx.newPage();
   try {
@@ -69,7 +67,7 @@ test("five queries: last keystroke to the first server row within the debounce +
     await box.pressSequentially("laporan", { delay: 30 });
     await expect(page.locator('[data-palette] [data-kind="task"]').first()).toBeVisible({ timeout: 30_000 });
 
-    const timings: { q: string; ms: number }[] = [];
+    const timings: { q: string; ms: number; afterRequest: number }[] = [];
     for (const q of QUERIES) {
       await box.fill("");
       await expect(page.locator('[data-palette] [data-kind="task"]')).toHaveCount(0);
@@ -96,14 +94,18 @@ test("five queries: last keystroke to the first server row within the debounce +
       console.log(`"${q}": request sent at +${sent} ms, answered in ${server} ms, first row at +${Math.round(ms)} ms (${detail})`);
       // One request for the whole query: the rows are the server's answer to it, not to a prefix.
       expect(searches - before, `requests for "${q}"`).toBe(1);
-      timings.push({ q, ms: Math.round(ms) });
+      expect(sent, `"${q}": the request was observed`).toBeGreaterThanOrEqual(0);
+      timings.push({ q, ms: Math.round(ms), afterRequest: Math.round(ms - sent) });
     }
     console.log(
-      `palette timings, last keystroke to first server row (debounce ${SEARCH_DEBOUNCE_MS} ms included):`,
-      timings.map((t) => `${t.q}=${t.ms}`).join(", "),
+      `palette timings (debounce ${SEARCH_DEBOUNCE_MS} ms): total keystroke->first row / request->first row:`,
+      timings.map((t) => `${t.q}=${t.ms}/${t.afterRequest}`).join(", "),
     );
     test.info().annotations.push({ type: "timings", description: JSON.stringify(timings) });
-    for (const t of timings) expect(t.ms - SEARCH_DEBOUNCE_MS, `"${t.q}" after the debounce`).toBeLessThan(AFTER_DEBOUNCE_BUDGET_MS);
+    for (const t of timings) {
+      expect(t.afterRequest, `"${t.q}" from the request to the first row`).toBeLessThan(AFTER_REQUEST_BUDGET_MS);
+      expect(t.ms, `"${t.q}" total`).toBeLessThanOrEqual(TOTAL_TARGET_MS);
+    }
   } finally {
     await ctx.close();
   }

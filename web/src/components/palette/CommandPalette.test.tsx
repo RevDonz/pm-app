@@ -306,3 +306,111 @@ test("levelOptions: an ended cycle is not offered unless the task is in it; the 
   expect(levelOptions("theme", { ...base, item: null }).find((o) => o.checked)?.label).toBe("Gelap");
   expect(keysText(["G", "B"])).toBe("G lalu B");
 });
+
+test("a 503 search_timeout shows the api's words; Enter on the error row asks again", async () => {
+  fetchMock.mockImplementation(async () =>
+    jsonResponse({ error: { code: "search_timeout", message: "Pencarian terlalu lama. Coba kata kunci yang lebih spesifik." } }, 503),
+  );
+  render();
+  type("a");
+  act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS));
+  await flush();
+  const row = document.querySelector('[role="option"][data-kind="retry"]')!;
+  expect(row.textContent).toContain("Pencarian terlalu lama. Coba kata kunci yang lebih spesifik.");
+  act(() => vi.advanceTimersByTime(LIVE_DELAY_MS));
+  expect(live()).toBe("Pencarian terlalu lama. Coba kata kunci yang lebih spesifik.");
+  expect(input().getAttribute("aria-activedescendant")).toBe(row.id);
+  key("Enter");
+  await flush();
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+test("an answer that arrives late for an older text is never shown, and its request is aborted", async () => {
+  const pending: { url: string; signal: AbortSignal; answer: (r: Response) => void }[] = [];
+  fetchMock.mockImplementation((url: string, init: RequestInit) => new Promise<Response>((answer) => pending.push({ url, signal: init.signal!, answer })));
+  render();
+  type("fak");
+  act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS));
+  type("faktur");
+  act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS));
+  await flush();
+  expect(pending.map((p) => p.url)).toEqual(["/api/search?q=fak&limit=20", "/api/search?q=faktur&limit=20"]);
+  expect(pending[0].signal.aborted).toBe(true);
+
+  const older = { ...server(1), item: { ...server(1).item, title: "Pakai fakta lama" } };
+  pending[1].answer(jsonResponse({ results: [server(2)] }));
+  await flush();
+  pending[0].answer(jsonResponse({ results: [older] }));
+  await flush();
+  const rows = [...document.querySelectorAll('[role="option"][data-kind="task"]')].map((r) => r.textContent);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toContain("Faktur 2");
+  expect(document.body.textContent).not.toContain("Pakai fakta lama");
+});
+
+test("IME: nothing is searched while composing; Esc during a composition neither goes up nor closes", async () => {
+  fetchMock.mockImplementation(async () => jsonResponse({ results: [] }));
+  render({ levelOptions: () => [] });
+  act(() => {
+    input().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+  });
+  act(() => {
+    const el = input();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, "かな");
+    el.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+  });
+  act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS * 2));
+  expect(fetchMock).not.toHaveBeenCalled();
+
+  act(() => {
+    input().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, isComposing: true }));
+  });
+  expect(document.querySelector('[role="combobox"]')).not.toBeNull();
+
+  act(() => {
+    input().dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "かな" }));
+  });
+  act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS));
+  await flush();
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(String(fetchMock.mock.calls[0][0])).toBe(`/api/search?q=${encodeURIComponent("かな")}&limit=20`);
+});
+
+test("a nested level starts on the current value, says what it searches, and shows no second heading", () => {
+  const commands = buildCommands({ projectKey: "BIL", fase2: true, task: { item: item(1, "x"), statuses: [], items: [] }, shortcutsHelp: false });
+  render({
+    commands,
+    levelOptions: (l) =>
+      l === "status"
+        ? [
+            { id: "s0", label: "Backlog" },
+            { id: "s1", label: "To Do", checked: true },
+            { id: "s2", label: "Done" },
+          ]
+        : [],
+  });
+  type("ubah status");
+  key("Enter");
+  expect(input().placeholder).toBe("Cari status…");
+  const active = document.getElementById(input().getAttribute("aria-activedescendant")!)!;
+  expect(active.textContent).toContain("To Do");
+  const group = document.querySelector('[role="group"]')!;
+  expect(document.getElementById(group.getAttribute("aria-labelledby")!)!.className).toBe("sr-only");
+  // The archive and delete commands are gone for a read-only task.
+  const ro = buildCommands({ projectKey: "BIL", fase2: true, task: { item: { ...item(1, "x"), archived_at: "2026-12-01T00:00:00Z" }, statuses: [], items: [], projectArchived: false }, shortcutsHelp: false }).map((c) => c.id);
+  expect(ro).not.toContain("delete");
+  const roProject = buildCommands({ projectKey: "BIL", fase2: true, task: { item: item(1, "x"), statuses: [], items: [], projectArchived: true }, shortcutsHelp: false }).map((c) => c.id);
+  expect(roProject).not.toContain("delete");
+  expect(roProject).toContain("status");
+});
+
+test("a row of another project shows its project's name where the status would be", async () => {
+  fetchMock.mockImplementation(async () => jsonResponse({ results: [server(3)] }));
+  render();
+  type("faktur");
+  act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS));
+  await flush();
+  const row = document.querySelector('[role="option"][data-kind="task"]')!;
+  expect(row.textContent).toContain("Ops");
+  expect(row.textContent).not.toContain("To Do"); // statusName is only for the project on screen
+});
