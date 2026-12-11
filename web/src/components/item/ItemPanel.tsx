@@ -460,7 +460,7 @@ function PanelBody({
   const locked = resyncing || readOnly;
   const sysMsg = useSysMessage();
   // --- T31: an intake request (pending, snoozed, declined; spec §5.5): its state in place of the status chip;
-  // no Status, Siklus, Sub-task or Relasi controls (the api answers 409 item_in_intake anyway).
+  // no Status, Siklus, Modul, Sub-task or Relasi controls (the api answers 409 item_in_intake anyway).
   const request = inIntake(item);
 
   const [open, setOpen] = useState<Record<SectionKey, boolean>>(() => {
@@ -613,8 +613,9 @@ function PanelBody({
         disabled={resyncing}
         fase2={fase2}
         locked={readOnly}
-        cycles={project.cycles}
-        modules={project.modules}
+        // --- T31: an intake request joins no cycle or module before it is accepted (spec §5.5).
+        cycles={request ? undefined : project.cycles}
+        modules={request ? undefined : project.modules}
         readOnly={readOnly}
       />
       {item.type === "bug" && <BugFields item={item} save={patch.save} error={patch.errors.bug} disabled={resyncing} readOnly={readOnly} />}

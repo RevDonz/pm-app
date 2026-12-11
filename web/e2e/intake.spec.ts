@@ -184,6 +184,10 @@ test("decline with a reason notifies the requester (Mailpit)", async ({ a, proje
   // Reopened, then declined again: the requester would get a second email, and the dialog says so.
   await bar(a, req.key).getByRole("button", { name: "Buka lagi" }).click();
   await expect(row(a, req.key)).toHaveCount(0);
+  // The open panel never offers Buka lagi again: it reads pending at once (before the echo, too).
+  await expect(bar(a, req.key).getByRole("button", { name: "Terima" })).toBeVisible();
+  await expect(bar(a, req.key).getByRole("button", { name: "Buka lagi" })).toHaveCount(0);
+  await expect(panel.locator("[data-intake-chip]")).toHaveText("Menunggu disaring");
   await tab(a, /^Menunggu/).click();
   await row(a, req.key).getByRole("link").click();
   await expect(panel.locator("[data-intake-chip]")).toHaveText("Menunggu disaring");

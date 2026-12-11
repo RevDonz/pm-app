@@ -24,6 +24,9 @@ import { EMPTY_FILTER, filterFromSearch, isFilterActive, matches, nextFilterSear
 import {
   acceptCycles,
   acceptIntake,
+  afterReopen,
+  declinedRefreshNeeded,
+  nextKeyAfter,
   declinedBefore,
   declinedQueryKey,
   declineIntake,
@@ -148,12 +151,8 @@ function IntakeScreen() {
     () =>
       sync.onApplied((e) => {
         const key = declinedQueryKey(project.id);
-        if (e === null || e.type === "project.resync") return void qc.invalidateQueries({ queryKey: key });
-        if (e.type !== "intake.updated" && e.type !== "intake.deleted") return;
-        const p = (e.payload ?? {}) as { id?: string; intake_state?: string };
-        const id = p.id ?? e.entity_id;
-        const held = qc.getQueryData<InfiniteData<DeclinedPage>>(key)?.pages.some((pg) => pg.items.some((x) => x.id === id));
-        if (p.intake_state === "declined" || held) void qc.invalidateQueries({ queryKey: key });
+        const held = (id: string) => !!qc.getQueryData<InfiniteData<DeclinedPage>>(key)?.pages.some((pg) => pg.items.some((x) => x.id === id));
+        if (declinedRefreshNeeded(e, held)) void qc.invalidateQueries({ queryKey: key });
       }),
     [sync, qc, project.id],
   );
@@ -224,10 +223,7 @@ function IntakeScreen() {
   }, [shown]);
   const nextAfter = useCallback(
     (it: Item): string | null => {
-      if (!wide) return null;
-      const list = shownNow.current;
-      const i = list.findIndex((x) => x.id === it.id);
-      return i < 0 ? null : ((list[i + 1] ?? list[i - 1])?.key ?? null);
+      return wide ? nextKeyAfter(shownNow.current, it.id) : null;
     },
     [wide],
   );
@@ -290,18 +286,15 @@ function IntakeScreen() {
   const reopen = async (it: Item) => {
     if (reopening.has(it.id)) return;
     setReopening((s) => new Set(s).add(it.id));
-    const res = await reopenIntake(it.id);
+    const res = await reopenIntake(sync, it.id);
     setReopening((s) => {
       const n = new Set(s);
       n.delete(it.id);
       return n;
     });
     if (!res.ok) return showSnackbar({ text: res.message });
-    // Off the Ditolak list at once; the intake.updated echo brings it to Menunggu.
-    qc.setQueryData<InfiniteData<DeclinedPage>>(declinedQueryKey(project.id), (d) =>
-      d && { ...d, pages: d.pages.map((p) => ({ ...p, items: p.items.filter((x) => x.id !== it.id) })) },
-    );
-    refreshDeclined();
+    // Off the Ditolak list at once, the panel's copy reads pending; the intake.updated echo brings it to Menunggu.
+    afterReopen(qc, project.id, it);
     showSnackbar({ text: `${it.key} dibuka lagi.` });
   };
 
