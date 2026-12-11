@@ -50,7 +50,7 @@ type Deps struct {
 	ItemHooks           items.Hooks          // nil funcs are skipped; main wires notify. A nil OnRequesterEmailChanged gets Workflow's hook.
 	Workflow            *workflow.Service    // nil: built from Mail, BaseURL and Dispatcher; main passes its single instance
 	Notify              *notify.Service      // nil: built from Mail, BaseURL and Hub; main passes its single instance
-	Now                 func() time.Time     // nil: time.Now; tests set the clock the snooze date is validated against
+	Now                 func() time.Time     // nil: time.Now; tests set the clock the snooze date and the ended-cycle rule read
 }
 
 func New(deps Deps) http.Handler {
@@ -108,6 +108,7 @@ func New(deps Deps) http.Handler {
 	intakeH := intake.NewHandlers(deps.Pool, sessions, wf, commentsSvc, deps.Dispatcher)
 	if deps.Now != nil {
 		intakeH.WithClock(deps.Now)
+		itemsH.WithClock(deps.Now)
 	}
 	requesterH := requester.NewHandlers(deps.Pool, requester.NewService(wf, notifySvc, renderer.AppName()), deps.Dispatcher, deps.TrustedProxies)
 	if deps.Hub != nil {

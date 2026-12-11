@@ -34,7 +34,10 @@ type AcceptInput struct {
 	AssignToMe       bool // add Actor as an assignee (and follower)
 	// CycleID puts the accepted task in a cycle of its project (spec §5.5,
 	// §5.7); nil leaves it in none (a request is never in a cycle).
-	CycleID          *uuid.UUID
+	CycleID *uuid.UUID
+	// Today is the WIB date (wib.Today) the ended-cycle rule reads: a cycle
+	// that ended before it is refused (ruling F31).
+	Today            time.Time
 	Actor            items.Actor
 	ClientMutationID string
 }
@@ -48,7 +51,8 @@ type AcceptInput struct {
 // Rules: the request must be pending or snoozed, else 409 not_in_intake; the
 // target must be a status of the project with an open category (backlog,
 // unstarted, started, review), else 422 invalid_status; CycleID, when set,
-// must be a cycle of the project, else 422 invalid_cycle.
+// must be a cycle of the project that has not ended on Today, else 422
+// invalid_cycle.
 //
 // The status changes through the same transition as a member move (history
 // source move, status_changed activity and notifications) with its event
@@ -77,7 +81,7 @@ func (s *Service) AcceptIntake(ctx context.Context, tx pgx.Tx, in AcceptInput) (
 		return 0, fmt.Errorf("workflow: target status: %w", err)
 	}
 	if in.CycleID != nil {
-		if err := items.CheckCycle(ctx, q, cur.ProjectID, *in.CycleID); err != nil {
+		if err := items.CheckCycle(ctx, q, cur.ProjectID, *in.CycleID, in.Today); err != nil {
 			return 0, err
 		}
 	}

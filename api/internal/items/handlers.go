@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -17,6 +18,7 @@ import (
 	"pmapp/internal/httpx"
 	"pmapp/internal/mutation"
 	"pmapp/internal/projects"
+	"pmapp/internal/wib"
 )
 
 // Handlers serves the item endpoints.
@@ -26,7 +28,18 @@ type Handlers struct {
 	hooks    Hooks
 	mut      *mutation.Runner
 	comments func(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) ([]any, error) // nil: no comments
+	now      func() time.Time                                                           // "today" (WIB) for the ended-cycle rule
 }
+
+// WithClock replaces the clock the ended-cycle rule reads (tests). It
+// returns h.
+func (h *Handlers) WithClock(now func() time.Time) *Handlers {
+	h.now = now
+	return h
+}
+
+// today is the WIB date now.
+func (h *Handlers) today() time.Time { return wib.Today(h.now()) }
 
 // WithCommentLoader sets how GET /items/{id} loads the item's comments (the
 // comments package imports items, so it is injected). It returns h.
@@ -40,7 +53,7 @@ func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, d *events.Dispatch
 	if d != nil {
 		notify = d.Notify
 	}
-	return &Handlers{pool: pool, sessions: sessions, hooks: hooks,
+	return &Handlers{pool: pool, sessions: sessions, hooks: hooks, now: time.Now,
 		mut: mutation.NewRunner(pool, notify, "items").WithErrorMapper(versionConflictBody)}
 }
 
@@ -286,7 +299,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 			if in.Intake {
 				return ErrItemInIntake()
 			}
-			if err := CheckCycle(ctx, q, pid, *req.CycleID.Val); err != nil {
+			if err := CheckCycle(ctx, q, pid, *req.CycleID.Val, h.today()); err != nil {
 				return err
 			}
 			in.CycleID = req.CycleID.Val
@@ -301,9 +314,17 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 			// quick-add); an explicit null keeps it out of any cycle. Later
 			// the two are independent. Modules are never inherited. The
 			// parent is never an intake request (checkParent), and its
-			// cycle is of this project.
-			if !req.CycleID.Set {
-				in.CycleID = parent.CycleID
+			// cycle is of this project. A parent's cycle that has ended is
+			// not passed on (ruling F31: nothing is added to an ended
+			// cycle); the sub-task is then created in no cycle.
+			if !req.CycleID.Set && parent.CycleID != nil {
+				open, err := CycleOpen(ctx, q, pid, *parent.CycleID, h.today())
+				if err != nil {
+					return err
+				}
+				if open {
+					in.CycleID = parent.CycleID
+				}
 			}
 		}
 		// The event is emitted after the hooks so it carries what they changed.

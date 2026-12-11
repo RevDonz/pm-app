@@ -462,7 +462,7 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 			return DTO{}, ErrItemInIntake()
 		}
 		if req.CycleID.Val != nil {
-			if err := CheckCycle(ctx, q, cur.ProjectID, *req.CycleID.Val); err != nil {
+			if err := CheckCycle(ctx, q, cur.ProjectID, *req.CycleID.Val, h.today()); err != nil {
 				return DTO{}, err
 			}
 		}

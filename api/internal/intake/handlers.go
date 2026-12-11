@@ -136,6 +136,7 @@ func (h *Handlers) accept(w http.ResponseWriter, r *http.Request) {
 		}
 		ver, err := h.wf.AcceptIntake(ctx, tx, workflow.AcceptInput{
 			ItemID: itemID, StatusID: *req.StatusID, AssignToMe: req.AssignToMe, CycleID: req.CycleID,
+			Today:            wib.Today(h.now()),
 			Actor:            items.Actor{UserID: &user.ID, Label: user.Name, Kind: "member"},
 			ClientMutationID: cmid,
 		})

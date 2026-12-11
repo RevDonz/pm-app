@@ -874,8 +874,11 @@ func (e *env) cycleIn(projectID uuid.UUID, name, start, end string) uuid.UUID {
 	return out.ID
 }
 
+// cycleNow is the clock of the cycle tests: 15 Des 2026, 10:00 WIB.
+func cycleNow() time.Time { return time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC) }
+
 func TestIntakeAcceptWithCycleWritesScope(t *testing.T) {
-	e := newEnv(t, "BIL")
+	e := newEnvAt(t, "BIL", cycleNow)
 	cyc := e.cycleIn(e.p.ID, "Sprint 1", "2026-12-14", "2026-12-27")
 	d := e.createIn(e.p, `{"title":"Minta laporan","intake":true,"estimate_points":2}`)
 	assert.Zero(t, e.count(`SELECT count(*) FROM item_scope_history WHERE item_id=$1`, d.ID), "an estimate on a request records nothing")
@@ -935,7 +938,7 @@ func TestIntakeAcceptWithCycleWritesScope(t *testing.T) {
 }
 
 func TestIntakeCannotJoinCycle(t *testing.T) {
-	e := newEnv(t, "BIL")
+	e := newEnvAt(t, "BIL", cycleNow)
 	cyc := e.cycleIn(e.p.ID, "Sprint 1", "2026-12-14", "2026-12-27")
 	d := e.intakeItem("Minta laporan")
 	n := len(e.events())
@@ -953,8 +956,30 @@ func TestIntakeCannotJoinCycle(t *testing.T) {
 	require.Equal(t, 409, rec.Code, rec.Body.String())
 	assert.Equal(t, apiErr{"item_in_intake", msgInIntake}, errOf(t, rec))
 
+	// A declined request cannot join a cycle either.
+	dec := e.intakeItem("Ditolak")
+	mustVersion(t, e.post(dec.ID, "decline", `{"notify_requester":false}`, "cm-dec"))
+	n = len(e.events())
+	rec = e.do("PATCH", "/api/items/"+dec.ID.String(), `{"cycle_id":"`+cyc.String()+`"}`, e.c)
+	require.Equal(t, 409, rec.Code, rec.Body.String())
+	assert.Equal(t, apiErr{"item_in_intake", msgInIntake}, errOf(t, rec))
+	assert.Equal(t, "declined", *e.intakeState(dec.ID))
+
 	assert.Len(t, e.events(), n, "refused writes emit nothing")
 	assert.Equal(t, d.Version, e.load(d.ID).Version)
 	assert.Nil(t, e.load(d.ID).CycleID)
+	assert.Nil(t, e.load(dec.ID).CycleID)
 	assert.Zero(t, e.count(`SELECT count(*) FROM item_scope_history`))
+}
+
+// Ruling F31: accepting into a cycle that has ended is 422 invalid_cycle.
+func TestIntakeAcceptIntoEndedCycle422(t *testing.T) {
+	e := newEnvAt(t, "BIL", cycleNow)
+	ended := e.cycleIn(e.p.ID, "Sprint 1", "2026-12-01", "2026-12-14")
+	d := e.intakeItem("Minta laporan")
+	rec := e.accept(d.ID, map[string]any{"status_id": e.status("unstarted"), "cycle_id": ended}, "cm-ended")
+	require.Equal(t, 422, rec.Code, rec.Body.String())
+	assert.Equal(t, apiErr{"invalid_cycle", "Siklus tidak valid."}, errOf(t, rec))
+	assert.Equal(t, "pending", *e.intakeState(d.ID))
+	assert.Equal(t, d.Version, e.load(d.ID).Version)
 }

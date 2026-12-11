@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -62,18 +63,33 @@ const MsgInvalidCycle = "Siklus tidak valid."
 // ErrInvalidCycle answers a cycle_id that is not a cycle of the item's project.
 func ErrInvalidCycle() *httpx.Error { return unprocessable("invalid_cycle", MsgInvalidCycle) }
 
-// CheckCycle refuses a cycle_id that does not name a cycle of projectID:
-// 422 invalid_cycle. Any cycle of the project is accepted, ended ones
-// included (the UI offers only current and upcoming ones; adding a task to
-// an ended cycle never changes its burndown, which reads each day at its
-// end). The caller holds the project lock, which every cycle writer takes.
-func CheckCycle(ctx context.Context, q *dbq.Queries, projectID, cycleID uuid.UUID) error {
-	pid, err := q.GetCycleProjectID(ctx, cycleID)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && pid != projectID) {
+// CheckCycle refuses, with 422 invalid_cycle, a cycle_id an item is being
+// ADDED to (create, a PATCH that changes it, intake accept) when it is not a
+// cycle of projectID or the cycle has ended (end_date before today, the WIB
+// date from wib.Today; ruling F31, the same rule as the carry-over target).
+// Items already in an ended cycle keep it: callers skip the check when the
+// value does not change. The caller holds the project lock, which every
+// cycle writer takes.
+func CheckCycle(ctx context.Context, q *dbq.Queries, projectID, cycleID uuid.UUID, today time.Time) error {
+	open, err := CycleOpen(ctx, q, projectID, cycleID, today)
+	if err != nil {
+		return err
+	}
+	if !open {
 		return ErrInvalidCycle()
 	}
-	if err != nil {
-		return fmt.Errorf("items: check cycle: %w", err)
-	}
 	return nil
+}
+
+// CycleOpen reports whether cycleID is a cycle of projectID that has not
+// ended on the WIB date today.
+func CycleOpen(ctx context.Context, q *dbq.Queries, projectID, cycleID uuid.UUID, today time.Time) (bool, error) {
+	c, err := q.GetCycle(ctx, cycleID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("items: check cycle: %w", err)
+	}
+	return c.ProjectID == projectID && c.EndDate.Time.Format(time.DateOnly) >= today.Format(time.DateOnly), nil
 }

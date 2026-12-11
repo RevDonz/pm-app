@@ -34,11 +34,15 @@ type env struct {
 	h    http.Handler
 }
 
+// testNow is the items handlers' clock: 15 Des 2026, 10:00 WIB. Only the
+// ended-cycle rule reads it, so the cycle fixtures keep their meaning.
+var testNow = time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC)
+
 func newEnv(t *testing.T, hooks items.Hooks) *env {
 	t.Helper()
 	pool := testutil.NewTestDB(t)
 	h := server.New(server.Deps{
-		Pool: pool, BaseURL: baseURL, ItemHooks: hooks,
+		Pool: pool, BaseURL: baseURL, ItemHooks: hooks, Now: func() time.Time { return testNow },
 		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
 	})
 	return &env{t: t, pool: pool, h: h}
@@ -2162,18 +2166,80 @@ func TestSubtaskInheritsParentCycleOnCreate(t *testing.T) {
 	assert.Equal(t, a, *rows[0].CycleID)
 	assert.Equal(t, items.ScopeCreate, rows[0].Source)
 
-	rec, _ := e.patch(c, parent.ID, `{"cycle_id":"`+b.String()+`"}`)
-	require.Equal(t, 200, rec.Code, rec.Body.String())
-	assert.Equal(t, a, *e.load(kid.ID).CycleID, "the child does not follow its parent later")
-
+	// The parent is in a: an explicit other cycle wins over it.
+	own := e.mustCreate(c, p, `{"title":"anak sendiri","parent_id":"`+parent.ID.String()+`","cycle_id":"`+b.String()+`"}`)
+	require.NotNil(t, own.CycleID)
+	assert.Equal(t, b, *own.CycleID, "an explicit cycle wins")
 	none := e.mustCreate(c, p, `{"title":"anak tanpa siklus","parent_id":"`+parent.ID.String()+`","cycle_id":null}`)
 	assert.Nil(t, none.CycleID, "an explicit null is not inherited")
 	assert.Empty(t, e.scopeRows(none.ID))
-	own := e.mustCreate(c, p, `{"title":"anak sendiri","parent_id":"`+parent.ID.String()+`","cycle_id":"`+a.String()+`"}`)
-	assert.Equal(t, a, *own.CycleID, "an explicit cycle wins")
+
+	rec, _ := e.patch(c, parent.ID, `{"cycle_id":"`+b.String()+`"}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, a, *e.load(kid.ID).CycleID, "the child does not follow its parent later")
 
 	// A parent without a cycle passes nothing on.
 	bare := e.mustCreate(c, p, `{"title":"induk polos"}`)
 	kid2 := e.mustCreate(c, p, `{"title":"anak polos","parent_id":"`+bare.ID.String()+`"}`)
 	assert.Nil(t, kid2.CycleID)
+}
+
+// Ruling F31: nothing is ADDED to a cycle that has ended (end_date before
+// today WIB); items already in it keep it. The clock is testNow (15 Des WIB).
+func TestItemCannotJoinEndedCycle(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	ended := e.cycle(c, p, "Sprint 1", "2026-12-01", "2026-12-14")
+	lastDay := e.cycle(c, p, "Sprint 2", "2026-12-15", "2026-12-15") // ends today: not ended
+	invalid := apiErr{"invalid_cycle", "Siklus tidak valid."}
+
+	rec, _ := e.create(c, p, `{"title":"x","cycle_id":"`+ended.String()+`"}`)
+	require.Equal(t, 422, rec.Code, rec.Body.String())
+	assert.Equal(t, invalid, errOf(t, rec))
+	it := e.mustCreate(c, p, `{"title":"a"}`)
+	rec, _ = e.patch(c, it.ID, `{"cycle_id":"`+ended.String()+`"}`)
+	require.Equal(t, 422, rec.Code, rec.Body.String())
+	assert.Equal(t, invalid, errOf(t, rec))
+	assert.Empty(t, e.scopeRows(it.ID))
+	rec, d := e.patch(c, it.ID, `{"cycle_id":"`+lastDay.String()+`"}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, lastDay, *d.CycleID, "a cycle ending today is still open")
+
+	// An item already in the ended cycle keeps it: re-sending it, editing
+	// other fields and its estimate all work.
+	old := e.mustCreate(c, p, `{"title":"lama"}`)
+	_, err := e.pool.Exec(context.Background(), `UPDATE work_items SET cycle_id = $2 WHERE id = $1`, old.ID, ended)
+	require.NoError(t, err)
+	rec, d = e.patch(c, old.ID, `{"title":"lama 2","cycle_id":"`+ended.String()+`","estimate_points":3}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, ended, *d.CycleID)
+	rows := e.scopeRows(old.ID)
+	require.Len(t, rows, 1)
+	assert.Equal(t, ended, *rows[0].CycleID)
+
+	// A sub-task does not inherit an ended cycle: it is created in none.
+	kid := e.mustCreate(c, p, `{"title":"anak","parent_id":"`+old.ID.String()+`"}`)
+	assert.Nil(t, kid.CycleID)
+	assert.Empty(t, e.scopeRows(kid.ID))
+}
+
+// An archived item is read-only: a cycle change is 409 item_archived.
+func TestArchivedItemCycleReadOnly(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	cyc := e.cycle(c, p, "Sprint 1", "2026-12-14", "2026-12-27")
+	it := e.mustCreate(c, p, `{"title":"arsip"}`)
+	_, err := e.pool.Exec(context.Background(), `UPDATE work_items SET archived_at = now() WHERE id = $1`, it.ID)
+	require.NoError(t, err)
+	for _, body := range []string{`{"cycle_id":"` + cyc.String() + `"}`, `{"cycle_id":null,"estimate_points":2}`} {
+		rec, _ := e.patch(c, it.ID, body)
+		require.Equal(t, 409, rec.Code, rec.Body.String())
+		assert.Equal(t, "item_archived", errOf(t, rec).Code, body)
+	}
+	assert.Nil(t, e.load(it.ID).CycleID)
+	assert.Empty(t, e.scopeRows(it.ID))
 }
