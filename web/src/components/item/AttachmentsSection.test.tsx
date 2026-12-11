@@ -68,23 +68,23 @@ async function settle() {
   for (let i = 0; i < 5; i++) await act(async () => await new Promise((r) => setTimeout(r, 0)));
 }
 
-function Panel({ it, writable }: { it: Item; writable: boolean }) {
-  const [open, setOpen] = useState(true);
+function Panel({ it, writable, folded = false }: { it: Item; writable: boolean; folded?: boolean }) {
+  const [open, setOpen] = useState(!folded);
   const paste = usePasteToAttach(it.id, writable);
   return (
     <div {...paste.panelProps}>
-      <AttachmentsSection item={it} members={members} sync={sync} open={open} onToggle={() => setOpen((o) => !o)} writable={writable} disabled={false} dragging={paste.dragging} />
+      <AttachmentsSection item={it} members={members} sync={sync} open={open} onToggle={() => setOpen((o) => !o)} onReveal={() => setOpen(true)} writable={writable} disabled={false} dragging={paste.dragging} />
       <CommentEditor members={members} label="Tulis komentar" onSubmit={() => {}} onEditor={() => {}} />
       <AttachNotice notice={paste.notice} onView={() => {}} onDismiss={paste.dismiss} />
     </div>
   );
 }
 
-async function render(it: Item = item(), writable = true) {
+async function render(it: Item = item(), writable = true, folded = false) {
   act(() =>
     root.render(
       <QueryClientProvider client={qc}>
-        <Panel it={it} writable={writable} />
+        <Panel it={it} writable={writable} folded={folded} />
       </QueryClientProvider>,
     ),
   );
@@ -246,4 +246,15 @@ test("the editors never take an image paste themselves, even where the panel doe
   expect(xhrs).toHaveLength(0);
   expect(ev.defaultPrevented).toBe(true); // FILE_GUARD: swallowed, nothing inserted
   expect(pm.textContent).toBe("");
+});
+
+test("a new upload unfolds a folded section (phones start folded)", async () => {
+  list = [att("a1")];
+  await render(item({ attachment_count: 1 }), true, true);
+  const head = section()!.querySelector<HTMLButtonElement>("h3 button")!;
+  expect(head.getAttribute("aria-expanded")).toBe("false");
+  paste(section()!, { files: [new File(["x"], "image.png", { type: "image/png" })] });
+  await settle();
+  expect(head.getAttribute("aria-expanded")).toBe("true");
+  expect(host.querySelector('[role="progressbar"]')).not.toBeNull();
 });

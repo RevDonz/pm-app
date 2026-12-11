@@ -38,6 +38,8 @@ export interface AttachmentsSectionProps {
   sync: ProjectSync;
   open: boolean;
   onToggle: () => void;
+  /** Unfolds the section: new uploads show their progress even where it was folded (phones). */
+  onReveal: () => void;
   /** Uploading and deleting are offered (lib/readOnly itemReadOnly is false). */
   writable: boolean;
   /** A resync is running: no deletes for now. */
@@ -45,6 +47,9 @@ export interface AttachmentsSectionProps {
   /** Files are being dragged over the panel (usePasteToAttach). */
   dragging: boolean;
 }
+
+const ADD_BUTTON_CLASS =
+  "-mx-2 inline-flex min-h-11 items-center gap-2 rounded-control px-2 text-sm font-semibold text-muted transition-colors duration-150 ease-out hover:bg-bg hover:text-text";
 
 const MENU_ITEM = "flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-3 text-sm font-semibold outline-none md:min-h-9";
 
@@ -56,7 +61,7 @@ const MENU_ITEM = "flex min-h-11 cursor-pointer items-center gap-2 rounded-contr
  * drop area (phones: "Tambah lampiran"). An archived task or project offers
  * Unduh only. Hidden when the server has attachments turned off.
  */
-export function AttachmentsSection({ item, members, sync, open, onToggle, writable, disabled, dragging }: AttachmentsSectionProps) {
+export function AttachmentsSection({ item, members, sync, open, onToggle, onReveal, writable, disabled, dragging }: AttachmentsSectionProps) {
   const qc = useQueryClient();
   const off = useUploadsDisabled();
   const q = useAttachments(item.id, sync);
@@ -68,6 +73,13 @@ export function AttachmentsSection({ item, members, sync, open, onToggle, writab
   const images = useMemo(() => (list ?? []).filter((a) => a.has_preview), [list]);
   const files = useMemo(() => (list ?? []).filter((a) => !a.has_preview), [list]);
   const memberName = useMemo(() => new Map(members.map((m) => [m.id, m.name])), [members]);
+  // A new upload (picked, pasted or dropped) unfolds the section, so its progress is in view.
+  const uploading = uploads.filter((u) => u.state === "uploading").length;
+  const seenUploading = useRef(uploading);
+  useEffect(() => {
+    if (uploading > seenUploading.current && !open) onReveal();
+    seenUploading.current = uploading;
+  }, [uploading, open, onReveal]);
 
   if (off) return null;
 
@@ -205,7 +217,7 @@ function AddArea({ onFiles, dragging, empty = false }: { onFiles: (files: File[]
   if (phone) {
     return (
       <div>
-        <button type="button" onClick={pick} className={empty ? EMPTY_ROW_CLASS : cn(EMPTY_ROW_CLASS, "w-auto")}>
+        <button type="button" onClick={pick} className={empty ? EMPTY_ROW_CLASS : ADD_BUTTON_CLASS}>
           <Plus aria-hidden className="size-4" />
           Tambah lampiran
         </button>

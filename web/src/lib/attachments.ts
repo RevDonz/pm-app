@@ -89,7 +89,8 @@ export function useAttachments(itemId: string, sync?: ProjectSync) {
   const q = useQuery({
     queryKey: attachmentsQueryKey(itemId),
     queryFn: ({ signal }) => fetchAttachments(itemId, signal),
-    staleTime: Infinity,
+    // Events keep the list current only while a panel shows it: a cached copy is shown at once, and asked again.
+    staleTime: 0,
     retry: (n, err) => !noRetry(err) && n < 1,
     refetchOnWindowFocus: false,
   });

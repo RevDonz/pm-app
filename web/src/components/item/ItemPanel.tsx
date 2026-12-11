@@ -411,6 +411,7 @@ function PanelBody({
   // this task; never on a read-only task or before the api speaks protocol 3.
   const paste = usePasteToAttach(item.id, fase2 && !readOnly);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const revealAttachments = useCallback(() => setOpen((o) => (o.attachments ? o : { ...o, attachments: true })), []);
   const viewAttachments = useCallback(() => {
     setOpen((o) => ({ ...o, attachments: true }));
     requestAnimationFrame(() => {
@@ -543,6 +544,7 @@ function PanelBody({
           sync={sync}
           open={open.attachments}
           onToggle={() => toggle("attachments")}
+          onReveal={revealAttachments}
           writable={!readOnly}
           disabled={resyncing}
           dragging={paste.dragging}
