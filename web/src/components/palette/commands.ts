@@ -5,6 +5,7 @@
 import { PRIORITY_LABEL, sortedStatuses } from "@/lib/board";
 import type { LevelId } from "@/lib/palette";
 import type { Cycle, Item, Label, Member, Priority, Status, StatusCategory } from "@/lib/types";
+import { itemReadOnly } from "@/lib/readOnly";
 import { todayWIB } from "@/lib/wib";
 
 export type CommandId =
@@ -57,7 +58,7 @@ export interface TaskContext {
  * archived project the api answers 409 project_archived).
  */
 export function taskReadOnly(t: TaskContext): boolean {
-  return !!t.projectArchived || !!t.item.archived_at;
+  return itemReadOnly(t.item, !!t.projectArchived);
 }
 
 export interface CommandContext {
