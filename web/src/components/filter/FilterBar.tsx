@@ -2,8 +2,8 @@
 
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { Check, ChevronDown, Search, X } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { PRIORITY_LABEL, TYPE_LABEL } from "@/lib/board";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { PRIORITY_LABEL } from "@/lib/board";
 import {
   ASSIGNEE_ME,
   ASSIGNEE_NONE,
@@ -13,12 +13,16 @@ import {
   isFilterActive,
   type FilterSpecV1,
 } from "@/lib/filter";
-import type { Label, Member } from "@/lib/types";
+import type { ItemType, Label, Member } from "@/lib/types";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
 
 type Filters = FilterSpecV1["filters"];
+
+/** The type menu's rows: the glyph in an aligned slot (Task has none), the name read out alone. */
+const TYPE_GLYPH: Record<ItemType, string> = { task: "", bug: "🐞", feature: "✨" };
+const TYPE_NAME: Record<ItemType, string> = { task: "Task", bug: "Bug", feature: "Fitur" };
 
 /** How long the count waits for the filter to settle before it is read out. */
 export const COUNT_ANNOUNCE_MS = 500;
@@ -31,12 +35,16 @@ interface Option {
 /** One field's dropdown: several values can be ticked; the menu stays open while ticking. */
 function FilterMenu({
   label,
+  short,
   options,
   selected,
   onChange,
   empty = "Belum ada pilihan",
 }: {
+  /** The accessible name of the trigger and the menu. */
   label: string;
+  /** Visible trigger text when it is shorter than `label`. */
+  short?: string;
   /** Groups are separated by a line. */
   options: Option[][];
   selected: string[];
@@ -55,7 +63,7 @@ function FilterMenu({
           count ? "border-accent bg-accent/10 text-accent-text" : "border-border bg-surface text-text hover:bg-bg",
         )}
       >
-        {label}
+        {short ?? label}
         {count > 0 && (
           <span aria-hidden className="rounded-chip bg-accent-text px-1.5 text-xs leading-5 text-on-accent">
             {count}
@@ -72,7 +80,7 @@ function FilterMenu({
         >
           {all.length === 0 && <p className="px-3 py-2 text-sm text-muted">{empty}</p>}
           {options.map((group, gi) => (
-            <Menu.Group key={gi}>
+            <Fragment key={gi}>
               {gi > 0 && group.length > 0 && <Menu.Separator className="my-1 h-px bg-border" />}
               {group.map((o) => {
                 const on = selected.includes(o.value);
@@ -91,7 +99,7 @@ function FilterMenu({
                   </Menu.CheckboxItem>
                 );
               })}
-            </Menu.Group>
+            </Fragment>
           ))}
         </Menu.Content>
       </Menu.Portal>
@@ -120,16 +128,31 @@ export interface FilterBarProps {
  */
 export function FilterBar({ spec, onChange, members, labels, meId, shown, total, children }: FilterBarProps) {
   const f = spec.filters;
-  const set = (patch: Partial<Filters>) => onChange({ v: 1, filters: { ...f, ...patch } });
 
-  // The text box keeps its own draft so typing never waits for the URL; a change
-  // from outside (Hapus filter, back/forward) replaces the draft.
+  // The text box keeps its own draft so typing never waits for the URL. `sent`
+  // holds what the box wrote that the URL has not echoed yet: an echo of one of
+  // those (even a late one, "a" after "abc" was typed) leaves the draft alone,
+  // and anything else is an outside change (Hapus filter, back/forward) that
+  // replaces the draft.
   const [draft, setDraft] = useState(f.q);
+  const [sent, setSent] = useState<string[]>([]);
   const [seenQ, setSeenQ] = useState(f.q);
   if (f.q !== seenQ) {
     setSeenQ(f.q);
-    if (f.q.trim() !== draft.trim()) setDraft(f.q);
+    const echo = sent.indexOf(f.q.trim());
+    if (echo >= 0) setSent(sent.slice(echo + 1));
+    else {
+      if (f.q.trim() !== draft.trim()) setDraft(f.q);
+      setSent([]);
+    }
   }
+  // Other fields carry the draft, not the (possibly lagging) URL text.
+  const set = (patch: Partial<Filters>) => onChange({ v: 1, filters: { ...f, q: draft, ...patch } });
+  const typed = (q: string) => {
+    setDraft(q);
+    setSent((s) => [...s.slice(-49), q.trim()]);
+    set({ q });
+  };
 
   const active = isFilterActive(spec);
   const countText = `Menampilkan ${shown} dari ${total} task`;
@@ -175,32 +198,41 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
         value: l.id,
         label: (
           <>
-            <span aria-hidden className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: l.color }} />
+            <span aria-hidden className="size-2.5 shrink-0 rounded-full ring-1 ring-inset ring-black/10 [[data-theme=dark]_&]:ring-white/20" style={{ backgroundColor: l.color }} />
             <span className="truncate">{l.name}</span>
           </>
         ),
       })),
   ];
-  const typeOptions: Option[][] = [FILTER_TYPES.map((t) => ({ value: t, label: TYPE_LABEL[t] }))];
+  const typeOptions: Option[][] = [
+    FILTER_TYPES.map((t) => ({
+      value: t,
+      label: (
+        <>
+          <span aria-hidden className="inline-block w-5 shrink-0 text-center">
+            {TYPE_GLYPH[t]}
+          </span>
+          <span>{TYPE_NAME[t]}</span>
+        </>
+      ),
+    })),
+  ];
   const priorityOptions: Option[][] = [FILTER_PRIORITIES.map((p) => ({ value: p, label: PRIORITY_LABEL[p] }))];
 
   return (
     <div role="search" aria-label="Filter task" className="flex shrink-0 flex-wrap items-center gap-2">
-      <div className="relative">
+      <div className="relative w-56 min-w-40 max-w-72 flex-1">
         <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
         <input
           type="search"
           aria-label="Cari task"
           placeholder="Cari kode atau judul"
           value={draft}
-          onChange={(e) => {
-            setDraft(e.target.value);
-            set({ q: e.target.value });
-          }}
-          className="min-h-9 w-56 rounded-control border border-border-strong bg-surface pl-8 pr-2 text-sm text-text placeholder:text-muted hover:border-muted"
+          onChange={(e) => typed(e.target.value)}
+          className="min-h-9 w-full rounded-control border border-border-strong bg-surface pl-8 pr-2 text-sm text-text placeholder:text-muted hover:border-muted"
         />
       </div>
-      <FilterMenu label="Penerima tugas" options={assigneeOptions} selected={f.assignee_ids} onChange={(v) => set({ assignee_ids: v })} />
+      <FilterMenu label="Penerima tugas" short="Penerima" options={assigneeOptions} selected={f.assignee_ids} onChange={(v) => set({ assignee_ids: v })} />
       <FilterMenu label="Label" options={labelOptions} selected={f.label_ids} onChange={(v) => set({ label_ids: v })} empty="Proyek ini belum punya label" />
       <FilterMenu label="Tipe" options={typeOptions} selected={f.type} onChange={(v) => set({ type: v as Filters["type"] })} />
       <FilterMenu label="Prioritas" options={priorityOptions} selected={f.priority} onChange={(v) => set({ priority: v as Filters["priority"] })} />
@@ -209,6 +241,7 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
           type="button"
           onClick={() => {
             setDraft("");
+            setSent([]);
             onChange(EMPTY_FILTER);
           }}
           className="inline-flex min-h-9 items-center gap-1 rounded-control px-2 text-sm font-semibold text-muted hover:bg-bg hover:text-text"
@@ -218,7 +251,7 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
         </button>
       )}
       {children}
-      <p className="ml-auto text-sm text-muted" data-testid="filter-count">
+      <p className="order-last ml-auto whitespace-nowrap text-sm tabular-nums text-muted" data-testid="filter-count">
         {countText}
       </p>
       <span role="status" className="sr-only">
@@ -231,9 +264,11 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
 /** Shown instead of the cards when a filter leaves nothing. */
 export function NoFilterMatches({ onClear }: { onClear: () => void }) {
   return (
-    <section className="mx-auto flex w-full max-w-md shrink-0 flex-col items-center gap-3 rounded-card border border-dashed border-border-strong bg-surface px-6 py-8 text-center">
+    <section className="mx-auto flex w-full max-w-md shrink-0 flex-col items-center gap-2 rounded-card border border-dashed border-border-strong bg-surface px-6 py-5 text-center">
       <p className="text-base font-semibold">Tidak ada task yang cocok dengan filter.</p>
-      <Button variant="secondary" onClick={onClear}>
+      <p className="text-sm text-muted">Coba ubah atau hapus sebagian filter.</p>
+      {/* A second "Hapus filter" next to the toolbar's: its name says it clears everything. */}
+      <Button variant="secondary" aria-label="Hapus semua filter" onClick={onClear} className="mt-1">
         Hapus filter
       </Button>
     </section>

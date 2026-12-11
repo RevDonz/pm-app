@@ -72,6 +72,22 @@ export function filterItems(items: Map<string, Item>, spec: FilterSpecV1, ctx: M
   return out;
 }
 
+/**
+ * Same ids pointing at the same item objects, in the same order. Lets the page
+ * keep the previous filtered Map when a keystroke does not change the result,
+ * so the board's columns and cards do not re-render.
+ */
+export function sameEntries(a: Map<string, Item>, b: Map<string, Item>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  const ib = b.entries();
+  for (const [id, it] of a) {
+    const next = ib.next().value as [string, Item];
+    if (next[0] !== id || next[1] !== it) return false;
+  }
+  return true;
+}
+
 // --- URL ---------------------------------------------------------------------
 
 const PARAM = { assignee: "assignee", label: "label", type: "type", priority: "priority", q: "q" } as const;
@@ -105,7 +121,7 @@ export function filterFromSearch(params: URLSearchParams): FilterSpecV1 {
   };
 }
 
-/** A copy of `base` with the filter params replaced by `spec`'s; other params (view, item) are kept. */
+/** A copy of `base` with the filter params replaced by `spec`'s (q trimmed); other params (view, item) are kept. */
 export function filterToSearch(spec: FilterSpecV1, base: URLSearchParams): URLSearchParams {
   const out = new URLSearchParams(base);
   const f = spec.filters;
@@ -117,7 +133,8 @@ export function filterToSearch(spec: FilterSpecV1, base: URLSearchParams): URLSe
   set(PARAM.label, f.label_ids);
   set(PARAM.type, f.type);
   set(PARAM.priority, f.priority);
-  if (f.q.trim()) out.set(PARAM.q, f.q);
+  const q = f.q.trim();
+  if (q) out.set(PARAM.q, q);
   else out.delete(PARAM.q);
   return out;
 }

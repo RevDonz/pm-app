@@ -7,6 +7,7 @@ import {
   filterToSearch,
   isFilterActive,
   matches,
+  sameEntries,
   searchString,
   type FilterSpecV1,
 } from "./filter";
@@ -113,6 +114,9 @@ describe("filter", () => {
     const cleared = filterToSearch(EMPTY_FILTER, back);
     expect([...cleared.keys()].sort()).toEqual(["item", "view"]);
     expect(filterFromSearch(new URLSearchParams())).toEqual(EMPTY_FILTER);
+    // q is written trimmed; a blank q is not written at all.
+    expect(filterToSearch({ v: 1, filters: { ...EMPTY_FILTER.filters, q: "  login " } }, new URLSearchParams()).get("q")).toBe("login");
+    expect(filterToSearch({ v: 1, filters: { ...EMPTY_FILTER.filters, q: "   " } }, new URLSearchParams()).has("q")).toBe(false);
     // The base is not mutated.
     const base = new URLSearchParams("view=board");
     filterToSearch(s, base);
@@ -125,6 +129,31 @@ describe("filter", () => {
     expect(s.filters.priority).toEqual(["urgent", "high"]);
     expect(s.filters.assignee_ids).toEqual(["me"]);
     expect(s.filters.label_ids).toEqual([]);
+  });
+
+  test("hostile URL params never throw and give a sane spec", () => {
+    const long = Array.from({ length: 5000 }, (_, i) => `id${i % 50}`).join(",");
+    const params = new URLSearchParams(
+      `type=__proto__,constructor,toString,bug&priority=__proto__,hasOwnProperty,low&assignee=${long}&assignee=me&label=${"x".repeat(10000)}&q=${"a".repeat(5000)}`,
+    );
+    const s = filterFromSearch(params);
+    expect(s.filters.type).toEqual(["bug"]);
+    expect(s.filters.priority).toEqual(["low"]);
+    expect(s.filters.assignee_ids).toHaveLength(51); // 50 distinct ids + "me": repeats collapse
+    expect(s.filters.label_ids).toEqual(["x".repeat(10000)]);
+    expect(s.filters.q).toHaveLength(5000);
+    expect(Object.getPrototypeOf(s.filters)).toBe(Object.prototype);
+    expect(() => matches(item(), s, ctx)).not.toThrow();
+    expect(() => filterToSearch(s, params)).not.toThrow();
+  });
+
+  test("sameEntries: same ids and the same item objects in the same order", () => {
+    const a = item({ id: "a" });
+    const b = item({ id: "b" });
+    expect(sameEntries(new Map([["a", a], ["b", b]]), new Map([["a", a], ["b", b]]))).toBe(true);
+    expect(sameEntries(new Map([["a", a]]), new Map([["a", { ...a }]]))).toBe(false);
+    expect(sameEntries(new Map([["a", a], ["b", b]]), new Map([["b", b], ["a", a]]))).toBe(false);
+    expect(sameEntries(new Map([["a", a]]), new Map([["a", a], ["b", b]]))).toBe(false);
   });
 
   test("1,200 synthetic items filter in under 100 ms", () => {
