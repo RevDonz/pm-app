@@ -134,6 +134,8 @@ export function MentionListbox({ popup, id }: { popup: Popup; id: string }) {
 
 export interface DescriptionEditorProps {
   item: Item;
+  /** The signed-in user: drafts are theirs alone. */
+  userId: string;
   /** The description doc of `item` (useItemDescription); the store's items carry none. */
   description: ItemDescription;
   members: Member[];
@@ -157,7 +159,7 @@ const FRAME = "rounded-control border border-border-strong bg-surface px-3 py-2"
  * SKELETON_DELAY_MS, so a fast load never flashes), an error with "Coba lagi",
  * or the editor once the doc is there.
  */
-export function DescriptionEditor({ item, description, members, sync, remoteName, disabled = false, onDirtyChange }: DescriptionEditorProps) {
+export function DescriptionEditor({ item, userId, description, members, sync, remoteName, disabled = false, onDirtyChange }: DescriptionEditorProps) {
   const titleId = useId();
   return (
     <section aria-labelledby={titleId} className="flex flex-col gap-2">
@@ -168,6 +170,7 @@ export function DescriptionEditor({ item, description, members, sync, remoteName
         <>
           <LoadedEditor
             item={item}
+            userId={userId}
             description={description}
             members={members}
             sync={sync}
@@ -216,7 +219,7 @@ export function DescriptionEditor({ item, description, members, sync, remoteName
  * change. Read-only once the server runs a newer protocol (or answered
  * reload_required): this bundle may not write the description any more.
  */
-function LoadedEditor({ item, description, members, sync, remoteName, disabled = false, onDirtyChange }: DescriptionEditorProps) {
+function LoadedEditor({ item, userId, description, members, sync, remoteName, disabled = false, onDirtyChange }: DescriptionEditorProps) {
   const listId = useId();
   const [popup, setPopup] = useState<Popup | null>(null);
   const [env] = useState(() => new MentionEnv(setPopup));
@@ -251,8 +254,8 @@ function LoadedEditor({ item, description, members, sync, remoteName, disabled =
     draftTimer.current = null;
     const p = pendingDraft.current;
     pendingDraft.current = null;
-    if (p && !draftsDiscarded(item.id)) saveDraft(item.id, p.doc, p.rev);
-  }, [item.id]);
+    if (p && !draftsDiscarded(item.id)) saveDraft(item.id, userId, p.doc, p.rev);
+  }, [item.id, userId]);
   const queueDraft = useCallback(
     (doc: Json) => {
       pendingDraft.current = { doc, rev: draftRev.current ?? loaded.current.rev };
@@ -266,8 +269,8 @@ function LoadedEditor({ item, description, members, sync, remoteName, disabled =
     if (draftTimer.current) clearTimeout(draftTimer.current);
     draftTimer.current = null;
     pendingDraft.current = null;
-    clearDraft(item.id);
-  }, [item.id]);
+    clearDraft(item.id, userId);
+  }, [item.id, userId]);
 
   const [extensions] = useState(() => buildExtensions(env));
 
@@ -442,15 +445,15 @@ function LoadedEditor({ item, description, members, sync, remoteName, disabled =
   useEffect(() => {
     if (!editor) return;
     allowDrafts(item.id);
-    const d = loadDraft(item.id);
+    const d = loadDraft(item.id, userId);
     if (!d) return;
     if (JSON.stringify(d.doc) === loaded.current.baseline || JSON.stringify(d.doc) === JSON.stringify(editor.getJSON())) {
-      clearDraft(item.id);
+      clearDraft(item.id, userId);
       return;
     }
     setDraft({ ...d, age: draftAgeText(d.savedAt, Date.now()) });
     // Once per editor: later edits replace the offer (onUpdate), they do not bring it back.
-  }, [editor, item.id]);
+  }, [editor, item.id, userId]);
 
   useEffect(() => {
     window.addEventListener("pagehide", flushDraft);
@@ -490,7 +493,7 @@ function LoadedEditor({ item, description, members, sync, remoteName, disabled =
 
   const discardOffered = () => {
     setDraft(null);
-    clearDraft(item.id);
+    clearDraft(item.id, userId);
   };
 
   // Esc while the suggestion list is open closes the list, not the panel.

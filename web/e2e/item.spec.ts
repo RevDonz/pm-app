@@ -177,7 +177,7 @@ test("a description draft survives leaving the page and is restored", async ({ a
   await openPanel(a, project, "Draf deskripsi");
   await typeInEditor(a, "Draf yang hilang");
   // The draft is written 500 ms after the last keystroke.
-  await expect.poll(() => a.evaluate((id) => sessionStorage.getItem(`pm-draft:desc:${id}`), item.id)).not.toBeNull();
+  await expect.poll(() => a.evaluate((id) => Object.keys(sessionStorage).find((k) => k.startsWith("pm-draft:desc:") && k.endsWith(`:${id}`)) ?? null, item.id)).not.toBeNull();
 
   // Back to the board (the panel would hold on with its own question, so leave through the page itself), then forward.
   await a.goto(`/p/${project.key}`);

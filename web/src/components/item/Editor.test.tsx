@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ApiError } from "@/lib/api";
 import { _resetDescriptionCacheForTests, getCachedDescription, setCachedDescription } from "@/lib/descriptionCache";
-import { loadDraft, saveDraft } from "@/lib/descriptionDraft";
+import { discardDraft, loadDraft, saveDraft } from "@/lib/descriptionDraft";
 import { _resetProtocolForTests, setServerProtocol } from "@/lib/protocol";
 import { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, ItemFull, Snapshot } from "@/lib/types";
@@ -39,7 +39,7 @@ function syncWith(it: Item) {
 
 function Harness({ it, sync }: { it: Item; sync: ProjectSync }) {
   const description = useItemDescription(it);
-  return <DescriptionEditor item={it} description={description} members={[]} sync={sync} remoteName={null} />;
+  return <DescriptionEditor item={it} userId="u-me" description={description} members={[]} sync={sync} remoteName={null} />;
 }
 
 function deferred<T>() {
@@ -272,7 +272,7 @@ describe("DescriptionEditor drafts", () => {
 
   test("a draft that differs from the server shows 'Ada draf deskripsi yang belum disimpan (10 menit lalu).'; Pulihkan restores it and marks dirty", async () => {
     setCachedDescription("i1", 1, doc("Server"));
-    saveDraft("i1", doc("Draf saya"), 1, Date.now() - 10 * 60_000);
+    saveDraft("i1", "u-me", doc("Draf saya"), 1, Date.now() - 10 * 60_000);
     render(item({ has_description: true, description_rev: 1 }));
     await flush();
     expect(host.textContent).toContain(PROMPT);
@@ -286,27 +286,27 @@ describe("DescriptionEditor drafts", () => {
 
   test("Buang draf removes the draft and the prompt", async () => {
     setCachedDescription("i1", 1, doc("Server"));
-    saveDraft("i1", doc("Draf saya"), 1);
+    saveDraft("i1", "u-me", doc("Draf saya"), 1);
     render(item({ has_description: true, description_rev: 1 }));
     await flush();
     await act(async () => btn("Buang draf")!.click());
     expect(host.textContent).not.toContain("Ada draf deskripsi");
-    expect(loadDraft("i1")).toBeNull();
+    expect(loadDraft("i1", "u-me")).toBeNull();
     expect(textbox()!.textContent).toBe("Server");
   });
 
   test("a draft equal to the server's document shows no prompt and is dropped", async () => {
     setCachedDescription("i1", 1, doc("Sama"));
-    saveDraft("i1", doc("Sama"), 1);
+    saveDraft("i1", "u-me", doc("Sama"), 1);
     render(item({ has_description: true, description_rev: 1 }));
     await flush();
     expect(host.textContent).not.toContain("Ada draf deskripsi");
-    expect(loadDraft("i1")).toBeNull();
+    expect(loadDraft("i1", "u-me")).toBeNull();
   });
 
   test("Pulihkan on a draft from an older rev opens the conflict prompt", async () => {
     setCachedDescription("i1", 2, doc("Versi 2"));
-    saveDraft("i1", doc("Draf lama"), 1);
+    saveDraft("i1", "u-me", doc("Draf lama"), 1);
     render(item({ has_description: true, description_rev: 2 }));
     await flush();
     await act(async () => btn("Pulihkan")!.click());
@@ -315,7 +315,7 @@ describe("DescriptionEditor drafts", () => {
     expect(simpan()!.disabled).toBe(true);
     await act(async () => btn("Muat versi terbaru")!.click());
     expect(textbox()!.textContent).toBe("Versi 2");
-    expect(loadDraft("i1")).toBeNull();
+    expect(loadDraft("i1", "u-me")).toBeNull();
   });
 
   test("edits are written to the draft after 500 ms, and flushed at once on pagehide and on unmount", async () => {
@@ -324,30 +324,52 @@ describe("DescriptionEditor drafts", () => {
     await flush();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await type("Satu ");
-    expect(loadDraft("i1")).toBeNull();
+    expect(loadDraft("i1", "u-me")).toBeNull();
     act(() => void vi.advanceTimersByTime(500));
-    expect(loadDraft("i1")?.rev).toBe(4);
-    expect(JSON.stringify(loadDraft("i1")!.doc)).toContain("Satu");
+    expect(loadDraft("i1", "u-me")?.rev).toBe(4);
+    expect(JSON.stringify(loadDraft("i1", "u-me")!.doc)).toContain("Satu");
     await type("Dua ");
-    expect(JSON.stringify(loadDraft("i1")!.doc)).not.toContain("Dua");
+    expect(JSON.stringify(loadDraft("i1", "u-me")!.doc)).not.toContain("Dua");
     act(() => void window.dispatchEvent(new Event("pagehide")));
-    expect(JSON.stringify(loadDraft("i1")!.doc)).toContain("Dua");
+    expect(JSON.stringify(loadDraft("i1", "u-me")!.doc)).toContain("Dua");
     await type("Tiga ");
     act(() => root.render(<div />));
-    expect(JSON.stringify(loadDraft("i1")!.doc)).toContain("Tiga");
+    expect(JSON.stringify(loadDraft("i1", "u-me")!.doc)).toContain("Tiga");
   });
 
-  test("a successful save clears the draft", async () => {
+  test("typing creates a draft, and a successful save clears it", async () => {
     const it = item({ has_description: true, description_rev: 4 });
     setCachedDescription("i1", 4, doc("Awal"));
     render(it);
     await flush();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await type("Tambah ");
-    saveDraft("i1", doc("Tambah Awal"), 4);
+    act(() => void vi.advanceTimersByTime(500));
+    expect(loadDraft("i1", "u-me")).not.toBeNull();
+    vi.useRealTimers();
     mocks.apiFetch.mockResolvedValueOnce(full({ ...it, version: 2, description_rev: 5 }, doc("Tambah Awal")));
     await act(async () => simpan()!.click());
     await flush();
-    expect(loadDraft("i1")).toBeNull();
+    expect(loadDraft("i1", "u-me")).toBeNull();
+  });
+
+  test("a draft left by another user is not offered", async () => {
+    setCachedDescription("i1", 1, doc("Server"));
+    saveDraft("i1", "u-lain", doc("Rahasia A"), 1);
+    render(item({ has_description: true, description_rev: 1 }));
+    await flush();
+    expect(host.textContent).not.toContain("Ada draf deskripsi");
+    expect(host.textContent).not.toContain("Rahasia A");
+  });
+
+  test("Buang in the panel (discardDraft) keeps the unmount flush from resurrecting the draft", async () => {
+    setCachedDescription("i1", 1, doc("Awal"));
+    render(item({ has_description: true, description_rev: 1 }));
+    await flush();
+    await type("Tidak mau ");
+    discardDraft("i1", "u-me");
+    act(() => root.render(<div />));
+    expect(loadDraft("i1", "u-me")).toBeNull();
   });
 
   test("beforeunload is prevented only while there are unsaved edits", async () => {

@@ -70,9 +70,10 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey }: ItemPanelPro
   const [opener] = useState(() => (typeof document === "undefined" ? null : document.activeElement));
   const itemId = item?.id;
 
+  const user = useUser();
   const requestClose = () => (dirty ? setClosing(true) : onClose());
   const discard = () => {
-    if (dirtyKinds.description && itemId) discardDraft(itemId);
+    if (dirtyKinds.description && itemId) discardDraft(itemId, user.id);
     setDirtyKinds({ description: false, comment: false });
     if (switching) setShownKey(itemKey);
     else {
@@ -333,7 +334,7 @@ function PanelBody({
       <Fields item={item} members={members} labels={labels} current={current} save={patch.save} errors={patch.errors} disabled={resyncing} />
       {item.type === "bug" && <BugFields item={item} save={patch.save} error={patch.errors.bug} disabled={resyncing} />}
       <RequesterSection item={item} sync={sync} save={patch.save} error={patch.errors.requester} clearError={patch.clearError} disabled={resyncing} />
-      <DescriptionEditor item={item} description={description} members={members} sync={sync} remoteName={remoteName} disabled={resyncing} onDirtyChange={onDescriptionDirty} />
+      <DescriptionEditor item={item} userId={me.id} description={description} members={members} sync={sync} remoteName={remoteName} disabled={resyncing} onDirtyChange={onDescriptionDirty} />
       <Comments item={item} members={members} sync={sync} comments={comments} loading={!seed.seeded} disabled={resyncing} onDirtyChange={onCommentDirty} />
 
       {seed.failed ? (
