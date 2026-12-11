@@ -50,7 +50,7 @@ SELECT kind, to_email FROM email_outbox WHERE id = $1;
 -- The item's requester.last_email row (same ordering as ListLastRequesterEmails).
 -- Deliberately unlocked: the mail worker locks a sending row before taking the
 -- project and item locks, so locking it here (after them) could deadlock.
-SELECT id, status, to_email FROM email_outbox
+SELECT id, status, to_email, html FROM email_outbox
 WHERE item_id = sqlc.arg(item_id)
   AND kind IN ('awaiting_confirmation', 'developer_reply', 'cancelled')
 ORDER BY created_at DESC, id DESC
@@ -58,7 +58,7 @@ LIMIT 1;
 
 -- name: LockFailedEmail :one
 -- Locks an outbox row only while it is failed; the worker never claims failed rows.
-SELECT id FROM email_outbox WHERE id = $1 AND status = 'failed' FOR UPDATE;
+SELECT id, html FROM email_outbox WHERE id = $1 AND status = 'failed' FOR UPDATE;
 
 -- name: ListDueConfirmations :many
 -- @tried holds ids already attempted in this call so one failing row cannot starve the rest.

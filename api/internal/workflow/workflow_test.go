@@ -736,3 +736,146 @@ func TestDeleteItemCancelsUnsentRequesterEmails(t *testing.T) {
 		"notification":          "queued|",
 	}, got)
 }
+
+type historyRow struct {
+	From   *uuid.UUID
+	To     uuid.UUID
+	ToName string
+	Actor  *uuid.UUID
+	Source string
+}
+
+func (e *env) history(itemID uuid.UUID) []historyRow {
+	e.t.Helper()
+	rows, err := e.pool.Query(context.Background(), `
+		SELECT from_status_id, to_status_id, to_status_name, actor_user_id, source
+		FROM item_status_history WHERE item_id = $1 ORDER BY at, id`, itemID)
+	require.NoError(e.t, err)
+	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (historyRow, error) {
+		var h historyRow
+		err := r.Scan(&h.From, &h.To, &h.ToName, &h.Actor, &h.Source)
+		return h, err
+	})
+	require.NoError(e.t, err)
+	return out
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func TestMoveWritesStatusHistory(t *testing.T) {
+	e := newEnv(t)
+	mover := e.user("m@x.test", "Mira", "member")
+	mc := e.login("m@x.test")
+	it := e.create(`{"title":"x"}`)
+	todo, prog := e.status("unstarted"), e.status("started")
+
+	b, _ := json.Marshal(map[string]any{"status_id": prog})
+	rec := e.do("POST", "/api/items/"+it.ID.String()+"/move", string(b), mc)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+
+	assert.Equal(t, []historyRow{
+		{From: nil, To: todo, ToName: "To Do", Actor: &e.uid, Source: "create"},
+		{From: &todo, To: prog, ToName: "In Progress", Actor: &mover, Source: "move"},
+	}, e.history(it.ID))
+	var histAt, actAt time.Time
+	require.NoError(t, e.pool.QueryRow(context.Background(),
+		`SELECT max(at) FROM item_status_history WHERE item_id=$1`, it.ID).Scan(&histAt))
+	require.NoError(t, e.pool.QueryRow(context.Background(),
+		`SELECT created_at FROM activities WHERE item_id=$1 AND kind='status_changed'`, it.ID).Scan(&actAt))
+	assert.True(t, histAt.Equal(actAt), "written in the status_changed transaction")
+
+	// A rejected move writes nothing.
+	n := len(e.history(it.ID))
+	rec, _ = e.move(it.ID, e.status("awaiting_confirmation"), nil)
+	require.Equal(t, 422, rec.Code)
+	assert.Len(t, e.history(it.ID), n)
+}
+
+func TestRequesterAndSystemMovesWriteSource(t *testing.T) {
+	e := newEnv(t)
+	awaiting, done := e.status("awaiting_confirmation"), e.status("done")
+
+	d := e.awaiting("")
+	cid := d.Requester.Confirmation.ID
+	_, err := e.direct(workflow.MoveInput{ItemID: d.ID, ToStatusID: done, Actor: requester, ExpectConfirmationID: &cid})
+	require.NoError(t, err)
+	h := e.history(d.ID)
+	require.Len(t, h, 3)
+	assert.Equal(t, historyRow{From: ptr(e.status("unstarted")), To: awaiting, ToName: "Menunggu Konfirmasi", Actor: &e.uid, Source: "move"}, h[1],
+		"a member Done lands in awaiting")
+	assert.Equal(t, historyRow{From: &awaiting, To: done, ToName: "Done", Actor: nil, Source: "requester"}, h[2])
+
+	s := e.awaiting("")
+	scid := s.Requester.Confirmation.ID
+	_, err = e.direct(workflow.MoveInput{ItemID: s.ID, ToStatusID: done, Actor: system, ExpectConfirmationID: &scid})
+	require.NoError(t, err)
+	h = e.history(s.ID)
+	require.Len(t, h, 3)
+	assert.Equal(t, historyRow{From: &awaiting, To: done, ToName: "Done", Actor: nil, Source: "auto_close"}, h[2])
+
+	// A requester reject is a requester transition too.
+	r := e.awaiting("")
+	rcid := r.Requester.Confirmation.ID
+	_, err = e.direct(workflow.MoveInput{ItemID: r.ID, ToStatusID: e.status("unstarted"), Actor: requester, ExpectConfirmationID: &rcid})
+	require.NoError(t, err)
+	h = e.history(r.ID)
+	require.Len(t, h, 3)
+	assert.Equal(t, "requester", h[2].Source)
+	assert.Equal(t, e.status("unstarted"), h[2].To)
+}
+
+func TestReorderWritesNoHistory(t *testing.T) {
+	e := newEnv(t)
+	it := e.create(`{"title":"x"}`)
+	key, err := rank.After(it.SortKey)
+	require.NoError(t, err)
+	got := e.mustMove(it.ID, it.StatusID, map[string]any{"sort_key": key})
+	assert.Equal(t, it.Version+1, got.Version, "the reorder happened")
+	e.mustMove(it.ID, it.StatusID, nil)
+	h := e.history(it.ID)
+	require.Len(t, h, 1)
+	assert.Equal(t, "create", h[0].Source)
+}
+
+func TestResendRefusesRedactedFailedRow(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaiting("")
+	ob := e.outbox(d.ID)[0]
+	_, err := e.pool.Exec(context.Background(),
+		`UPDATE email_outbox SET status='failed', attempts=8, last_error='x', html=$2, text=$2 WHERE id=$1`, ob.ID, mail.RedactedBody)
+	require.NoError(t, err)
+	rec := e.do("POST", "/api/items/"+d.ID.String()+"/requester/resend", "", e.c)
+	require.Equal(t, 409, rec.Code, rec.Body.String())
+	assert.Equal(t, "nothing_to_resend", errCode(t, rec))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE id=$1 AND status='failed'`, ob.ID))
+}
+
+// The redaction can land between the plain read of last_email and the lock:
+// the body must be re-checked under the lock.
+func TestResendRefusesRowRedactedWhileWaitingForLock(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaiting("")
+	ob := e.outbox(d.ID)[0]
+	ctx := context.Background()
+	_, err := e.pool.Exec(ctx, `UPDATE email_outbox SET status='failed', attempts=8, last_error='x' WHERE id=$1`, ob.ID)
+	require.NoError(t, err)
+
+	holder, err := e.pool.Begin(ctx)
+	require.NoError(t, err)
+	_, err = holder.Exec(ctx, `SELECT id FROM email_outbox WHERE id=$1 FOR UPDATE`, ob.ID)
+	require.NoError(t, err)
+
+	done := make(chan int, 1)
+	go func() {
+		done <- e.do("POST", "/api/items/"+d.ID.String()+"/requester/resend", "", e.c).Code
+	}()
+	require.Eventually(t, func() bool {
+		return e.count(`SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype IN ('transactionid','tuple')`) > 0
+	}, 5*time.Second, 20*time.Millisecond, "resend should be waiting on the row lock")
+	_, err = holder.Exec(ctx, `UPDATE email_outbox SET html=$2, text=$2 WHERE id=$1`, ob.ID, mail.RedactedBody)
+	require.NoError(t, err)
+	require.NoError(t, holder.Commit(ctx))
+
+	require.Equal(t, 409, <-done)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE id=$1 AND status='failed'`, ob.ID))
+}

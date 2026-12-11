@@ -82,8 +82,7 @@ ORDER BY item_id, created_at DESC, id DESC;
 -- name: ValidAssignees :many
 SELECT u.id FROM users u JOIN projects p ON p.id = sqlc.arg(project_id)
 WHERE u.id = ANY(sqlc.arg(user_ids)::uuid[]) AND u.deactivated_at IS NULL
-  AND (NOT p.is_private
-       OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = u.id));
+  AND pm_can_view_project(p.id, u.id);
 
 -- name: LabelsInProject :many
 SELECT id, name FROM labels WHERE project_id = sqlc.arg(project_id) AND id = ANY(sqlc.arg(label_ids)::uuid[]);

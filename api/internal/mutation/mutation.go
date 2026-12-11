@@ -1,0 +1,156 @@
+// Package mutation is the shared prologue of every mutating handler: the
+// X-Client-Mutation-Id check, the transaction, the dispatcher wake-up on
+// commit, error-to-response mapping, and the project write lock.
+package mutation
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"pmapp/internal/auth"
+	"pmapp/internal/db"
+	"pmapp/internal/db/dbq"
+	"pmapp/internal/httpx"
+)
+
+// MaxIDLen caps X-Client-Mutation-Id (echoed into events).
+const MaxIDLen = 64
+
+// ID reads the optional X-Client-Mutation-Id header (max MaxIDLen bytes).
+func ID(r *http.Request) (string, *httpx.Error) {
+	id := r.Header.Get("X-Client-Mutation-Id")
+	if len(id) > MaxIDLen {
+		return "", &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "invalid_mutation_id", Message: "X-Client-Mutation-Id maksimal 64 karakter"}
+	}
+	return id, nil
+}
+
+// ErrorMapper turns a package-specific error into a response. ok=false means
+// the error is not its own and the default handling applies.
+type ErrorMapper func(err error) (status int, body any, ok bool)
+
+// Runner runs mutations for one package.
+type Runner struct {
+	pool      *pgxpool.Pool
+	notify    func() // dispatcher wake-up, may be nil
+	name      string
+	mapper    ErrorMapper
+	routeOnly bool
+	noID      bool
+}
+
+// NewRunner returns a Runner. name prefixes the 500 log line; notify (the
+// dispatcher's Notify) may be nil.
+func NewRunner(pool *pgxpool.Pool, notify func(), name string) *Runner {
+	return &Runner{pool: pool, notify: notify, name: name}
+}
+
+// WithErrorMapper sets the package-specific mapper, consulted before the
+// generic handling. It returns m.
+func (m *Runner) WithErrorMapper(f ErrorMapper) *Runner {
+	m.mapper = f
+	return m
+}
+
+// LogRouteOnly makes the 500 log line carry the chi route pattern instead of
+// the URL path (requester paths hold raw tokens). It returns m.
+func (m *Runner) LogRouteOnly() *Runner {
+	m.routeOnly = true
+	return m
+}
+
+// IgnoreMutationID makes Run skip the X-Client-Mutation-Id check, for public
+// endpoints that never read the header. It returns m.
+func (m *Runner) IgnoreMutationID() *Runner {
+	m.noID = true
+	return m
+}
+
+// Run validates the mutation id (422 and false when invalid, before any
+// transaction; skipped after IgnoreMutationID), then runs fn in a transaction that wakes the dispatcher on
+// commit. On error it writes, in order: the mapper's result, a *httpx.Error,
+// or 500 internal. It reports whether fn succeeded.
+func (m *Runner) Run(w http.ResponseWriter, r *http.Request, fn func(ctx context.Context, tx pgx.Tx) error) bool {
+	if !m.noID {
+		if _, e := ID(r); e != nil {
+			httpx.WriteError(w, e)
+			return false
+		}
+	}
+	err := db.WithTx(r.Context(), m.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if m.notify != nil {
+			db.OnCommit(ctx, m.notify)
+		}
+		return fn(ctx, tx)
+	})
+	if err == nil {
+		return true
+	}
+	m.WriteError(w, r, err)
+	return false
+}
+
+// WriteError writes err as Run does (mapper, *httpx.Error, else logged 500),
+// for handlers that fail outside Run.
+func (m *Runner) WriteError(w http.ResponseWriter, r *http.Request, err error) {
+	if m.mapper != nil {
+		if status, body, ok := m.mapper(err); ok {
+			httpx.WriteJSON(w, status, body)
+			return
+		}
+	}
+	var he *httpx.Error
+	if errors.As(err, &he) {
+		httpx.WriteError(w, he)
+		return
+	}
+	where := r.URL.Path
+	if m.routeOnly {
+		where = "unknown"
+		if rc := chi.RouteContext(r.Context()); rc != nil && rc.RoutePattern() != "" {
+			where = rc.RoutePattern()
+		}
+	}
+	slog.Error(m.name+": request failed", "method", r.Method, "path", where, "err", err)
+	httpx.WriteError(w, &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan pada server"})
+}
+
+func notFoundErr() *httpx.Error {
+	return &httpx.Error{Status: http.StatusNotFound, Code: "project_not_found", Message: "Proyek tidak ditemukan"}
+}
+
+func internalErr() *httpx.Error {
+	return &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan pada server"}
+}
+
+// RequireWrite authorises a mutating transaction. It MUST be the first
+// statement of the tx: it locks the project row (FOR NO KEY UPDATE) and only
+// then checks visibility, so a concurrent privacy flip or member removal
+// cannot land between the check and the write, and mutations of one project
+// serialise. Lock order for all callers: the project row first, then any item
+// rows. Emit's later UPDATE of the same row reuses the lock. 404
+// project_not_found when the project is missing or hidden from the user.
+func RequireWrite(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) *httpx.Error {
+	q := dbq.New(tx)
+	if _, err := q.LockProject(ctx, projectID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return notFoundErr()
+		}
+		return internalErr()
+	}
+	ok, err := q.CanViewProject(ctx, dbq.CanViewProjectParams{ProjectID: projectID, UserID: user.ID})
+	if err != nil {
+		return internalErr()
+	}
+	if !ok {
+		return notFoundErr()
+	}
+	return nil
+}

@@ -57,6 +57,13 @@ func DefaultJobs(pool *pgxpool.Pool, wf *workflow.Service, prune PruneFunc) []Jo
 			if err != nil {
 				return fmt.Errorf("prune sent emails: %w", err)
 			}
+			n, err = mail.RedactFailed(ctx, pool, time.Now().Add(-mail.FailedEmailRetention))
+			if n > 0 {
+				slog.Info("jobs: failed email bodies redacted", "count", n)
+			}
+			if err != nil {
+				return fmt.Errorf("redact failed emails: %w", err)
+			}
 			return nil
 		}},
 	}

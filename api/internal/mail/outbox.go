@@ -87,3 +87,18 @@ func PruneSent(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time) (in
 		}
 	}
 }
+
+// FailedEmailRetention is how long a failed row keeps its body for Resend.
+const FailedEmailRetention = 30 * 24 * time.Hour
+
+// RedactFailed replaces the body of failed rows (including cancelled ones)
+// created before olderThan with RedactedBody; metadata stays.
+func RedactFailed(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time) (int64, error) {
+	n, err := dbq.New(pool).RedactOldFailedEmails(ctx, dbq.RedactOldFailedEmailsParams{
+		Redacted: RedactedBody, Cutoff: pgtype.Timestamptz{Time: olderThan, Valid: true},
+	})
+	if err != nil {
+		return n, fmt.Errorf("mail: redact failed: %w", err)
+	}
+	return n, nil
+}

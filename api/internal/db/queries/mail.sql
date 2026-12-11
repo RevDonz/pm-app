@@ -15,7 +15,7 @@ WHERE id IN (
     FOR UPDATE SKIP LOCKED
     LIMIT 20
 )
-RETURNING id, kind, to_email, subject, html, text, attempts, item_id;
+RETURNING id, kind, to_email, dedupe_key, subject, html, text, attempts, item_id;
 
 -- name: ExtendEmailLease :execrows
 -- Re-extends the lease just before sending; 0 rows means another worker owns the row now.
@@ -66,3 +66,34 @@ WHERE id IN (
       )
     LIMIT sqlc.arg(batch_size)::int
 );
+
+-- name: NotificationEmailBlock :one
+-- Send-time re-check for a notification email: why it must not go out now, or ''.
+-- No row = the notification is gone (user or item deleted, cascade). Plain
+-- reads, no locks (the worker already holds the outbox row). Task 11a
+-- changes only the third WHEN to NOT (n.kind = ANY(u.email_notify_kinds)).
+SELECT (CASE
+    WHEN i.deleted_at IS NOT NULL THEN 'task dihapus'
+    WHEN u.deactivated_at IS NOT NULL THEN 'penerima nonaktif'
+    WHEN NOT pm_can_view_project(i.project_id, u.id) THEN 'penerima tidak lagi bisa melihat proyek'
+    WHEN NOT u.email_notifications THEN 'jenis email dimatikan'
+    ELSE ''
+END)::text AS reason
+FROM notifications n
+JOIN users u ON u.id = n.user_id
+JOIN work_items i ON i.id = n.item_id
+WHERE n.id = sqlc.arg(notification_id)::uuid;
+
+-- name: CancelClaimedEmail :execrows
+-- Cancels a claimed row before sending (same shape as CancelUnsentRequesterEmails).
+UPDATE email_outbox
+SET status = 'failed', last_error = 'dibatalkan: ' || sqlc.arg(reason)::text, claim_token = NULL
+WHERE id = sqlc.arg(id) AND status = 'sending' AND claim_token = sqlc.arg(claim_token)::uuid;
+
+-- name: RedactOldFailedEmails :execrows
+-- Failed rows keep their body for Resend; after the retention window the body
+-- (which may carry raw token links) is replaced, metadata kept.
+UPDATE email_outbox
+SET html = sqlc.arg(redacted)::text, text = sqlc.arg(redacted)::text
+WHERE status = 'failed' AND created_at < sqlc.arg(cutoff)::timestamptz
+  AND (html <> sqlc.arg(redacted)::text OR text <> sqlc.arg(redacted)::text);

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -17,16 +16,17 @@ import (
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
+	"pmapp/internal/mutation"
 	"pmapp/internal/projects"
 )
 
 // Handlers serves the item endpoints.
 type Handlers struct {
-	pool       *pgxpool.Pool
-	sessions   *auth.Sessions
-	dispatcher *events.Dispatcher // may be nil
-	hooks      Hooks
-	comments   func(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) ([]any, error) // nil: no comments
+	pool     *pgxpool.Pool
+	sessions *auth.Sessions
+	hooks    Hooks
+	mut      *mutation.Runner
+	comments func(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) ([]any, error) // nil: no comments
 }
 
 // WithCommentLoader sets how GET /items/{id} loads the item's comments (the
@@ -37,7 +37,12 @@ func (h *Handlers) WithCommentLoader(f func(ctx context.Context, q *dbq.Queries,
 }
 
 func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, d *events.Dispatcher, hooks Hooks) *Handlers {
-	return &Handlers{pool: pool, sessions: sessions, dispatcher: d, hooks: hooks}
+	var notify func()
+	if d != nil {
+		notify = d.Notify
+	}
+	return &Handlers{pool: pool, sessions: sessions, hooks: hooks,
+		mut: mutation.NewRunner(pool, notify, "items").WithErrorMapper(versionConflictBody)}
 }
 
 // Mount registers the routes on r (the /api router).
@@ -51,47 +56,16 @@ func (h *Handlers) Mount(r chi.Router) {
 	})
 }
 
-// run executes fn in a transaction and writes the error it returns. It reports
-// whether fn succeeded.
-func (h *Handlers) run(w http.ResponseWriter, r *http.Request, fn func(ctx context.Context, tx pgx.Tx) error) bool {
-	err := db.WithTx(r.Context(), h.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if h.dispatcher != nil {
-			db.OnCommit(ctx, h.dispatcher.Notify)
-		}
-		return fn(ctx, tx)
-	})
-	if err == nil {
-		return true
-	}
-	h.writeErr(w, r, err)
-	return false
-}
-
-func (h *Handlers) writeErr(w http.ResponseWriter, r *http.Request, err error) {
+// versionConflictBody maps versionConflict to 409 {error, item}.
+func versionConflictBody(err error) (int, any, bool) {
 	var vc versionConflict
-	if errors.As(err, &vc) {
-		httpx.WriteJSON(w, http.StatusConflict, map[string]any{
-			"error": map[string]string{"code": "version_conflict", "message": "Task sudah diubah orang lain. Muat ulang lalu coba lagi."},
-			"item":  vc.item,
-		})
-		return
+	if !errors.As(err, &vc) {
+		return 0, nil, false
 	}
-	var he *httpx.Error
-	if errors.As(err, &he) {
-		httpx.WriteError(w, he)
-		return
-	}
-	slog.Error("items: request failed", "method", r.Method, "path", r.URL.Path, "err", err)
-	httpx.WriteError(w, internalErr())
-}
-
-// mutationID reads the optional X-Client-Mutation-Id header (max 64 chars).
-func mutationID(r *http.Request) (string, *httpx.Error) {
-	id := r.Header.Get("X-Client-Mutation-Id")
-	if len(id) > maxMutationIDLen {
-		return "", unprocessable("invalid_mutation_id", "X-Client-Mutation-Id maksimal 64 karakter")
-	}
-	return id, nil
+	return http.StatusConflict, map[string]any{
+		"error": map[string]string{"code": "version_conflict", "message": "Task sudah diubah orang lain. Muat ulang lalu coba lagi."},
+		"item":  vc.item,
+	}, true
 }
 
 // hidden maps the project-level 404 to the item-level one so a hidden item and
@@ -116,7 +90,7 @@ func (h *Handlers) itemProject(w http.ResponseWriter, r *http.Request) (itemID, 
 		return uuid.Nil, uuid.Nil, false
 	}
 	if err != nil {
-		h.writeErr(w, r, err)
+		h.mut.WriteError(w, r, err)
 		return uuid.Nil, uuid.Nil, false
 	}
 	return itemID, projectID, true
@@ -142,7 +116,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, &httpx.Error{Status: http.StatusNotFound, Code: "project_not_found", Message: "Proyek tidak ditemukan"})
 		return
 	}
-	cmid, e := mutationID(r)
+	cmid, e := mutation.ID(r)
 	if e != nil {
 		httpx.WriteError(w, e)
 		return
@@ -190,7 +164,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 	}
 	email, err := NormalizeRequesterEmail(req.RequesterEmail)
 	if err != nil {
-		h.writeErr(w, r, err)
+		h.mut.WriteError(w, r, err)
 		return
 	}
 	in.RequesterEmail = email
@@ -204,7 +178,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var out DTO
-	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		if e := projects.RequireWrite(ctx, tx, user, pid); e != nil {
 			return e
 		}
@@ -302,7 +276,7 @@ func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		h.writeErr(w, r, err)
+		h.mut.WriteError(w, r, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, resp)
@@ -327,7 +301,7 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cmid, e := mutationID(r)
+	cmid, e := mutation.ID(r)
 	if e != nil {
 		httpx.WriteError(w, e)
 		return
@@ -342,7 +316,7 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out DTO
-	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		cur, err := lockedItem(ctx, tx, user, pid, itemID)
 		if err != nil {
 			return err
@@ -361,12 +335,12 @@ func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cmid, e := mutationID(r)
+	cmid, e := mutation.ID(r)
 	if e != nil {
 		httpx.WriteError(w, e)
 		return
 	}
-	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := lockedItem(ctx, tx, user, pid, itemID); err != nil {
 			return err
 		}

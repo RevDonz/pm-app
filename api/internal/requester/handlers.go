@@ -2,8 +2,6 @@ package requester
 
 import (
 	"context"
-	"errors"
-	"log/slog"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -16,6 +14,7 @@ import (
 	"pmapp/internal/db"
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
+	"pmapp/internal/mutation"
 )
 
 const (
@@ -40,11 +39,13 @@ type Handlers struct {
 	limiter    *httpx.RateLimiter // per client IP
 	perLink    *httpx.RateLimiter // per token hash
 	trusted    []netip.Prefix
+	mut        *mutation.Runner
 }
 
 func NewHandlers(pool *pgxpool.Pool, svc *Service, d *events.Dispatcher, trusted []netip.Prefix) *Handlers {
 	return &Handlers{pool: pool, svc: svc, dispatcher: d, limiter: httpx.NewRateLimiter(perMinute),
-		perLink: httpx.NewRateLimiter(perLinkPerMinute), trusted: trusted}
+		perLink: httpx.NewRateLimiter(perLinkPerMinute), trusted: trusted,
+		mut: mutation.NewRunner(pool, d.Notify, "requester").LogRouteOnly().IgnoreMutationID()}
 }
 
 // Mount registers the public routes on r (the /api router, whose Origin
@@ -93,19 +94,14 @@ func hash(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 	return h, ok
 }
 
-// writeResult writes v, or the error. action names the route in logs: the
-// path holds the raw token and is never logged.
-func writeResult(w http.ResponseWriter, action string, v View, err error) {
-	var he *httpx.Error
-	switch {
-	case err == nil:
-		httpx.WriteJSON(w, http.StatusOK, v)
-	case errors.As(err, &he):
-		httpx.WriteError(w, he)
-	default:
-		slog.Error("requester: request failed", "action", action, "err", err)
-		httpx.WriteError(w, &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan pada server"})
+// writeResult writes v, or the error. Logs carry the route pattern, never the
+// path (it holds the raw token).
+func (h *Handlers) writeResult(w http.ResponseWriter, r *http.Request, v View, err error) {
+	if err != nil {
+		h.mut.WriteError(w, r, err)
+		return
 	}
+	httpx.WriteJSON(w, http.StatusOK, v)
 }
 
 func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
@@ -119,7 +115,7 @@ func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
 		v, err = h.svc.View(ctx, tx, hash)
 		return err
 	})
-	writeResult(w, "view", v, err)
+	h.writeResult(w, r, v, err)
 }
 
 // Request bodies; unknown fields are rejected.
@@ -168,17 +164,17 @@ func (h *Handlers) allowLink(w http.ResponseWriter, hash []byte) bool {
 	return false
 }
 
-// run executes fn in a transaction that wakes the dispatcher on commit and
+// respondView executes fn in a transaction that wakes the dispatcher on commit and
 // writes its result.
-func (h *Handlers) run(w http.ResponseWriter, r *http.Request, action string, fn func(ctx context.Context, tx pgx.Tx) (View, error)) {
+func (h *Handlers) respondView(w http.ResponseWriter, r *http.Request, fn func(ctx context.Context, tx pgx.Tx) (View, error)) {
 	var v View
-	err := db.WithTx(r.Context(), h.pool, func(ctx context.Context, tx pgx.Tx) error {
-		db.OnCommit(ctx, h.dispatcher.Notify)
+	if h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		v, err = fn(ctx, tx)
 		return err
-	})
-	writeResult(w, action, v, err)
+	}) {
+		httpx.WriteJSON(w, http.StatusOK, v)
+	}
 }
 
 func (h *Handlers) confirm(w http.ResponseWriter, r *http.Request) {
@@ -192,7 +188,7 @@ func (h *Handlers) confirm(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, e)
 		return
 	}
-	h.run(w, r, "confirm", func(ctx context.Context, tx pgx.Tx) (View, error) {
+	h.respondView(w, r, func(ctx context.Context, tx pgx.Tx) (View, error) {
 		return h.svc.Confirm(ctx, tx, hash, id)
 	})
 }
@@ -216,7 +212,7 @@ func (h *Handlers) reject(w http.ResponseWriter, r *http.Request) {
 	if !h.allowLink(w, hash) {
 		return
 	}
-	h.run(w, r, "reject", func(ctx context.Context, tx pgx.Tx) (View, error) {
+	h.respondView(w, r, func(ctx context.Context, tx pgx.Tx) (View, error) {
 		return h.svc.Reject(ctx, tx, hash, id, text)
 	})
 }
@@ -235,7 +231,7 @@ func (h *Handlers) reply(w http.ResponseWriter, r *http.Request) {
 	if !h.allowLink(w, hash) {
 		return
 	}
-	h.run(w, r, "reply", func(ctx context.Context, tx pgx.Tx) (View, error) {
+	h.respondView(w, r, func(ctx context.Context, tx pgx.Tx) (View, error) {
 		return h.svc.Reply(ctx, tx, hash, text)
 	})
 }

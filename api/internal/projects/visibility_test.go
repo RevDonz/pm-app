@@ -1,0 +1,167 @@
+package projects_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"pmapp/internal/db/dbq"
+)
+
+type visFixture struct {
+	e        *env
+	q        *dbq.Queries
+	pub, prv uuid.UUID // public project P, private project Q
+	m, n     uuid.UUID // member of Q, non-member
+	am, an   uuid.UUID // admin member of Q, admin non-member
+	dm       uuid.UUID // deactivated member of Q
+}
+
+func (f *visFixture) users() map[string]uuid.UUID {
+	return map[string]uuid.UUID{"M": f.m, "N": f.n, "AM": f.am, "AN": f.an, "DM": f.dm}
+}
+
+func newVisFixture(t *testing.T) *visFixture {
+	e := newEnv(t)
+	ctx := context.Background()
+	f := &visFixture{e: e, q: dbq.New(e.pool)}
+	f.m = e.user("m@x.test", "M", "member")
+	f.n = e.user("n@x.test", "N", "member")
+	f.am = e.user("am@x.test", "AM", "admin")
+	f.an = e.user("an@x.test", "AN", "admin")
+	f.dm = e.user("dm@x.test", "DM", "member")
+	exec := func(sql string, args ...any) {
+		_, err := e.pool.Exec(ctx, sql, args...)
+		require.NoError(t, err)
+	}
+	f.pub, f.prv = uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	exec(`INSERT INTO projects (id, key, name, is_private, created_by) VALUES ($1,'PUB','P',false,$3), ($2,'PRV','Q',true,$3)`, f.pub, f.prv, f.am)
+	for _, u := range []uuid.UUID{f.m, f.am, f.dm} {
+		exec(`INSERT INTO project_members (project_id, user_id) VALUES ($1,$2)`, f.prv, u)
+	}
+	exec(`UPDATE users SET deactivated_at = now() WHERE id = $1`, f.dm)
+	// one item and one notification per user per project
+	for i, p := range []uuid.UUID{f.pub, f.prv} {
+		st, it := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+		exec(`INSERT INTO statuses (id, project_id, name, category, position, color) VALUES ($1,$2,'To Do','unstarted',1,'#000')`, st, p)
+		exec(`INSERT INTO work_items (id, project_id, number, type, title, status_id, sort_key, created_by) VALUES ($1,$2,$3,'task','t',$4,'a',$5)`, it, p, i+1, st, f.am)
+		for _, u := range f.users() {
+			exec(`INSERT INTO notifications (id, user_id, item_id, kind) VALUES ($1,$2,$3,'comment')`, uuid.Must(uuid.NewV7()), u, it)
+		}
+	}
+	return f
+}
+
+// want[project][user] for rules that ignore deactivation.
+func (f *visFixture) matrix(includeDM bool) map[uuid.UUID]map[string]bool {
+	return map[uuid.UUID]map[string]bool{
+		f.pub: {"M": true, "N": true, "AM": true, "AN": true, "DM": includeDM},
+		f.prv: {"M": true, "N": false, "AM": true, "AN": false, "DM": includeDM},
+	}
+}
+
+func TestVisibilityMatrix(t *testing.T) {
+	f := newVisFixture(t)
+	ctx := context.Background()
+	full := f.matrix(true)
+	unknown := uuid.Must(uuid.NewV7())
+
+	t.Run("CanViewProject", func(t *testing.T) {
+		for p, row := range full {
+			for name, u := range f.users() {
+				got, err := f.q.CanViewProject(ctx, dbq.CanViewProjectParams{ProjectID: p, UserID: u})
+				require.NoError(t, err)
+				assert.Equal(t, row[name], got, "project %s user %s", p, name)
+			}
+		}
+		for name, u := range f.users() {
+			got, err := f.q.CanViewProject(ctx, dbq.CanViewProjectParams{ProjectID: unknown, UserID: u})
+			require.NoError(t, err)
+			assert.False(t, got, "unknown project, user %s", name)
+		}
+	})
+
+	t.Run("FilterProjectViewers", func(t *testing.T) {
+		all := []uuid.UUID{f.m, f.n, f.am, f.an, f.dm}
+		for p, row := range full {
+			got, err := f.q.FilterProjectViewers(ctx, dbq.FilterProjectViewersParams{UserIds: all, ProjectID: p})
+			require.NoError(t, err)
+			var want []uuid.UUID
+			for name, u := range f.users() {
+				if row[name] {
+					want = append(want, u)
+				}
+			}
+			assert.ElementsMatch(t, want, got)
+		}
+		got, err := f.q.FilterProjectViewers(ctx, dbq.FilterProjectViewersParams{UserIds: all, ProjectID: unknown})
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	t.Run("ListViewableProjects", func(t *testing.T) {
+		for name, u := range f.users() {
+			rows, err := f.q.ListViewableProjects(ctx, u)
+			require.NoError(t, err)
+			got := map[uuid.UUID]bool{}
+			for _, r := range rows {
+				got[r.ID] = true
+			}
+			for p, row := range full {
+				assert.Equal(t, row[name], got[p], "project %s user %s", p, name)
+			}
+		}
+	})
+
+	t.Run("ListNotifications and CountUnreadNotifications", func(t *testing.T) {
+		for name, u := range f.users() {
+			rows, err := f.q.ListNotifications(ctx, dbq.ListNotificationsParams{UserID: u, MaxRows: 50})
+			require.NoError(t, err)
+			keys := map[string]bool{}
+			for _, r := range rows {
+				keys[r.ProjectKey] = true
+			}
+			assert.Equal(t, full[f.pub][name], keys["PUB"], "PUB user %s", name)
+			assert.Equal(t, full[f.prv][name], keys["PRV"], "PRV user %s", name)
+			cnt, err := f.q.CountUnreadNotifications(ctx, u)
+			require.NoError(t, err)
+			assert.EqualValues(t, len(rows), cnt, "count user %s", name)
+		}
+	})
+
+	t.Run("ValidAssignees", func(t *testing.T) {
+		all := []uuid.UUID{f.m, f.n, f.am, f.an, f.dm}
+		for p, row := range f.matrix(false) {
+			got, err := f.q.ValidAssignees(ctx, dbq.ValidAssigneesParams{ProjectID: p, UserIds: all})
+			require.NoError(t, err)
+			var want []uuid.UUID
+			for name, u := range f.users() {
+				if row[name] {
+					want = append(want, u)
+				}
+			}
+			assert.ElementsMatch(t, want, got)
+		}
+		got, err := f.q.ValidAssignees(ctx, dbq.ValidAssigneesParams{ProjectID: unknown, UserIds: all})
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+}
+
+func TestPmCanViewProjectFunction(t *testing.T) {
+	f := newVisFixture(t)
+	ctx := context.Background()
+	check := func(p, u uuid.UUID) bool {
+		var ok bool
+		require.NoError(t, f.e.pool.QueryRow(ctx, `SELECT pm_can_view_project($1,$2)`, p, u).Scan(&ok))
+		return ok
+	}
+	assert.True(t, check(f.prv, f.m))
+	assert.False(t, check(f.prv, f.an))
+	assert.False(t, check(uuid.Must(uuid.NewV7()), f.m))
+	assert.True(t, check(f.pub, f.n))
+	assert.True(t, check(f.prv, f.dm)) // no deactivation check inside the function
+}

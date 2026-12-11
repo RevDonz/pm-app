@@ -71,32 +71,47 @@ func (s *Sessions) Create(ctx context.Context, userID uuid.UUID) (string, error)
 // extends expires_at to 30 days from now and bumps last_seen_at (one write per day at most);
 // slid reports that, so the caller can re-issue the cookie with a fresh Max-Age.
 func (s *Sessions) Lookup(ctx context.Context, raw string) (u User, slid bool, err error) {
+	u, _, slid, err = s.LookupSession(ctx, raw)
+	return u, slid, err
+}
+
+// LookupSession is Lookup that also returns the session's id, so a websocket
+// can be tied to the one session it was opened with.
+func (s *Sessions) LookupSession(ctx context.Context, raw string) (u User, sessionID uuid.UUID, slid bool, err error) {
 	if raw == "" {
-		return User{}, false, ErrUnauthenticated
+		return User{}, uuid.Nil, false, ErrUnauthenticated
 	}
 	q := dbq.New(s.pool)
 	row, err := q.GetSessionUser(ctx, token.Hash(raw))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return User{}, false, ErrUnauthenticated
+		return User{}, uuid.Nil, false, ErrUnauthenticated
 	}
 	if err != nil {
-		return User{}, false, err
+		return User{}, uuid.Nil, false, err
 	}
 	if time.Since(row.LastSeenAt.Time) > slideAfter {
 		if err := q.SlideSession(ctx, row.SessionID); err != nil {
-			return User{}, false, err
+			return User{}, uuid.Nil, false, err
 		}
 		slid = true
 	}
 	return User{
 		ID: row.UserID, Email: row.Email, Name: row.Name, Handle: row.Handle, Role: row.Role,
 		AvatarColor: row.AvatarColor, Theme: row.Theme, EmailNotifications: row.EmailNotifications,
-	}, slid, nil
+	}, row.SessionID, slid, nil
 }
 
-// Revoke deletes the session for raw. An unknown token is not an error.
-func (s *Sessions) Revoke(ctx context.Context, raw string) error {
-	return dbq.New(s.pool).DeleteSessionByHash(ctx, token.Hash(raw))
+// Revoke deletes the session for raw and returns its id (uuid.Nil when no row
+// matched; an unknown token is not an error).
+func (s *Sessions) Revoke(ctx context.Context, raw string) (uuid.UUID, error) {
+	id, err := dbq.New(s.pool).DeleteSessionByHash(ctx, token.Hash(raw))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, nil
+	}
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return id, nil
 }
 
 // RevokeAllForUser deletes every session of a user inside the caller's transaction

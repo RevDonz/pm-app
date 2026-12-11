@@ -243,6 +243,12 @@ func (s *Service) transition(ctx context.Context, tx pgx.Tx, cur dbq.WorkItem, f
 	}); err != nil {
 		return items.DTO{}, fmt.Errorf("workflow: move item: %w", err)
 	}
+	if err := items.RecordStatus(ctx, tx, items.StatusChange{
+		ProjectID: cur.ProjectID, ItemID: cur.ID, From: &cur.StatusID, To: p.target.ID,
+		ActorUserID: in.Actor.UserID, Source: historySource(in.Actor.Kind),
+	}); err != nil {
+		return items.DTO{}, err
+	}
 
 	label := in.Actor.Label
 	if in.Actor.Kind == kindSystem {
@@ -304,6 +310,19 @@ func (s *Service) transition(ctx context.Context, tx pgx.Tx, cur dbq.WorkItem, f
 		return items.DTO{}, err
 	}
 	return item, nil
+}
+
+// historySource maps an actor kind (validated by Move) to the
+// item_status_history source.
+func historySource(kind string) string {
+	switch kind {
+	case kindRequester:
+		return items.SourceRequester
+	case kindSystem:
+		return items.SourceAutoClose
+	default:
+		return items.SourceMove
+	}
 }
 
 func statusRef(s dbq.GetStatusRow) map[string]any {

@@ -44,7 +44,7 @@ func TestRequesterGetBody(t *testing.T) {
 	assert.Equal(t, "pm-app", v.AppName)
 	assert.Equal(t, d.Key, v.Key)
 	assert.Equal(t, "Laporan bulanan", v.Title)
-	assert.Equal(t, "Menunggu Konfirmasi", v.StatusName)
+	assert.Equal(t, "awaiting_confirmation", v.StatusCategory)
 	require.NotNil(t, v.Note)
 	assert.Equal(t, "Sudah diperbaiki", *v.Note)
 	require.NotNil(t, v.Confirmation)
@@ -54,6 +54,15 @@ func TestRequesterGetBody(t *testing.T) {
 	assert.Empty(t, v.Thread)
 	assert.True(t, v.CanReply)
 	assert.Contains(t, e.get(raw).Body.String(), `"thread":[]`, "thread is an empty array, not null")
+
+	var keys map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(e.get(raw).Body.Bytes(), &keys))
+	got := make([]string, 0, len(keys))
+	for k := range keys {
+		got = append(got, k)
+	}
+	assert.ElementsMatch(t, []string{"app_name", "key", "title", "status_category", "note", "confirmation", "thread", "can_reply"}, got,
+		"no status_name: the page shows the category only")
 }
 
 func TestConfirmMovesToDone(t *testing.T) {
@@ -61,7 +70,6 @@ func TestConfirmMovesToDone(t *testing.T) {
 	d, raw, cid := e.awaiting("")
 	v := decodeView(t, e.post(raw, "confirm", map[string]any{"confirmation_id": cid}))
 	assert.Equal(t, "done", v.StatusCategory)
-	assert.Equal(t, "Done", v.StatusName)
 	require.NotNil(t, v.Confirmation)
 	assert.Equal(t, cid, v.Confirmation.ID)
 	assert.Equal(t, "confirmed", v.Confirmation.Status)
@@ -343,7 +351,7 @@ func TestViewExcludesDescriptionAndInternalComments(t *testing.T) {
 	for k := range keys {
 		got = append(got, k)
 	}
-	assert.ElementsMatch(t, []string{"app_name", "key", "title", "status_category", "status_name", "note", "confirmation", "thread", "can_reply"}, got)
+	assert.ElementsMatch(t, []string{"app_name", "key", "title", "status_category", "note", "confirmation", "thread", "can_reply"}, got)
 	assert.Contains(t, body, cid.String(), "the confirmation id is the only id exposed")
 
 	v := decodeView(t, rec)
@@ -435,7 +443,6 @@ func TestReplyClosedItem409(t *testing.T) {
 		assert.Equal(t, before, e.snapshot(d.ID))
 		v := decodeView(t, e.get(raw))
 		assert.Equal(t, "cancelled", v.StatusCategory)
-		assert.Equal(t, "Dibatalkan", v.StatusName)
 		assert.False(t, v.CanReply)
 		require.NotNil(t, v.Confirmation)
 		assert.Equal(t, "cancelled", v.Confirmation.Status)
@@ -647,4 +654,40 @@ func TestThreadScopedToCurrentRequester(t *testing.T) {
 		"requester|Budi|Balasan Budi",
 	}, got)
 	assert.Equal(t, 404, e.get(sariRaw).Code)
+}
+
+// The public routes never read X-Client-Mutation-Id: any value, however long,
+// leaves status and body untouched.
+func TestRequesterIgnoresMutationIDHeader(t *testing.T) {
+	e := newEnv(t)
+	d, raw, cid := e.awaiting("")
+	long := strings.Repeat("a", 200)
+	send := func(action string, body map[string]any, withHeader bool) *httptest.ResponseRecorder {
+		b, err := json.Marshal(body)
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/r/"+raw+"/"+action, strings.NewReader(string(b)))
+		req.RemoteAddr = e.ip + ":40000"
+		req.Header.Set("Origin", baseURL)
+		req.Header.Set("Content-Type", "application/json")
+		if withHeader {
+			req.Header.Set("X-Client-Mutation-Id", long)
+		}
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Stale confirmation id: a transaction runs and yields the same 409 either way.
+	stale := map[string]any{"confirmation_id": uuid.Must(uuid.NewV7()).String(), "comment": "x"}
+	without := send("reject", stale, false)
+	with := send("reject", stale, true)
+	assert.Equal(t, without.Code, with.Code)
+	assert.Equal(t, without.Body.String(), with.Body.String())
+	assert.NotEqual(t, 422, with.Code)
+	assert.NotContains(t, with.Body.String(), "invalid_mutation_id")
+
+	// The real action succeeds with the long header.
+	rec := send("reject", map[string]any{"confirmation_id": cid, "comment": "Belum sesuai"}, true)
+	assert.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM comments WHERE item_id=$1 AND kind='requester'`, d.ID))
 }

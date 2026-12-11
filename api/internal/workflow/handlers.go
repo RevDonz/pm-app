@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -12,25 +11,25 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"pmapp/internal/auth"
-	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
 	"pmapp/internal/items"
 	"pmapp/internal/mail"
+	"pmapp/internal/mutation"
 	"pmapp/internal/projects"
 )
-
-const maxMutationIDLen = 64
 
 // Handlers serves the member move and resend endpoints.
 type Handlers struct {
 	pool     *pgxpool.Pool
 	sessions *auth.Sessions
 	svc      *Service
+	mut      *mutation.Runner
 }
 
 func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, svc *Service) *Handlers {
-	return &Handlers{pool: pool, sessions: sessions, svc: svc}
+	return &Handlers{pool: pool, sessions: sessions, svc: svc,
+		mut: mutation.NewRunner(pool, svc.dispatcher.Notify, "workflow").WithErrorMapper(mapError)}
 }
 
 // Mount registers the routes on r (the /api router).
@@ -46,29 +45,20 @@ func itemNotFound() *httpx.Error {
 	return &httpx.Error{Status: http.StatusNotFound, Code: "item_not_found", Message: "Task tidak ditemukan"}
 }
 
-// run executes fn in a transaction that wakes the dispatcher on commit, and
-// writes the error it returns. It reports whether fn succeeded.
-func (h *Handlers) run(w http.ResponseWriter, r *http.Request, fn func(ctx context.Context, tx pgx.Tx) error) bool {
-	err := db.WithTx(r.Context(), h.pool, func(ctx context.Context, tx pgx.Tx) error {
-		db.OnCommit(ctx, h.svc.dispatcher.Notify)
-		return fn(ctx, tx)
-	})
-	if err == nil {
-		return true
-	}
-	var he *httpx.Error
+// mapError maps the workflow sentinels to their responses.
+func mapError(err error) (int, any, bool) {
+	var e *httpx.Error
 	switch {
-	case errors.As(err, &he):
-		httpx.WriteError(w, he)
+	case errors.As(err, &e):
+		return 0, nil, false // the runner writes it as is
 	case errors.Is(err, ErrNotFound):
-		httpx.WriteError(w, itemNotFound())
+		e = itemNotFound()
 	case errors.Is(err, ErrStale):
-		httpx.WriteError(w, &httpx.Error{Status: http.StatusConflict, Code: "stale", Message: "Data sudah berubah. Muat ulang lalu coba lagi."})
+		e = &httpx.Error{Status: http.StatusConflict, Code: "stale", Message: "Data sudah berubah. Muat ulang lalu coba lagi."}
 	default:
-		slog.Error("workflow: request failed", "method", r.Method, "path", r.URL.Path, "err", err)
-		httpx.WriteError(w, &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan pada server"})
+		return 0, nil, false
 	}
-	return false
+	return e.Status, map[string]any{"error": map[string]string{"code": e.Code, "message": e.Message}}, true
 }
 
 // begin parses the item id and mutation id, and inside the tx authorises the
@@ -97,9 +87,9 @@ func params(w http.ResponseWriter, r *http.Request) (itemID uuid.UUID, cmid stri
 		httpx.WriteError(w, itemNotFound())
 		return uuid.Nil, "", false
 	}
-	cmid = r.Header.Get("X-Client-Mutation-Id")
-	if len(cmid) > maxMutationIDLen {
-		httpx.WriteError(w, unprocessable("invalid_mutation_id", "X-Client-Mutation-Id maksimal 64 karakter"))
+	cmid, e := mutation.ID(r)
+	if e != nil {
+		httpx.WriteError(w, e)
 		return uuid.Nil, "", false
 	}
 	return itemID, cmid, true
@@ -129,7 +119,7 @@ func (h *Handlers) move(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out items.DTO
-	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		if err := begin(ctx, tx, user, itemID); err != nil {
 			return err
 		}
@@ -156,7 +146,7 @@ func (h *Handlers) resend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out items.DTO
-	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		if err := begin(ctx, tx, user, itemID); err != nil {
 			return err
 		}
@@ -186,11 +176,20 @@ func (h *Handlers) resend(w http.ResponseWriter, r *http.Request) {
 		if last.Status != "failed" || last.ToEmail != *cur.RequesterEmail {
 			return nothing
 		}
-		if _, err := q.LockFailedEmail(ctx, last.ID); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nothing
-			}
+		// A body redacted after the failed-email retention cannot be re-sent.
+		if last.Html == mail.RedactedBody {
+			return nothing
+		}
+		locked, err := q.LockFailedEmail(ctx, last.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nothing
+		}
+		if err != nil {
 			return err
+		}
+		// Re-checked under the lock: the redaction job may have run since the read above.
+		if locked.Html == mail.RedactedBody {
+			return nothing
 		}
 		if err := mail.Resend(ctx, tx, last.ID); err != nil {
 			return err

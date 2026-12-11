@@ -31,7 +31,7 @@ func (q *Queries) GetLatestConfirmation(ctx context.Context, itemID uuid.UUID) (
 
 const getRequesterView = `-- name: GetRequesterView :one
 SELECT p.key AS project_key, w.number, w.title, w.completion_note,
-       s.name AS status_name, s.category AS status_category
+       s.category AS status_category
 FROM work_items w
 JOIN projects p ON p.id = w.project_id
 JOIN statuses s ON s.id = w.status_id
@@ -43,11 +43,11 @@ type GetRequesterViewRow struct {
 	Number         int32   `json:"number"`
 	Title          string  `json:"title"`
 	CompletionNote *string `json:"completion_note"`
-	StatusName     string  `json:"status_name"`
 	StatusCategory string  `json:"status_category"`
 }
 
-// Only the fields the public requester page may show.
+// Only the fields the public requester page may show (the status category,
+// not the project's own status name).
 func (q *Queries) GetRequesterView(ctx context.Context, id uuid.UUID) (GetRequesterViewRow, error) {
 	row := q.db.QueryRow(ctx, getRequesterView, id)
 	var i GetRequesterViewRow
@@ -56,7 +56,6 @@ func (q *Queries) GetRequesterView(ctx context.Context, id uuid.UUID) (GetReques
 		&i.Number,
 		&i.Title,
 		&i.CompletionNote,
-		&i.StatusName,
 		&i.StatusCategory,
 	)
 	return i, err

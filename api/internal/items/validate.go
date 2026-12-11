@@ -21,7 +21,6 @@ const (
 	maxBugAppVersion = 100
 	maxBugSteps      = 10000
 	maxRelationIDs   = 100
-	maxMutationIDLen = 64
 )
 
 var (
