@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type Ref } from "react";
+import { afterTaskPanelCloses, isShortcutBlocked, singleKeyShortcutsOn } from "@/lib/shortcuts";
 import type { Member } from "@/lib/types";
 import { cn } from "@/components/ui/cn";
 
@@ -117,6 +118,8 @@ export function QuickAdd({ label, members, onSubmit, disabled = false, inputRef,
         aria-describedby={error ? errId : undefined}
         autoComplete="off"
         enterKeyHint="send"
+        // The N shortcut's fallback target on pages without their own (components/shortcuts).
+        data-quick-add=""
         disabled={disabled}
         value={text}
         placeholder={placeholder}
@@ -171,12 +174,13 @@ export function QuickAdd({ label, members, onSubmit, disabled = false, inputRef,
   );
 }
 
-function isTyping(t: EventTarget | null): boolean {
-  if (!(t instanceof HTMLElement)) return false;
-  return t.isContentEditable || t.closest("input, textarea, select, [contenteditable='true'], [contenteditable='']") !== null;
-}
-
-/** "N" focuses the element `getTarget()` returns, except while typing somewhere or with a dialog open. */
+/**
+ * "N" focuses the element `getTarget()` returns (spec §5.11). Not while typing,
+ * with a menu or a dialog other than the task panel open, or with "Pintasan
+ * satu tombol" switched off (the palette's "Buat task baru" still works: it
+ * sends a synthetic N). With the task panel open, the panel closes first
+ * through its own close flow (unsaved text still asks), then the input gets focus.
+ */
 export function useNewTaskHotkey(getTarget: () => HTMLElement | null) {
   const ref = useRef(getTarget);
   useEffect(() => {
@@ -184,12 +188,15 @@ export function useNewTaskHotkey(getTarget: () => HTMLElement | null) {
   });
   useEffect(() => {
     function onKey(e: globalThis.KeyboardEvent) {
-      if (e.key.toLowerCase() !== "n" || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
-      if (isTyping(e.target) || document.querySelector("[role='dialog']")) return;
-      const el = ref.current();
-      if (!el || (el as HTMLInputElement).disabled) return;
+      if (e.key.toLowerCase() !== "n" || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.repeat || e.defaultPrevented) return;
+      if (isShortcutBlocked(e) || (e.isTrusted && !singleKeyShortcutsOn())) return;
+      const usable = (el: HTMLElement | null): el is HTMLElement => !!el && !(el as HTMLInputElement).disabled;
+      if (!usable(ref.current())) return;
       e.preventDefault();
-      el.focus();
+      afterTaskPanelCloses(() => {
+        const el = ref.current();
+        if (usable(el)) el.focus();
+      });
     }
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
