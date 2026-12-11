@@ -13,7 +13,7 @@ import { ViewToggle, type View } from "@/components/board/ViewToggle";
 import { HiddenCreatedNotice, hiddenCreatedText } from "@/components/board/HiddenCreatedNotice";
 import { FilterBar, NoFilterMatches } from "@/components/filter/FilterBar";
 import { PhoneFilterBar } from "@/components/filter/FilterSheet";
-import { ListSortControl, ListView, type ListSort } from "@/components/list/ListView";
+import { LIST_SORT_KEYS, ListSortControl, ListView, type ListSort } from "@/components/list/ListView";
 import { Presence } from "@/components/shell/Presence";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
@@ -45,8 +45,6 @@ import { useSavedViews } from "@/components/views/useSavedViews";
 import { ViewsMenu } from "@/components/views/ViewsMenu";
 import { useUser } from "@/lib/user-context";
 
-/** The List's sortable columns (ListView's ListSortKey): a view's other sort keys show the board order here. */
-const LIST_SORT_KEYS: readonly NonNullable<ListSort>["key"][] = ["key", "title", "status", "priority", "assignees", "due"];
 
 export default function ProjectPage() {
   return (

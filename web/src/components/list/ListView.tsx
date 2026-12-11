@@ -3,6 +3,7 @@
 import { ArrowDown, ArrowUp, X } from "lucide-react";
 import Link from "next/link";
 import { useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { compareInstant } from "@/lib/instant";
 import { compareItems, formatDueDate, PRIORITY_LABEL, PRIORITY_RANK, sortedStatuses, TYPE_LABEL } from "@/lib/board";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Member, Project, Status } from "@/lib/types";
@@ -17,7 +18,9 @@ import { useMediaQuery } from "@/lib/useMediaQuery";
 import { Chip } from "@/components/ui/Chip";
 import { cn } from "@/components/ui/cn";
 
-export type ListSortKey = "key" | "title" | "status" | "priority" | "assignees" | "due";
+/** The sorts the List can show; every one is also a saved view's sort key (lib/views.ts VIEW_SORT_KEYS). */
+export const LIST_SORT_KEYS = ["key", "title", "status", "priority", "assignees", "due", "start", "estimate", "created_at", "updated_at"] as const;
+export type ListSortKey = (typeof LIST_SORT_KEYS)[number];
 type SortKey = ListSortKey;
 
 /** Rows rendered at first and per "Tampilkan lebih banyak": a long-lived project has thousands. */
@@ -36,14 +39,25 @@ const COLUMNS: { key: SortKey; label: string }[] = [
   { key: "due", label: "Tenggat" },
 ];
 
-/** The sort select: the table's headers minus the ones that are not worth sorting by. */
+/** Sorts without a column of their own in the table: only in the select. */
+const EXTRA_SORTS = [
+  { key: "start", label: "Tanggal mulai" },
+  { key: "estimate", label: "Estimasi" },
+  { key: "created_at", label: "Dibuat" },
+  { key: "updated_at", label: "Diperbarui" },
+] as const;
+
+/** The sort select: the table's headers minus the ones that are not worth sorting by, then the extra sorts. */
 const SORT_OPTIONS: { key: SortKey; label: string }[] = [
   { key: "key", label: "Kode" },
   { key: "title", label: "Judul" },
   { key: "status", label: "Status" },
   { key: "priority", label: "Prioritas" },
   { key: "due", label: "Tenggat" },
+  ...EXTRA_SORTS,
 ];
+/** The desktop toolbar's select: every column (the table sorts by assignee too), then the extra sorts. */
+const ALL_SORT_OPTIONS: { key: SortKey; label: string }[] = [...COLUMNS, ...EXTRA_SORTS];
 
 export interface ListViewProps {
   project: Project;
@@ -73,7 +87,7 @@ export interface ListViewProps {
 export function ListSortControl({ sort, onSortChange, compact = false }: { sort: ListSort; onSortChange: (sort: ListSort) => void; compact?: boolean }) {
   const id = useId();
   // The desktop table can also sort by assignee (its header), so the toolbar select offers every column.
-  const options = compact || sort?.key === "assignees" ? COLUMNS : SORT_OPTIONS;
+  const options = compact || sort?.key === "assignees" ? ALL_SORT_OPTIONS : SORT_OPTIONS;
   return (
     <div className="flex items-center gap-2">
       <label htmlFor={id} className="text-sm font-semibold text-muted">
@@ -104,6 +118,52 @@ export function ListSortControl({ sort, onSortChange, compact = false }: { sort:
       )}
     </div>
   );
+}
+
+/**
+ * `list` (in the board's order) sorted by `sort`, in place. Tasks without the
+ * value (no due or start date, no estimate) go last in either direction;
+ * ties keep the board's order.
+ */
+export function sortListRows(list: Item[], sort: NonNullable<ListSort>, statusIndex: (it: Item) => number, firstName: (it: Item) => string): Item[] {
+  // Sorts on a value a task may lack (no due or start date, no estimate): those tasks go last in either direction.
+  const optional = (it: Item): unknown =>
+    sort.key === "due" ? it.due_date : sort.key === "start" ? it.start_date : sort.key === "estimate" ? it.estimate_points : 0;
+  const text = (x: string | null | undefined, y: string | null | undefined) => ((x ?? "") < (y ?? "") ? -1 : (x ?? "") > (y ?? "") ? 1 : 0);
+  const cmp = (a: Item, b: Item): number => {
+    switch (sort.key) {
+      case "key":
+        return a.number - b.number;
+      case "title":
+        return a.title.localeCompare(b.title, "id");
+      case "status":
+        return statusIndex(a) - statusIndex(b);
+      case "priority":
+        return PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+      case "assignees":
+        return firstName(a).localeCompare(firstName(b), "id");
+      case "due":
+        return text(a.due_date, b.due_date);
+      case "start":
+        return text(a.start_date, b.start_date);
+      case "estimate":
+        return (a.estimate_points ?? 0) - (b.estimate_points ?? 0);
+      // The api's timestamps carry their zone: ordered by the instant, not the text.
+      case "created_at":
+        return compareInstant(a.created_at, b.created_at);
+      case "updated_at":
+        return compareInstant(a.updated_at, b.updated_at);
+    }
+  };
+  const sign = sort.dir === "asc" ? 1 : -1;
+  return list.sort((a, b) => {
+    const x = optional(a);
+    const y = optional(b);
+    const lackX = x === null || x === undefined || x === "";
+    const lackY = y === null || y === undefined || y === "";
+    if (lackX || lackY) return (lackX ? 1 : 0) - (lackY ? 1 : 0);
+    return sign * cmp(a, b);
+  });
 }
 
 export function ListView({
@@ -139,29 +199,7 @@ export function ListView({
     // Default: the board's own order, column by column.
     list.sort((a, b) => (statusOf.get(a.status_id)?.i ?? 0) - (statusOf.get(b.status_id)?.i ?? 0) || compareItems(a, b));
     if (!sort) return list;
-    const firstName = (it: Item) => memberMap.get(it.assignee_ids[0])?.name ?? "";
-    const cmp = (a: Item, b: Item): number => {
-      switch (sort.key) {
-        case "key":
-          return a.number - b.number;
-        case "title":
-          return a.title.localeCompare(b.title, "id");
-        case "status":
-          return (statusOf.get(a.status_id)?.i ?? 0) - (statusOf.get(b.status_id)?.i ?? 0);
-        case "priority":
-          return PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
-        case "assignees":
-          return firstName(a).localeCompare(firstName(b), "id");
-        case "due":
-          return (a.due_date ?? "") < (b.due_date ?? "") ? -1 : (a.due_date ?? "") > (b.due_date ?? "") ? 1 : 0;
-      }
-    };
-    const sign = sort.dir === "asc" ? 1 : -1;
-    return list.sort((a, b) => {
-      // Items without a due date go last in either direction.
-      if (sort.key === "due" && (!a.due_date || !b.due_date)) return (a.due_date ? 0 : 1) - (b.due_date ? 0 : 1);
-      return sign * cmp(a, b);
-    });
+    return sortListRows(list, sort, (it) => statusOf.get(it.status_id)?.i ?? 0, (it) => memberMap.get(it.assignee_ids[0])?.name ?? "");
   }, [items, sort, statusOf, memberMap]);
 
   const opener = (it: Item) =>
