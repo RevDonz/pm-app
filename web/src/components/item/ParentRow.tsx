@@ -1,14 +1,14 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
-import { apiFetch } from "@/lib/api";
-import { parseParentKey } from "@/lib/subtasks";
+import { useMemo, useState } from "react";
+import { useItemById } from "@/lib/lookup";
+import type { ProjectRef } from "@/lib/search";
 import type { Item } from "@/lib/types";
+import { useMediaQuery } from "@/lib/useMediaQuery";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
-import { Input } from "@/components/ui/Input";
+import { TaskPicker } from "./TaskPicker";
 import type { FieldName } from "./useItemPatch";
 
 type Save = (field: FieldName, body: Record<string, unknown>, optimistic: Partial<Item>) => Promise<boolean>;
@@ -18,22 +18,13 @@ type Save = (field: FieldName, body: Record<string, unknown>, optimistic: Partia
 export const PARENT_SELF = "Task tidak bisa menjadi induk dirinya sendiri.";
 export const PARENT_IS_SUBTASK = "Task itu sudah sub-task, jadi tidak bisa menjadi induk.";
 export const ITEM_HAS_SUBTASKS = "Task yang punya sub-task tidak bisa dijadikan sub-task.";
-export const PARENT_NOT_FOUND = "Task tidak ditemukan.";
-
-/** A parent that is not on the board (archived): its key and title, from GET /api/items/{id}. */
-function useOffBoardParent(parentId: string, enabled: boolean) {
-  return useQuery({
-    queryKey: ["item-parent", parentId],
-    queryFn: async () => (await apiFetch<{ item: Item }>(`/api/items/${encodeURIComponent(parentId)}`)).item,
-    enabled,
-    staleTime: 60_000,
-  });
-}
 
 export interface ParentRowProps {
   item: Item;
   /** The parent when it is on the board. */
   parent: Item | undefined;
+  /** The project on screen (a parent off the board is looked up in it). */
+  project: ProjectRef;
   hrefFor?: (it: Item) => string;
   onOpen?: (it: Item) => void;
   save: Save;
@@ -42,11 +33,11 @@ export interface ParentRowProps {
 }
 
 /** "↳ Sub-task dari BIL-140 Judul induk" (a link) + "Lepas dari induk", under the title of a sub-task. */
-export function ParentRow({ item, parent, hrefFor, onOpen, save, error, disabled }: ParentRowProps) {
-  const parentId = item.parent_id!;
-  const off = useOffBoardParent(parentId, !parent);
-  const shown = parent ?? off.data;
-  const name = shown ? `${shown.key} ${shown.title}` : off.isError ? "task lain" : "…";
+export function ParentRow({ item, parent, project, hrefFor, onOpen, save, error, disabled }: ParentRowProps) {
+  // A parent that is not on the board (archived): its key and title through the lookup cache (F10).
+  const off = useItemById(parent ? null : item.parent_id!, project);
+  const shown = parent ?? off.item;
+  const name = shown ? `${shown.key} ${shown.title}` : off.failed ? "task lain" : "…";
 
   return (
     <div className="flex flex-col gap-1">
@@ -97,7 +88,7 @@ export interface MakeSubtaskDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   item: Item;
-  projectKey: string;
+  project: ProjectRef;
   /** The project's board items (the parent must be an active task of this project). */
   items: Map<string, Item>;
   save: Save;
@@ -107,70 +98,78 @@ export interface MakeSubtaskDialogProps {
 }
 
 /**
- * "Jadikan sub-task dari…": until the task picker (T28) lands, a key input.
- * The parent must be on the board; the api's rules are checked here first.
+ * "Jadikan sub-task dari…": the task picker over the board (a parent is an
+ * active task, ruling F5: no archive search). The api's rules are checked
+ * first on the picked task, in the api's order; a sheet on phones.
  */
-export function MakeSubtaskDialog({ open, onOpenChange, item, projectKey, items, save, error, clearError }: MakeSubtaskDialogProps) {
-  const [text, setText] = useState("");
+export function MakeSubtaskDialog({ open, onOpenChange, item, project, items, save, error, clearError }: MakeSubtaskDialogProps) {
+  const phone = useMediaQuery("(max-width: 767px)");
   const [local, setLocal] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const board = useMemo(() => [...items.values()], [items]);
+  const exclude = useMemo(() => [item.id], [item.id]);
 
   const close = (o: boolean) => {
     if (o) return onOpenChange(true);
-    setText("");
+    if (busy) return;
     setLocal(null);
     clearError();
     onOpenChange(false);
   };
 
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
+  const pick = async (parent: Item) => {
     if (busy) return;
-    const key = parseParentKey(text, projectKey);
-    const parent = key ? [...items.values()].find((it) => it.key === key) : undefined;
+    if (error) clearError();
     let refused: string | null = null;
-    if (!parent) refused = PARENT_NOT_FOUND;
-    else if (parent.id === item.id) refused = PARENT_SELF;
+    if (parent.id === item.id) refused = PARENT_SELF;
     else if (parent.parent_id) refused = PARENT_IS_SUBTASK;
-    else if ([...items.values()].some((it) => it.parent_id === item.id)) refused = ITEM_HAS_SUBTASKS;
-    if (refused || !parent) {
-      setLocal(refused);
-      return;
-    }
-    setLocal(null);
+    else if (board.some((it) => it.parent_id === item.id)) refused = ITEM_HAS_SUBTASKS;
+    setLocal(refused);
+    if (refused) return;
     if (parent.id === item.parent_id) return close(false);
     setBusy(true);
     const ok = await save("parent", { parent_id: parent.id }, { parent_id: parent.id });
     setBusy(false);
-    if (ok) close(false);
+    if (ok) {
+      setLocal(null);
+      clearError();
+      onOpenChange(false);
+    }
   };
 
+  const shownError = local ?? error;
   return (
-    <Dialog open={open} onOpenChange={close} title="Jadikan sub-task" description={`Ketik kode task induk untuk ${item.key}.`}>
-      <form onSubmit={(e) => void submit(e)} className="mt-4 flex flex-col gap-4">
-        <Input
-          label="Kode task induk"
-          value={text}
-          autoFocus
-          autoComplete="off"
-          placeholder={`${projectKey}-1`}
-          hint={`Contoh: ${projectKey}-12 atau 12.`}
-          error={local ?? error}
-          onChange={(e) => {
-            setText(e.target.value);
-            setLocal(null);
-            if (error) clearError();
-          }}
+    <Dialog
+      open={open}
+      onOpenChange={close}
+      title="Jadikan sub-task"
+      description={`Pilih task induk untuk ${item.key}.`}
+      variant={phone ? "sheet" : "modal"}
+      className={phone ? "gap-4 p-4 max-md:pb-[calc(1rem+var(--sysbar-h,0px))]" : undefined}
+    >
+      <div className="mt-4 flex min-h-0 flex-1 flex-col gap-3">
+        <TaskPicker
+          projectId={project.id}
+          projectKey={project.key}
+          items={board}
+          exclude={exclude}
+          onPick={(p) => void pick(p)}
+          label="Task induk"
+          placeholder={`Kode atau judul, misalnya ${project.key}-12 atau 12`}
+          disabled={busy}
+          autoFocus={!phone}
         />
+        {shownError && (
+          <p role="alert" className="text-sm font-semibold text-danger">
+            {shownError}
+          </p>
+        )}
         <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="secondary" onClick={() => close(false)}>
+          <Button variant="secondary" disabled={busy} onClick={() => close(false)}>
             Batal
           </Button>
-          <Button type="submit" loading={busy} disabled={!text.trim()}>
-            Jadikan sub-task
-          </Button>
         </div>
-      </form>
+      </div>
     </Dialog>
   );
 }

@@ -15,6 +15,8 @@ export interface PanelSectionProps {
    * (spec §5.2) instead of a header and a body.
    */
   emptyAction?: { label: string; onClick: () => void; disabled?: boolean } | null;
+  /** Like emptyAction, but the caller renders the row (e.g. a popover trigger styled with EMPTY_ROW_CLASS). */
+  emptyContent?: ReactNode;
   /**
    * Keep the body mounted while folded (default): drafts in it (a comment, a
    * sub-task being typed) survive folding. False remounts it on unfold.
@@ -28,31 +30,32 @@ export interface PanelSectionProps {
  * a disclosure button (aria-expanded) inside the heading; the chevron turns
  * when open.
  */
-export function PanelSection({ title, count, open, onToggle, emptyAction, keepMounted = true, children }: PanelSectionProps) {
+/** The one-row "+ Tambah …" button of an empty section. */
+export const EMPTY_ROW_CLASS = cn(
+  "-mx-2 flex min-h-11 w-[calc(100%+1rem)] items-center gap-2 rounded-control px-2 text-left text-sm font-semibold text-muted md:min-h-9",
+  "transition-colors duration-150 ease-out hover:bg-bg hover:text-text disabled:cursor-not-allowed disabled:opacity-60",
+);
+
+export function PanelSection({ title, count, open, onToggle, emptyAction, emptyContent, keepMounted = true, children }: PanelSectionProps) {
   const id = useId();
   const headId = `${id}-head`;
   const bodyId = `${id}-body`;
   const rendered = open || keepMounted;
   const shownCount = count === null || count === undefined || count === "" ? null : count;
 
-  if (emptyAction) {
+  if (emptyAction || emptyContent) {
     return (
       <section aria-labelledby={headId} data-panel-section={title} className="-mb-3 border-t border-border pb-1 pt-2">
         <h3 id={headId} className="sr-only">
           {title}
         </h3>
-        <button
-          type="button"
-          onClick={emptyAction.onClick}
-          disabled={emptyAction.disabled}
-          className={cn(
-            "-mx-2 flex min-h-11 w-[calc(100%+1rem)] items-center gap-2 rounded-control px-2 text-left text-sm font-semibold text-muted md:min-h-9",
-            "transition-colors duration-150 ease-out hover:bg-bg hover:text-text disabled:cursor-not-allowed disabled:opacity-60",
-          )}
-        >
-          <Plus aria-hidden className="size-4" />
-          {emptyAction.label}
-        </button>
+        {emptyContent ??
+          (emptyAction && (
+            <button type="button" onClick={emptyAction.onClick} disabled={emptyAction.disabled} className={EMPTY_ROW_CLASS}>
+              <Plus aria-hidden className="size-4" />
+              {emptyAction.label}
+            </button>
+          ))}
       </section>
     );
   }

@@ -8,6 +8,8 @@ import { commentsOf } from "@/lib/comments";
 import { deleteItem } from "@/lib/deleteItem";
 import { presenceText } from "@/lib/itemFields";
 import { sortedStatuses } from "@/lib/board";
+import { useItemLookup } from "@/lib/lookup";
+import { itemReadOnly, relationsWritable } from "@/lib/readOnly";
 import { childrenOf, isBlocked } from "@/lib/subtasks";
 import type { SyncEvent } from "@/lib/sync/ProjectSync";
 import type { useProject } from "@/lib/sync/useProject";
@@ -28,6 +30,7 @@ import { Fields, TitleField } from "./Fields";
 import { ItemActionsMenu } from "./ItemActionsMenu";
 import { PanelSection } from "./PanelSection";
 import { MakeSubtaskDialog, ParentRow } from "./ParentRow";
+import { RelationsSection } from "./RelationsSection";
 import { SubtasksSection } from "./SubtasksSection";
 import { RequesterSection } from "./RequesterSection";
 import { discardDraft } from "@/lib/descriptionDraft";
@@ -35,6 +38,9 @@ import { loadItemDetail, useItemDescription } from "./useItemDescription";
 import { useItemPatch } from "./useItemPatch";
 
 type ProjectState = ReturnType<typeof useProject>;
+
+/** A key that is not a task, deleted, or of a project the user cannot see (the api answers all alike). */
+export const NOT_FOUND = "Task tidak ditemukan.";
 
 const NO_ACTIVITY: ActivityRow[] = [];
 
@@ -77,10 +83,20 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
   if (itemKey !== shownKey && !dirty) setShownKey(itemKey);
   const switching = itemKey !== shownKey && dirty;
 
-  const item = useMemo(() => {
+  const storeItem = useMemo(() => {
     for (const it of project.items.values()) if (it.key === shownKey) return it;
     return undefined;
   }, [project.items, shownKey]);
+  // Not on the board (archived, an intake request, a key typed into the URL): the lookup cache, never the store.
+  // Not while deleting: the optimistic delete takes it off the board before the server has.
+  const lookup = useItemLookup(storeItem || deleting ? null : shownKey);
+  const projectId = project.project?.id;
+  const looked = lookup.status === "found" && (!projectId || lookup.data.project.id === projectId) ? lookup.data.item : undefined;
+  // While the lookup runs (a task archived under the open panel), keep showing the last copy instead of a flash.
+  const [last, setLast] = useState<Item | undefined>(undefined);
+  const resolved = storeItem ?? looked;
+  if (resolved && resolved !== last) setLast(resolved);
+  const item = resolved ?? (lookup.status === "loading" && last?.key === shownKey ? last : undefined);
 
   // The panel is driven by the URL, so Radix has no trigger to give focus back to: remember the opener.
   const [opener] = useState(() => (typeof document === "undefined" ? null : document.activeElement));
@@ -156,9 +172,20 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
           <p role="status" className="mt-16 text-center text-lg font-semibold">
             Menghapus {deleting.item.key}…
           </p>
+        ) : lookup.status === "loading" ? (
+          <p role="status" className="mt-16 text-center text-sm text-muted">
+            Memuat task…
+          </p>
+        ) : lookup.status === "error" ? (
+          <div role="alert" className="mt-16 flex flex-col items-center gap-3 text-center">
+            <p className="text-lg font-semibold">{lookup.error}</p>
+            <Button variant="secondary" onClick={lookup.retry}>
+              Coba lagi
+            </Button>
+          </div>
         ) : (
           <p role="status" className="mt-16 text-center text-lg font-semibold">
-            Task tidak ditemukan
+            {NOT_FOUND}
           </p>
         )}
       </Dialog>
@@ -276,7 +303,7 @@ function useSeedDetail(project: ProjectState, itemId: string) {
 }
 
 /** Sections below the description; on a phone they all start folded (spec §7, this plan's choice). */
-type SectionKey = "subtasks" | "requester" | "comments" | "activity";
+type SectionKey = "subtasks" | "relations" | "requester" | "comments" | "activity";
 
 const OFFLINE_COMMENTS = "Anda sedang offline. Komentar akan dimuat saat koneksi kembali.";
 const OFFLINE_ACTIVITY = "Anda sedang offline. Aktivitas akan dimuat saat koneksi kembali.";
@@ -343,17 +370,18 @@ function PanelBody({
   const onCommentDirty = useCallback((d: boolean) => onDirtyChange("comment", d), [onDirtyChange]);
   const ctx = useMemo(() => ({ members, statuses, labels }), [members, statuses, labels]);
 
-  // An archived project (live, from the route): the Fase 2 controls added here offer no writes.
-  // T30 makes the rest of the panel read-only with the same rule.
+  // An archived project (live, from the route) or an archived task (lib/readOnly, the palette's rule): the Fase 2
+  // controls added here offer no writes. T30 makes the rest of the panel read-only with the same rule.
   const route = useContext(RouteProjectContext);
-  const archived = route ? route.archived : !!project.project?.archived_at;
+  const projectArchived = route ? route.archived : !!project.project?.archived_at;
+  const readOnly = itemReadOnly(item, projectArchived);
   const fase2 = project.fase2;
-  const locked = resyncing || archived;
+  const locked = resyncing || readOnly;
   const sysMsg = useSysMessage();
 
   const [open, setOpen] = useState<Record<SectionKey, boolean>>(() => {
     const phone = typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches;
-    return { subtasks: !phone, requester: !phone, comments: !phone, activity: !phone };
+    return { subtasks: !phone, relations: !phone, requester: !phone, comments: !phone, activity: !phone };
   });
   const toggle = (k: SectionKey) => setOpen((o) => ({ ...o, [k]: !o[k] }));
   const [addingSub, setAddingSub] = useState(false);
@@ -367,7 +395,7 @@ function PanelBody({
     return isBlocked(item.id, project.relations, project.items, (id) => cats.get(id));
   }, [item.id, project.relations, project.items, statuses]);
   const projectRef = useMemo(
-    () => project.project ?? { id: item.project_id, key: item.key.slice(0, item.key.lastIndexOf("-")) },
+    () => project.project ?? { id: item.project_id, key: item.key.slice(0, item.key.lastIndexOf("-")), name: "", emoji: "" },
     [project.project, item.project_id, item.key],
   );
   const create = useCreateItem(projectRef, sync);
@@ -396,13 +424,22 @@ function PanelBody({
               itemKey={item.key}
               disabled={resyncing}
               onDelete={onDelete}
-              onMakeSubtask={fase2 && !archived ? () => setMakingSubtask(true) : undefined}
+              onMakeSubtask={fase2 && !readOnly ? () => setMakingSubtask(true) : undefined}
             />
           </div>
         </div>
         <TitleField item={item} save={patch.save} error={patch.errors.title} disabled={resyncing} />
         {fase2 && item.parent_id && (
-          <ParentRow item={item} parent={parent} hrefFor={hrefFor} onOpen={onOpen} save={patch.save} error={patch.errors.parent} disabled={locked} />
+          <ParentRow
+            item={item}
+            parent={parent}
+            project={projectRef}
+            hrefFor={hrefFor}
+            onOpen={onOpen}
+            save={patch.save}
+            error={patch.errors.parent}
+            disabled={locked}
+          />
         )}
         {presenceLine && (
           <p role="status" className="text-sm text-muted">
@@ -426,7 +463,7 @@ function PanelBody({
         errors={patch.errors}
         disabled={resyncing}
         fase2={fase2}
-        locked={archived}
+        locked={readOnly}
       />
       {item.type === "bug" && <BugFields item={item} save={patch.save} error={patch.errors.bug} disabled={resyncing} />}
       <DescriptionEditor item={item} userId={me.id} description={description} members={members} sync={sync} remoteName={remoteName} disabled={resyncing} onDirtyChange={onDescriptionDirty} />
@@ -452,7 +489,24 @@ function PanelBody({
           hrefFor={hrefFor}
           onOpen={onOpen}
           disabled={locked}
-          readOnly={archived}
+          readOnly={readOnly}
+        />
+      )}
+
+      {fase2 && (
+        <RelationsSection
+          item={item}
+          project={projectRef}
+          items={project.items}
+          relations={project.relations}
+          statuses={statuses}
+          sync={sync}
+          open={open.relations}
+          onToggle={() => toggle("relations")}
+          writable={relationsWritable(item, projectArchived)}
+          disabled={resyncing}
+          hrefFor={hrefFor}
+          onOpen={onOpen}
         />
       )}
 
@@ -502,7 +556,7 @@ function PanelBody({
           open={makingSubtask}
           onOpenChange={setMakingSubtask}
           item={item}
-          projectKey={projectRef.key}
+          project={projectRef}
           items={project.items}
           save={patch.save}
           error={patch.errors.parent}

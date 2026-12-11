@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -29,8 +30,13 @@ function setStatus(s: SocketStatus) {
 
 let host: HTMLDivElement;
 let root: Root;
+let qc: QueryClient;
+const notFound = () =>
+  new Response(JSON.stringify({ error: { code: "item_not_found", message: "Task tidak ditemukan" } }), { status: 404, headers: { "Content-Type": "application/json" } });
 beforeEach(() => {
   vi.useFakeTimers();
+  qc = new QueryClient();
+  vi.stubGlobal("fetch", vi.fn(async () => notFound()));
   sock.status = "open";
   sock.retryNow.mockReset();
   host = document.createElement("div");
@@ -40,6 +46,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -49,9 +56,11 @@ test("ItemPanel repeats the system notice in a hidden live region inside the she
   const me = { id: "u-me", email: "m@x.test", name: "Me", handle: "me", role: "member", avatar_color: "#000", theme: "system", email_notifications: true } as User;
   act(() =>
     root.render(
-      <UserProvider value={me}>
-        <ItemPanel itemKey="BIL-404" project={project} onClose={() => {}} onOpenKey={() => {}} />
-      </UserProvider>,
+      <QueryClientProvider client={qc}>
+        <UserProvider value={me}>
+          <ItemPanel itemKey="BIL-404" project={project} onClose={() => {}} onOpenKey={() => {}} />
+        </UserProvider>
+      </QueryClientProvider>,
     ),
   );
   const dialog = document.querySelector('[role="dialog"]')!;
@@ -65,6 +74,26 @@ test("ItemPanel repeats the system notice in a hidden live region inside the she
 
   setStatus("open");
   expect(region.textContent).toBe("Tersambung kembali.");
+});
+
+test("a key that is not on the board is looked up; the api's 404 says 'Task tidak ditemukan.' and nothing enters the store", async () => {
+  const project = { items: new Map(), project: { id: "p1", key: "BIL" } } as unknown as ReturnType<typeof useProject>;
+  const me = { id: "u-me", email: "m@x.test", name: "Me", handle: "me", role: "member", avatar_color: "#000", theme: "system", email_notifications: true } as User;
+  act(() =>
+    root.render(
+      <QueryClientProvider client={qc}>
+        <UserProvider value={me}>
+          <ItemPanel itemKey="BIL-404" project={project} onClose={() => {}} onOpenKey={() => {}} />
+        </UserProvider>
+      </QueryClientProvider>,
+    ),
+  );
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain("Memuat task…");
+  for (let i = 0; i < 5; i++) await act(async () => await vi.advanceTimersByTimeAsync(0));
+  expect(vi.mocked(fetch).mock.calls[0][0]).toBe("/api/items/lookup?key=BIL-404");
+  expect(dialog.textContent).toContain("Task tidak ditemukan.");
+  expect(project.items.size).toBe(0);
 });
 
 test("the failing row in the panel shows the failing text and Coba lagi calls retryNow", () => {
