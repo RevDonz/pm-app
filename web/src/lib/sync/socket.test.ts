@@ -799,6 +799,56 @@ describe("socket status and liveness", () => {
     expect(getSocketStatus()).toBe("open");
   });
 
+  test("retryNow on a closing socket stops its liveness timers: they never close the new attempt", async () => {
+    startSocket();
+    const ws1 = last();
+    ws1.open();
+    retryNow(); // open: probes it, a 5 s probe timer runs
+    expect(ws1.ofType("ping")).toHaveLength(1);
+    ws1.readyState = 2; // the server started the close handshake; onclose has not fired yet
+    retryNow();
+    expect(FakeWS.all).toHaveLength(2);
+    const ws2 = last();
+    await advance(VISIBLE_PROBE_MS + SILENCE_MS); // the new attempt is still connecting
+    expect(ws2.closedByClient).toBe(false);
+    expect(FakeWS.all).toHaveLength(2);
+    ws2.open();
+    expect(getSocketStatus()).toBe("open");
+  });
+
+  test("retryNow during a close's auth probe: a gone session still goes to /login without reconnecting", async () => {
+    const seen = recordStatuses();
+    startSocket();
+    last().open();
+    const probe = deferred<boolean>();
+    isAuthenticated.mockReturnValueOnce(probe.promise);
+    last().serverClose(1006);
+    await flush();
+    retryNow(); // e.g. the browser's online event
+    expect(FakeWS.all).toHaveLength(1); // waits for the probe
+    expect(getSocketStatus()).toBe("open");
+    probe.resolve(false);
+    await flush();
+    expect(redirect).toHaveBeenCalledWith("/login");
+    await advance(60_000);
+    expect(FakeWS.all).toHaveLength(1);
+    expect(seen).not.toContain("reconnecting");
+  });
+
+  test("retryNow during a close's auth probe: once the session is fine it connects at once", async () => {
+    startSocket();
+    last().open();
+    const probe = deferred<boolean>();
+    isAuthenticated.mockReturnValueOnce(probe.promise);
+    last().serverClose(1006);
+    await flush();
+    retryNow();
+    probe.resolve(true);
+    await flush();
+    expect(getSocketStatus()).toBe("reconnecting");
+    expect(FakeWS.all).toHaveLength(2); // no backoff wait
+  });
+
   test("reconnect delay never exceeds 1.5 s", async () => {
     expect(BACKOFF_MAX_MS).toBe(1500);
     startSocket();
