@@ -6,7 +6,7 @@ import { meKey } from "@/lib/queries";
 import { applyTheme } from "@/lib/theme";
 import type { User } from "@/lib/types";
 
-export type MePatch = Partial<Pick<User, "name" | "theme" | "email_notifications">>;
+export type MePatch = Partial<Pick<User, "name" | "theme" | "email_notifications" | "email_notify_kinds">>;
 
 /**
  * PATCH /api/me, optimistic: the cached user (and the theme on <html>) change

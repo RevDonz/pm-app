@@ -14,7 +14,7 @@ vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api"
 
 const me: User = {
   id: "u1", email: "a@x.test", name: "Andi", handle: "andi", role: "member", avatar_color: "#047857",
-  theme: "light", email_notifications: true,
+  theme: "light", email_notifications: true, email_notify_kinds: ["assigned", "mentioned", "requester_replied"],
 };
 
 let host: HTMLDivElement;
