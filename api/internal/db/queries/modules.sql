@@ -46,3 +46,20 @@ INSERT INTO work_item_modules (item_id, module_id) VALUES ($1, $2) ON CONFLICT D
 
 -- name: DeleteItemModules :exec
 DELETE FROM work_item_modules WHERE item_id = $1 AND module_id = ANY(sqlc.arg(module_ids)::uuid[]);
+
+-- name: CountProjectModules :one
+-- The project's modules (the per-project cap). Under the project lock, which
+-- every module insert takes.
+SELECT count(*)::int AS n FROM modules WHERE project_id = $1;
+
+-- name: DeleteModuleMembershipsForItem :exec
+-- Item deleted: its module memberships go with it, without events (the
+-- client drops the item on item.deleted/intake.deleted).
+DELETE FROM work_item_modules WHERE item_id = $1;
+
+-- name: DeleteDeletedItemsModuleMemberships :execrows
+-- The roll-forward safety net (final review M7): memberships left on
+-- soft-deleted items by a deleter that did not remove them (the Fase 1.1
+-- api, or a Fase 2 api before DeleteModuleMembershipsForItem).
+DELETE FROM work_item_modules
+WHERE item_id IN (SELECT id FROM work_items WHERE deleted_at IS NOT NULL);

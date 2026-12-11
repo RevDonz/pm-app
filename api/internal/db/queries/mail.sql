@@ -103,3 +103,16 @@ UPDATE email_outbox
 SET html = sqlc.arg(redacted)::text, text = sqlc.arg(redacted)::text
 WHERE status = 'failed' AND created_at < sqlc.arg(cutoff)::timestamptz
   AND (html <> sqlc.arg(redacted)::text OR text <> sqlc.arg(redacted)::text);
+
+-- name: CountRecentCancelledEmailsTo :one
+-- The requester "cancelled" emails queued to one address since
+-- sqlc.arg(since) (the per-recipient throttle, AppSec L2;
+-- email_outbox_cancelled_to_idx). to_email is citext: case is ignored.
+SELECT count(*)::int AS n FROM email_outbox
+WHERE kind = 'cancelled' AND to_email = sqlc.arg(to_email) AND created_at > sqlc.arg(since)::timestamptz;
+
+-- name: LockRequesterMail :exec
+-- Serialises the throttle check and the insert of one recipient's
+-- "cancelled" emails across projects. Taken last (after the project and item
+-- locks), and nothing else takes it.
+SELECT pg_advisory_xact_lock(sqlc.arg(class)::int, hashtext(lower(sqlc.arg(to_email)::text)));

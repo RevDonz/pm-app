@@ -12,6 +12,18 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const getIntakeDeclinedAt = `-- name: GetIntakeDeclinedAt :one
+SELECT intake_declined_at::timestamptz AS declined_at FROM work_items WHERE id = $1
+`
+
+// The keyset position of a row of the "Ditolak" page (its next_cursor).
+func (q *Queries) GetIntakeDeclinedAt(ctx context.Context, id uuid.UUID) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, getIntakeDeclinedAt, id)
+	var declined_at pgtype.Timestamptz
+	err := row.Scan(&declined_at)
+	return declined_at, err
+}
+
 const listDeclinedIntake = `-- name: ListDeclinedIntake :many
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
@@ -21,8 +33,8 @@ SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS
 FROM work_items
 WHERE project_id = $1 AND deleted_at IS NULL AND intake_state = 'declined'
   AND ($2::timestamptz IS NULL
-       OR (updated_at, id) < ($2::timestamptz, $3::uuid))
-ORDER BY updated_at DESC, id DESC
+       OR (intake_declined_at, id) < ($2::timestamptz, $3::uuid))
+ORDER BY intake_declined_at DESC, id DESC
 LIMIT $4
 `
 
@@ -66,8 +78,11 @@ type ListDeclinedIntakeRow struct {
 	CycleID            *uuid.UUID         `json:"cycle_id"`
 }
 
-// One page of the "Ditolak" tab, keyset on (updated_at, id) descending. The
-// lean column list of items.Row. The caller checked the project is visible.
+// One page of the "Ditolak" tab, keyset on (intake_declined_at, id)
+// descending: the moment of the decline, which no later write moves (a PATCH
+// or a status reassign rewrites updated_at), so pages never skip or repeat a
+// row (work_items_declined_idx). The lean column list of items.Row. The
+// caller checked the project is visible.
 func (q *Queries) ListDeclinedIntake(ctx context.Context, arg ListDeclinedIntakeParams) ([]ListDeclinedIntakeRow, error) {
 	rows, err := q.db.Query(ctx, listDeclinedIntake,
 		arg.ProjectID,
@@ -154,6 +169,40 @@ func (q *Queries) ListDueSnoozedIntake(ctx context.Context, arg ListDueSnoozedIn
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listIntakeReconcileProjects = `-- name: ListIntakeReconcileProjects :many
+SELECT DISTINCT w.project_id::uuid AS project_id
+FROM work_items w JOIN statuses s ON s.id = w.status_id
+WHERE w.deleted_at IS NULL
+  AND ((w.intake_state IN ('pending', 'snoozed') AND s.category NOT IN ('backlog', 'unstarted'))
+       OR (w.intake_state = 'declined' AND s.category <> 'cancelled'))
+ORDER BY 1
+`
+
+// Projects with a live intake request whose status category is not where
+// intake keeps it: pending or snoozed outside backlog/unstarted, declined
+// outside cancelled. Only a rolled-back Fase 1.1 api (which shows intake
+// requests on the board) moves them there (final review I1). Read without a
+// lock; ReconcileIntake re-reads under the project lock.
+func (q *Queries) ListIntakeReconcileProjects(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listIntakeReconcileProjects)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var project_id uuid.UUID
+		if err := rows.Scan(&project_id); err != nil {
+			return nil, err
+		}
+		items = append(items, project_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -264,8 +313,115 @@ func (q *Queries) ListProjectIntake(ctx context.Context, projectID uuid.UUID) ([
 	return items, nil
 }
 
+const lockIntakeReconcileCandidates = `-- name: LockIntakeReconcileCandidates :many
+SELECT w.id, w.project_id, w.number, w.type, w.title, (w.description_text <> '')::boolean AS has_description, w.description_rev,
+       w.status_id, w.priority, w.sort_key, w.due_date, w.created_by, w.requester_name, w.requester_email, w.completion_note,
+       w.bug_severity, w.bug_app_version, w.bug_environment, w.bug_steps, w.version, w.created_at, w.updated_at,
+       w.archived_at, w.unarchived_at, w.intake_state, w.intake_snoozed_until,
+       w.start_date, w.estimate_points, w.parent_id, w.cycle_id
+FROM work_items w JOIN statuses s ON s.id = w.status_id
+WHERE w.project_id = $1 AND w.deleted_at IS NULL
+  AND ((w.intake_state IN ('pending', 'snoozed') AND s.category NOT IN ('backlog', 'unstarted'))
+       OR (w.intake_state = 'declined' AND s.category <> 'cancelled'))
+ORDER BY w.id
+LIMIT $2
+FOR UPDATE OF w
+`
+
+type LockIntakeReconcileCandidatesParams struct {
+	ProjectID uuid.UUID `json:"project_id"`
+	Lim       int32     `json:"lim"`
+}
+
+type LockIntakeReconcileCandidatesRow struct {
+	ID                 uuid.UUID          `json:"id"`
+	ProjectID          uuid.UUID          `json:"project_id"`
+	Number             int32              `json:"number"`
+	Type               string             `json:"type"`
+	Title              string             `json:"title"`
+	HasDescription     bool               `json:"has_description"`
+	DescriptionRev     int32              `json:"description_rev"`
+	StatusID           uuid.UUID          `json:"status_id"`
+	Priority           string             `json:"priority"`
+	SortKey            string             `json:"sort_key"`
+	DueDate            pgtype.Date        `json:"due_date"`
+	CreatedBy          uuid.UUID          `json:"created_by"`
+	RequesterName      *string            `json:"requester_name"`
+	RequesterEmail     *string            `json:"requester_email"`
+	CompletionNote     *string            `json:"completion_note"`
+	BugSeverity        *string            `json:"bug_severity"`
+	BugAppVersion      *string            `json:"bug_app_version"`
+	BugEnvironment     *string            `json:"bug_environment"`
+	BugSteps           *string            `json:"bug_steps"`
+	Version            int64              `json:"version"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	ArchivedAt         pgtype.Timestamptz `json:"archived_at"`
+	UnarchivedAt       pgtype.Timestamptz `json:"unarchived_at"`
+	IntakeState        *string            `json:"intake_state"`
+	IntakeSnoozedUntil pgtype.Date        `json:"intake_snoozed_until"`
+	StartDate          pgtype.Date        `json:"start_date"`
+	EstimatePoints     *int16             `json:"estimate_points"`
+	ParentID           *uuid.UUID         `json:"parent_id"`
+	CycleID            *uuid.UUID         `json:"cycle_id"`
+}
+
+// At most lim of one project's stranded intake requests (as
+// ListIntakeReconcileProjects), locked in id order. Lean columns of
+// items.Row. The caller holds the project lock.
+func (q *Queries) LockIntakeReconcileCandidates(ctx context.Context, arg LockIntakeReconcileCandidatesParams) ([]LockIntakeReconcileCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, lockIntakeReconcileCandidates, arg.ProjectID, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LockIntakeReconcileCandidatesRow
+	for rows.Next() {
+		var i LockIntakeReconcileCandidatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Number,
+			&i.Type,
+			&i.Title,
+			&i.HasDescription,
+			&i.DescriptionRev,
+			&i.StatusID,
+			&i.Priority,
+			&i.SortKey,
+			&i.DueDate,
+			&i.CreatedBy,
+			&i.RequesterName,
+			&i.RequesterEmail,
+			&i.CompletionNote,
+			&i.BugSeverity,
+			&i.BugAppVersion,
+			&i.BugEnvironment,
+			&i.BugSteps,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ArchivedAt,
+			&i.UnarchivedAt,
+			&i.IntakeState,
+			&i.IntakeSnoozedUntil,
+			&i.StartDate,
+			&i.EstimatePoints,
+			&i.ParentID,
+			&i.CycleID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setIntakeAccepted = `-- name: SetIntakeAccepted :execrows
-UPDATE work_items SET intake_state = 'accepted', intake_snoozed_until = NULL,
+UPDATE work_items SET intake_state = 'accepted', intake_snoozed_until = NULL, intake_declined_at = NULL,
     cycle_id = $1::uuid, updated_at = now()
 WHERE id = $2 AND deleted_at IS NULL AND intake_state IN ('pending', 'snoozed')
 `
@@ -290,14 +446,14 @@ func (q *Queries) SetIntakeAccepted(ctx context.Context, arg SetIntakeAcceptedPa
 }
 
 const setIntakeDeclined = `-- name: SetIntakeDeclined :execrows
-UPDATE work_items SET intake_state = 'declined', intake_snoozed_until = NULL, updated_at = now()
+UPDATE work_items SET intake_state = 'declined', intake_snoozed_until = NULL, intake_declined_at = now(), updated_at = now()
 WHERE id = $1 AND deleted_at IS NULL AND intake_state IN ('pending', 'snoozed')
 `
 
 // Decline keeps the request off the board for good (until reopened). The
 // version is not bumped here: workflow.DeclineIntake bumps it exactly once
 // (through the status move to cancelled). The guard makes a misuse change
-// nothing (0 rows).
+// nothing (0 rows). intake_declined_at is the "Ditolak" list's stable key.
 func (q *Queries) SetIntakeDeclined(ctx context.Context, id uuid.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, setIntakeDeclined, id)
 	if err != nil {
@@ -307,7 +463,7 @@ func (q *Queries) SetIntakeDeclined(ctx context.Context, id uuid.UUID) (int64, e
 }
 
 const setIntakePending = `-- name: SetIntakePending :execrows
-UPDATE work_items SET intake_state = 'pending', intake_snoozed_until = NULL, updated_at = now()
+UPDATE work_items SET intake_state = 'pending', intake_snoozed_until = NULL, intake_declined_at = NULL, updated_at = now()
 WHERE id = $1 AND deleted_at IS NULL AND intake_state IN ('declined', 'snoozed')
 `
 
@@ -320,6 +476,28 @@ func (q *Queries) SetIntakePending(ctx context.Context, id uuid.UUID) (int64, er
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const setIntakeReconciled = `-- name: SetIntakeReconciled :one
+UPDATE work_items SET intake_state = 'accepted', intake_snoozed_until = NULL, intake_declined_at = NULL,
+    version = version + 1, updated_at = now()
+WHERE id = $1 AND deleted_at IS NULL AND intake_state IN ('pending', 'snoozed', 'declined')
+RETURNING version, updated_at
+`
+
+type SetIntakeReconciledRow struct {
+	Version   int64              `json:"version"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+// The roll-forward reconcile accepts a stranded request where it stands: the
+// status stays (a rolled-back api already moved it), the version is bumped
+// here. The guard makes a request that left intake meanwhile change nothing.
+func (q *Queries) SetIntakeReconciled(ctx context.Context, id uuid.UUID) (SetIntakeReconciledRow, error) {
+	row := q.db.QueryRow(ctx, setIntakeReconciled, id)
+	var i SetIntakeReconciledRow
+	err := row.Scan(&i.Version, &i.UpdatedAt)
+	return i, err
 }
 
 const setIntakeSnoozed = `-- name: SetIntakeSnoozed :execrows

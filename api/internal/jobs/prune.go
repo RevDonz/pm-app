@@ -39,6 +39,11 @@ type PruneFunc func(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time
 //	0x706d_0011 personal saved views (views.lockPersonalViews,
 //	            api/internal/views/service.go; two-key form: this is the int4
 //	            class id of pg_advisory_xact_lock(class, key))
+//	0x706d_0012 one uploader's recording transactions (attachments.lockUserUploads,
+//	            api/internal/attachments/quota.go; two-key form)
+//	0x706d_0013 one recipient's requester "cancelled" emails
+//	            (workflow.lockRequesterMail, api/internal/workflow/emails.go;
+//	            two-key form)
 //
 // Pick a new key here before adding one elsewhere.
 const (

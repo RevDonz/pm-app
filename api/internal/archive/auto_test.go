@@ -58,7 +58,7 @@ func TestAutoArchiveEligibility(t *testing.T) {
 	e.statusAt(todo.ID, now.Add(-30*24*time.Hour))
 	declined := e.Create("Permintaan ditolak")
 	require.Equal(t, 200, e.Move(declined.ID, e.Status("cancelled"), nil).Code)
-	e.Exec(`UPDATE work_items SET intake_state='declined' WHERE id=$1`, declined.ID)
+	e.Exec(`UPDATE work_items SET intake_state='declined', intake_declined_at=now() WHERE id=$1`, declined.ID)
 	e.statusAt(declined.ID, now.Add(-30*24*time.Hour))
 	parent := e.Done("Induk dengan anak terbuka")
 	kid := e.sub(parent.ID, "Anak terbuka")

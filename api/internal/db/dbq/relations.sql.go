@@ -12,6 +12,19 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countItemRelations = `-- name: CountItemRelations :one
+SELECT count(*)::int AS n FROM item_relations WHERE from_item_id = $1 OR to_item_id = $1
+`
+
+// The relations an item takes part in, either end (the per-item cap). The
+// caller holds the project lock, which every relation insert takes.
+func (q *Queries) CountItemRelations(ctx context.Context, fromItemID uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, countItemRelations, fromItemID)
+	var n int32
+	err := row.Scan(&n)
+	return n, err
+}
+
 const deleteRelation = `-- name: DeleteRelation :one
 DELETE FROM item_relations WHERE id = $1
 RETURNING id, project_id, kind, from_item_id, to_item_id
@@ -107,8 +120,8 @@ func (q *Queries) InsertRelation(ctx context.Context, arg InsertRelationParams) 
 const listProjectRelations = `-- name: ListProjectRelations :many
 SELECT r.id, r.project_id, r.kind, r.from_item_id, r.to_item_id, r.created_at
 FROM item_relations r
-JOIN work_items f ON f.id = r.from_item_id AND f.deleted_at IS NULL
-JOIN work_items t ON t.id = r.to_item_id AND t.deleted_at IS NULL
+JOIN work_items f ON f.id = r.from_item_id AND f.deleted_at IS NULL AND f.intake_state IS DISTINCT FROM 'declined'
+JOIN work_items t ON t.id = r.to_item_id AND t.deleted_at IS NULL AND t.intake_state IS DISTINCT FROM 'declined'
 WHERE r.project_id = $1
 ORDER BY r.created_at, r.id
 `
@@ -122,7 +135,11 @@ type ListProjectRelationsRow struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
-// Relations whose two items are both not deleted (archived ones included).
+// The snapshot's relations: both items not deleted (archived ones included)
+// and neither a declined intake request (final review M8): declined requests
+// are not in the snapshot, so such a relation would only cost the client a
+// lookup per end. The item's own relation list still has them.
+// item_relations_project_idx.
 func (q *Queries) ListProjectRelations(ctx context.Context, projectID uuid.UUID) ([]ListProjectRelationsRow, error) {
 	rows, err := q.db.Query(ctx, listProjectRelations, projectID)
 	if err != nil {

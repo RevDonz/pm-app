@@ -79,9 +79,12 @@ type Cycle struct {
 }
 
 type DeletedAttachment struct {
-	StorageKey string             `json:"storage_key"`
-	ThumbKey   *string            `json:"thumb_key"`
-	DeletedAt  pgtype.Timestamptz `json:"deleted_at"`
+	StorageKey     string             `json:"storage_key"`
+	ThumbKey       *string            `json:"thumb_key"`
+	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
+	UploaderUserID *uuid.UUID         `json:"uploader_user_id"`
+	SizeBytes      *int64             `json:"size_bytes"`
+	UploadedAt     pgtype.Timestamptz `json:"uploaded_at"`
 }
 
 type EmailOutbox struct {
@@ -313,6 +316,7 @@ type WorkItem struct {
 	IntakeSnoozedUntil pgtype.Date        `json:"intake_snoozed_until"`
 	CycleID            *uuid.UUID         `json:"cycle_id"`
 	SearchVec          interface{}        `json:"search_vec"`
+	IntakeDeclinedAt   pgtype.Timestamptz `json:"intake_declined_at"`
 }
 
 type WorkItemAssignee struct {

@@ -23,7 +23,7 @@ ORDER BY created_at DESC, id;
 -- nothing (0 rows) instead of accepting twice. cycle_id is the cycle chosen
 -- in the accept dialog (validated by the caller) or NULL: a request is never
 -- in a cycle before it is accepted.
-UPDATE work_items SET intake_state = 'accepted', intake_snoozed_until = NULL,
+UPDATE work_items SET intake_state = 'accepted', intake_snoozed_until = NULL, intake_declined_at = NULL,
     cycle_id = sqlc.narg(cycle_id)::uuid, updated_at = now()
 WHERE id = sqlc.arg(id) AND deleted_at IS NULL AND intake_state IN ('pending', 'snoozed');
 
@@ -31,8 +31,8 @@ WHERE id = sqlc.arg(id) AND deleted_at IS NULL AND intake_state IN ('pending', '
 -- Decline keeps the request off the board for good (until reopened). The
 -- version is not bumped here: workflow.DeclineIntake bumps it exactly once
 -- (through the status move to cancelled). The guard makes a misuse change
--- nothing (0 rows).
-UPDATE work_items SET intake_state = 'declined', intake_snoozed_until = NULL, updated_at = now()
+-- nothing (0 rows). intake_declined_at is the "Ditolak" list's stable key.
+UPDATE work_items SET intake_state = 'declined', intake_snoozed_until = NULL, intake_declined_at = now(), updated_at = now()
 WHERE id = $1 AND deleted_at IS NULL AND intake_state IN ('pending', 'snoozed');
 
 -- name: SetIntakeSnoozed :execrows
@@ -46,12 +46,15 @@ WHERE id = sqlc.arg(id) AND deleted_at IS NULL AND intake_state IN ('pending', '
 -- Reopen a declined or snoozed request. The version is not bumped here:
 -- workflow.ReopenIntake bumps it exactly once (status move, or
 -- BumpItemVersion for a snoozed request that keeps its status).
-UPDATE work_items SET intake_state = 'pending', intake_snoozed_until = NULL, updated_at = now()
+UPDATE work_items SET intake_state = 'pending', intake_snoozed_until = NULL, intake_declined_at = NULL, updated_at = now()
 WHERE id = $1 AND deleted_at IS NULL AND intake_state IN ('declined', 'snoozed');
 
 -- name: ListDeclinedIntake :many
--- One page of the "Ditolak" tab, keyset on (updated_at, id) descending. The
--- lean column list of items.Row. The caller checked the project is visible.
+-- One page of the "Ditolak" tab, keyset on (intake_declined_at, id)
+-- descending: the moment of the decline, which no later write moves (a PATCH
+-- or a status reassign rewrites updated_at), so pages never skip or repeat a
+-- row (work_items_declined_idx). The lean column list of items.Row. The
+-- caller checked the project is visible.
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
@@ -60,9 +63,13 @@ SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS
 FROM work_items
 WHERE project_id = sqlc.arg(project_id) AND deleted_at IS NULL AND intake_state = 'declined'
   AND (sqlc.narg(cursor_at)::timestamptz IS NULL
-       OR (updated_at, id) < (sqlc.narg(cursor_at)::timestamptz, sqlc.narg(cursor_id)::uuid))
-ORDER BY updated_at DESC, id DESC
+       OR (intake_declined_at, id) < (sqlc.narg(cursor_at)::timestamptz, sqlc.narg(cursor_id)::uuid))
+ORDER BY intake_declined_at DESC, id DESC
 LIMIT sqlc.arg(lim);
+
+-- name: GetIntakeDeclinedAt :one
+-- The keyset position of a row of the "Ditolak" page (its next_cursor).
+SELECT intake_declined_at::timestamptz AS declined_at FROM work_items WHERE id = $1;
 
 -- name: ListDueSnoozedIntake :many
 -- Snoozed requests whose WIB date has come (today computed in Go), read
@@ -74,3 +81,42 @@ WHERE w.deleted_at IS NULL AND w.intake_state = 'snoozed' AND w.intake_snoozed_u
   AND p.archived_at IS NULL
 ORDER BY w.intake_snoozed_until, w.id
 LIMIT sqlc.arg(lim);
+
+-- name: ListIntakeReconcileProjects :many
+-- Projects with a live intake request whose status category is not where
+-- intake keeps it: pending or snoozed outside backlog/unstarted, declined
+-- outside cancelled. Only a rolled-back Fase 1.1 api (which shows intake
+-- requests on the board) moves them there (final review I1). Read without a
+-- lock; ReconcileIntake re-reads under the project lock.
+SELECT DISTINCT w.project_id::uuid AS project_id
+FROM work_items w JOIN statuses s ON s.id = w.status_id
+WHERE w.deleted_at IS NULL
+  AND ((w.intake_state IN ('pending', 'snoozed') AND s.category NOT IN ('backlog', 'unstarted'))
+       OR (w.intake_state = 'declined' AND s.category <> 'cancelled'))
+ORDER BY 1;
+
+-- name: LockIntakeReconcileCandidates :many
+-- At most lim of one project's stranded intake requests (as
+-- ListIntakeReconcileProjects), locked in id order. Lean columns of
+-- items.Row. The caller holds the project lock.
+SELECT w.id, w.project_id, w.number, w.type, w.title, (w.description_text <> '')::boolean AS has_description, w.description_rev,
+       w.status_id, w.priority, w.sort_key, w.due_date, w.created_by, w.requester_name, w.requester_email, w.completion_note,
+       w.bug_severity, w.bug_app_version, w.bug_environment, w.bug_steps, w.version, w.created_at, w.updated_at,
+       w.archived_at, w.unarchived_at, w.intake_state, w.intake_snoozed_until,
+       w.start_date, w.estimate_points, w.parent_id, w.cycle_id
+FROM work_items w JOIN statuses s ON s.id = w.status_id
+WHERE w.project_id = sqlc.arg(project_id) AND w.deleted_at IS NULL
+  AND ((w.intake_state IN ('pending', 'snoozed') AND s.category NOT IN ('backlog', 'unstarted'))
+       OR (w.intake_state = 'declined' AND s.category <> 'cancelled'))
+ORDER BY w.id
+LIMIT sqlc.arg(lim)
+FOR UPDATE OF w;
+
+-- name: SetIntakeReconciled :one
+-- The roll-forward reconcile accepts a stranded request where it stands: the
+-- status stays (a rolled-back api already moved it), the version is bumped
+-- here. The guard makes a request that left intake meanwhile change nothing.
+UPDATE work_items SET intake_state = 'accepted', intake_snoozed_until = NULL, intake_declined_at = NULL,
+    version = version + 1, updated_at = now()
+WHERE id = $1 AND deleted_at IS NULL AND intake_state IN ('pending', 'snoozed', 'declined')
+RETURNING version, updated_at;

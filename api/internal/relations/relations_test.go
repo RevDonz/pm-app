@@ -401,6 +401,30 @@ func TestSnapshotRelationsSkipDeletedItems(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), `"relations":[]`)
 }
 
+// Final review M8: a relation with a declined intake request at either end
+// is not in the snapshot (declined requests are not either); a pending
+// request's relation is, like the request itself (snapshot.intake).
+func TestSnapshotRelationsSkipDeclinedRequests(t *testing.T) {
+	e := newEnv(t)
+	c := e.create("C")
+	declined := e.createIn(e.pid, e.c, map[string]any{"title": "Ditolak", "intake": true})
+	pending := e.createIn(e.pid, e.c, map[string]any{"title": "Menunggu", "intake": true})
+	for _, req := range []uuid.UUID{declined.ID, pending.ID} {
+		e.exec(`INSERT INTO item_relations (id, project_id, from_item_id, to_item_id, kind, created_by)
+		        VALUES (gen_random_uuid(), $1, $2, $3, 'duplicate_of', (SELECT created_by FROM work_items WHERE id = $2))`, e.pid, req, c.ID)
+	}
+	e.exec(`UPDATE work_items SET intake_state = 'declined', intake_declined_at = now() WHERE id = $1`, declined.ID)
+
+	rec := e.do("GET", "/api/projects/"+e.pid.String()+"/snapshot", "", e.c)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var sn struct {
+		Relations []relDTO `json:"relations"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &sn))
+	require.Len(t, sn.Relations, 1)
+	assert.Equal(t, pending.ID, sn.Relations[0].FromItemID)
+}
+
 func TestRelationHiddenProject404(t *testing.T) {
 	e := newEnv(t)
 	priv := e.project(e.c, "PRV", true)

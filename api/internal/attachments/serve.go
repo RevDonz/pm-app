@@ -258,7 +258,8 @@ func removeInTx(ctx context.Context, tx pgx.Tx, user auth.User, id, pid, itemID 
 	if err := q.DeleteAttachment(ctx, id); err != nil {
 		return fmt.Errorf("attachments: delete: %w", err)
 	}
-	if err := q.RecordDeletedAttachment(ctx, dbq.RecordDeletedAttachmentParams{StorageKey: a.StorageKey, ThumbKey: a.ThumbKey}); err != nil {
+	if err := q.RecordDeletedAttachment(ctx, dbq.RecordDeletedAttachmentParams{StorageKey: a.StorageKey, ThumbKey: a.ThumbKey,
+		UploaderUserID: &a.UploaderUserID, SizeBytes: &a.SizeBytes, UploadedAt: a.CreatedAt}); err != nil {
 		return fmt.Errorf("attachments: record deleted: %w", err)
 	}
 	if err := items.LogActivity(ctx, tx, pid, &itemID, &user.ID, user.Name, KindRemoved,

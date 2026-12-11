@@ -335,7 +335,7 @@ func TestAcceptNonIntake409(t *testing.T) {
 	assert.Equal(t, "not_in_intake", errOf(t, rec).Code)
 
 	dec := e.intakeItem("Ditolak")
-	e.Exec(`UPDATE work_items SET intake_state='declined' WHERE id=$1`, dec.ID)
+	e.Exec(`UPDATE work_items SET intake_state='declined', intake_declined_at=now() WHERE id=$1`, dec.ID)
 	rec = e.accept(dec.ID, map[string]any{"status_id": e.Status("started")}, "")
 	require.Equal(t, 409, rec.Code, rec.Body.String())
 	assert.Equal(t, "not_in_intake", errOf(t, rec).Code)
@@ -419,7 +419,7 @@ func TestArchiveClosedSkipsIntake(t *testing.T) {
 	dec := e.intakeItem("Ditolak")
 	// A declined request sits in the cancelled column, off the board (T6
 	// moves it there through workflow; the state is set directly here).
-	e.Exec(`UPDATE work_items SET intake_state='declined', status_id=$2 WHERE id=$1`, dec.ID, e.Status("cancelled"))
+	e.Exec(`UPDATE work_items SET intake_state='declined', intake_declined_at=now(), status_id=$2 WHERE id=$1`, dec.ID, e.Status("cancelled"))
 
 	b, _ := json.Marshal(map[string]any{"status_id": e.Status("cancelled")})
 	rec := e.Do("POST", "/api/projects/"+e.P.ID.String()+"/archive-closed", string(b), e.C)
@@ -828,6 +828,55 @@ func TestDeclinedListPages(t *testing.T) {
 	mc := e.Login("m@x.test")
 	rec = e.Do("GET", "/api/projects/"+priv.ID.String()+"/intake?state=declined", "", mc)
 	assert.Equal(t, 404, rec.Code)
+}
+
+// Final review M2: the "Ditolak" list pages on the moment of the decline. A
+// write that touches updated_at between two pages (a PATCH, a status
+// reassign) neither moves a row to the top nor makes a page skip or repeat.
+func TestDeclinedListStableWhileRowsChange(t *testing.T) {
+	e := newEnv(t, "BIL")
+	var ids []uuid.UUID
+	for i := range 53 {
+		d := e.intakeItem("Minta " + strconv.Itoa(i))
+		mustVersion(t, e.post(d.ID, "decline", `{}`, ""))
+		ids = append(ids, d.ID)
+	}
+	type pageResp struct {
+		Items      []items.DTO `json:"items"`
+		NextCursor *string     `json:"next_cursor"`
+	}
+	get := func(q string) pageResp {
+		rec := e.Do("GET", "/api/projects/"+e.P.ID.String()+"/intake?"+q, "", e.C)
+		require.Equal(t, 200, rec.Code, rec.Body.String())
+		var p pageResp
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &p))
+		return p
+	}
+	// Before the first page: the request that ends page 1 was changed since
+	// its decline (its updated_at is newer than every decline).
+	e.Exec(`UPDATE work_items SET updated_at = now() + interval '1 minute' WHERE id = $1`, ids[3])
+	p1 := get("state=declined")
+	require.Len(t, p1.Items, 50)
+	require.NotNil(t, p1.NextCursor)
+	assert.Equal(t, ids[3], p1.Items[49].ID)
+	// Between the pages: the oldest declined request (on page 2) and one on
+	// page 1 are changed, as a PATCH or a status reassign would.
+	e.Exec(`UPDATE work_items SET updated_at = now() + interval '1 minute' WHERE id = ANY($1)`, []uuid.UUID{ids[0], ids[40]})
+	p2 := get("state=declined&cursor=" + url.QueryEscape(*p1.NextCursor))
+	require.Equal(t, 3, len(p2.Items), "no row skipped or repeated")
+	seen := map[uuid.UUID]bool{}
+	for _, it := range append(p1.Items, p2.Items...) {
+		assert.False(t, seen[it.ID], "repeated %s", it.ID)
+		seen[it.ID] = true
+	}
+	assert.Len(t, seen, 53)
+	again := get("state=declined")
+	assert.Equal(t, ids[52], again.Items[0].ID, "newest decline first, whatever changed since")
+	// Reopening clears the key; declining again sets a new one (top again).
+	mustVersion(t, e.post(ids[0], "reopen", `{}`, ""))
+	assert.Equal(t, 0, e.Count(`SELECT count(*) FROM work_items WHERE id=$1 AND intake_declined_at IS NOT NULL`, ids[0]))
+	mustVersion(t, e.post(ids[0], "decline", `{}`, ""))
+	assert.Equal(t, ids[0], get("state=declined").Items[0].ID)
 }
 
 // F22c: accepting a request that has a requester email creates no

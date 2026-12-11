@@ -272,7 +272,9 @@ func DeleteForItem(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) error 
 }
 
 // LoadProjectAny returns the relations of a project whose two items are both
-// not deleted (archived ones included): the snapshot's relations array.
+// not deleted (archived ones included) and neither is a declined intake
+// request (final review M8: declined requests are not in the snapshot; the
+// item's own relation list still shows them): the snapshot's relations array.
 func LoadProjectAny(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([]any, error) {
 	rows, err := q.ListProjectRelations(ctx, projectID)
 	if err != nil {

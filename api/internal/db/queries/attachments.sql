@@ -53,25 +53,29 @@ WHERE a.id = $1;
 
 -- name: LockAttachment :one
 -- Under the project and item locks: the row to delete.
-SELECT id, item_id, project_id, file_name, storage_key, thumb_key FROM attachments WHERE id = $1 FOR UPDATE;
+SELECT id, item_id, project_id, file_name, storage_key, thumb_key, uploader_user_id, size_bytes, created_at
+FROM attachments WHERE id = $1 FOR UPDATE;
 
 -- name: DeleteAttachment :exec
 DELETE FROM attachments WHERE id = $1;
 
 -- name: RecordDeletedAttachment :exec
 -- The blobs of a deleted row wait in deleted_attachments for the sweep's
--- 24-hour grace; deleted_at is the moment of this call.
-INSERT INTO deleted_attachments (storage_key, thumb_key) VALUES ($1, $2)
+-- 24-hour grace; deleted_at is the moment of this call. Who uploaded how much
+-- and when stays, for the uploader's rolling 24 h quota.
+INSERT INTO deleted_attachments (storage_key, thumb_key, uploader_user_id, size_bytes, uploaded_at)
+VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (storage_key) DO NOTHING;
 
 -- name: MoveItemAttachmentsToDeleted :execrows
 -- Deleting a task: its attachment rows become deleted_attachments rows in the
 -- same transaction (the blobs stay for the sweep).
 WITH gone AS (
-    DELETE FROM attachments WHERE item_id = $1 RETURNING storage_key, thumb_key
+    DELETE FROM attachments WHERE item_id = $1
+    RETURNING storage_key, thumb_key, uploader_user_id, size_bytes, created_at
 )
-INSERT INTO deleted_attachments (storage_key, thumb_key)
-SELECT storage_key, thumb_key FROM gone
+INSERT INTO deleted_attachments (storage_key, thumb_key, uploader_user_id, size_bytes, uploaded_at)
+SELECT storage_key, thumb_key, uploader_user_id, size_bytes, created_at FROM gone
 ON CONFLICT (storage_key) DO NOTHING;
 
 -- name: MoveDeletedItemsAttachments :execrows
@@ -85,10 +89,11 @@ WITH victim AS (
     LIMIT sqlc.arg(batch)::int
     FOR UPDATE OF a SKIP LOCKED
 ), gone AS (
-    DELETE FROM attachments a USING victim v WHERE a.id = v.id RETURNING a.storage_key, a.thumb_key
+    DELETE FROM attachments a USING victim v WHERE a.id = v.id
+    RETURNING a.storage_key, a.thumb_key, a.uploader_user_id, a.size_bytes, a.created_at
 )
-INSERT INTO deleted_attachments (storage_key, thumb_key)
-SELECT storage_key, thumb_key FROM gone
+INSERT INTO deleted_attachments (storage_key, thumb_key, uploader_user_id, size_bytes, uploaded_at)
+SELECT storage_key, thumb_key, uploader_user_id, size_bytes, created_at FROM gone
 ON CONFLICT (storage_key) DO NOTHING;
 
 -- name: ClassifyBlobKeys :many
@@ -125,3 +130,24 @@ LIMIT sqlc.arg(batch)::int;
 
 -- name: DeleteDeletedAttachments :exec
 DELETE FROM deleted_attachments WHERE storage_key = ANY(sqlc.arg(keys)::text[]);
+
+-- name: SumProjectAttachmentBytes :one
+-- The bytes of a project's attachments (the per-project quota). In the
+-- upload transaction it runs under the project lock, which every insert of
+-- the project takes first, so two uploads cannot both pass.
+SELECT COALESCE(sum(size_bytes), 0)::bigint AS bytes FROM attachments WHERE project_id = $1;
+
+-- name: SumUserUploadBytesSince :one
+-- The bytes a user uploaded since sqlc.arg(since), deleted attachments
+-- included (their blobs stay on disk for the sweep's grace): the rolling
+-- 24 h quota. In the upload transaction it runs under LockUserUploads.
+SELECT (COALESCE((SELECT sum(size_bytes) FROM attachments
+                  WHERE uploader_user_id = sqlc.arg(user_id)::uuid AND created_at > sqlc.arg(since)::timestamptz), 0)
+      + COALESCE((SELECT sum(size_bytes) FROM deleted_attachments
+                  WHERE uploader_user_id = sqlc.arg(user_id)::uuid AND uploaded_at > sqlc.arg(since)::timestamptz), 0))::bigint AS bytes;
+
+-- name: LockUserUploads :exec
+-- Serialises the recording transactions of one uploader across projects, so
+-- the per-user quota is checked and the row inserted under one lock. Taken
+-- last (after the project and item locks), and nothing else takes it.
+SELECT pg_advisory_xact_lock(sqlc.arg(class)::int, hashtext(sqlc.arg(user_id)::uuid::text));

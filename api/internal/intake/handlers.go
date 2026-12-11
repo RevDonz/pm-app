@@ -9,6 +9,7 @@ package intake
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -355,7 +356,8 @@ type page struct {
 }
 
 // list serves GET /api/projects/{id}/intake?state=declined&cursor=: one page
-// of declined requests, newest change first. Only state=declined exists (the
+// of declined requests, newest decline first (keyset on intake_declined_at,
+// which no later write moves). Only state=declined exists (the
 // pending and snoozed ones travel in the snapshot): anything else is 422
 // invalid_state. A hidden project is 404 project_not_found.
 func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
@@ -402,7 +404,11 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 		}
 		if more {
 			last := rows[len(rows)-1]
-			c := last.UpdatedAt.Time.UTC().Format(time.RFC3339Nano) + "," + last.ID.String()
+			at, err := q.GetIntakeDeclinedAt(ctx, last.ID)
+			if err != nil {
+				return fmt.Errorf("intake: declined_at: %w", err)
+			}
+			c := at.Time.UTC().Format(time.RFC3339Nano) + "," + last.ID.String()
 			out.NextCursor = &c
 		}
 		return nil
@@ -414,7 +420,7 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
-// parseCursor reads "<RFC3339Nano updated_at>,<id>".
+// parseCursor reads "<RFC3339Nano intake_declined_at>,<id>".
 func parseCursor(s string) (time.Time, uuid.UUID, bool) {
 	ts, ids, ok := strings.Cut(s, ",")
 	if !ok {

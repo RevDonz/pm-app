@@ -90,6 +90,26 @@ func (q *Queries) ClaimEmails(ctx context.Context, claimToken uuid.UUID) ([]Clai
 	return items, nil
 }
 
+const countRecentCancelledEmailsTo = `-- name: CountRecentCancelledEmailsTo :one
+SELECT count(*)::int AS n FROM email_outbox
+WHERE kind = 'cancelled' AND to_email = $1 AND created_at > $2::timestamptz
+`
+
+type CountRecentCancelledEmailsToParams struct {
+	ToEmail string             `json:"to_email"`
+	Since   pgtype.Timestamptz `json:"since"`
+}
+
+// The requester "cancelled" emails queued to one address since
+// sqlc.arg(since) (the per-recipient throttle, AppSec L2;
+// email_outbox_cancelled_to_idx). to_email is citext: case is ignored.
+func (q *Queries) CountRecentCancelledEmailsTo(ctx context.Context, arg CountRecentCancelledEmailsToParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countRecentCancelledEmailsTo, arg.ToEmail, arg.Since)
+	var n int32
+	err := row.Scan(&n)
+	return n, err
+}
+
 const enqueueEmail = `-- name: EnqueueEmail :execrows
 INSERT INTO email_outbox (id, kind, to_email, dedupe_key, subject, html, text, item_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -142,6 +162,23 @@ func (q *Queries) ExtendEmailLease(ctx context.Context, arg ExtendEmailLeasePara
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const lockRequesterMail = `-- name: LockRequesterMail :exec
+SELECT pg_advisory_xact_lock($1::int, hashtext(lower($2::text)))
+`
+
+type LockRequesterMailParams struct {
+	Class   int32  `json:"class"`
+	ToEmail string `json:"to_email"`
+}
+
+// Serialises the throttle check and the insert of one recipient's
+// "cancelled" emails across projects. Taken last (after the project and item
+// locks), and nothing else takes it.
+func (q *Queries) LockRequesterMail(ctx context.Context, arg LockRequesterMailParams) error {
+	_, err := q.db.Exec(ctx, lockRequesterMail, arg.Class, arg.ToEmail)
+	return err
 }
 
 const markEmailAttemptFailed = `-- name: MarkEmailAttemptFailed :execrows
