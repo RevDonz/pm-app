@@ -145,7 +145,8 @@ test("deleting a module keeps its tasks and clears the chip in the panel", async
     await b.goto(`/p/${project.key}?view=list`);
     await live(b);
     await b.getByRole("button", { name: "Kolom Modul" }).click();
-    const row = b.getByRole("table", { name: "Daftar task" }).locator("tbody tr", { hasText: "Grafik bulanan" });
+    // A CSS locator: behind the open panel the list is aria-hidden, which role queries skip.
+    const row = b.locator(`tbody tr[data-item-id="${task.id}"]`);
     await expect(row.locator('[data-meta="modules"]')).toHaveText("Laporan");
     await b.goto(`/p/${project.key}?view=list&item=${task.key}`);
     await live(b);
