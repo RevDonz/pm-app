@@ -58,8 +58,8 @@ function ArchiveRoute() {
   // Against an api older than protocol 3 there is no archive (the tab is hidden too).
   if (loaded && !state.fase2) {
     return (
-      <p role="status" className="mx-auto mt-16 max-w-md text-center text-lg font-semibold">
-        Arsip belum tersedia.
+      <p role="status" className="mx-auto mt-16 max-w-md text-center text-base text-muted">
+        Arsip belum tersedia di server ini.
       </p>
     );
   }

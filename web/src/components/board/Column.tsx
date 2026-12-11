@@ -184,7 +184,7 @@ export const Column = memo(function Column({
           )}
         </h3>
         {onArchiveAll && isClosedCategory(status.category) && (
-          <ColumnMenu status={status} onArchiveAll={onArchiveAll} />
+          <ColumnMenu status={status} onArchiveAll={onArchiveAll} disabled={locked} />
         )}
       </div>
       {!collapsed && (
@@ -234,13 +234,15 @@ export const Column = memo(function Column({
   );
 });
 
-/** The ⋯ menu of a Selesai/Dibatalkan column: "Arsipkan semua di kolom ini…" (spec §5.3). */
-function ColumnMenu({ status, onArchiveAll }: { status: Status; onArchiveAll: (status: Status) => void }) {
+/** The ⋯ menu of a Selesai/Dibatalkan column: "Arsipkan semua di kolom ini…" (spec §5.3); disabled while resyncing. */
+function ColumnMenu({ status, onArchiveAll, disabled }: { status: Status; onArchiveAll: (status: Status) => void; disabled: boolean }) {
   return (
     <Menu.Root modal={false}>
       <Menu.Trigger
         aria-label={`Aksi kolom ${status.name}`}
-        className="inline-flex size-11 shrink-0 items-center justify-center rounded-control text-muted transition-colors duration-150 ease-out hover:bg-bg hover:text-text data-[state=open]:bg-bg data-[state=open]:text-text md:size-9"
+        // A reload in flight: nothing can be archived until the board is live again.
+        disabled={disabled}
+        className="disabled:cursor-not-allowed disabled:opacity-50 inline-flex size-11 shrink-0 items-center justify-center rounded-control text-muted transition-colors duration-150 ease-out hover:bg-bg hover:text-text data-[state=open]:bg-bg data-[state=open]:text-text md:size-9"
       >
         <MoreHorizontal aria-hidden className="size-4" />
       </Menu.Trigger>

@@ -1,17 +1,39 @@
 "use client";
 
-import { useInfiniteQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
 import { Archive, Search } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useId, useMemo, useState } from "react";
 import { ApiError } from "@/lib/api";
 import { archivedOn, archivedQueryKey, archivePageMessage, fetchArchivedPage, unarchiveItem, type ArchivedPage } from "@/lib/archive";
 import { showSnackbar } from "@/lib/snackbar";
-import { deletedReason, type ProjectSync } from "@/lib/sync/ProjectSync";
+import { deletedReason, type ProjectSync, type SyncEvent } from "@/lib/sync/ProjectSync";
 import type { Item, Status } from "@/lib/types";
 import { formatDayMonth } from "@/lib/wib";
 import { Button } from "@/components/ui/Button";
 import { Chip } from "@/components/ui/Chip";
+
+/** The ids of every archived task in this project's cached lists. */
+function cachedArchivedIds(qc: QueryClient, projectId: string): Set<string> {
+  const ids = new Set<string>();
+  for (const [, d] of qc.getQueriesData<InfiniteData<ArchivedPage>>({ queryKey: ["archived", projectId] })) {
+    for (const p of d?.pages ?? []) for (const it of p.items) ids.add(it.id);
+  }
+  return ids;
+}
+
+/**
+ * Whether an applied event makes the archive list stale: a reload (null), a
+ * quiet bulk operation (project.resync), an archive, or any event about a task
+ * the list shows (restored, deleted for good). `listed` is asked lazily.
+ */
+export function archiveListStale(e: SyncEvent | null, listed: () => ReadonlySet<string>): boolean {
+  if (e === null || e.type === "project.resync") return true;
+  if (e.type === "item.deleted" && deletedReason(e.payload) === "archived") return true;
+  if (!e.type.startsWith("item.")) return false;
+  const id = (e.payload as { id?: unknown } | null)?.id ?? e.entity_id;
+  return typeof id === "string" && listed().has(id);
+}
 
 /** The api allows 60 searches a minute; typing waits this long before asking (F26). */
 export const ARCHIVE_SEARCH_DEBOUNCE_MS = 250;
@@ -53,13 +75,13 @@ export function ArchiveScreen({ projectId, sync, statuses, projectArchived, href
     refetchOnWindowFocus: false,
   });
 
-  // Someone archived or restored a task of this project (or the board reloaded): the list is out of date.
+  // The list goes stale when a task is archived (item.deleted "archived"), when a listed task changes (restored:
+  // item.created; deleted for good: item.deleted), and on a reload or a quiet bulk operation. A new task or a
+  // change to a task on the board leaves it alone.
   useEffect(
     () =>
       sync.onApplied((e) => {
-        if (e === null || e.type === "item.created" || e.type === "project.resync" || (e.type === "item.deleted" && deletedReason(e.payload) === "archived")) {
-          void qc.invalidateQueries({ queryKey: ["archived", projectId] });
-        }
+        if (archiveListStale(e, () => cachedArchivedIds(qc, projectId))) void qc.invalidateQueries({ queryKey: ["archived", projectId] });
       }),
     [sync, qc, projectId],
   );
@@ -78,11 +100,12 @@ export function ArchiveScreen({ projectId, sync, statuses, projectArchived, href
       n.delete(it.id);
       return n;
     });
-    if (!res.ok) return showSnackbar({ text: res.message });
+    if (!res.ok) return showSnackbar({ text: res.message, focusFallback: "[data-archive-search]" });
     qc.setQueriesData<InfiniteData<ArchivedPage>>({ queryKey: ["archived", projectId] }, (d) =>
       d && { ...d, pages: d.pages.map((p) => ({ ...p, items: p.items.filter((x) => x.id !== it.id) })) },
     );
-    showSnackbar({ text: `${it.key} dipulihkan.` });
+    // Its row is gone: focus goes back to the search box once the snackbar closes.
+    showSnackbar({ text: `${it.key} dipulihkan.`, focusFallback: "[data-archive-search]" });
   };
 
   const empty = list.isSuccess ? archivePageMessage(q, rows.length) : null;
@@ -104,6 +127,7 @@ export function ArchiveScreen({ projectId, sync, statuses, projectArchived, href
             <input
               id={searchId}
               type="search"
+              data-archive-search=""
               value={text}
               placeholder="Cari di arsip"
               maxLength={200}
@@ -146,10 +170,13 @@ export function ArchiveScreen({ projectId, sync, statuses, projectArchived, href
               return (
                 <li key={it.id} data-archived-row={it.key} className="flex items-center gap-3 border-b border-border px-4 py-2.5 last:border-b-0">
                   {/* Phone: key · status on the first line, the title, then the date. md+: one row, key · title · status · date. */}
-                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 md:grid md:grid-cols-[5.5rem_minmax(0,1fr)_minmax(0,10rem)_8rem] md:gap-x-3">
-                    <span className="order-1 text-sm font-semibold tabular-nums text-muted md:order-none">{it.key}</span>
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 md:grid md:grid-cols-[8rem_minmax(0,1fr)_minmax(0,10rem)_8rem] md:gap-x-3">
+                    <span title={it.key} className="order-1 whitespace-nowrap text-sm font-semibold tabular-nums text-muted md:order-none md:truncate">
+                      {it.key}
+                    </span>
                     <Link
                       href={hrefFor(it)}
+                      title={it.title}
                       scroll={false}
                       onNavigate={
                         onOpen &&

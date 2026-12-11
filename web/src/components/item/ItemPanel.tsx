@@ -8,11 +8,13 @@ import { RECOVERED_TEXT, SYS_TEXT } from "@/lib/sysbar";
 import { commentsOf } from "@/lib/comments";
 import { announceArchived, archiveBlockReason, archiveItem } from "@/lib/archive";
 import { deleteItem } from "@/lib/deleteItem";
+import { focusMain } from "@/lib/focusMain";
 import { presenceText } from "@/lib/itemFields";
 import { sortedStatuses } from "@/lib/board";
 import { NOT_FOUND, useItemLookup } from "@/lib/lookup";
 import { inIntake, itemReadOnly, relationsWritable } from "@/lib/readOnly";
 import { showSnackbar } from "@/lib/snackbar";
+import { copyTaskLink } from "@/lib/taskLink";
 import { childrenOf, isBlocked } from "@/lib/subtasks";
 import type { SyncEvent } from "@/lib/sync/ProjectSync";
 import type { useProject } from "@/lib/sync/useProject";
@@ -177,7 +179,9 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
           // The card left the board (archived, deleted): its column's heading instead.
           const heading = statusId ? document.querySelector<HTMLElement>(`[data-column-heading="${CSS.escape(statusId)}"]`) : null;
           const target = opener instanceof HTMLElement && opener.isConnected && opener !== document.body ? opener : (card ?? heading);
-          target?.focus();
+          // Nothing left to return to (archived from the List view): the main region.
+          if (target) target.focus();
+          else focusMain();
         }}
         onEscapeKeyDown={(e) => {
           // Esc belongs to an open mention list, a title being edited or unsaved description text, not to the panel.
@@ -453,25 +457,25 @@ function PanelBody({
   }, []);
 
   // Arsipkan (spec §5.3): offered on a writable task that is not an intake request; disabled with the reason.
+  // The panel's onArchive changes every render; the menu gets one stable callback that calls the latest.
+  const onArchiveRef = useRef(onArchive);
+  useEffect(() => {
+    onArchiveRef.current = onArchive;
+  });
+  const archiveNow = useCallback(() => onArchiveRef.current(), []);
   const archiveOffer = useMemo(() => {
     if (!fase2 || readOnly || inIntake(item)) return undefined;
     const cats = new Map(statuses.map((st) => [st.id, st.category]));
-    return { reason: archiveBlockReason(item, cats.get(item.status_id), project.items.values(), (id) => cats.get(id)), onArchive };
-  }, [fase2, readOnly, item, statuses, project.items, onArchive]);
+    // Only this task's sub-tasks are looked at (already computed for the section).
+    return { reason: archiveBlockReason(item, cats.get(item.status_id), subtasks, (id) => cats.get(id)), onArchive: archiveNow };
+  }, [fase2, readOnly, item, statuses, subtasks, archiveNow]);
   const [copied, setCopied] = useState<string | null>(null);
   useEffect(() => {
     if (!copied) return;
     const t = setTimeout(() => setCopied(null), 4_000);
     return () => clearTimeout(t);
   }, [copied]);
-  const copyLink = () => {
-    const url = `${window.location.origin}/p/${encodeURIComponent(projectRef.key)}?item=${encodeURIComponent(item.key)}`;
-    if (!navigator.clipboard) return setCopied("Gagal menyalin tautan.");
-    navigator.clipboard.writeText(url).then(
-      () => setCopied("Tautan task disalin."),
-      () => setCopied("Gagal menyalin tautan."),
-    );
-  };
+  const copyLink = () => void copyTaskLink(projectRef.key, item.key).then(setCopied);
 
   const commentsUnavailable = seed.seeded ? null : sysMsg === "offline" ? OFFLINE_COMMENTS : seed.failed ? FAILED_COMMENTS : null;
 

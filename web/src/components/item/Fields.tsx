@@ -342,7 +342,7 @@ function ReadOnlyFields({ item, members, labels, fase2 = false }: FieldsProps) {
           : assignees.map((m) => (
               <span key={m.id} className="inline-flex items-center gap-1">
                 <Avatar name={m.name} color={m.avatar_color} size="sm" />
-                <span className="text-sm">{m.name}</span>
+                <span>{m.name}</span>
               </span>
             ))}
       </TextField>
@@ -350,7 +350,7 @@ function ReadOnlyFields({ item, members, labels, fase2 = false }: FieldsProps) {
         {chosenLabels.length === 0
           ? NONE
           : chosenLabels.map((l) => (
-              <span key={l.id} className="inline-flex items-center gap-1 text-sm">
+              <span key={l.id} className="inline-flex items-center gap-1">
                 <span aria-hidden className="size-2.5 rounded-full" style={{ backgroundColor: l.color }} />
                 {l.name}
               </span>

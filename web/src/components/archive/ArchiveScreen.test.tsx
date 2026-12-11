@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { dismissSnackbar, getSnackbar } from "@/lib/snackbar";
 import { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Status } from "@/lib/types";
-import { ArchiveScreen } from "./ArchiveScreen";
+import { archiveListStale, ArchiveScreen } from "./ArchiveScreen";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -118,4 +118,18 @@ test("an archived project lists its archive without Pulihkan; a failed load offe
   act(() => button("Coba lagi")!.click());
   await settle();
   expect(host.textContent).toContain("Belum ada task yang diarsipkan.");
+});
+
+test("archiveListStale: archives, reloads and events about listed tasks; never a new or a board task's change", () => {
+  const listed = () => new Set(["i3"]);
+  const ev = (type: string, payload: unknown, entity_id = "x") => ({ seq: 1, type, entity_id, version: 1, client_mutation_id: null, actor_user_id: "u", payload });
+  expect(archiveListStale(null, listed)).toBe(true);
+  expect(archiveListStale(ev("project.resync", {}), listed)).toBe(true);
+  expect(archiveListStale(ev("item.deleted", { id: "i9", reason: "archived" }), listed)).toBe(true);
+  expect(archiveListStale(ev("item.created", { id: "i3" }), listed)).toBe(true); // restored
+  expect(archiveListStale(ev("item.deleted", { id: "i3", reason: "deleted" }), listed)).toBe(true);
+  expect(archiveListStale(ev("item.created", { id: "i9" }), listed)).toBe(false); // a new task
+  expect(archiveListStale(ev("item.updated", { id: "i9" }), listed)).toBe(false);
+  expect(archiveListStale(ev("item.deleted", { id: "i9", reason: "deleted" }), listed)).toBe(false);
+  expect(archiveListStale(ev("comment.created", { item_id: "i3" }), listed)).toBe(false);
 });

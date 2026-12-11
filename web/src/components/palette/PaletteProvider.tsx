@@ -22,6 +22,7 @@ import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { announceArchived, archiveItem } from "@/lib/archive";
+import { copyTaskLink } from "@/lib/taskLink";
 import { deleteItem } from "@/lib/deleteItem";
 import { searchString } from "@/lib/filter";
 import { usePersonalViews, viewToSearch } from "@/lib/views";
@@ -312,12 +313,7 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
         }
         return;
       case "copy-link": {
-        const url = `${window.location.origin}/p/${encodeURIComponent(project.key)}?item=${encodeURIComponent(item.key)}`;
-        if (!navigator.clipboard) return setNotice("Gagal menyalin tautan.");
-        navigator.clipboard.writeText(url).then(
-          () => setNotice("Tautan task disalin."),
-          () => setNotice("Gagal menyalin tautan."),
-        );
+        void copyTaskLink(project.key, item.key).then(setNotice);
         return;
       }
       case "archive":

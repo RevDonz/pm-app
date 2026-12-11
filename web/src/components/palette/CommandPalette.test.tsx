@@ -397,12 +397,14 @@ test("a nested level starts on the current value, says what it searches, and sho
   expect(active.textContent).toContain("To Do");
   const group = document.querySelector('[role="group"]')!;
   expect(document.getElementById(group.getAttribute("aria-labelledby")!)!.className).toBe("sr-only");
-  // The archive and delete commands are gone for a read-only task.
+  // A read-only task (archived, or of an archived project) offers no write command at all: only its link.
+  const WRITES = ["status", "assign", "assign-me", "priority", "labels", "cycle", "archive", "delete"];
   const ro = buildCommands({ projectKey: "BIL", fase2: true, task: { item: { ...item(1, "x"), archived_at: "2026-12-01T00:00:00Z" }, statuses: [], items: [], projectArchived: false }, shortcutsHelp: false }).map((c) => c.id);
-  expect(ro).not.toContain("delete");
   const roProject = buildCommands({ projectKey: "BIL", fase2: true, task: { item: item(1, "x"), statuses: [], items: [], projectArchived: true }, shortcutsHelp: false }).map((c) => c.id);
-  expect(roProject).not.toContain("delete");
-  expect(roProject).toContain("status");
+  for (const ids of [ro, roProject]) {
+    for (const w of WRITES) expect(ids).not.toContain(w);
+    expect(ids).toContain("copy-link");
+  }
 });
 
 test("a row of another project shows its project's name where the status would be", async () => {

@@ -36,6 +36,9 @@ export interface CommentsProps {
   readOnly?: boolean;
 }
 
+/** A comment draft (or an edit) open when the task became read-only. */
+export const COMMENT_DRAFT_DROPPED = "Draf komentar dibuang karena task ini sekarang hanya bisa dibaca.";
+
 function authorOf(c: Comment, members: Member[]): { name: string; member: Member | null } {
   if (c.kind === "requester") return { name: c.requester_name?.trim() || "Pemohon", member: null };
   const m = c.author_user_id ? (members.find((x) => x.id === c.author_user_id) ?? null) : null;
@@ -61,10 +64,18 @@ export function Comments({ item, members, sync, comments, loading, unavailable =
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<ReadonlySet<string>>(new Set());
   const [deleting, setDeleting] = useState<Comment | null>(null);
+  // The task became read-only under an open draft (archived by someone else): the composer and the edits are gone,
+  // so is their text; say so once instead of guarding a draft that can no longer be sent.
+  const [dropped, setDropped] = useState(false);
+  if (readOnly && (hasText || editing.size > 0)) {
+    setHasText(false);
+    setEditing(new Set());
+    setDropped(true);
+  }
 
   useEffect(() => {
-    onDirtyChange(hasText || editing.size > 0);
-  }, [hasText, editing, onDirtyChange]);
+    onDirtyChange(!readOnly && (hasText || editing.size > 0));
+  }, [readOnly, hasText, editing, onDirtyChange]);
   useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
 
   const send = async () => {
@@ -139,6 +150,11 @@ export function Comments({ item, members, sync, comments, loading, unavailable =
           {error}
         </p>
       )}
+      {readOnly && dropped && (
+        <p role="status" data-draft-dropped className="text-xs font-semibold text-muted">
+          {COMMENT_DRAFT_DROPPED}
+        </p>
+      )}
 
       {!readOnly && (
         <div className="flex flex-col gap-2">
@@ -209,6 +225,11 @@ function CommentRow({ comment: c, members, now, mine, disabled, onEditing, onEdi
     setChanged(false);
     setError(null);
   };
+  // No longer editable (the task became read-only under the edit): the edit box closes, its text is dropped.
+  if (editing && !mine) {
+    setEditingState(false);
+    setChanged(false);
+  }
   useEffect(() => {
     onEditing(c.id, editing && changed);
   }, [c.id, editing, changed, onEditing]);

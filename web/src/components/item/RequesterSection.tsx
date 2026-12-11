@@ -17,6 +17,9 @@ const EMAIL_KIND: Record<string, string> = {
   cancelled: "pembatalan",
 };
 
+/** An unsaved requester name or email when the task became read-only. */
+export const REQUESTER_DRAFT_DROPPED = "Perubahan pemohon yang belum disimpan dibuang karena task ini sekarang hanya bisa dibaca.";
+
 export interface RequesterSectionProps {
   item: Item;
   sync: ProjectSync;
@@ -49,7 +52,16 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
   const [resending, setResending] = useState(false);
   const [resendMsg, setResendMsg] = useState<string | null>(null);
 
-  const dirty = (nameDraft !== null && nameDraft.trim() !== (r?.name ?? "")) || (emailDraft !== null && emailDraft.trim().toLowerCase() !== (r?.email ?? ""));
+  // The task became read-only with an unsaved name or email (archived by someone else): drop it and say so.
+  const [dropped, setDropped] = useState(false);
+  if (readOnly && (nameDraft !== null || emailDraft !== null)) {
+    setNameDraft(null);
+    setEmailDraft(null);
+    setDropped(true);
+  }
+  const dirty =
+    !readOnly &&
+    ((nameDraft !== null && nameDraft.trim() !== (r?.name ?? "")) || (emailDraft !== null && emailDraft.trim().toLowerCase() !== (r?.email ?? "")));
   useEffect(() => {
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
@@ -167,6 +179,12 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
             onKeyDown={enter(() => void commitEmail())}
           />
         </div>
+      )}
+
+      {readOnly && dropped && (
+        <p role="status" data-draft-dropped className="text-xs font-semibold text-muted">
+          {REQUESTER_DRAFT_DROPPED}
+        </p>
       )}
 
       {r && !r.email && <p className="text-xs text-muted">{NO_EMAIL_NOTE}</p>}

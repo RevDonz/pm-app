@@ -156,3 +156,24 @@ test("an intake request gets no Arsipkan; a read-only task gets neither Arsipkan
   expect(menuItem("Hapus task")).toBeUndefined();
   expect(menuItem("Salin tautan")).toBeDefined();
 });
+
+test("a refused archive (409) puts the card back and says why in the snackbar", async () => {
+  setup([item()]);
+  fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (url === "/api/items/i7/archive" && init?.method === "POST")
+      return json({ error: { code: "has_open_subtasks", message: "Selesaikan atau lepaskan sub-task dulu sebelum mengarsipkan." } }, 409);
+    if (url === "/api/items/i7") return json({ item: { ...item(), description: null }, comments: [], activity: [] });
+    return json({ error: { code: "not_found", message: "x" } }, 404);
+  });
+  render("TK-7");
+  await settle();
+  openMenu();
+  act(() => menuItem("Arsipkan")!.click());
+  expect(sync.getState().items.has("i7")).toBe(false); // optimistic
+  await settle();
+  expect(sync.getState().items.has("i7")).toBe(true); // rolled back
+  const snack = getSnackbar();
+  expect(snack?.text).toBe("Selesaikan atau lepaskan sub-task dulu sebelum mengarsipkan.");
+  expect(snack?.action).toBeUndefined();
+  expect(snack?.statusId).toBe("s-done");
+});

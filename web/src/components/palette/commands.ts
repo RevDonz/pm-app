@@ -55,8 +55,8 @@ export interface TaskContext {
 
 /**
  * The task is read-only (an archived task, or any task of an archived project):
- * no "Arsipkan task" and no "Hapus task" (the panel's read-only rule; in an
- * archived project the api answers 409 project_archived).
+ * no write command at all, only "Salin tautan task" (the panel's read-only rule;
+ * the api answers 409 item_archived / project_archived).
  */
 export function taskReadOnly(t: TaskContext): boolean {
   return itemReadOnly(t.item, !!t.projectArchived);
@@ -86,16 +86,20 @@ export function buildCommands(ctx: CommandContext): CommandSpec[] {
   const out: CommandSpec[] = [];
   const t = ctx.task;
   if (t) {
-    out.push(
-      { id: "status", label: "Ubah status…", keys: ["S"], level: "status", keywords: "pindahkan" },
-      { id: "assign", label: "Tugaskan ke…", keys: ["A"], level: "assign", keywords: "assignee anggota" },
-      { id: "assign-me", label: "Tugaskan ke saya", keys: ["I"], keywords: "assignee" },
-      { id: "priority", label: "Ubah prioritas…", keys: ["P"], level: "priority" },
-      { id: "labels", label: "Ubah label…", keys: ["L"], level: "labels" },
-    );
-    if (ctx.fase2) out.push({ id: "cycle", label: "Pindah ke siklus…", level: "cycle", keywords: "sprint" });
+    // A read-only task (archived, or of an archived project) takes no writes: only its link can be copied.
+    const writable = !taskReadOnly(t);
+    if (writable) {
+      out.push(
+        { id: "status", label: "Ubah status…", keys: ["S"], level: "status", keywords: "pindahkan" },
+        { id: "assign", label: "Tugaskan ke…", keys: ["A"], level: "assign", keywords: "assignee anggota" },
+        { id: "assign-me", label: "Tugaskan ke saya", keys: ["I"], keywords: "assignee" },
+        { id: "priority", label: "Ubah prioritas…", keys: ["P"], level: "priority" },
+        { id: "labels", label: "Ubah label…", keys: ["L"], level: "labels" },
+      );
+      if (ctx.fase2) out.push({ id: "cycle", label: "Pindah ke siklus…", level: "cycle", keywords: "sprint" });
+    }
     out.push({ id: "copy-link", label: "Salin tautan task", keywords: "link url" });
-    if (!taskReadOnly(t)) {
+    if (writable) {
       if (ctx.fase2 && taskArchiveBlockReason(t) === null) out.push({ id: "archive", label: "Arsipkan task" });
       out.push({ id: "delete", label: "Hapus task", danger: true });
     }

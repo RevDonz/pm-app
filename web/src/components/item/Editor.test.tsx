@@ -7,7 +7,7 @@ import { discardDraft, loadDraft, saveDraft } from "@/lib/descriptionDraft";
 import { _resetProtocolForTests, setServerProtocol, PROTOCOL_VERSION } from "@/lib/protocol";
 import { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, ItemFull, Snapshot } from "@/lib/types";
-import { DescriptionEditor } from "./Editor";
+import { DescriptionEditor, docHasContent } from "./Editor";
 import { loadItemDetail, useItemDescription } from "./useItemDescription";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -434,4 +434,11 @@ describe("DescriptionEditor drafts", () => {
     await type("x");
     expect(fire()).toBe(true);
   });
+});
+
+test("docHasContent: blank paragraphs are no description; text, a mention or a list are", () => {
+  expect(docHasContent({ type: "doc", content: [{ type: "paragraph" }, { type: "paragraph", content: [{ type: "text", text: "  " }, { type: "hardBreak" }] }] })).toBe(false);
+  expect(docHasContent({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Halo" }] }] })).toBe(true);
+  expect(docHasContent({ type: "doc", content: [{ type: "paragraph", content: [{ type: "mention", attrs: { id: "u1", label: "Sari" } }] }] })).toBe(true);
+  expect(docHasContent({ type: "doc", content: [{ type: "bulletList", content: [] }] })).toBe(true);
 });

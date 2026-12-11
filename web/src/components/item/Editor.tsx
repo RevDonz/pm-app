@@ -164,6 +164,21 @@ export interface DescriptionEditorProps {
   readOnly?: boolean;
 }
 
+/** A read-only task without a description (none, or a document of empty paragraphs). */
+export const NO_DESCRIPTION = "Belum ada deskripsi.";
+
+/** Whether a description document holds anything to show: text that is not blank, or any node but paragraphs and breaks. */
+export function docHasContent(doc: Json): boolean {
+  const walk = (n: unknown): boolean => {
+    if (!n || typeof n !== "object") return false;
+    const node = n as { type?: string; text?: string; content?: unknown[] };
+    if (node.type === "text") return (node.text ?? "").trim() !== "";
+    if (node.type && !["doc", "paragraph", "hardBreak"].includes(node.type)) return true;
+    return (node.content ?? []).some(walk);
+  };
+  return walk(doc);
+}
+
 /** Unsaved edits reach sessionStorage this long after the last keystroke (and at once on pagehide/unmount). */
 export const DRAFT_DEBOUNCE_MS = 500;
 
@@ -185,7 +200,11 @@ export function DescriptionEditor({ item, userId, description, members, sync, re
       </h3>
       {description.state === "ready" && readOnly ? (
         <div data-description-text className="text-base text-text">
-          {description.doc ? <RichText doc={description.doc} /> : <p className="text-sm text-muted">Belum ada deskripsi.</p>}
+          {item.has_description !== false && description.doc && docHasContent(description.doc) ? (
+            <RichText doc={description.doc} />
+          ) : (
+            <p className="text-sm text-muted">{NO_DESCRIPTION}</p>
+          )}
         </div>
       ) : description.state === "ready" ? (
         <>
