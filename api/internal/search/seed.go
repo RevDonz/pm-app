@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"pmapp/internal/rank"
@@ -47,19 +47,30 @@ var (
 
 // CheckSeedTarget reports an error unless databaseURL is a dev database:
 // host localhost or 127.0.0.1, port 55432, database pm, pm_e2e or test_*.
+// It checks what pgx will really connect to (pgconn.ParseConfig, so ?host=,
+// ?port=, ?dbname= overrides count) for the primary and every fallback.
 func CheckSeedTarget(databaseURL string) error {
-	u, err := url.Parse(databaseURL)
-	if err != nil || u.Host == "" {
+	cfg, err := pgconn.ParseConfig(databaseURL)
+	if err != nil {
 		return errors.New("DATABASE_URL tidak valid")
 	}
-	host, port, db := u.Hostname(), u.Port(), strings.TrimPrefix(u.Path, "/")
-	if (host != "localhost" && host != "127.0.0.1") || port != "55432" {
-		return fmt.Errorf("seedsearch menolak host %s:%s: hanya localhost:55432", host, port)
+	for _, c := range append([]*pgconn.Config{cfg}, fallbackConfigs(cfg)...) {
+		if (c.Host != "localhost" && c.Host != "127.0.0.1") || c.Port != 55432 {
+			return fmt.Errorf("seedsearch menolak host %s:%d: hanya localhost:55432", c.Host, c.Port)
+		}
 	}
-	if db != "pm" && db != "pm_e2e" && !strings.HasPrefix(db, "test_") {
+	if db := cfg.Database; db != "pm" && db != "pm_e2e" && !strings.HasPrefix(db, "test_") {
 		return fmt.Errorf("seedsearch menolak database %q: hanya pm, pm_e2e atau test_*", db)
 	}
 	return nil
+}
+
+func fallbackConfigs(cfg *pgconn.Config) []*pgconn.Config {
+	out := make([]*pgconn.Config, 0, len(cfg.Fallbacks))
+	for _, f := range cfg.Fallbacks {
+		out = append(out, &pgconn.Config{Host: f.Host, Port: f.Port})
+	}
+	return out
 }
 
 // Seed creates project o.ProjectKey with o.Items work items, o.Comments
@@ -69,6 +80,8 @@ func CheckSeedTarget(databaseURL string) error {
 // (chosen by category) with consistent history rows (create, then a move to
 // the item's current status); about 5% are archived and 1% soft-deleted. It
 // refuses an existing key and writes everything in one transaction.
+//
+// It is a search-only seed (no intake mix, assignees, labels or confirmations).
 func Seed(ctx context.Context, pool *pgxpool.Pool, o SeedOptions) (uuid.UUID, error) {
 	if o.Items < 1 || o.Comments < 0 {
 		return uuid.Nil, errors.New("search: seed needs Items >= 1 and Comments >= 0")

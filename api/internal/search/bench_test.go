@@ -73,6 +73,12 @@ func TestSeedSearchRefusesNonLocalDatabase(t *testing.T) {
 		"postgres://pm:pm@localhost:5432/pm",
 		"postgres://pm:pm@localhost:55432/pm_prod",
 		"postgres://pm:pm@localhost:55432/postgres",
+		"postgres://pm:pm@localhost:55432/pm?host=db.prod",
+		"postgres://pm:pm@localhost:55432/pm?port=5432",
+		"postgres://pm:pm@localhost:55432/prod?dbname=prod",
+		"postgres://pm:pm@localhost:55432,db.prod:5432/pm",
+		"host=db.prod port=55432 dbname=pm",
+		"postgres://pm:pm@localhost:55432/pm?dbname=prod",
 		"not a url",
 		"",
 	} {
@@ -82,6 +88,7 @@ func TestSeedSearchRefusesNonLocalDatabase(t *testing.T) {
 		"postgres://pm:pm@localhost:55432/pm?sslmode=disable",
 		"postgres://pm:pm@127.0.0.1:55432/pm_e2e",
 		"postgres://pm:pm@localhost:55432/test_abc123",
+		"postgres://pm:pm@localhost:55432/prod?dbname=pm",
 	} {
 		assert.NoError(t, CheckSeedTarget(ok), ok)
 	}
@@ -167,7 +174,7 @@ func TestSearchLatencyP95(t *testing.T) {
 	var all []time.Duration
 	slowest, slowestMax := "", time.Duration(0)
 	for _, bq := range queries {
-		var best time.Duration
+		var worst time.Duration
 		for i := 0; i < rounds; i++ {
 			req := httptest.NewRequest(http.MethodGet, "/api/search?q="+url.QueryEscape(bq.q), nil)
 			req.AddCookie(cookie)
@@ -181,12 +188,12 @@ func TestSearchLatencyP95(t *testing.T) {
 			}
 			byClass[bq.class] = append(byClass[bq.class], d)
 			all = append(all, d)
-			if d > best {
-				best = d
+			if d > worst {
+				worst = d
 			}
 		}
-		if best > slowestMax {
-			slowest, slowestMax = bq.q, best
+		if worst > slowestMax {
+			slowest, slowestMax = bq.q, worst
 		}
 	}
 

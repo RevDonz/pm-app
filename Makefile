@@ -37,6 +37,7 @@ E2E_DATABASE_URL := postgres://pm:pm@localhost:55432/pm_e2e?sslmode=disable
 E2E_API_ENV := DATABASE_URL='$(E2E_DATABASE_URL)' BASE_URL=http://localhost:8780 \
 	SMTP_HOST=localhost SMTP_PORT=1785 SMTP_FROM=pm-app@localhost
 
+# Search-only seed (no intake mix, assignees, labels or confirmations).
 seed-search:
 	cd api && DATABASE_URL='$(E2E_DATABASE_URL)' go run ./cmd/seedsearch
 
