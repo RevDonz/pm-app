@@ -356,6 +356,7 @@ interface StatusRowProps {
 function StatusRow({ status: st, usage, first, last, error, onPatch, onError, onMove, onDelete }: StatusRowProps) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: st.id });
   const [draft, setDraft] = useState<string | null>(null);
+  const refused = useRef<string | null>(null);
   const [colorOpen, setColorOpen] = useState(false);
   const [color, setColor] = useState(st.color);
   const [savingColor, setSavingColor] = useState(false);
@@ -372,12 +373,24 @@ function StatusRow({ status: st, usage, first, last, error, onPatch, onError, on
   async function commitName() {
     if (draft === null) return;
     const name = draft.trim();
+    if (name === st.name) {
+      setDraft(null);
+      if (refused.current !== null) {
+        refused.current = null; // back to the saved name: the refusal no longer applies
+        onError(null);
+      }
+      return;
+    }
+    if (!name) {
+      setDraft(null);
+      return onError("Nama status wajib diisi.");
+    }
+    // Already refused: keep it and its error until it is edited (no identical retry on every blur).
+    if (name === refused.current) return;
     setDraft(null);
-    if (name === st.name) return;
-    if (!name) return onError("Nama status wajib diisi.");
     const ok = await onPatch({ name });
+    refused.current = ok ? null : name;
     if (!ok) setDraft(name); // the refused name stays in the input next to its error
-
   }
 
   async function saveColor() {

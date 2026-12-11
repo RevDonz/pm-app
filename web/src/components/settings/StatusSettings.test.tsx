@@ -203,6 +203,11 @@ describe("StatusSettings writes", () => {
     expect(rowOf("Rilis").querySelector('[role="alert"]')?.textContent).toBe("Nama status sudah dipakai di proyek ini.");
     // The refused name stays in the input, so it can be corrected rather than retyped.
     expect(input.value).toBe("Done");
+    // Leaving it again does not resend the same refused name; the error stays.
+    act(() => input.focus());
+    await act(async () => input.blur());
+    expect(calls).toHaveLength(1);
+    expect(rowOf("Rilis").querySelector('[role="alert"]')?.textContent).toBe("Nama status sudah dipakai di proyek ini.");
   });
 
   test("↑ sends the whole new order and confirms on success", async () => {
