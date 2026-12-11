@@ -40,9 +40,9 @@ let host: HTMLDivElement;
 let root: Root;
 let create: (raw: string, statusId: string | null) => Promise<string | null>;
 
-function mount(sync: ProjectSync) {
+function mount(sync: ProjectSync, onCreated?: (item: Item) => void) {
   function Probe() {
-    create = useCreateItem(project, sync);
+    create = useCreateItem(project, sync, onCreated);
     return null;
   }
   act(() => root.render(<Probe />));
@@ -169,6 +169,39 @@ describe("quick-add create", () => {
     expect(seen[1]).toBe(seen[0]);
     expect(ids(sync)).toEqual(["real"]);
     expect(sync.pendingCount).toBe(0);
+  });
+
+  test("onCreated receives the confirmed DTO once", async () => {
+    const sync = setup();
+    const created: Item[] = [];
+    mount(sync, (it) => created.push(it));
+    const dto = item("real", { title: "Judul", number: 7, key: "BIL-7" });
+    mocks.apiFetch
+      .mockImplementationOnce(async () => {
+        expect(created).toHaveLength(0); // not for the temporary card
+        throw new ApiError(0, "timeout", "Server tidak merespons");
+      })
+      .mockImplementationOnce(async () => dto); // the retry's 200 replay
+    expect(await create("Judul", "s-todo")).toBeNull();
+    expect(created).toEqual([dto]);
+
+    // A failure calls nothing.
+    mocks.apiFetch.mockRejectedValueOnce(new ApiError(422, "invalid_title", "Judul tidak valid"));
+    expect(await create("Lain", "s-todo")).toBe("Judul tidak valid");
+    expect(created).toHaveLength(1);
+  });
+
+  test("a throwing onCreated does not turn a created task into a failure", async () => {
+    const sync = setup();
+    mount(sync, () => {
+      throw new Error("boom");
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.apiFetch.mockResolvedValueOnce(item("real", { title: "Judul", key: "BIL-7" }));
+    await expect(create("Judul", "s-todo")).resolves.toBeNull();
+    expect(ids(sync)).toEqual(["real"]);
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
   });
 
   test("a definitive API error is not retried", async () => {

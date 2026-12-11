@@ -3,17 +3,21 @@
 import { Settings } from "lucide-react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useCallback, useEffect, useRef } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Board } from "@/components/board/Board";
 import { BoardSkeleton } from "@/components/board/BoardSkeleton";
 import { useCreateItem } from "@/components/board/useCreateItem";
 import { ItemPanel } from "@/components/item/ItemPanel";
 import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
 import { ViewToggle, type View } from "@/components/board/ViewToggle";
-import { ListView } from "@/components/list/ListView";
+import { HiddenCreatedNotice, hiddenCreatedText } from "@/components/board/HiddenCreatedNotice";
+import { FilterBar, NoFilterMatches } from "@/components/filter/FilterBar";
+import { PhoneFilterBar } from "@/components/filter/FilterSheet";
+import { ListSortControl, ListView, type ListSort } from "@/components/list/ListView";
 import { Presence } from "@/components/shell/Presence";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
+import { EMPTY_FILTER, filterFromSearch, filterItems, filterToSearch, isFilterActive, matches, sameEntries, searchString, type FilterSpecV1 } from "@/lib/filter";
 import { flashRemote } from "@/lib/remoteFlash";
 import { useProjects } from "@/lib/queries";
 import type { SyncEvent } from "@/lib/sync/ProjectSync";
@@ -22,6 +26,7 @@ import { useProject } from "@/lib/sync/useProject";
 import { toastQueue } from "@/lib/toasts";
 import type { Item, Project } from "@/lib/types";
 import { useMediaQuery } from "@/lib/useMediaQuery";
+import { useUser } from "@/lib/user-context";
 
 export default function ProjectPage() {
   return (
@@ -75,15 +80,70 @@ function ProjectScreen({ project }: { project: Project }) {
   const narrow = useMediaQuery("(max-width: 767px)");
   const asked = search.get("view");
   const view: View = asked === "list" || asked === "board" ? asked : narrow ? "list" : "board";
-  const createItem = useCreateItem(project, sync);
   const workflow = useWorkflowDialogs(sync, state.statuses);
   const content = useRef<HTMLDivElement>(null);
+  const me = useUser();
+  const [sort, setSort] = useState<ListSort>(null);
+
+  // The filter lives in the URL (readable params, kept across Papan and Daftar); the store keeps every item.
+  const searchKey = search.toString();
+  const spec = useMemo(() => filterFromSearch(new URLSearchParams(searchKey)), [searchKey]);
+  const filterActive = isFilterActive(spec);
+
+  // A quick add that the filter hides says so under its input until the next quick add (spec §5.7).
+  const [hiddenCreated, setHiddenCreated] = useState<{ statusId: string; key: string; itemId: string } | null>(null);
+  const specNow = useRef(spec);
+  useEffect(() => {
+    specNow.current = spec;
+  }, [spec]);
+  const onCreated = useCallback(
+    (it: Item) => {
+      const now = specNow.current;
+      if (isFilterActive(now) && !matches(it, now, { meId: me.id })) setHiddenCreated({ statusId: it.status_id, key: it.key, itemId: it.id });
+    },
+    [me.id],
+  );
+  const create = useCreateItem(project, sync, onCreated);
+  const createItem = useCallback(
+    (text: string, statusId: string | null) => {
+      setHiddenCreated(null);
+      return create(text, statusId);
+    },
+    [create],
+  );
+  const fresh = useMemo(() => filterItems(state.items, spec, { meId: me.id }), [state.items, spec, me.id]);
+  // A keystroke that leaves the result as it was keeps the previous Map, so the columns and cards do not re-render.
+  const [kept, setKept] = useState(fresh);
+  const keep = fresh === kept || sameEntries(fresh, kept);
+  if (!keep) setKept(fresh);
+  const visible = keep ? kept : fresh;
+  const setFilter = useCallback(
+    (next: FilterSpecV1) => {
+      const qs = searchString(filterToSearch(next, new URLSearchParams(window.location.search)));
+      // history.replaceState updates useSearchParams without a server round trip (one per keystroke in the search box).
+      window.history.replaceState(null, "", qs ? `${pathname}?${qs}` : pathname);
+    },
+    [pathname],
+  );
+  const clearFilter = useCallback(() => setFilter(EMPTY_FILTER), [setFilter]);
+  // The view switch writes the URL at once (like the filter), so a filter typed right after the click keeps it.
+  const pickView = useCallback(
+    (v: View) => {
+      const q = new URLSearchParams(window.location.search);
+      q.set("view", v);
+      window.history.replaceState(null, "", `${pathname}?${searchString(q)}`);
+    },
+    [pathname],
+  );
+  const noMatches = <NoFilterMatches onClear={clearFilter} />;
+  // A filter that leaves nothing out of a project that has tasks: "no match", not "no task yet".
+  const filtered = filterActive && state.items.size > 0;
 
   const hrefWith = useCallback(
     (set: Record<string, string>) => {
       const q = new URLSearchParams(search.toString());
       for (const [k, v] of Object.entries(set)) q.set(k, v);
-      return `?${q.toString()}`;
+      return `?${searchString(q)}`;
     },
     [search],
   );
@@ -91,18 +151,62 @@ function ProjectScreen({ project }: { project: Project }) {
   const closePanel = useCallback(() => {
     const q = new URLSearchParams(search.toString());
     q.delete("item");
-    const qs = q.toString();
+    const qs = searchString(q);
     router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
   }, [router, search, pathname]);
   const openKey = useCallback(
     (key: string) => {
       const q = new URLSearchParams(search.toString());
       q.set("item", key);
-      router.replace(`${pathname}?${q.toString()}`, { scroll: false });
+      router.replace(`${pathname}?${searchString(q)}`, { scroll: false });
     },
     [router, search, pathname],
   );
-  const itemHref = useCallback((it: Item) => hrefWith({ item: it.key }), [hrefWith]);
+  // Card links leave out the search text, so typing in the search box does not
+  // change every card's href (and re-render it). A plain click opens the card from
+  // the live URL instead (openItem), which keeps the whole filter.
+  const linkKey = useMemo(() => {
+    const q = new URLSearchParams(searchKey);
+    q.delete("q");
+    return searchString(q);
+  }, [searchKey]);
+  const itemHref = useCallback(
+    (it: Item) => {
+      const q = new URLSearchParams(linkKey);
+      q.set("item", it.key);
+      return `?${searchString(q)}`;
+    },
+    [linkKey],
+  );
+  const openItem = useCallback(
+    (it: Item) => {
+      const q = new URLSearchParams(window.location.search);
+      q.set("item", it.key);
+      router.push(`${pathname}?${searchString(q)}`, { scroll: false });
+    },
+    [router, pathname],
+  );
+
+  // Still hidden: the task exists and the current filter leaves it out (a remote change or a cleared filter ends the notice).
+  const hiddenItem = hiddenCreated ? state.items.get(hiddenCreated.itemId) : undefined;
+  const stillHidden = !!hiddenItem && filterActive && !matches(hiddenItem, spec, { meId: me.id });
+  const createdNotice = useMemo(() => {
+    if (!hiddenCreated || !stillHidden) return null;
+    const node = (
+      <HiddenCreatedNotice
+        itemKey={hiddenCreated.key}
+        onClearFilter={() => {
+          setHiddenCreated(null);
+          clearFilter();
+        }}
+        onOpen={() => {
+          const it = sync.getState().items.get(hiddenCreated.itemId);
+          if (it) openItem(it);
+        }}
+      />
+    );
+    return { statusId: hiddenCreated.statusId, node };
+  }, [hiddenCreated, stillHidden, clearFilter, openItem, sync]);
 
   // Someone else's change: flash the card if it is on screen, otherwise a toast.
   useEffect(
@@ -160,9 +264,26 @@ function ProjectScreen({ project }: { project: Project }) {
           >
             <Settings aria-hidden className="size-5" />
           </Link>
-          <ViewToggle view={view} hrefFor={(v) => hrefWith({ view: v })} />
+          <ViewToggle view={view} hrefFor={(v) => hrefWith({ view: v })} onPick={pickView} />
         </div>
       </header>
+
+      {loaded && !narrow && (
+        <FilterBar
+          spec={spec}
+          onChange={setFilter}
+          members={state.members}
+          labels={state.labels}
+          meId={me.id}
+          shown={visible.size}
+          total={state.items.size}
+        >
+          {view === "list" && <ListSortControl sort={sort} onSortChange={setSort} compact />}
+        </FilterBar>
+      )}
+      {loaded && narrow && (
+        <PhoneFilterBar spec={spec} onChange={setFilter} members={state.members} labels={state.labels} meId={me.id} shown={visible.size} />
+      )}
 
       {state.status === "error" && loaded && (
         <p role="status" className="rounded-control bg-danger-bg px-3 py-2 text-sm font-semibold text-danger">
@@ -195,12 +316,18 @@ function ProjectScreen({ project }: { project: Project }) {
               sync={sync}
               resyncing={state.resyncing}
               statuses={state.statuses}
-              items={state.items}
+              items={visible}
               members={state.members}
               hrefFor={itemHref}
+              onOpen={openItem}
               onQuickAdd={createItem}
               quickAddDisabled={state.resyncing}
               dropInterceptor={workflow.interceptor}
+              sort={sort}
+              onSortChange={setSort}
+              filtered={filtered}
+              noMatches={noMatches}
+              createdNotice={createdNotice?.node}
             />
           ) : (
             <Board
@@ -208,16 +335,24 @@ function ProjectScreen({ project }: { project: Project }) {
               sync={sync}
               resyncing={state.resyncing}
               statuses={state.statuses}
-              items={state.items}
+              items={visible}
               members={state.members}
               hrefFor={itemHref}
+              onOpen={openItem}
               onQuickAdd={createItem}
               quickAddDisabled={state.resyncing}
               dropInterceptor={workflow.interceptor}
+              filtered={filtered}
+              noMatches={noMatches}
+              createdNotice={createdNotice}
             />
           )}
         </div>
       )}
+      {/* Always mounted, so the hidden quick-add notice is announced when its text appears. */}
+      <p role="status" className="sr-only">
+        {createdNotice && hiddenCreated ? hiddenCreatedText(hiddenCreated.key) : ""}
+      </p>
       {workflow.dialogs}
       {loaded && itemKey && <ItemPanel itemKey={itemKey} project={state} onClose={closePanel} onOpenKey={openKey} />}
     </div>
