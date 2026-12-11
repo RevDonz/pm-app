@@ -5,10 +5,11 @@ import {
   arrivedAt,
   cardIn,
   createProject,
+  linkIn,
   live,
-  MAILPIT,
   moveViaApi,
   ORIGIN,
+  REQUESTER_LINK,
   snapshot,
   statusNamed,
   trackCard,
@@ -79,27 +80,11 @@ async function askConfirmation(dev: Page, project: TestProject, item: Seeded) {
   await moveViaApi(dev.request, item.id, statusNamed(await snapshot(dev.request, project.id), "Menunggu Konfirmasi").id);
 }
 
-interface MailSummary {
-  ID: string;
-  Subject: string;
-  To: { Address: string }[];
-}
-
-/** The /r/ token from the email to `to` whose subject contains `subject`. */
+/** The /r/ token from the email to `to` whose subject contains `subject` (Mailpit searched by recipient). */
 async function linkToken(to: string, subject: string): Promise<string> {
   let token = "";
   await expect
-    .poll(
-      async () => {
-        const list = await fetch(`${MAILPIT}/api/v1/messages?limit=200`).then((r) => r.json());
-        const msg = ((list.messages ?? []) as MailSummary[]).find((m) => m.To.some((t) => t.Address === to) && m.Subject.includes(subject));
-        if (!msg) return "";
-        const full = await fetch(`${MAILPIT}/api/v1/message/${msg.ID}`).then((r) => r.json());
-        token = /\/r\/([A-Za-z0-9_-]+)/.exec(`${full.Text}\n${full.HTML}`)?.[1] ?? "";
-        return token;
-      },
-      { message: `link in "${subject}" for ${to}`, timeout: 30_000 },
-    )
+    .poll(async () => (token = await linkIn(to, REQUESTER_LINK, (s) => s.includes(subject))), { message: `link in "${subject}" for ${to}`, timeout: 30_000 })
     .not.toBe("");
   return token;
 }

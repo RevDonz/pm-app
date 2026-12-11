@@ -85,8 +85,11 @@ test("edit title and description persists", async ({ a, project }) => {
 
   // Description with a mention picked from the list by keyboard.
   await typeInEditor(a, "Langkah pertama ");
-  await a.keyboard.type(`@${me.handle.slice(0, 3)}`);
-  await expect(a.getByRole("listbox", { name: "Sebut anggota" })).toBeVisible();
+  // The whole handle, so exactly one member is suggested (Enter takes the first one, sorted by name).
+  await a.keyboard.type(`@${me.handle}`);
+  const suggestions = a.getByRole("listbox", { name: "Sebut anggota" }).getByRole("option");
+  await expect(suggestions).toHaveCount(1);
+  await expect(suggestions.first()).toContainText(`@${me.handle}`);
   await a.keyboard.press("Enter");
   await expect(a.getByRole("listbox", { name: "Sebut anggota" })).toBeHidden();
   await a.keyboard.type("tolong cek");

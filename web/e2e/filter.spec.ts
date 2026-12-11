@@ -24,6 +24,12 @@ import {
 // people like realtime.spec.ts: A is the admin, B a member invited through Mailpit.
 
 const PHONE = { width: 390, height: 844 };
+/**
+ * The phone Filter button with one active filter. Its accessible name becomes "Filter, 1 aktif" in
+ * the Fase 1.1 fix wave (feat/fase-1-1-fixfe); "Filter · 1" is the name before it. Drop that
+ * alternative once both branches are merged.
+ */
+const FILTER_ONE = /^Filter(, 1 aktif| · 1)$/;
 
 let adminState: StorageState;
 let member: E2EUser;
@@ -101,10 +107,18 @@ async function patchItem(p: Page, id: string, data: Record<string, unknown>): Pr
 const search = (p: Page) => p.getByRole("search", { name: "Filter task" });
 const count = (p: Page) => search(p).getByTestId("filter-count");
 
-/** Ticks one value in a toolbar dropdown, then closes the menu. */
+/**
+ * Ticks one value in a toolbar dropdown, then closes the menu. The item's
+ * aria-checked comes from the filter the bar renders (the URL), so waiting for
+ * it means the bar has the new value before the test types on: the search box
+ * builds its next filter from the rendered one, and a keystroke that beats the
+ * re-render drops the value just ticked (reported to the controller, Task 14).
+ */
 async function pick(p: Page, field: string, value: string) {
   await search(p).getByRole("button", { name: field }).click();
-  await p.getByRole("menuitemcheckbox", { name: value }).click();
+  const item = p.getByRole("menuitemcheckbox", { name: value });
+  await item.click();
+  await expect(item).toHaveAttribute("aria-checked", "true");
   await p.keyboard.press("Escape");
   await expect(p.getByRole("menu")).toBeHidden();
 }
@@ -284,7 +298,7 @@ test.describe("phone", () => {
       await expect.poll(() => new URL(p.url()).searchParams.get("assignee")).toBe("me");
       await sheet.getByRole("button", { name: "Lihat 1 task", exact: true }).click();
       await expect(sheet).toBeHidden();
-      await expect(search(p).getByRole("button", { name: "Filter · 1", exact: true })).toBeFocused();
+      await expect(search(p).getByRole("button", { name: FILTER_ONE })).toBeFocused();
       await expect(list.getByRole("link")).toHaveCount(1);
       await expect(list.getByRole("link", { name: "Punya saya" })).toBeVisible();
 
@@ -295,7 +309,7 @@ test.describe("phone", () => {
       await expect(tabs.getByRole("tab", { name: /In Progress/ }).getByRole("img", { name: "0 task" })).toBeVisible();
 
       // Hapus filter in the sheet clears everything at once.
-      await search(p).getByRole("button", { name: "Filter · 1", exact: true }).click();
+      await search(p).getByRole("button", { name: FILTER_ONE }).click();
       await sheet.getByRole("button", { name: "Hapus filter", exact: true }).click();
       await expect(sheet.getByRole("checkbox", { name: "Saya" })).not.toBeChecked();
       await expect(sheet.getByRole("button", { name: "Lihat 3 task", exact: true })).toBeVisible();
@@ -315,7 +329,7 @@ test.describe("phone", () => {
       await seed(p, project, [{ title: "Satu" }, { title: "Dua", type: "bug" }]);
       await p.goto(`/p/${project.key}?type=bug`);
       await live(p);
-      await search(p).getByRole("button", { name: "Filter · 1", exact: true }).click();
+      await search(p).getByRole("button", { name: FILTER_ONE }).click();
       const sheet = p.getByRole("dialog", { name: "Filter" });
       const show = sheet.getByRole("button", { name: "Lihat 1 task", exact: true });
       await expect(show).toBeVisible();
