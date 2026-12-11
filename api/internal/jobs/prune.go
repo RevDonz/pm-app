@@ -41,9 +41,11 @@ type PruneFunc func(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time
 //	            class id of pg_advisory_xact_lock(class, key))
 //	0x706d_0012 one uploader's recording transactions (attachments.lockUserUploads,
 //	            api/internal/attachments/quota.go; two-key form)
-//	0x706d_0013 one recipient's requester "cancelled" emails
-//	            (workflow.lockRequesterMail, api/internal/workflow/emails.go;
+//	0x706d_0013 one inbox's throttled requester emails
+//	            (workflow.lockRequesterMail, api/internal/workflow/mailthrottle.go;
 //	            two-key form)
+//	0x706d_0014 one member's throttled requester emails
+//	            (workflow.lockRequesterMailActor, same file; two-key form)
 //
 // Pick a new key here before adding one elsewhere.
 const (

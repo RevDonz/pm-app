@@ -84,3 +84,21 @@ func TestListDeclinedIntakePlanUsesDeclinedIndex(t *testing.T) {
 		t.Fatalf("plan does not use work_items_declined_idx:\n%s", plan)
 	}
 }
+
+// Final review round 2: the hourly intake reconcile reads only live intake
+// requests through their partial index, not every work item.
+func TestListIntakeReconcileProjectsUsesIntakeIndex(t *testing.T) {
+	plan := planWithoutSeqScan(t, listIntakeReconcileProjects, int32(200))
+	if !strings.Contains(plan, "work_items_intake_live_idx") {
+		t.Fatalf("plan does not use work_items_intake_live_idx:\n%s", plan)
+	}
+}
+
+// Final review round 2: the module-membership sweep starts from the
+// soft-deleted items' partial index.
+func TestDeleteDeletedItemsModuleMembershipsUsesDeletedIndex(t *testing.T) {
+	plan := planWithoutSeqScan(t, deleteDeletedItemsModuleMemberships, int32(1000))
+	if !strings.Contains(plan, "work_items_deleted_idx") {
+		t.Fatalf("plan does not use work_items_deleted_idx:\n%s", plan)
+	}
+}

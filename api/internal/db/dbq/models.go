@@ -103,6 +103,7 @@ type EmailOutbox struct {
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	SentAt        pgtype.Timestamptz `json:"sent_at"`
 	ClaimToken    *uuid.UUID         `json:"claim_token"`
+	ActorUserID   *uuid.UUID         `json:"actor_user_id"`
 }
 
 type Invite struct {

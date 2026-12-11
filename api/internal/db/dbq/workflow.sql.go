@@ -22,7 +22,7 @@ func (q *Queries) BumpItemVersion(ctx context.Context, id uuid.UUID) error {
 }
 
 const getCommentReplyText = `-- name: GetCommentReplyText :one
-SELECT body_text FROM comments WHERE id = $1 AND item_id = $2 AND deleted_at IS NULL
+SELECT body_text, author_user_id FROM comments WHERE id = $1 AND item_id = $2 AND deleted_at IS NULL
 `
 
 type GetCommentReplyTextParams struct {
@@ -30,11 +30,16 @@ type GetCommentReplyTextParams struct {
 	ItemID uuid.UUID `json:"item_id"`
 }
 
-func (q *Queries) GetCommentReplyText(ctx context.Context, arg GetCommentReplyTextParams) (string, error) {
+type GetCommentReplyTextRow struct {
+	BodyText     string     `json:"body_text"`
+	AuthorUserID *uuid.UUID `json:"author_user_id"`
+}
+
+func (q *Queries) GetCommentReplyText(ctx context.Context, arg GetCommentReplyTextParams) (GetCommentReplyTextRow, error) {
 	row := q.db.QueryRow(ctx, getCommentReplyText, arg.ID, arg.ItemID)
-	var body_text string
-	err := row.Scan(&body_text)
-	return body_text, err
+	var i GetCommentReplyTextRow
+	err := row.Scan(&i.BodyText, &i.AuthorUserID)
+	return i, err
 }
 
 const getConfirmation = `-- name: GetConfirmation :one

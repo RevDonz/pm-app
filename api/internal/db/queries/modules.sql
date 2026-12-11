@@ -58,8 +58,21 @@ SELECT count(*)::int AS n FROM modules WHERE project_id = $1;
 DELETE FROM work_item_modules WHERE item_id = $1;
 
 -- name: DeleteDeletedItemsModuleMemberships :execrows
--- The roll-forward safety net (final review M7): memberships left on
--- soft-deleted items by a deleter that did not remove them (the Fase 1.1
--- api, or a Fase 2 api before DeleteModuleMembershipsForItem).
-DELETE FROM work_item_modules
-WHERE item_id IN (SELECT id FROM work_items WHERE deleted_at IS NOT NULL);
+-- The roll-forward safety net (final review M7): at most sqlc.arg(batch)
+-- memberships left on soft-deleted items by a deleter that did not remove
+-- them (the Fase 1.1 api, or a Fase 2 api before
+-- DeleteModuleMembershipsForItem). Starts from the deleted items
+-- (work_items_deleted_idx); rows are taken in (item_id, module_id) order and
+-- rows another transaction holds (a module delete) are skipped, so the sweep
+-- never waits on a lock and cannot deadlock with it.
+WITH victim AS (
+    SELECT wm.item_id, wm.module_id
+    FROM work_items w
+    JOIN work_item_modules wm ON wm.item_id = w.id
+    WHERE w.deleted_at IS NOT NULL
+    ORDER BY wm.item_id, wm.module_id
+    LIMIT sqlc.arg(batch)::int
+    FOR UPDATE OF wm SKIP LOCKED
+)
+DELETE FROM work_item_modules wm USING victim v
+WHERE wm.item_id = v.item_id AND wm.module_id = v.module_id;

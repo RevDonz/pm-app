@@ -326,7 +326,7 @@ func (s *Service) transition(ctx context.Context, tx pgx.Tx, cur items.Row, from
 		if err != nil {
 			return items.DTO{}, err
 		}
-		if err := s.SendCancelled(ctx, tx, item); err != nil {
+		if err := s.SendCancelled(ctx, tx, item, in.Actor.UserID); err != nil {
 			return items.DTO{}, err
 		}
 	}

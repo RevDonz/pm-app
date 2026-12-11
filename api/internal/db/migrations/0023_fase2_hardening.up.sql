@@ -33,6 +33,23 @@ ALTER TABLE deleted_attachments
 CREATE INDEX deleted_attachments_uploader_idx ON deleted_attachments (uploader_user_id, uploaded_at)
     INCLUDE (size_bytes) WHERE uploader_user_id IS NOT NULL;
 
--- AppSec L2: the per-recipient throttle of the requester "cancelled" email
--- counts a recipient's recent ones.
-CREATE INDEX email_outbox_cancelled_to_idx ON email_outbox (to_email, created_at) WHERE kind = 'cancelled';
+-- AppSec L2 (+ round 2): the throttle of the requester emails a member can
+-- trigger at will ("cancelled", "developer_reply") counts a recipient's
+-- recent ones by a key that folds case and a "+tag" in the local part
+-- (workflow.MailKey: user+x@d and USER@d are one inbox), and an actor's
+-- recent ones; email_outbox.actor_user_id is who triggered the email (null
+-- for system and older rows).
+ALTER TABLE email_outbox ADD COLUMN actor_user_id uuid;
+CREATE INDEX email_outbox_requester_key_idx
+    ON email_outbox ((lower(regexp_replace(to_email::text, '\+[^@]*@', '@'))), kind, created_at)
+    WHERE kind IN ('cancelled', 'developer_reply');
+CREATE INDEX email_outbox_actor_idx ON email_outbox (actor_user_id, created_at)
+    WHERE actor_user_id IS NOT NULL AND kind IN ('cancelled', 'developer_reply');
+
+-- Final review round 2: the roll-forward sweeps read only what they need.
+-- The intake reconcile reads the live intake requests (pending, snoozed,
+-- declined: a small set); the module-membership sweep starts from the
+-- soft-deleted items.
+CREATE INDEX work_items_intake_live_idx ON work_items (project_id)
+    WHERE deleted_at IS NULL AND intake_state IN ('pending', 'snoozed', 'declined');
+CREATE INDEX work_items_deleted_idx ON work_items (id) WHERE deleted_at IS NOT NULL;

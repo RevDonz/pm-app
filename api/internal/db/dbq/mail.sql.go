@@ -90,41 +90,66 @@ func (q *Queries) ClaimEmails(ctx context.Context, claimToken uuid.UUID) ([]Clai
 	return items, nil
 }
 
-const countRecentCancelledEmailsTo = `-- name: CountRecentCancelledEmailsTo :one
+const countRecentRequesterMailBy = `-- name: CountRecentRequesterMailBy :one
 SELECT count(*)::int AS n FROM email_outbox
-WHERE kind = 'cancelled' AND to_email = $1 AND created_at > $2::timestamptz
+WHERE actor_user_id = $1::uuid AND kind IN ('cancelled', 'developer_reply')
+  AND created_at > $2::timestamptz
 `
 
-type CountRecentCancelledEmailsToParams struct {
-	ToEmail string             `json:"to_email"`
+type CountRecentRequesterMailByParams struct {
+	ActorUserID uuid.UUID          `json:"actor_user_id"`
+	Since       pgtype.Timestamptz `json:"since"`
+}
+
+// The "cancelled" and "developer_reply" emails one member triggered since
+// sqlc.arg(since) (the per-actor cap; email_outbox_actor_idx).
+func (q *Queries) CountRecentRequesterMailBy(ctx context.Context, arg CountRecentRequesterMailByParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countRecentRequesterMailBy, arg.ActorUserID, arg.Since)
+	var n int32
+	err := row.Scan(&n)
+	return n, err
+}
+
+const countRecentRequesterMailTo = `-- name: CountRecentRequesterMailTo :one
+SELECT count(*)::int AS n FROM email_outbox
+WHERE kind IN ('cancelled', 'developer_reply') AND kind = $1::text
+  AND lower(regexp_replace(to_email::text, '\+[^@]*@', '@')) = $2::text
+  AND created_at > $3::timestamptz
+`
+
+type CountRecentRequesterMailToParams struct {
+	Kind    string             `json:"kind"`
+	MailKey string             `json:"mail_key"`
 	Since   pgtype.Timestamptz `json:"since"`
 }
 
-// The requester "cancelled" emails queued to one address since
-// sqlc.arg(since) (the per-recipient throttle, AppSec L2;
-// email_outbox_cancelled_to_idx). to_email is citext: case is ignored.
-func (q *Queries) CountRecentCancelledEmailsTo(ctx context.Context, arg CountRecentCancelledEmailsToParams) (int32, error) {
-	row := q.db.QueryRow(ctx, countRecentCancelledEmailsTo, arg.ToEmail, arg.Since)
+// The requester emails of one kind ("cancelled" or "developer_reply")
+// queued since sqlc.arg(since) to one inbox, matched by its key (lower case,
+// "+tag" folded: workflow.MailKey computes the same in Go). The expression
+// and the kind list match email_outbox_requester_key_idx.
+func (q *Queries) CountRecentRequesterMailTo(ctx context.Context, arg CountRecentRequesterMailToParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countRecentRequesterMailTo, arg.Kind, arg.MailKey, arg.Since)
 	var n int32
 	err := row.Scan(&n)
 	return n, err
 }
 
 const enqueueEmail = `-- name: EnqueueEmail :execrows
-INSERT INTO email_outbox (id, kind, to_email, dedupe_key, subject, html, text, item_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO email_outbox (id, kind, to_email, dedupe_key, subject, html, text, item_id, actor_user_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 ON CONFLICT (dedupe_key) DO NOTHING
 `
 
 type EnqueueEmailParams struct {
-	ID        uuid.UUID  `json:"id"`
-	Kind      string     `json:"kind"`
-	ToEmail   string     `json:"to_email"`
-	DedupeKey string     `json:"dedupe_key"`
-	Subject   string     `json:"subject"`
-	Html      string     `json:"html"`
-	Text      string     `json:"text"`
-	ItemID    *uuid.UUID `json:"item_id"`
+	ID          uuid.UUID  `json:"id"`
+	Kind        string     `json:"kind"`
+	ToEmail     string     `json:"to_email"`
+	DedupeKey   string     `json:"dedupe_key"`
+	Subject     string     `json:"subject"`
+	Html        string     `json:"html"`
+	Text        string     `json:"text"`
+	ItemID      *uuid.UUID `json:"item_id"`
+	ActorUserID *uuid.UUID `json:"actor_user_id"`
 }
 
 func (q *Queries) EnqueueEmail(ctx context.Context, arg EnqueueEmailParams) (int64, error) {
@@ -137,6 +162,7 @@ func (q *Queries) EnqueueEmail(ctx context.Context, arg EnqueueEmailParams) (int
 		arg.Html,
 		arg.Text,
 		arg.ItemID,
+		arg.ActorUserID,
 	)
 	if err != nil {
 		return 0, err
@@ -165,19 +191,35 @@ func (q *Queries) ExtendEmailLease(ctx context.Context, arg ExtendEmailLeasePara
 }
 
 const lockRequesterMail = `-- name: LockRequesterMail :exec
-SELECT pg_advisory_xact_lock($1::int, hashtext(lower($2::text)))
+SELECT pg_advisory_xact_lock($1::int, hashtext($2::text))
 `
 
 type LockRequesterMailParams struct {
 	Class   int32  `json:"class"`
-	ToEmail string `json:"to_email"`
+	MailKey string `json:"mail_key"`
 }
 
-// Serialises the throttle check and the insert of one recipient's
-// "cancelled" emails across projects. Taken last (after the project and item
-// locks), and nothing else takes it.
+// Serialises the throttle check and the insert of one inbox's requester
+// emails across projects (key: workflow.MailKey). Taken after the actor's
+// lock, after the project and item locks; nothing else takes it.
 func (q *Queries) LockRequesterMail(ctx context.Context, arg LockRequesterMailParams) error {
-	_, err := q.db.Exec(ctx, lockRequesterMail, arg.Class, arg.ToEmail)
+	_, err := q.db.Exec(ctx, lockRequesterMail, arg.Class, arg.MailKey)
+	return err
+}
+
+const lockRequesterMailActor = `-- name: LockRequesterMailActor :exec
+SELECT pg_advisory_xact_lock($1::int, hashtext($2::uuid::text))
+`
+
+type LockRequesterMailActorParams struct {
+	Class       int32     `json:"class"`
+	ActorUserID uuid.UUID `json:"actor_user_id"`
+}
+
+// Serialises one member's throttled requester emails (the per-actor cap).
+// Taken before LockRequesterMail; nothing else takes it.
+func (q *Queries) LockRequesterMailActor(ctx context.Context, arg LockRequesterMailActorParams) error {
+	_, err := q.db.Exec(ctx, lockRequesterMailActor, arg.Class, arg.ActorUserID)
 	return err
 }
 

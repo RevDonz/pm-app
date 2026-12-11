@@ -58,7 +58,8 @@ func TestHardeningMigrationOnLiveData(t *testing.T) {
 	require.NoError(t, conn.QueryRow(ctx, `SELECT uploader_user_id FROM deleted_attachments WHERE storage_key='k1'`).Scan(&uploader))
 	assert.Nil(t, uploader)
 	indexes := []string{"item_relations_project_idx", "work_items_declined_idx", "attachments_project_idx",
-		"attachments_uploader_idx", "deleted_attachments_uploader_idx", "email_outbox_cancelled_to_idx"}
+		"attachments_uploader_idx", "deleted_attachments_uploader_idx", "email_outbox_requester_key_idx",
+		"email_outbox_actor_idx", "work_items_intake_live_idx", "work_items_deleted_idx"}
 	var n int
 	require.NoError(t, conn.QueryRow(ctx, `SELECT count(*) FROM pg_indexes WHERE indexname = ANY($1)`, indexes).Scan(&n))
 	assert.Equal(t, len(indexes), n)
@@ -67,6 +68,7 @@ func TestHardeningMigrationOnLiveData(t *testing.T) {
 	require.NoError(t, db.MigrateTo(url, before))
 	assert.Error(t, exec(`SELECT intake_declined_at FROM work_items`))
 	assert.Error(t, exec(`SELECT uploader_user_id FROM deleted_attachments`))
+	assert.Error(t, exec(`SELECT actor_user_id FROM email_outbox`))
 	require.NoError(t, conn.QueryRow(ctx, `SELECT count(*) FROM pg_indexes WHERE indexname = ANY($1)`, indexes).Scan(&n))
 	assert.Zero(t, n)
 	require.NoError(t, conn.QueryRow(ctx, `SELECT count(*) FROM work_items`).Scan(&n))

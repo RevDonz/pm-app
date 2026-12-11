@@ -40,10 +40,40 @@ func RollForward(ctx context.Context, pool *pgxpool.Pool, notify func()) (RollFo
 	if res.Accepted, err = ReconcileIntake(ctx, pool, notify); err != nil {
 		errs = append(errs, err)
 	}
-	if res.Memberships, err = dbq.New(pool).DeleteDeletedItemsModuleMemberships(ctx); err != nil {
-		errs = append(errs, fmt.Errorf("archive: sweep module memberships: %w", err))
+	if res.Memberships, err = sweepModuleMemberships(ctx, pool); err != nil {
+		errs = append(errs, err)
 	}
 	return res, errors.Join(errs...)
+}
+
+// membershipBatch bounds one statement of the module-membership sweep; at
+// most maxReconcileRounds of them run per call, the rest waits for the next
+// round.
+const membershipBatch = 1000
+
+// reconcileProjectsPerCall bounds the projects ReconcileIntake visits per
+// call; the rest waits for the next round.
+const reconcileProjectsPerCall = 200
+
+// sweepModuleMemberships removes the memberships left on soft-deleted items,
+// membershipBatch per statement (each its own short transaction), and
+// returns how many. Rows a module delete holds are skipped, never waited on
+// (DeleteDeletedItemsModuleMemberships), so the sweep cannot deadlock with
+// it; they are gone with the module anyway.
+func sweepModuleMemberships(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
+	q := dbq.New(pool)
+	var total int64
+	for range maxReconcileRounds {
+		n, err := q.DeleteDeletedItemsModuleMemberships(ctx, membershipBatch)
+		total += n
+		if err != nil {
+			return total, fmt.Errorf("archive: sweep module memberships: %w", err)
+		}
+		if n < membershipBatch {
+			break
+		}
+	}
+	return total, nil
 }
 
 // ReconcileIntake accepts, as the system actor, every live intake request a
@@ -64,7 +94,7 @@ func RollForward(ctx context.Context, pool *pgxpool.Pool, notify func()) (RollFo
 // id order, at most reconcileBatch per transaction, the bulk rule above
 // items.BulkThreshold (one project.resync {"reason":"reconcile"}).
 func ReconcileIntake(ctx context.Context, pool *pgxpool.Pool, notify func()) (int, error) {
-	pids, err := dbq.New(pool).ListIntakeReconcileProjects(ctx)
+	pids, err := dbq.New(pool).ListIntakeReconcileProjects(ctx, reconcileProjectsPerCall)
 	if err != nil {
 		return 0, fmt.Errorf("archive: list intake reconcile projects: %w", err)
 	}

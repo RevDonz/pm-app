@@ -3,6 +3,7 @@ package intake_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
@@ -1197,4 +1198,69 @@ func TestCancelledEmailThrottledPerRecipient(t *testing.T) {
 	e.Exec(`UPDATE email_outbox SET created_at = now() - interval '25 hours' WHERE to_email='sari@kantor.id'`)
 	mustVersion(t, e.post(d.ID, "decline", `{}`, "cm-dec-late"))
 	assert.Equal(t, 6, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='cancelled' AND to_email='sari@kantor.id'`))
+}
+
+// AppSec L2 round 2: "+tag" addresses reach one inbox, so they share its
+// cap: user+1@d, USER+2@d and user@d count together.
+func TestCancelledEmailThrottleFoldsPlusTag(t *testing.T) {
+	e := newEnv(t, "BIL")
+	for i := range 6 {
+		d := e.intakeItemWith("Minta "+strconv.Itoa(i), fmt.Sprintf("Sari+%d@Kantor.id", i))
+		mustVersion(t, e.post(d.ID, "decline", `{}`, "cm-dec-"+strconv.Itoa(i)))
+	}
+	assert.Equal(t, 5, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='cancelled'`))
+	d := e.intakeItemWith("Polos", "sari@kantor.id")
+	mustVersion(t, e.post(d.ID, "decline", `{}`, "cm-dec-plain"))
+	assert.Equal(t, 5, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='cancelled'`))
+}
+
+// AppSec L2 round 2: one member triggers at most 20 throttled requester
+// emails ("cancelled" and "developer_reply" together) in 24 hours, whatever
+// the recipients; another member is not affected. The actions succeed.
+func TestRequesterMailCappedPerActor(t *testing.T) {
+	e := newEnv(t, "BIL")
+	for i := range 21 {
+		d := e.intakeItemWith("Minta "+strconv.Itoa(i), fmt.Sprintf("pemohon%d@kantor.id", i))
+		mustVersion(t, e.post(d.ID, "decline", `{}`, "cm-dec-"+strconv.Itoa(i)))
+	}
+	assert.Equal(t, 20, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='cancelled'`))
+	assert.Equal(t, 20, e.Count(`SELECT count(*) FROM email_outbox WHERE actor_user_id IS NOT NULL`))
+
+	// A developer reply by the same member is skipped too; the comment is saved.
+	it := e.CreateIn(e.P, `{"title":"Balasan","requester_email":"lain@kantor.id"}`)
+	rec := e.Do("POST", "/api/items/"+it.ID.String()+"/comments", replyBody("Sudah kami cek"), e.C)
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	assert.Zero(t, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='developer_reply'`))
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM comments WHERE item_id=$1 AND to_requester`, it.ID))
+
+	e.User("m@x.test", "Mira", "member")
+	mc := e.Login("m@x.test")
+	rec = e.Do("POST", "/api/items/"+it.ID.String()+"/comments", replyBody("Dari Mira"), mc)
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='developer_reply'`))
+}
+
+// AppSec L2 round 2: developer replies (free text to the requester) have the
+// per-inbox cap too: the sixth reply in 24 hours is saved, its email skipped.
+func TestDeveloperReplyThrottledPerRecipient(t *testing.T) {
+	e := newEnv(t, "BIL")
+	it := e.CreateIn(e.P, `{"title":"Balasan","requester_email":"sari@kantor.id"}`)
+	other := e.CreateIn(e.P, `{"title":"Lain","requester_email":"Sari+2@kantor.id"}`)
+	for i := range 6 {
+		id := it.ID
+		if i == 5 {
+			id = other.ID // the same inbox through another item
+		}
+		rec := e.Do("POST", "/api/items/"+id.String()+"/comments", replyBody("Balasan "+strconv.Itoa(i)), e.C)
+		require.Equal(t, 201, rec.Code, rec.Body.String())
+	}
+	assert.Equal(t, 5, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='developer_reply'`))
+	assert.Equal(t, 6, e.Count(`SELECT count(*) FROM comments WHERE to_requester`))
+	// Cancelled emails have their own count per inbox.
+	assert.Equal(t, 200, e.Move(it.ID, e.Status("cancelled"), nil).Code)
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='cancelled'`))
+}
+
+func replyBody(text string) string {
+	return fmt.Sprintf(`{"body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":%q}]}]},"to_requester":true}`, text)
 }

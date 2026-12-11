@@ -92,16 +92,19 @@ LIMIT sqlc.arg(lim);
 --     started/review counts only when its latest status-history row is not
 --     a reassign; one in awaiting_confirmation/done/cancelled always counts;
 --   - declined outside cancelled (Fase 2 never moves one there).
--- Read without a lock; ReconcileIntake re-reads under the project lock.
+-- Only live intake requests are read (work_items_intake_live_idx), at most
+-- lim projects per call. Read without a lock; ReconcileIntake re-reads under
+-- the project lock.
 SELECT DISTINCT w.project_id::uuid AS project_id
 FROM work_items w JOIN statuses s ON s.id = w.status_id
-WHERE w.deleted_at IS NULL
+WHERE w.deleted_at IS NULL AND w.intake_state IN ('pending', 'snoozed', 'declined')
   AND ((w.intake_state IN ('pending', 'snoozed') AND s.category NOT IN ('backlog', 'unstarted')
         AND (s.category NOT IN ('started', 'review')
              OR (SELECT h.source FROM item_status_history h WHERE h.item_id = w.id
                  ORDER BY h.at DESC, h.id DESC LIMIT 1) IS DISTINCT FROM 'reassign'))
        OR (w.intake_state = 'declined' AND s.category <> 'cancelled'))
-ORDER BY 1;
+ORDER BY 1
+LIMIT sqlc.arg(lim);
 
 -- name: LockIntakeReconcileCandidates :many
 -- At most lim of one project's stranded intake requests (the predicate of
@@ -114,6 +117,7 @@ SELECT w.id, w.project_id, w.number, w.type, w.title, (w.description_text <> '')
        w.start_date, w.estimate_points, w.parent_id, w.cycle_id
 FROM work_items w JOIN statuses s ON s.id = w.status_id
 WHERE w.project_id = sqlc.arg(project_id) AND w.deleted_at IS NULL
+  AND w.intake_state IN ('pending', 'snoozed', 'declined')
   AND ((w.intake_state IN ('pending', 'snoozed') AND s.category NOT IN ('backlog', 'unstarted')
         AND (s.category NOT IN ('started', 'review')
              OR (SELECT h.source FROM item_status_history h WHERE h.item_id = w.id

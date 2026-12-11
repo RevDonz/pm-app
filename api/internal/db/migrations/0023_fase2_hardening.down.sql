@@ -1,4 +1,8 @@
-DROP INDEX IF EXISTS email_outbox_cancelled_to_idx;
+DROP INDEX IF EXISTS work_items_deleted_idx;
+DROP INDEX IF EXISTS work_items_intake_live_idx;
+DROP INDEX IF EXISTS email_outbox_actor_idx;
+DROP INDEX IF EXISTS email_outbox_requester_key_idx;
+ALTER TABLE email_outbox DROP COLUMN IF EXISTS actor_user_id;
 DROP INDEX IF EXISTS deleted_attachments_uploader_idx;
 ALTER TABLE deleted_attachments
     DROP COLUMN IF EXISTS uploaded_at,

@@ -2,18 +2,12 @@ package workflow
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
-	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
@@ -81,77 +75,57 @@ func (s *Service) SendAwaitingEmail(ctx context.Context, tx pgx.Tx, item items.D
 
 // SendDeveloperReply mints a new link and queues the developer_reply email for
 // a comment marked "kirim ke pemohon". It works before any confirmation round.
+// It goes through the requester-mail throttle (mailthrottle.go, the comment's
+// author as the actor): when a cap is reached nothing is minted or queued
+// (the comment itself is saved) and the skip is logged.
 func (s *Service) SendDeveloperReply(ctx context.Context, tx pgx.Tx, item items.DTO, commentID uuid.UUID) error {
 	if !item.Requester.HasEmail() {
 		return errNoRequester
 	}
 	q := dbq.New(tx)
-	text, err := q.GetCommentReplyText(ctx, dbq.GetCommentReplyTextParams{ID: commentID, ItemID: item.ID})
+	c, err := q.GetCommentReplyText(ctx, dbq.GetCommentReplyTextParams{ID: commentID, ItemID: item.ID})
 	if err != nil {
 		return fmt.Errorf("workflow: load comment: %w", err)
+	}
+	if ok, err := allowRequesterMail(ctx, q, kindDeveloperReply, item, c.AuthorUserID); err != nil || !ok {
+		return err
 	}
 	link, err := s.mintLink(ctx, q, item)
 	if err != nil {
 		return err
 	}
 	return mail.Enqueue(ctx, tx, s.renderer, mail.Message{
-		Kind:      "developer_reply",
-		To:        item.Requester.Email,
-		DedupeKey: "comment:" + commentID.String(),
-		ItemID:    &item.ID,
+		Kind:        kindDeveloperReply,
+		To:          item.Requester.Email,
+		DedupeKey:   "comment:" + commentID.String(),
+		ItemID:      &item.ID,
+		ActorUserID: c.AuthorUserID,
 		Data: mail.DeveloperReplyData{
-			Key: item.Key, Title: item.Title, RequesterName: item.Requester.Name, ReplyText: text, Link: link,
+			Key: item.Key, Title: item.Title, RequesterName: item.Requester.Name, ReplyText: c.BodyText, Link: link,
 		},
 	})
 }
 
-// The per-recipient throttle of the requester "cancelled" email (AppSec L2):
-// a member could otherwise loop decline → reopen (or cancel → reopen) and
-// mail any address from the office's domain with a title of their choosing.
-const (
-	// MaxCancelledPerRecipient "cancelled" emails reach one address (any
-	// item, any project, case ignored) in any CancelledThrottleWindow;
-	// beyond it the action still succeeds and the email is skipped.
-	MaxCancelledPerRecipient = 5
-	CancelledThrottleWindow  = 24 * time.Hour
-	// lockRequesterMail is the int4 class of the per-recipient advisory lock
-	// (registered in api/internal/jobs/prune.go).
-	lockRequesterMail int32 = 0x706d_0013
-)
-
-// SendCancelled queues the cancelled email. It carries no link. item must be
-// loaded after the move so its version makes the dedupe key unique. When the
-// address already got MaxCancelledPerRecipient of them in the last
-// CancelledThrottleWindow, nothing is queued and the skip is logged (the item
-// key and a hash of the address, no address). The check and the insert run
-// under a per-recipient advisory lock, taken after the project and item
-// locks and by nothing else, so concurrent cancels cannot both pass.
-func (s *Service) SendCancelled(ctx context.Context, tx pgx.Tx, item items.DTO) error {
+// SendCancelled queues the cancelled email for a cancel by actor (nil: the
+// system). It carries no link. item must be loaded after the move so its
+// version makes the dedupe key unique. It goes through the requester-mail
+// throttle (mailthrottle.go): when a cap is reached nothing is queued (the
+// move itself succeeds) and the skip is logged.
+func (s *Service) SendCancelled(ctx context.Context, tx pgx.Tx, item items.DTO, actor *uuid.UUID) error {
 	if !item.Requester.HasEmail() {
 		return errNoRequester
 	}
 	q := dbq.New(tx)
-	to := item.Requester.Email
-	if err := q.LockRequesterMail(ctx, dbq.LockRequesterMailParams{Class: lockRequesterMail, ToEmail: to}); err != nil {
-		return fmt.Errorf("workflow: lock requester mail: %w", err)
-	}
-	n, err := q.CountRecentCancelledEmailsTo(ctx, dbq.CountRecentCancelledEmailsToParams{
-		ToEmail: to, Since: pgtype.Timestamptz{Time: time.Now().Add(-CancelledThrottleWindow), Valid: true},
-	})
-	if err != nil {
-		return fmt.Errorf("workflow: count cancelled emails: %w", err)
-	}
-	if n >= MaxCancelledPerRecipient {
-		slog.Warn("workflow: requester cancelled email skipped (per-recipient limit)",
-			"item", item.Key, "recipient_hash", recipientHash(to), "limit", MaxCancelledPerRecipient)
-		return nil
+	if ok, err := allowRequesterMail(ctx, q, kindCancelled, item, actor); err != nil || !ok {
+		return err
 	}
 	return mail.Enqueue(ctx, tx, s.renderer, mail.Message{
-		Kind:      "cancelled",
-		To:        item.Requester.Email,
-		DedupeKey: fmt.Sprintf("cancelled:%s:%d", item.ID, item.Version),
-		ItemID:    &item.ID,
-		Data:      mail.CancelledData{Key: item.Key, Title: item.Title, RequesterName: item.Requester.Name},
+		Kind:        kindCancelled,
+		To:          item.Requester.Email,
+		DedupeKey:   fmt.Sprintf("cancelled:%s:%d", item.ID, item.Version),
+		ItemID:      &item.ID,
+		ActorUserID: actor,
+		Data:        mail.CancelledData{Key: item.Key, Title: item.Title, RequesterName: item.Requester.Name},
 	})
 }
 
@@ -225,11 +199,4 @@ func bumpLoadEmit(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, actor *uuid.
 		return items.DTO{}, err
 	}
 	return item, nil
-}
-
-// recipientHash identifies an address in logs without revealing it: the
-// first 12 hex characters of the SHA-256 of its lower-cased form.
-func recipientHash(email string) string {
-	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(email))))
-	return hex.EncodeToString(sum[:])[:12]
 }

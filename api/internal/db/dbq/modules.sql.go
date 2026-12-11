@@ -26,15 +26,28 @@ func (q *Queries) CountProjectModules(ctx context.Context, projectID uuid.UUID) 
 }
 
 const deleteDeletedItemsModuleMemberships = `-- name: DeleteDeletedItemsModuleMemberships :execrows
-DELETE FROM work_item_modules
-WHERE item_id IN (SELECT id FROM work_items WHERE deleted_at IS NOT NULL)
+WITH victim AS (
+    SELECT wm.item_id, wm.module_id
+    FROM work_items w
+    JOIN work_item_modules wm ON wm.item_id = w.id
+    WHERE w.deleted_at IS NOT NULL
+    ORDER BY wm.item_id, wm.module_id
+    LIMIT $1::int
+    FOR UPDATE OF wm SKIP LOCKED
+)
+DELETE FROM work_item_modules wm USING victim v
+WHERE wm.item_id = v.item_id AND wm.module_id = v.module_id
 `
 
-// The roll-forward safety net (final review M7): memberships left on
-// soft-deleted items by a deleter that did not remove them (the Fase 1.1
-// api, or a Fase 2 api before DeleteModuleMembershipsForItem).
-func (q *Queries) DeleteDeletedItemsModuleMemberships(ctx context.Context) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteDeletedItemsModuleMemberships)
+// The roll-forward safety net (final review M7): at most sqlc.arg(batch)
+// memberships left on soft-deleted items by a deleter that did not remove
+// them (the Fase 1.1 api, or a Fase 2 api before
+// DeleteModuleMembershipsForItem). Starts from the deleted items
+// (work_items_deleted_idx); rows are taken in (item_id, module_id) order and
+// rows another transaction holds (a module delete) are skipped, so the sweep
+// never waits on a lock and cannot deadlock with it.
+func (q *Queries) DeleteDeletedItemsModuleMemberships(ctx context.Context, batch int32) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteDeletedItemsModuleMemberships, batch)
 	if err != nil {
 		return 0, err
 	}

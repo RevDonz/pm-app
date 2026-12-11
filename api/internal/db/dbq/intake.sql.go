@@ -179,13 +179,14 @@ func (q *Queries) ListDueSnoozedIntake(ctx context.Context, arg ListDueSnoozedIn
 const listIntakeReconcileProjects = `-- name: ListIntakeReconcileProjects :many
 SELECT DISTINCT w.project_id::uuid AS project_id
 FROM work_items w JOIN statuses s ON s.id = w.status_id
-WHERE w.deleted_at IS NULL
+WHERE w.deleted_at IS NULL AND w.intake_state IN ('pending', 'snoozed', 'declined')
   AND ((w.intake_state IN ('pending', 'snoozed') AND s.category NOT IN ('backlog', 'unstarted')
         AND (s.category NOT IN ('started', 'review')
              OR (SELECT h.source FROM item_status_history h WHERE h.item_id = w.id
                  ORDER BY h.at DESC, h.id DESC LIMIT 1) IS DISTINCT FROM 'reassign'))
        OR (w.intake_state = 'declined' AND s.category <> 'cancelled'))
 ORDER BY 1
+LIMIT $1
 `
 
 // Projects with a live intake request that a rolled-back Fase 1.1 api (which
@@ -198,9 +199,11 @@ ORDER BY 1
 //     a reassign; one in awaiting_confirmation/done/cancelled always counts;
 //   - declined outside cancelled (Fase 2 never moves one there).
 //
-// Read without a lock; ReconcileIntake re-reads under the project lock.
-func (q *Queries) ListIntakeReconcileProjects(ctx context.Context) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listIntakeReconcileProjects)
+// Only live intake requests are read (work_items_intake_live_idx), at most
+// lim projects per call. Read without a lock; ReconcileIntake re-reads under
+// the project lock.
+func (q *Queries) ListIntakeReconcileProjects(ctx context.Context, lim int32) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listIntakeReconcileProjects, lim)
 	if err != nil {
 		return nil, err
 	}
@@ -330,6 +333,7 @@ SELECT w.id, w.project_id, w.number, w.type, w.title, (w.description_text <> '')
        w.start_date, w.estimate_points, w.parent_id, w.cycle_id
 FROM work_items w JOIN statuses s ON s.id = w.status_id
 WHERE w.project_id = $1 AND w.deleted_at IS NULL
+  AND w.intake_state IN ('pending', 'snoozed', 'declined')
   AND ((w.intake_state IN ('pending', 'snoozed') AND s.category NOT IN ('backlog', 'unstarted')
         AND (s.category NOT IN ('started', 'review')
              OR (SELECT h.source FROM item_status_history h WHERE h.item_id = w.id

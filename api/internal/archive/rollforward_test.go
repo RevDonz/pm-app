@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"pmapp/internal/archive"
+	"pmapp/internal/db/dbq"
 	"pmapp/internal/events"
 	"pmapp/internal/items"
 )
@@ -158,4 +160,40 @@ func TestModuleMembershipsOfDeletedItems(t *testing.T) {
 	assert.EqualValues(t, 1, res.Memberships)
 	assert.Zero(t, e.Count(`SELECT count(*) FROM work_item_modules WHERE item_id=$1`, b.ID))
 	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM work_item_modules WHERE item_id=$1`, c.ID), "a live item keeps its module")
+}
+
+// Final review round 2: the membership sweep is bounded per statement and
+// never waits on a row lock. A membership a module delete holds (here: a
+// transaction holding the row) is skipped, not waited on, so the sweep and
+// DELETE module cannot deadlock; the rest goes in batches.
+func TestModuleMembershipSweepBoundedAndSkipsLocked(t *testing.T) {
+	e := newEnv(t, "BIL")
+	ctx := context.Background()
+	gone := e.Create("Dihapus 1.1")
+	e.Exec(`INSERT INTO modules (id, project_id, name, created_by)
+		SELECT gen_random_uuid(), $1, 'M' || g, (SELECT created_by FROM projects WHERE id = $1) FROM generate_series(1, 25) g`, e.P.ID)
+	e.Exec(`INSERT INTO work_item_modules (item_id, module_id) SELECT $1, id FROM modules WHERE project_id = $2`, gone.ID, e.P.ID)
+	e.Exec(`UPDATE work_items SET deleted_at = now() WHERE id = $1`, gone.ID)
+
+	n, err := dbq.New(e.Pool).DeleteDeletedItemsModuleMemberships(ctx, 10)
+	require.NoError(t, err)
+	assert.EqualValues(t, 10, n, "one statement takes at most its batch")
+
+	holder, err := e.Pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = holder.Rollback(ctx) }()
+	var held uuid.UUID
+	require.NoError(t, holder.QueryRow(ctx, `SELECT module_id FROM work_item_modules WHERE item_id = $1
+		ORDER BY module_id LIMIT 1 FOR UPDATE`, gone.ID).Scan(&held))
+
+	quick, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	res, err := archive.RollForward(quick, e.Pool, nil)
+	require.NoError(t, err, "the sweep must not wait on the held row")
+	assert.EqualValues(t, 14, res.Memberships)
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM work_item_modules WHERE item_id = $1`, gone.ID))
+	require.NoError(t, holder.Rollback(ctx))
+	res, err = archive.RollForward(ctx, e.Pool, nil)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, res.Memberships)
 }
