@@ -94,6 +94,9 @@ function ModuleScreen() {
   );
   const hrefFor = useCallback((it: Item) => `?item=${encodeURIComponent(it.key)}`, []);
   const openItem = useCallback((it: Item) => setItem(it.key, true), [setItem]);
+  // Always the second child of the page's fragment: when the module is deleted elsewhere the notice takes the
+  // first child's place, and the open panel (a comment being typed) stays mounted instead of vanishing unasked.
+  const panel = itemKey && <ItemPanel itemKey={itemKey} project={state} onClose={() => setItem(null, false)} onOpenKey={(k) => setItem(k, false)} hrefFor={hrefFor} onOpen={openItem} />;
 
   if (state.status === "forbidden") {
     return (
@@ -117,12 +120,15 @@ function ModuleScreen() {
   if (gone) return null;
   if (!mod || !target) {
     return (
-      <CycleNotice title="Modul tidak ditemukan">
-        <p className="text-base text-muted">Modul ini mungkin sudah dihapus.</p>
-        <Link href={listHref} className="font-semibold text-accent-text hover:underline">
-          Kembali ke Modul
-        </Link>
-      </CycleNotice>
+      <>
+        <CycleNotice title="Modul tidak ditemukan.">
+          <p className="text-base text-muted">Modul ini mungkin sudah dihapus.</p>
+          <Link href={listHref} className="font-semibold text-accent-text hover:underline">
+            Kembali ke Modul
+          </Link>
+        </CycleNotice>
+        {panel}
+      </>
     );
   }
 
@@ -130,128 +136,130 @@ function ModuleScreen() {
   const dates = [mod.start_date && startText(mod.start_date, today), mod.target_date && targetText(mod.target_date, today)].filter(Boolean).join(" · ");
 
   return (
-    <div className={cn("flex flex-col gap-5", state.resyncing && "opacity-60")} aria-busy={state.resyncing || undefined}>
-      <header className="flex flex-col gap-2">
-        <Link href={listHref} className="-ml-1 inline-flex min-h-11 w-fit items-center gap-1 rounded-control pr-2 text-sm font-semibold text-muted hover:text-text md:min-h-8">
-          <ChevronLeft aria-hidden className="size-4" />
-          Modul
-        </Link>
-        <div className="flex items-start gap-2">
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <h2 className="min-w-0 break-words text-2xl font-bold">{mod.name}</h2>
-            {(dates || lead) && (
-              <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted">
-                {dates && <span>{dates}</span>}
-                {lead && (
-                  <span className="inline-flex items-center gap-1.5">
-                    <Avatar name={lead.name} color={lead.avatar_color} size="sm" />
-                    <span>
-                      Penanggung jawab: <span className="font-semibold text-text">{lead.name}</span>
+    <>
+      <div className={cn("flex flex-col gap-5", state.resyncing && "opacity-60")} aria-busy={state.resyncing || undefined}>
+        <header className="flex flex-col gap-2">
+          <Link href={listHref} className="-ml-1 inline-flex min-h-11 w-fit items-center gap-1 rounded-control pr-2 text-sm font-semibold text-muted hover:text-text md:min-h-8">
+            <ChevronLeft aria-hidden className="size-4" />
+            Modul
+          </Link>
+          <div className="flex items-start gap-2">
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <h2 className="min-w-0 break-words text-2xl font-bold">{mod.name}</h2>
+              {(dates || lead) && (
+                <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted">
+                  {dates && <span>{dates}</span>}
+                  {lead && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Avatar name={lead.name} color={lead.avatar_color} size="sm" />
+                      <span>
+                        Penanggung jawab: <span className="font-semibold text-text">{lead.name}</span>
+                      </span>
                     </span>
-                  </span>
-                )}
-              </p>
+                  )}
+                </p>
+              )}
+              {mod.description && <p className="max-w-3xl whitespace-pre-line break-words text-base text-text">{mod.description}</p>}
+            </div>
+            {writable && (
+              <Menu.Root modal={false}>
+                <Menu.Trigger
+                  aria-label={`Aksi lain untuk ${mod.name}`}
+                  className="inline-flex size-11 shrink-0 items-center justify-center rounded-control text-muted transition-colors duration-150 ease-out hover:bg-bg hover:text-text md:size-9"
+                >
+                  <MoreHorizontal aria-hidden className="size-4" />
+                </Menu.Trigger>
+                <Menu.Portal>
+                  <Menu.Content align="end" sideOffset={4} className="z-[60] min-w-44 rounded-card border border-border bg-surface p-1 shadow-card">
+                    <Menu.Item onSelect={() => setEditing(true)} className={`${menuItem} text-text data-[highlighted]:bg-bg`}>
+                      <Pencil aria-hidden className="size-4 text-muted" />
+                      Ubah
+                    </Menu.Item>
+                    <Menu.Separator className="my-1 h-px bg-border" />
+                    <Menu.Item onSelect={() => setDeleting(true)} className={`${menuItem} text-danger data-[highlighted]:bg-danger-bg`}>
+                      <Trash2 aria-hidden className="size-4" />
+                      Hapus
+                    </Menu.Item>
+                  </Menu.Content>
+                </Menu.Portal>
+              </Menu.Root>
             )}
-            {mod.description && <p className="max-w-3xl whitespace-pre-line break-words text-base text-text">{mod.description}</p>}
           </div>
-          {writable && (
-            <Menu.Root modal={false}>
-              <Menu.Trigger
-                aria-label={`Aksi lain untuk ${mod.name}`}
-                className="inline-flex size-11 shrink-0 items-center justify-center rounded-control text-muted transition-colors duration-150 ease-out hover:bg-bg hover:text-text md:size-9"
-              >
-                <MoreHorizontal aria-hidden className="size-4" />
-              </Menu.Trigger>
-              <Menu.Portal>
-                <Menu.Content align="end" sideOffset={4} className="z-[60] min-w-44 rounded-card border border-border bg-surface p-1 shadow-card">
-                  <Menu.Item onSelect={() => setEditing(true)} className={`${menuItem} text-text data-[highlighted]:bg-bg`}>
-                    <Pencil aria-hidden className="size-4 text-muted" />
-                    Ubah
-                  </Menu.Item>
-                  <Menu.Separator className="my-1 h-px bg-border" />
-                  <Menu.Item onSelect={() => setDeleting(true)} className={`${menuItem} text-danger data-[highlighted]:bg-danger-bg`}>
-                    <Trash2 aria-hidden className="size-4" />
-                    Hapus
-                  </Menu.Item>
-                </Menu.Content>
-              </Menu.Portal>
-            </Menu.Root>
-          )}
-        </div>
-      </header>
+        </header>
 
-      <section aria-labelledby="module-progress" className="flex flex-col gap-3 rounded-card border border-border bg-surface p-4 shadow-card max-md:-mx-1 max-md:px-3">
-        <h3 id="module-progress" className="text-lg font-semibold">
-          Progres
-        </h3>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <ProgressBar label="Task" share={moduleShare(progress)} text={moduleProgressText(progress)} />
-          <ProgressBar label="Poin" share={pointsShare(progress)} text={pointsProgressText(progress)} />
-        </div>
-        {progress.cancelled > 0 && <p className="text-xs text-muted">Task yang dibatalkan tidak dihitung.</p>}
-      </section>
-
-      <p role="status" className={cn("text-sm font-semibold text-success", !notice && "sr-only")}>
-        {notice ?? ""}
-      </p>
-
-      <section aria-labelledby="module-tasks" className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 id="module-tasks" className="text-lg font-semibold">
-            Task <span className="font-normal text-muted tabular-nums">· {inModule.size}</span>
+        <section aria-labelledby="module-progress" className="flex flex-col gap-3 rounded-card border border-border bg-surface p-4 shadow-card max-md:-mx-1 max-md:px-3">
+          <h3 id="module-progress" className="text-lg font-semibold">
+            Progres
           </h3>
-          {writable && (
-            <Button variant="secondary" onClick={() => setAdding(true)}>
-              <Plus aria-hidden className="size-4" />
-              Tambah task
-            </Button>
-          )}
-        </div>
-        <ListView
-          project={project}
-          sync={sync}
-          resyncing={state.resyncing}
-          statuses={state.statuses}
-          items={inModule}
-          members={state.members}
-          hrefFor={hrefFor}
-          onOpen={openItem}
-          onQuickAdd={quickAdd}
-          quickAddDisabled={state.resyncing}
-          readOnly={archived}
-          dropInterceptor={workflow.interceptor}
-          sort={sort}
-          onSortChange={setSort}
-          filtered
-          noMatches={<p className="rounded-card border border-dashed border-border px-4 py-6 text-center text-base text-muted">Belum ada task di modul ini.</p>}
-          meta={meta}
-          module={{ id: mod.id, name: mod.name }}
-          modules={state.modules}
-        />
-      </section>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <ProgressBar label="Task" share={moduleShare(progress)} text={moduleProgressText(progress)} />
+            <ProgressBar label="Poin" share={pointsShare(progress)} text={pointsProgressText(progress)} />
+          </div>
+          {progress.cancelled > 0 && <p className="text-xs text-muted">Task yang dibatalkan tidak dihitung.</p>}
+        </section>
 
-      {workflow.dialogs}
-      {itemKey && <ItemPanel itemKey={itemKey} project={state} onClose={() => setItem(null, false)} onOpenKey={(k) => setItem(k, false)} hrefFor={hrefFor} onOpen={openItem} />}
-      <ModuleDialog open={editing} onOpenChange={setEditing} projectId={project.id} members={state.members} module={mod} />
-      <DeleteModuleDialog
-        open={deleting}
-        onOpenChange={setDeleting}
-        module={mod}
-        onDeleted={() => {
-          setGone(true);
-          router.replace(listHref);
-        }}
-      />
-      <TaskPickerDialog
-        open={adding}
-        onOpenChange={setAdding}
-        target={target}
-        items={state.items}
-        statuses={state.statuses}
-        sync={sync}
-        onAdded={(n) => setNotice(`${n} task ditambahkan ke ${mod.name}.`)}
-      />
-    </div>
+        <p role="status" className={cn("text-sm font-semibold text-success", !notice && "sr-only")}>
+          {notice ?? ""}
+        </p>
+
+        <section aria-labelledby="module-tasks" className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 id="module-tasks" className="text-lg font-semibold">
+              Task <span className="font-normal text-muted tabular-nums">· {inModule.size}</span>
+            </h3>
+            {writable && (
+              <Button variant="secondary" onClick={() => setAdding(true)}>
+                <Plus aria-hidden className="size-4" />
+                Tambah task
+              </Button>
+            )}
+          </div>
+          <ListView
+            project={project}
+            sync={sync}
+            resyncing={state.resyncing}
+            statuses={state.statuses}
+            items={inModule}
+            members={state.members}
+            hrefFor={hrefFor}
+            onOpen={openItem}
+            onQuickAdd={quickAdd}
+            quickAddDisabled={state.resyncing}
+            readOnly={archived}
+            dropInterceptor={workflow.interceptor}
+            sort={sort}
+            onSortChange={setSort}
+            filtered
+            noMatches={<p className="rounded-card border border-dashed border-border px-4 py-6 text-center text-base text-muted">Belum ada task di modul ini.</p>}
+            meta={meta}
+            module={{ id: mod.id, name: mod.name }}
+            modules={state.modules}
+          />
+        </section>
+
+        {workflow.dialogs}
+        <ModuleDialog open={editing} onOpenChange={setEditing} projectId={project.id} members={state.members} module={mod} />
+        <DeleteModuleDialog
+          open={deleting}
+          onOpenChange={setDeleting}
+          module={mod}
+          onDeleted={() => {
+            setGone(true);
+            router.replace(listHref);
+          }}
+        />
+        <TaskPickerDialog
+          open={adding}
+          onOpenChange={setAdding}
+          target={target}
+          items={state.items}
+          statuses={state.statuses}
+          sync={sync}
+          onAdded={(n) => setNotice(`${n} task ditambahkan ke ${mod.name}.`)}
+        />
+      </div>
+      {panel}
+    </>
   );
 }
 

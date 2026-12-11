@@ -102,6 +102,9 @@ function CycleScreen() {
   );
   const hrefFor = useCallback((it: Item) => `?item=${encodeURIComponent(it.key)}`, []);
   const openItem = useCallback((it: Item) => setItem(it.key, true), [setItem]);
+  // Always the second child of the page's fragment: when the cycle is deleted elsewhere the notice takes the
+  // first child's place, and the open panel (a comment being typed) stays mounted instead of vanishing unasked.
+  const panel = itemKey && <ItemPanel itemKey={itemKey} project={state} onClose={() => setItem(null, false)} onOpenKey={(k) => setItem(k, false)} hrefFor={hrefFor} onOpen={openItem} />;
 
   if (state.status === "forbidden") {
     return (
@@ -125,134 +128,139 @@ function CycleScreen() {
   if (gone) return null;
   if (!cycle || !cs) {
     return (
-      <CycleNotice title="Siklus tidak ditemukan">
-        <p className="text-base text-muted">Siklus ini mungkin sudah dihapus.</p>
-        <Link href={listHref} className="font-semibold text-accent-text hover:underline">
-          Kembali ke Siklus
-        </Link>
-      </CycleNotice>
+      <>
+        <CycleNotice title="Siklus tidak ditemukan.">
+          <p className="text-base text-muted">Siklus ini mungkin sudah dihapus.</p>
+          <Link href={listHref} className="font-semibold text-accent-text hover:underline">
+            Kembali ke Siklus
+          </Link>
+        </CycleNotice>
+        {panel}
+      </>
     );
   }
 
   const writable = !archived;
   return (
-    <div className={cn("flex flex-col gap-5", state.resyncing && "opacity-60")} aria-busy={state.resyncing || undefined}>
-      <header className="flex flex-col gap-2">
-        <Link href={listHref} className="-ml-1 inline-flex min-h-11 w-fit items-center gap-1 rounded-control pr-2 text-sm font-semibold text-muted hover:text-text md:min-h-8">
-          <ChevronLeft aria-hidden className="size-4" />
-          Siklus
-        </Link>
-        <div className="flex items-start gap-2">
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <h2 className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xl font-bold">
-              <span className="min-w-0 break-words">{cycle.name}</span>
-              <Chip tone={cs === "current" ? "accent" : "neutral"} className="text-xs">
-                {STATE_LABEL[cs]}
-              </Chip>
-            </h2>
-            <p className="text-sm text-muted">{cycleRangeText(cycle, today)}</p>
-            {cycle.goal && <p className="max-w-3xl whitespace-pre-line break-words text-base text-text">{cycle.goal}</p>}
+    <>
+      <div className={cn("flex flex-col gap-5", state.resyncing && "opacity-60")} aria-busy={state.resyncing || undefined}>
+        <header className="flex flex-col gap-2">
+          <Link href={listHref} className="-ml-1 inline-flex min-h-11 w-fit items-center gap-1 rounded-control pr-2 text-sm font-semibold text-muted hover:text-text md:min-h-8">
+            <ChevronLeft aria-hidden className="size-4" />
+            Siklus
+          </Link>
+          <div className="flex items-start gap-2">
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <h2 className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xl font-bold">
+                <span className="min-w-0 break-words">{cycle.name}</span>
+                <Chip tone={cs === "current" ? "accent" : "neutral"} className="text-xs">
+                  {STATE_LABEL[cs]}
+                </Chip>
+              </h2>
+              <p className="text-sm text-muted">{cycleRangeText(cycle, today)}</p>
+              {cycle.goal && <p className="max-w-3xl whitespace-pre-line break-words text-base text-text">{cycle.goal}</p>}
+            </div>
+            {writable && (
+              <Menu.Root modal={false}>
+                <Menu.Trigger
+                  aria-label={`Aksi lain untuk ${cycle.name}`}
+                  className="inline-flex size-11 shrink-0 items-center justify-center rounded-control text-muted transition-colors duration-150 ease-out hover:bg-bg hover:text-text md:size-9"
+                >
+                  <MoreHorizontal aria-hidden className="size-4" />
+                </Menu.Trigger>
+                <Menu.Portal>
+                  <Menu.Content align="end" sideOffset={4} className="z-[60] min-w-44 rounded-card border border-border bg-surface p-1 shadow-card">
+                    <Menu.Item onSelect={() => setEditing(true)} className={`${menuItem} text-text data-[highlighted]:bg-bg`}>
+                      <Pencil aria-hidden className="size-4 text-muted" />
+                      Ubah
+                    </Menu.Item>
+                    <Menu.Separator className="my-1 h-px bg-border" />
+                    <Menu.Item onSelect={() => setDeleting(true)} className={`${menuItem} text-danger data-[highlighted]:bg-danger-bg`}>
+                      <Trash2 aria-hidden className="size-4" />
+                      Hapus
+                    </Menu.Item>
+                  </Menu.Content>
+                </Menu.Portal>
+              </Menu.Root>
+            )}
           </div>
-          {writable && (
-            <Menu.Root modal={false}>
-              <Menu.Trigger
-                aria-label={`Aksi lain untuk ${cycle.name}`}
-                className="inline-flex size-11 shrink-0 items-center justify-center rounded-control text-muted transition-colors duration-150 ease-out hover:bg-bg hover:text-text md:size-9"
-              >
-                <MoreHorizontal aria-hidden className="size-4" />
-              </Menu.Trigger>
-              <Menu.Portal>
-                <Menu.Content align="end" sideOffset={4} className="z-[60] min-w-44 rounded-card border border-border bg-surface p-1 shadow-card">
-                  <Menu.Item onSelect={() => setEditing(true)} className={`${menuItem} text-text data-[highlighted]:bg-bg`}>
-                    <Pencil aria-hidden className="size-4 text-muted" />
-                    Ubah
-                  </Menu.Item>
-                  <Menu.Separator className="my-1 h-px bg-border" />
-                  <Menu.Item onSelect={() => setDeleting(true)} className={`${menuItem} text-danger data-[highlighted]:bg-danger-bg`}>
-                    <Trash2 aria-hidden className="size-4" />
-                    Hapus
-                  </Menu.Item>
-                </Menu.Content>
-              </Menu.Portal>
-            </Menu.Root>
-          )}
-        </div>
-      </header>
+        </header>
 
-      {cs === "ended" && openCount > 0 && (
-        <CarryOverBanner
+        {cs === "ended" && openCount > 0 && (
+          <CarryOverBanner
+            cycle={cycle}
+            openCount={openCount}
+            targets={carryOverTargets(state.cycles.values(), today, cycle.id)}
+            canMove={writable}
+            onMoved={(moved, target) => setNotice(moved > 0 ? `${moved} task dipindahkan ke ${target.name}.` : "Tidak ada task yang belum selesai di siklus ini.")}
+          />
+        )}
+        <p role="status" className={cn("text-sm font-semibold text-success", !notice && "sr-only")}>
+          {notice ?? ""}
+        </p>
+
+        <BurndownSection cycle={cycle} today={today} phone={phone} hasTasks={inCycle.size > 0} />
+
+        <section aria-labelledby="cycle-tasks" className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 id="cycle-tasks" className="text-lg font-semibold">
+              Task <span className="font-normal text-muted tabular-nums">· {inCycle.size}</span>
+            </h3>
+            {writable && cs !== "ended" && (
+              <Button variant="secondary" onClick={() => setAdding(true)}>
+                <Plus aria-hidden className="size-4" />
+                Tambah task
+              </Button>
+            )}
+          </div>
+          {cs === "ended" && writable && <p className="text-sm text-muted">Siklus yang sudah berakhir tidak menerima task baru.</p>}
+          <ListView
+            project={project}
+            sync={sync}
+            resyncing={state.resyncing}
+            statuses={state.statuses}
+            items={inCycle}
+            members={state.members}
+            hrefFor={hrefFor}
+            onOpen={openItem}
+            onQuickAdd={quickAdd}
+            quickAddDisabled={state.resyncing}
+            readOnly={archived}
+            dropInterceptor={workflow.interceptor}
+            sort={sort}
+            onSortChange={setSort}
+            filtered
+            noMatches={<p className="rounded-card border border-dashed border-border px-4 py-6 text-center text-base text-muted">Belum ada task di siklus ini.</p>}
+            meta={meta}
+            cycle={{ id: cycle.id, name: cycle.name, open: cs !== "ended" }}
+            modules={state.modules}
+          />
+        </section>
+
+        {workflow.dialogs}
+        <CycleDialog open={editing} onOpenChange={setEditing} projectId={project.id} cycle={cycle} />
+        <DeleteCycleDialog
+          open={deleting}
+          onOpenChange={setDeleting}
           cycle={cycle}
-          openCount={openCount}
-          targets={carryOverTargets(state.cycles.values(), today, cycle.id)}
-          canMove={writable}
-          onMoved={(moved, target) => setNotice(moved > 0 ? `${moved} task dipindahkan ke ${target.name}.` : "Tidak ada task yang belum selesai di siklus ini.")}
+          onDeleted={() => {
+            setGone(true);
+            router.replace(listHref);
+          }}
         />
-      )}
-      <p role="status" className={cn("text-sm font-semibold text-success", !notice && "sr-only")}>
-        {notice ?? ""}
-      </p>
-
-      <BurndownSection cycle={cycle} today={today} phone={phone} hasTasks={inCycle.size > 0} />
-
-      <section aria-labelledby="cycle-tasks" className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h3 id="cycle-tasks" className="text-lg font-semibold">
-            Task <span className="font-normal text-muted tabular-nums">· {inCycle.size}</span>
-          </h3>
-          {writable && cs !== "ended" && (
-            <Button variant="secondary" onClick={() => setAdding(true)}>
-              <Plus aria-hidden className="size-4" />
-              Tambah task
-            </Button>
-          )}
-        </div>
-        {cs === "ended" && writable && <p className="text-sm text-muted">Siklus yang sudah berakhir tidak menerima task baru.</p>}
-        <ListView
-          project={project}
-          sync={sync}
-          resyncing={state.resyncing}
+        <AddTasksDialog
+          open={adding}
+          onOpenChange={setAdding}
+          cycle={cycle}
+          items={state.items}
           statuses={state.statuses}
-          items={inCycle}
-          members={state.members}
-          hrefFor={hrefFor}
-          onOpen={openItem}
-          onQuickAdd={quickAdd}
-          quickAddDisabled={state.resyncing}
-          readOnly={archived}
-          dropInterceptor={workflow.interceptor}
-          sort={sort}
-          onSortChange={setSort}
-          filtered
-          noMatches={<p className="rounded-card border border-dashed border-border px-4 py-6 text-center text-base text-muted">Belum ada task di siklus ini.</p>}
-          meta={meta}
-          cycle={{ id: cycle.id, name: cycle.name, open: cs !== "ended" }}
-          modules={state.modules}
+          cycles={state.cycles}
+          sync={sync}
+          onAdded={(n) => setNotice(`${n} task ditambahkan ke ${cycle.name}.`)}
         />
-      </section>
-
-      {workflow.dialogs}
-      {itemKey && <ItemPanel itemKey={itemKey} project={state} onClose={() => setItem(null, false)} onOpenKey={(k) => setItem(k, false)} hrefFor={hrefFor} onOpen={openItem} />}
-      <CycleDialog open={editing} onOpenChange={setEditing} projectId={project.id} cycle={cycle} />
-      <DeleteCycleDialog
-        open={deleting}
-        onOpenChange={setDeleting}
-        cycle={cycle}
-        onDeleted={() => {
-          setGone(true);
-          router.replace(listHref);
-        }}
-      />
-      <AddTasksDialog
-        open={adding}
-        onOpenChange={setAdding}
-        cycle={cycle}
-        items={state.items}
-        statuses={state.statuses}
-        cycles={state.cycles}
-        sync={sync}
-        onAdded={(n) => setNotice(`${n} task ditambahkan ke ${cycle.name}.`)}
-      />
-    </div>
+      </div>
+      {panel}
+    </>
   );
 }
 
