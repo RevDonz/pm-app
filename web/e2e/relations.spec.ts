@@ -188,22 +188,24 @@ test("an archived task link opens the panel from lookup", async ({ a, project })
   await expect(terkait.first()).toContainText("(arsip)");
   const dupRow = groupRows(a, "Punya duplikat").first();
   await expect(dupRow).toContainText(intake.key);
-  await expect(dupRow).toContainText("(ditolak di Intake)");
+  await expect(dupRow.getByText("Ditolak di Intake", { exact: true })).toBeVisible();
   await expect(dupRow.getByRole("button", { name: "Hapus relasi" })).toHaveAccessibleDescription(`Punya duplikat: ${intake.key} (ditolak di Intake)`);
 
   // The picker finds archived tasks too, labelled "arsip".
   await relSection(a).getByRole("button", { name: "Tambah relasi" }).click();
   await addPopover(a).getByRole("combobox", { name: "Cari task" }).fill("Template struk");
   const option = addPopover(a).locator(`[data-task-option="${arsip2.key}"]`);
-  await expect(option).toContainText("arsip");
+  await expect(option).toContainText("Arsip");
   await option.click();
   await expect(groupRows(a, "Terkait")).toHaveCount(2);
   // The board never gets the archived tasks (lookup results stay out of the store).
   await expect(a.locator(`[data-item-id="${lama.id}"]`)).toHaveCount(0);
 
-  // The archived task's link opens its panel from the lookup cache (resolving the row already filed it under its
-  // key, so no second request); Back returns.
+  // The archived task's link opens its panel through the lookup (the panel always asks afresh, even with the row's
+  // copy in the cache); Back returns.
+  const lookedUp = a.waitForResponse((r) => r.url().includes(`/api/items/lookup?key=${lama.key}`));
   await terkait.filter({ hasText: lama.key }).getByRole("link", { name: "Format laporan lama" }).click();
+  expect((await lookedUp).status()).toBe(200);
   await expect(a).toHaveURL(new RegExp(`item=${lama.key}$`));
   await expect(panel(a).getByRole("textbox", { name: "Judul" })).toHaveValue("Format laporan lama");
   // No new relations from an archived task.
@@ -213,6 +215,15 @@ test("an archived task link opens the panel from lookup", async ({ a, project })
   await expect(a.locator(`[data-item-id="${lama.id}"]`)).toHaveCount(0);
   await a.goBack();
   await expect(panel(a).getByRole("textbox", { name: "Judul" })).toHaveValue("Laporan harian");
+
+  // Archived under the open panel (by another session): it stays open, from a fresh lookup, read-only.
+  await expect(relSection(a).getByRole("button", { name: "Tambah relasi" })).toBeVisible();
+  const again = a.waitForResponse((r) => r.url().includes(`/api/items/lookup?key=${laporan.key}`));
+  await archive(a.request, project, laporan);
+  expect((await again).status()).toBe(200);
+  await expect(panel(a).getByRole("textbox", { name: "Judul" })).toHaveValue("Laporan harian");
+  await expect(relSection(a).getByRole("button", { name: "Tambah relasi" })).toHaveCount(0);
+  await expect(a.locator(`[data-item-id="${laporan.id}"]`)).toHaveCount(0);
 });
 
 test("a key from a private project the user cannot see shows 'Task tidak ditemukan.'", async ({ browser, a, project }) => {
