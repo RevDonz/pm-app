@@ -435,3 +435,24 @@ test("a row of another project shows its project's name where the status would b
   expect(row.textContent).toContain("Ops");
   expect(row.textContent).not.toContain("To Do"); // statusName is only for the project on screen
 });
+
+test("local task search runs once per query, not on every re-render, and can read the items again (M6)", () => {
+  const items = [item(1, "Selaras"), item(2, "Lain")];
+  let passes = 0;
+  const counted: Iterable<Item> & { length?: number } = {
+    *[Symbol.iterator]() {
+      passes++;
+      yield* items;
+    },
+  };
+  fetchMock.mockResolvedValue(jsonResponse({ results: [] }));
+  render({ localItems: counted as never });
+  type("Sel");
+  const after = passes;
+  expect(after).toBeGreaterThan(0);
+  expect(document.body.textContent).toContain("Selaras");
+  // Something unrelated changes (a fresh callback each render, as the host passes): no new pass over the store.
+  render({ localItems: counted as never, onOpenView: () => {} });
+  render({ localItems: counted as never, onOpenView: () => {} });
+  expect(passes).toBe(after);
+});

@@ -44,7 +44,11 @@ export interface CommandPaletteProps {
   dispatch: (a: PaletteAction) => void;
   /** The element focused when the palette opened. */
   opener: RefObject<Element | null>;
-  /** Items of the project on screen: searched locally at once (key or title). */
+  /**
+   * Items of the project on screen: searched locally at once (key or title).
+   * Read again for every query, so never a one-shot iterator; keep its identity
+   * while the store's items are the same (the search runs again when it changes).
+   */
   localItems: Iterable<Item>;
   /** The project on screen, for local rows. */
   currentProject: ProjectRef | null;
@@ -433,6 +437,9 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
   const commandsOnly = level === null && parseQuery(state.query).commandsOnly;
   const [composing, setComposing] = useState(false);
   const server = useServerSearch(text, scope, searching, composing);
+  // The local pass over the whole store: only when the query, the level or the items change.
+  const { localItems, commands, currentProject, levelOptions, onCommand, onOpenProject, onOpenTask, onOpenView, onOption, projects: projectList, recent: recentRows, statusName, views: viewList } = props;
+  const localMatches = useMemo(() => (searching && level === null ? localTaskMatches(localItems, text, SEARCH_LIMIT) : []), [searching, level, localItems, text]);
 
   const groups = useMemo<Group[]>(() => {
     const out: Group[] = [];
@@ -449,28 +456,27 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
       ),
       select: () => {
         if (c.level) dispatch({ type: "push", level: c.level });
-        else choose(commandFocus(c.id), () => props.onCommand(c.id));
+        else choose(commandFocus(c.id), () => onCommand(c.id));
       },
     });
     const taskOpt = (row: TaskRow, prefix: "task" | "recent"): Opt => {
-      const project = row.project ?? props.currentProject;
-      const foreign = !!project && project.id !== props.currentProject?.id;
-      const status = foreign ? null : props.statusName(row.item);
+      const project = row.project ?? currentProject;
+      const foreign = !!project && project.id !== currentProject?.id;
+      const status = foreign ? null : statusName(row.item);
       return {
         id: `${prefix}-${row.item.id}`,
         kind: prefix,
         result: true,
         node: <TaskLine row={row} q={text} project={project} foreign={foreign} status={status} />,
         select: () => {
-          if (project) choose({ kind: "task", key: row.item.key }, () => props.onOpenTask(row.item, project));
+          if (project) choose({ kind: "task", key: row.item.key }, () => onOpenTask(row.item, project));
         },
       };
     };
 
     // A nested level: its choices, filtered by what is typed.
     if (level !== null && level !== "archive") {
-      const opts = props
-        .levelOptions(level)
+      const opts = levelOptions(level)
         .filter((o) => textMatches(o.label, text))
         .map<Opt>((o) => ({
           id: `lvl-${level}-${o.id}`,
@@ -493,7 +499,7 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
               )}
             </>
           ),
-          select: () => choose(level === "theme" ? { kind: "opener" } : { kind: "panel" }, () => props.onOption(level, o.id)),
+          select: () => choose(level === "theme" ? { kind: "opener" } : { kind: "panel" }, () => onOption(level, o.id)),
         }));
       // The breadcrumb already names the level: its group label is for screen readers only.
       out.push({ label: LEVEL_TITLE[level], hiddenLabel: true, opts });
@@ -502,17 +508,16 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
 
     if (level === null && text === "" && !commandsOnly) {
       // No query: the last opened tasks and every command.
-      const recent = (props.recent ?? []).map((r) =>
+      const recent = (recentRows ?? []).map((r) =>
         taskOpt({ item: r.item, project: r.project, match: null, snippet: null }, "recent"),
       );
       if (recent.length > 0) out.push({ label: "Terakhir dibuka", opts: recent });
-      out.push({ label: "Perintah", opts: props.commands.map(cmdOpt) });
+      out.push({ label: "Perintah", opts: commands.map(cmdOpt) });
       return out;
     }
 
     if (searching) {
-      const local = level === null ? localTaskMatches(props.localItems, text, SEARCH_LIMIT) : [];
-      const rows = mergeTaskResults(local, server.results, SEARCH_LIMIT);
+      const rows = mergeTaskResults(localMatches, server.results, SEARCH_LIMIT);
       const opts = rows.map((r) => taskOpt(r, "task"));
       if (server.error) {
         opts.push({
@@ -535,7 +540,7 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
     }
     if (level === null) {
       if (!commandsOnly) {
-        const projects = props.projects
+        const projects = projectList
           .filter((p) => textMatches(`${p.name} ${p.key}`, text))
           .slice(0, 5)
           .map<Opt>((p) => ({
@@ -551,10 +556,10 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
                 <span className="shrink-0 font-mono text-xs text-muted">{p.key}</span>
               </>
             ),
-            select: () => choose({ kind: "none" }, () => props.onOpenProject(p)),
+            select: () => choose({ kind: "none" }, () => onOpenProject(p)),
           }));
         if (projects.length) out.push({ label: "Proyek", opts: projects });
-        const views = props.views
+        const views = viewList
           .filter((v) => textMatches(v.name, text))
           .slice(0, 5)
           .map<Opt>((v) => ({
@@ -567,11 +572,11 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
                 <span className="shrink-0 text-xs text-muted">{v.scope === "personal" ? "Pribadi" : "Bersama"}</span>
               </>
             ),
-            select: () => choose({ kind: "none" }, () => props.onOpenView(v)),
+            select: () => choose({ kind: "none" }, () => onOpenView(v)),
           }));
         if (views.length) out.push({ label: "Tampilan", opts: views });
       }
-      const cmds = props.commands.filter((c) => textMatches(`${c.label} ${c.keywords ?? ""}`, text)).map(cmdOpt);
+      const cmds = commands.filter((c) => textMatches(`${c.label} ${c.keywords ?? ""}`, text)).map(cmdOpt);
       if (cmds.length) out.push({ label: "Perintah", opts: cmds });
     }
     if (level === null && !commandsOnly && text !== "") {
@@ -595,7 +600,30 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
       });
     }
     return out;
-  }, [level, text, commandsOnly, searching, server.results, server.error, server.retry, props, dispatch, choose]);
+  }, [
+    level,
+    text,
+    commandsOnly,
+    searching,
+    localMatches,
+    server.results,
+    server.error,
+    server.retry,
+    commands,
+    currentProject,
+    levelOptions,
+    onCommand,
+    onOpenProject,
+    onOpenTask,
+    onOpenView,
+    onOption,
+    projectList,
+    recentRows,
+    statusName,
+    viewList,
+    dispatch,
+    choose,
+  ]);
 
   const flat = useMemo(() => groups.flatMap((g) => g.opts), [groups]);
   const count = flat.filter((o) => o.result).length;

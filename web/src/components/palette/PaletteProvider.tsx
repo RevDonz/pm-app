@@ -202,7 +202,7 @@ function focusPanelAfterDialogs() {
 interface Scope {
   project: Project;
   taskPage: boolean;
-  localItems: Iterable<Item>;
+  localItems: readonly Item[];
   statusName: (item: Item) => string | null;
   views: SavedView[];
   /** Commands of the open task (empty without one), ahead of the general ones. */
@@ -366,18 +366,21 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
   }, []);
 
   const statuses = st.statuses;
+  // An array, not st.items.values(): read more than once (local search, archive check), and the same array
+  // while the store's items are the same, so the palette's local search runs only when they change.
+  const localItems = useMemo(() => [...st.items.values()], [st.items]);
   const projectArchived = !!(st.project ?? project).archived_at;
   const scope: Scope = {
     project,
     taskPage: props.taskPage,
-    localItems: st.items.values(),
+    localItems,
     statusName: (it) => (it.project_id === project.id ? (statuses.find((s) => s.id === it.status_id)?.name ?? null) : null),
     views,
     commands: (shortcutsHelp) =>
       buildCommands({
         projectKey: project.key,
         fase2: st.fase2,
-        task: item ? { item, statuses, items: st.items.values(), projectArchived } : null,
+        task: item ? { item, statuses, items: localItems, projectArchived } : null,
         shortcutsHelp,
         projectArchived,
       }),

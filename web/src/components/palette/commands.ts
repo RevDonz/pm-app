@@ -47,8 +47,8 @@ export interface CommandSpec {
 export interface TaskContext {
   item: Item;
   statuses: Status[];
-  /** Every item of the store (for open sub-tasks). */
-  items: Iterable<Item>;
+  /** Every item of the store (for open sub-tasks); an array, as it may be read more than once. */
+  items: readonly Item[];
   /** The project is archived: read-only, so nothing is archived or deleted from it. */
   projectArchived?: boolean;
 }
