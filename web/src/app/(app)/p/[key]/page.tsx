@@ -2,7 +2,7 @@
 
 import { Settings } from "lucide-react";
 import Link from "next/link";
-import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useParams, usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Board } from "@/components/board/Board";
 import { BoardSkeleton } from "@/components/board/BoardSkeleton";
@@ -75,7 +75,6 @@ function ProjectScreen({ project }: { project: Project }) {
   const state = useProject(project.id);
   const { sync } = state;
   const search = useSearchParams();
-  const router = useRouter();
   const pathname = usePathname();
   const narrow = useMediaQuery("(max-width: 767px)");
   const asked = search.get("view");
@@ -148,19 +147,21 @@ function ProjectScreen({ project }: { project: Project }) {
     [search],
   );
   const itemKey = search.get("item");
+  // Opening and closing a task writes the URL with the history API, like the filter: a router navigation
+  // fetches the page from the server first, and offline that fails into the browser's error page.
   const closePanel = useCallback(() => {
-    const q = new URLSearchParams(search.toString());
+    const q = new URLSearchParams(window.location.search);
     q.delete("item");
     const qs = searchString(q);
-    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
-  }, [router, search, pathname]);
+    window.history.replaceState(null, "", qs ? `${pathname}?${qs}` : pathname);
+  }, [pathname]);
   const openKey = useCallback(
     (key: string) => {
-      const q = new URLSearchParams(search.toString());
+      const q = new URLSearchParams(window.location.search);
       q.set("item", key);
-      router.replace(`${pathname}?${searchString(q)}`, { scroll: false });
+      window.history.replaceState(null, "", `${pathname}?${searchString(q)}`);
     },
-    [router, search, pathname],
+    [pathname],
   );
   // Card links leave out the search text, so typing in the search box does not
   // change every card's href (and re-render it). A plain click opens the card from
@@ -182,9 +183,9 @@ function ProjectScreen({ project }: { project: Project }) {
     (it: Item) => {
       const q = new URLSearchParams(window.location.search);
       q.set("item", it.key);
-      router.push(`${pathname}?${searchString(q)}`, { scroll: false });
+      window.history.pushState(null, "", `${pathname}?${searchString(q)}`);
     },
-    [router, pathname],
+    [pathname],
   );
 
   // Still hidden: the task exists and the current filter leaves it out (a remote change or a cleared filter ends the notice).
