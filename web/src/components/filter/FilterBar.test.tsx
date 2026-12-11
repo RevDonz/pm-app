@@ -1,7 +1,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { EMPTY_FILTER, type FilterSpecV1 } from "@/lib/filter";
+import { applyFilterUpdate, EMPTY_FILTER, type FilterSpecV1, type FilterUpdate } from "@/lib/filter";
+import type { Label } from "@/lib/types";
 import { COUNT_ANNOUNCE_MS, FilterBar, NoFilterMatches } from "./FilterBar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -22,8 +23,26 @@ afterEach(() => {
 
 const withQ = (q: string): FilterSpecV1 => ({ v: 1, filters: { ...EMPTY_FILTER.filters, q } });
 
-function render(spec: FilterSpecV1, shown: number, onChange = vi.fn()) {
-  act(() => root.render(<FilterBar spec={spec} onChange={onChange} members={[]} labels={[]} meId="me-id" shown={shown} total={340} />));
+/**
+ * Stands in for the page's URL: each update applies to the filter last written
+ * (as setFilter does with window.location), and nothing re-renders the bar, so
+ * a test controls when the "URL echo" reaches it.
+ */
+function fakeUrl(start: FilterSpecV1 = EMPTY_FILTER) {
+  const url = { spec: start };
+  const onChange = vi.fn((u: FilterUpdate) => {
+    url.spec = applyFilterUpdate(url.spec, u);
+  });
+  return { url, onChange };
+}
+
+const LABELS: Label[] = [
+  { id: "lab-1", project_id: "p", name: "Alfa", color: "#f00" },
+  { id: "lab-2", project_id: "p", name: "Beta", color: "#0f0" },
+];
+
+function render(spec: FilterSpecV1, shown: number, onChange: (u: FilterUpdate) => void = fakeUrl(spec).onChange) {
+  act(() => root.render(<FilterBar spec={spec} onChange={onChange} members={[]} labels={LABELS} meId="me-id" shown={shown} total={340} />));
   return onChange;
 }
 
@@ -47,11 +66,12 @@ test("FilterBar: the count is shown at once and read out 500 ms after the filter
 });
 
 test("FilterBar: Hapus filter clears everything; a cleared URL empties the search box", () => {
-  const onChange = render(withQ("login"), 3);
+  const { url, onChange } = fakeUrl(withQ("login"));
+  render(withQ("login"), 3, onChange);
   expect(search().value).toBe("login");
   const clear = [...host.querySelectorAll("button")].find((b) => b.textContent === "Hapus filter")!;
   act(() => clear.click());
-  expect(onChange).toHaveBeenCalledWith(EMPTY_FILTER);
+  expect(url.spec).toEqual(EMPTY_FILTER);
   // The page writes the URL; the bar follows it.
   render(EMPTY_FILTER, 340, onChange);
   expect(search().value).toBe("");
@@ -68,10 +88,11 @@ function type(value: string) {
 }
 
 test("FilterBar: a lagging URL echo of an earlier keystroke does not overwrite what was typed", () => {
-  const onChange = render(EMPTY_FILTER, 340);
+  const { url, onChange } = fakeUrl();
+  render(EMPTY_FILTER, 340, onChange);
   type("a");
   type("ab");
-  expect(onChange).toHaveBeenLastCalledWith(withQ("ab"));
+  expect(url.spec).toEqual(withQ("ab"));
   // The URL catches up one keystroke late: "a", then "ab".
   render(withQ("a"), 50, onChange);
   expect(search().value).toBe("ab");
@@ -84,25 +105,53 @@ test("FilterBar: a lagging URL echo of an earlier keystroke does not overwrite w
   expect(search().value).toBe("");
 });
 
+/** Opens a filter dropdown (Radix opens on pointerdown) and returns its row named `name`. */
+async function menuItem(trigger: string, name: string) {
+  const button = host.querySelector<HTMLButtonElement>(`button[aria-label^="${trigger}"]`)!;
+  if (button.getAttribute("data-state") !== "open") {
+    await act(async () => {
+      button.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }));
+      await Promise.resolve();
+    });
+  }
+  return [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find((el) => el.textContent?.includes(name))!;
+}
+
 test("FilterBar: picking a dropdown value while the URL lags keeps the typed text", async () => {
-  const onChange = render(EMPTY_FILTER, 340);
+  const { url, onChange } = fakeUrl();
+  render(EMPTY_FILTER, 340, onChange);
   for (const v of ["a", "ab", "abc"]) type(v);
   render(withQ("a"), 50, onChange); // the URL is two keystrokes behind
   expect(search().value).toBe("abc");
-  const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Tipe"]')!;
-  await act(async () => {
-    trigger.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }));
-    await Promise.resolve();
-  });
-  const bug = [...document.querySelectorAll('[role="menuitemcheckbox"]')].find((el) => el.textContent?.includes("Bug")) as HTMLElement;
+  const bug = await menuItem("Tipe", "Bug");
   expect(bug).toBeDefined();
   act(() => bug.click());
-  expect(onChange).toHaveBeenLastCalledWith({ v: 1, filters: { ...EMPTY_FILTER.filters, type: ["bug"], q: "abc" } });
+  expect(url.spec).toEqual({ v: 1, filters: { ...EMPTY_FILTER.filters, type: ["bug"], q: "abc" } });
   // Clear from the bar itself: the draft and the URL both go empty.
   const clear = [...host.querySelectorAll("button")].find((b) => b.textContent === "Hapus filter")!;
   act(() => clear.click());
-  expect(onChange).toHaveBeenLastCalledWith(EMPTY_FILTER);
+  expect(url.spec).toEqual(EMPTY_FILTER);
   expect(search().value).toBe("");
+});
+
+test("FilterBar: a label ticked and text typed before the URL reaches the bar both survive (P1 race)", async () => {
+  const start: FilterSpecV1 = { v: 1, filters: { ...EMPTY_FILTER.filters, assignee_ids: ["me"] } };
+  const { url, onChange } = fakeUrl(start);
+  render(start, 340, onChange);
+  // Two ticks and a keystroke; the bar keeps rendering `start` throughout (the echo is late).
+  const alfa = await menuItem("Label", "Alfa");
+  act(() => alfa.click());
+  const beta = await menuItem("Label", "Beta");
+  act(() => beta.click());
+  type("alpha");
+  expect(url.spec).toEqual({ v: 1, filters: { ...EMPTY_FILTER.filters, assignee_ids: ["me"], label_ids: ["lab-1", "lab-2"], q: "alpha" } });
+  // Unticking before the echo removes only that value.
+  const alfaAgain = await menuItem("Label", "Alfa");
+  render(url.spec, 3, onChange); // the echo arrives: the row shows ticked
+  expect(alfaAgain.getAttribute("aria-checked")).toBe("true");
+  act(() => alfaAgain.click());
+  expect(url.spec.filters.label_ids).toEqual(["lab-2"]);
+  expect(url.spec.filters.q).toBe("alpha");
 });
 
 test("FilterBar: short trigger label, full accessible name", () => {

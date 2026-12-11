@@ -11,7 +11,10 @@ import {
   FILTER_PRIORITIES,
   FILTER_TYPES,
   isFilterActive,
+  toggleField,
   type FilterSpecV1,
+  type FilterUpdate,
+  type ListField,
 } from "@/lib/filter";
 import type { ItemType, Label, Member } from "@/lib/types";
 import { Avatar } from "@/components/ui/Avatar";
@@ -39,7 +42,7 @@ function FilterMenu({
   short,
   options,
   selected,
-  onChange,
+  onToggle,
   empty = "Belum ada pilihan",
 }: {
   /** The accessible name of the trigger and the menu. */
@@ -49,7 +52,8 @@ function FilterMenu({
   /** Groups are separated by a line. */
   options: Option[][];
   selected: string[];
-  onChange: (values: string[]) => void;
+  /** One value ticked or unticked (applied to the latest filter written, not to `selected`, which may lag). */
+  onToggle: (value: string, on: boolean) => void;
   empty?: string;
 }) {
   const count = selected.length;
@@ -91,7 +95,7 @@ function FilterMenu({
                     key={o.value}
                     checked={on}
                     onSelect={(e) => e.preventDefault()}
-                    onCheckedChange={(v) => onChange(v === true ? [...selected, o.value] : selected.filter((x) => x !== o.value))}
+                    onCheckedChange={(v) => onToggle(o.value, v === true)}
                     className="relative flex min-h-11 cursor-pointer items-center gap-2 rounded-control py-1.5 pl-8 pr-3 text-sm text-text outline-none data-[highlighted]:bg-bg md:min-h-9"
                   >
                     <Menu.ItemIndicator className="absolute left-2">
@@ -114,10 +118,12 @@ function FilterMenu({
  * URL. `sent` holds what the box wrote that the URL has not echoed yet: an echo
  * of one of those (even a late one, "a" after "abc" was typed) leaves the draft
  * alone, and anything else is an outside change (Hapus filter, back/forward)
- * that replaces the draft. `set` changes other fields and carries the draft,
- * not the (possibly lagging) URL text.
+ * that replaces the draft. Every write is a change to the latest filter written
+ * (FilterUpdate), never a whole filter built from `spec`: the URL reaches this
+ * render later, and a whole filter would drop what was written in between (a
+ * label ticked, then text typed at once).
  */
-export function useSearchDraft(spec: FilterSpecV1, onChange: (spec: FilterSpecV1) => void) {
+export function useSearchDraft(spec: FilterSpecV1, onChange: (update: FilterUpdate) => void) {
   const f = spec.filters;
   const [draft, setDraft] = useState(f.q);
   const [sent, setSent] = useState<string[]>([]);
@@ -131,18 +137,19 @@ export function useSearchDraft(spec: FilterSpecV1, onChange: (spec: FilterSpecV1
       setSent([]);
     }
   }
-  const set = (patch: Partial<Filters>) => onChange({ v: 1, filters: { ...f, q: draft, ...patch } });
+  const update = (change: (latest: Filters) => Filters) => onChange((latest) => ({ v: 1, filters: change(latest.filters) }));
+  const toggle = (field: ListField, value: string, on: boolean) => update((latest) => toggleField(latest, field, value, on));
   const typed = (q: string) => {
     setDraft(q);
     setSent((s) => [...s.slice(-49), q.trim()]);
-    set({ q });
+    update((latest) => ({ ...latest, q }));
   };
   const clear = () => {
     setDraft("");
     setSent([]);
     onChange(EMPTY_FILTER);
   };
-  return { draft, typed, set, clear };
+  return { draft, typed, toggle, update, clear };
 }
 
 /**
@@ -200,7 +207,7 @@ export function useFilterOptions(members: Member[], labels: Label[], meId: strin
 
 export interface FilterBarProps {
   spec: FilterSpecV1;
-  onChange: (spec: FilterSpecV1) => void;
+  onChange: (update: FilterUpdate) => void;
   members: Member[];
   labels: Label[];
   meId: string;
@@ -220,7 +227,7 @@ export interface FilterBarProps {
 export function FilterBar({ spec, onChange, members, labels, meId, shown, total, children }: FilterBarProps) {
   const f = spec.filters;
 
-  const { draft, typed, set, clear } = useSearchDraft(spec, onChange);
+  const { draft, typed, toggle, clear } = useSearchDraft(spec, onChange);
 
   const active = isFilterActive(spec);
   const countText = `Menampilkan ${shown} dari ${total} task`;
@@ -258,10 +265,10 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
           className="min-h-9 w-full rounded-control border border-border-strong bg-surface pl-8 pr-2 text-sm text-text placeholder:text-muted hover:border-muted"
         />
       </div>
-      <FilterMenu label="Penerima tugas" short="Penerima" options={assigneeOptions} selected={f.assignee_ids} onChange={(v) => set({ assignee_ids: v })} />
-      <FilterMenu label="Label" options={labelOptions} selected={f.label_ids} onChange={(v) => set({ label_ids: v })} empty="Proyek ini belum punya label" />
-      <FilterMenu label="Tipe" options={typeOptions} selected={f.type} onChange={(v) => set({ type: v as Filters["type"] })} />
-      <FilterMenu label="Prioritas" options={priorityOptions} selected={f.priority} onChange={(v) => set({ priority: v as Filters["priority"] })} />
+      <FilterMenu label="Penerima tugas" short="Penerima" options={assigneeOptions} selected={f.assignee_ids} onToggle={(v, on) => toggle("assignee_ids", v, on)} />
+      <FilterMenu label="Label" options={labelOptions} selected={f.label_ids} onToggle={(v, on) => toggle("label_ids", v, on)} empty="Proyek ini belum punya label" />
+      <FilterMenu label="Tipe" options={typeOptions} selected={f.type} onToggle={(v, on) => toggle("type", v, on)} />
+      <FilterMenu label="Prioritas" options={priorityOptions} selected={f.priority} onToggle={(v, on) => toggle("priority", v, on)} />
       {active && (
         <button
           type="button"

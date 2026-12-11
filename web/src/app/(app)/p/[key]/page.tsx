@@ -17,7 +17,7 @@ import { ListSortControl, ListView, type ListSort } from "@/components/list/List
 import { Presence } from "@/components/shell/Presence";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
-import { EMPTY_FILTER, filterFromSearch, filterItems, filterToSearch, isFilterActive, matches, sameEntries, searchString, type FilterSpecV1 } from "@/lib/filter";
+import { EMPTY_FILTER, filterFromSearch, filterItems, isFilterActive, matches, nextFilterSearch, sameEntries, searchString, type FilterUpdate } from "@/lib/filter";
 import { flashRemote } from "@/lib/remoteFlash";
 import { useProjects } from "@/lib/queries";
 import type { SyncEvent } from "@/lib/sync/ProjectSync";
@@ -116,9 +116,11 @@ function ProjectScreen({ project }: { project: Project }) {
   const keep = fresh === kept || sameEntries(fresh, kept);
   if (!keep) setKept(fresh);
   const visible = keep ? kept : fresh;
+  // Every write composes on the filter last written to the URL, not on the rendered `spec`: useSearchParams
+  // answers a write in a transition, and a change built on the rendered spec would drop one made in between.
   const setFilter = useCallback(
-    (next: FilterSpecV1) => {
-      const qs = searchString(filterToSearch(next, new URLSearchParams(window.location.search)));
+    (update: FilterUpdate) => {
+      const qs = searchString(nextFilterSearch(new URLSearchParams(window.location.search), update));
       // history.replaceState updates useSearchParams without a server round trip (one per keystroke in the search box).
       window.history.replaceState(null, "", qs ? `${pathname}?${qs}` : pathname);
     },

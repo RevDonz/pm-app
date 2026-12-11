@@ -151,3 +151,36 @@ export function sameFilter(a: FilterSpecV1, b: FilterSpecV1): boolean {
   const eq = (p: readonly string[], q: readonly string[]) => p.length === q.length && p.every((v, i) => v === q[i]);
   return eq(x.assignee_ids, y.assignee_ids) && eq(x.label_ids, y.label_ids) && eq(x.type, y.type) && eq(x.priority, y.priority) && x.q === y.q;
 }
+
+// --- Updates -----------------------------------------------------------------
+
+/**
+ * What a filter control writes: a whole filter (Hapus filter), or a change to
+ * the latest filter written. The URL reaches the bars a render later (a
+ * transition), so a control that built a whole filter from what it rendered
+ * would drop a change made in between (a label ticked, then text typed at once).
+ */
+export type FilterUpdate = FilterSpecV1 | ((latest: FilterSpecV1) => FilterSpecV1);
+
+export function applyFilterUpdate(latest: FilterSpecV1, update: FilterUpdate): FilterSpecV1 {
+  return typeof update === "function" ? update(latest) : update;
+}
+
+/** The search params after `update`, composed on the filter `current` holds; other params (view, item) are kept. */
+export function nextFilterSearch(current: URLSearchParams, update: FilterUpdate): URLSearchParams {
+  return filterToSearch(applyFilterUpdate(filterFromSearch(current), update), current);
+}
+
+/** `values` with `value` in (appended when new) or out; the order of the others is kept. */
+export function toggled<T extends string>(values: readonly T[], value: T, on: boolean): T[] {
+  if (on) return values.includes(value) ? [...values] : [...values, value];
+  return values.filter((v) => v !== value);
+}
+
+/** The fields that hold a list of values (every field but the search text). */
+export type ListField = Exclude<keyof FilterSpecV1["filters"], "q">;
+
+/** `filters` with one value of one list field ticked or unticked. */
+export function toggleField(filters: FilterSpecV1["filters"], field: ListField, value: string, on: boolean): FilterSpecV1["filters"] {
+  return { ...filters, [field]: toggled<string>(filters[field], value, on) } as FilterSpecV1["filters"];
+}

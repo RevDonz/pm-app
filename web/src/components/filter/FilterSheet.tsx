@@ -2,7 +2,7 @@
 
 import { Search, SlidersHorizontal } from "lucide-react";
 import { Fragment, useRef, useState, type RefObject } from "react";
-import { activeFilterCount, isFilterActive, sameFilter, type FilterSpecV1 } from "@/lib/filter";
+import { activeFilterCount, isFilterActive, sameFilter, toggleField, type FilterSpecV1, type FilterUpdate, type ListField } from "@/lib/filter";
 import type { Label, Member } from "@/lib/types";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
@@ -16,14 +16,15 @@ function Field({
   legend,
   options,
   selected,
-  onChange,
+  onToggle,
   empty,
   grid = false,
 }: {
   legend: string;
   options: FilterOption[][];
   selected: string[];
-  onChange: (values: string[]) => void;
+  /** One value ticked or unticked. */
+  onToggle: (value: string, on: boolean) => void;
   empty?: string;
   /** Short options (Tipe, Prioritas) sit two per row. */
   grid?: boolean;
@@ -45,7 +46,7 @@ function Field({
                     <input
                       type="checkbox"
                       checked={on}
-                      onChange={(e) => onChange(e.target.checked ? [...selected, o.value] : selected.filter((x) => x !== o.value))}
+                      onChange={(e) => onToggle(o.value, e.target.checked)}
                       className="size-5 shrink-0 accent-[var(--accent)]"
                     />
                     <span className="flex min-w-0 items-center gap-2">{o.label}</span>
@@ -65,8 +66,8 @@ export interface FilterSheetProps {
   onOpenChange: (open: boolean) => void;
   /** The filter in the URL. */
   filters: Filters;
-  /** Writes the whole filter (the caller puts its search text in). */
-  write: (filters: Filters) => void;
+  /** Writes a change to the latest filter written (the URL, and so `filters`, can lag behind it). */
+  write: (change: (latest: Filters) => Filters) => void;
   /** Hapus filter: every field, the search text included. */
   clear: () => void;
   members: Member[];
@@ -92,10 +93,9 @@ export function FilterSheet({ open, onOpenChange, filters, write, clear, members
   const [ticked, setTicked] = useState<Filters | null>(null);
   if (ticked && sameFilter({ v: 1, filters: ticked }, { v: 1, filters: { ...filters, q: ticked.q } })) setTicked(null);
   const f = ticked ?? filters;
-  const set = (patch: Partial<Filters>) => {
-    const next = { ...f, ...patch };
-    setTicked(next);
-    write(next);
+  const toggle = (field: ListField, value: string, on: boolean) => {
+    setTicked(toggleField(f, field, value, on));
+    write((latest) => toggleField(latest, field, value, on));
   };
   const active = isFilterActive({ v: 1, filters: f });
   const show = useRef<HTMLButtonElement>(null);
@@ -119,10 +119,10 @@ export function FilterSheet({ open, onOpenChange, filters, write, clear, members
       className="px-4 pt-5 max-md:pb-[max(var(--sysbar-h,0px),env(safe-area-inset-bottom))]"
     >
       <div className="-mx-4 mt-4 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain border-t border-border px-4 py-4">
-        <Field legend="Penerima tugas" options={assigneeOptions} selected={f.assignee_ids} onChange={(v) => set({ assignee_ids: v })} />
-        <Field legend="Label" options={labelOptions} selected={f.label_ids} onChange={(v) => set({ label_ids: v })} empty="Proyek ini belum punya label" />
-        <Field legend="Tipe" options={typeOptions} selected={f.type} onChange={(v) => set({ type: v as Filters["type"] })} grid />
-        <Field legend="Prioritas" options={priorityOptions} selected={f.priority} onChange={(v) => set({ priority: v as Filters["priority"] })} grid />
+        <Field legend="Penerima tugas" options={assigneeOptions} selected={f.assignee_ids} onToggle={(v, on) => toggle("assignee_ids", v, on)} />
+        <Field legend="Label" options={labelOptions} selected={f.label_ids} onToggle={(v, on) => toggle("label_ids", v, on)} empty="Proyek ini belum punya label" />
+        <Field legend="Tipe" options={typeOptions} selected={f.type} onToggle={(v, on) => toggle("type", v, on)} grid />
+        <Field legend="Prioritas" options={priorityOptions} selected={f.priority} onToggle={(v, on) => toggle("priority", v, on)} grid />
       </div>
       <div data-testid="filter-sheet-footer" className="-mx-4 flex shrink-0 gap-2 border-t border-border bg-surface px-4 py-3">
         <Button
@@ -155,7 +155,7 @@ export function FilterSheet({ open, onOpenChange, filters, write, clear, members
 
 export interface PhoneFilterBarProps {
   spec: FilterSpecV1;
-  onChange: (spec: FilterSpecV1) => void;
+  onChange: (update: FilterUpdate) => void;
   members: Member[];
   labels: Label[];
   meId: string;
@@ -164,7 +164,7 @@ export interface PhoneFilterBarProps {
 
 /** Phones (< 768 px): one row above the column tabs, the search box and "Filter · N", which opens FilterSheet. */
 export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown }: PhoneFilterBarProps) {
-  const { draft, typed, clear } = useSearchDraft(spec, onChange);
+  const { draft, typed, update, clear } = useSearchDraft(spec, onChange);
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const count = activeFilterCount(spec);
@@ -206,7 +206,7 @@ export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown }:
         open={open}
         onOpenChange={setOpen}
         filters={spec.filters}
-        write={(filters) => onChange({ v: 1, filters: { ...filters, q: draft } })}
+        write={update}
         clear={clear}
         members={members}
         labels={labels}

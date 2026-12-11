@@ -7,8 +7,11 @@ import {
   filterToSearch,
   isFilterActive,
   matches,
+  nextFilterSearch,
   sameEntries,
   searchString,
+  toggled,
+  toggleField,
   type FilterSpecV1,
 } from "./filter";
 import type { Item, ItemType, Priority } from "./types";
@@ -191,5 +194,28 @@ describe("filter", () => {
     for (const it of out.values()) expect(matches(it, s, { meId: members[0] })).toBe(true);
     // Without a filter the same Map comes back (no copy, memo-friendly).
     expect(filterItems(items, EMPTY_FILTER, { meId: members[0] })).toBe(items);
+  });
+
+  test("nextFilterSearch: a change composes on the filter the URL holds now, not on what a bar rendered", () => {
+    // The bar rendered "assignee=me" and wrote a label; the echo has not reached it yet when a keystroke follows.
+    let url = new URLSearchParams("view=list&assignee=me");
+    url = nextFilterSearch(url, (latest) => ({ v: 1, filters: toggleField(latest.filters, "label_ids", "lab-1", true) }));
+    url = nextFilterSearch(url, (latest) => ({ v: 1, filters: { ...latest.filters, q: "alpha" } }));
+    expect(searchString(url)).toBe("view=list&assignee=me&label=lab-1&q=alpha");
+    // A second tick of the same field, also built before any re-render, keeps the first.
+    url = nextFilterSearch(url, (latest) => ({ v: 1, filters: toggleField(latest.filters, "label_ids", "lab-2", true) }));
+    expect(url.get("label")).toBe("lab-1,lab-2");
+    // A whole filter (Hapus filter) still replaces every field and keeps the other params.
+    expect(searchString(nextFilterSearch(url, EMPTY_FILTER))).toBe("view=list");
+  });
+
+  test("toggled / toggleField: tick appends once, untick removes, order kept", () => {
+    expect(toggled(["a", "b"], "c", true)).toEqual(["a", "b", "c"]);
+    expect(toggled(["a", "b"], "a", true)).toEqual(["a", "b"]);
+    expect(toggled(["a", "b", "c"], "b", false)).toEqual(["a", "c"]);
+    expect(toggled([], "x", false)).toEqual([]);
+    const f = spec({ type: ["bug"], q: "x" }).filters;
+    expect(toggleField(f, "type", "task", true)).toEqual({ ...f, type: ["bug", "task"] });
+    expect(f.type).toEqual(["bug"]); // not mutated
   });
 });
