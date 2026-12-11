@@ -1,7 +1,7 @@
 "use client";
 
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
 import type { Burndown } from "@/lib/burndownGeometry";
 import { burndownKey, progressKey, type CycleProgress } from "@/lib/cycles";
@@ -48,16 +48,22 @@ export function useBurndown(cycleId: string, metric: "points" | "count" | null, 
 /**
  * The cycle's scope in tasks now (the cycle page's "N task lain … diarsipkan" note). The chart's default answer
  * is reused when it already is in tasks (same query key: one request); otherwise ?metric=count, shared with the
- * chart once the user picks Jumlah task. `settled`: an answer for today that is not being refetched, so the
- * note never shows a number from a placeholder or a stale copy.
+ * chart once the user picks Jumlah task. `settled`: the count comes from an answer for today that was not being
+ * refetched, so the note never shows a number from a placeholder. During a refetch (after every item event) the
+ * last settled count of this cycle stays, so the note does not disappear and come back.
  */
 export function useCycleCount(cycleId: string, today: string, enabled: boolean): { scope: number | null; settled: boolean } {
   const byDefault = useBurndown(cycleId, null, today, enabled);
   const reuse = byDefault.data?.metric === "count";
   const byCount = useBurndown(cycleId, "count", today, enabled && !!byDefault.data && !reuse);
   const q = reuse ? byDefault : byCount;
-  if (!q.data || (!reuse && q.data.metric !== "count")) return { scope: null, settled: false };
-  return { scope: q.data.current.scope, settled: !q.isFetching && !q.isPlaceholderData };
+  const fresh = !!q.data && (reuse || q.data.metric === "count") && !q.isFetching && !q.isPlaceholderData ? q.data.current.scope : null;
+  // The last settled count, kept per cycle (state derived during render, as React documents for previous values).
+  const [kept, setKept] = useState<{ cycleId: string; scope: number } | null>(null);
+  if (fresh !== null && (kept?.cycleId !== cycleId || kept.scope !== fresh)) setKept({ cycleId, scope: fresh });
+  if (fresh !== null) return { scope: fresh, settled: true };
+  if (enabled && kept?.cycleId === cycleId) return { scope: kept.scope, settled: true };
+  return { scope: null, settled: false };
 }
 
 /**

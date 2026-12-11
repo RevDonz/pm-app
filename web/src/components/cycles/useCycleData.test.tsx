@@ -89,3 +89,32 @@ test("useCycleCount asks ?metric=count when the default answer is in points", as
   expect(seen.some((x) => x.scope === 13)).toBe(false);
   vi.unstubAllGlobals();
 });
+
+test("useCycleCount keeps the last settled count while a refetch runs (the note does not blink after every item event)", async () => {
+  vi.useRealTimers();
+  let hold: (() => void) | null = null;
+  let calls = 0;
+  const fetchMock = vi.fn(async () => {
+    calls++;
+    if (calls === 1) return answer("count", 7);
+    await new Promise<void>((r) => (hold = r));
+    return answer("count", 8);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const qc = new QueryClient();
+  const seen: { scope: number | null; settled: boolean }[] = [];
+  const Probe = countProbe(seen);
+  act(() => root.render(<QueryClientProvider client={qc}><Probe /></QueryClientProvider>));
+  await vi.waitFor(() => expect(seen.at(-1)).toEqual({ scope: 7, settled: true }));
+  const from = seen.length;
+  await act(async () => void qc.invalidateQueries({ queryKey: burndownKey("c1", "default") }));
+  await vi.waitFor(() => expect(hold).not.toBeNull());
+  // Let the "fetching" state render (TanStack notifies on a 0 ms timer).
+  await act(async () => new Promise((r) => setTimeout(r, 20)));
+  expect(seen.length).toBeGreaterThan(from);
+  // During the refetch: still the last settled 7, never "not settled".
+  expect(seen.slice(from)).toEqual(seen.slice(from).map(() => ({ scope: 7, settled: true })));
+  await act(async () => hold!());
+  await vi.waitFor(() => expect(seen.at(-1)).toEqual({ scope: 8, settled: true }));
+  vi.unstubAllGlobals();
+});
