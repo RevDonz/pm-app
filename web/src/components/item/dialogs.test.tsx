@@ -74,6 +74,16 @@ describe("AwaitingDialog", () => {
     expect(field("Email pemohon")).toBeNull(); // known requester: nothing to ask
   });
 
+  test("AwaitingDialog without a known or typed email shows 'Tanpa email — pemohon tidak menerima email konfirmasi.' instead of the preview", () => {
+    mount(base);
+    const note = "Tanpa email — pemohon tidak menerima email konfirmasi.";
+    expect(text()).toContain(note);
+    expect(text()).not.toContain("Pratinjau email");
+    type(field("Email pemohon"), "sari@contoh.id");
+    expect(text()).not.toContain(note);
+    expect(text()).toContain("Pratinjau email");
+  });
+
   test("with a known requester, Kirim resolves with the note only", async () => {
     const { onResolve } = mount(withRequester);
     type(field("Catatan untuk pemohon"), "  Sudah diperbaiki  ");

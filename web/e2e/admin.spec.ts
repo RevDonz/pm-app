@@ -75,7 +75,7 @@ test("admin invites member who accepts via email link", async ({ a, browser }) =
   await expect(a.locator("p[role=alert]")).toContainText(/email/i);
 
   await a.getByLabel("Email").fill(email);
-  await a.getByLabel("Peran").selectOption("member");
+  await a.locator("#invite-role").selectOption("member");
   await a.getByRole("button", { name: "Kirim undangan" }).click();
   await expect(a.getByRole("status").filter({ hasText: `Undangan dibuat untuk ${email}. Email dikirim di latar belakang.` })).toBeVisible();
 
@@ -248,21 +248,15 @@ test("member sees project settings read-only but manages labels", async ({ b, pr
   await expect(labels.getByText(renamed)).toHaveCount(0);
 });
 
-test("settings: theme applies at once and the email toggle persists", async ({ b }) => {
+test("settings: theme applies at once and the name is validated", async ({ b }) => {
   await b.goto("/settings");
   await expect(b.getByRole("heading", { name: "Pengaturan", exact: true })).toBeVisible();
   await b.getByRole("radio", { name: "Gelap" }).check();
   await expect(b.locator("html")).toHaveAttribute("data-theme", "dark");
-  const toggle = b.getByRole("switch", { name: "Kirim notifikasi ke email" });
-  const before = await toggle.isChecked();
-  await toggle.click();
-  await expect(toggle).toBeChecked({ checked: !before });
   await b.reload();
-  await expect(b.getByRole("switch", { name: "Kirim notifikasi ke email" })).toBeChecked({ checked: !before });
   await expect(b.getByRole("radio", { name: "Gelap" })).toBeChecked();
   // Put the member back the way it was for the other tests.
   await b.getByRole("radio", { name: "Terang" }).check();
-  await b.getByRole("switch", { name: "Kirim notifikasi ke email" }).click();
 
   // Name: an empty name is refused, a new one is kept.
   await b.getByLabel("Nama", { exact: true }).fill("   ");
@@ -270,6 +264,58 @@ test("settings: theme applies at once and the email toggle persists", async ({ b
   await expect(b.getByText("Nama wajib diisi")).toBeVisible();
   await b.getByLabel("Nama", { exact: true }).fill(member.name);
   await b.getByRole("button", { name: "Simpan nama" }).click();
+});
+
+test("email preferences: a turned-off kind sends no email", async ({ a, b, project }) => {
+  await b.goto("/settings");
+  const group = b.getByRole("group", { name: "Kirim email ke Anda saat:" });
+  const mentioned = group.getByRole("switch", { name: "Anda di-mention" });
+  await expect(mentioned).toBeChecked();
+  await mentioned.click();
+  await expect(mentioned).not.toBeChecked();
+  await expect(b.getByText("Menyimpan…")).toHaveCount(0);
+  await b.reload();
+  await expect(group.getByRole("switch", { name: "Anda di-mention" })).not.toBeChecked();
+  await expect(group.getByRole("switch", { name: "Anda di-assign ke task" })).toBeChecked();
+  await expect(b.getByText("Notifikasi di dalam aplikasi tetap selalu muncul.")).toBeVisible();
+
+  const me = (await (await b.request.get("/api/me")).json()).user;
+  expect(me.email_notify_kinds).not.toContain("mentioned");
+  const snap = await snapshot(a.request, project.id);
+  const todo = statusNamed(snap, "To Do").id;
+  const mentionedItem = await createItem(a.request, project.id, "Disebut tanpa email", todo);
+  const doc = {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "Cek " }, { type: "mention", attrs: { id: me.id, label: me.handle } }] }],
+  };
+  const res = await a.request.post(`/api/items/${mentionedItem.id}/comments`, { headers: { Origin: ORIGIN }, data: { body: doc } });
+  expect(res.status(), await res.text()).toBeLessThan(300);
+  // The in-app notification still arrives.
+  await expect
+    .poll(async () => Number((await (await b.request.get("/api/notifications/unread-count")).json()).unread_count), { timeout: 20_000 })
+    .toBeGreaterThan(0);
+  const mentionShownAt = Date.now();
+
+  // The assignment kind is still on: that email arrives.
+  const assigned = await a.request.post(`/api/projects/${project.id}/items`, {
+    headers: { Origin: ORIGIN },
+    data: { title: "Ditugaskan dengan email", status_id: todo, assignee_ids: [me.id] },
+  });
+  expect(assigned.status(), await assigned.text()).toBe(201);
+  const assignedItem = await assigned.json();
+  const mails = async (): Promise<string[]> => {
+    const r = await fetch(`${MAILPIT}/api/v1/search?query=${encodeURIComponent(`to:"${member.email}"`)}`).then((x) => x.json());
+    return (r.messages ?? []).map((m: { Subject: string }) => m.Subject);
+  };
+  await expect.poll(async () => (await mails()).some((x) => x.includes(assignedItem.key)), { timeout: 20_000 }).toBe(true);
+
+  // 10 s after the mention showed up in the inbox, still no email about it.
+  await b.waitForTimeout(Math.max(0, 10_000 - (Date.now() - mentionShownAt)));
+  expect((await mails()).filter((x) => x.includes(`${mentionedItem.key} `) || x.includes(`${mentionedItem.key}:`) || x.endsWith(mentionedItem.key))).toEqual([]);
+
+  // Put the member back the way it was for the other tests.
+  await group.getByRole("switch", { name: "Anda di-mention" }).click();
+  await expect(group.getByRole("switch", { name: "Anda di-mention" })).toBeChecked();
 });
 
 test("inbox shows a mention live, groups it, and marks it read on click", async ({ a, b, project }) => {
@@ -324,3 +370,87 @@ test("inbox shows a mention live, groups it, and marks it read on click", async 
   expect(Number((await (await b.request.get("/api/notifications/unread-count")).json()).unread_count)).toBe(0);
 });
 
+
+
+async function usersOf(page: Page): Promise<{ id: string; name: string; role: string }[]> {
+  return (await page.request.get("/api/users")).json();
+}
+
+test("admin promotes a member to Admin and back", async ({ a }) => {
+  const who = await createMember(a.context().browser()!, adminState, "Eka");
+  await a.goto("/admin/members");
+  const select = a.getByLabel(`Peran ${who.name}`);
+  await expect(select).toHaveValue("member");
+  await select.focus();
+  await select.selectOption("admin");
+  await expect(select).toHaveValue("admin");
+  await expect(select).toBeFocused(); // the select stays enabled (and focused) while saving
+  await a.reload();
+  await expect(a.getByLabel(`Peran ${who.name}`)).toHaveValue("admin");
+  await a.getByLabel(`Peran ${who.name}`).selectOption("member");
+  await a.reload();
+  await expect(a.getByLabel(`Peran ${who.name}`)).toHaveValue("member");
+});
+
+test("the last admin has Anggota disabled with a hint", async ({ a }) => {
+  expect((await usersOf(a)).filter((u) => u.role === "admin")).toHaveLength(1);
+  await a.goto("/admin/members");
+  const own = a.getByLabel("Peran Admin E2E");
+  await expect(own).toHaveValue("admin");
+  await expect(own.locator("option[value=member]")).toBeDisabled();
+  await expect(a.getByText("Harus ada minimal satu admin aktif.")).toBeVisible();
+});
+
+test("a refused role change shows the server's reason in the row (409 last_admin, then 403)", async ({ a }) => {
+  const who = await createMember(a.context().browser()!, adminState, "Gita");
+  await a.goto("/admin/members");
+  const select = a.getByLabel(`Peran ${who.name}`);
+  const row = a.getByRole("listitem").filter({ has: select });
+  await expect(select).toHaveValue("member");
+
+  let reply: { status: number; code: string; message: string } = { status: 409, code: "last_admin", message: "pesan server" };
+  await a.route(`**/api/users/*`, (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    return route.fulfill({ status: reply.status, contentType: "application/json", body: JSON.stringify({ error: { code: reply.code, message: reply.message } }) });
+  });
+
+  await select.selectOption("admin");
+  await expect(row.getByRole("alert")).toHaveText("Harus ada minimal satu admin aktif.");
+  await expect(select).toHaveValue("member");
+
+  reply = { status: 403, code: "forbidden", message: "Anda tidak punya akses" };
+  await select.selectOption("admin");
+  await expect(row.getByRole("alert")).toHaveText("Anda tidak punya akses");
+  await expect(select).toHaveValue("member");
+});
+
+test("demoting yourself asks first and lands on the home page", async ({ a, browser }) => {
+  const who = await createMember(browser, adminState, "Fani");
+  await a.goto("/admin/members");
+  await a.getByLabel(`Peran ${who.name}`).selectOption("admin");
+  await expect(a.getByLabel(`Peran ${who.name}`)).toHaveValue("admin");
+
+  const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: who.state, viewport: { width: 1280, height: 800 } });
+  const b = await ctx.newPage();
+  await b.goto("/admin/members");
+  const select = b.getByLabel(`Peran ${who.name}`);
+  await expect(select).toHaveValue("admin");
+
+  await select.selectOption("member");
+  const dialog = b.getByRole("dialog", { name: "Turunkan peran Anda jadi Anggota?" });
+  await expect(dialog).toContainText("Anda tidak bisa lagi mengelola anggota dan pengaturan. Admin lain bisa mengembalikannya.");
+  await dialog.getByRole("button", { name: "Batal" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(select).toHaveValue("admin");
+  await expect(select).toBeFocused();
+
+  await select.selectOption("member");
+  await b.getByRole("dialog", { name: "Turunkan peran Anda jadi Anggota?" }).getByRole("button", { name: "Ya, turunkan" }).click();
+  await expect(b).toHaveURL(/\/$/);
+  await expect(b.getByRole("heading", { name: "Navigasi utama" })).toBeVisible();
+  await expect(b.getByText("Anda tidak punya akses")).toHaveCount(0);
+  await expect(b.getByRole("link", { name: "Admin" })).toHaveCount(0);
+  await b.goto("/admin/members");
+  await expect(b.getByText("Anda tidak punya akses")).toBeVisible();
+  await ctx.close();
+});

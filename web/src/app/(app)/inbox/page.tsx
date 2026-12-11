@@ -16,17 +16,19 @@ const PAGE = 50;
 /** GET /api/notifications */
 interface NotificationPage {
   notifications: Notification[];
+  /** Non-null whenever the page is full (the last page may then be empty). */
+  next_cursor?: string | null;
 }
 
 export default function InboxPage() {
   const first = useQuery({
     queryKey: ["notifications", "first"],
-    queryFn: async () => (await apiFetch<NotificationPage>(`/api/notifications?limit=${PAGE}`)).notifications,
+    queryFn: () => apiFetch<NotificationPage>(`/api/notifications?limit=${PAGE}`),
     gcTime: 0, // a fresh page every visit
     refetchOnWindowFocus: false,
   });
   const [older, setOlder] = useState<Notification[]>([]);
-  const [more, setMore] = useState<boolean | null>(null); // null: ask the first page
+  const [olderCursor, setOlderCursor] = useState<string | null | undefined>(undefined); // undefined: still the first page
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState<string | null>(null);
   const [readIds, setReadIds] = useState<ReadonlySet<string>>(new Set());
@@ -35,24 +37,24 @@ export default function InboxPage() {
   const { latest: live, unreadCount } = useNotifications();
 
   const list = useMemo(() => {
-    const head = first.data ?? [];
+    const head = first.data?.notifications ?? [];
     const have = new Set(head.map((n) => n.id));
     return [...head, ...older.filter((n) => !have.has(n.id))];
   }, [first.data, older]);
   const state: "loading" | "ready" | "error" = first.isPending ? "loading" : first.isError ? "error" : "ready";
-  const hasMore = more ?? (first.data?.length === PAGE);
+  const cursor = olderCursor === undefined ? (first.data?.next_cursor ?? null) : olderCursor;
+  const hasMore = cursor !== null;
 
   async function loadMore() {
-    const last = list.at(-1);
-    if (!last || loadingMore) return;
+    if (cursor === null || loadingMore) return;
     setLoadingMore(true);
     setMoreError(null);
     try {
-      const { notifications: rows } = await apiFetch<NotificationPage>(
-        `/api/notifications?limit=${PAGE}&before=${encodeURIComponent(last.created_at)}`,
+      const { notifications: rows, next_cursor } = await apiFetch<NotificationPage>(
+        `/api/notifications?limit=${PAGE}&cursor=${encodeURIComponent(cursor)}`,
       );
       setOlder((cur) => [...cur, ...rows]);
-      setMore(rows.length === PAGE);
+      setOlderCursor(next_cursor ?? null);
     } catch (err) {
       setMoreError(err instanceof ApiError ? err.message : "Gagal memuat.");
     } finally {
