@@ -15,8 +15,9 @@ import (
 // Row is the lean work_items row: every column the snapshot and the workflow
 // need, without the description doc (HasDescription and DescriptionRev stand
 // in for it). Later tasks append their columns here AND to every lean query
-// (GetItem, ListProjectItems, LockItemLean, ListProjectIntake, and archive's
-// ListArchivedItems and LockArchivableInStatus), which must select exactly
+// (GetItem, ListProjectItems, LockItemLean, ListChildrenForUpdate,
+// ListProjectIntake, ListDeclinedIntake, and archive's ListArchivedItems and
+// LockArchivableInStatus), which must select exactly
 // these columns in this order; the converters below are struct conversions, so a
 // mismatch is a compile error.
 type Row struct {
@@ -48,14 +49,19 @@ type Row struct {
 	// are off the board (PlaceIntake), accepted is on it again.
 	IntakeState        *string
 	IntakeSnoozedUntil pgtype.Date // the WIB date a snoozed request comes back
+	StartDate          pgtype.Date // WIB calendar date, <= DueDate when both are set (checked in Go)
+	EstimatePoints     *int16      // 0-100
+	// ParentID is set on a sub-task: one level, same project (subtasks.go).
+	ParentID *uuid.UUID
 }
 
 // The converters use Go struct conversion (tags ignored): a column added to
 // Row but missing from one lean query, or the reverse, fails to compile.
-func rowFromGet(r dbq.GetItemRow) Row              { return Row(r) }
-func rowFromList(r dbq.ListProjectItemsRow) Row    { return Row(r) }
-func rowFromLockLean(r dbq.LockItemLeanRow) Row    { return Row(r) }
-func rowFromIntake(r dbq.ListProjectIntakeRow) Row { return Row(r) }
+func rowFromGet(r dbq.GetItemRow) Row                 { return Row(r) }
+func rowFromList(r dbq.ListProjectItemsRow) Row       { return Row(r) }
+func rowFromLockLean(r dbq.LockItemLeanRow) Row       { return Row(r) }
+func rowFromIntake(r dbq.ListProjectIntakeRow) Row    { return Row(r) }
+func rowFromChild(r dbq.ListChildrenForUpdateRow) Row { return Row(r) }
 
 // GetRow reads the lean row of a live item without locking it (archived and
 // intake items included). ErrNotFound when the item does not exist or is

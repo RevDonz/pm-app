@@ -18,3 +18,13 @@ func TestIsOpenCategory(t *testing.T) {
 		assert.Equal(t, want, projects.IsOpenCategory(c), c)
 	}
 }
+
+// Ruling F7: "not closed" is IsOpenCategory plus awaiting_confirmation.
+func TestIsNotClosedCategory(t *testing.T) {
+	for c, want := range map[string]bool{
+		"backlog": true, "unstarted": true, "started": true, "review": true, "awaiting_confirmation": true,
+		"done": false, "cancelled": false, "": false, "Done": false,
+	} {
+		assert.Equal(t, want, projects.IsNotClosedCategory(c), c)
+	}
+}

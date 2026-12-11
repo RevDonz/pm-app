@@ -10,7 +10,8 @@
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
-       archived_at, unarchived_at, intake_state, intake_snoozed_until
+       archived_at, unarchived_at, intake_state, intake_snoozed_until,
+       start_date, estimate_points, parent_id
 FROM work_items
 WHERE project_id = $1 AND deleted_at IS NULL AND intake_state IN ('pending', 'snoozed')
 ORDER BY created_at DESC, id;
@@ -51,7 +52,8 @@ WHERE id = $1 AND deleted_at IS NULL AND intake_state IN ('declined', 'snoozed')
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
-       archived_at, unarchived_at, intake_state, intake_snoozed_until
+       archived_at, unarchived_at, intake_state, intake_snoozed_until,
+       start_date, estimate_points, parent_id
 FROM work_items
 WHERE project_id = sqlc.arg(project_id) AND deleted_at IS NULL AND intake_state = 'declined'
   AND (sqlc.narg(cursor_at)::timestamptz IS NULL

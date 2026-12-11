@@ -78,6 +78,17 @@ type DTO struct {
 	// (snapshot size, ruling F3): clients read a missing key as null.
 	IntakeState        *string `json:"intake_state,omitempty"`
 	IntakeSnoozedUntil *string `json:"intake_snoozed_until,omitempty"`
+	// StartDate (YYYY-MM-DD), EstimatePoints (0-100) and ParentID (the
+	// parent of a sub-task, spec §5.2) are omitted when null (snapshot size,
+	// ruling F3); an estimate of 0 is sent. Clients read a missing key as
+	// null.
+	StartDate      *string    `json:"start_date,omitempty"`
+	EstimatePoints *int16     `json:"estimate_points,omitempty"`
+	ParentID       *uuid.UUID `json:"parent_id,omitempty"`
+	// ModuleIDs are the modules the item belongs to (spec §5.8), sorted by
+	// id; omitted when empty (snapshot size, ruling F3): clients read a
+	// missing key as [].
+	ModuleIDs []uuid.UUID `json:"module_ids,omitempty"`
 
 	removed bool `json:"-"` // set by Removed: the after of a soft delete (PlaceOf)
 }
@@ -282,6 +293,14 @@ func assemble(ctx context.Context, q *dbq.Queries, key string, rows []Row) ([]DT
 	for _, l := range ls {
 		labels[l.ItemID] = append(labels[l.ItemID], l.LabelID)
 	}
+	modules := map[uuid.UUID][]uuid.UUID{}
+	ms, err := q.ListItemModules(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("items: load modules: %w", err)
+	}
+	for _, m := range ms {
+		modules[m.ItemID] = append(modules[m.ItemID], m.ModuleID)
+	}
 	confs := map[uuid.UUID]*Confirmation{}
 	cs, err := q.ListLatestConfirmations(ctx, ids)
 	if err != nil {
@@ -299,6 +318,11 @@ func assemble(ctx context.Context, q *dbq.Queries, key string, rows []Row) ([]DT
 		if e.ItemID != nil {
 			emails[*e.ItemID] = &LastEmail{OutboxID: e.OutboxID, Kind: e.Kind, Status: e.Status, UpdatedAt: e.UpdatedAt.Time}
 		}
+	}
+
+	parents, err := liveParents(ctx, q, rows)
+	if err != nil {
+		return nil, err
 	}
 
 	out := make([]DTO, len(rows))
@@ -322,6 +346,15 @@ func assemble(ctx context.Context, q *dbq.Queries, key string, rows []Row) ([]DT
 		if r.IntakeSnoozedUntil.Valid {
 			s := r.IntakeSnoozedUntil.Time.Format(time.DateOnly)
 			d.IntakeSnoozedUntil = &s
+		}
+		if r.StartDate.Valid {
+			s := r.StartDate.Time.Format(time.DateOnly)
+			d.StartDate = &s
+		}
+		d.EstimatePoints = r.EstimatePoints
+		d.ModuleIDs = modules[r.ID] // nil when none: omitted from the JSON
+		if r.ParentID != nil && parents[*r.ParentID] {
+			d.ParentID = r.ParentID
 		}
 		if name, email := strOr(r.RequesterName), strOr(r.RequesterEmail); name != "" || email != "" {
 			d.Requester = &Requester{Name: name, Email: email, Confirmation: confs[r.ID], LastEmail: emails[r.ID]}

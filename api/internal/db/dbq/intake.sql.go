@@ -16,7 +16,8 @@ const listDeclinedIntake = `-- name: ListDeclinedIntake :many
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
-       archived_at, unarchived_at, intake_state, intake_snoozed_until
+       archived_at, unarchived_at, intake_state, intake_snoozed_until,
+       start_date, estimate_points, parent_id
 FROM work_items
 WHERE project_id = $1 AND deleted_at IS NULL AND intake_state = 'declined'
   AND ($2::timestamptz IS NULL
@@ -59,6 +60,9 @@ type ListDeclinedIntakeRow struct {
 	UnarchivedAt       pgtype.Timestamptz `json:"unarchived_at"`
 	IntakeState        *string            `json:"intake_state"`
 	IntakeSnoozedUntil pgtype.Date        `json:"intake_snoozed_until"`
+	StartDate          pgtype.Date        `json:"start_date"`
+	EstimatePoints     *int16             `json:"estimate_points"`
+	ParentID           *uuid.UUID         `json:"parent_id"`
 }
 
 // One page of the "Ditolak" tab, keyset on (updated_at, id) descending. The
@@ -104,6 +108,9 @@ func (q *Queries) ListDeclinedIntake(ctx context.Context, arg ListDeclinedIntake
 			&i.UnarchivedAt,
 			&i.IntakeState,
 			&i.IntakeSnoozedUntil,
+			&i.StartDate,
+			&i.EstimatePoints,
+			&i.ParentID,
 		); err != nil {
 			return nil, err
 		}
@@ -154,7 +161,8 @@ const listProjectIntake = `-- name: ListProjectIntake :many
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
-       archived_at, unarchived_at, intake_state, intake_snoozed_until
+       archived_at, unarchived_at, intake_state, intake_snoozed_until,
+       start_date, estimate_points, parent_id
 FROM work_items
 WHERE project_id = $1 AND deleted_at IS NULL AND intake_state IN ('pending', 'snoozed')
 ORDER BY created_at DESC, id
@@ -187,6 +195,9 @@ type ListProjectIntakeRow struct {
 	UnarchivedAt       pgtype.Timestamptz `json:"unarchived_at"`
 	IntakeState        *string            `json:"intake_state"`
 	IntakeSnoozedUntil pgtype.Date        `json:"intake_snoozed_until"`
+	StartDate          pgtype.Date        `json:"start_date"`
+	EstimatePoints     *int16             `json:"estimate_points"`
+	ParentID           *uuid.UUID         `json:"parent_id"`
 }
 
 // Intake (spec §5.5). Requests waiting to be screened are work_items with
@@ -232,6 +243,9 @@ func (q *Queries) ListProjectIntake(ctx context.Context, projectID uuid.UUID) ([
 			&i.UnarchivedAt,
 			&i.IntakeState,
 			&i.IntakeSnoozedUntil,
+			&i.StartDate,
+			&i.EstimatePoints,
+			&i.ParentID,
 		); err != nil {
 			return nil, err
 		}

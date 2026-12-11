@@ -780,3 +780,83 @@ func TestMemberMoveOfDeclinedAndSnoozedIs409(t *testing.T) {
 	}
 	assert.Len(t, e.events(), n)
 }
+
+func TestIntakeDuplicate(t *testing.T) {
+	e := newEnv(t, "BIL")
+	target := e.create("Laporan bulanan")
+	req := e.intakeItem("Minta laporan bulanan")
+	evBefore := len(e.events())
+
+	// The general endpoint still refuses an intake source.
+	rec := e.do("POST", "/api/items/"+req.ID.String()+"/relations",
+		`{"kind":"duplicate_of","item_id":"`+target.ID.String()+`"}`, e.c)
+	require.Equal(t, 422, rec.Code, rec.Body.String())
+	assert.Equal(t, "invalid_relation", errOf(t, rec).Code)
+	assert.Len(t, e.events(), evBefore)
+
+	// An unusable target leaves the request untouched (one tx).
+	other := e.project(e.c, "OTH", false)
+	foreign := e.createIn(other, `{"title":"Lain"}`)
+	for _, id := range []uuid.UUID{foreign.ID, req.ID, uuid.New(), uuid.Nil} {
+		rec = e.do("POST", "/api/items/"+req.ID.String()+"/intake/duplicate", `{"item_id":"`+id.String()+`"}`, e.c)
+		require.Equal(t, 422, rec.Code, id.String()+": "+rec.Body.String())
+		assert.Equal(t, "invalid_relation", errOf(t, rec).Code)
+	}
+	assert.Len(t, e.events(), evBefore)
+	assert.Equal(t, 0, e.count(`SELECT count(*) FROM item_relations`))
+
+	rec = e.do("POST", "/api/items/"+req.ID.String()+"/intake/duplicate",
+		`{"item_id":"`+target.ID.String()+`","notify_requester":false}`, e.c, "X-Client-Mutation-Id", "cm-dup")
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	v := decodeAccept(t, rec)
+	assert.Equal(t, req.ID, v.ID)
+
+	got := e.load(req.ID)
+	require.NotNil(t, got.IntakeState)
+	assert.Equal(t, "declined", *got.IntakeState)
+	assert.Equal(t, "cancelled", e.category(req.ID))
+	assert.Equal(t, got.Version, v.Version)
+
+	evs := e.events()[evBefore:]
+	require.Len(t, ofType(evs, events.IntakeUpdated), 1)
+	rel := ofType(evs, events.RelationCreated)
+	require.Len(t, rel, 1)
+	assert.Equal(t, "cm-dup", rel[0].ClientMutationID)
+	var dto struct {
+		Kind       string    `json:"kind"`
+		FromItemID uuid.UUID `json:"from_item_id"`
+		ToItemID   uuid.UUID `json:"to_item_id"`
+	}
+	require.NoError(t, json.Unmarshal(rel[0].Payload, &dto))
+	assert.Equal(t, "duplicate_of", dto.Kind)
+	assert.Equal(t, req.ID, dto.FromItemID)
+	assert.Equal(t, target.ID, dto.ToItemID)
+
+	acts := e.activities(req.ID)
+	var kinds []string
+	for _, a := range acts {
+		kinds = append(kinds, a.Kind)
+	}
+	assert.Contains(t, kinds, "intake_declined")
+	assert.Contains(t, kinds, "intake_duplicate")
+	assert.Contains(t, kinds, "relation_added")
+	var data string
+	require.NoError(t, e.pool.QueryRow(context.Background(),
+		`SELECT data::text FROM activities WHERE item_id=$1 AND kind='intake_duplicate'`, req.ID).Scan(&data))
+	assert.JSONEq(t, `{"item":{"id":"`+target.ID.String()+`","key":"`+target.Key+`"}}`, data)
+
+	// Only a request in the queue can be marked: it is declined now.
+	rec = e.do("POST", "/api/items/"+req.ID.String()+"/intake/duplicate", `{"item_id":"`+target.ID.String()+`"}`, e.c)
+	assert.Equal(t, 409, rec.Code)
+	assert.Equal(t, "not_in_intake", errOf(t, rec).Code)
+
+	// A plain task is not a request.
+	rec = e.do("POST", "/api/items/"+target.ID.String()+"/intake/duplicate", `{"item_id":"`+target.ID.String()+`"}`, e.c)
+	assert.Equal(t, 409, rec.Code)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM item_relations`))
+
+	// Deleting the declined request takes its relation, silently.
+	require.Equal(t, 204, e.do("DELETE", "/api/items/"+req.ID.String(), "", e.c).Code)
+	assert.Equal(t, 0, e.count(`SELECT count(*) FROM item_relations`))
+	assert.Empty(t, ofType(e.events(), events.RelationDeleted))
+}

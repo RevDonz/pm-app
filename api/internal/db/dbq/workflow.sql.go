@@ -251,7 +251,8 @@ const listItemsInStatusForUpdate = `-- name: ListItemsInStatusForUpdate :many
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
-       archived_at, unarchived_at, intake_state, intake_snoozed_until
+       archived_at, unarchived_at, intake_state, intake_snoozed_until,
+       start_date, estimate_points, parent_id
 FROM work_items
 WHERE status_id = $1
 ORDER BY id
@@ -285,6 +286,9 @@ type ListItemsInStatusForUpdateRow struct {
 	UnarchivedAt       pgtype.Timestamptz `json:"unarchived_at"`
 	IntakeState        *string            `json:"intake_state"`
 	IntakeSnoozedUntil pgtype.Date        `json:"intake_snoozed_until"`
+	StartDate          pgtype.Date        `json:"start_date"`
+	EstimatePoints     *int16             `json:"estimate_points"`
+	ParentID           *uuid.UUID         `json:"parent_id"`
 }
 
 // workflow.ReassignStatus: every work_items row of the status, soft-deleted,
@@ -327,6 +331,9 @@ func (q *Queries) ListItemsInStatusForUpdate(ctx context.Context, statusID uuid.
 			&i.UnarchivedAt,
 			&i.IntakeState,
 			&i.IntakeSnoozedUntil,
+			&i.StartDate,
+			&i.EstimatePoints,
+			&i.ParentID,
 		); err != nil {
 			return nil, err
 		}
