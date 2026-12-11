@@ -37,6 +37,15 @@ describe("commentsOf / docText", () => {
       m.set(c.id, c);
     expect(commentsOf(m, "i1").map((c) => c.id)).toEqual(["c1", "c2", "c3"]);
   });
+  test("comments order by instant across zones ('Z' from the browser, '+07:00' from a WIB api)", () => {
+    const m = new Map<string, Comment>();
+    for (const c of [
+      comment("late", { created_at: "2026-12-10T05:00:00.000Z" }), // 12:00 WIB
+      comment("early", { created_at: "2026-12-10T11:00:00.123456+07:00" }), // 04:00 UTC
+    ])
+      m.set(c.id, c);
+    expect(commentsOf(m, "i1").map((c) => c.id)).toEqual(["early", "late"]);
+  });
   test("plain text of a document, mentions as @label", () => {
     expect(
       docText({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Hai " }, { type: "mention", attrs: { id: "u", label: "budi" } }] }, { type: "paragraph" }] }).trim(),

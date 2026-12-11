@@ -23,7 +23,7 @@ const statuses: Snapshot["statuses"] = [
 
 function item(id: string, status: string, sort: string, over: Partial<Item> = {}): Item {
   return {
-    id, project_id: "p1", number: 1, key: `BIL-${id}`, type: "task", title: id, description: null, status_id: status,
+    id, project_id: "p1", number: 1, key: `BIL-${id}`, type: "task", title: id, has_description: false, description_rev: 0, status_id: status,
     priority: "none", sort_key: sort, due_date: null, assignee_ids: [], label_ids: [], created_by: "u-me",
     requester: null, bug: null, version: 1, created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z", ...over,
   };
@@ -81,6 +81,100 @@ describe("useMoveItem", () => {
     expect(column(sync, "s-doing")).toEqual(["x", "a", "y"]);
     expect(sync.pendingCount).toBe(0);
     expect(sync.getState().items.get("a")!.version).toBe(2);
+  });
+
+  test("move with among: the key falls between the visible neighbours, even with hidden cards between them", async () => {
+    // To Do (full): h0 a0, v1 a1, h1 a2, v2 a3, v3 a4. Visible: v1, v2, v3. Drag v3 between v1 and v2.
+    const sync = setup([
+      item("h0", "s-todo", "a0"), item("v1", "s-todo", "a1"), item("h1", "s-todo", "a2"),
+      item("v2", "s-todo", "a3"), item("v3", "s-todo", "a4"),
+    ]);
+    mount(sync);
+    mocks.apiFetch.mockImplementation(async (_p: string, init: { json: { sort_key: string } }) => item("v3", "s-todo", init.json.sort_key, { version: 2 }));
+    await act(() => hook.move("v3", "s-todo", 1, ["v1", "v2"]));
+
+    const key = mocks.apiFetch.mock.calls[0][1].json.sort_key as string;
+    expect(key > "a1" && key < "a3").toBe(true);
+    expect(key).not.toBe("a2"); // never the hidden card's own key (the midpoint of a1 and a3)
+    expect(column(sync, "s-todo").filter((id) => id.startsWith("v"))).toEqual(["v1", "v3", "v2"]);
+  });
+
+  test("move with among: neighbours follow the current order when the cards were reordered meanwhile", async () => {
+    // The board saw v1, v2 (and passed that order); a remote move put v2 first while a dialog was open.
+    const sync = setup([item("v2", "s-todo", "a0"), item("h", "s-todo", "a1"), item("v1", "s-todo", "a2"), item("x", "s-doing", "a0")]);
+    mount(sync);
+    mocks.apiFetch.mockImplementation(async (_p: string, init: { json: { sort_key: string } }) => item("x", "s-todo", init.json.sort_key, { version: 2 }));
+    await act(() => hook.move("x", "s-todo", 1, ["v1", "v2"]));
+    const key = mocks.apiFetch.mock.calls[0][1].json.sort_key as string;
+    // Between the first and the second visible card as they stand now (v2 a0, v1 a2), not an inverted pair.
+    expect(key > "a0" && key < "a2").toBe(true);
+  });
+
+  test("move with among: the ends of the visible list and a drop at the end (null)", async () => {
+    const sync = setup([item("h0", "s-todo", "a0"), item("v1", "s-todo", "a1"), item("v2", "s-todo", "a2"), item("h3", "s-todo", "a3"), item("x", "s-doing", "a0")]);
+    mount(sync);
+    mocks.apiFetch.mockImplementation(async (_p: string, init: { json: { sort_key: string } }) => item("x", "s-todo", init.json.sort_key, { version: 2 }));
+    await act(() => hook.move("x", "s-todo", 0, ["v1", "v2"]));
+    const first = mocks.apiFetch.mock.calls[0][1].json.sort_key as string;
+    expect(first < "a1").toBe(true);
+    expect(first).not.toBe("a0");
+
+    mocks.apiFetch.mockClear();
+    await act(() => hook.move("x", "s-todo", null, ["v1", "v2"]));
+    const end = mocks.apiFetch.mock.calls[0][1].json.sort_key as string;
+    expect(end > "a2").toBe(true);
+    expect(end).not.toBe("a3");
+  });
+
+  test("a retried filtered move keeps the visible neighbours (settled retry and bail retry)", async () => {
+    // To Do (full): h0 a0, v1 a1, h1 a2, v2 a3. Visible: v1, v2. Drop x between v1 and v2 (index 1 among them).
+    const sync = setup([
+      item("h0", "s-todo", "a0"), item("v1", "s-todo", "a1"), item("h1", "s-todo", "a2"),
+      item("v2", "s-todo", "a3"), item("x", "s-doing", "a0"),
+    ]);
+    let retry: (() => void) | null = null;
+    const interceptor: DropInterceptor = Object.assign(async () => ({}), {
+      settled: (_id: string, o: { error: string | null; retry: () => void }) => {
+        retry = o.error ? o.retry : null;
+      },
+    });
+    mount(sync, interceptor);
+    mocks.apiFetch.mockRejectedValueOnce(new ApiError(500, "internal", "Gagal"));
+    await act(() => hook.move("x", "s-todo", 1, ["v1", "v2"]));
+    expect(retry).not.toBeNull();
+
+    mocks.apiFetch.mockClear();
+    mocks.apiFetch.mockImplementation(async (_p: string, init: { json: { sort_key: string } }) => item("x", "s-todo", init.json.sort_key, { version: 2 }));
+    await act(async () => {
+      retry!();
+      await Promise.resolve();
+    });
+    await act(async () => {});
+    const key = mocks.apiFetch.mock.calls[0][1].json.sort_key as string;
+    // Index 1 among the visible cards = between v1 (a1) and v2 (a3); without `among` it would land after h0 (a0..a1).
+    expect(key > "a1" && key < "a3").toBe(true);
+    expect(key).not.toBe("a2");
+
+    // The bail path (a resync before the drop) hands back a retry with the same neighbours too.
+    const sync2 = setup([
+      item("h0", "s-todo", "a0"), item("v1", "s-todo", "a1"), item("h1", "s-todo", "a2"),
+      item("v2", "s-todo", "a3"), item("x", "s-doing", "a0"),
+    ]);
+    mount(sync2, interceptor);
+    sync2.beginResync();
+    retry = null;
+    await act(() => hook.move("x", "s-todo", 1, ["v1", "v2"]));
+    expect(retry).not.toBeNull();
+    sync2.setSnapshot({ project, statuses, labels: [], members: [], items: [...sync2.getState().items.values()], seq: 11 });
+    mocks.apiFetch.mockClear();
+    await act(async () => {
+      retry!();
+      await Promise.resolve();
+    });
+    await act(async () => {});
+    const key2 = mocks.apiFetch.mock.calls[0][1].json.sort_key as string;
+    expect(key2 > "a1" && key2 < "a3").toBe(true);
+    expect(key2).not.toBe("a2");
   });
 
   test("the response is the truth: a redirect to awaiting stays in awaiting and does not celebrate", async () => {
@@ -203,5 +297,19 @@ describe("useMoveItem", () => {
     expect(mocks.apiFetch).not.toHaveBeenCalled();
     expect(hook.error).toBe(RESYNC_MESSAGE);
     expect(hook.pending.has("a")).toBe(false);
+  });
+
+  test("optimistic move stamps updated_at (a card dropped into a long Done column sorts by it and must not vanish)", async () => {
+    const sync = setup([item("a", "s-todo", "a0")]);
+    mount(sync);
+    let during = "";
+    mocks.apiFetch.mockImplementation(async () => {
+      during = sync.getState().items.get("a")!.updated_at;
+      return item("a", "s-done", "a0", { version: 2 });
+    });
+    const before = Date.now();
+    await act(() => hook.move("a", "s-done", null));
+    expect(during).not.toBe("2026-12-10T00:00:00Z");
+    expect(Date.parse(during)).toBeGreaterThanOrEqual(before);
   });
 });

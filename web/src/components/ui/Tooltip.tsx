@@ -22,7 +22,7 @@ export function Tooltip({ content, children, side = "top" }: TooltipProps) {
         <RadixTooltip.Content
           side={side}
           sideOffset={6}
-          className="z-50 rounded-control bg-toast px-2 py-1 text-xs text-white shadow-card"
+          className="z-[60] rounded-control bg-toast px-2 py-1 text-xs text-white shadow-card"
         >
           {content}
         </RadixTooltip.Content>

@@ -16,7 +16,7 @@ const project: Project = { id: "p1", key: "BIL", name: "Billing", emoji: "💳",
 
 function item(id: string, over: Partial<Item> = {}): Item {
   return {
-    id, project_id: "p1", number: 1, key: "BIL-1", type: "task", title: "t", description: null, status_id: "s-todo",
+    id, project_id: "p1", number: 1, key: "BIL-1", type: "task", title: "t", has_description: false, description_rev: 0, status_id: "s-todo",
     priority: "none", sort_key: "a0", due_date: null, assignee_ids: [], label_ids: [], created_by: "u-me",
     requester: null, bug: null, version: 1, created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z", ...over,
   };
@@ -40,9 +40,9 @@ let host: HTMLDivElement;
 let root: Root;
 let create: (raw: string, statusId: string | null) => Promise<string | null>;
 
-function mount(sync: ProjectSync) {
+function mount(sync: ProjectSync, onCreated?: (item: Item) => void) {
   function Probe() {
-    create = useCreateItem(project, sync);
+    create = useCreateItem(project, sync, onCreated);
     return null;
   }
   act(() => root.render(<Probe />));
@@ -148,6 +148,140 @@ describe("quick-add create", () => {
     mocks.apiFetch.mockResolvedValue(item("real"));
     await expect(create("Judul", "s-todo")).resolves.toBeNull();
     expect(mocks.apiFetch.mock.calls[0][1].json.sort_key).toBeUndefined();
+  });
+
+  test("a retry after a lost response reuses the mutation id and shows one card", async () => {
+    const sync = setup();
+    mount(sync);
+    const dto = item("real", { title: "Judul", number: 7, key: "BIL-7" });
+    const seen: string[] = [];
+    mocks.apiFetch
+      .mockImplementationOnce(async (_p: string, init: { mutationId: string }) => {
+        seen.push(init.mutationId);
+        throw new ApiError(0, "timeout", "Server tidak merespons"); // the server committed, the answer was lost
+      })
+      .mockImplementationOnce(async (_p: string, init: { mutationId: string }) => {
+        seen.push(init.mutationId);
+        return dto; // 200 replay with the current DTO
+      });
+    expect(await create("Judul", "s-todo")).toBeNull();
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toBe(seen[0]);
+    expect(ids(sync)).toEqual(["real"]);
+    expect(sync.pendingCount).toBe(0);
+  });
+
+  test("onCreated receives the confirmed DTO once", async () => {
+    const sync = setup();
+    const created: Item[] = [];
+    mount(sync, (it) => created.push(it));
+    const dto = item("real", { title: "Judul", number: 7, key: "BIL-7" });
+    mocks.apiFetch
+      .mockImplementationOnce(async () => {
+        expect(created).toHaveLength(0); // not for the temporary card
+        throw new ApiError(0, "timeout", "Server tidak merespons");
+      })
+      .mockImplementationOnce(async () => dto); // the retry's 200 replay
+    expect(await create("Judul", "s-todo")).toBeNull();
+    expect(created).toEqual([dto]);
+
+    // A failure calls nothing.
+    mocks.apiFetch.mockRejectedValueOnce(new ApiError(422, "invalid_title", "Judul tidak valid"));
+    expect(await create("Lain", "s-todo")).toBe("Judul tidak valid");
+    expect(created).toHaveLength(1);
+  });
+
+  test("a throwing onCreated does not turn a created task into a failure", async () => {
+    const sync = setup();
+    mount(sync, () => {
+      throw new Error("boom");
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.apiFetch.mockResolvedValueOnce(item("real", { title: "Judul", key: "BIL-7" }));
+    await expect(create("Judul", "s-todo")).resolves.toBeNull();
+    expect(ids(sync)).toEqual(["real"]);
+    expect(logged).toHaveBeenCalled();
+    logged.mockRestore();
+  });
+
+  test("a definitive API error is not retried", async () => {
+    const sync = setup();
+    mount(sync);
+    mocks.apiFetch.mockRejectedValue(new ApiError(422, "invalid_title", "Judul tidak valid"));
+    await create("Judul", "s-todo");
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(1);
+  });
+
+  test("resubmitting the same text after two failures reuses the mutation id", async () => {
+    const sync = setup();
+    mount(sync);
+    const seen: string[] = [];
+    mocks.apiFetch.mockImplementation(async (_p: string, init: { mutationId: string }) => {
+      seen.push(init.mutationId);
+      if (seen.length <= 2) throw new ApiError(0, "network", "Tidak dapat terhubung ke server");
+      return item("real", { title: "Judul" });
+    });
+    expect(await create("Judul", "s-todo")).toBe("Tidak dapat terhubung ke server");
+    expect(sync.getState().items.size).toBe(0);
+    expect(await create("Judul", "s-todo")).toBeNull();
+    expect(seen).toHaveLength(3);
+    expect(new Set(seen).size).toBe(1);
+    expect(ids(sync)).toEqual(["real"]);
+    // After success a new submission of the same text is a new task.
+    mocks.apiFetch.mockResolvedValue(item("real2", { title: "Judul" }));
+    await create("Judul", "s-todo");
+    expect(mocks.apiFetch.mock.calls.at(-1)![1].mutationId).not.toBe(seen[0]);
+  });
+
+  test("different text or another column gets a new mutation id", async () => {
+    const sync = setup();
+    mount(sync);
+    const seen: string[] = [];
+    mocks.apiFetch.mockImplementation(async (_p: string, init: { mutationId: string }) => {
+      seen.push(init.mutationId);
+      throw new ApiError(0, "network", "x");
+    });
+    await create("Judul", "s-todo");
+    await create("Judul lain", "s-todo");
+    expect(new Set(seen).size).toBe(2);
+  });
+
+  test("the mutation id is reused only within two minutes", async () => {
+    vi.useFakeTimers();
+    try {
+      const sync = setup();
+      mount(sync);
+      const seen: string[] = [];
+      mocks.apiFetch.mockImplementation(async (_p: string, init: { mutationId: string }) => {
+        seen.push(init.mutationId);
+        throw new ApiError(0, "network", "x");
+      });
+      await create("Judul", "s-todo"); // 2 attempts
+      vi.advanceTimersByTime(119_000);
+      await create("Judul", "s-todo");
+      expect(seen[2]).toBe(seen[0]);
+      vi.advanceTimersByTime(121_000);
+      await create("Judul", "s-todo");
+      expect(seen[4]).not.toBe(seen[0]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a 404 on the retry (original deleted) returns the error and the next create uses a new id", async () => {
+    const sync = setup();
+    mount(sync);
+    const seen: string[] = [];
+    mocks.apiFetch.mockImplementation(async (_p: string, init: { mutationId: string }) => {
+      seen.push(init.mutationId);
+      if (seen.length === 1) throw new ApiError(0, "timeout", "Server tidak merespons");
+      if (seen.length === 2) throw new ApiError(404, "not_found", "Task tidak ditemukan");
+      return item("real");
+    });
+    expect(await create("Judul", "s-todo")).toBe("Task tidak ditemukan");
+    expect(sync.getState().items.size).toBe(0);
+    expect(await create("Judul", "s-todo")).toBeNull();
+    expect(seen[2]).not.toBe(seen[0]);
   });
 
   test("a bad requester email or empty title never reaches the network", async () => {

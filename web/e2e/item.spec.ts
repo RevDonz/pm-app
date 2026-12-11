@@ -6,6 +6,7 @@ import {
   createItem,
   createMember,
   createProject,
+  live,
   moveViaApi,
   ORIGIN,
   snapshot,
@@ -51,7 +52,6 @@ async function seed(a: Page, project: TestProject, title: string, status = "To D
 
 const panel = (p: Page) => p.getByRole("dialog");
 const editorOf = (p: Page) => panel(p).getByRole("textbox", { name: "Deskripsi" });
-const live = (p: Page) => expect(p.getByText("Menyambung ulang…", { exact: true })).toHaveCount(0);
 
 /** Opens the panel by clicking the card, the way a person does. */
 async function openPanel(p: Page, project: TestProject, title: string) {
@@ -85,8 +85,11 @@ test("edit title and description persists", async ({ a, project }) => {
 
   // Description with a mention picked from the list by keyboard.
   await typeInEditor(a, "Langkah pertama ");
-  await a.keyboard.type(`@${me.handle.slice(0, 3)}`);
-  await expect(a.getByRole("listbox", { name: "Sebut anggota" })).toBeVisible();
+  // The whole handle, so exactly one member is suggested (Enter takes the first one, sorted by name).
+  await a.keyboard.type(`@${me.handle}`);
+  const suggestions = a.getByRole("listbox", { name: "Sebut anggota" }).getByRole("option");
+  await expect(suggestions).toHaveCount(1);
+  await expect(suggestions.first()).toContainText(`@${me.handle}`);
   await a.keyboard.press("Enter");
   await expect(a.getByRole("listbox", { name: "Sebut anggota" })).toBeHidden();
   await a.keyboard.type("tolong cek");
@@ -170,6 +173,33 @@ test("description conflict shows resolve prompt", async ({ a, b, project }) => {
   const stored = JSON.stringify((await (await a.request.get(`/api/items/${item.id}`)).json()).item.description);
   expect(stored).toContain("lalu A");
   expect(stored).not.toContain("lalu B");
+});
+
+test("a description draft survives leaving the page and is restored", async ({ a, project }) => {
+  const item = await seed(a, project, "Draf deskripsi");
+  await openPanel(a, project, "Draf deskripsi");
+  await typeInEditor(a, "Draf yang hilang");
+  // The draft is written 500 ms after the last keystroke.
+  await expect.poll(() => a.evaluate((id) => Object.keys(sessionStorage).find((k) => k.startsWith("pm-draft:desc:") && k.endsWith(`:${id}`)) ?? null, item.id)).not.toBeNull();
+
+  // Back to the board (the panel would hold on with its own question, so leave through the page itself), then forward.
+  await a.goto(`/p/${project.key}`);
+  await a.goto(`/p/${project.key}?item=${project.key}-1`);
+  await expect(panel(a)).toBeVisible();
+  await expect(editorOf(a)).toBeVisible();
+  await expect(editorOf(a)).not.toContainText("Draf yang hilang");
+  const prompt = panel(a).getByText(/Ada draf deskripsi yang belum disimpan \(.+\)\./);
+  await expect(prompt).toBeVisible();
+  await panel(a).getByRole("button", { name: "Pulihkan" }).click();
+  await expect(prompt).toBeHidden();
+  await expect(editorOf(a)).toContainText("Draf yang hilang");
+
+  await panel(a).getByRole("button", { name: "Simpan" }).click();
+  await expect(panel(a).getByRole("button", { name: "Simpan" })).toBeDisabled();
+  await a.reload();
+  await expect(editorOf(a)).toContainText("Draf yang hilang");
+  await expect(panel(a).getByText(/Ada draf deskripsi/)).toHaveCount(0);
+  expect(JSON.stringify((await (await a.request.get(`/api/items/${item.id}`)).json()).item.description)).toContain("Draf yang hilang");
 });
 
 test("activity appears live on second user's open panel", async ({ a, b, project }) => {

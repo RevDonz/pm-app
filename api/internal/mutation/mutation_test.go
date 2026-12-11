@@ -1,15 +1,18 @@
 package mutation_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -255,4 +258,75 @@ func TestRequireAdminProject(t *testing.T) {
 	e = check(auth.User{ID: other, Role: "admin"}, uuid.New())
 	require.NotNil(t, e)
 	assert.Equal(t, 404, e.Status)
+}
+
+// captureLog swaps the default slog logger for one writing to a buffer.
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &buf
+}
+
+// Requester paths hold raw tokens: with LogRouteOnly the 500 log line carries
+// the chi pattern, never the URL path.
+func TestLogRouteOnlyLogsPatternNotToken(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	for _, routeOnly := range []bool{true, false} {
+		buf := captureLog(t)
+		m := mutation.NewRunner(pool, nil, "t")
+		if routeOnly {
+			m.LogRouteOnly()
+		}
+		rt := chi.NewRouter()
+		rt.Post("/r/{token}/reply", func(w http.ResponseWriter, r *http.Request) {
+			m.Run(w, r, func(context.Context, pgx.Tx) error { return errors.New("boom") })
+		})
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/r/RAHASIA-TOKEN-123/reply", nil))
+		require.Equal(t, http.StatusInternalServerError, rec.Code)
+		if routeOnly {
+			assert.Contains(t, buf.String(), "path=/r/{token}/reply")
+			assert.NotContains(t, buf.String(), "RAHASIA-TOKEN-123")
+		} else {
+			assert.Contains(t, buf.String(), "path=/r/RAHASIA-TOKEN-123/reply", "control: the plain runner logs the path")
+		}
+	}
+}
+
+// Only printable ASCII is accepted: other bytes would make Postgres reject the
+// insert of the id (a noisy 500 instead of a 422).
+func TestIDRejectsNonPrintableASCII(t *testing.T) {
+	for _, bad := range []string{"ab\x80cd", "ab cd", "ab\tcd", "é"} {
+		r := httptest.NewRequest(http.MethodPost, "/x", nil)
+		r.Header["X-Client-Mutation-Id"] = []string{bad}
+		_, e := mutation.ID(r)
+		require.NotNil(t, e, "%q", bad)
+		assert.Equal(t, http.StatusUnprocessableEntity, e.Status)
+		assert.Equal(t, "invalid_mutation_id", e.Code)
+		assert.Equal(t, "X-Client-Mutation-Id tidak valid", e.Message)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/x", nil)
+	r.Header.Set("X-Client-Mutation-Id", "0193b2c4-7e1a-7c3d-9f00-aa11bb22cc33")
+	id, e := mutation.ID(r)
+	assert.Nil(t, e)
+	assert.Equal(t, "0193b2c4-7e1a-7c3d-9f00-aa11bb22cc33", id)
+}
+
+// A DB error in RequireWrite (lock timeout, deadlock, cancel) is a 500 that
+// must still leave a log line.
+func TestRequireWriteLogsDBError(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	buf := captureLog(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback(context.Background())
+	cancel()
+	e := mutation.RequireWrite(ctx, tx, auth.User{ID: uuid.Must(uuid.NewV7())}, uuid.Must(uuid.NewV7()))
+	require.NotNil(t, e)
+	assert.Equal(t, http.StatusInternalServerError, e.Status)
+	assert.Contains(t, buf.String(), "require write")
 }

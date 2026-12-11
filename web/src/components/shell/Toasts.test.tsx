@@ -60,3 +60,11 @@ test("the close button dismisses a toast", () => {
   act(() => btn.click());
   expect(host.querySelector("[aria-live]")?.textContent).toBe("");
 });
+
+test("lifts above the phone system bar only: desktop keeps bottom-4 (the bar is at the top there)", () => {
+  act(() => root.render(<Toasts />));
+  const region = host.querySelector("[aria-live]") as HTMLElement;
+  const classes = region.className.split(/\s+/);
+  expect(classes).toContain("bottom-[calc(1rem+var(--sysbar-h,0px))]");
+  expect(classes).toContain("md:bottom-4");
+});

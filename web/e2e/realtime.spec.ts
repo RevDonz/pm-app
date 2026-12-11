@@ -3,20 +3,24 @@ import { readFileSync } from "node:fs";
 import {
   ADMIN_STATE_FILE,
   arrivedAt,
+  blockSocket,
   cardIn,
   column,
   columnOf,
   createItem,
   createMember,
   createProject,
+  ensureApiUp,
   dragCard,
   killApi,
   lift,
+  live,
   movesOf,
   ORIGIN,
   moveViaApi,
   snapshot,
   statusNamed,
+  sysbar,
   trackCard,
   trackMoves,
   waitForNewApi,
@@ -60,6 +64,9 @@ test.beforeAll(async ({ browser }) => {
   member = await createMember(browser, adminState, "Budi");
 });
 
+// A test that fails while the api is down must not hand the next test a restarting api.
+test.afterEach(() => ensureApiUp());
+
 /** Marks the document so a later reload is detectable. */
 const markPage = (p: Page) => p.evaluate(() => ((window as unknown as { __noReload: boolean }).__noReload = true));
 const wasReloaded = (p: Page) => p.evaluate(() => !(window as unknown as { __noReload?: boolean }).__noReload);
@@ -73,7 +80,7 @@ async function openBoth(a: Page, b: Page, project: TestProject, title: string) {
   await Promise.all([a.goto(`/p/${project.key}`), b.goto(`/p/${project.key}`)]);
   await Promise.all([expect(cardIn(a, "To Do", title)).toBeVisible(), expect(cardIn(b, "To Do", title)).toBeVisible()]);
   // Both clients must be live, not just showing a first snapshot.
-  await Promise.all([expect(a.getByText("Menyambung ulang…", { exact: true })).toHaveCount(0), expect(b.getByText("Menyambung ulang…", { exact: true })).toHaveCount(0)]);
+  await Promise.all([live(a), live(b)]);
 }
 
 test("card moved by A appears on B within 1s without reload", async ({ a, b, project }) => {
@@ -139,30 +146,27 @@ test("concurrent move converges", async ({ a, b, project }) => {
 test("reconnect after api restart resumes without stale board", async ({ a, b, project }) => {
   const item = await seed(a, project, "Setelah restart");
   // B's socket may only reconnect when the test lets it: the gap in which A's move happens is then certain.
-  let bSocketsAllowed = true;
-  await b.routeWebSocket("**/ws", (ws) => {
-    if (bSocketsAllowed) ws.connectToServer();
-    else void ws.close();
-  });
+  const bSocket = await blockSocket(b);
   await openBoth(a, b, project, "Setelah restart");
   await markPage(a);
   await markPage(b);
 
-  bSocketsAllowed = false;
+  bSocket.block();
   const old = killApi();
-  await expect(b.getByText("Menyambung ulang…", { exact: true })).toBeVisible({ timeout: 10_000 });
+  await expect(sysbar(b)).toBeVisible({ timeout: 10_000 });
   await waitForNewApi(old);
 
   // The new api is up, B is still cut off: the move happens while B is disconnected.
   await moveViaApi(a.request, item.id, statusNamed(await snapshot(a.request, project.id), "In Progress").id);
-  await expect(b.getByText("Menyambung ulang…", { exact: true })).toBeVisible();
+  await expect(sysbar(b)).toBeVisible();
   expect(await columnOf(b, item.id)).toBe("To Do"); // B has not heard of it yet
 
-  bSocketsAllowed = true;
+  bSocket.allow();
   await expect(cardIn(b, "In Progress", "Setelah restart")).toBeVisible({ timeout: 20_000 });
   await expect(cardIn(b, "To Do", "Setelah restart")).toHaveCount(0);
   await expect(cardIn(a, "In Progress", "Setelah restart")).toBeVisible({ timeout: 20_000 });
-  await expect(b.getByText("Menyambung ulang…", { exact: true })).toBeHidden();
+  await expect(sysbar(b)).toBeHidden();
+  await live(b);
   expect(await wasReloaded(a)).toBe(false);
   expect(await wasReloaded(b)).toBe(false);
 
@@ -175,6 +179,7 @@ test("reconnect after api restart resumes without stale board", async ({ a, b, p
 
 test("toast shown on B not on A", async ({ a, b, project }) => {
   const item = await seed(a, project, "Kabar baru");
+  const marker = await seed(a, project, "Penanda", "In Review");
   await openBoth(a, b, project, "Kabar baru");
 
   // A card B can see only flashes: no toast.
@@ -186,16 +191,19 @@ test("toast shown on B not on A", async ({ a, b, project }) => {
   // Dibatalkan is collapsed on B, so the card is not on screen: toast.
   await dragCard(a, cardIn(a, "In Progress", "Kabar baru"), column(a, "Dibatalkan"));
   await expect(b.getByText(`${ADMIN_NAME} mengubah ${item.key}`)).toBeVisible({ timeout: 2000 });
-  // A never gets a toast for its own move. This is the one negative that needs a
-  // wait: give a wrongly delivered toast time to show (B's arrived within ~100 ms).
-  await a.waitForTimeout(500);
-  await expect(a.getByText(/mengubah|membuat \d+ perubahan/)).toHaveCount(0);
+  // A never gets a toast for its own move. Rather than wait a while, make A prove it has
+  // handled that event: events reach a board in project order, so once A shows a later
+  // change from B (on a card A can see: a flash, no toast), its own move came through before
+  // it, and a wrongly delivered toast (shown at once, for 4 s) would be on screen now.
+  await moveViaApi(b.request, marker.id, statusNamed(await snapshot(a.request, project.id), "In Progress").id);
+  await expect(cardIn(a, "In Progress", "Penanda")).toHaveCount(1);
+  await expect(a.getByText(new RegExp(`${ADMIN_NAME} (mengubah|membuat \\d+ perubahan)`))).toHaveCount(0);
 });
 
 test("new project appears in B sidebar without reload", async ({ a, b }) => {
   await b.goto("/");
   await expect(b.getByRole("heading", { name: "Navigasi utama" })).toBeVisible();
-  await expect(b.getByText("Menyambung ulang…", { exact: true })).toHaveCount(0);
+  await live(b);
   await markPage(b);
 
   const project = await createProject(a.request, "S");

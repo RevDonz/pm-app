@@ -38,5 +38,18 @@ out=$(curl "${CURL_OPTS[@]}" -w '\n%{http_code}' -X POST -H 'Origin: https://evi
 code="${out##*$'\n'}"
 if [[ "$code" == "403" && "$out" == *bad_origin* ]]; then ok "foreign Origin -> 403 bad_origin"; else fail "foreign Origin not rejected (got: ${out//$'\n'/ })"; fi
 
+# 5. The proxy routes the realtime socket to the api: an upgrade without a session is refused by the api itself.
+code=$(curl "${CURL_OPTS[@]}" -o /dev/null -w '%{http_code}' \
+  -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
+  -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H "Origin: $BASE" "$BASE/ws" 2>/dev/null) || true
+code=${code:-000}
+case "$code" in
+  401) ok "GET /ws upgrade without session -> 401" ;;
+  404 | 502) fail "GET /ws upgrade without session -> $code, expected 401 (the proxy does not route /ws to the api)" ;;
+  403) fail "GET /ws upgrade without session -> 403, expected 401 (is BASE the api's BASE_URL? bad_origin)" ;;
+  000) fail "GET /ws upgrade without session: no response, expected 401 (the proxy does not route /ws to the api)" ;;
+  *) fail "GET /ws upgrade without session -> $code, expected 401" ;;
+esac
+
 if ((fails > 0)); then echo "$fails check(s) failed" >&2; exit 1; fi
 echo "all checks passed"

@@ -474,6 +474,20 @@ func (q *Queries) LabelsInProject(ctx context.Context, arg LabelsInProjectParams
 	return items, nil
 }
 
+const lastRequesterChange = `-- name: LastRequesterChange :one
+SELECT data FROM activities
+WHERE item_id = $1 AND kind = 'requester_changed'
+ORDER BY created_at DESC, id DESC LIMIT 1
+`
+
+// The newest requester_changed activity of an item (whose name came with which address).
+func (q *Queries) LastRequesterChange(ctx context.Context, itemID *uuid.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, lastRequesterChange, itemID)
+	var data []byte
+	err := row.Scan(&data)
+	return data, err
+}
+
 const listChildrenForUpdate = `-- name: ListChildrenForUpdate :many
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,

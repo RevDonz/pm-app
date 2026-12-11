@@ -2,6 +2,7 @@
 // (members, statuses, labels) is passed in so ids resolve to current names.
 
 import { formatDueDate, PRIORITY_LABEL, TYPE_LABEL } from "./board";
+import { compareInstant } from "./instant";
 import type { Activity, Label, Member, Status } from "./types";
 
 export interface ActivityCtx {
@@ -112,7 +113,7 @@ export function activityText(row: Activity, ctx: ActivityCtx): string {
 
 /** Oldest first; ids are UUIDv7 so they break created_at ties in insertion order. */
 export function sortActivity(rows: Activity[]): Activity[] {
-  return [...rows].sort((a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return [...rows].sort((a, b) => compareInstant(a.created_at, b.created_at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 const MIN = 60_000;

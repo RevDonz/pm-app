@@ -8,10 +8,14 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
 import { suggestMembers, type MentionItem } from "@/lib/itemFields";
 import { conflictText, reconcileDescription, saveDescription } from "@/lib/description";
+import { setCachedDescription } from "@/lib/descriptionCache";
+import { allowDrafts, clearDraft, draftAgeText, draftsDiscarded, loadDraft, saveDraft, type Draft } from "@/lib/descriptionDraft";
+import { useAppOutdated } from "@/lib/protocol";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
-import type { Item, Json, Member } from "@/lib/types";
+import type { Item, ItemFull, Json, Member } from "@/lib/types";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
+import type { ItemDescription } from "./useItemDescription";
 import { PATCH_TIMEOUT_MS } from "./useItemPatch";
 
 const EMPTY_DOC = { type: "doc", content: [{ type: "paragraph" }] };
@@ -130,6 +134,10 @@ export function MentionListbox({ popup, id }: { popup: Popup; id: string }) {
 
 export interface DescriptionEditorProps {
   item: Item;
+  /** The signed-in user: drafts are theirs alone. */
+  userId: string;
+  /** The description doc of `item` (useItemDescription); the store's items carry none. */
+  description: ItemDescription;
   members: Member[];
   sync: ProjectSync;
   /** Name of whoever last changed this item from another session, for the notices. */
@@ -139,11 +147,79 @@ export interface DescriptionEditorProps {
   onDirtyChange?: (dirty: boolean) => void;
 }
 
+/** Unsaved edits reach sessionStorage this long after the last keystroke (and at once on pagehide/unmount). */
+export const DRAFT_DEBOUNCE_MS = 500;
+
+export const RELOAD_TO_EDIT = "Muat ulang halaman untuk menyunting deskripsi.";
+
+const FRAME = "rounded-control border border-border-strong bg-surface px-3 py-2";
+
+/**
+ * The description section: a skeleton while the doc loads (only after
+ * SKELETON_DELAY_MS, so a fast load never flashes), an error with "Coba lagi",
+ * or the editor once the doc is there.
+ */
+export function DescriptionEditor({ item, userId, description, members, sync, remoteName, disabled = false, onDirtyChange }: DescriptionEditorProps) {
+  const titleId = useId();
+  return (
+    <section aria-labelledby={titleId} className="flex flex-col gap-2">
+      <h3 id={titleId} className="text-sm font-semibold text-text">
+        Deskripsi
+      </h3>
+      {description.state === "ready" ? (
+        <>
+          <LoadedEditor
+            item={item}
+            userId={userId}
+            description={description}
+            members={members}
+            sync={sync}
+            remoteName={remoteName}
+            disabled={disabled}
+            onDirtyChange={onDirtyChange}
+          />
+          {description.error && (
+            <div role="alert" className="flex flex-wrap items-center gap-2 text-xs font-semibold text-danger">
+              <span>{description.error}</span>
+              <Button variant="secondary" onClick={description.refetch}>
+                Coba lagi
+              </Button>
+            </div>
+          )}
+        </>
+      ) : description.state === "error" ? (
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-control bg-danger-bg px-3 py-2 text-sm text-danger">
+          <span className="font-semibold">{description.error}</span>
+          <Button variant="secondary" onClick={description.retry}>
+            Coba lagi
+          </Button>
+        </div>
+      ) : description.showSkeleton ? (
+        <div role="status" aria-busy="true" className={FRAME}>
+          <span className="sr-only">Memuat deskripsi…</span>
+          <div aria-hidden="true" className="flex min-h-32 flex-col gap-2.5 py-1.5">
+            {[100, 92, 60].map((w) => (
+              <div key={w} data-skeleton-line style={{ width: `${w}%` }} className="h-4 rounded bg-border motion-safe:animate-pulse" />
+            ))}
+          </div>
+        </div>
+      ) : (
+        // The first 150 ms: keep the space, show nothing.
+        <div aria-hidden="true" className={cn(FRAME, "border-transparent bg-transparent")}>
+          <div className="min-h-32" />
+        </div>
+      )}
+    </section>
+  );
+}
+
 /**
  * TipTap description with @mentions. Saved explicitly (Simpan or Ctrl/Cmd+Enter)
- * with `expected_version`; unsaved edits are never replaced by a remote change.
+ * with `expected_description_rev`; unsaved edits are never replaced by a remote
+ * change. Read-only once the server runs a newer protocol (or answered
+ * reload_required): this bundle may not write the description any more.
  */
-export function DescriptionEditor({ item, members, sync, remoteName, disabled = false, onDirtyChange }: DescriptionEditorProps) {
+function LoadedEditor({ item, userId, description, members, sync, remoteName, disabled = false, onDirtyChange }: DescriptionEditorProps) {
   const listId = useId();
   const [popup, setPopup] = useState<Popup | null>(null);
   const [env] = useState(() => new MentionEnv(setPopup));
@@ -153,22 +229,56 @@ export function DescriptionEditor({ item, members, sync, remoteName, disabled = 
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState(false);
-  const [conflict, setConflict] = useState<Item | null>(null);
+  const [conflict, setConflict] = useState<ItemFull | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const outdated = useAppOutdated();
+  const [reloadRequired, setReloadRequired] = useState(false);
+  const locked = outdated || reloadRequired;
+  const editable = !disabled && !locked;
 
-  // What the editor was loaded from (the server's version and document) and what it looked like then.
-  const loaded = useRef({ version: item.version, doc: item.description as Json | null, baseline: "" });
+  // What the editor was loaded from (the server's rev and document) and what it looked like then.
+  const loaded = useRef({ rev: description.rev, doc: description.doc, baseline: "" });
   const dirtyRef = useRef(false);
   const savingRef = useRef(false);
   const saveRef = useRef<(overwrite: boolean) => void>(() => {});
+  const { refetch } = description;
+
+  // Draft persistence: the latest unsaved doc waits for the debounce; pagehide/unmount write it at once.
+  const [draft, setDraft] = useState<(Draft & { age: string }) | null>(null);
+  const pendingDraft = useRef<{ doc: Json; rev: number } | null>(null);
+  const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** The rev a restored (older) draft started from; its later edits keep that rev so the conflict is not forgotten. */
+  const draftRev = useRef<number | null>(null);
+  const flushDraft = useCallback(() => {
+    if (draftTimer.current) clearTimeout(draftTimer.current);
+    draftTimer.current = null;
+    const p = pendingDraft.current;
+    pendingDraft.current = null;
+    if (p && !draftsDiscarded(item.id)) saveDraft(item.id, userId, p.doc, p.rev);
+  }, [item.id, userId]);
+  const queueDraft = useCallback(
+    (doc: Json) => {
+      pendingDraft.current = { doc, rev: draftRev.current ?? loaded.current.rev };
+      if (draftTimer.current) clearTimeout(draftTimer.current);
+      draftTimer.current = setTimeout(flushDraft, DRAFT_DEBOUNCE_MS);
+    },
+    [flushDraft],
+  );
+  /** Nothing unsaved any more (saved, reverted, or replaced by the server's text): forget the draft. */
+  const dropDraft = useCallback(() => {
+    if (draftTimer.current) clearTimeout(draftTimer.current);
+    draftTimer.current = null;
+    pendingDraft.current = null;
+    clearDraft(item.id, userId);
+  }, [item.id, userId]);
 
   const [extensions] = useState(() => buildExtensions(env));
 
   const editor = useEditor({
     extensions,
-    content: (item.description as object | null) ?? EMPTY_DOC,
+    content: (description.doc as object | null) ?? EMPTY_DOC,
     immediatelyRender: false,
-    editable: !disabled,
+    editable,
     editorProps: {
       attributes: { role: "textbox", "aria-multiline": "true", "aria-label": "Deskripsi", class: "min-h-32 outline-none" },
       handleKeyDown: (_view, e) => {
@@ -187,32 +297,35 @@ export function DescriptionEditor({ item, members, sync, remoteName, disabled = 
     onUpdate: ({ editor: ed }) => {
       const base = loaded.current.baseline;
       const d = base !== "" && JSON.stringify(ed.getJSON()) !== base;
+      const was = dirtyRef.current;
       dirtyRef.current = d;
       setDirty(d);
+      if (d || was) setDraft(null); // typing supersedes an offer to restore
+      if (d) queueDraft(ed.getJSON() as Json);
+      else if (was) dropDraft(); // edited back to the saved text
     },
   });
 
   useEffect(() => {
-    editor?.setEditable(!disabled);
-  }, [editor, disabled]);
+    editor?.setEditable(editable);
+  }, [editor, editable]);
 
-  const markClean = useCallback(
-    (ed: TipTapEditor, from: Item) => {
-      loaded.current = { version: from.version, doc: from.description as Json | null, baseline: JSON.stringify(ed.getJSON()) };
-      dirtyRef.current = false;
-      setDirty(false);
-      setNotice(false);
-      setConflict(null);
-      setError(null);
-    },
-    [],
-  );
+  const markClean = useCallback((ed: TipTapEditor, doc: Json | null, rev: number) => {
+    loaded.current = { rev, doc, baseline: JSON.stringify(ed.getJSON()) };
+    dirtyRef.current = false;
+    draftRev.current = null;
+    setDirty(false);
+    setNotice(false);
+    setConflict(null);
+    setError(null);
+    dropDraft();
+  }, [dropDraft]);
 
-  /** Replaces the editor content with the server's description. */
+  /** Replaces the editor content with the server's description at `rev`. */
   const load = useCallback(
-    (ed: TipTapEditor, from: Item) => {
-      ed.commands.setContent((from.description as object | null) ?? EMPTY_DOC, { emitUpdate: false });
-      markClean(ed, from);
+    (ed: TipTapEditor, doc: Json | null, rev: number) => {
+      ed.commands.setContent((doc as object | null) ?? EMPTY_DOC, { emitUpdate: false });
+      markClean(ed, doc, rev);
     },
     [markClean],
   );
@@ -222,29 +335,47 @@ export function DescriptionEditor({ item, members, sync, remoteName, disabled = 
     if (editor && loaded.current.baseline === "") loaded.current.baseline = JSON.stringify(editor.getJSON());
   }, [editor]);
 
+  /** The live item may hold a newer description: reload a clean editor, only flag one with unsaved edits. */
+  const reconcile = useCallback(
+    (it: Pick<Item, "description_rev">) => {
+      const r = reconcileDescription({ rev: loaded.current.rev, dirty: dirtyRef.current }, it);
+      if (r.kind === "refetch") refetch();
+      else if (r.kind === "notice") setNotice(true);
+    },
+    [refetch],
+  );
+
   // The live item changed (own save, another field, or someone else's edit).
+  const seenItem = useRef<Item | null>(null);
   useEffect(() => {
-    if (!editor || loaded.current.baseline === "") return;
-    const r = reconcileDescription(
-      { version: loaded.current.version, serverDoc: JSON.stringify(loaded.current.doc ?? null), dirty: dirtyRef.current },
-      item,
-    );
-    if (r.kind === "bump") loaded.current.version = r.version;
-    else if (r.kind === "replace") load(editor, item);
-    else if (r.kind === "notice") setNotice(true);
-  }, [editor, item, load]);
+    if (!editor || loaded.current.baseline === "" || seenItem.current === item) return;
+    const first = seenItem.current === null;
+    seenItem.current = item;
+    // Just loaded from the server for this very item: an unknown rev has nothing newer to offer.
+    if (first && item.description_rev === undefined) return;
+    // A save in flight reconciles when it is done (its own echo is not someone else's edit).
+    if (savingRef.current) return;
+    reconcile(item);
+  }, [editor, item, reconcile]);
+
+  // A (re)fetched doc arrived, or the edits that kept it out were undone (`dirty`: a clean editor never stays behind).
+  useEffect(() => {
+    if (!editor || loaded.current.baseline === "" || description.rev <= loaded.current.rev) return;
+    if (dirtyRef.current) setNotice(true);
+    else load(editor, description.doc, description.rev);
+  }, [editor, description.doc, description.rev, dirty, load]);
 
   const send = useCallback(
     (body: unknown) =>
-      apiFetch<Item>(`/api/items/${encodeURIComponent(item.id)}`, { method: "PATCH", mutationId: newMutationId(), timeoutMs: PATCH_TIMEOUT_MS, json: body }),
+      apiFetch<ItemFull>(`/api/items/${encodeURIComponent(item.id)}`, { method: "PATCH", mutationId: newMutationId(), timeoutMs: PATCH_TIMEOUT_MS, json: body }),
     [item.id],
   );
 
   const save = useCallback(
     async (overwrite: boolean) => {
       // Same gates as the Simpan button, whichever way it is triggered; the ref stops a second call in the same frame.
-      if (!editor || savingRef.current || sync.getState().resyncing) return;
-      if (overwrite ? !conflict : !dirty || conflict) return;
+      if (!editor || savingRef.current || locked || sync.getState().resyncing) return;
+      if (overwrite ? !conflict : !dirtyRef.current || conflict) return;
       savingRef.current = true;
       const target = overwrite ? conflict : null;
       setSaving(true);
@@ -254,27 +385,34 @@ export function DescriptionEditor({ item, members, sync, remoteName, disabled = 
         const res = await saveDescription(
           async (body) => {
             const dto = await send(body);
+            const rev = dto.description_rev ?? loaded.current.rev;
             // Before the live state moves on, so the editor does not see its own save as someone else's edit.
-            loaded.current = { version: dto.version, doc: dto.description as Json | null, baseline: sent };
+            loaded.current = { rev, doc: dto.description ?? null, baseline: sent };
+            setCachedDescription(item.id, rev, dto.description ?? null);
             sync.confirm(newMutationId(), { item: dto });
             return dto;
           },
           {
             doc: editor.isEmpty ? null : (editor.getJSON() as Json),
-            expectedVersion: target?.version ?? loaded.current.version,
-            loadedDoc: target ? (target.description as Json | null) : loaded.current.doc,
+            expectedRev: target?.description_rev ?? loaded.current.rev,
+            loadedDoc: target ? target.description : loaded.current.doc,
             overwrite: !!target,
           },
         );
         if (res.kind === "saved") {
-          loaded.current = { version: res.item.version, doc: res.item.description as Json | null, baseline: sent };
           const stillDirty = JSON.stringify(editor.getJSON()) !== sent;
           dirtyRef.current = stillDirty;
+          draftRev.current = null;
           setDirty(stillDirty);
           setNotice(false);
           setConflict(null);
+          if (stillDirty) queueDraft(editor.getJSON() as Json);
+          else dropDraft();
         } else if (res.kind === "conflict") {
+          if (typeof res.item.description_rev === "number") setCachedDescription(item.id, res.item.description_rev, res.item.description ?? null);
           setConflict(res.item);
+        } else if (res.kind === "reload_required") {
+          setReloadRequired(true);
         } else {
           setError(res.message);
         }
@@ -284,8 +422,11 @@ export function DescriptionEditor({ item, members, sync, remoteName, disabled = 
         savingRef.current = false;
         setSaving(false);
       }
+      // Someone may have changed it while the save was in flight.
+      const live = sync.getState().items.get(item.id);
+      if (live && live.description_rev !== undefined) reconcile(live);
     },
-    [conflict, dirty, editor, send, sync],
+    [conflict, dropDraft, editor, item.id, locked, queueDraft, reconcile, send, sync],
   );
   useEffect(() => {
     saveRef.current = (overwrite) => void save(overwrite);
@@ -293,10 +434,66 @@ export function DescriptionEditor({ item, members, sync, remoteName, disabled = 
 
   const loadLatest = () => {
     if (!editor || !conflict) return;
-    // The 409 body is only as new as that response; the live item may be newer.
-    const latest = sync.getState().items.get(item.id) ?? conflict;
-    load(editor, latest.version >= conflict.version ? latest : conflict);
+    load(editor, conflict.description ?? null, conflict.description_rev ?? loaded.current.rev);
     sync.confirm(newMutationId(), { item: conflict });
+    // The 409 body is only as new as that response; the live item may be newer still.
+    const live = sync.getState().items.get(item.id);
+    if (live?.description_rev !== undefined && live.description_rev > loaded.current.rev) refetch();
+  };
+
+  // Drafts: offer the one left by an earlier visit once the editor holds the loaded description.
+  useEffect(() => {
+    if (!editor) return;
+    allowDrafts(item.id);
+    const d = loadDraft(item.id, userId);
+    if (!d) return;
+    if (JSON.stringify(d.doc) === loaded.current.baseline || JSON.stringify(d.doc) === JSON.stringify(editor.getJSON())) {
+      clearDraft(item.id, userId);
+      return;
+    }
+    setDraft({ ...d, age: draftAgeText(d.savedAt, Date.now()) });
+    // Once per editor: later edits replace the offer (onUpdate), they do not bring it back.
+  }, [editor, item.id, userId]);
+
+  useEffect(() => {
+    window.addEventListener("pagehide", flushDraft);
+    return () => {
+      window.removeEventListener("pagehide", flushDraft);
+      flushDraft();
+    };
+  }, [flushDraft]);
+
+  // Leaving with unsaved edits asks first (the draft above is the safety net, not a licence to drop the question).
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!dirtyRef.current) return;
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
+
+  const restoreDraft = () => {
+    if (!editor || !draft) return;
+    const rev = loaded.current.rev;
+    editor.commands.setContent(draft.doc as object, { emitUpdate: false });
+    const d = JSON.stringify(editor.getJSON()) !== loaded.current.baseline;
+    dirtyRef.current = d;
+    setDirty(d);
+    setDraft(null);
+    if (!d) return dropDraft();
+    if (draft.rev !== rev) {
+      // The text was started from an older description: the same choice as after a 409.
+      draftRev.current = draft.rev;
+      setConflict({ ...item, description: loaded.current.doc, description_rev: rev, has_description: loaded.current.doc !== null });
+    }
+    queueDraft(editor.getJSON() as Json);
+  };
+
+  const discardOffered = () => {
+    setDraft(null);
+    clearDraft(item.id, userId);
   };
 
   // Esc while the suggestion list is open closes the list, not the panel.
@@ -317,10 +514,18 @@ export function DescriptionEditor({ item, members, sync, remoteName, disabled = 
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
   return (
-    <section aria-labelledby={`${listId}-title`} className="flex flex-col gap-2">
-      <h3 id={`${listId}-title`} className="text-sm font-semibold text-text">
-        Deskripsi
-      </h3>
+    <>
+      {draft && (
+        <div role="status" className="flex flex-wrap items-center gap-2 rounded-control bg-accent/10 px-3 py-2 text-sm text-text">
+          <span>Ada draf deskripsi yang belum disimpan ({draft.age}).</span>
+          <Button onClick={restoreDraft} disabled={!editable}>
+            Pulihkan
+          </Button>
+          <Button variant="secondary" onClick={discardOffered}>
+            Buang draf
+          </Button>
+        </div>
+      )}
       <div
         ref={(el) => {
           env.setBox(el);
@@ -336,7 +541,7 @@ export function DescriptionEditor({ item, members, sync, remoteName, disabled = 
             "[&_.ProseMirror_code]:rounded [&_.ProseMirror_code]:bg-bg [&_.ProseMirror_code]:px-1 [&_.ProseMirror_pre]:overflow-x-auto [&_.ProseMirror_pre]:rounded-control [&_.ProseMirror_pre]:bg-bg [&_.ProseMirror_pre]:p-2",
             "[&_.ProseMirror_blockquote]:border-l-4 [&_.ProseMirror_blockquote]:border-border [&_.ProseMirror_blockquote]:pl-3",
             "[&_.ProseMirror]:break-words",
-            disabled && "opacity-60",
+            !editable && "opacity-60",
           )}
         >
           <EditorContent editor={editor} />
@@ -344,6 +549,11 @@ export function DescriptionEditor({ item, members, sync, remoteName, disabled = 
         {popup && <MentionListbox popup={popup} id={listId} />}
       </div>
 
+      {locked && (
+        <p role="status" className="text-xs font-semibold text-muted">
+          {RELOAD_TO_EDIT}
+        </p>
+      )}
       {notice && !conflict && (
         <p role="status" className="text-xs text-muted">
           Ada perubahan dari {remoteName ?? "orang lain"}. Simpan akan meminta Anda memilih versi.
@@ -355,7 +565,7 @@ export function DescriptionEditor({ item, members, sync, remoteName, disabled = 
           <Button variant="secondary" onClick={loadLatest} disabled={saving}>
             Muat versi terbaru
           </Button>
-          <Button variant="danger" onClick={() => void save(true)} loading={saving}>
+          <Button variant="danger" onClick={() => void save(true)} loading={saving} disabled={locked}>
             Timpa
           </Button>
         </div>
@@ -366,11 +576,11 @@ export function DescriptionEditor({ item, members, sync, remoteName, disabled = 
         </p>
       )}
       <div className="flex items-center gap-3">
-        <Button onClick={() => void save(false)} disabled={!dirty || disabled || !!conflict} loading={saving && !conflict}>
+        <Button onClick={() => void save(false)} disabled={!dirty || disabled || locked || !!conflict} loading={saving && !conflict}>
           Simpan
         </Button>
         <span className="text-xs text-muted">{dirty ? "Belum disimpan · Ctrl+Enter" : "Ketik @ untuk menyebut anggota"}</span>
       </div>
-    </section>
+    </>
   );
 }

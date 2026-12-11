@@ -24,6 +24,15 @@ export interface DialogProps {
   onOpenAutoFocus?: (event: Event) => void;
 }
 
+/**
+ * A click on the system bar (components/shell/SystemBar.tsx, which stays above
+ * dialogs) is not a click "outside": it must not close a panel or raise its
+ * unsaved-draft prompt.
+ */
+function keepOpenForSystemBar(event: Event) {
+  if (event.target instanceof Element && event.target.closest("[data-sysbar]")) event.preventDefault();
+}
+
 /** Radix dialog: focus trap, Esc to close, focus returns to the trigger. */
 export function Dialog({
   open,
@@ -46,13 +55,17 @@ export function Dialog({
           onEscapeKeyDown={onEscapeKeyDown}
           onCloseAutoFocus={onCloseAutoFocus}
           onOpenAutoFocus={onOpenAutoFocus}
+          onPointerDownOutside={keepOpenForSystemBar}
+          onInteractOutside={keepOpenForSystemBar}
           className={cn(
             "fixed z-50 border-border bg-surface text-text shadow-card",
             variant === "drawer"
-              ? "inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col border-r"
+              ? // Phones only (md:hidden in AppShell): keep the footer clear of the bottom system bar (--sysbar-h, 0px when hidden).
+                "inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col border-r max-md:pb-[var(--sysbar-h,0px)]"
               : variant === "sheet"
-                ? "inset-y-0 right-0 flex w-full flex-col border-l md:w-[min(640px,50vw)] md:min-w-[26rem]"
-                : "left-1/2 top-1/2 w-[calc(100vw-32px)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-card border p-5",
+                ? "inset-y-0 right-0 flex w-full flex-col border-l md:top-[var(--sysbar-h,0px)] md:w-[min(640px,50vw)] md:min-w-[26rem]"
+                : // Phones: centred in the space above the bottom system bar, and scrolling rather than running under it.
+                  "left-1/2 top-1/2 w-[calc(100vw-32px)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-card border p-5 max-md:top-[calc(50%-var(--sysbar-h,0px)/2)] max-md:max-h-[calc(100dvh-2rem-var(--sysbar-h,0px))] max-md:overflow-y-auto",
             className,
           )}
         >

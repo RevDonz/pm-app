@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activityText, formatJakarta, relativeTime, type ActivityCtx } from "./activity";
+import { activityText, formatJakarta, relativeTime, sortActivity, type ActivityCtx } from "./activity";
 import type { Activity } from "./types";
 
 const ctx: ActivityCtx = {
@@ -124,5 +124,16 @@ describe("relativeTime", () => {
 describe("formatJakarta", () => {
   it("renders Asia/Jakarta (UTC+7)", () => {
     expect(formatJakarta("2026-12-10T20:05:00Z")).toBe("11 Des 2026 03.05 WIB");
+  });
+});
+
+describe("sortActivity", () => {
+  it("orders by instant across zones, then by id", () => {
+    const rows = [
+      row("created", null, { id: "z-late", created_at: "2026-12-10T05:00:00Z" }), // 12:00 WIB
+      row("created", null, { id: "b-early", created_at: "2026-12-10T11:59:59.999999+07:00" }),
+      row("created", null, { id: "a-tie", created_at: "2026-12-10T12:00:00+07:00" }), // same instant as z-late
+    ];
+    expect(sortActivity(rows).map((r) => r.id)).toEqual(["b-early", "a-tie", "z-late"]);
   });
 });

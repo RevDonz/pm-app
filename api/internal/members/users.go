@@ -188,7 +188,8 @@ func (h *Handlers) patchMe(w http.ResponseWriter, r *http.Request) {
 }
 
 // lockAdminSet is the transaction-scoped advisory-lock key that serialises
-// every change to the set of active admins (demotion, deactivation).
+// every change to the set of active admins (role changes, deactivation) and
+// invite creation, so the in-tx actor re-check is ordered against all of them.
 const lockAdminSet int64 = 0x706d_0010
 
 // requireActiveAdmin re-checks, inside the transaction and after the admin-set
@@ -287,6 +288,11 @@ func (h *Handlers) changeRole(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		row = dbq.GetActiveUserRoleRow(set)
+		// A demoted admin's pending invites must not stay usable (same as
+		// deactivation): an admin invite would hand the role straight back.
+		if cur.Role == "admin" && in.Role == "member" {
+			return q.ExpireInvitesBy(ctx, id)
+		}
 		return nil
 	})
 	var ae *httpx.Error

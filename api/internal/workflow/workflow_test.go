@@ -865,14 +865,19 @@ func TestResendRefusesRowRedactedWhileWaitingForLock(t *testing.T) {
 	require.NoError(t, err)
 	_, err = holder.Exec(ctx, `SELECT id FROM email_outbox WHERE id=$1 FOR UPDATE`, ob.ID)
 	require.NoError(t, err)
+	var holderPID int
+	require.NoError(t, holder.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&holderPID))
 
 	done := make(chan int, 1)
 	go func() {
 		done <- e.do("POST", "/api/items/"+d.ID.String()+"/requester/resend", "", e.c).Code
 	}()
 	require.Eventually(t, func() bool {
-		return e.count(`SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype IN ('transactionid','tuple')`) > 0
-	}, 5*time.Second, 20*time.Millisecond, "resend should be waiting on the row lock")
+		// Only a session of this test database that the holder blocks counts
+		// (pg_locks is cluster-wide and transactionid locks carry no database).
+		return e.count(`SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND pid <> pg_backend_pid() AND $1::int = ANY(pg_blocking_pids(pid))`, holderPID) > 0
+	}, 5*time.Second, 20*time.Millisecond, "resend should be waiting on the holder's row lock")
 	_, err = holder.Exec(ctx, `UPDATE email_outbox SET html=$2, text=$2 WHERE id=$1`, ob.ID, mail.RedactedBody)
 	require.NoError(t, err)
 	require.NoError(t, holder.Commit(ctx))

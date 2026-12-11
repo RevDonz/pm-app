@@ -1,5 +1,5 @@
 import { expect, test as base, type Page } from "@playwright/test";
-import { ADMIN_STATE_FILE, cardIn, column, createItem, dragCard, moveViaApi, dragWithAutoscroll, expectNoPageOverflow, snapshot, statusNamed, WIDE } from "./helpers";
+import { ADMIN_STATE_FILE, cardIn, column, createItem, dragCard, moveViaApi, dragWithAutoscroll, expectNoPageOverflow, live, snapshot, statusNamed, sysbar, WIDE } from "./helpers";
 
 const ORIGIN = "http://localhost:8780";
 
@@ -137,6 +137,75 @@ test("drag card to In Progress persists after reload", async ({ page }) => {
   await page.reload();
   await expect(cardIn(page, "In Progress", "Pindah lewat drag")).toBeVisible();
   await expect(cardIn(page, "To Do", "Pindah lewat drag")).toHaveCount(0);
+});
+
+test("a drop in the gap between two cards lands in that gap, not at the end", async ({ page }) => {
+  const { key, id } = await newProjectWithId(page);
+  const todo = statusNamed(await snapshot(page.request, id), "To Do");
+  for (const t of ["Celah A", "Celah B", "Celah C"]) await createItem(page.request, id, t, todo.id);
+  await page.goto(`/p/${key}`);
+  await live(page);
+  const titles = async () => (await column(page, "To Do").getByRole("link").allTextContents()).map((t) => /Celah [ABC]/.exec(t)?.[0]);
+  await expect.poll(titles).toEqual(["Celah A", "Celah B", "Celah C"]);
+
+  // Drag A and release with the pointer in the 8 px gap between B and C (on no card).
+  const a = (await cardIn(page, "To Do", "Celah A").boundingBox())!;
+  const b = (await cardIn(page, "To Do", "Celah B").boundingBox())!;
+  const c = (await cardIn(page, "To Do", "Celah C").boundingBox())!;
+  const gapY = (b.y + b.height + c.y) / 2;
+  expect(c.y - (b.y + b.height)).toBeGreaterThan(2);
+  const x = a.x + a.width / 2;
+  const moved = page.waitForResponse((r) => /\/api\/items\/[^/]+\/move$/.test(r.url()) && r.request().method() === "POST");
+  await page.mouse.move(x, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + 12, a.y + a.height / 2 + 12, { steps: 3 });
+  await page.mouse.move(x, gapY, { steps: 10 });
+  await page.mouse.move(x, gapY + 0.5);
+  await page.mouse.up();
+  expect((await moved).status()).toBe(200);
+  await expect.poll(titles).toEqual(["Celah B", "Celah A", "Celah C"]);
+  await page.reload();
+  await expect.poll(titles).toEqual(["Celah B", "Celah A", "Celah C"]);
+});
+
+test("the first card dropped in the gap just below it stays first", async ({ page }) => {
+  const { key, id } = await newProjectWithId(page);
+  const todo = statusNamed(await snapshot(page.request, id), "To Do");
+  for (const t of ["Celah A", "Celah B", "Celah C"]) await createItem(page.request, id, t, todo.id);
+  // Counted in the page when fetch is called (not when Playwright hears of the request).
+  await page.addInitScript(() => {
+    const w = window as unknown as { __moveCalls: number };
+    w.__moveCalls = 0;
+    const orig = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
+      if (/\/api\/items\/[^/]+\/move$/.test(url) && (init?.method ?? "GET") === "POST") w.__moveCalls++;
+      return orig(input, init);
+    };
+  });
+  await page.goto(`/p/${key}`);
+  await live(page);
+  const titles = async () => (await column(page, "To Do").getByRole("link").allTextContents()).map((t) => /Celah [ABC]/.exec(t)?.[0]);
+  await expect.poll(titles).toEqual(["Celah A", "Celah B", "Celah C"]);
+
+  const a = (await cardIn(page, "To Do", "Celah A").boundingBox())!;
+  const b = (await cardIn(page, "To Do", "Celah B").boundingBox())!;
+  const gapY = (a.y + a.height + b.y) / 2;
+  const x = a.x + a.width / 2;
+  await page.mouse.move(x, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + 12, a.y + a.height / 2 + 12, { steps: 3 });
+  await page.mouse.move(x, gapY, { steps: 10 });
+  await page.mouse.move(x, gapY + 0.5);
+  await page.mouse.up();
+  // The drop has been handled once it is announced (Board's onDragEnd runs first and would have
+  // started the move: useMoveItem only awaits the drop interceptor, microtasks, before fetch).
+  await expect(page.getByText(/Celah A (dijatuhkan di|dikembalikan ke)/)).toBeAttached();
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 0))); // let those microtasks run out
+  expect(await page.evaluate(() => (window as unknown as { __moveCalls: number }).__moveCalls), "the drop at its own place sends no move").toBe(0);
+  await expect.poll(titles).toEqual(["Celah A", "Celah B", "Celah C"]);
+  await page.reload();
+  await expect.poll(titles).toEqual(["Celah A", "Celah B", "Celah C"]);
 });
 
 test("a click on a card still opens it (no accidental drag)", async ({ page }) => {
@@ -362,6 +431,22 @@ test("a card's move button appears on hover and moves it without dragging", asyn
   await expect(cardIn(page, "In Progress", "Lewat menu")).toBeVisible();
 });
 
+test.describe("touch tablet", () => {
+  test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: true });
+
+  test("the move button is visible on a touch tablet", async ({ page }) => {
+    const key = await newProject(page);
+    await page.goto(`/p/${key}`);
+    const input = page.getByRole("combobox", { name: "Tambah task di To Do" });
+    await input.fill("Tablet sentuh");
+    await input.press("Enter");
+    await expect(cardIn(page, "To Do", "Tablet sentuh")).toBeVisible();
+    // No hover is emulated here: the button must not hide behind it.
+    expect(await page.evaluate(() => matchMedia("(hover: none)").matches)).toBe(true);
+    await expect(page.getByRole("button", { name: /Pindahkan .* ke…/ })).toHaveCSS("opacity", "1");
+  });
+});
+
 test("a failed first load offers a retry card", async ({ page }) => {
   const key = await newProject(page);
   await page.route("**/api/projects/*/snapshot", (r) => r.abort());
@@ -374,7 +459,9 @@ test("a failed first load offers a retry card", async ({ page }) => {
   await expect(page.getByRole("combobox", { name: "Tambah task di To Do" })).toBeVisible({ timeout: 10_000 });
 });
 
-test("1440px: Backlog to Menunggu Konfirmasi are fully visible with cards in all five, and cards stay readable", async ({ page }) => {
+// 6815512 (owner's call): every desktop column is w-72 and the board scrolls sideways inside its row,
+// so at 1440 only the first columns fit; the page itself never scrolls.
+test("1440px: the board fills the viewport, scrolls sideways and per column, the system bar moves nothing, cards stay readable", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const { key, id: pid } = await newProjectWithId(page);
   const snap = await snapshot(page.request, pid);
@@ -388,19 +475,23 @@ test("1440px: Backlog to Menunggu Konfirmasi are fully visible with cards in all
     return res.json();
   };
   await post(long, "Backlog", { type: "bug", priority: "urgent" });
-  await post("Satu", "To Do");
+  for (let i = 1; i <= 20; i++) await post(`Satu ${String(i).padStart(2, "0")}`, "To Do"); // more than a column holds
   await post("Dua", "In Progress");
   await post("Tiga", "In Review");
   const waiting = await post("Empat", "To Do", { requester_email: "pemohon@e2e.test" });
   await moveViaApi(page.request, waiting.id, statusNamed(snap, "Menunggu Konfirmasi").id);
   await page.goto(`/p/${key}`);
-  await expect(cardIn(page, "Menunggu Konfirmasi", "Empat")).toBeVisible();
+  await expect(cardIn(page, "To Do", "Satu 20")).toBeAttached();
+  await live(page);
 
-  const row = page.locator('[data-testid^="column:"]').first().locator("..");
-  const area = (await row.boundingBox())!;
-  const col = (await column(page, "Menunggu Konfirmasi").boundingBox())!;
-  expect(col.x).toBeGreaterThanOrEqual(area.x);
-  expect(col.x + col.width, "Menunggu Konfirmasi ends inside the board area").toBeLessThanOrEqual(area.x + area.width);
+  const pageSize = () => page.evaluate(() => ({ h: document.documentElement.scrollHeight, ih: innerHeight, sx: scrollX, sy: scrollY }));
+  const noWindowScroll = async (when: string) => {
+    const m = await pageSize();
+    expect(m.h, `no window scrollbar ${when}`).toBeLessThanOrEqual(m.ih + 1);
+    expect([m.sx, m.sy], `the window did not scroll ${when}`).toEqual([0, 0]);
+    await expectNoPageOverflow(page);
+  };
+  await noWindowScroll("on load");
 
   // Readable: the long title wraps, chips stay inside the card, the urgent chip has text and no emoji.
   const card = cardIn(page, "Backlog", /Judul yang sangat panjang/);
@@ -408,7 +499,43 @@ test("1440px: Backlog to Menunggu Konfirmasi are fully visible with cards in all
   await expect(card).not.toContainText("🔥");
   const overflow = await card.evaluate((el) => [el, ...el.querySelectorAll("*")].filter((n) => n.scrollWidth > (el as HTMLElement).clientWidth + 1).length);
   expect(overflow).toBe(0);
-  await expectNoPageOverflow(page);
+
+  // A column scrolls its own cards; the window stays put.
+  const scroller = column(page, "To Do").locator("[data-card-scroller]");
+  expect(await scroller.evaluate((el) => el.scrollHeight > el.clientHeight), "To Do overflows its column").toBe(true);
+  const sb = (await scroller.boundingBox())!;
+  await page.mouse.move(sb.x + sb.width / 2, sb.y + sb.height / 2);
+  await page.mouse.wheel(0, 5000);
+  await expect(cardIn(page, "To Do", "Satu 20")).toBeInViewport();
+  await noWindowScroll("after scrolling a column");
+
+  // The row scrolls sideways inside its container to the last column.
+  const row = page.locator('[data-testid^="column:"]').first().locator("..");
+  const area = (await row.boundingBox())!;
+  expect(await row.evaluate((el) => el.scrollWidth > el.clientWidth), "the row is wider than the board area").toBe(true);
+  const last = page.locator('[data-testid^="column:"]').last();
+  await row.evaluate((el) => el.scrollTo({ left: el.scrollWidth }));
+  await expect.poll(async () => { const b = (await last.boundingBox())!; return b.x + b.width <= area.x + area.width + 1 && b.x >= area.x; }, { message: "the last column is fully inside the board area" }).toBe(true);
+  const waitingCol = column(page, "Menunggu Konfirmasi");
+  await waitingCol.scrollIntoViewIfNeeded();
+  const col = (await waitingCol.boundingBox())!;
+  expect(col.x).toBeGreaterThanOrEqual(area.x - 1);
+  expect(col.x + col.width, "Menunggu Konfirmasi can be brought fully into the board area").toBeLessThanOrEqual(area.x + area.width + 1);
+  await expect(cardIn(page, "Menunggu Konfirmasi", "Empat")).toBeInViewport();
+  await noWindowScroll("after scrolling the row");
+
+  // The desktop system bar (offline shows at once) sits in main's top padding: nothing on the board moves.
+  const boxes = async () => ({ row: await row.boundingBox(), col: await waitingCol.boundingBox(), heading: await page.getByRole("heading", { level: 1 }).boundingBox() });
+  const before = await boxes();
+  await page.context().setOffline(true);
+  await expect(sysbar(page)).toBeVisible({ timeout: 1000 });
+  const bar = (await sysbar(page).boundingBox())!;
+  expect(bar.y + bar.height).toBeLessThanOrEqual(before.heading!.y);
+  expect(await boxes()).toEqual(before);
+  await noWindowScroll("with the system bar shown");
+  await page.context().setOffline(false);
+  await expect(sysbar(page)).toBeHidden({ timeout: 2000 });
+  await live(page);
 });
 
 test.describe("phone extras", () => {
@@ -440,10 +567,9 @@ test.describe("phone extras", () => {
   });
 });
 
-test("a long Done column shows its latest 50 cards; the List view pages by 100", async ({ page }) => {
-  const { key, id } = await newProjectWithId(page);
-  const snap = await snapshot(page.request, id);
-  // 120 finished cards in one request: a generated Trello export with a single list mapped to Done.
+/** `count` finished cards in one request: a generated Trello export with a single list mapped to Done. */
+async function importDone(page: Page, projectId: string, count: number): Promise<void> {
+  const snap = await snapshot(page.request, projectId);
   const board = {
     id: "b1",
     name: "Papan panjang",
@@ -451,15 +577,63 @@ test("a long Done column shows its latest 50 cards; the List view pages by 100",
     members: [],
     actions: [],
     lists: [{ id: "l_done", name: "Selesai", closed: false, pos: 1 }],
-    cards: Array.from({ length: 120 }, (_, i) => ({
+    cards: Array.from({ length: count }, (_, i) => ({
       id: `c${i}`, idList: "l_done", name: `Selesai ${i + 1}`, desc: "", closed: false, pos: i + 1, due: null, idMembers: [], idLabels: [],
     })),
   };
-  const res = await page.request.post(`/api/projects/${id}/import/trello`, {
+  const res = await page.request.post(`/api/projects/${projectId}/import/trello`, {
     headers: { Origin: ORIGIN },
     data: { board, list_map: { l_done: statusNamed(snap, "Done").id }, member_map: {}, label_mode: "skip", include_archived: false },
   });
   expect(res.ok(), await res.text()).toBe(true);
+}
+
+test("a card dropped on a Done column of more than 50 shows there at once, before the server answers", async ({ page }) => {
+  await page.setViewportSize(WIDE);
+  const { key, id } = await newProjectWithId(page);
+  // Created before the Done cards, so by its own updated_at it is the oldest card of all: only the
+  // drop's optimistic updated_at stamp (Task 13c) can put it among the latest 50 that Done renders.
+  const item = await createItem(page.request, id, "Baru selesai", statusNamed(await snapshot(page.request, id), "To Do").id);
+  await importDone(page, id, 60);
+  // The optimistic stamp is UTC ("…Z") while an api outside UTC (WIB here and in production) writes
+  // "+07:00": the board ranks the stamps as instants (lib/instant.ts), not as strings (Task 14 bug P2).
+
+  await page.goto(`/p/${key}`);
+  const done = column(page, "Done");
+  await expect(done.getByRole("img", { name: "60 task" })).toBeVisible();
+  await expect(done.getByRole("link")).toHaveCount(50);
+  await expect(done.getByRole("button", { name: "Tampilkan 10 lainnya" })).toBeVisible();
+  await live(page);
+
+  // Hold the move at the network: what Done shows meanwhile is the page's own optimistic state.
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  let sent = false;
+  await page.route("**/api/items/*/move", async (route) => {
+    sent = true;
+    await held;
+    await route.continue();
+  });
+  const moved = page.waitForResponse((r) => /\/api\/items\/[^/]+\/move$/.test(r.url()) && r.request().method() === "POST");
+  await dragCard(page, cardIn(page, "To Do", "Baru selesai"), done);
+  await expect.poll(() => sent, { message: "the move request left the page" }).toBe(true);
+  await expect(cardIn(page, "Done", "Baru selesai")).toBeVisible();
+  await expect(done.getByRole("img", { name: "61 task" })).toBeVisible();
+  await expect(done.getByRole("link")).toHaveCount(50); // still capped: the oldest Done card made room
+  await expect(done.getByRole("button", { name: "Tampilkan 11 lainnya" })).toBeVisible();
+  await expect(cardIn(page, "To Do", "Baru selesai")).toHaveCount(0);
+
+  release();
+  expect((await moved).status()).toBe(200);
+  await expect.poll(async () => (await snapshot(page.request, id)).items.find((i) => i.id === item.id)?.status_id).toBe(statusNamed(await snapshot(page.request, id), "Done").id);
+  await page.reload();
+  await expect(cardIn(page, "Done", "Baru selesai")).toBeVisible();
+  await expect(done.getByRole("link")).toHaveCount(50);
+});
+
+test("a long Done column shows its latest 50 cards; the List view pages by 100", async ({ page }) => {
+  const { key, id } = await newProjectWithId(page);
+  await importDone(page, id, 120);
 
   await page.setViewportSize(WIDE);
   await page.goto(`/p/${key}`);

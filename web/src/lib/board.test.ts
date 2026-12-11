@@ -94,6 +94,21 @@ describe("visibleCards (long Done/Dibatalkan columns)", () => {
     const tie = [card("a", "a0", "2026-12-01T00:00:00Z"), card("b", "a1", "2026-12-01T00:00:00Z")];
     expect(visibleCards(tie, "done", 1).shown.map((x) => x.id)).toEqual(["b"]);
   });
+  test("mixed zones rank by instant: a fresh optimistic 'Z' stamp beats older '+07:00' api stamps", () => {
+    // The api on a WIB host writes "+07:00"; a drop stamps the card with toISOString() ("Z").
+    // As text every "…Z" of the same day sorts below "…T13…+07:00", so the moved card looked oldest.
+    const wib = [
+      card("a", "a0", "2026-12-11T13:40:46.51123+07:00"),
+      card("b", "a1", "2026-12-11T13:40:46.51124+07:00"),
+      card("c", "a2", "2026-12-11T13:40:46.51125+07:00"),
+      card("m", "a3", "2026-12-11T06:40:47.000Z"), // just moved: 1 s after the others
+    ];
+    expect(visibleCards(wib, "done", 3).shown.map((x) => x.id)).toEqual(["b", "c", "m"]);
+    // The same instant in either zone ties, and the id decides.
+    const same = [card("a", "a0", "2026-12-11T06:40:46.511Z"), card("b", "a1", "2026-12-11T13:40:46.511+07:00"), card("c", "a2", "2026-12-01T00:00:00Z")];
+    expect(visibleCards(same, "done", 1).shown.map((x) => x.id)).toEqual(["b"]);
+    expect(visibleCards(same, "done", 2).shown.map((x) => x.id)).toEqual(["a", "b"]);
+  });
 });
 
 describe("fullIndex (drop index on a capped column → index in the whole column)", () => {

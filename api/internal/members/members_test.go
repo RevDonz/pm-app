@@ -552,6 +552,41 @@ func TestDeactivatedAdminInvitesExpire(t *testing.T) {
 	assert.Equal(t, "invite_invalid", code)
 }
 
+// Demoting an admin expires the invites they created, like deactivation: a
+// pending admin invite would otherwise hand the admin role straight back.
+func TestDemoteExpiresPendingInvites(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	bid := e.user("b@x.test", "Budi", "rahasia123", "admin")
+	ac := e.login("a@x.test", "rahasia123")
+	bc := e.login("b@x.test", "rahasia123")
+	rawAdmin := e.invite(bc, "n@x.test", "admin")
+	rawMember := e.invite(bc, "m@x.test", "member")
+	rawByA := e.invite(ac, "o@x.test", "member")
+	require.Equal(t, 200, e.do("PATCH", "/api/users/"+bid.String(), `{"role":"member"}`, ac, "").Code)
+	for _, raw := range []string{rawAdmin, rawMember} {
+		rec := e.do("POST", "/api/invites/"+raw+"/accept", `{"name":"N","password":"rahasia123"}`, nil, "")
+		assert.Equal(t, 404, rec.Code, rec.Body.String())
+		code, _ := errCode(t, rec)
+		assert.Equal(t, "invite_invalid", code)
+	}
+	// Invites from admins who keep the role stay usable.
+	rec := e.do("POST", "/api/invites/"+rawByA+"/accept", `{"name":"O","password":"rahasia123"}`, nil, "")
+	assert.Equal(t, 201, rec.Code, rec.Body.String())
+}
+
+// A promotion (member -> admin) touches no invites.
+func TestPromoteKeepsInvites(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	mid := e.user("m@x.test", "Mia", "rahasia123", "member")
+	ac := e.login("a@x.test", "rahasia123")
+	raw := e.invite(ac, "n@x.test", "member")
+	require.Equal(t, 200, e.do("PATCH", "/api/users/"+mid.String(), `{"role":"admin"}`, ac, "").Code)
+	rec := e.do("POST", "/api/invites/"+raw+"/accept", `{"name":"N","password":"rahasia123"}`, nil, "")
+	assert.Equal(t, 201, rec.Code, rec.Body.String())
+}
+
 // Deactivating the only active member of a private project would leave it
 // unreachable for everyone (no admin bypass): 409 last_private_member.
 func TestDeactivateSoleActiveMemberOfPrivateProject409(t *testing.T) {
@@ -793,7 +828,8 @@ func (e *env) waitBlocked(n int) {
 	require.Eventually(e.t, func() bool {
 		var c int
 		require.NoError(e.t, e.pool.QueryRow(context.Background(),
-			`SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted AND classid=0 AND objid=$1::oid AND objsubid=1`,
+			`SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted AND classid=0 AND objid=$1::oid AND objsubid=1
+			   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
 			members.LockAdminSetKey).Scan(&c))
 		return c == n
 	}, 10*time.Second, 5*time.Millisecond)
@@ -969,11 +1005,33 @@ func TestDemotedActorCannotRepromoteInFlight(t *testing.T) {
 	)
 	assert.Equal(t, 200, recs[0].Code)
 	assert.Equal(t, 403, recs[1].Code, recs[1].Body.String())
-	assert.Equal(t, 0, func() int {
-		var n int
-		_ = e.pool.QueryRow(context.Background(), `SELECT count(*) FROM users WHERE id=$1 AND deactivated_at IS NOT NULL`, cid).Scan(&n)
-		return n
-	}())
+	var deactivated int
+	require.NoError(t, e.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM users WHERE id=$1 AND deactivated_at IS NOT NULL`, cid).Scan(&deactivated))
+	assert.Equal(t, 0, deactivated)
+}
+
+// An invite authorised before the inviter's demotion committed must not be
+// created afterwards: createInvite re-checks the actor under the admin-set lock.
+func TestDemotedActorCannotInviteInFlight(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "admin")
+	bid := e.user("b@x.test", "Budi", "rahasia123", "admin")
+	ac := e.login("a@x.test", "rahasia123")
+	bc := e.login("b@x.test", "rahasia123")
+	recs := e.raceOrdered(
+		call{"PATCH", "/api/users/" + bid.String(), `{"role":"member"}`, ac},
+		call{"POST", "/api/invites", `{"email":"m2@luar.test","role":"admin"}`, bc},
+	)
+	assert.Equal(t, 200, recs[0].Code, recs[0].Body.String())
+	require.Equal(t, 403, recs[1].Code, recs[1].Body.String())
+	code, _ := errCode(t, recs[1])
+	assert.Equal(t, "forbidden", code)
+	var n int
+	require.NoError(t, e.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM invites WHERE email='m2@luar.test'`).Scan(&n))
+	assert.Equal(t, 0, n)
+	assert.Equal(t, 0, e.outboxCount("invite", "m2@luar.test"))
 }
 
 func (e *env) patchMe(c *http.Cookie, body string) (int, auth.User) {

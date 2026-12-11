@@ -35,7 +35,7 @@ const (
 func (e *env) intakeItem(title string) items.DTO {
 	e.t.Helper()
 	b, _ := json.Marshal(map[string]any{"title": title, "intake": true})
-	rec := e.do("POST", "/api/projects/"+e.p.ID.String()+"/items", string(b), e.c, "X-Client-Mutation-Id", "cm-intake-"+title)
+	rec := e.do("POST", "/api/projects/"+e.p.ID.String()+"/items", string(b), e.c, "X-Client-Mutation-Id", "cm-intake-"+strings.ReplaceAll(title, " ", "-"))
 	require.Equal(e.t, 201, rec.Code, rec.Body.String())
 	var d items.DTO
 	require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &d))
@@ -121,7 +121,7 @@ func TestCreateIntakeItem(t *testing.T) {
 	evs := itemEvents(e.events(), d.ID)
 	require.Len(t, evs, 1)
 	assert.Equal(t, events.IntakeCreated, evs[0].Type)
-	assert.Equal(t, "cm-intake-Minta laporan", evs[0].ClientMutationID)
+	assert.Equal(t, "cm-intake-Minta-laporan", evs[0].ClientMutationID)
 	assert.Equal(t, d.Version, evs[0].Version)
 	var payload map[string]any
 	require.NoError(t, json.Unmarshal(evs[0].Payload, &payload))

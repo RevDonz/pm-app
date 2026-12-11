@@ -2,6 +2,8 @@
 // ids are UUIDv7 strings, timestamps RFC 3339 strings, `Json` is an opaque
 // TipTap/ProseMirror document.
 
+import type { EmailKind } from "@/lib/emailPrefs";
+
 export type Json = unknown;
 
 export type Role = "admin" | "member";
@@ -17,6 +19,7 @@ export interface User {
   avatar_color: string;
   theme: ThemePref;
   email_notifications: boolean;
+  email_notify_kinds: EmailKind[];
 }
 
 /** projects.Project */
@@ -84,7 +87,7 @@ export interface LastEmail {
   updated_at: string;
 }
 
-/** items.Requester: null on the item when it has no requester email. */
+/** items.Requester: null when the item has neither a requester name nor an email; `email` is "" for a name-only requester. */
 export interface Requester {
   name: string;
   email: string;
@@ -100,7 +103,12 @@ export interface Bug {
   steps: string | null;
 }
 
-/** items.DTO */
+/**
+ * items.DTO: the lean item of the snapshot, events and most mutation
+ * responses. It carries no description doc, only whether there is one and its
+ * revision; the doc comes from GET /api/items/{id} (ItemFull). Both fields are
+ * undefined on an event stored before the lean DTO ("unknown": fetch it).
+ */
 export interface Item {
   id: string;
   project_id: string;
@@ -108,7 +116,8 @@ export interface Item {
   key: string;
   type: ItemType;
   title: string;
-  description: Json;
+  has_description?: boolean;
+  description_rev?: number;
   status_id: string;
   priority: Priority;
   sort_key: string;
@@ -122,6 +131,9 @@ export interface Item {
   created_at: string;
   updated_at: string;
 }
+
+/** items.FullDTO: GET /api/items/{id}, a PATCH that sent description, the 409 version_conflict body. */
+export type ItemFull = Item & { description: Json | null };
 
 /** comments.Comment */
 export interface Comment {
@@ -174,6 +186,8 @@ export interface Snapshot {
   members: Member[];
   items: Item[];
   seq: number;
+  /** events.ProtocolVersion of the api; absent on an api older than protocol 2. */
+  protocol?: number;
 }
 
 /** GET /api/notifications/unread-count */
