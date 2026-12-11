@@ -8,6 +8,11 @@ let adminState: StorageState;
 
 const PHONE = { width: 390, height: 844 };
 
+/** A WIB calendar day `offset` days from today, YYYY-MM-DD. */
+function wibDay(offset: number): string {
+  return new Date(Date.now() + 7 * 3_600_000 + offset * 86_400_000).toISOString().slice(0, 10);
+}
+
 const test = base.extend<{ a: Page; project: TestProject }>({
   project: async ({ browser }, provide) => {
     const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: adminState });
@@ -197,6 +202,92 @@ test("the ? overlay passes axe", async ({ a, project }) => {
   await expect(a.getByRole("switch", { name: "Pintasan satu tombol" })).toBeChecked();
 });
 
+test("N on a cycle page with a task open: the panel closes, then the board's quick add gets focus", async ({ a, project }) => {
+  const res = await a.request.post(`/api/projects/${project.id}/cycles`, {
+    headers: { Origin: ORIGIN },
+    data: { name: "Sprint pintasan", start_date: wibDay(-1), end_date: wibDay(10) },
+  });
+  expect(res.status(), await res.text()).toBe(201);
+  const cycle = await res.json();
+  const snap = await snapshot(a.request, project.id);
+  const made = await a.request.post(`/api/projects/${project.id}/items`, {
+    headers: { Origin: ORIGIN },
+    data: { title: "Task di siklus", status_id: statusNamed(snap, "To Do").id, cycle_id: cycle.id },
+  });
+  expect(made.status()).toBe(201);
+  const it = await made.json();
+
+  await a.goto(`/p/${project.key}/cycles/${cycle.id}?item=${it.key}`);
+  await live(a);
+  await expect(heading(a)).toHaveText(it.key);
+  await a.keyboard.press("n");
+  await expect(heading(a)).toHaveCount(0);
+  await expect(a).toHaveURL(new RegExp(`/p/${project.key}$`));
+  await expect(todoQuickAdd(a)).toBeFocused();
+});
+
+test("A and I work in the Intake page's split view (an inline panel, not a dialog)", async ({ a, project }) => {
+  const res = await a.request.post(`/api/projects/${project.id}/items`, { headers: { Origin: ORIGIN }, data: { title: "Permintaan akses", intake: true } });
+  expect(res.status(), await res.text()).toBe(201);
+  const req = await res.json();
+  await a.setViewportSize({ width: 1440, height: 900 });
+  await a.goto(`/p/${project.key}/intake?item=${req.key}`);
+  await live(a);
+  await expect(a.locator("[data-intake-panel]").getByRole("heading", { name: req.key })).toBeVisible();
+  await expect(a.getByRole("dialog")).toHaveCount(0);
+  await a.locator("main").getByRole("heading", { level: 2 }).first().click(); // focus on the page, not in a field
+
+  await a.keyboard.press("a");
+  await expect(palette(a)).toContainText("Tugaskan ke ›");
+  await a.keyboard.press("Escape");
+  await a.keyboard.press("Escape");
+  await expect(palette(a)).toHaveCount(0);
+  // S: a request has no status yet, so nothing opens.
+  await a.keyboard.press("s");
+  await expect(palette(a)).toHaveCount(0);
+  await a.keyboard.press("i");
+  await expect(async () => {
+    await a.keyboard.press("i");
+    await expect(a.locator("[data-palette-notice]")).toContainText(`${req.key} sudah ditugaskan ke Anda.`, { timeout: 1_000 });
+  }).toPass({ timeout: 10_000 });
+});
+
+test("S, A and I do nothing on an archived task or in an archived project", async ({ a, project }) => {
+  const snap = await snapshot(a.request, project.id);
+  const done = await seed(a, project, "Sudah diarsipkan");
+  const mv = await a.request.post(`/api/items/${done.id}/move`, { headers: { Origin: ORIGIN }, data: { status_id: statusNamed(snap, "Done").id } });
+  expect(mv.status(), await mv.text()).toBeLessThan(300);
+  const ar = await a.request.post(`/api/items/${done.id}/archive`, { headers: { Origin: ORIGIN } });
+  expect(ar.status(), await ar.text()).toBe(200);
+  const open = await seed(a, project, "Di proyek arsip");
+
+  const nothing = async () => {
+    for (const k of ["s", "a", "i"]) {
+      await a.keyboard.press(k);
+      await expect(palette(a)).toHaveCount(0);
+    }
+    await expect(a.locator("[data-palette-notice]")).toHaveCount(0);
+  };
+
+  await a.goto(`/p/${project.key}?item=${done.key}`);
+  await live(a);
+  await expect(a.locator("[data-archived-banner]")).toBeVisible();
+  await nothing();
+
+  const pa = await a.request.post(`/api/projects/${project.id}/archive`, { headers: { Origin: ORIGIN } });
+  expect(pa.status(), await pa.text()).toBe(200);
+  try {
+    await a.goto(`/p/${project.key}?item=${open.key}`);
+    await live(a);
+    await expect(heading(a)).toHaveText(open.key);
+    await nothing();
+    const after = (await snapshot(a.request, project.id)).items.find((x) => x.id === open.id) as { assignee_ids?: string[] } | undefined;
+    expect(after?.assignee_ids ?? []).toEqual([]);
+  } finally {
+    await a.request.post(`/api/projects/${project.id}/unarchive`, { headers: { Origin: ORIGIN } });
+  }
+});
+
 test("the ? overlay at 390 px passes axe", async ({ browser, project }) => {
   const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: adminState, viewport: PHONE, hasTouch: true });
   const p = await ctx.newPage();
@@ -255,3 +346,36 @@ test("single-key shortcuts can be switched off; Ctrl+K and Esc still work", asyn
   await a.keyboard.press("n");
   await expect(todoQuickAdd(a)).toBeFocused();
 });
+
+// Axe on whole pages (not only the overlay): the board, a project tab page and Settings, at 1280 and 390, light and dark.
+// Pins the fixes of Task 37's sweep: the phone tab chip contrast (ProjectTabs), the sidebar search button's and
+// the user menu's names (label-content-name-mismatch), the settings theme choice contrast.
+for (const [view, size] of [
+  ["1280", { width: 1280, height: 800 }],
+  ["390", PHONE],
+] as const) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`axe: board, Siklus and Settings at ${view} ${theme}`, async ({ browser, project }) => {
+      const phone = view === "390";
+      const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: adminState, viewport: size, colorScheme: theme, isMobile: phone, hasTouch: phone });
+      await ctx.addInitScript((t) => localStorage.setItem("pm-theme", t), theme);
+      const p = await ctx.newPage();
+      try {
+        await createItem(p.request, project.id, "Kartu untuk axe", statusNamed(await snapshot(p.request, project.id), "To Do").id);
+        for (const url of [`/p/${project.key}`, `/p/${project.key}/cycles`, "/settings"]) {
+          await p.goto(url);
+          await live(p);
+          await expect(p.locator("html")).toHaveAttribute("data-theme", theme);
+          if (url === `/p/${project.key}`) await expect(cardIn(p, "To Do", "Kartu untuk axe")).toBeVisible();
+          const r = await new AxeBuilder({ page: p }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+          expect(
+            r.violations.map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.target.join(" ")) })),
+            `${url} ${view} ${theme}`,
+          ).toEqual([]);
+        }
+      } finally {
+        await ctx.close();
+      }
+    });
+  }
+}
