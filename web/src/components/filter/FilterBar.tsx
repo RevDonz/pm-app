@@ -482,11 +482,19 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
           </button>
         )}
         {children}
-        {(chips.length === 0 || !wide) && countNode}
-        {/* The view switch (spec §5.4) stays at the row's right edge, after the count when the count is here. */}
+        {/* The count (when it is on this row) and the view switch (spec §5.4) wrap together and stay at the right edge. */}
         {trailing ? (
-          <div className={cn("order-last flex items-center", chips.length > 0 && wide && "ml-auto")}>{trailing}</div>
-        ) : null}
+          <div className="order-last ml-auto flex items-center gap-3">
+            {(chips.length === 0 || !wide) && (
+              <p className="whitespace-nowrap text-sm tabular-nums text-muted" data-testid="filter-count">
+                {countText}
+              </p>
+            )}
+            {trailing}
+          </div>
+        ) : (
+          (chips.length === 0 || !wide) && countNode
+        )}
       </div>
       {/* Wide, with chips, the count ends their row, so the full toolbar does not wrap into a third row. */}
       {chips.length > 0 && (
