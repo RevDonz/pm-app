@@ -84,6 +84,10 @@ func (s *Service) ReassignStatus(ctx context.Context, tx pgx.Tx, from, to uuid.U
 	if len(locked) == 0 {
 		return 0, nil
 	}
+	// ListItemsInStatusForUpdate returns the lean items.Row columns, which
+	// have no deleted_at (the lean row is shared with the board queries, which
+	// never see deleted rows), so the soft-deleted ids come from this second
+	// query; read under the locks just taken, they cannot change in between.
 	deletedIDs, err := q.ListDeletedItemIDsInStatus(ctx, from)
 	if err != nil {
 		return 0, fmt.Errorf("workflow: reassign: deleted items: %w", err)
