@@ -94,31 +94,10 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	out := make([]Notification, len(rows))
-	for i, n := range rows {
-		out[i] = Notification{
-			ID: n.ID, ProjectKey: n.ProjectKey, Kind: n.Kind, ActorLabel: n.ActorLabel, Data: json.RawMessage(n.Data), CreatedAt: n.CreatedAt.Time,
-		}
-		// The query only returns rows whose (single) target is live, so
-		// exactly one of the two branches holds.
-		switch {
-		case n.ItemID != nil && n.ItemNumber != nil && n.ItemTitle != nil:
-			out[i].Target = TargetItem
-			out[i].ItemID = n.ItemID.String()
-			out[i].ItemKey = n.ProjectKey + "-" + strconv.Itoa(int(*n.ItemNumber))
-			out[i].ItemTitle = *n.ItemTitle
-		case n.PageID != nil && n.PageTitle != nil:
-			out[i].Target = TargetPage
-			out[i].PageID = n.PageID.String()
-			out[i].PageTitle = *n.PageTitle
-		}
-		if n.Excerpt != "" {
-			ex := n.Excerpt
-			out[i].Excerpt = &ex
-		}
-		if n.ReadAt.Valid {
-			t := n.ReadAt.Time
-			out[i].ReadAt = &t
+	out := make([]Notification, 0, len(rows))
+	for _, n := range rows {
+		if o, ok := notificationFromRow(n); ok {
+			out = append(out, o)
 		}
 	}
 	// next_cursor is the position of the last row of a full page, else null.
@@ -129,6 +108,40 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 		next = &c
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"notifications": out, "next_cursor": next})
+}
+
+// notificationFromRow maps a list row to its client shape. The query only
+// returns rows whose (single) target is live, so exactly one target branch
+// holds. A row with neither (schema or query drift) is logged and skipped
+// (ok=false) rather than served with an empty target; the handler's
+// next_cursor still advances over it, because it is computed from the rows.
+func notificationFromRow(n dbq.ListNotificationsRow) (Notification, bool) {
+	o := Notification{
+		ID: n.ID, ProjectKey: n.ProjectKey, Kind: n.Kind, ActorLabel: n.ActorLabel, Data: json.RawMessage(n.Data), CreatedAt: n.CreatedAt.Time,
+	}
+	switch {
+	case n.ItemID != nil && n.ItemNumber != nil && n.ItemTitle != nil:
+		o.Target = TargetItem
+		o.ItemID = n.ItemID.String()
+		o.ItemKey = n.ProjectKey + "-" + strconv.Itoa(int(*n.ItemNumber))
+		o.ItemTitle = *n.ItemTitle
+	case n.PageID != nil && n.PageTitle != nil:
+		o.Target = TargetPage
+		o.PageID = n.PageID.String()
+		o.PageTitle = *n.PageTitle
+	default:
+		slog.Error("notify: notification row without a live target skipped", "notification_id", n.ID)
+		return Notification{}, false
+	}
+	if n.Excerpt != "" {
+		ex := n.Excerpt
+		o.Excerpt = &ex
+	}
+	if n.ReadAt.Valid {
+		t := n.ReadAt.Time
+		o.ReadAt = &t
+	}
+	return o, true
 }
 
 // parseCursor reads "<created_at RFC3339Nano>,<uuid id>".

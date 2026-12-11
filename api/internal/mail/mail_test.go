@@ -779,4 +779,8 @@ func TestNotificationSubjectOverride(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, subject, "\n", "the override is one line too")
 	assert.NotContains(t, subject, "\r")
+	// An override that is only whitespace falls back to "[Key] Summary".
+	subject, _, _, err = r.Render("notification", mail.NotificationData{Key: "BIL-1", Summary: "Budi menugaskan Anda", Subject: " \r\n\t "})
+	require.NoError(t, err)
+	assert.Equal(t, "[BIL-1] Budi menugaskan Anda", subject)
 }

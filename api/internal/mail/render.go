@@ -143,7 +143,9 @@ func NewRenderer(appName, baseURL string) *Renderer {
 			return fmt.Sprintf("[%s] Permintaan dibatalkan: %s", d.Key, d.Title)
 		}),
 		"notification": subjectFn(func(_ string, d NotificationData) string {
-			if d.Subject != "" {
+			// A whitespace-only override would yield an empty subject after
+			// oneLine: fall back to the item form instead.
+			if oneLine(d.Subject) != "" {
 				return d.Subject
 			}
 			return fmt.Sprintf("[%s] %s", d.Key, d.Summary)
