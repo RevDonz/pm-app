@@ -37,7 +37,7 @@ export function Toasts() {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) toastQueue.resume();
       }}
       // Above the action snackbar while it is shown (bottom centre) where the two would meet: phones and narrow desktops.
-      className="fixed bottom-[calc(1rem+var(--sysbar-h,0px))] right-4 z-[70] md:bottom-4 group-has-[[data-snackbar]]/shell:max-md:bottom-[calc(5rem+var(--sysbar-h,0px))] group-has-[[data-snackbar]]/shell:md:max-lg:bottom-20 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 empty:pointer-events-none"
+      className="fixed bottom-[calc(1rem+var(--sysbar-h,0px))] right-4 z-[70] md:bottom-4 group-has-[[data-snackbar]]/shell:max-md:bottom-[calc(5rem+var(--sysbar-h,0px))] group-has-[[data-snackbar]]/shell:md:max-xl:bottom-20 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 empty:pointer-events-none"
     >
       {items.map((t) => (
         <div

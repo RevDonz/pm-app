@@ -36,6 +36,15 @@ export function Snackbar() {
   // Hover and focus count for the snackbar they happened on: a dismissed or replaced one leaves nothing paused.
   const [hoverOn, setHoverOn] = useState<number | null>(null);
   const [focusOn, setFocusOn] = useState<number | null>(null);
+  // One that replaces a hovered or focused one is under the same pointer or focus: it is paused too.
+  // A dismissed one (id null) leaves nothing paused. (Adjusted while rendering, React's "previous value" pattern.)
+  const [shownId, setShownId] = useState(id);
+  if (shownId !== id) {
+    setShownId(id);
+    setHoverOn(hoverOn === null || id === null ? null : id);
+    const focusInside = typeof document !== "undefined" && !!document.activeElement?.closest?.("[data-snackbar]");
+    setFocusOn(focusOn === null || id === null || !focusInside ? null : id);
+  }
   const paused = id !== null && (hoverOn === id || focusOn === id);
   // Time left on the shown snackbar's clock.
   const left = useRef(SNACKBAR_MS);
