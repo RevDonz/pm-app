@@ -65,7 +65,7 @@ func (q *Queries) GetConfirmation(ctx context.Context, id uuid.UUID) (GetConfirm
 }
 
 const getLastRequesterEmail = `-- name: GetLastRequesterEmail :one
-SELECT id, status, to_email FROM email_outbox
+SELECT id, status, to_email, html FROM email_outbox
 WHERE item_id = $1
   AND kind IN ('awaiting_confirmation', 'developer_reply', 'cancelled')
 ORDER BY created_at DESC, id DESC
@@ -76,6 +76,7 @@ type GetLastRequesterEmailRow struct {
 	ID      uuid.UUID `json:"id"`
 	Status  string    `json:"status"`
 	ToEmail string    `json:"to_email"`
+	Html    string    `json:"html"`
 }
 
 // The item's requester.last_email row (same ordering as ListLastRequesterEmails).
@@ -84,7 +85,12 @@ type GetLastRequesterEmailRow struct {
 func (q *Queries) GetLastRequesterEmail(ctx context.Context, itemID *uuid.UUID) (GetLastRequesterEmailRow, error) {
 	row := q.db.QueryRow(ctx, getLastRequesterEmail, itemID)
 	var i GetLastRequesterEmailRow
-	err := row.Scan(&i.ID, &i.Status, &i.ToEmail)
+	err := row.Scan(
+		&i.ID,
+		&i.Status,
+		&i.ToEmail,
+		&i.Html,
+	)
 	return i, err
 }
 

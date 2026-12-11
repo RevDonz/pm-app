@@ -12,6 +12,27 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const cancelClaimedEmail = `-- name: CancelClaimedEmail :execrows
+UPDATE email_outbox
+SET status = 'failed', last_error = 'dibatalkan: ' || $1::text, claim_token = NULL
+WHERE id = $2 AND status = 'sending' AND claim_token = $3::uuid
+`
+
+type CancelClaimedEmailParams struct {
+	Reason     string    `json:"reason"`
+	ID         uuid.UUID `json:"id"`
+	ClaimToken uuid.UUID `json:"claim_token"`
+}
+
+// Cancels a claimed row before sending (same shape as CancelUnsentRequesterEmails).
+func (q *Queries) CancelClaimedEmail(ctx context.Context, arg CancelClaimedEmailParams) (int64, error) {
+	result, err := q.db.Exec(ctx, cancelClaimedEmail, arg.Reason, arg.ID, arg.ClaimToken)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const claimEmails = `-- name: ClaimEmails :many
 UPDATE email_outbox
 SET status = 'sending', claim_token = $1::uuid, next_attempt_at = now() + interval '5 minutes'
@@ -22,18 +43,19 @@ WHERE id IN (
     FOR UPDATE SKIP LOCKED
     LIMIT 20
 )
-RETURNING id, kind, to_email, subject, html, text, attempts, item_id
+RETURNING id, kind, to_email, dedupe_key, subject, html, text, attempts, item_id
 `
 
 type ClaimEmailsRow struct {
-	ID       uuid.UUID  `json:"id"`
-	Kind     string     `json:"kind"`
-	ToEmail  string     `json:"to_email"`
-	Subject  string     `json:"subject"`
-	Html     string     `json:"html"`
-	Text     string     `json:"text"`
-	Attempts int32      `json:"attempts"`
-	ItemID   *uuid.UUID `json:"item_id"`
+	ID        uuid.UUID  `json:"id"`
+	Kind      string     `json:"kind"`
+	ToEmail   string     `json:"to_email"`
+	DedupeKey string     `json:"dedupe_key"`
+	Subject   string     `json:"subject"`
+	Html      string     `json:"html"`
+	Text      string     `json:"text"`
+	Attempts  int32      `json:"attempts"`
+	ItemID    *uuid.UUID `json:"item_id"`
 }
 
 // Claims due rows (queued, or sending with an expired lease), stamps them with
@@ -51,6 +73,7 @@ func (q *Queries) ClaimEmails(ctx context.Context, claimToken uuid.UUID) ([]Clai
 			&i.ID,
 			&i.Kind,
 			&i.ToEmail,
+			&i.DedupeKey,
 			&i.Subject,
 			&i.Html,
 			&i.Text,
@@ -176,6 +199,29 @@ func (q *Queries) MarkEmailSent(ctx context.Context, arg MarkEmailSentParams) (i
 	return result.RowsAffected(), nil
 }
 
+const notificationEmailBlock = `-- name: NotificationEmailBlock :one
+SELECT (CASE
+    WHEN u.deactivated_at IS NOT NULL THEN 'penerima nonaktif'
+    WHEN NOT pm_can_view_project(i.project_id, u.id) THEN 'penerima tidak lagi bisa melihat proyek'
+    WHEN NOT u.email_notifications THEN 'jenis email dimatikan'
+    ELSE ''
+END)::text AS reason
+FROM notifications n
+JOIN users u ON u.id = n.user_id
+JOIN work_items i ON i.id = n.item_id
+WHERE n.id = $1::uuid
+`
+
+// Send-time re-check for a notification email: why it must not go out now, or ”.
+// Plain reads, no locks (the worker already holds the outbox row). Task 11a
+// changes only the third WHEN to NOT (n.kind = ANY(u.email_notify_kinds)).
+func (q *Queries) NotificationEmailBlock(ctx context.Context, notificationID uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, notificationEmailBlock, notificationID)
+	var reason string
+	err := row.Scan(&reason)
+	return reason, err
+}
+
 const pruneSentEmails = `-- name: PruneSentEmails :execrows
 DELETE FROM email_outbox
 WHERE id IN (
@@ -206,6 +252,28 @@ type PruneSentEmailsParams struct {
 // without it an older failed row would surface there (and be resendable).
 func (q *Queries) PruneSentEmails(ctx context.Context, arg PruneSentEmailsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, pruneSentEmails, arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const redactOldFailedEmails = `-- name: RedactOldFailedEmails :execrows
+UPDATE email_outbox
+SET html = $1::text, text = $1::text
+WHERE status = 'failed' AND created_at < $2::timestamptz
+  AND (html <> $1::text OR text <> $1::text)
+`
+
+type RedactOldFailedEmailsParams struct {
+	Redacted string             `json:"redacted"`
+	Cutoff   pgtype.Timestamptz `json:"cutoff"`
+}
+
+// Failed rows keep their body for Resend; after the retention window the body
+// (which may carry raw token links) is replaced, metadata kept.
+func (q *Queries) RedactOldFailedEmails(ctx context.Context, arg RedactOldFailedEmailsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, redactOldFailedEmails, arg.Redacted, arg.Cutoff)
 	if err != nil {
 		return 0, err
 	}

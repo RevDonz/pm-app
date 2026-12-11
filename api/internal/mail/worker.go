@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,10 +23,11 @@ const (
 	maxBackoff   = time.Hour
 	baseBackoff  = time.Minute
 	pollInterval = 5 * time.Second
-	sendTimeout  = 60 * time.Second
 	// recordTimeout bounds writing an outcome, which must outlive a cancelled
 	// ctx (shutdown mid-send): a lost outcome means a second send after the lease.
 	recordTimeout = 10 * time.Second
+	// notifKeyPrefix is the dedupe_key prefix of notification emails.
+	notifKeyPrefix = "notif:"
 )
 
 // Sender delivers one email.
@@ -42,11 +44,40 @@ type Worker struct {
 	pool     *pgxpool.Pool
 	sender   Sender
 	onStatus StatusFunc
+	sendTO   time.Duration
 }
 
 // NewWorker returns a Worker. onStatus may be nil.
 func NewWorker(pool *pgxpool.Pool, sender Sender, onStatus StatusFunc) *Worker {
-	return &Worker{pool: pool, sender: sender, onStatus: onStatus}
+	return &Worker{pool: pool, sender: sender, onStatus: onStatus, sendTO: SMTPTimeout}
+}
+
+// SetSendTimeout overrides the per-send deadline (tests).
+func (w *Worker) SetSendTimeout(d time.Duration) *Worker {
+	w.sendTO = d
+	return w
+}
+
+// blockReason returns why a claimed notification email must not be sent now
+// (” = send). Other kinds, an unparsable key or a vanished notification send
+// as before; a failed check also sends (the row is not cancelled on a doubt).
+func (w *Worker) blockReason(ctx context.Context, row dbq.ClaimEmailsRow) string {
+	if row.Kind != "notification" || !strings.HasPrefix(row.DedupeKey, notifKeyPrefix) {
+		return ""
+	}
+	nid, err := uuid.Parse(strings.TrimPrefix(row.DedupeKey, notifKeyPrefix))
+	if err != nil {
+		return ""
+	}
+	reason, err := dbq.New(w.pool).NotificationEmailBlock(ctx, nid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ""
+	}
+	if err != nil {
+		slog.Error("mail: notification re-check", "outbox_id", row.ID, "err", err)
+		return ""
+	}
+	return reason
 }
 
 // backoff is the wait after the k-th failed attempt: 1m * 2^(k-1), capped at 1h.
@@ -92,7 +123,13 @@ func (w *Worker) RunOnce(ctx context.Context) (int, error) {
 			slog.Warn("mail: lost lease before send, skipping", "outbox_id", row.ID)
 			continue
 		}
-		sctx, cancel := context.WithTimeout(ctx, sendTimeout)
+		if reason := w.blockReason(ctx, row); reason != "" {
+			if _, err := dbq.New(w.pool).CancelClaimedEmail(ctx, dbq.CancelClaimedEmailParams{ID: row.ID, Reason: reason, ClaimToken: token}); err != nil {
+				slog.Error("mail: cancel", "outbox_id", row.ID, "err", err)
+			}
+			continue
+		}
+		sctx, cancel := context.WithTimeout(ctx, w.sendTO)
 		sendErr := w.sender.Send(sctx, row.ToEmail, row.Subject, row.Html, row.Text)
 		cancel()
 		w.recordWithFallback(ctx, row, token, sendErr)

@@ -736,3 +736,16 @@ func TestDeleteItemCancelsUnsentRequesterEmails(t *testing.T) {
 		"notification":          "queued|",
 	}, got)
 }
+
+func TestResendRefusesRedactedFailedRow(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaiting("")
+	ob := e.outbox(d.ID)[0]
+	_, err := e.pool.Exec(context.Background(),
+		`UPDATE email_outbox SET status='failed', attempts=8, last_error='x', html=$2, text=$2 WHERE id=$1`, ob.ID, mail.RedactedBody)
+	require.NoError(t, err)
+	rec := e.do("POST", "/api/items/"+d.ID.String()+"/requester/resend", "", e.c)
+	require.Equal(t, 409, rec.Code, rec.Body.String())
+	assert.Equal(t, "nothing_to_resend", errCode(t, rec))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE id=$1 AND status='failed'`, ob.ID))
+}

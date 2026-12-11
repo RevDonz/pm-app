@@ -50,7 +50,7 @@ SELECT kind, to_email FROM email_outbox WHERE id = $1;
 -- The item's requester.last_email row (same ordering as ListLastRequesterEmails).
 -- Deliberately unlocked: the mail worker locks a sending row before taking the
 -- project and item locks, so locking it here (after them) could deadlock.
-SELECT id, status, to_email FROM email_outbox
+SELECT id, status, to_email, html FROM email_outbox
 WHERE item_id = sqlc.arg(item_id)
   AND kind IN ('awaiting_confirmation', 'developer_reply', 'cancelled')
 ORDER BY created_at DESC, id DESC

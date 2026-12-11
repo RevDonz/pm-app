@@ -10,7 +10,11 @@ import (
 	"pmapp/internal/config"
 )
 
+// SMTPTimeout bounds the SMTP dial and each protocol exchange.
+const SMTPTimeout = 30 * time.Second
+
 type smtpSender struct {
+	timeout  time.Duration
 	host     string
 	port     int
 	username string
@@ -20,12 +24,15 @@ type smtpSender struct {
 
 // NewSMTPSender builds a Sender from config. Port 587 uses STARTTLS, 465
 // implicit TLS; with no username it sends plain and unauthenticated (Mailpit).
-func NewSMTPSender(cfg config.Config) Sender {
-	return &smtpSender{host: cfg.SMTPHost, port: cfg.SMTPPort, username: cfg.SMTPUsername, password: cfg.SMTPPassword, from: cfg.SMTPFrom}
+func NewSMTPSender(cfg config.Config) Sender { return NewSMTPSenderWithTimeout(cfg, SMTPTimeout) }
+
+// NewSMTPSenderWithTimeout is NewSMTPSender with a custom timeout (tests).
+func NewSMTPSenderWithTimeout(cfg config.Config, d time.Duration) Sender {
+	return &smtpSender{timeout: d, host: cfg.SMTPHost, port: cfg.SMTPPort, username: cfg.SMTPUsername, password: cfg.SMTPPassword, from: cfg.SMTPFrom}
 }
 
 func (s *smtpSender) Send(ctx context.Context, to, subject, html, text string) error {
-	opts := []gomail.Option{gomail.WithPort(s.port), gomail.WithTimeout(15 * time.Second)}
+	opts := []gomail.Option{gomail.WithPort(s.port), gomail.WithTimeout(s.timeout)}
 	switch {
 	case s.username == "":
 		opts = append(opts, gomail.WithTLSPolicy(gomail.NoTLS))
