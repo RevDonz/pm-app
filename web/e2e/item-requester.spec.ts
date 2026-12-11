@@ -7,9 +7,12 @@ import {
   createMember,
   createProject,
   dragCard,
+  linkIn,
+  live,
+  mailsTo,
   moveViaApi,
-  MAILPIT,
   ORIGIN,
+  REQUESTER_LINK,
   snapshot,
   statusNamed,
   WIDE,
@@ -57,40 +60,16 @@ async function seed(a: Page, project: TestProject, title: string, requesterEmail
   return (await res.json()) as { id: string; key: string };
 }
 
-interface MailSummary {
-  ID: string;
-  Subject: string;
-  To: { Address: string }[];
-}
-
 /** Polls Mailpit until a message to `to` has exactly this subject. */
 async function expectMail(to: string, subject: string) {
-  await expect
-    .poll(
-      async () => {
-        const list = await fetch(`${MAILPIT}/api/v1/messages?limit=200`).then((r) => r.json());
-        return ((list.messages ?? []) as MailSummary[]).filter((m) => m.To.some((t) => t.Address === to)).map((m) => m.Subject);
-      },
-      { message: `email to ${to}`, timeout: 30_000 },
-    )
-    .toContain(subject);
+  await expect.poll(async () => (await mailsTo(to)).map((m) => m.Subject), { message: `email to ${to}`, timeout: 30_000 }).toContain(subject);
 }
 
 /** The confirmation link token from the awaiting email sent to `to`. */
 async function requesterToken(to: string): Promise<string> {
   let token = "";
   await expect
-    .poll(
-      async () => {
-        const list = await fetch(`${MAILPIT}/api/v1/messages?limit=200`).then((r) => r.json());
-        const msg = ((list.messages ?? []) as MailSummary[]).find((m) => m.To.some((t) => t.Address === to) && m.Subject.includes("Mohon konfirmasi"));
-        if (!msg) return "";
-        const full = await fetch(`${MAILPIT}/api/v1/message/${msg.ID}`).then((r) => r.json());
-        token = /\/r\/([A-Za-z0-9_-]+)/.exec(`${full.Text}\n${full.HTML}`)?.[1] ?? "";
-        return token;
-      },
-      { message: `confirmation link for ${to}`, timeout: 30_000 },
-    )
+    .poll(async () => (token = await linkIn(to, REQUESTER_LINK, (s) => s.includes("Mohon konfirmasi"))), { message: `confirmation link for ${to}`, timeout: 30_000 })
     .not.toBe("");
   return token;
 }
@@ -102,7 +81,6 @@ async function statusOf(a: Page, project: TestProject, itemId: string) {
 }
 
 const panel = (p: Page) => p.getByRole("dialog", { name: /^[A-Z0-9]+-\d+ / });
-const live = (p: Page) => expect(p.getByText("Menyambung ulang…", { exact: true })).toHaveCount(0);
 
 async function openBoard(p: Page, project: TestProject, title: string) {
   await p.goto(`/p/${project.key}`);
@@ -128,8 +106,12 @@ test("mention notifies member", async ({ a, b, project }) => {
   await live(a);
   const box = panel(a).getByRole("textbox", { name: "Komentar baru" });
   await box.click();
-  await a.keyboard.type(`Tolong cek @${handle.slice(0, 3)}`);
-  await expect(a.getByRole("listbox", { name: "Sebut anggota" })).toBeVisible();
+  // The whole handle: other "Dewi …" members (from earlier tests or repeats) share any shorter prefix,
+  // and Enter takes the first suggestion, sorted by name.
+  await a.keyboard.type(`Tolong cek @${handle}`);
+  const suggestions = a.getByRole("listbox", { name: "Sebut anggota" }).getByRole("option");
+  await expect(suggestions).toHaveCount(1);
+  await expect(suggestions.first()).toContainText(`@${handle}`);
   await a.keyboard.press("Enter");
   await expect(a.getByRole("listbox", { name: "Sebut anggota" })).toBeHidden();
   await a.keyboard.type("soal ini");
@@ -172,6 +154,25 @@ test("a typed comment is not lost when the panel closes", async ({ a, project })
   await expect(panel(a)).toBeHidden();
 });
 
+test("an unsaved requester email (blur commits a valid one, so use an invalid one) asks before the panel closes", async ({ a, project }) => {
+  const item = await seed(a, project, "Draf pemohon");
+  await a.goto(`/p/${project.key}?item=${item.key}`);
+  await expect(panel(a)).toBeVisible();
+  await live(a);
+  await panel(a).getByRole("textbox", { name: "Email pemohon" }).fill("bukan-email");
+
+  await panel(a).getByRole("button", { name: "Tutup", exact: true }).click();
+  const confirm = a.getByRole("dialog", { name: "Buang perubahan pemohon?" });
+  await expect(confirm).toBeVisible();
+  await expect(confirm).toContainText("Nama atau email pemohon yang belum disimpan akan hilang.");
+  await confirm.getByRole("button", { name: "Lanjut menyunting" }).click();
+  await expect(panel(a).getByRole("textbox", { name: "Email pemohon" })).toHaveValue("bukan-email");
+
+  await panel(a).getByRole("button", { name: "Tutup", exact: true }).click();
+  await confirm.getByRole("button", { name: "Buang" }).click();
+  await expect(panel(a)).toBeHidden();
+});
+
 test("awaiting dialog requires requester email then sends", async ({ a, project }) => {
   const item = await seed(a, project, "Selesai perlu konfirmasi");
   await openBoard(a, project, "Selesai perlu konfirmasi");
@@ -199,7 +200,7 @@ test("awaiting dialog requires requester email then sends", async ({ a, project 
   await expect(dialog).toBeHidden();
   await expect(cardIn(a, "Menunggu Konfirmasi", "Selesai perlu konfirmasi")).toBeVisible();
   await expectMail(requester, subject);
-  expect(await statusOf(a, project, item.id)).toBe("Menunggu Konfirmasi");
+  await expect.poll(() => statusOf(a, project, item.id)).toBe("Menunggu Konfirmasi");
 
   // The panel shows the requester, the pending confirmation and its countdown.
   await a.goto(`/p/${project.key}?item=${item.key}`);
@@ -244,7 +245,8 @@ test("close without confirmation requires reason", async ({ a, project }) => {
   await close.getByRole("button", { name: "Tutup tanpa konfirmasi" }).click();
   await expect(close).toBeHidden();
   await expect(cardIn(a, "Done", "Tutup lewat dialog")).toBeVisible();
-  expect(await statusOf(a, project, first.id)).toBe("Done");
+  // The card shows optimistically, before the move request commits: poll the server.
+  await expect.poll(() => statusOf(a, project, first.id)).toBe("Done");
 
   // An item already waiting goes straight to the reason dialog (no confirmation_pending error).
   const second = await seed(a, project, "Sudah menunggu", `pemohon-${uniq()}@e2e.test`);
@@ -257,7 +259,7 @@ test("close without confirmation requires reason", async ({ a, project }) => {
   await direct.getByLabel("Alasan").fill("Dibahas di rapat");
   await direct.getByRole("button", { name: "Tutup tanpa konfirmasi" }).click();
   await expect(cardIn(a, "Done", "Sudah menunggu")).toBeVisible();
-  expect(await statusOf(a, project, second.id)).toBe("Done");
+  await expect.poll(() => statusOf(a, project, second.id)).toBe("Done");
 });
 
 test("cancel notifies requester by default", async ({ a, project }) => {
@@ -345,4 +347,21 @@ test("an untouched comment edit box does not block closing, a changed one does",
   await a.keyboard.type(" diubah");
   await panel(a).getByRole("button", { name: "Tutup", exact: true }).click();
   await expect(a.getByRole("dialog", { name: "Buang komentar yang belum dikirim?" })).toBeVisible();
+});
+
+test("a requester name without email is kept and explained", async ({ a, project }) => {
+  const item = await seed(a, project, "Pemohon tanpa email");
+  await a.goto(`/p/${project.key}?item=${item.key}`);
+  await expect(panel(a)).toBeVisible();
+  await live(a);
+  const name = panel(a).getByLabel("Nama pemohon");
+  await name.fill("Budi");
+  await name.press("Enter");
+  await expect(panel(a).getByText("Tanpa email — pemohon tidak menerima email konfirmasi.")).toBeVisible();
+  await expect.poll(async () => ((await snapshot(a.request, project.id)).items.find((i) => i.id === item.id) as { requester?: { name: string } | null } | undefined)?.requester?.name).toBe("Budi");
+
+  await a.goto(`/p/${project.key}`);
+  const card = cardIn(a, "To Do", "Pemohon tanpa email");
+  await expect(card).toContainText("Pemohon: Budi");
+  await expect(card).toContainText("Tanpa email — pemohon tidak menerima email konfirmasi.");
 });

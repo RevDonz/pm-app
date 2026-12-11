@@ -76,6 +76,13 @@ SELECT (CASE
     WHEN u.deactivated_at IS NOT NULL THEN 'penerima nonaktif'
     WHEN NOT pm_can_view_project(i.project_id, u.id) THEN 'penerima tidak lagi bisa melihat proyek'
     WHEN NOT (n.kind = ANY(u.email_notify_kinds)) THEN 'jenis email dimatikan'
+    -- The body was rendered at enqueue: a comment deleted since must not go out.
+    -- The CASE guards the cast (AND does not promise evaluation order).
+    WHEN n.data->>'comment_id' ~ '^[0-9a-f-]{36}$' AND NOT EXISTS (
+        SELECT 1 FROM comments c
+        WHERE c.id = CASE WHEN n.data->>'comment_id' ~ '^[0-9a-f-]{36}$' THEN (n.data->>'comment_id')::uuid END
+          AND c.deleted_at IS NULL
+    ) THEN 'komentar dihapus'
     ELSE ''
 END)::text AS reason
 FROM notifications n

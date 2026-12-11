@@ -36,7 +36,7 @@ export function Toasts() {
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) toastQueue.resume();
       }}
-      className="fixed bottom-4 right-4 z-[70] flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 empty:pointer-events-none"
+      className="fixed bottom-[calc(1rem+var(--sysbar-h,0px))] right-4 z-[70] md:bottom-4 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 empty:pointer-events-none"
     >
       {items.map((t) => (
         <div

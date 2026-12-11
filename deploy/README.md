@@ -67,6 +67,7 @@ SMTP_FROM=pm-app@example.co.id
 - Bila `SMTP_HOST` diisi, `SMTP_FROM` **wajib** berupa alamat email yang valid (`pm-app@example.co.id` atau `PM App <pm-app@example.co.id>`); kalau tidak, api menolak start.
 - **`SMTP_USERNAME` kosong berarti email dikirim tanpa autentikasi dan dalam plaintext.** API mencatat peringatan di log untuk host non-lokal. Jangan dipakai untuk server SMTP di internet.
 - Setelah mengubah `.env`: `$DC up -d api`.
+- **Lupa password** mengirim paling banyak 3 email per alamat per jam, diam-diam (jawaban ke peminta selalu sama). Orang lain yang tahu alamat seseorang bisa menghabiskan kuota itu, sehingga permintaan pemiliknya sendiri dalam jam yang sama tidak menghasilkan email baru (tautan di email terakhir yang sudah masuk tetap berlaku). Ini disengaja untuk mencegah banjir email. Bila ada yang terkunci karena ini, tunggu satu jam atau pakai `admin reset-password` (lihat [Operator](#operator)).
 
 ### Memeriksa email yang gagal terkirim
 
@@ -80,7 +81,7 @@ $DC exec db psql -U pm -d pm -c \
   "SELECT created_at, kind, to_email, status, attempts, last_error FROM email_outbox WHERE status <> 'sent' ORDER BY created_at DESC LIMIT 20;"
 ```
 
-Isi (html/text) email yang sudah terkirim diganti penanda `(isi email dihapus setelah terkirim)` karena tautannya membawa token rahasia; baris `sent` dihapus setelah 30 hari. Baris `failed` menyimpan isinya supaya bisa dikirim ulang, tetapi hanya 30 hari: setelah itu job `prune-events` menggantinya dengan penanda yang sama (metadata dan `last_error` tetap), dan tombol kirim ulang menjawab "tidak ada email gagal". Email notifikasi yang dibatalkan saat akan dikirim (penerima nonaktif, tidak lagi bisa melihat proyek, atau mematikan email) ditandai `failed` dengan `last_error` berawalan `dibatalkan:`.
+Isi (html/text) email yang sudah terkirim diganti penanda `(isi email dihapus setelah terkirim)` karena tautannya membawa token rahasia; baris `sent` dihapus setelah 30 hari. Baris `failed` menyimpan isinya supaya bisa dikirim ulang, tetapi hanya 30 hari: setelah itu job `prune-events` menggantinya dengan penanda yang sama (metadata dan `last_error` tetap), dan tombol kirim ulang menjawab "tidak ada email gagal". Email notifikasi yang dibatalkan saat akan dikirim (penerima nonaktif, tidak lagi bisa melihat proyek, mematikan jenis email itu, atau komentarnya sudah dihapus) ditandai `failed` dengan `last_error` berawalan `dibatalkan:`.
 
 **Dump database yang dibuat sebelum migrasi 0006** masih memuat token mentah di isi email (undangan, reset password, tautan pemohon). Putar (rotate) token-nya atau hapus dump itu, dan jangan menyimpannya lebih lama dari perlu.
 
@@ -110,7 +111,7 @@ Rantai IP klien (rate limit per IP harus melihat IP asli, dan tidak boleh bisa d
 3. nginx masuk ke Caddy lewat port loopback yang dipublikasikan Docker, sehingga Caddy melihat gateway `172.30.80.1` sebagai peer. Hanya dari peer itu Caddy mempertahankan `X-Forwarded-For` (lalu menambahkan gateway di belakangnya).
 4. API mempercayai Caddy dan gateway, membaca header dari kanan, dan mendapat IP yang ditulis nginx.
 
-Konsekuensinya: proses apa pun **di server itu sendiri** yang bisa membuka `127.0.0.1:8787` (atau IP container secara langsung) dapat memalsukan `X-Forwarded-For`. Varian ini cocok bila pengguna shell di server dipercaya.
+Konsekuensinya: proses apa pun **di server itu sendiri** yang bisa membuka `127.0.0.1:8787` (atau IP container secara langsung) dapat memalsukan `X-Forwarded-For` dan melewati rate limit per IP. Varian ini cocok bila pengguna shell di server dipercaya. Jangan memakainya di server yang akun shell-nya dipakai bersama orang atau layanan yang tidak dipercaya, dan pertimbangkan pengerasan opsional di bawah (port 443 hanya untuk Cloudflare).
 
 Cloudflare harus memakai mode SSL **Full** atau **Full (strict)** (strict butuh sertifikat yang valid di origin: Let's Encrypt atau Cloudflare Origin CA). Mode **Flexible** menyambung ke origin lewat http, nginx membalas redirect ke https, dan browser terjebak redirect loop.
 
@@ -160,13 +161,66 @@ Satu container per service, jadi tiap restart ada jeda beberapa detik (Caddy mem
 
 ## Update ke Fase 1.1
 
-Ikuti urutan di "Update (restart bergulir)": **api dulu, baru web**. Migrasi `0007`–`0011` jalan otomatis saat api start.
+Update ini menjalankan migrasi `0007`–`0011` (otomatis saat api start). Ikuti checklist ini **berurutan**, di folder repo, di luar jam sibuk.
 
-- **Minta tim memuat ulang semua tab pm-app yang masih terbuka setelah update selesai.** Tab yang dibuka sebelum update masih memakai aplikasi lama: judul, status, dan isian lain tetap bisa diubah, tetapi deskripsi task tidak bisa disimpan (muncul pesan "Aplikasi sudah diperbarui. Muat ulang halaman untuk menyunting deskripsi.").
+1. **Pakai `$DC` yang benar** untuk varian server ini, dan pakai untuk **semua** perintah di bawah. Di belakang reverse proxy itu **kedua** file compose (lihat [Perintah compose](#perintah-compose-dc)).
+2. **Catat commit yang sedang berjalan** (dibutuhkan untuk rollback): `git rev-parse HEAD > ../pm-app-pra-1.1.commit`
+3. **Backup database** ke folder tersendiri, supaya tidak ikut dihapus rotasi 14 hari backup harian:
+   ```bash
+   BACKUP_DIR=backups/pra-fase-1-1 deploy/backup.sh
+   ```
+   Harus berakhir dengan `backup ok: ...`. Tanpa backup ini **tidak ada jalan kembali** ke Fase 1.
+4. **Cek bentuk data riwayat status.** Migrasi `0008` menyalin riwayat status dari log aktivitas; baris yang bentuknya rusak membuat migrasi gagal dan api tidak bisa start. Hasilnya **harus `0`** sebelum lanjut (bila bukan 0, jangan update; laporkan ke pengembang):
+   ```bash
+   $DC exec -T db psql -U pm -d pm -c "SELECT count(*) FROM activities
+     WHERE kind = 'status_changed' AND item_id IS NOT NULL
+       AND (    data->'from'->>'id' ~* '^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}\$'
+            AND data->'to'->>'id'   ~* '^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}\$'
+            AND data->'from'->>'name' IS NOT NULL AND data->'from'->>'category' IS NOT NULL
+            AND data->'to'->>'name'   IS NOT NULL AND data->'to'->>'category'   IS NOT NULL
+           ) IS NOT TRUE;"
+   ```
+5. **Update: api dulu, baru web** (seperti [Update (restart bergulir)](#update-restart-bergulir)):
+   ```bash
+   git pull
+   $DC up -d --build --no-deps api   # migrasi 0007–0011 jalan di sini
+   $DC logs --tail=50 api            # tidak boleh ada error migrasi / restart berulang
+   $DC up -d --build --no-deps web
+   deploy/smoke.sh https://pm.example.co.id
+   ```
+   Bila api gagal start karena migrasi (log berisi `migrate`/`dirty`, container restart terus): **jangan perbaiki database dengan tangan**. Lakukan [Rollback](#rollback-dari-fase-11-ke-fase-1) di bawah.
+6. **Umumkan ke tim: muat ulang semua tab pm-app yang masih terbuka.** Tab yang dibuka sebelum update masih memakai aplikasi lama: judul, status, dan isian lain tetap bisa diubah, tetapi deskripsi task tidak bisa disimpan (muncul pesan "Aplikasi sudah diperbarui. Muat ulang halaman untuk menyunting deskripsi.").
+7. **Kirim satu email uji** (bila `SMTP_HOST` diisi), mis. **Lupa password** di halaman login ke alamat Anda sendiri. Pastikan email sampai, lalu cek antrean:
+   ```bash
+   $DC exec db psql -U pm -d pm -c "SELECT created_at, kind, status, attempts, last_error FROM email_outbox ORDER BY created_at DESC LIMIT 5;"
+   ```
+   Baris terbaru harus `sent`. Ini satu-satunya uji jalur SMTP 587 + STARTTLS di server sungguhan.
+
+Perubahan yang terlihat setelah update:
+
 - Papan kini memuat ringkasan kartu tanpa isi deskripsi; deskripsi dimuat saat panel task dibuka. Data tidak berubah, hanya bentuk respons.
-- Kembali dari Fase 1.1 ke image api Fase 1 **tidak aman** tanpa memulihkan backup sebelum update: image Fase 1 belum punya toleransi terhadap database yang lebih baru, sehingga gagal start dengan "no migration found for version N" (crashloop). Pulihkan backup pra-update (lihat "Restore") sebelum menjalankan image lama. Mulai Fase 1.1, image api 1.1 atau yang lebih baru boleh dijalankan terhadap database yang lebih baru: api mencatat peringatan (`database schema is newer than this binary's migrations`) dan melewati migrasi, selama migrasi berikutnya hanya bersifat aditif (kolom/tabel baru, tanpa menghapus atau mengubah yang dipakai image lama). Selama image lama berjalan, perubahan deskripsi tidak menaikkan `description_rev`; setelah maju lagi, minta tim memuat ulang tab sekali lagi.
-- Preferensi email kini per jenis notifikasi (kolom `users.email_notify_kinds`, migrasi 0010). Anggota yang sebelumnya menyalakan email sekarang hanya menerima email untuk penugasan, mention, dan balasan pemohon secara default; komentar dan perubahan status bisa dinyalakan lagi di Pengaturan > Notifikasi. Anggota yang sebelumnya mematikan email tetap tidak menerima email apa pun.
-- Kolom lama `users.email_notifications` dipertahankan satu rilis dan diisi `true` bila ada minimal satu jenis aktif, sehingga rollback image api tetap berjalan tanpa menurunkan migrasi. Kolom ini dihapus di Fase 2.
+- Admin bisa mengubah peran anggota (Admin › Anggota). Menurunkan admin menjadi anggota juga membatalkan undangan yang ia kirim dan belum dipakai, sama seperti menonaktifkan.
+- Preferensi email kini per jenis notifikasi (kolom `users.email_notify_kinds`, migrasi 0010), dan kolom itulah yang berlaku setelah update. Anggota yang sebelumnya menyalakan email sekarang hanya menerima email untuk penugasan, mention, dan balasan pemohon secara default; komentar dan perubahan status bisa dinyalakan lagi di Pengaturan > Notifikasi. Anggota yang sebelumnya mematikan email tetap tidak menerima email apa pun. Kolom lama `users.email_notifications` masih diisi (`true` bila minimal satu jenis aktif) untuk klien yang masih membacanya, dan dihapus di Fase 2. Kolom ini **tidak** membuat rollback ke Fase 1 aman; lihat di bawah.
+
+### Rollback dari Fase 1.1 ke Fase 1
+
+Rollback berarti **memulihkan backup pra-update DAN mengembalikan KEDUA image (api dan web)** ke commit Fase 1. Tidak ada jalan pintas:
+
+- image api Fase 1 tidak mengenal migrasi `0007`–`0011`, sehingga gagal start terhadap database yang sudah di-update ("no migration found for version N", crashloop);
+- web 1.1 terhadap api Fase 1 tidak bisa menyimpan deskripsi (api lama menolak field `expected_description_rev`), jadi web juga harus mundur.
+
+**Semua data yang ditulis sejak update hilang** (task, komentar, perpindahan status, akun baru, dst.). Karena itu putuskan rollback secepatnya.
+
+```bash
+cd pm-app
+$DC stop api web
+git checkout "$(cat ../pm-app-pra-1.1.commit)"   # commit dari langkah 2
+$DC build api web                                # image Fase 1
+```
+
+Lalu pulihkan database dan uploads persis seperti bagian [Restore](#restore) (mulai dari `dropdb`), **termasuk `admin after-restore`**, dengan file dari langkah 3: `backups/pra-fase-1-1/pm-<tanggal>.dump` dan, di perintah `tar`, `/backup/pra-fase-1-1/uploads-<tanggal>.tgz`. Perintah terakhirnya (`$DC up -d`) menyalakan image Fase 1. Jalankan `deploy/smoke.sh`, lalu minta tim memuat ulang semua tab. Untuk maju lagi ke Fase 1.1 nanti, ulangi checklist dari langkah 1 (`git checkout` ke branch utama lalu `git pull`).
+
+Image api yang dibangun dari rilis Fase 1.1 dan sesudahnya (bukan image Fase 1) boleh berjalan terhadap database yang sudah dimigrasi oleh versi yang lebih baru: api mencatat peringatan (`database schema is newer than this binary's migrations`) dan melewati migrasi, selama migrasi yang lebih baru itu hanya aditif. Ini untuk update berikutnya, bukan untuk kembali ke Fase 1.
 
 ## Backup harian
 
@@ -269,7 +323,7 @@ Log aplikasi (`logs api`) tidak mencatat path rute bertoken. Semua container mem
 
 ## Pemeriksaan cepat
 
-`deploy/smoke.sh [-k] BASE_URL` memeriksa `/api/healthz`, header `Referrer-Policy: no-referrer` pada `/r/*`, HSTS, dan penolakan `Origin` asing. Pakai `-k` hanya untuk uji lokal dengan sertifikat internal Caddy.
+`deploy/smoke.sh [-k] BASE_URL` memeriksa `/api/healthz`, header `Referrer-Policy: no-referrer` pada `/r/*`, HSTS, penolakan `Origin` asing, dan bahwa `/ws` sampai ke api (upgrade tanpa sesi dijawab 401). Pakai `-k` hanya untuk uji lokal dengan sertifikat internal Caddy.
 
 ## Uji lokal (tanpa domain)
 

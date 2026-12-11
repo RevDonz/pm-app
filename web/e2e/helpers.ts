@@ -27,6 +27,37 @@ export async function loginState(browser: Browser, creds: { email: string; passw
 
 const uniq = () => Math.random().toString(36).slice(2, 8);
 
+export interface MailSummary {
+  ID: string;
+  Subject: string;
+  To: { Address: string }[];
+}
+
+/**
+ * The messages Mailpit holds for exactly this recipient, newest first. Mailpit is
+ * shared (the dev stack sends there too), so the search runs on the server by
+ * recipient instead of scanning the latest N messages.
+ */
+export async function mailsTo(address: string): Promise<MailSummary[]> {
+  const r = await fetch(`${MAILPIT}/api/v1/search?limit=200&query=${encodeURIComponent(`to:"${address}"`)}`);
+  if (!r.ok) return [];
+  const body = (await r.json()) as { messages?: MailSummary[] };
+  return (body.messages ?? []).filter((m) => m.To.some((t) => t.Address === address));
+}
+
+/** The first match of `pattern` in the text and HTML of the newest mail to `address` whose subject passes `subject`. */
+export async function linkIn(address: string, pattern: RegExp, subject: (s: string) => boolean = () => true): Promise<string> {
+  const msg = (await mailsTo(address)).find((m) => subject(m.Subject));
+  if (!msg) return "";
+  const full = await fetch(`${MAILPIT}/api/v1/message/${msg.ID}`).then((r) => r.json());
+  return pattern.exec(`${full.Text}\n${full.HTML}`)?.[1] ?? "";
+}
+
+/** The token in an invite link (/invite/<token>). */
+export const INVITE_LINK = /\/invite\/([A-Za-z0-9_-]+)/;
+/** The token in a requester link (/r/<token>). */
+export const REQUESTER_LINK = /\/r\/([A-Za-z0-9_-]+)/;
+
 export interface E2EUser {
   email: string;
   name: string;
@@ -55,17 +86,7 @@ export async function createMember(browser: Browser, adminState: StorageState, l
 
   let token = "";
   await expect
-    .poll(
-      async () => {
-        const list = await fetch(`${MAILPIT}/api/v1/messages?limit=200`).then((r) => r.json());
-        const msg = (list.messages ?? []).find((m: { To: { Address: string }[] }) => m.To.some((t) => t.Address === email));
-        if (!msg) return "";
-        const full = await fetch(`${MAILPIT}/api/v1/message/${msg.ID}`).then((r) => r.json());
-        token = /\/invite\/([A-Za-z0-9_-]+)/.exec(`${full.Text}\n${full.HTML}`)?.[1] ?? "";
-        return token;
-      },
-      { message: `invite email for ${email}`, timeout: 20_000 },
-    )
+    .poll(async () => (token = await linkIn(email, INVITE_LINK)), { message: `invite email for ${email}`, timeout: 20_000 })
     .not.toBe("");
 
   const ctx = await browser.newContext({ baseURL: ORIGIN });
@@ -265,12 +286,51 @@ export async function dragWithAutoscroll(page: Page, card: Locator, target: Loca
   await page.mouse.up();
 }
 
+/**
+ * The signed-in app is live: its one socket is open (`data-socket` on the
+ * AppShell root, spec §5.1). Wait for this before acting on realtime updates.
+ */
+export async function live(page: Page, { timeout }: { timeout?: number } = {}): Promise<void> {
+  await expect(page.locator("[data-socket]")).toHaveAttribute("data-socket", "open", { timeout });
+}
+
+/** The system bar (components/shell/SystemBar.tsx): empty and hidden while there is nothing to say. */
+export const sysbar = (page: Page): Locator => page.locator("[data-sysbar]");
+
+/**
+ * Before page.goto: routes the page's `/ws` upgrades through the test. While
+ * blocked, a new upgrade is refused (closed before it ever opens, as a proxy
+ * with no api behind it would); a socket that is already open is untouched.
+ * Used with killApi() so the browser cannot reach the restarted api until
+ * allow(), whatever the supervisor does.
+ */
+export async function blockSocket(page: Page): Promise<{ block(): void; allow(): void }> {
+  let blocked = false;
+  await page.routeWebSocket("**/ws", async (ws) => {
+    // close() before the handler returns: Playwright would open the mocked socket otherwise.
+    if (blocked) await ws.close();
+    else ws.connectToServer();
+  });
+  return {
+    block: () => {
+      blocked = true;
+    },
+    allow: () => {
+      blocked = false;
+    },
+  };
+}
+
 const PID_FILE = path.resolve(__dirname, "../../.e2e-api.pid");
 const readPid = () => Number(readFileSync(PID_FILE, "utf8").trim());
+
+/** The pid killApi() last stopped, until waitForNewApi() saw its successor healthy. */
+let killedPid: number | null = null;
 
 /** SIGTERM to the running api (scripts/e2e-api.sh, started by `make e2e`, brings up a new one). Returns the old pid. */
 export function killApi(): number {
   const old = readPid();
+  killedPid = old;
   process.kill(old, "SIGTERM");
   return old;
 }
@@ -288,6 +348,28 @@ export async function waitForNewApi(old: number): Promise<void> {
         }
       },
       { message: "api restarted and healthy", timeout: 30_000, intervals: [200, 300, 500] },
+    )
+    .toBe(true);
+  if (killedPid === old) killedPid = null;
+}
+
+/**
+ * For afterEach in every spec that calls killApi(): a test that failed between
+ * killApi() and waitForNewApi() must not leave the next test (or file) running
+ * against a restarting api. Waits for the successor and for /api/healthz.
+ */
+export async function ensureApiUp(): Promise<void> {
+  if (killedPid !== null) await waitForNewApi(killedPid);
+  await expect
+    .poll(
+      async () => {
+        try {
+          return (await fetch(`${ORIGIN}/api/healthz`)).ok;
+        } catch {
+          return false;
+        }
+      },
+      { message: "api healthy after the test", timeout: 30_000, intervals: [200, 300, 500] },
     )
     .toBe(true);
 }

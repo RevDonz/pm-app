@@ -1,11 +1,11 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { Input } from "@/components/ui/Input";
 import type { MoveExtras } from "@/components/board/useMoveItem";
-import { checkName, checkNote, checkRequesterEmail, noteLength, NOTE_MAX } from "@/lib/requester";
+import { checkName, NO_EMAIL_NOTE, checkNote, checkRequesterEmail, noteLength, NOTE_MAX } from "@/lib/requester";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item } from "@/lib/types";
 import { useItemPatch } from "./useItemPatch";
@@ -14,6 +14,10 @@ export interface AwaitingDialogProps {
   item: Item;
   sync: ProjectSync;
   onResolve: (extras: MoveExtras | null) => void;
+  /** The move is on the way (the dialog stays up until it settles). */
+  busy?: boolean;
+  /** Why the move failed; the typed note stays so Kirim can try again. */
+  error?: string | null;
   /** Opens CloseWithoutConfirmationDialog over this one. */
   onCloseWithout: () => void;
 }
@@ -23,15 +27,18 @@ export interface AwaitingDialogProps {
  * optional note and, when the item has no requester email yet, asks for one
  * (saved on the item before the move is sent).
  */
-export function AwaitingDialog({ item, sync, onResolve, onCloseWithout }: AwaitingDialogProps) {
+export function AwaitingDialog({ item, sync, onResolve, onCloseWithout, busy: moving = false, error: moveError = null }: AwaitingDialogProps) {
   const id = useId();
   const patch = useItemPatch(sync, item.id);
   const known = item.requester?.email ?? "";
-  const [name, setName] = useState("");
+  const [name, setName] = useState(item.requester?.name ?? "");
   const [email, setEmail] = useState("");
   const [note, setNote] = useState("");
   const [errors, setErrors] = useState<{ name?: string; email?: string; note?: string }>({});
-  const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const busy = saving || moving;
+  // The requester typed here is saved once; a second Kirim after a failed move only resends the move.
+  const savedFor = useRef("");
 
   const recipient = known || email.trim().toLowerCase();
   const noteText = note.trim();
@@ -52,16 +59,17 @@ export function AwaitingDialog({ item, sync, onResolve, onCloseWithout }: Awaiti
     setErrors(next);
     if (Object.keys(next).length > 0) return;
 
-    if (!known) {
-      setBusy(true);
+    if (!known && savedFor.current !== `${name.trim()}\n${cleanEmail}`) {
+      setSaving(true);
       const cleanName = name.trim();
       const saved = await patch.save(
         "requester",
         { requester_name: cleanName, requester_email: cleanEmail },
         { requester: { name: cleanName || cleanEmail.split("@")[0], email: cleanEmail, confirmation: null, last_email: null } },
       );
-      setBusy(false);
+      setSaving(false);
       if (!saved) return; // the server's message is in patch.errors.requester
+      savedFor.current = `${cleanName}\n${cleanEmail}`;
     }
     onResolve(noteText ? { completion_note: noteText } : {});
   };
@@ -71,7 +79,7 @@ export function AwaitingDialog({ item, sync, onResolve, onCloseWithout }: Awaiti
   return (
     <Dialog
       open
-      onOpenChange={(open) => !open && onResolve(null)}
+      onOpenChange={(open) => !open && !busy && onResolve(null)}
       title="Kirim konfirmasi ke pemohon"
       description={`Pemohon diminta memeriksa dan mengonfirmasi ${item.key}. Tanpa respons dalam 7 hari, task ditutup otomatis.`}
       className="max-h-[calc(100dvh-32px)] overflow-y-auto"
@@ -133,11 +141,14 @@ export function AwaitingDialog({ item, sync, onResolve, onCloseWithout }: Awaiti
           </div>
         </div>
 
+        {!recipient ? (
+          <p className="rounded-control border border-border bg-bg p-3 text-sm text-muted">{NO_EMAIL_NOTE}</p>
+        ) : (
         <section aria-label="Pratinjau email" className="flex flex-col gap-1 rounded-control border border-border bg-bg p-3 text-sm">
           <p className="text-xs font-semibold uppercase tracking-wide text-muted">Pratinjau email</p>
           <p>
             <span className="text-muted">Kepada: </span>
-            <span className="break-all">{recipient || "(isi email pemohon)"}</span>
+            <span className="break-all">{recipient}</span>
           </p>
           <p>
             <span className="text-muted">Subjek: </span>
@@ -151,6 +162,13 @@ export function AwaitingDialog({ item, sync, onResolve, onCloseWithout }: Awaiti
             </p>
           )}
         </section>
+        )}
+
+        {moveError && (
+          <p role="alert" className="rounded-control bg-danger-bg px-3 py-2 text-sm font-semibold text-danger">
+            {moveError}
+          </p>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Button variant="ghost" onClick={onCloseWithout} disabled={busy}>

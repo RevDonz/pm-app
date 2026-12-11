@@ -1,6 +1,6 @@
 "use client";
 
-import { useSocketStatus, usePresence } from "@/lib/sync/socket";
+import { useSocketStatus, usePresence, type SocketStatus } from "@/lib/sync/socket";
 import type { Member } from "@/lib/types";
 import { useUser } from "@/lib/user-context";
 import { Avatar } from "@/components/ui/Avatar";
@@ -9,14 +9,21 @@ import { cn } from "@/components/ui/cn";
 
 const MAX_SHOWN = 5;
 
+/** The online dot and its label for a socket status: grey unless open (spec §5.1). */
+export function presenceState(status: SocketStatus): { online: boolean; label: "online" | "offline" | "menyambung ulang…" } {
+  if (status === "open") return { online: true, label: "online" };
+  if (status === "offline") return { online: false, label: "offline" };
+  return { online: false, label: "menyambung ulang…" };
+}
+
 /**
  * Who else is in the project (or, with `itemId`, has that task open). The
- * online dot turns grey while the socket reconnects (spec §6.5).
+ * online dot turns grey unless the socket is open (spec §5.1).
  */
 export function Presence({ projectId, members, itemId }: { projectId: string; members: Member[]; itemId?: string }) {
   const me = useUser();
   const users = usePresence(projectId);
-  const online = useSocketStatus() === "connected";
+  const { online, label: state } = presenceState(useSocketStatus());
 
   const seen = new Set<string>();
   const people: Member[] = [];
@@ -31,7 +38,6 @@ export function Presence({ projectId, members, itemId }: { projectId: string; me
 
   const shown = people.slice(0, MAX_SHOWN);
   const more = people.length - shown.length;
-  const state = online ? "online" : "menyambung ulang…";
 
   return (
     <ul aria-label={itemId ? "Juga membuka task ini" : "Sedang di proyek ini"} className="flex items-center -space-x-1">
@@ -43,7 +49,7 @@ export function Presence({ projectId, members, itemId }: { projectId: string; me
               <span
                 aria-hidden
                 className={cn(
-                  "absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-white transition-colors",
+                  "absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full ring-2 ring-surface transition-colors",
                   online ? "bg-success" : "bg-muted",
                 )}
               />

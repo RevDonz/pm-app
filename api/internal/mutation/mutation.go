@@ -23,11 +23,17 @@ import (
 // MaxIDLen caps X-Client-Mutation-Id (echoed into events).
 const MaxIDLen = 64
 
-// ID reads the optional X-Client-Mutation-Id header (max MaxIDLen bytes).
+// ID reads the optional X-Client-Mutation-Id header (max MaxIDLen bytes of
+// printable ASCII: other bytes would fail the text insert in Postgres).
 func ID(r *http.Request) (string, *httpx.Error) {
 	id := r.Header.Get("X-Client-Mutation-Id")
 	if len(id) > MaxIDLen {
 		return "", &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "invalid_mutation_id", Message: "X-Client-Mutation-Id maksimal 64 karakter"}
+	}
+	for i := 0; i < len(id); i++ {
+		if id[i] < 0x21 || id[i] > 0x7e {
+			return "", &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "invalid_mutation_id", Message: "X-Client-Mutation-Id tidak valid"}
+		}
 	}
 	return id, nil
 }
@@ -206,10 +212,13 @@ func lockVisible(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, notFoundErr()
 		}
+		// Returned as *httpx.Error, so WriteError's log line never sees it.
+		slog.Error("require write: lock project", "project_id", projectID, "err", err)
 		return false, internalErr()
 	}
 	ok, err := q.CanViewProject(ctx, dbq.CanViewProjectParams{ProjectID: projectID, UserID: user.ID})
 	if err != nil {
+		slog.Error("require write: visibility check", "project_id", projectID, "err", err)
 		return false, internalErr()
 	}
 	if !ok {

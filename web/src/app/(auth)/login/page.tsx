@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
+import { clearAllDrafts } from "@/lib/descriptionDraft";
 import { meKey } from "@/lib/queries";
 import { safeNext } from "@/lib/safe-next";
 import type { User } from "@/lib/types";
@@ -17,7 +18,10 @@ function LoginForm() {
   const params = useSearchParams();
   const qc = useQueryClient();
   // Arriving here means signed out: drop anything cached for the previous session.
-  useEffect(() => qc.clear(), [qc]);
+  useEffect(() => {
+    qc.clear();
+    clearAllDrafts();
+  }, [qc]);
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
   const [email, setEmail] = useState("");

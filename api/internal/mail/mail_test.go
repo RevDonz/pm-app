@@ -647,3 +647,53 @@ func TestWorkerRecheckErrorLeavesRowLeased(t *testing.T) {
 	require.Empty(t, fake.Sent())
 	require.Empty(t, sl.statuses())
 }
+
+// withComment turns the fixture's notification into a 'commented' one that
+// points at a fresh comment on the item and returns the comment id.
+func withComment(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
+	t.Helper()
+	ctx := context.Background()
+	cid := uuid.Must(uuid.NewV7())
+	_, err := pool.Exec(ctx, `INSERT INTO comments (id,item_id,kind,author_user_id,body_text) SELECT $1,id,'member',created_by,'rahasia' FROM work_items`, cid)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE notifications SET kind='commented', data=jsonb_build_object('comment_id',$1::text)`, cid.String())
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE users SET email_notify_kinds='{commented}'`)
+	require.NoError(t, err)
+	return cid
+}
+
+// The email body was rendered at enqueue: a comment deleted before the send
+// (for example while SMTP retries back off) must not go out by email.
+func TestWorkerCancelsNotificationEmailForDeletedComment(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := newNotifEmail(t, pool, false, false)
+	cid := withComment(t, pool)
+	_, err := pool.Exec(context.Background(), `UPDATE comments SET deleted_at=now() WHERE id=$1`, cid)
+	require.NoError(t, err)
+	requireCancelled(t, pool, f, &testutil.FakeSender{}, &statusLog{}, "komentar dihapus")
+}
+
+func TestWorkerSendsNotificationEmailForLiveComment(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := newNotifEmail(t, pool, false, false)
+	withComment(t, pool)
+	fake := &testutil.FakeSender{}
+	_, err := mail.NewWorker(pool, fake, nil).RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Len(t, fake.Sent(), 1)
+	require.Equal(t, "sent", getRow(t, pool, f.outboxID).Status)
+}
+
+func TestWorkerIgnoresMalformedCommentID(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := newNotifEmail(t, pool, false, false)
+	withComment(t, pool)
+	_, err := pool.Exec(context.Background(), `UPDATE notifications SET data='{"comment_id":"bukan-uuid"}'`)
+	require.NoError(t, err)
+	fake := &testutil.FakeSender{}
+	_, err = mail.NewWorker(pool, fake, nil).RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Len(t, fake.Sent(), 1)
+	require.Equal(t, "sent", getRow(t, pool, f.outboxID).Status)
+}

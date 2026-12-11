@@ -1,4 +1,5 @@
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
+import { compareInstant } from "@/lib/instant";
 import { addComment, removeComment, type ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Comment, Json } from "@/lib/types";
 
@@ -15,7 +16,7 @@ export type Outcome = { ok: true } | { ok: false; message: string };
 export function commentsOf(all: ReadonlyMap<string, Comment>, itemId: string): Comment[] {
   const out: Comment[] = [];
   for (const c of all.values()) if (c.item_id === itemId) out.push(c);
-  return out.sort((a, b) => (a.created_at === b.created_at ? (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) : a.created_at < b.created_at ? -1 : 1));
+  return out.sort((a, b) => compareInstant(a.created_at, b.created_at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 export const isTempComment = (c: Pick<Comment, "id">) => c.id.startsWith(TEMP_PREFIX);

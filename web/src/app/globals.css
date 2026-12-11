@@ -1,6 +1,17 @@
 @import "tailwindcss";
 @import "../styles/tokens.css";
 
+/* System bar (components/shell/SystemBar.tsx): 150 ms fade-in, used only under motion-safe. */
+@theme {
+  --animate-sysbar-in: sysbar-in 150ms cubic-bezier(0, 0, 0.2, 1);
+
+  @keyframes sysbar-in {
+    from {
+      opacity: 0;
+    }
+  }
+}
+
 html {
   background: var(--bg);
 }

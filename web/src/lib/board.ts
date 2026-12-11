@@ -1,5 +1,6 @@
 // Pure helpers for the board and list views.
 
+import { compareInstant } from "./instant";
 import type { Item, Priority, Status, StatusCategory } from "./types";
 
 const EMOJI: Record<StatusCategory, string> = {
@@ -36,8 +37,8 @@ export const isCappedCategory = (c: StatusCategory) => c === "done" || c === "ca
 
 /**
  * The cards a column renders. A Done or Dibatalkan column longer than `limit`
- * shows its `limit` most recently updated cards (updated_at, then id, newest
- * first), still in column (sort_key) order; the rest stay hidden behind
+ * shows its `limit` most recently updated cards (updated_at as an instant, then
+ * id, newest first; the api and the optimistic stamp may write different zones), still in column (sort_key) order; the rest stay hidden behind
  * "Tampilkan N lainnya". A long-lived board keeps hundreds of finished cards,
  * and rendering them all made drags and quick-add janky. Other columns are
  * never capped.
@@ -45,7 +46,7 @@ export const isCappedCategory = (c: StatusCategory) => c === "done" || c === "ca
 export function visibleCards<T extends Pick<Item, "id" | "updated_at">>(column: T[], category: StatusCategory, limit: number): { shown: T[]; hidden: number } {
   if (!isCappedCategory(category) || column.length <= limit) return { shown: column, hidden: 0 };
   const latest = [...column]
-    .sort((a, b) => (a.updated_at !== b.updated_at ? (a.updated_at < b.updated_at ? 1 : -1) : a.id < b.id ? 1 : -1))
+    .sort((a, b) => compareInstant(b.updated_at, a.updated_at) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
     .slice(0, limit);
   const keep = new Set(latest.map((c) => c.id));
   return { shown: column.filter((c) => keep.has(c.id)), hidden: column.length - limit };

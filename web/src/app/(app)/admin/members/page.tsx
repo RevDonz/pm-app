@@ -1,14 +1,15 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { useRef, useState } from "react";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
-import { usersKey, useUsers } from "@/lib/queries";
+import { LAST_ADMIN_MESSAGE, isLastAdmin, roleErrorMessage } from "@/lib/members";
+import { meKey, usersKey, useUsers } from "@/lib/queries";
 import type { Role, User } from "@/lib/types";
 import { useUser } from "@/lib/user-context";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
-import { Chip } from "@/components/ui/Chip";
 import { Dialog } from "@/components/ui/Dialog";
 import { FormError } from "@/components/ui/FormError";
 import { Input } from "@/components/ui/Input";
@@ -31,6 +32,7 @@ function Members() {
   const me = useUser();
   const users = useUsers();
   const [target, setTarget] = useState<User | null>(null);
+  const [demoting, setDemoting] = useState<{ user: User; select: HTMLSelectElement } | null>(null);
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-8">
@@ -60,29 +62,157 @@ function Members() {
         {users.data && (
           <ul className="divide-y divide-border rounded-card border border-border bg-surface">
             {users.data.map((u) => (
-              <li key={u.id} className="flex flex-wrap items-center gap-3 px-4 py-2">
-                <Avatar name={u.name} color={u.avatar_color} />
-                <div className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate font-semibold">
-                    {u.name}
-                    {u.id === me.id && <span className="font-normal text-muted"> (Anda)</span>}
-                  </span>
-                  <span className="truncate text-sm text-muted">{u.email}</span>
-                </div>
-                <Chip tone={u.role === "admin" ? "accent" : "neutral"}>{u.role === "admin" ? "Admin" : "Anggota"}</Chip>
-                {u.id !== me.id && (
-                  <Button variant="secondary" aria-label={`Nonaktifkan ${u.name}`} onClick={() => setTarget(u)}>
-                    Nonaktifkan
-                  </Button>
-                )}
-              </li>
+              <MemberRow
+                key={u.id}
+                user={u}
+                isMe={u.id === me.id}
+                lastAdmin={isLastAdmin(users.data, u)}
+                onDeactivate={() => setTarget(u)}
+                onAskDemoteSelf={(select) => setDemoting({ user: u, select })}
+              />
             ))}
           </ul>
         )}
       </section>
 
       {target && <DeactivateDialog user={target} onClose={() => setTarget(null)} />}
+      {demoting && <DemoteSelfDialog user={demoting.user} returnFocus={demoting.select} onClose={() => setDemoting(null)} />}
     </div>
+  );
+}
+
+function MemberRow({
+  user: u,
+  isMe,
+  lastAdmin,
+  onDeactivate,
+  onAskDemoteSelf,
+}: {
+  user: User;
+  isMe: boolean;
+  lastAdmin: boolean;
+  onDeactivate: () => void;
+  onAskDemoteSelf: (select: HTMLSelectElement) => void;
+}) {
+  const qc = useQueryClient();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // Shown while the PATCH is in flight; null = follow the server's value.
+  const [pending, setPending] = useState<Role | null>(null);
+  const selectRef = useRef<HTMLSelectElement>(null);
+
+  async function change(role: Role) {
+    if (role === u.role || busy) return;
+    setError(null);
+    if (isMe && role === "member") return onAskDemoteSelf(selectRef.current!);
+    setBusy(true);
+    setPending(role);
+    try {
+      await apiFetch(`/api/users/${encodeURIComponent(u.id)}`, { method: "PATCH", json: { role }, mutationId: newMutationId() });
+      await qc.invalidateQueries({ queryKey: usersKey });
+    } catch (err) {
+      setPending(null);
+      setError(roleErrorMessage(err));
+      if (err instanceof ApiError && err.status === 403) await qc.invalidateQueries({ queryKey: meKey });
+      await qc.invalidateQueries({ queryKey: usersKey });
+    } finally {
+      setPending(null);
+      setBusy(false);
+    }
+  }
+
+  const hintId = `hint-${u.id}`;
+  return (
+    <li className="flex flex-wrap items-center gap-3 px-4 py-2">
+      <Avatar name={u.name} color={u.avatar_color} />
+      {/* Phones: avatar and name fill the first line (2rem avatar + 0.75rem gap); the role select and
+          Nonaktifkan wrap to the second, under the name, so the name is never cut to one letter. */}
+      <div className="flex min-w-0 flex-1 flex-col max-md:basis-[calc(100%-2.75rem)]">
+        <span className="truncate font-semibold">
+          {u.name}
+          {isMe && <span className="font-normal text-muted"> (Anda)</span>}
+        </span>
+        <span className="truncate text-sm text-muted">{u.email}</span>
+      </div>
+      <select
+        ref={selectRef}
+        aria-label={`Peran ${u.name}`}
+        aria-describedby={lastAdmin || error ? hintId : undefined}
+        value={pending ?? u.role}
+        aria-busy={busy}
+        onChange={(e) => change(e.target.value as Role)}
+        className={`min-h-11 rounded-control border border-border-strong bg-surface px-3 text-base max-md:ml-11 md:min-h-9${busy ? " opacity-60" : ""}`}
+      >
+        <option value="admin">Admin</option>
+        <option value="member" disabled={lastAdmin}>
+          Anggota
+        </option>
+      </select>
+      {!isMe && (
+        <Button variant="secondary" aria-label={`Nonaktifkan ${u.name}`} onClick={onDeactivate} disabled={lastAdmin}>
+          Nonaktifkan
+        </Button>
+      )}
+      {(lastAdmin || error) && (
+        <div id={hintId} className="flex w-full flex-col gap-1 text-sm">
+          {lastAdmin && <p className="text-muted">{LAST_ADMIN_MESSAGE}</p>}
+          {error && (
+            <p role="alert" className="font-semibold text-danger">
+              {error}
+            </p>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
+function DemoteSelfDialog({ user, returnFocus, onClose }: { user: User; returnFocus: HTMLSelectElement; onClose: () => void }) {
+  const qc = useQueryClient();
+  const router = useRouter();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function confirm() {
+    setBusy(true);
+    setError(null);
+    try {
+      await apiFetch(`/api/users/${encodeURIComponent(user.id)}`, { method: "PATCH", json: { role: "member" }, mutationId: newMutationId() });
+      // Leave first: updating `me` while still on this page would flash "Anda tidak punya akses".
+      router.replace("/");
+      void qc.invalidateQueries({ queryKey: meKey });
+      void qc.invalidateQueries({ queryKey: usersKey });
+    } catch (err) {
+      setError(roleErrorMessage(err));
+      // 403: someone already demoted us; the page must fall to the no-access view.
+      if (err instanceof ApiError && err.status === 403) await qc.invalidateQueries({ queryKey: meKey });
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && !busy && onClose()}
+      onCloseAutoFocus={(e) => {
+        e.preventDefault();
+        returnFocus.focus();
+      }}
+      title="Turunkan peran Anda jadi Anggota?"
+      description="Anda tidak bisa lagi mengelola anggota dan pengaturan. Admin lain bisa mengembalikannya."
+    >
+      <div className="mt-4 flex flex-col gap-3">
+        <FormError message={error} />
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose} disabled={busy}>
+            Batal
+          </Button>
+          <Button variant="danger" onClick={confirm} loading={busy}>
+            Ya, turunkan
+          </Button>
+        </div>
+      </div>
+    </Dialog>
   );
 }
 
@@ -162,7 +292,7 @@ function DeactivateDialog({ user, onClose }: { user: User; onClose: () => void }
       await qc.invalidateQueries({ queryKey: usersKey });
       onClose();
     } catch (err) {
-      setError(err instanceof ApiError && err.code === "cannot_deactivate_self" ? "Anda tidak bisa menonaktifkan diri sendiri" : msg(err));
+      setError(err instanceof ApiError && err.code === "cannot_deactivate_self" ? "Anda tidak bisa menonaktifkan diri sendiri" : roleErrorMessage(err));
       setBusy(false);
     }
   }

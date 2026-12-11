@@ -242,7 +242,8 @@ func TestExpireJobConcurrentRunnersSingleEffect(t *testing.T) {
 // in 32 bits, so classid is 0 and objid is the key).
 func (e *env) advisoryHeld(key int64) int {
 	e.t.Helper()
-	return e.count(`SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND classid=0 AND objid=$1::oid AND objsubid=1`, key)
+	return e.count(`SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND classid=0 AND objid=$1::oid AND objsubid=1
+		AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`, key)
 }
 
 func TestRunnerSkipsTickWhileLockHeld(t *testing.T) {

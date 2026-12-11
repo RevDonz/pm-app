@@ -41,6 +41,15 @@ func (h *Handlers) createInvite(w http.ResponseWriter, r *http.Request) {
 	admin, _ := auth.UserFrom(r.Context())
 	err := db.WithTx(r.Context(), h.pool, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
+		// RequireAdmin ran before the tx: re-check under the admin-set lock so an
+		// invite cannot outlive a demotion or deactivation that committed meanwhile
+		// (those expire the actor's invites under the same lock).
+		if err := q.LockAdminSet(ctx, lockAdminSet); err != nil {
+			return err
+		}
+		if e := requireActiveAdmin(ctx, tx, admin.ID); e != nil {
+			return e
+		}
 		if taken, err := q.UserEmailExists(ctx, email); err != nil {
 			return err
 		} else if taken {
@@ -63,9 +72,10 @@ func (h *Handlers) createInvite(w http.ResponseWriter, r *http.Request) {
 			Data: mail.InviteData{Link: h.baseURL + "/invite/" + raw},
 		})
 	})
+	var ae *httpx.Error
 	switch {
-	case errors.Is(err, errEmailTaken):
-		httpx.WriteError(w, errEmailTaken)
+	case errors.As(err, &ae):
+		httpx.WriteError(w, ae)
 	case err != nil:
 		slog.Error("create invite failed", "err", err)
 		httpx.WriteError(w, internalErr())

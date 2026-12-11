@@ -29,8 +29,10 @@ export function MoveMenu({ item, statuses, disabled, onSelect, className, reveal
         className={cn(
           "inline-flex size-11 items-center justify-center rounded-control text-muted transition-colors duration-150 ease-out",
           "hover:bg-bg hover:text-text disabled:opacity-50 md:size-9",
-          // On a desktop card the button appears on hover and focus (the parent has `group`).
-          revealOnHover && "md:opacity-0 md:focus-visible:opacity-100 md:data-[state=open]:opacity-100 md:group-focus-within:opacity-100 md:group-hover:opacity-100",
+          // On a desktop card with a pointer that can hover, the button appears on hover and focus (the parent has `group`);
+          // touch tablets (no hover) always see it.
+          revealOnHover &&
+            "[@media(hover:hover)]:md:opacity-0 [@media(hover:hover)]:md:focus-visible:opacity-100 [@media(hover:hover)]:md:data-[state=open]:opacity-100 [@media(hover:hover)]:md:group-focus-within:opacity-100 [@media(hover:hover)]:md:group-hover:opacity-100",
           className,
         )}
       >

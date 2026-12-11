@@ -320,6 +320,30 @@ func strOr(p *string) string {
 	return *p
 }
 
+// nameFromClearedEmail reports whether oldName belongs to an earlier address:
+// the requester had one (oldEmail set), or the newest requester change cleared
+// an address and left this name behind. A name typed without an email (or
+// re-typed after the clear) is the user's choice and is kept.
+func nameFromClearedEmail(ctx context.Context, q *dbq.Queries, itemID uuid.UUID, oldEmail, oldName string) (bool, error) {
+	if oldEmail != "" {
+		return true, nil
+	}
+	raw, err := q.LastRequesterChange(ctx, &itemID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var ch struct {
+		From, To struct{ Name, Email string }
+	}
+	if json.Unmarshal(raw, &ch) != nil {
+		return false, nil
+	}
+	return ch.From.Email != "" && ch.To.Email == "" && ch.To.Name == oldName, nil
+}
+
 // applyPatch applies req to the locked row cur. The tx must have started with
 // RequireWrite and cur must come from LockItem. It returns the current DTO
 // unchanged (no version bump, no event) when nothing differs.
@@ -522,10 +546,21 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 	if newEmail == "" && oldEmail != "" && st.Category == "awaiting_confirmation" {
 		return DTO{}, unprocessable("requester_required", MsgRequesterRequired)
 	}
+	emailChanged := newEmail != oldEmail
+	if emailChanged && newEmail != "" && !req.RequesterName.Set && oldName != "" {
+		// A name belongs to the address it came with: never greet a new address
+		// with the previous requester's name. A name-only requester keeps it.
+		stale, err := nameFromClearedEmail(ctx, q, cur.ID, oldEmail, oldName)
+		if err != nil {
+			return DTO{}, err
+		}
+		if stale {
+			newName = ""
+		}
+	}
 	if newEmail != "" && newName == "" {
 		newName = localPart(newEmail)
 	}
-	emailChanged := newEmail != oldEmail
 	if emailChanged || newName != oldName {
 		next.RequesterEmail, next.RequesterName = nil, nil
 		if newEmail != "" {
