@@ -3,11 +3,15 @@ import type { AddressInfo, Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { Hocuspocus, type WebSocketLike } from "@hocuspocus/server";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
-import type { ApiClient } from "./api.js";
+import * as Y from "yjs";
+import type { ApiClient, LoadResult } from "./api.js";
 import { clientIp } from "./clientip.js";
 import type { Config } from "./config.js";
 import { JtiCache } from "./jti.js";
 import { log } from "./log.js";
+import { DocRegistry } from "./registry.js";
+import { DB_ORIGIN, DocSaver } from "./saver.js";
+import { encodeStateless } from "./stateless.js";
 import { TokenError, verifyToken } from "./token.js";
 
 /** The only WebSocket path (Caddy routes `/collab*` here unchanged). */
@@ -22,6 +26,16 @@ export const MAX_MESSAGE_BYTES = 1024 * 1024;
 
 /** P12: malformed message. */
 export const CLOSE_MALFORMED = 4400;
+/**
+ * P12 refusals of a load, reported (like 4401) as the reason of Hocuspocus's
+ * authentication failure: 4404 load refused (403/404), 4410 page deleted, 4503
+ * api unreachable (nothing retained to serve from).
+ */
+export const LOAD_REFUSED_REASON = "4404";
+export const PAGE_DELETED_REASON = "4410";
+export const BUSY_REASON = "4503";
+/** SIGTERM: how long the shutdown waits for Go to answer the final stores. */
+export const SHUTDOWN_FLUSH_MS = 20_000;
 /**
  * The only document names collab serves. The provider's `sessionAwareness`
  * (name + "\0" + session id) is off by default and must stay off in the web.
@@ -41,17 +55,24 @@ export type CollabContext = {
 export type Collab = {
   /** Starts the WebSocket listener on `cfg.port`. */
   listen(): Promise<void>;
-  /** Stops accepting upgrades, closes every connection, stops the listener. Idempotent. */
-  shutdown(): Promise<void>;
+  /**
+   * Stops accepting upgrades, closes every connection, stores every dirty page
+   * without debounce (waiting at most `flushTimeoutMs`, default 20 s), stops the
+   * listener. Idempotent.
+   */
+  shutdown(flushTimeoutMs?: number): Promise<void>;
   /** The bound WebSocket address (null before listen). */
   address(): AddressInfo | null;
   readonly hocuspocus: Hocuspocus<CollabContext>;
+  readonly registry: DocRegistry;
 };
 
 export type CollabDeps = {
   api: ApiClient;
   /** Clock for token checks (ms); Date.now by default. */
   now?: () => number;
+  /** Retry sleep of the savers (tests); setTimeout by default. */
+  sleep?: (ms: number) => Promise<void>;
 };
 
 /**
@@ -65,6 +86,37 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
   const jti = new JtiCache();
   // The client IP of each connection, by the Request object Hocuspocus passes to hooks.
   const ipByRequest = new WeakMap<Request, string>();
+  // The socket of each request / Hocuspocus socket id, to close with a code (4410).
+  const wsByRequest = new WeakMap<Request, WebSocket>();
+  const wsBySocketId = new Map<string, WebSocket>();
+  const registry = new DocRegistry();
+  // Documents Hocuspocus is unloading, kept from beforeUnloadDocument to afterUnloadDocument.
+  const unloading = new Map<string, Y.Doc>();
+
+  const docName = (pageId: string) => `page:${pageId}`;
+  const pageIdOf = (documentName: string) => documentName.slice("page:".length);
+
+  /** Closes every connection of the page's document with a WebSocket close code. */
+  function closePage(pageId: string, code: number, reason: string): void {
+    const doc = hocuspocus.documents.get(docName(pageId));
+    for (const conn of doc?.getConnections() ?? []) wsBySocketId.get(conn.socketId)?.close(code, reason);
+  }
+
+  function newSaver(pageId: string, doc: Y.Doc): DocSaver {
+    return new DocSaver({
+      pageId,
+      doc,
+      api: deps.api,
+      sleep: deps.sleep,
+      broadcast: (msg) => hocuspocus.documents.get(docName(pageId))?.broadcastStateless(encodeStateless(msg)),
+      close: (code, reason) => {
+        // 410: the page is deleted. Drop it without saving and close its connections.
+        registry.drop(pageId);
+        closePage(pageId, code, reason);
+      },
+      onIdle: () => registry.dropIfClean(pageId),
+    });
+  }
 
   const hocuspocus = new Hocuspocus<CollabContext>({
     name: "pm-app-collab",
@@ -79,7 +131,7 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     maxUnauthenticatedQueueMessages: 8,
     maxPendingDocuments: 2,
 
-    async onAuthenticate({ token, documentName, connectionConfig, request }) {
+    async onAuthenticate({ token, documentName, connectionConfig, request, socketId }) {
       let claims;
       try {
         claims = verifyToken(token, cfg.collabTokenSecret, documentName, now(), jti);
@@ -93,6 +145,11 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       }
       // Read mode: Hocuspocus answers every update with "not applied".
       if (claims.m === "r") connectionConfig.readOnly = true;
+      const ws = wsByRequest.get(request);
+      if (ws && !wsBySocketId.has(socketId)) {
+        wsBySocketId.set(socketId, ws);
+        ws.once("close", () => wsBySocketId.delete(socketId));
+      }
       const context: CollabContext = {
         userId: claims.uid,
         sessionId: claims.sid,
@@ -101,6 +158,98 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
         mode: claims.m === "w" ? "write" : "read",
       };
       return context;
+    },
+
+    /**
+     * Load through the api (§5.6.7): 403/404 → 4404, 410 → 4410, a project other
+     * than the token's → 4401 (checked before any state reaches the document).
+     * With the api unreachable a retained page is served from memory (the token
+     * already proved access ≤ 65 s ago; its project must match), else 4503.
+     */
+    async onLoadDocument({ documentName, document, context }) {
+      const pageId = context.pageId;
+      if (!pageId || documentName !== docName(pageId)) throw { reason: AUTH_REFUSED_REASON };
+      let res: LoadResult;
+      try {
+        res = await deps.api.load(pageId);
+      } catch {
+        res = { kind: "unavailable", status: 0 };
+      }
+      switch (res.kind) {
+        case "no_grant":
+        case "not_found":
+          log.warn("collab load refused", { pageId, status: res.kind === "no_grant" ? 403 : 404 });
+          throw { reason: LOAD_REFUSED_REASON };
+        case "deleted":
+          registry.drop(pageId);
+          throw { reason: PAGE_DELETED_REASON };
+        case "unavailable": {
+          if (!registry.retainedDoc(pageId)) {
+            log.warn("collab load failed", { pageId, status: res.status });
+            throw { reason: BUSY_REASON };
+          }
+          if (registry.projectOf(pageId) !== context.projectId) {
+            log.warn("collab load project mismatch", { pageId });
+            throw { reason: AUTH_REFUSED_REASON };
+          }
+          break;
+        }
+        case "ok":
+          if (res.projectId !== context.projectId) {
+            // A token for one project must never open a page of another (G73).
+            log.warn("collab load project mismatch", { pageId });
+            throw { reason: AUTH_REFUSED_REASON };
+          }
+          if (res.state.byteLength > 0) {
+            try {
+              Y.applyUpdate(document, res.state, DB_ORIGIN);
+            } catch {
+              log.error("collab stored state not applicable", { pageId });
+              throw { reason: BUSY_REASON };
+            }
+          }
+          break;
+      }
+      // Captured now: a retained copy may be dropped (stored) while this load ran.
+      const retained = registry.retainedDoc(pageId);
+      let saver = registry.takeOver(pageId, document);
+      if (!saver) {
+        // Already stored by then, so it is DB state; merging it again is harmless.
+        if (retained) Y.applyUpdate(document, Y.encodeStateAsUpdate(retained), DB_ORIGIN);
+        saver = newSaver(pageId, document);
+      }
+      // max: an in-flight store of the retained saver may have landed already.
+      if (res.kind === "ok") saver.baseRev = Math.max(saver.baseRev, res.contentRev);
+      registry.track(pageId, saver, context.projectId);
+    },
+
+    /** G21: the debounce (2 s, at most 10 s) only requests a store. */
+    async onStoreDocument({ documentName }) {
+      registry.get(pageIdOf(documentName))?.markDirty();
+    },
+
+    /** Attribution: only changes that came from a connection (never DB merges). */
+    async onChange({ documentName, connection, context }) {
+      if (connection && context?.userId) registry.get(pageIdOf(documentName))?.noteEditor(context.userId);
+    },
+
+    async beforeUnloadDocument({ documentName, document }) {
+      unloading.set(documentName, document);
+    },
+
+    /**
+     * Hocuspocus has unloaded the document (it can still abort before this, e.g.
+     * when a connection arrives, so nothing is decided in beforeUnloadDocument).
+     * Unsaved: the registry keeps a copy and the saver keeps going (P15).
+     */
+    async afterUnloadDocument({ documentName }) {
+      const doc = unloading.get(documentName);
+      unloading.delete(documentName);
+      const pageId = pageIdOf(documentName);
+      const saver = registry.get(pageId);
+      if (!saver || registry.retainedDoc(pageId)) return;
+      if (doc && saver.dirty) registry.retain(pageId, doc, saver);
+      else registry.drop(pageId);
     },
   });
 
@@ -146,6 +295,7 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     }
     const request = new Request(`http://collab.invalid${WS_PATH}`, { headers });
     ipByRequest.set(request, ip);
+    wsByRequest.set(request, ws);
 
     const conn = hocuspocus.handleConnection(ws as unknown as WebSocketLike, request, {} as CollabContext);
     ws.on("message", (data: RawData, isBinary: boolean) => {
@@ -170,9 +320,12 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
   }
 
   let shutdownPromise: Promise<void> | null = null;
+  const hocuspocusPages = () => [...hocuspocus.documents.keys()].map(pageIdOf);
+  const retainedPages = () => registry.pageIds();
 
   return {
     hocuspocus,
+    registry,
 
     address() {
       const a = server.address();
@@ -191,16 +344,24 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       });
     },
 
-    shutdown() {
+    shutdown(flushTimeoutMs = SHUTDOWN_FLUSH_MS) {
       shutdownPromise ??= (async () => {
+        // 1. No new connections.
         closing = true;
         const closed = new Promise<void>((resolve) => server.close(() => resolve()));
         server.closeAllConnections();
+        // 2. Close the existing ones, so no edit arrives after the final stores
+        //    (the tabs keep their Yjs state and resync with the next process).
         hocuspocus.closeConnections();
         for (const ws of wss.clients) {
           ws.close(1001, "server shutting down");
           setTimeout(() => ws.terminate(), 1_000).unref();
         }
+        // 3. Store every dirty page now, single-flight, waiting at most flushTimeoutMs.
+        await registry.flushAll(flushTimeoutMs);
+        const left = registry.dirtyCount();
+        if (left > 0) log.error("collab stopped with unsaved pages", { pages: left, bytes: registry.unsavedBytes() });
+        for (const pageId of [...hocuspocusPages(), ...retainedPages()]) registry.drop(pageId);
         await new Promise<void>((resolve) => wss.close(() => resolve()));
         await closed;
         log.info("collab stopped");

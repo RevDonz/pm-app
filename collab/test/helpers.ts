@@ -4,6 +4,7 @@ import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/pro
 import WebSocket from "ws";
 import * as Y from "yjs";
 import type { ApiClient } from "../src/api.js";
+import { FakeGo } from "./fakeApi.js";
 import { loadConfig, type Config } from "../src/config.js";
 import { createCollab, type Collab } from "../src/server.js";
 import { setLogSink } from "../src/log.js";
@@ -73,22 +74,26 @@ export function makeToken(c: object, secret: Buffer | string): string {
   return `${signing}.${mac}`;
 }
 
-/** An ApiClient that is never expected to be called in these tests. */
-export function unusedApi(): ApiClient {
-  const fail = () => Promise.reject(new Error("api not expected in this test"));
-  return { load: fail, store: fail, check: fail };
-}
+export type Running = { collab: Collab; port: number; url: string; cfg: Config; go: FakeGo };
 
-export type Running = { collab: Collab; port: number; url: string; cfg: Config };
-
+/** Starts collab on random ports; the api is a FakeGo unless `deps.api` is given. */
 export async function startCollab(
   cfg: Config = testConfig(),
-  deps: Partial<Parameters<typeof createCollab>[1]> = {},
+  deps: { api?: ApiClient; now?: () => number } = {},
 ): Promise<Running> {
-  const collab = createCollab(cfg, { api: unusedApi(), ...deps });
+  const api = deps.api ?? new FakeGo();
+  const collab = createCollab(cfg, { ...deps, api });
   await collab.listen();
   const port = (collab.address() as AddressInfo).port;
-  return { collab, port, url: `ws://127.0.0.1:${port}/collab`, cfg };
+  const go = api instanceof FakeGo ? api : new FakeGo();
+  return { collab, port, url: `ws://127.0.0.1:${port}/collab`, cfg, go };
+}
+
+/** Claims for a page that exists in `go` (created with the claims' pid and prj). */
+export function pageClaims(go: FakeGo, nowMs: number, overrides: Partial<TestClaims> = {}): TestClaims {
+  const c = claims(nowMs, overrides);
+  if (!go.pages.has(c.pid)) go.addPage({ pageId: c.pid, projectId: c.prj });
+  return c;
 }
 
 /** A `ws` client class that sends the given Origin, for HocuspocusProvider in Node. */
@@ -101,6 +106,10 @@ export function wsWithOrigin(origin: string): typeof WebSocket {
 }
 
 export type TestProvider = {
+  /** Stateless payloads received (JSON strings). */
+  stateless: string[];
+  /** Close codes seen by the provider's socket. */
+  closeCodes: number[];
   provider: HocuspocusProvider;
   socket: HocuspocusProviderWebsocket;
   doc: Y.Doc;
@@ -121,6 +130,9 @@ export function connectProvider(o: {
     WebSocketPolyfill: wsWithOrigin(o.origin ?? BASE_URL),
     maxAttempts: 1,
   });
+  const stateless: string[] = [];
+  const closeCodes: number[] = [];
+  socket.on("close", ({ event }: { event: { code: number } }) => closeCodes.push(event.code));
   let settle!: (v: "synced" | { failed: string }) => void;
   const outcome = new Promise<"synced" | { failed: string }>((r) => (settle = r));
   const provider = new HocuspocusProvider({
@@ -130,9 +142,12 @@ export function connectProvider(o: {
     token: o.token,
     onSynced: () => settle("synced"),
     onAuthenticationFailed: ({ reason }) => settle({ failed: reason }),
+    onStateless: ({ payload }) => stateless.push(payload),
   });
   provider.attach();
   return {
+    stateless,
+    closeCodes,
     provider,
     socket,
     doc,

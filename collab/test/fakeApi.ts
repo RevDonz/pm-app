@@ -1,0 +1,163 @@
+import { randomUUID } from "node:crypto";
+import * as Y from "yjs";
+import type { ApiClient, CheckPair, CheckResult, LoadResult, StoreOutcome, StoreRequest } from "../src/api.js";
+
+/** One page as the Go api holds it. */
+export type FakePage = {
+  projectId: string;
+  rev: number;
+  /** ydoc_state: replaced wholesale by every accepted store, like Go. */
+  state: Uint8Array;
+  deleted: boolean;
+  grant: boolean;
+};
+
+export type StoreCall = {
+  req: StoreRequest;
+  /** Text "t" of the state sent, decoded at the time of the call. */
+  text: string;
+  /** What the fake answered. */
+  outcome?: StoreOutcome;
+};
+
+/**
+ * The api's internal endpoints with Go's semantics (§5.6.4): a store whose
+ * base_rev is not the current content_rev gets 409 stale_store with the DB state;
+ * an accepted store replaces the state and bumps the rev. Scripts and a gate let
+ * tests inject failures and hold requests "in the network".
+ *
+ * The C1 invariant is checked on every accepted store: the new state must contain
+ * the current DB state (Y.snapshotContainsUpdate), i.e. no store ever overwrites
+ * a newer state with an older one. Breaches are collected in `violations`.
+ */
+export class FakeGo implements ApiClient {
+  readonly pages = new Map<string, FakePage>();
+  readonly stores: StoreCall[] = [];
+  readonly loads: string[] = [];
+  readonly violations: string[] = [];
+  inFlight = 0;
+  maxInFlight = 0;
+  /** Everything fails: load → unavailable, store → retry 503. */
+  down = false;
+  /** Consumed one per store call before the Go semantics ("go" = use them). */
+  storeScript: Array<StoreOutcome | "go"> = [];
+  /** Consumed one per load call before the Go semantics. */
+  loadScript: Array<LoadResult | "go"> = [];
+  private gate: Promise<void> | null = null;
+  private waiters: Array<() => void> = [];
+
+  addPage(o: { pageId?: string; projectId?: string; text?: string } = {}): { pageId: string; projectId: string } {
+    const pageId = o.pageId ?? randomUUID();
+    const projectId = o.projectId ?? randomUUID();
+    const doc = new Y.Doc();
+    if (o.text) doc.getText("t").insert(0, o.text);
+    this.pages.set(pageId, {
+      projectId,
+      rev: o.text ? 1 : 0,
+      state: Y.encodeStateAsUpdate(doc),
+      deleted: false,
+      grant: true,
+    });
+    return { pageId, projectId };
+  }
+
+  /** Simulates another collab process editing the page and storing it. */
+  storeFromElsewhere(pageId: string, edit: (doc: Y.Doc) => void): void {
+    const page = this.pages.get(pageId)!;
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, page.state);
+    edit(doc);
+    page.state = Y.encodeStateAsUpdate(doc);
+    page.rev += 1;
+  }
+
+  text(pageId: string): string {
+    return textOf(this.pages.get(pageId)!.state);
+  }
+
+  /** Holds every store until the returned release() (requests arriving at Go later). */
+  hold(): () => void {
+    let release!: () => void;
+    this.gate = new Promise<void>((r) => (release = r));
+    const gate = this.gate;
+    return () => {
+      if (this.gate === gate) this.gate = null;
+      release();
+    };
+  }
+
+  /** Resolves when `n` stores have been received (counting from the start). */
+  storesReached(n: number): Promise<void> {
+    if (this.stores.length >= n) return Promise.resolve();
+    return new Promise((resolve) => {
+      const check = () => {
+        if (this.stores.length >= n) resolve();
+        else this.waiters.push(check);
+      };
+      this.waiters.push(check);
+    });
+  }
+
+  async load(pageId: string): Promise<LoadResult> {
+    this.loads.push(pageId);
+    const scripted = this.loadScript.shift();
+    if (scripted && scripted !== "go") return scripted;
+    if (this.down) return { kind: "unavailable", status: 503 };
+    const page = this.pages.get(pageId);
+    if (!page) return { kind: "not_found" };
+    if (page.deleted) return { kind: "deleted" };
+    if (!page.grant) return { kind: "no_grant" };
+    return { kind: "ok", state: page.state.slice(), projectId: page.projectId, contentRev: page.rev };
+  }
+
+  async store(req: StoreRequest): Promise<StoreOutcome> {
+    const call: StoreCall = { req: { ...req, state: req.state.slice() }, text: textOf(req.state) };
+    this.stores.push(call);
+    for (const w of this.waiters.splice(0)) w();
+    this.inFlight += 1;
+    this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
+    try {
+      // A request waits for the gate that existed when it arrived (a later hold()
+      // only holds later requests).
+      const gate = this.gate;
+      if (gate) await gate;
+      call.outcome = this.decide(req);
+      return call.outcome;
+    } finally {
+      this.inFlight -= 1;
+    }
+  }
+
+  private decide(req: StoreRequest): StoreOutcome {
+    const scripted = this.storeScript.shift();
+    if (scripted && scripted !== "go") return scripted;
+    if (this.down) return { kind: "retry", status: 503 };
+    const page = this.pages.get(req.pageId);
+    if (!page || page.deleted) return { kind: "gone" };
+    if (!page.grant) return { kind: "rejected" };
+    if (req.baseRev !== page.rev) return { kind: "stale", contentRev: page.rev, state: page.state.slice() };
+    if (!containsState(req.state, page.state)) {
+      this.violations.push(`rev ${page.rev}: stored state does not contain the DB state`);
+    }
+    page.state = req.state.slice();
+    page.rev += 1;
+    return { kind: "ok", contentRev: page.rev, emitted: false };
+  }
+
+  async check(pairs: CheckPair[]): Promise<CheckResult[]> {
+    return pairs.map((p) => ({ ...p, mode: this.pages.get(p.pageId)?.grant ? "write" : "none" }));
+  }
+}
+
+export function textOf(state: Uint8Array): string {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, state);
+  return doc.getText("t").toString();
+}
+
+/** True when `outer` already contains everything in `inner` (inserts and deletes). */
+export function containsState(outer: Uint8Array, inner: Uint8Array): boolean {
+  const doc = new Y.Doc({ gc: false });
+  Y.applyUpdate(doc, outer);
+  return Y.snapshotContainsUpdate(Y.snapshot(doc), inner);
+}

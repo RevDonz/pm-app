@@ -9,6 +9,7 @@ import {
   captureLogs,
   claims,
   connectProvider,
+  pageClaims,
   makeToken,
   startCollab,
   testConfig,
@@ -135,7 +136,7 @@ describe("admission", () => {
   test("a read-mode connection's update is not applied to the document", async () => {
     const r = await running();
     const now = Date.now();
-    const writer = claims(now, { m: "w" });
+    const writer = pageClaims(r.go, now, { m: "w" });
     const name = `page:${writer.pid}`;
     const reader = claims(now, { m: "r", pid: writer.pid, prj: writer.prj });
 
@@ -177,7 +178,7 @@ describe("admission", () => {
     expect(r.collab.hocuspocus.documents.size).toBe(0);
 
     // A replay of an accepted token is refused the same way.
-    const ok = claims(Date.now());
+    const ok = pageClaims(r.go, Date.now());
     const token = makeToken(ok, r.cfg.collabTokenSecret);
     const first = provider({ url: r.url, name: `page:${ok.pid}`, token });
     expect(await first.outcome).toBe("synced");
@@ -194,7 +195,7 @@ describe("admission", () => {
 
   test("shutdown closes live connections and stops the listener", async () => {
     const r = await startCollab();
-    const c = claims(Date.now());
+    const c = pageClaims(r.go, Date.now());
     const p = provider({ url: r.url, name: `page:${c.pid}`, token: makeToken(c, r.cfg.collabTokenSecret) });
     expect(await p.outcome).toBe("synced");
     const closed = new Promise<number>((resolve) => p.provider.on("close", ({ event }: { event: { code: number } }) => resolve(event.code)));
@@ -323,7 +324,7 @@ describe("admission", () => {
 
     // A whole session: a refused token, an accepted writer, edits, a disconnect.
     const r = await running();
-    const c = claims(Date.now());
+    const c = pageClaims(r.go, Date.now());
     const token = makeToken(c, r.cfg.collabTokenSecret);
     const bad = provider({
       url: `${r.url}?token=${token}&x=query-marker`,
