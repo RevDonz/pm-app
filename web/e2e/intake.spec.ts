@@ -1,0 +1,275 @@
+import { expect, test as base, type APIRequestContext, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import {
+  ADMIN_STATE_FILE,
+  cardIn,
+  createMember,
+  createProject,
+  live,
+  mailsTo,
+  ORIGIN,
+  snapshot,
+  WIDE,
+  type E2EUser,
+  type StorageState,
+  type TestProject,
+} from "./helpers";
+
+// The Intake page (spec §5.5): record a request, accept it into a cycle (the
+// other browser's board gets the card), decline it with the requester told by
+// email, snooze, reopen, and the split view (≥ 1280 px) against the sheet.
+let adminState: StorageState;
+let member: E2EUser;
+
+const test = base.extend<{ project: TestProject; a: Page }>({
+  project: async ({ browser }, provide) => {
+    const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: adminState });
+    await provide(await createProject(ctx.request, "I"));
+    await ctx.close();
+  },
+  a: async ({ browser }, provide) => {
+    const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: adminState, viewport: WIDE });
+    await provide(await ctx.newPage());
+    await ctx.close();
+  },
+});
+
+test.beforeAll(async ({ browser }) => {
+  adminState = JSON.parse(readFileSync(ADMIN_STATE_FILE, "utf8"));
+  member = await createMember(browser, adminState, "Rina");
+});
+
+const uniq = () => Math.random().toString(36).slice(2, 8);
+
+interface Request {
+  id: string;
+  key: string;
+}
+
+/** A pending request (POST items with intake: true), optionally with a requester email. */
+async function record(request: APIRequestContext, project: TestProject, title: string, requesterEmail?: string): Promise<Request> {
+  const res = await request.post(`/api/projects/${project.id}/items`, {
+    headers: { Origin: ORIGIN },
+    data: { title, intake: true, ...(requesterEmail ? { requester_email: requesterEmail, requester_name: "Sari Pemohon" } : {}) },
+  });
+  expect(res.status(), await res.text()).toBe(201);
+  return res.json();
+}
+
+async function declineViaApi(request: APIRequestContext, id: string): Promise<void> {
+  const res = await request.post(`/api/items/${id}/intake/decline`, { headers: { Origin: ORIGIN }, data: { notify_requester: false } });
+  expect(res.status(), await res.text()).toBe(200);
+}
+
+/** Today's WIB date plus `days`, "YYYY-MM-DD". */
+function wibDate(days: number): string {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
+  const d = new Date(`${today}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+const WEEKDAYS = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+const weekdayDayMonth = (date: string) => {
+  const d = new Date(`${date}T00:00:00Z`);
+  return `${WEEKDAYS[d.getUTCDay()]}, ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
+};
+
+const row = (p: Page, key: string) => p.locator(`[data-intake-row="${key}"]`);
+const tab = (p: Page, name: RegExp) => p.getByRole("tab", { name });
+const bar = (p: Page, key: string) => p.getByRole("toolbar", { name: `Saring ${key}` });
+
+async function expectMail(to: string, subject: string) {
+  await expect.poll(async () => (await mailsTo(to)).map((m) => m.Subject), { message: `email to ${to}`, timeout: 30_000 }).toContain(subject);
+}
+
+test("record, accept with a cycle, and the other browser's board shows the card within 1 s", async ({ a, project, browser }) => {
+  const cycle = await a.request.post(`/api/projects/${project.id}/cycles`, {
+    headers: { Origin: ORIGIN },
+    data: { name: "Sprint E2E", start_date: wibDate(-1), end_date: wibDate(13) },
+  });
+  expect(cycle.status(), await cycle.text()).toBe(201);
+  const cycleId: string = (await cycle.json()).id;
+
+  const bctx = await browser.newContext({ baseURL: ORIGIN, storageState: member.state, viewport: WIDE });
+  const b = await bctx.newPage();
+  try {
+    await b.goto(`/p/${project.key}`);
+    await live(b);
+
+    await a.goto(`/p/${project.key}/intake`);
+    await expect(a.getByRole("heading", { name: "Intake" })).toBeVisible();
+    await expect(a.getByText("Permintaan yang belum disaring. Terima untuk memasukkannya ke papan.")).toBeVisible();
+    await expect(a.getByText("Semua permintaan sudah disaring.")).toBeVisible();
+    await live(a);
+
+    // Record: the quick add takes the board's tokens and keeps focus for the next one.
+    const quick = a.getByRole("combobox", { name: "Catat permintaan" });
+    await expect(quick).toHaveAttribute("placeholder", "Catat permintaan… (Enter)");
+    await quick.fill("Akses laporan keuangan !bug");
+    await quick.press("Enter");
+    const list = a.getByRole("list", { name: "Permintaan menunggu" });
+    const link = list.getByRole("link", { name: "Akses laporan keuangan" });
+    await expect(link).toBeVisible();
+    await expect(quick).toHaveValue("");
+    await expect(tab(a, /^Menunggu \(1\)$/)).toHaveAttribute("aria-selected", "true");
+    await expect(list.getByRole("listitem").first()).toContainText(/dicatat (baru saja|\d+ menit lalu) oleh Anda/);
+    // Not on anyone's board.
+    await expect(b.getByRole("link", { name: "Akses laporan keuangan" })).toHaveCount(0);
+
+    // Open it: the split view shows the intake panel with its state in place of the status chip.
+    await link.click();
+    const panel = a.locator("[data-intake-panel]");
+    await expect(panel).toBeVisible();
+    const key = (await panel.getByRole("heading", { level: 2 }).textContent())!.trim();
+    await expect(panel.locator("[data-intake-chip]")).toHaveText("Menunggu disaring");
+    await expect(panel.getByRole("heading", { name: /^Sub-task/ })).toHaveCount(0);
+    await expect(panel.getByRole("heading", { name: /^Relasi/ })).toHaveCount(0);
+
+    await bar(a, key).getByRole("button", { name: "Terima" }).click();
+    const dialog = a.getByRole("dialog", { name: `Terima ${key} ke papan` });
+    await expect(dialog.getByLabel("Status")).toHaveValue((await snapshot(a.request, project.id)).statuses.find((s) => s.name === "To Do")!.id);
+    await dialog.getByLabel("Tugaskan ke saya").check();
+    await dialog.getByLabel("Siklus").selectOption({ label: "Sprint E2E" });
+
+    const started = Date.now();
+    await dialog.getByRole("button", { name: "Terima" }).click();
+    await expect(cardIn(b, "To Do", "Akses laporan keuangan")).toBeVisible({ timeout: 1_000 });
+    const elapsed = Date.now() - started;
+    console.log(`intake accept → other board: ${elapsed} ms`);
+    expect(elapsed).toBeLessThan(1_000);
+
+    await expect(dialog).toBeHidden();
+    await expect(a.locator("[data-snackbar]")).toContainText(`${key} diterima ke papan.`);
+    await expect(a.getByText("Semua permintaan sudah disaring.")).toBeVisible();
+    await expect(tab(a, /^Menunggu \(0\)$/)).toBeVisible();
+
+    const snap = (await snapshot(a.request, project.id)) as unknown as { items: { key: string; cycle_id?: string; assignee_ids: string[] }[] };
+    const accepted = snap.items.find((i) => i.key === key)!;
+    expect(accepted.cycle_id).toBe(cycleId);
+    expect(accepted.assignee_ids).toHaveLength(1);
+  } finally {
+    await bctx.close();
+  }
+});
+
+test("decline with a reason notifies the requester (Mailpit)", async ({ a, project }) => {
+  const requester = `pemohon-${uniq()}@e2e.test`;
+  const req = await record(a.request, project, "Tambah ekspor CSV", requester);
+
+  await a.goto(`/p/${project.key}/intake?item=${req.key}`);
+  const panel = a.locator("[data-intake-panel]");
+  await expect(panel.locator("[data-intake-chip]")).toHaveText("Menunggu disaring");
+  await live(a);
+
+  await bar(a, req.key).getByRole("button", { name: "Tolak" }).click();
+  const dialog = a.getByRole("dialog", { name: "Tolak permintaan?" });
+  await dialog.getByLabel("Alasan (opsional, dicatat sebagai komentar internal)").fill("Sudah ada di modul laporan");
+  const notify = dialog.getByLabel("Beri tahu pemohon lewat email bahwa permintaannya dibatalkan.");
+  await expect(notify).toBeChecked();
+  await expect(dialog.locator("[data-second-email]")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Tolak" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(row(a, req.key)).toHaveCount(0);
+  await expect(a.locator("[data-snackbar]")).toContainText(`${req.key} ditolak.`);
+  await expectMail(requester, `[${req.key}] Permintaan dibatalkan: Tambah ekspor CSV`);
+
+  // The Ditolak tab (from the api) has it, with its reason as an internal comment.
+  await tab(a, /^Ditolak$/).click();
+  await expect(row(a, req.key)).toBeVisible();
+  await row(a, req.key).getByRole("link").click();
+  await expect(panel.locator("[data-intake-chip]")).toHaveText("Ditolak");
+  await expect(panel.getByRole("list", { name: "Daftar komentar" })).toContainText("Sudah ada di modul laporan");
+
+  // Reopened, then declined again: the requester would get a second email, and the dialog says so.
+  await bar(a, req.key).getByRole("button", { name: "Buka lagi" }).click();
+  await expect(row(a, req.key)).toHaveCount(0);
+  await tab(a, /^Menunggu/).click();
+  await row(a, req.key).getByRole("link").click();
+  await expect(panel.locator("[data-intake-chip]")).toHaveText("Menunggu disaring");
+  await bar(a, req.key).getByRole("button", { name: "Tolak" }).click();
+  await expect(dialog.locator("[data-second-email]")).toHaveText(
+    "Permintaan ini pernah ditolak, jadi pemohon sudah menerima email pembatalan. Bila dicentang, pemohon akan menerima email kedua.",
+  );
+  await dialog.getByLabel("Beri tahu pemohon lewat email bahwa permintaannya dibatalkan.").uncheck();
+  await expect(dialog.locator("[data-second-email]")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Batal" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(row(a, req.key)).toBeVisible();
+});
+
+test("snooze 'Besok' moves it to Ditunda; Buka lagi brings a declined request back", async ({ a, project }) => {
+  const first = await record(a.request, project, "Tunda saya");
+  const second = await record(a.request, project, "Tolak lalu buka");
+  await declineViaApi(a.request, second.id);
+
+  await a.goto(`/p/${project.key}/intake`);
+  await live(a);
+  await expect(tab(a, /^Menunggu \(1\)$/)).toBeVisible();
+  await expect(tab(a, /^Ditunda \(0\)$/)).toBeVisible();
+  await row(a, first.key).getByRole("link").click();
+  await bar(a, first.key).getByRole("button", { name: `Aksi lain untuk permintaan ${first.key}` }).click();
+  await a.getByRole("menuitem", { name: "Tunda" }).click();
+  const besok = wibDate(1);
+  await a.getByRole("menuitem", { name: new RegExp(`^Besok\\s*${weekdayDayMonth(besok)}$`) }).click();
+
+  await expect(row(a, first.key)).toHaveCount(0);
+  await expect(a.getByText("Semua permintaan sudah disaring.")).toBeVisible();
+  await expect(tab(a, /^Ditunda \(1\)$/)).toBeVisible();
+  await tab(a, /^Ditunda/).click();
+  await expect(row(a, first.key)).toContainText(`Ditunda sampai ${weekdayDayMonth(besok)}`);
+
+  // Ditolak → Buka lagi: back in Menunggu (the echo), gone from Ditolak.
+  await tab(a, /^Ditolak$/).click();
+  await row(a, second.key).getByRole("button", { name: `Buka lagi ${second.key}` }).click();
+  await expect(row(a, second.key)).toHaveCount(0);
+  await expect(a.locator("[data-snackbar]")).toContainText(`${second.key} dibuka lagi.`);
+  await expect(a.getByText("Belum ada yang ditolak.")).toBeVisible();
+  await tab(a, /^Menunggu \(1\)$/).click();
+  await expect(row(a, second.key)).toBeVisible();
+});
+
+test("1440px split view is non-modal; 1024px opens a sheet with the sticky bar", async ({ a, project }) => {
+  const one = await record(a.request, project, "Permintaan satu");
+  const two = await record(a.request, project, "Permintaan dua");
+  for (let i = 0; i < 3; i++) await record(a.request, project, `Pengisi ${i}`);
+
+  await a.setViewportSize({ width: 1440, height: 900 });
+  await a.goto(`/p/${project.key}/intake`);
+  await live(a);
+  await row(a, one.key).getByRole("link").click();
+  const panel = a.locator("[data-intake-panel]");
+  await expect(panel.getByRole("heading", { name: one.key })).toBeVisible();
+  await expect(a.getByRole("dialog")).toHaveCount(0);
+  await expect(a.locator('[data-intake-bar="top"]')).toBeVisible();
+  // Non-modal: the list stays usable next to the panel.
+  await row(a, two.key).getByRole("link").click();
+  await expect(panel.getByRole("heading", { name: two.key })).toBeVisible();
+  await expect(row(a, two.key).getByRole("link")).toHaveAttribute("aria-current", "true");
+  await a.getByRole("combobox", { name: "Catat permintaan" }).click();
+  await expect(a.getByRole("combobox", { name: "Catat permintaan" })).toBeFocused();
+
+  await a.setViewportSize({ width: 1024, height: 800 });
+  await expect(panel).toHaveCount(0);
+  const sheet = a.getByRole("dialog");
+  await expect(sheet).toBeVisible();
+  const sticky = sheet.locator('[data-intake-bar="bottom"]');
+  await expect(sticky).toBeVisible();
+  await expect(sticky.getByRole("button", { name: "Terima" })).toBeVisible();
+  const box = (await sticky.boundingBox())!;
+  expect(box.y + box.height).toBeGreaterThan(800 - 4);
+  expect(box.y + box.height).toBeLessThanOrEqual(800 + 1);
+  // Esc closes the sheet; a row opens it again.
+  await a.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await row(a, one.key).getByRole("link").click();
+  await expect(a.getByRole("dialog").locator('[data-intake-bar="bottom"]')).toBeVisible();
+});
+
+// T37 registers the shortcut and turns this on.
+test.fixme("N on the intake page focuses 'Catat permintaan…'", async ({ a, project }) => {
+  await a.goto(`/p/${project.key}/intake`);
+  await live(a);
+  await a.keyboard.press("n");
+  await expect(a.getByRole("combobox", { name: "Catat permintaan" })).toBeFocused();
+});
