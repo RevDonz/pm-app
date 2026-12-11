@@ -12,9 +12,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"pmapp/internal/db"
+	"pmapp/internal/db/dbq"
 	"pmapp/internal/mail"
 	"pmapp/internal/testutil"
 )
@@ -696,4 +698,85 @@ func TestWorkerIgnoresMalformedCommentID(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, fake.Sent(), 1)
 	require.Equal(t, "sent", getRow(t, pool, f.outboxID).Status)
+}
+
+// newPageNotifEmail is newNotifEmail for a page_mentioned notification: a
+// page, the notification targeting it and its queued email.
+func newPageNotifEmail(t *testing.T, pool *pgxpool.Pool) (f notifFixture, pageID, notifID uuid.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	f = notifFixture{outboxID: uuid.Must(uuid.NewV7()), userID: uuid.Must(uuid.NewV7()), projectID: uuid.Must(uuid.NewV7())}
+	pageID, notifID = uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	exec := func(q string, args ...any) {
+		t.Helper()
+		_, err := pool.Exec(ctx, q, args...)
+		require.NoError(t, err)
+	}
+	exec(`INSERT INTO users (id,email,name,handle,password_hash,role,avatar_color,email_notify_kinds) VALUES ($1,'u@x.test','U','u','x','member','#000','{mentioned}')`, f.userID)
+	exec(`INSERT INTO projects (id,key,name,created_by) VALUES ($1,'NTF','Notif',$2)`, f.projectID, f.userID)
+	exec(`INSERT INTO pages (id,project_id,title,sort_key,created_by) VALUES ($1,$2,'Rapat','a0',$3)`, pageID, f.projectID, f.userID)
+	exec(`INSERT INTO notifications (id,user_id,page_id,kind) VALUES ($1,$2,$3,'page_mentioned')`, notifID, f.userID, pageID)
+	exec(`INSERT INTO email_outbox (id,kind,to_email,dedupe_key,subject,html,text) VALUES ($1,'notification','u@x.test',$2,'s','<p>h</p>','t')`,
+		f.outboxID, "notif:"+notifID.String())
+	return f, pageID, notifID
+}
+
+func emailBlock(t *testing.T, pool *pgxpool.Pool, notifID uuid.UUID) string {
+	t.Helper()
+	reason, err := dbq.New(pool).NotificationEmailBlock(context.Background(), notifID)
+	require.NoError(t, err, "a page notification has a row (no inner join on work_items)")
+	return reason
+}
+
+func TestEmailBlockPageDeleted(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f, pageID, notifID := newPageNotifEmail(t, pool)
+	assert.Equal(t, "", emailBlock(t, pool, notifID))
+	_, err := pool.Exec(context.Background(), `UPDATE pages SET deleted_at=now() WHERE id=$1`, pageID)
+	require.NoError(t, err)
+	assert.Equal(t, "halaman dihapus", emailBlock(t, pool, notifID))
+	requireCancelled(t, pool, f, &testutil.FakeSender{}, &statusLog{}, "halaman dihapus")
+}
+
+func TestEmailBlockPageMentionPreference(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f, _, notifID := newPageNotifEmail(t, pool)
+	ctx := context.Background()
+	_, err := pool.Exec(ctx, `UPDATE users SET email_notify_kinds='{}' WHERE id=$1`, f.userID)
+	require.NoError(t, err)
+	assert.Equal(t, "jenis email dimatikan", emailBlock(t, pool, notifID))
+	_, err = pool.Exec(ctx, `UPDATE users SET email_notify_kinds='{mentioned}' WHERE id=$1`, f.userID)
+	require.NoError(t, err)
+	assert.Equal(t, "", emailBlock(t, pool, notifID), "page_mentioned follows the mentioned preference")
+
+	// And the worker actually sends it.
+	fake := &testutil.FakeSender{}
+	_, err = mail.NewWorker(pool, fake, nil).RunOnce(ctx)
+	require.NoError(t, err)
+	require.Len(t, fake.Sent(), 1)
+	require.Equal(t, "sent", getRow(t, pool, f.outboxID).Status)
+}
+
+func TestEmailBlockPageVisibility(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f, _, notifID := newPageNotifEmail(t, pool)
+	_, err := pool.Exec(context.Background(), `UPDATE projects SET is_private=true WHERE id=$1`, f.projectID)
+	require.NoError(t, err)
+	assert.Equal(t, "penerima tidak lagi bisa melihat proyek", emailBlock(t, pool, notifID))
+}
+
+func TestNotificationSubjectOverride(t *testing.T) {
+	r := mail.NewRenderer("pm-app", "http://x")
+	subject, _, _, err := r.Render("notification", mail.NotificationData{Key: "BIL-1", Title: "Judul", Summary: "Budi menugaskan Anda", Link: "http://x/n"})
+	require.NoError(t, err)
+	assert.Equal(t, "[BIL-1] Budi menugaskan Anda", subject, "empty Subject: unchanged")
+	subject, _, _, err = r.Render("notification", mail.NotificationData{
+		Key: "BIL", Title: "Rapat", Summary: "Budi menyebut Anda", Link: "http://x/p", Subject: `Budi menyebut Anda di halaman "Rapat"`,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, `Budi menyebut Anda di halaman "Rapat"`, subject)
+	subject, _, _, err = r.Render("notification", mail.NotificationData{Key: "BIL", Summary: "s", Subject: "a\r\nBcc: x@y.z"})
+	require.NoError(t, err)
+	assert.NotContains(t, subject, "\n", "the override is one line too")
+	assert.NotContains(t, subject, "\r")
 }

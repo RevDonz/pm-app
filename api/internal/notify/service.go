@@ -1,5 +1,5 @@
 // Package notify creates in-app notifications (with an optional email) for
-// item events. Create runs inside the caller's transaction; the realtime frame
+// item and page events. Create runs inside the caller's transaction; the realtime frame
 // is published only after that transaction commits.
 package notify
 
@@ -30,7 +30,27 @@ const (
 	KindCommented        = "commented"
 	KindRequesterReplied = "requester_replied"
 	KindStatusChanged    = "status_changed"
+	// KindPageMentioned targets a page (notifications.page_id); its email
+	// follows the "mentioned" preference (EmailPreferenceKind, ruling P9).
+	KindPageMentioned = "page_mentioned"
 )
+
+// Notification targets.
+const (
+	TargetItem = "item"
+	TargetPage = "page"
+)
+
+// EmailPreferenceKind is the users.email_notify_kinds entry that governs the
+// email of a notification kind: page_mentioned shares "mentioned" (G56); every
+// other kind is its own preference. NotificationEmailBlock (queries/mail.sql)
+// applies the same mapping at send time.
+func EmailPreferenceKind(kind string) string {
+	if kind == KindPageMentioned {
+		return KindMentioned
+	}
+	return kind
+}
 
 // UserPublisher pushes a frame to every live connection of a user. The
 // realtime hub implements it.
@@ -63,11 +83,18 @@ type Input struct {
 }
 
 // Notification is a row as sent to clients, in the list and in the live frame.
+// It targets an item or a page (Target). The fields of the other target are
+// "" rather than null, so a Fase 2 bundle that reads item_id/item_key/
+// item_title as strings keeps working (§5.0.4); ProjectKey is always set.
+// PageTitle is the raw title: clients escape it.
 type Notification struct {
 	ID         uuid.UUID       `json:"id"`
-	ItemID     uuid.UUID       `json:"item_id"`
+	Target     string          `json:"target"`
+	ItemID     string          `json:"item_id"`
 	ItemKey    string          `json:"item_key"`
 	ItemTitle  string          `json:"item_title"`
+	PageID     string          `json:"page_id"`
+	PageTitle  string          `json:"page_title"`
 	ProjectKey string          `json:"project_key"`
 	Kind       string          `json:"kind"`
 	ActorLabel *string         `json:"actor_label"`
@@ -146,12 +173,12 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, in Input) error {
 			return err
 		}
 		created, err := q.InsertNotification(ctx, dbq.InsertNotificationParams{
-			ID: id, UserID: u.ID, ItemID: item.ID, Kind: in.Kind, ActorUserID: in.Actor.UserID, ActorLabel: label, Data: raw,
+			ID: id, UserID: u.ID, ItemID: &item.ID, Kind: in.Kind, ActorUserID: in.Actor.UserID, ActorLabel: label, Data: raw,
 		})
 		if err != nil {
 			return fmt.Errorf("notify: insert: %w", err)
 		}
-		if slices.Contains(u.EmailNotifyKinds, in.Kind) {
+		if slices.Contains(u.EmailNotifyKinds, EmailPreferenceKind(in.Kind)) {
 			err := mail.Enqueue(ctx, tx, s.renderer, mail.Message{
 				Kind: "notification", To: u.Email, DedupeKey: "notif:" + id.String(), ItemID: &item.ID,
 				Data: mail.NotificationData{Key: itemKey, Title: item.Title, Summary: summary, Text: text, Link: link},
@@ -164,7 +191,7 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, in Input) error {
 			user  uuid.UUID
 			frame frame
 		}{u.ID, frame{Type: "notification", Notification: Notification{
-			ID: id, ItemID: item.ID, ItemKey: itemKey, ItemTitle: item.Title, ProjectKey: item.ProjectKey,
+			ID: id, Target: TargetItem, ItemID: item.ID.String(), ItemKey: itemKey, ItemTitle: item.Title, ProjectKey: item.ProjectKey,
 			Kind: in.Kind, ActorLabel: label, Data: raw, CreatedAt: created.Time, Excerpt: liveExcerpt,
 		}}})
 	}

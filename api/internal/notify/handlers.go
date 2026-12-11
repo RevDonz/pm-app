@@ -97,8 +97,20 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 	out := make([]Notification, len(rows))
 	for i, n := range rows {
 		out[i] = Notification{
-			ID: n.ID, ItemID: n.ItemID, ItemKey: n.ProjectKey + "-" + strconv.Itoa(int(n.ItemNumber)), ItemTitle: n.ItemTitle,
-			ProjectKey: n.ProjectKey, Kind: n.Kind, ActorLabel: n.ActorLabel, Data: json.RawMessage(n.Data), CreatedAt: n.CreatedAt.Time,
+			ID: n.ID, ProjectKey: n.ProjectKey, Kind: n.Kind, ActorLabel: n.ActorLabel, Data: json.RawMessage(n.Data), CreatedAt: n.CreatedAt.Time,
+		}
+		// The query only returns rows whose (single) target is live, so
+		// exactly one of the two branches holds.
+		switch {
+		case n.ItemID != nil && n.ItemNumber != nil && n.ItemTitle != nil:
+			out[i].Target = TargetItem
+			out[i].ItemID = n.ItemID.String()
+			out[i].ItemKey = n.ProjectKey + "-" + strconv.Itoa(int(*n.ItemNumber))
+			out[i].ItemTitle = *n.ItemTitle
+		case n.PageID != nil && n.PageTitle != nil:
+			out[i].Target = TargetPage
+			out[i].PageID = n.PageID.String()
+			out[i].PageTitle = *n.PageTitle
 		}
 		if n.Excerpt != "" {
 			ex := n.Excerpt

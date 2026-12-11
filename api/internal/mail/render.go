@@ -27,7 +27,9 @@ type (
 	}
 	DeveloperReplyData struct{ Key, Title, RequesterName, ReplyText, Link string }
 	CancelledData      struct{ Key, Title, RequesterName string }
-	NotificationData   struct{ Key, Title, Summary, Text, Link string }
+	// NotificationData: a non-empty Subject is the whole email subject (a page
+	// notification has no item key); empty keeps "[Key] Summary".
+	NotificationData struct{ Key, Title, Summary, Text, Link, Subject string }
 )
 
 type view struct {
@@ -141,6 +143,9 @@ func NewRenderer(appName, baseURL string) *Renderer {
 			return fmt.Sprintf("[%s] Permintaan dibatalkan: %s", d.Key, d.Title)
 		}),
 		"notification": subjectFn(func(_ string, d NotificationData) string {
+			if d.Subject != "" {
+				return d.Subject
+			}
 			return fmt.Sprintf("[%s] %s", d.Key, d.Summary)
 		}),
 	}
