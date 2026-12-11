@@ -192,13 +192,6 @@ func errInterrupted() *httpx.Error {
 	return &httpx.Error{Status: http.StatusBadRequest, Code: "upload_interrupted", Message: "Unggahan terputus. Coba lagi."}
 }
 
-// errProjectArchived is spec §5.4's answer to a member write in an archived
-// project. T19 moves it into mutation.RequireWrite; until then uploads
-// check it themselves (pre-check and transaction).
-func errProjectArchived() *httpx.Error {
-	return &httpx.Error{Status: http.StatusConflict, Code: "project_archived", Message: "Proyek ini diarsipkan. Admin bisa memulihkannya."}
-}
-
 // errForbidden is auth's answer to a user who may not act (here: deactivated
 // while uploading).
 func errForbidden() *httpx.Error {
@@ -211,7 +204,10 @@ func itemNotFound() *httpx.Error {
 
 // checkNotArchived is the archive half of every attachment write (upload and
 // delete): the item is not archived (409 item_archived) and its project is
-// not archived (409 project_archived).
+// not archived (409 project_archived, mutation.ErrProjectArchived). Inside
+// the transaction mutation.RequireWrite already refused an archived project;
+// the project check here serves the lock-free pre-check, which runs before
+// the body is streamed.
 func checkNotArchived(ctx context.Context, q *dbq.Queries, row items.Row) error {
 	if e := items.GateArchived(row); e != nil {
 		return e
@@ -221,7 +217,7 @@ func checkNotArchived(ctx context.Context, q *dbq.Queries, row items.Row) error 
 		return fmt.Errorf("attachments: project archived: %w", err)
 	}
 	if archived {
-		return errProjectArchived()
+		return mutation.ErrProjectArchived()
 	}
 	return nil
 }

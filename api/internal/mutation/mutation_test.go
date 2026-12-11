@@ -196,3 +196,63 @@ func TestIgnoreMutationIDSkipsCheck(t *testing.T) {
 	assert.True(t, m.Run(rec, req(200), func(context.Context, pgx.Tx) error { called = true; return nil }))
 	assert.True(t, called)
 }
+
+func TestRequireWriteRefusesArchivedProject(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	ctx := context.Background()
+	owner := seedUser(t, pool, "owner")
+	other := seedUser(t, pool, "other")
+	pub := seedProject(t, pool, owner, "PUB", false)
+	priv := seedProject(t, pool, owner, "PRV", true)
+	_, err := pool.Exec(ctx, `UPDATE projects SET archived_at = now() WHERE id = ANY($1)`, []uuid.UUID{pub, priv})
+	require.NoError(t, err)
+	check := func(fn func(context.Context, pgx.Tx, auth.User, uuid.UUID) *httpx.Error, user auth.User, pid uuid.UUID) *httpx.Error {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(ctx) }()
+		return fn(ctx, tx, user, pid)
+	}
+	member := auth.User{ID: other, Role: "member"}
+	admin := auth.User{ID: other, Role: "admin"}
+
+	e := check(mutation.RequireWrite, member, pub)
+	require.NotNil(t, e)
+	assert.Equal(t, &httpx.Error{Status: 409, Code: "project_archived", Message: "Proyek ini diarsipkan. Admin bisa memulihkannya."}, e)
+	assert.Equal(t, mutation.ErrProjectArchived(), e)
+	e = check(mutation.RequireWrite, admin, pub)
+	require.NotNil(t, e)
+	assert.Equal(t, "project_archived", e.Code, "admins too")
+	e = check(mutation.RequireWrite, member, priv)
+	require.NotNil(t, e)
+	assert.Equal(t, 404, e.Status, "a hidden archived project stays hidden")
+	assert.Equal(t, "project_not_found", e.Code)
+}
+
+func TestRequireAdminProject(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	ctx := context.Background()
+	owner := seedUser(t, pool, "owner")
+	other := seedUser(t, pool, "other")
+	pub := seedProject(t, pool, owner, "PUB", false)
+	priv := seedProject(t, pool, owner, "PRV", true)
+	_, err := pool.Exec(ctx, `UPDATE projects SET archived_at = now() WHERE id = $1`, pub)
+	require.NoError(t, err)
+	check := func(user auth.User, pid uuid.UUID) *httpx.Error {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback(ctx) }()
+		return mutation.RequireAdminProject(ctx, tx, user, pid)
+	}
+	assert.Nil(t, check(auth.User{ID: other, Role: "admin"}, pub), "archived allowed")
+	e := check(auth.User{ID: other, Role: "member"}, pub)
+	require.NotNil(t, e)
+	assert.Equal(t, 403, e.Status)
+	e = check(auth.User{ID: other, Role: "admin"}, priv)
+	require.NotNil(t, e)
+	assert.Equal(t, 404, e.Status, "no bypass for private projects")
+	e = check(auth.User{ID: other, Role: "admin"}, uuid.New())
+	require.NotNil(t, e)
+	assert.Equal(t, 404, e.Status)
+}

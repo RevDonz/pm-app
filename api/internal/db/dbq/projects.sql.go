@@ -89,7 +89,7 @@ func (q *Queries) CreateLabel(ctx context.Context, arg CreateLabelParams) (Label
 const createProject = `-- name: CreateProject :one
 INSERT INTO projects (id, key, name, emoji, is_private, created_by)
 VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, key, name, emoji, is_private, created_at
+RETURNING id, key, name, emoji, is_private, created_at, archived_at, auto_archive_days
 `
 
 type CreateProjectParams struct {
@@ -102,12 +102,14 @@ type CreateProjectParams struct {
 }
 
 type CreateProjectRow struct {
-	ID        uuid.UUID          `json:"id"`
-	Key       string             `json:"key"`
-	Name      string             `json:"name"`
-	Emoji     string             `json:"emoji"`
-	IsPrivate bool               `json:"is_private"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID              uuid.UUID          `json:"id"`
+	Key             string             `json:"key"`
+	Name            string             `json:"name"`
+	Emoji           string             `json:"emoji"`
+	IsPrivate       bool               `json:"is_private"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	ArchivedAt      pgtype.Timestamptz `json:"archived_at"`
+	AutoArchiveDays *int16             `json:"auto_archive_days"`
 }
 
 func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) (CreateProjectRow, error) {
@@ -127,6 +129,8 @@ func (q *Queries) CreateProject(ctx context.Context, arg CreateProjectParams) (C
 		&i.Emoji,
 		&i.IsPrivate,
 		&i.CreatedAt,
+		&i.ArchivedAt,
+		&i.AutoArchiveDays,
 	)
 	return i, err
 }
@@ -192,18 +196,22 @@ func (q *Queries) GetLabel(ctx context.Context, id uuid.UUID) (Label, error) {
 }
 
 const getProject = `-- name: GetProject :one
-SELECT id, key, name, emoji, is_private, created_at FROM projects WHERE id = $1
+SELECT id, key, name, emoji, is_private, created_at, archived_at, auto_archive_days FROM projects WHERE id = $1
 `
 
 type GetProjectRow struct {
-	ID        uuid.UUID          `json:"id"`
-	Key       string             `json:"key"`
-	Name      string             `json:"name"`
-	Emoji     string             `json:"emoji"`
-	IsPrivate bool               `json:"is_private"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID              uuid.UUID          `json:"id"`
+	Key             string             `json:"key"`
+	Name            string             `json:"name"`
+	Emoji           string             `json:"emoji"`
+	IsPrivate       bool               `json:"is_private"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	ArchivedAt      pgtype.Timestamptz `json:"archived_at"`
+	AutoArchiveDays *int16             `json:"auto_archive_days"`
 }
 
+// The columns of projects.Project; GetProjectRow is the shape every project
+// query below returns (struct conversions in projects.toProject callers).
 func (q *Queries) GetProject(ctx context.Context, id uuid.UUID) (GetProjectRow, error) {
 	row := q.db.QueryRow(ctx, getProject, id)
 	var i GetProjectRow
@@ -214,6 +222,8 @@ func (q *Queries) GetProject(ctx context.Context, id uuid.UUID) (GetProjectRow, 
 		&i.Emoji,
 		&i.IsPrivate,
 		&i.CreatedAt,
+		&i.ArchivedAt,
+		&i.AutoArchiveDays,
 	)
 	return i, err
 }
@@ -309,6 +319,55 @@ func (q *Queries) ListActiveUsersForSnapshot(ctx context.Context) ([]ListActiveU
 			&i.Handle,
 			&i.AvatarColor,
 			&i.Role,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listArchivedViewableProjects = `-- name: ListArchivedViewableProjects :many
+SELECT p.id, p.key, p.name, p.emoji, p.is_private, p.created_at, p.archived_at, p.auto_archive_days
+FROM projects p
+JOIN pm_visible_project_ids($1) v ON v.project_id = p.id
+WHERE p.archived_at IS NOT NULL
+ORDER BY p.name, p.id
+`
+
+type ListArchivedViewableProjectsRow struct {
+	ID              uuid.UUID          `json:"id"`
+	Key             string             `json:"key"`
+	Name            string             `json:"name"`
+	Emoji           string             `json:"emoji"`
+	IsPrivate       bool               `json:"is_private"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	ArchivedAt      pgtype.Timestamptz `json:"archived_at"`
+	AutoArchiveDays *int16             `json:"auto_archive_days"`
+}
+
+// GET /api/projects?archived=1: the archived projects the user may view.
+func (q *Queries) ListArchivedViewableProjects(ctx context.Context, pUserID uuid.UUID) ([]ListArchivedViewableProjectsRow, error) {
+	rows, err := q.db.Query(ctx, listArchivedViewableProjects, pUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListArchivedViewableProjectsRow
+	for rows.Next() {
+		var i ListArchivedViewableProjectsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Key,
+			&i.Name,
+			&i.Emoji,
+			&i.IsPrivate,
+			&i.CreatedAt,
+			&i.ArchivedAt,
+			&i.AutoArchiveDays,
 		); err != nil {
 			return nil, err
 		}
@@ -454,7 +513,7 @@ func (q *Queries) ListStatuses(ctx context.Context, projectID uuid.UUID) ([]List
 }
 
 const listViewableProjects = `-- name: ListViewableProjects :many
-SELECT p.id, p.key, p.name, p.emoji, p.is_private, p.created_at
+SELECT p.id, p.key, p.name, p.emoji, p.is_private, p.created_at, p.archived_at, p.auto_archive_days
 FROM projects p
 JOIN pm_visible_project_ids($1) v ON v.project_id = p.id
 WHERE p.archived_at IS NULL
@@ -462,12 +521,14 @@ ORDER BY p.name, p.id
 `
 
 type ListViewableProjectsRow struct {
-	ID        uuid.UUID          `json:"id"`
-	Key       string             `json:"key"`
-	Name      string             `json:"name"`
-	Emoji     string             `json:"emoji"`
-	IsPrivate bool               `json:"is_private"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID              uuid.UUID          `json:"id"`
+	Key             string             `json:"key"`
+	Name            string             `json:"name"`
+	Emoji           string             `json:"emoji"`
+	IsPrivate       bool               `json:"is_private"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	ArchivedAt      pgtype.Timestamptz `json:"archived_at"`
+	AutoArchiveDays *int16             `json:"auto_archive_days"`
 }
 
 func (q *Queries) ListViewableProjects(ctx context.Context, pUserID uuid.UUID) ([]ListViewableProjectsRow, error) {
@@ -486,6 +547,8 @@ func (q *Queries) ListViewableProjects(ctx context.Context, pUserID uuid.UUID) (
 			&i.Emoji,
 			&i.IsPrivate,
 			&i.CreatedAt,
+			&i.ArchivedAt,
+			&i.AutoArchiveDays,
 		); err != nil {
 			return nil, err
 		}
@@ -498,15 +561,22 @@ func (q *Queries) ListViewableProjects(ctx context.Context, pUserID uuid.UUID) (
 }
 
 const lockProject = `-- name: LockProject :one
-SELECT id FROM projects WHERE id = $1 FOR NO KEY UPDATE
+SELECT id, archived_at FROM projects WHERE id = $1 FOR NO KEY UPDATE
 `
 
+type LockProjectRow struct {
+	ID         uuid.UUID          `json:"id"`
+	ArchivedAt pgtype.Timestamptz `json:"archived_at"`
+}
+
 // Serialises mutations of one project; first statement of every mutating tx.
-func (q *Queries) LockProject(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+// archived_at is read under the lock (mutation.RequireWrite: 409
+// project_archived), so an archive and a write never interleave.
+func (q *Queries) LockProject(ctx context.Context, id uuid.UUID) (LockProjectRow, error) {
 	row := q.db.QueryRow(ctx, lockProject, id)
-	var id_2 uuid.UUID
-	err := row.Scan(&id_2)
-	return id_2, err
+	var i LockProjectRow
+	err := row.Scan(&i.ID, &i.ArchivedAt)
+	return i, err
 }
 
 const removeProjectMember = `-- name: RemoveProjectMember :execrows
@@ -524,6 +594,46 @@ func (q *Queries) RemoveProjectMember(ctx context.Context, arg RemoveProjectMemb
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const setProjectArchived = `-- name: SetProjectArchived :one
+UPDATE projects SET archived_at = CASE WHEN $1::boolean THEN COALESCE(archived_at, now()) ELSE NULL END
+WHERE id = $2
+RETURNING id, key, name, emoji, is_private, created_at, archived_at, auto_archive_days
+`
+
+type SetProjectArchivedParams struct {
+	Archived bool      `json:"archived"`
+	ID       uuid.UUID `json:"id"`
+}
+
+type SetProjectArchivedRow struct {
+	ID              uuid.UUID          `json:"id"`
+	Key             string             `json:"key"`
+	Name            string             `json:"name"`
+	Emoji           string             `json:"emoji"`
+	IsPrivate       bool               `json:"is_private"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	ArchivedAt      pgtype.Timestamptz `json:"archived_at"`
+	AutoArchiveDays *int16             `json:"auto_archive_days"`
+}
+
+// Archive (archived = true) keeps an existing archived_at; unarchive clears
+// it. The caller holds the project lock (mutation.RequireAdminProject).
+func (q *Queries) SetProjectArchived(ctx context.Context, arg SetProjectArchivedParams) (SetProjectArchivedRow, error) {
+	row := q.db.QueryRow(ctx, setProjectArchived, arg.Archived, arg.ID)
+	var i SetProjectArchivedRow
+	err := row.Scan(
+		&i.ID,
+		&i.Key,
+		&i.Name,
+		&i.Emoji,
+		&i.IsPrivate,
+		&i.CreatedAt,
+		&i.ArchivedAt,
+		&i.AutoArchiveDays,
+	)
+	return i, err
 }
 
 const statusByCategory = `-- name: StatusByCategory :one
@@ -586,7 +696,7 @@ UPDATE projects SET
                              THEN $5::smallint
                              ELSE auto_archive_days END
 WHERE id = $6
-RETURNING id, key, name, emoji, is_private, created_at
+RETURNING id, key, name, emoji, is_private, created_at, archived_at, auto_archive_days
 `
 
 type UpdateProjectParams struct {
@@ -599,12 +709,14 @@ type UpdateProjectParams struct {
 }
 
 type UpdateProjectRow struct {
-	ID        uuid.UUID          `json:"id"`
-	Key       string             `json:"key"`
-	Name      string             `json:"name"`
-	Emoji     string             `json:"emoji"`
-	IsPrivate bool               `json:"is_private"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID              uuid.UUID          `json:"id"`
+	Key             string             `json:"key"`
+	Name            string             `json:"name"`
+	Emoji           string             `json:"emoji"`
+	IsPrivate       bool               `json:"is_private"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	ArchivedAt      pgtype.Timestamptz `json:"archived_at"`
+	AutoArchiveDays *int16             `json:"auto_archive_days"`
 }
 
 // set_auto_archive_days tells absent (keep) from null (off) for
@@ -626,6 +738,8 @@ func (q *Queries) UpdateProject(ctx context.Context, arg UpdateProjectParams) (U
 		&i.Emoji,
 		&i.IsPrivate,
 		&i.CreatedAt,
+		&i.ArchivedAt,
+		&i.AutoArchiveDays,
 	)
 	return i, err
 }

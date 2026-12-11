@@ -130,27 +130,72 @@ func internalErr() *httpx.Error {
 	return &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan pada server"}
 }
 
+// ErrProjectArchived answers a member write in an archived project (spec
+// §5.3). Admins restore the project first.
+func ErrProjectArchived() *httpx.Error {
+	return &httpx.Error{Status: http.StatusConflict, Code: "project_archived", Message: "Proyek ini diarsipkan. Admin bisa memulihkannya."}
+}
+
+func forbiddenErr() *httpx.Error {
+	return &httpx.Error{Status: http.StatusForbidden, Code: "forbidden", Message: "Anda tidak punya akses"}
+}
+
 // RequireWrite authorises a mutating transaction. It MUST be the first
 // statement of the tx: it locks the project row (FOR NO KEY UPDATE) and only
 // then checks visibility, so a concurrent privacy flip or member removal
 // cannot land between the check and the write, and mutations of one project
 // serialise. Lock order for all callers: the project row first, then any item
 // rows. Emit's later UPDATE of the same row reuses the lock. 404
-// project_not_found when the project is missing or hidden from the user.
+// project_not_found when the project is missing or hidden from the user;
+// then 409 project_archived when the project is archived (spec §5.3: every
+// member write, admins included; archived_at is read under the lock, so an
+// archive and a write never interleave). The requester flow and the jobs do
+// not come here (they lock through workflow.LockItem / their own lock) and
+// keep working in an archived project; project archive, restore, settings
+// and membership use RequireAdminProject.
 func RequireWrite(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) *httpx.Error {
+	archived, e := lockVisible(ctx, tx, user, projectID)
+	if e != nil {
+		return e
+	}
+	if archived {
+		return ErrProjectArchived()
+	}
+	return nil
+}
+
+// RequireAdminProject authorises an admin's project-level transaction
+// (archive, restore, settings, membership) like RequireWrite — first
+// statement, project lock, 404 when missing or hidden (admins get no bypass
+// for private projects) — then 403 forbidden for a non-admin. An archived
+// project is allowed.
+func RequireAdminProject(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) *httpx.Error {
+	if _, e := lockVisible(ctx, tx, user, projectID); e != nil {
+		return e
+	}
+	if user.Role != "admin" {
+		return forbiddenErr()
+	}
+	return nil
+}
+
+// lockVisible locks the project row and checks the user may view it; it
+// reports whether the project is archived.
+func lockVisible(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) (bool, *httpx.Error) {
 	q := dbq.New(tx)
-	if _, err := q.LockProject(ctx, projectID); err != nil {
+	p, err := q.LockProject(ctx, projectID)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return notFoundErr()
+			return false, notFoundErr()
 		}
-		return internalErr()
+		return false, internalErr()
 	}
 	ok, err := q.CanViewProject(ctx, dbq.CanViewProjectParams{ProjectID: projectID, UserID: user.ID})
 	if err != nil {
-		return internalErr()
+		return false, internalErr()
 	}
 	if !ok {
-		return notFoundErr()
+		return false, notFoundErr()
 	}
-	return nil
+	return p.ArchivedAt.Valid, nil
 }
