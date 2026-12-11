@@ -37,7 +37,7 @@
 // Limits: 10 sockets per user and 1000 per process (429 too_many_connections
 // before the upgrade); 20 subscriptions per socket; inbound messages at 5/s
 // with a burst of 20, beyond which the socket is closed with 1008; a send
-// queue of 256, beyond which it is closed with 1013.
+// queue of 1024 frames, beyond which it is closed with 1013.
 package realtime
 
 import (

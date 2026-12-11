@@ -15,8 +15,10 @@ import (
 // item (spec §5.0.5a). A bigger operation (status reassign, archive a column,
 // auto-archive, carry-over, cycle delete) still writes history, activity and
 // a version bump per item, but emits one project.resync at the end instead:
-// the hub closes a connection after 256 queued frames, and protocol-2 tabs
-// reload correctly on project.resync.
+// a per-item operation sends about 2 frames per item (the item event and
+// activity.created), the hub closes a connection after 1024 queued frames
+// (realtime sendQueueSize, sized for several such bursts at once), and
+// protocol-2 tabs reload correctly on project.resync.
 const BulkThreshold = 100
 
 // BulkEmitter routes the events of one operation over n items: per item
