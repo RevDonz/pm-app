@@ -498,7 +498,7 @@ func newNotifEmail(t *testing.T, pool *pgxpool.Pool, private, member bool) notif
 	}
 	exec(`INSERT INTO statuses (id,project_id,name,category,position,color) VALUES ($1,$2,'To Do','unstarted',1,'#000')`, statusID, f.projectID)
 	exec(`INSERT INTO work_items (id,project_id,number,type,title,status_id,sort_key,created_by) VALUES ($1,$2,1,'task','T',$3,'a',$4)`, itemID, f.projectID, statusID, f.userID)
-	exec(`INSERT INTO notifications (id,user_id,item_id,kind) VALUES ($1,$2,$3,'comment')`, notifID, f.userID, itemID)
+	exec(`INSERT INTO notifications (id,user_id,item_id,kind) VALUES ($1,$2,$3,'assigned')`, notifID, f.userID, itemID)
 	exec(`INSERT INTO email_outbox (id,kind,to_email,dedupe_key,subject,html,text,item_id) VALUES ($1,'notification','u@x.test',$2,'s','<p>h</p>','t',$3)`,
 		f.outboxID, "notif:"+notifID.String(), itemID)
 	return f
@@ -537,10 +537,10 @@ func TestWorkerCancelsNotificationEmailWhenRecipientLostAccess(t *testing.T) {
 	requireCancelled(t, pool, f, &testutil.FakeSender{}, &statusLog{}, "penerima tidak lagi bisa melihat proyek")
 }
 
-func TestWorkerCancelsNotificationEmailWhenEmailTurnedOff(t *testing.T) {
+func TestWorkerCancelsWhenKindTurnedOff(t *testing.T) {
 	pool := testutil.NewTestDB(t)
-	f := newNotifEmail(t, pool, false, false)
-	_, err := pool.Exec(context.Background(), `UPDATE users SET email_notifications=false WHERE id=$1`, f.userID)
+	f := newNotifEmail(t, pool, false, false) // the notification is of kind 'assigned'
+	_, err := pool.Exec(context.Background(), `UPDATE users SET email_notify_kinds='{mentioned}' WHERE id=$1`, f.userID)
 	require.NoError(t, err)
 	requireCancelled(t, pool, f, &testutil.FakeSender{}, &statusLog{}, "jenis email dimatikan")
 }
@@ -561,7 +561,7 @@ func TestWorkerStillSendsRequesterEmails(t *testing.T) {
 	_, err := pool.Exec(context.Background(),
 		`UPDATE email_outbox SET kind='awaiting_confirmation', dedupe_key='conf:1' WHERE id=$1`, f.outboxID)
 	require.NoError(t, err)
-	_, err = pool.Exec(context.Background(), `UPDATE users SET deactivated_at=now(), email_notifications=false WHERE id=$1`, f.userID)
+	_, err = pool.Exec(context.Background(), `UPDATE users SET deactivated_at=now(), email_notify_kinds='{}' WHERE id=$1`, f.userID)
 	require.NoError(t, err)
 	fake := &testutil.FakeSender{}
 	_, err = mail.NewWorker(pool, fake, nil).RunOnce(context.Background())

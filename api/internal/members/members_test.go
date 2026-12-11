@@ -971,3 +971,114 @@ func TestDemotedActorCannotRepromoteInFlight(t *testing.T) {
 		return n
 	}())
 }
+
+func (e *env) patchMe(c *http.Cookie, body string) (int, auth.User) {
+	e.t.Helper()
+	rec := e.do("PATCH", "/api/me", body, c, "")
+	var out struct {
+		User auth.User `json:"user"`
+	}
+	if rec.Code == 200 {
+		require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &out))
+	}
+	return rec.Code, out.User
+}
+
+func (e *env) storedPrefs(id uuid.UUID) ([]string, bool) {
+	e.t.Helper()
+	var kinds []string
+	var legacy bool
+	require.NoError(e.t, e.pool.QueryRow(context.Background(),
+		`SELECT email_notify_kinds, email_notifications FROM users WHERE id=$1`, id).Scan(&kinds, &legacy))
+	return kinds, legacy
+}
+
+func TestPatchMeEmailNotifyKinds(t *testing.T) {
+	e := newEnv(t)
+	id := e.user("a@x.test", "Adi", "rahasia123", "member")
+	c := e.login("a@x.test", "rahasia123")
+
+	code, u := e.patchMe(c, `{"email_notify_kinds":["status_changed","assigned","assigned"]}`)
+	require.Equal(t, 200, code)
+	assert.Equal(t, []string{"assigned", "status_changed"}, u.EmailNotifyKinds)
+	assert.True(t, u.EmailNotifications)
+	kinds, legacy := e.storedPrefs(id)
+	assert.Equal(t, []string{"assigned", "status_changed"}, kinds)
+	assert.True(t, legacy)
+
+	// A patch without the field leaves the kinds alone.
+	code, u = e.patchMe(c, `{"theme":"dark"}`)
+	require.Equal(t, 200, code)
+	assert.Equal(t, []string{"assigned", "status_changed"}, u.EmailNotifyKinds)
+}
+
+func TestPatchMeEmptyKindsTurnsLegacyFlagOff(t *testing.T) {
+	e := newEnv(t)
+	id := e.user("a@x.test", "Adi", "rahasia123", "member")
+	c := e.login("a@x.test", "rahasia123")
+
+	code, u := e.patchMe(c, `{"email_notify_kinds":[]}`)
+	require.Equal(t, 200, code)
+	assert.NotNil(t, u.EmailNotifyKinds)
+	assert.Empty(t, u.EmailNotifyKinds)
+	assert.False(t, u.EmailNotifications)
+	kinds, legacy := e.storedPrefs(id)
+	assert.Empty(t, kinds)
+	assert.False(t, legacy)
+}
+
+func TestPatchMeLegacyAlias(t *testing.T) {
+	e := newEnv(t)
+	id := e.user("a@x.test", "Adi", "rahasia123", "member")
+	c := e.login("a@x.test", "rahasia123")
+
+	code, u := e.patchMe(c, `{"email_notifications":false}`)
+	require.Equal(t, 200, code)
+	assert.Empty(t, u.EmailNotifyKinds)
+	assert.NotNil(t, u.EmailNotifyKinds)
+	assert.False(t, u.EmailNotifications)
+
+	code, u = e.patchMe(c, `{"email_notifications":true}`)
+	require.Equal(t, 200, code)
+	assert.Equal(t, members.DefaultEmailKinds, u.EmailNotifyKinds)
+	assert.True(t, u.EmailNotifications)
+	kinds, legacy := e.storedPrefs(id)
+	assert.Equal(t, members.DefaultEmailKinds, kinds)
+	assert.True(t, legacy)
+
+	// When both are present the kinds win.
+	code, u = e.patchMe(c, `{"email_notifications":false,"email_notify_kinds":["commented"]}`)
+	require.Equal(t, 200, code)
+	assert.Equal(t, []string{"commented"}, u.EmailNotifyKinds)
+	assert.True(t, u.EmailNotifications)
+}
+
+func TestPatchMeUnknownKind422(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "member")
+	c := e.login("a@x.test", "rahasia123")
+	rec := e.do("PATCH", "/api/me", `{"email_notify_kinds":["assigned","sms"]}`, c, "")
+	require.Equal(t, 422, rec.Code)
+	code, msg := errCode(t, rec)
+	assert.Equal(t, "invalid_email_notify_kinds", code)
+	assert.Equal(t, "Jenis notifikasi email tidak dikenal", msg)
+}
+
+func TestGetMeReturnsBothFields(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Adi", "rahasia123", "member")
+	c := e.login("a@x.test", "rahasia123")
+	rec := e.do("GET", "/api/me", "", c, "")
+	require.Equal(t, 200, rec.Code)
+	var raw struct {
+		User map[string]any `json:"user"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+	assert.Equal(t, true, raw.User["email_notifications"])
+	assert.Equal(t, []any{"assigned", "mentioned", "requester_replied"}, raw.User["email_notify_kinds"])
+
+	// Login returns them too.
+	rec = e.do("POST", "/api/auth/login", `{"email":"a@x.test","password":"rahasia123"}`, nil, "")
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+	assert.Equal(t, []any{"assigned", "mentioned", "requester_replied"}, raw.User["email_notify_kinds"])
+}

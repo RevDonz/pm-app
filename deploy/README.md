@@ -165,6 +165,8 @@ Ikuti urutan di "Update (restart bergulir)": **api dulu, baru web**. Migrasi `00
 - **Minta tim memuat ulang semua tab pm-app yang masih terbuka setelah update selesai.** Tab yang dibuka sebelum update masih memakai aplikasi lama: judul, status, dan isian lain tetap bisa diubah, tetapi deskripsi task tidak bisa disimpan (muncul pesan "Aplikasi sudah diperbarui. Muat ulang halaman untuk menyunting deskripsi.").
 - Papan kini memuat ringkasan kartu tanpa isi deskripsi; deskripsi dimuat saat panel task dibuka. Data tidak berubah, hanya bentuk respons.
 - Kembali ke image api lama tanpa menjalankan migrasi `down` aman (kolom baru diabaikan image lama). Tetapi selama api lama berjalan, perubahan deskripsi tidak menaikkan `description_rev`; setelah maju lagi ke Fase 1.1, minta tim memuat ulang tab sekali lagi.
+- Preferensi email kini per jenis notifikasi (kolom `users.email_notify_kinds`, migrasi 0010). Anggota yang sebelumnya menyalakan email sekarang hanya menerima email untuk penugasan, mention, dan balasan pemohon secara default; komentar dan perubahan status bisa dinyalakan lagi di Pengaturan > Notifikasi. Anggota yang sebelumnya mematikan email tetap tidak menerima email apa pun.
+- Kolom lama `users.email_notifications` dipertahankan satu rilis dan diisi `true` bila ada minimal satu jenis aktif, sehingga rollback image api tetap berjalan tanpa menurunkan migrasi. Kolom ini dihapus di Fase 2.
 
 ## Backup harian
 

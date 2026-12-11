@@ -86,14 +86,14 @@ func (q *Queries) InsertNotification(ctx context.Context, arg InsertNotification
 }
 
 const listActiveRecipients = `-- name: ListActiveRecipients :many
-SELECT id, email, email_notifications FROM users
+SELECT id, email, email_notify_kinds FROM users
 WHERE id = ANY($1::uuid[]) AND deactivated_at IS NULL
 `
 
 type ListActiveRecipientsRow struct {
-	ID                 uuid.UUID `json:"id"`
-	Email              string    `json:"email"`
-	EmailNotifications bool      `json:"email_notifications"`
+	ID               uuid.UUID `json:"id"`
+	Email            string    `json:"email"`
+	EmailNotifyKinds []string  `json:"email_notify_kinds"`
 }
 
 func (q *Queries) ListActiveRecipients(ctx context.Context, userIds []uuid.UUID) ([]ListActiveRecipientsRow, error) {
@@ -105,7 +105,7 @@ func (q *Queries) ListActiveRecipients(ctx context.Context, userIds []uuid.UUID)
 	var items []ListActiveRecipientsRow
 	for rows.Next() {
 		var i ListActiveRecipientsRow
-		if err := rows.Scan(&i.ID, &i.Email, &i.EmailNotifications); err != nil {
+		if err := rows.Scan(&i.ID, &i.Email, &i.EmailNotifyKinds); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

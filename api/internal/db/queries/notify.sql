@@ -4,7 +4,7 @@ FROM work_items w JOIN projects p ON p.id = w.project_id
 WHERE w.id = $1 AND w.deleted_at IS NULL;
 
 -- name: ListActiveRecipients :many
-SELECT id, email, email_notifications FROM users
+SELECT id, email, email_notify_kinds FROM users
 WHERE id = ANY(sqlc.arg(user_ids)::uuid[]) AND deactivated_at IS NULL;
 
 -- name: InsertNotification :one

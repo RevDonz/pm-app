@@ -81,7 +81,7 @@ func (q *Queries) DeleteSessionsForUser(ctx context.Context, userID uuid.UUID) e
 
 const getSessionUser = `-- name: GetSessionUser :one
 SELECT s.id AS session_id, s.last_seen_at,
-       u.id AS user_id, u.email, u.name, u.handle, u.role, u.avatar_color, u.theme, u.email_notifications
+       u.id AS user_id, u.email, u.name, u.handle, u.role, u.avatar_color, u.theme, u.email_notifications, u.email_notify_kinds
 FROM sessions s
 JOIN users u ON u.id = s.user_id
 WHERE s.token_hash = $1 AND s.expires_at > now() AND u.deactivated_at IS NULL
@@ -98,6 +98,7 @@ type GetSessionUserRow struct {
 	AvatarColor        string             `json:"avatar_color"`
 	Theme              string             `json:"theme"`
 	EmailNotifications bool               `json:"email_notifications"`
+	EmailNotifyKinds   []string           `json:"email_notify_kinds"`
 }
 
 func (q *Queries) GetSessionUser(ctx context.Context, tokenHash []byte) (GetSessionUserRow, error) {
@@ -114,12 +115,13 @@ func (q *Queries) GetSessionUser(ctx context.Context, tokenHash []byte) (GetSess
 		&i.AvatarColor,
 		&i.Theme,
 		&i.EmailNotifications,
+		&i.EmailNotifyKinds,
 	)
 	return i, err
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, email, name, handle, password_hash, role, avatar_color, theme, email_notifications, deactivated_at
+SELECT id, email, name, handle, password_hash, role, avatar_color, theme, email_notifications, email_notify_kinds, deactivated_at
 FROM users WHERE email = $1
 `
 
@@ -133,6 +135,7 @@ type GetUserByEmailRow struct {
 	AvatarColor        string             `json:"avatar_color"`
 	Theme              string             `json:"theme"`
 	EmailNotifications bool               `json:"email_notifications"`
+	EmailNotifyKinds   []string           `json:"email_notify_kinds"`
 	DeactivatedAt      pgtype.Timestamptz `json:"deactivated_at"`
 }
 
@@ -149,6 +152,7 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (GetUserByEm
 		&i.AvatarColor,
 		&i.Theme,
 		&i.EmailNotifications,
+		&i.EmailNotifyKinds,
 		&i.DeactivatedAt,
 	)
 	return i, err
