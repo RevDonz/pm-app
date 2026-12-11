@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"pmapp/internal/archive"
+	"pmapp/internal/attachments"
 	"pmapp/internal/auth"
 	"pmapp/internal/comments"
 	"pmapp/internal/db/dbq"
@@ -31,6 +33,7 @@ import (
 	"pmapp/internal/requester"
 	"pmapp/internal/search"
 	"pmapp/internal/statuses"
+	"pmapp/internal/storage"
 	"pmapp/internal/workflow"
 )
 
@@ -51,6 +54,9 @@ type Deps struct {
 	Workflow            *workflow.Service    // nil: built from Mail, BaseURL and Dispatcher; main passes its single instance
 	Notify              *notify.Service      // nil: built from Mail, BaseURL and Hub; main passes its single instance
 	Now                 func() time.Time     // nil: time.Now; tests set the clock the snooze date is validated against
+	// Store keeps attachment blobs (UPLOAD_DIR). nil (a nil interface, not a
+	// typed nil) disables attachments: uploads answer 503 uploads_disabled.
+	Store storage.Store
 }
 
 func New(deps Deps) http.Handler {
@@ -98,6 +104,7 @@ func New(deps Deps) http.Handler {
 		func(ctx context.Context, tx pgx.Tx, item items.DTO) error {
 			return relations.DeleteForItem(ctx, dbq.New(tx), item.ID)
 		})
+	hooks.OnDelete = slices.Concat(hooks.OnDelete, []func(context.Context, pgx.Tx, items.DTO) error{attachments.DeleteForItem})
 	itemsH := items.NewHandlers(deps.Pool, sessions, deps.Dispatcher, hooks).WithCommentLoader(comments.ListAny)
 	commentsSvc := comments.NewService(notifySvc, wf)
 	commentsH := comments.NewHandlers(deps.Pool, sessions, commentsSvc, deps.Dispatcher)
@@ -108,6 +115,7 @@ func New(deps Deps) http.Handler {
 	if deps.Now != nil {
 		intakeH.WithClock(deps.Now)
 	}
+	attachmentsH := attachments.NewHandlers(deps.Pool, sessions, deps.Store, deps.Dispatcher)
 	requesterH := requester.NewHandlers(deps.Pool, requester.NewService(wf, notifySvc, renderer.AppName()), deps.Dispatcher, deps.TrustedProxies)
 	if deps.Hub != nil {
 		// Outside /api: the handler checks Origin itself, before the upgrade.
@@ -134,6 +142,7 @@ func New(deps Deps) http.Handler {
 		statuses.NewHandlers(deps.Pool, sessions, wf, deps.Dispatcher).Mount(r)
 		relations.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		modules.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
+		attachmentsH.Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		requesterH.Mount(r) // public: no session
 	})

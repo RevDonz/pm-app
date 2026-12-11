@@ -8,9 +8,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/attachments"
 	"pmapp/internal/events"
 	"pmapp/internal/intake"
 	"pmapp/internal/mail"
+	"pmapp/internal/storage"
 	"pmapp/internal/workflow"
 )
 
@@ -41,7 +43,7 @@ const (
 	lockPrune           int64 = 0x706d_0002
 	lockAutoArchive     int64 = 0x706d_0003 // reserved: registered in DefaultJobs by its task
 	lockUnsnooze        int64 = 0x706d_0004
-	lockAttachmentSweep int64 = 0x706d_0005 // reserved: registered in DefaultJobs by its task
+	lockAttachmentSweep int64 = 0x706d_0005
 )
 
 // Deps are what the jobs need.
@@ -50,17 +52,21 @@ type Deps struct {
 	Workflow *workflow.Service
 	// Prune deletes old events; nil means events.Prune.
 	Prune PruneFunc
+	// Store is the attachment store; nil (UPLOAD_DIR empty) registers no
+	// attachment sweep.
+	Store storage.Store
 }
 
 // DefaultJobs is the production schedule: auto-close every minute, unsnooze
 // intake requests every 10 minutes, event and sent-email pruning every 6
-// hours.
+// hours, and, when d.Store is set, the attachment sweep every 6 hours (last
+// in the list).
 func DefaultJobs(d Deps) []Job {
 	pool, wf, prune := d.Pool, d.Workflow, d.Prune
 	if prune == nil {
 		prune = events.Prune
 	}
-	return []Job{
+	js := []Job{
 		{Name: "expire-confirmations", LockID: lockExpire, Interval: time.Minute, Run: func(ctx context.Context) error {
 			n, err := ExpireDue(ctx, pool, wf, time.Now())
 			if n > 0 {
@@ -100,4 +106,15 @@ func DefaultJobs(d Deps) []Job {
 			return err
 		}},
 	}
+	if d.Store != nil {
+		st := d.Store
+		js = append(js, Job{Name: "attachment-sweep", LockID: lockAttachmentSweep, Interval: 6 * time.Hour, Run: func(ctx context.Context) error {
+			res, err := attachments.Sweep(ctx, pool, st, time.Now())
+			if res != (attachments.SweepResult{}) {
+				slog.Info("jobs: attachments swept", "blobs", res.Blobs, "rows", res.Rows, "tmp", res.Tmp)
+			}
+			return err
+		}})
+	}
+	return js
 }

@@ -93,7 +93,7 @@ API memakai header `X-Forwarded-For` untuk rate limit per IP (login 10/menit, en
 
 **Port api tidak boleh dipublikasikan** ke host (jangan tambah `ports:` pada service `api`). Kalau port api terbuka, siapa pun bisa mengirim `X-Forwarded-For` palsu dan melewati rate limit. Bila subnet bentrok dengan jaringan lain di VPS, ubah subnet, `ipv4_address` Caddy, **dan** `TRUSTED_PROXIES` bersamaan.
 
-Container `api` dan `web` berjalan dengan `no-new-privileges` dan `cap_drop: ALL`; api memakai user non-root (uid 65532) dan direktori `/data/uploads` sudah dimiliki user itu.
+Container `api` dan `web` berjalan dengan `no-new-privileges` dan `cap_drop: ALL`; api memakai user non-root (uid 65532) dan direktori `/data/uploads` sudah dimiliki user itu. Lampiran disimpan di `UPLOAD_DIR` (`/data/uploads`, volume `uploads`); bila `UPLOAD_DIR` diisi tetapi foldernya tidak ada atau tidak bisa ditulis user itu, api menolak start (sebelum migrasi) dengan pesan log yang jelas. `UPLOAD_DIR` kosong mematikan lampiran.
 
 ## Di belakang reverse proxy (nginx host)
 

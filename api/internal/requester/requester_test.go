@@ -691,3 +691,25 @@ func TestRequesterIgnoresMutationIDHeader(t *testing.T) {
 	assert.Equal(t, 200, rec.Code, rec.Body.String())
 	assert.Equal(t, 1, e.count(`SELECT count(*) FROM comments WHERE item_id=$1 AND kind='requester'`, d.ID))
 }
+
+// Ruling F21: the public page never shows attachments, even when the task
+// has some (spec §5.6): the key set stays as it was and the body does not
+// mention them.
+func TestRequesterViewHasNoAttachmentKeys(t *testing.T) {
+	e := newEnv(t)
+	d, raw, _ := e.awaiting("")
+	e.exec(`INSERT INTO attachments (id, project_id, item_id, uploader_user_id, file_name, content_type, size_bytes, sha256, storage_key, thumb_key, width, height)
+		VALUES ($1, $2, $3, $4, 'rahasia-internal.png', 'image/png', 1, sha256('x'), repeat('a',64), repeat('b',64), 10, 10)`,
+		uuid.Must(uuid.NewV7()), e.pid, d.ID, e.uid)
+	rec := e.get(raw)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var keys map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &keys))
+	got := make([]string, 0, len(keys))
+	for k := range keys {
+		got = append(got, k)
+	}
+	assert.ElementsMatch(t, []string{"app_name", "key", "title", "status_category", "note", "confirmation", "thread", "can_reply"}, got)
+	assert.NotContains(t, strings.ToLower(rec.Body.String()), "attachment")
+	assert.NotContains(t, rec.Body.String(), "rahasia-internal")
+}

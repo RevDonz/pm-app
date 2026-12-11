@@ -25,6 +25,7 @@ import (
 	"pmapp/internal/jobs"
 	"pmapp/internal/mail"
 	"pmapp/internal/server"
+	"pmapp/internal/storage"
 	"pmapp/internal/testutil"
 	"pmapp/internal/workflow"
 )
@@ -490,4 +491,24 @@ func TestExpiryUsesDoneResolvedUnderLock(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 	assert.Equal(t, newer, e.itemStatus(d2.ID))
+}
+
+func TestDefaultJobsRegisterSweep(t *testing.T) {
+	e := newEnv(t)
+	find := func(js []jobs.Job) *jobs.Job {
+		for i := range js {
+			if js[i].Name == "attachment-sweep" {
+				return &js[i]
+			}
+		}
+		return nil
+	}
+	assert.Nil(t, find(jobs.DefaultJobs(jobs.Deps{Pool: e.pool, Workflow: e.wf})), "no store: no sweep")
+	ds, err := storage.NewDiskStore(t.TempDir())
+	require.NoError(t, err)
+	j := find(jobs.DefaultJobs(jobs.Deps{Pool: e.pool, Workflow: e.wf, Store: ds}))
+	require.NotNil(t, j)
+	assert.Equal(t, int64(0x706d_0005), j.LockID)
+	assert.Equal(t, 6*time.Hour, j.Interval)
+	require.NoError(t, j.Run(context.Background()), "an empty store sweeps cleanly")
 }
