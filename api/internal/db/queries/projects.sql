@@ -40,8 +40,8 @@ SELECT id, key, name, emoji, is_private, created_at FROM projects WHERE id = $1;
 -- name: ListViewableProjects :many
 SELECT p.id, p.key, p.name, p.emoji, p.is_private, p.created_at
 FROM projects p
+JOIN pm_visible_project_ids($1) v ON v.project_id = p.id
 WHERE p.archived_at IS NULL
-  AND pm_can_view_project(p.id, $1)
 ORDER BY p.name, p.id;
 
 -- name: UpdateProject :one

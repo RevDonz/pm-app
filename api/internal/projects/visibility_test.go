@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"pmapp/internal/db/dbq"
+	"pmapp/internal/testutil"
 )
 
 type visFixture struct {
@@ -164,4 +165,90 @@ func TestPmCanViewProjectFunction(t *testing.T) {
 	assert.False(t, check(uuid.Must(uuid.NewV7()), f.m))
 	assert.True(t, check(f.pub, f.n))
 	assert.True(t, check(f.prv, f.dm)) // no deactivation check inside the function
+}
+
+func TestVisibleProjectIDsEqualsCanView(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := testutil.NewVisFixture(t, pool)
+	ctx := context.Background()
+	for _, u := range f.Users() {
+		rows, err := pool.Query(ctx, `SELECT project_id FROM pm_visible_project_ids($1)`, u)
+		require.NoError(t, err)
+		visible := map[uuid.UUID]bool{}
+		for rows.Next() {
+			var id uuid.UUID
+			require.NoError(t, rows.Scan(&id))
+			visible[id] = true
+		}
+		require.NoError(t, rows.Err())
+		for _, p := range f.Projects() {
+			var can bool
+			require.NoError(t, pool.QueryRow(ctx, `SELECT pm_can_view_project($1,$2)`, p, u).Scan(&can))
+			assert.Equal(t, can, visible[p], "set vs scalar, project %s user %s", p, u)
+			assert.Equal(t, f.Expect(u, p), visible[p], "set vs fixture, project %s user %s", p, u)
+		}
+	}
+}
+
+// seedFixtureNotifications writes one item per fixture project and one notification
+// per (user, project), returning the fixture and project key by project id.
+func seedFixtureNotifications(t *testing.T) (testutil.VisFixture, *dbq.Queries, map[uuid.UUID]string) {
+	pool := testutil.NewTestDB(t)
+	f := testutil.NewVisFixture(t, pool)
+	ctx := context.Background()
+	exec := func(sql string, args ...any) {
+		_, err := pool.Exec(ctx, sql, args...)
+		require.NoError(t, err)
+	}
+	keys := map[uuid.UUID]string{f.Public: "VPUB", f.Private: "VPRV", f.Flipped: "VFLP"}
+	for i, p := range f.Projects() {
+		st, it := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+		exec(`INSERT INTO statuses (id, project_id, name, category, position, color) VALUES ($1,$2,'To Do','unstarted',1,'#000')`, st, p)
+		exec(`INSERT INTO work_items (id, project_id, number, type, title, status_id, sort_key, created_by) VALUES ($1,$2,$3,'task','t',$4,'a',$5)`, it, p, i+1, st, f.AdminMember)
+		for _, u := range f.Users() {
+			exec(`INSERT INTO notifications (id, user_id, item_id, kind) VALUES ($1,$2,$3,'comment')`, uuid.Must(uuid.NewV7()), u, it)
+		}
+	}
+	return f, dbq.New(pool), keys
+}
+
+func TestNotificationsFollowVisibilityFixture(t *testing.T) {
+	f, q, keys := seedFixtureNotifications(t)
+	ctx := context.Background()
+	for _, u := range f.Users() {
+		rows, err := q.ListNotifications(ctx, dbq.ListNotificationsParams{UserID: u, MaxRows: 50})
+		require.NoError(t, err)
+		got := map[string]bool{}
+		for _, r := range rows {
+			got[r.ProjectKey] = true
+		}
+		want := 0
+		for _, p := range f.Projects() {
+			assert.Equal(t, f.Expect(u, p), got[keys[p]], "project %s user %s", keys[p], u)
+			if f.Expect(u, p) {
+				want++
+			}
+		}
+		assert.Len(t, rows, want)
+		cnt, err := q.CountUnreadNotifications(ctx, u)
+		require.NoError(t, err)
+		assert.EqualValues(t, want, cnt)
+	}
+}
+
+func TestListViewableProjectsFollowsFixture(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := testutil.NewVisFixture(t, pool)
+	q := dbq.New(pool)
+	for _, u := range f.Users() {
+		rows, err := q.ListViewableProjects(context.Background(), u)
+		require.NoError(t, err)
+		got := map[uuid.UUID]bool{}
+		for _, r := range rows {
+			got[r.ID] = true
+		}
+		for _, p := range f.Projects() {
+			assert.Equal(t, f.Expect(u, p), got[p], "project %s user %s", p, u)
+		}
+	}
 }

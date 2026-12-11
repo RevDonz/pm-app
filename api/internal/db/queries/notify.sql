@@ -20,10 +20,10 @@ SELECT n.id, n.item_id, w.number AS item_number, w.title AS item_title, p.key AS
 FROM notifications n
 JOIN work_items w ON w.id = n.item_id AND w.deleted_at IS NULL
 JOIN projects p ON p.id = w.project_id
+JOIN pm_visible_project_ids(sqlc.arg(user_id)) v ON v.project_id = p.id
 LEFT JOIN comments c ON c.id = CASE WHEN n.data->>'comment_id' ~ '^[0-9a-f-]{36}$' THEN (n.data->>'comment_id')::uuid END
                     AND c.deleted_at IS NULL
 WHERE n.user_id = sqlc.arg(user_id)
-  AND pm_can_view_project(p.id, n.user_id)
   AND (NOT sqlc.arg(unread_only)::boolean OR n.read_at IS NULL)
   AND (sqlc.narg(before)::timestamptz IS NULL OR n.created_at < sqlc.narg(before)::timestamptz)
   AND (sqlc.narg(cursor_at)::timestamptz IS NULL
@@ -35,8 +35,8 @@ LIMIT sqlc.arg(max_rows);
 SELECT count(*) FROM notifications n
 JOIN work_items w ON w.id = n.item_id AND w.deleted_at IS NULL
 JOIN projects p ON p.id = w.project_id
-WHERE n.user_id = $1 AND n.read_at IS NULL
-  AND pm_can_view_project(p.id, n.user_id);
+JOIN pm_visible_project_ids($1) v ON v.project_id = p.id
+WHERE n.user_id = $1 AND n.read_at IS NULL;
 
 -- name: MarkNotificationsRead :exec
 UPDATE notifications SET read_at = now()
