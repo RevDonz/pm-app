@@ -60,8 +60,8 @@ const SETTLE_MS = 400;
 
 /**
  * Marks the project's progress (and, unless the burst held only module
- * events, every burndown) stale when applied events may change them, once
- * per burst (a bulk carry-over sends many events).
+ * events, the burndown of every cycle of the project) stale when applied
+ * events may change them, once per burst (a bulk carry-over sends many events).
  */
 export function useCycleInvalidation(sync: ProjectSync, projectId: string) {
   const qc = useQueryClient();
@@ -76,7 +76,11 @@ export function useCycleInvalidation(sync: ProjectSync, projectId: string) {
       timer = setTimeout(() => {
         timer = null;
         void qc.invalidateQueries({ queryKey: progressKey(projectId) });
-        if (burndowns) void qc.invalidateQueries({ queryKey: ["burndown"] });
+        if (burndowns) {
+          // Only this project's cycles: another project's open burndown is not touched by these events.
+          const mine = sync.getState().cycles;
+          void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === "burndown" && mine.has(String(q.queryKey[1])) });
+        }
         burndowns = false;
       }, SETTLE_MS);
     });
