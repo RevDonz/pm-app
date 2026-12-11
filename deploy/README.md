@@ -80,6 +80,51 @@ API memakai header `X-Forwarded-For` untuk rate limit per IP (login 10/menit, en
 
 Container `api` dan `web` berjalan dengan `no-new-privileges` dan `cap_drop: ALL`; api memakai user non-root (uid 65532) dan direktori `/data/uploads` sudah dimiliki user itu.
 
+## Di belakang reverse proxy (nginx host)
+
+Pakai varian ini bila port 80/443 di server sudah dipegang reverse proxy lain (mis. nginx host dengan sertifikat certbot, di belakang Cloudflare). Caddy tidak lagi mengurus TLS: ia hanya melayani HTTP biasa di port loopback, dan nginx yang menerima https.
+
+- `compose.behind-proxy.yml` (dipakai **bersama** `compose.prod.yml`): Caddy hanya membuka `127.0.0.1:${PROXY_PORT:-8787}` (port 80/443 bawaan dihapus), memakai `deploy/Caddyfile.behind-proxy`, dan `TRUSTED_PROXIES` api menjadi `172.30.80.10/32,172.30.80.1/32` (Caddy + gateway jaringan `frontend`).
+- `deploy/Caddyfile.behind-proxy`: sama dengan `deploy/Caddyfile` (filter log, header, rute), tetapi `http://{$DOMAIN}` tanpa sertifikat, dan `trusted_proxies` = gateway `172.30.80.1`. Ubah keduanya bersamaan bila subnet diganti.
+- `deploy/nginx-behind-proxy.conf.example`: contoh vhost nginx untuk domain yang lewat Cloudflare.
+
+Rantai IP klien (rate limit per IP harus melihat IP asli, dan tidak boleh bisa dipalsukan):
+
+1. Cloudflare mengirim IP pengunjung di `CF-Connecting-IP`. nginx (`real_ip_header` + `set_real_ip_from` rentang IP Cloudflare) hanya memakai header itu bila koneksi datang dari Cloudflare; klien yang langsung ke IP server tetap tercatat dengan IP-nya sendiri.
+2. nginx **menimpa** `X-Forwarded-For` dengan `$remote_addr` (bukan `$proxy_add_x_forwarded_for`), jadi header palsu dari klien terbuang.
+3. nginx masuk ke Caddy lewat port loopback yang dipublikasikan Docker, sehingga Caddy melihat gateway `172.30.80.1` sebagai peer. Hanya dari peer itu Caddy mempertahankan `X-Forwarded-For` (lalu menambahkan gateway di belakangnya).
+4. API mempercayai Caddy dan gateway, membaca header dari kanan, dan mendapat IP yang ditulis nginx.
+
+Konsekuensinya: proses apa pun **di server itu sendiri** yang bisa membuka `127.0.0.1:8787` (atau IP container secara langsung) dapat memalsukan `X-Forwarded-For`. Varian ini cocok bila pengguna shell di server dipercaya.
+
+`.env` sama seperti biasa, ditambah `PROXY_PORT=8787` (opsional; `HTTP_PORT`/`HTTPS_PORT` tidak dipakai). **Semua perintah `docker compose` di dokumen ini harus memakai kedua file**; tanpa `-f compose.behind-proxy.yml`, perintah `up` mengembalikan Caddy ke port 80/443 dan bentrok dengan nginx. (`deploy/backup.sh` aman karena hanya `exec` ke db.)
+
+```bash
+DC="docker compose -f compose.prod.yml -f compose.behind-proxy.yml --env-file .env"
+$DC up -d --build
+$DC ps
+# Cek lokal sebelum nginx dipasang (Host harus sama dengan DOMAIN)
+curl -sS -H 'Host: pm.example.co.id' http://127.0.0.1:8787/api/healthz
+```
+
+Memasang vhost nginx (sebagai root):
+
+```bash
+# 1. Sertifikat dulu (atau pakai Cloudflare Origin CA dan sesuaikan path-nya)
+certbot certonly --nginx -d pm.example.co.id
+# 2. Salin contoh, ganti domain dan port (8787 = PROXY_PORT)
+sed -e 's/pm\.example\.co\.id/DOMAIN_KAMU/g' deploy/nginx-behind-proxy.conf.example \
+  > /etc/nginx/sites-available/DOMAIN_KAMU
+ln -s /etc/nginx/sites-available/DOMAIN_KAMU /etc/nginx/sites-enabled/
+# 3. Pastikan `map $http_upgrade $connection_upgrade` sudah ada tepat satu kali
+grep -rn 'map $http_upgrade' /etc/nginx/
+nginx -t && systemctl reload nginx
+# 4. Dari luar server
+deploy/smoke.sh https://DOMAIN_KAMU
+```
+
+Vhost contoh mematikan `access_log` dan menurunkan `error_log` ke `crit`, karena log error nginx level `error` memuat baris request (URL bertoken). Rentang IP Cloudflare di contoh diambil dari <https://www.cloudflare.com/ips-v4> dan `/ips-v6`; periksa lagi sesekali.
+
 ## Update (restart bergulir)
 
 ```bash

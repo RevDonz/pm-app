@@ -1,0 +1,97 @@
+# Host nginx vhost for pm-app behind Cloudflare (proxied DNS record), with the
+# stack started as:
+#   docker compose -f compose.prod.yml -f compose.behind-proxy.yml --env-file .env up -d --build
+# Replace pm.example.co.id with DOMAIN and 8787 with PROXY_PORT, then install as
+# /etc/nginx/sites-available/<domain> + symlink in sites-enabled. See deploy/README.md.
+#
+# Requires `map $http_upgrade $connection_upgrade { default upgrade; '' close; }`
+# in the http context. Many setups already define it in another vhost: check with
+#   grep -rn 'map $http_upgrade' /etc/nginx/
+# and only add it (once, outside this server block) if it is missing.
+#
+# Client IP chain: Cloudflare -> nginx (real_ip from CF-Connecting-IP, only when the
+# peer is a Cloudflare address) -> X-Forwarded-For OVERWRITTEN with that IP -> Caddy
+# (trusts only the docker gateway) -> api (trusts caddy + gateway). Never use
+# $proxy_add_x_forwarded_for here: a client that connects to the origin IP directly
+# could then put any IP into the header and dodge the per-IP rate limits.
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name pm.example.co.id;
+
+    access_log off;
+    error_log /var/log/nginx/error.log crit;
+
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name pm.example.co.id;
+
+    # Filled by certbot (e.g. `certbot certonly --nginx -d pm.example.co.id`).
+    # A Cloudflare Origin CA certificate also works with SSL mode "Full (strict)".
+    ssl_certificate /etc/letsencrypt/live/pm.example.co.id/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/pm.example.co.id/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+    # URLs carry secret tokens (/r/{token}, /invite/{token}, /reset-password/{token}):
+    # no access log, and the error log only at `crit` because entries at `error`
+    # level (e.g. "upstream timed out") embed the request line.
+    access_log off;
+    error_log /var/log/nginx/error.log crit;
+
+    server_tokens off;
+
+    # Trello import uploads are up to 20 MB.
+    client_max_body_size 25m;
+
+    # Real client IP from Cloudflare. Source: https://www.cloudflare.com/ips-v4
+    # and https://www.cloudflare.com/ips-v6 (fetched 2026-12-11; re-check periodically).
+    set_real_ip_from 173.245.48.0/20;
+    set_real_ip_from 103.21.244.0/22;
+    set_real_ip_from 103.22.200.0/22;
+    set_real_ip_from 103.31.4.0/22;
+    set_real_ip_from 141.101.64.0/18;
+    set_real_ip_from 108.162.192.0/18;
+    set_real_ip_from 190.93.240.0/20;
+    set_real_ip_from 188.114.96.0/20;
+    set_real_ip_from 197.234.240.0/22;
+    set_real_ip_from 198.41.128.0/17;
+    set_real_ip_from 162.158.0.0/15;
+    set_real_ip_from 104.16.0.0/13;
+    set_real_ip_from 104.24.0.0/14;
+    set_real_ip_from 172.64.0.0/13;
+    set_real_ip_from 131.0.72.0/22;
+    set_real_ip_from 2400:cb00::/32;
+    set_real_ip_from 2606:4700::/32;
+    set_real_ip_from 2803:f800::/32;
+    set_real_ip_from 2405:b500::/32;
+    set_real_ip_from 2405:8100::/32;
+    set_real_ip_from 2a06:98c0::/29;
+    set_real_ip_from 2c0f:f248::/32;
+    real_ip_header CF-Connecting-IP;
+
+    # Set here (server level) so every location inherits them; a location that
+    # adds its own proxy_set_header would lose all of these.
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;   # overwrite, never append
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+
+    location / {
+        proxy_pass http://127.0.0.1:8787;
+    }
+
+    # Realtime WebSocket: long-lived connection.
+    location = /ws {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+}
