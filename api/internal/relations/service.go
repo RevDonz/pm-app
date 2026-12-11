@@ -69,6 +69,10 @@ func errCycle() *httpx.Error {
 	return &httpx.Error{Status: http.StatusConflict, Code: "relation_cycle", Message: "Dua task tidak bisa saling memblokir."}
 }
 
+func errMutualDuplicate() *httpx.Error {
+	return &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "invalid_relation", Message: "Dua task tidak bisa saling menjadi duplikat."}
+}
+
 // CreateInput is one new relation. Kind is a request kind (blocked_by
 // allowed); Source is the item the relation is added on, Target the other.
 type CreateInput struct {
@@ -153,7 +157,7 @@ func Create(ctx context.Context, tx pgx.Tx, in CreateInput) (DTO, error) {
 			if found, err := q.RelationExists(ctx, dbq.RelationExistsParams{FromItemID: to, ToItemID: from, Kind: kind}); err != nil {
 				return DTO{}, err
 			} else if found {
-				return DTO{}, &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "invalid_relation", Message: "Dua task tidak bisa saling menjadi duplikat."}
+				return DTO{}, errMutualDuplicate()
 			}
 		}
 		if kind == KindBlocks {
