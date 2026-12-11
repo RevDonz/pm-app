@@ -8,8 +8,8 @@ import { toastQueue } from "@/lib/toasts";
 import { useUser } from "@/lib/user-context";
 import { Dialog } from "@/components/ui/Dialog";
 import { TooltipProvider } from "@/components/ui/Tooltip";
-import { ReconnectBanner } from "./ReconnectBanner";
 import { Sidebar } from "./Sidebar";
+import { SystemBar } from "./SystemBar";
 import { Toasts } from "./Toasts";
 
 export function AppShell({ children }: { children: ReactNode }) {
@@ -41,7 +41,6 @@ export function AppShell({ children }: { children: ReactNode }) {
         </aside>
 
         <div className="flex min-w-0 flex-1 flex-col">
-          <ReconnectBanner show={socket === "reconnecting" || socket === "failing" || socket === "offline"} />
           <header className="flex items-center gap-2 border-b border-border bg-surface px-2 py-1 md:hidden">
             <button
               type="button"
@@ -53,9 +52,14 @@ export function AppShell({ children }: { children: ReactNode }) {
             </button>
             <span className="text-lg font-bold">pm-app</span>
           </header>
-          <main className="min-w-0 flex-1 p-4 md:p-6">{children}</main>
+          {/*
+            The system bar is outside the page flow. Desktop: its 24 px strip lives in main's md:p-6 top
+            padding, so nothing moves. Phone: it covers the bottom of the screen, so the page can scroll clear of it.
+          */}
+          <main className="min-w-0 flex-1 p-4 max-md:pb-[calc(1rem+var(--sysbar-h,0px))] md:p-6">{children}</main>
         </div>
 
+        <SystemBar />
         <Toasts />
 
         <Dialog open={drawer} onOpenChange={setDrawer} title="Menu" variant="drawer" hideTitle className="md:hidden">

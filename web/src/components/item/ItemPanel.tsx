@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, apiFetch } from "@/lib/api";
+import { retryNow } from "@/lib/sync/socket";
+import { RECOVERED_TEXT, SYS_TEXT } from "@/lib/sysbar";
 import { commentsOf } from "@/lib/comments";
 import { deleteItem } from "@/lib/deleteItem";
 import { presenceText } from "@/lib/itemFields";
@@ -12,6 +14,7 @@ import { useUser } from "@/lib/user-context";
 import { Button } from "@/components/ui/Button";
 import { Chip } from "@/components/ui/Chip";
 import { Dialog } from "@/components/ui/Dialog";
+import { useRecovered, useSysMessage } from "@/components/shell/SystemBar";
 import { Activity } from "./Activity";
 import { BugFields } from "./BugFields";
 import { Comments } from "./Comments";
@@ -118,6 +121,7 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey }: ItemPanelPro
           if ((e.target as HTMLElement | null)?.closest?.("[data-esc-scope]")) e.preventDefault();
         }}
       >
+        <SysAnnouncer />
         {item ? (
           <PanelBody key={item.id} item={item} project={project} onDirtyChange={setKindDirty} onDelete={() => setDeleting({ item, busy: false, error: null })} />
         ) : deleting?.busy ? (
@@ -172,6 +176,20 @@ function discardTitle(k: { description: boolean; comment: boolean }): string {
 function discardText(k: { description: boolean; comment: boolean }): string {
   if (k.description && k.comment) return "Deskripsi yang belum disimpan dan komentar yang belum dikirim akan hilang.";
   return k.comment ? "Komentar yang belum dikirim akan hilang." : "Deskripsi yang belum disimpan akan hilang.";
+}
+
+/**
+ * The open sheet hides the rest of the app from screen readers, system bar
+ * included: repeat its notice (and "Tersambung kembali.") in here.
+ */
+function SysAnnouncer() {
+  const msg = useSysMessage();
+  const recovered = useRecovered(msg);
+  return (
+    <p role="status" className="sr-only">
+      {msg ? SYS_TEXT[msg] : recovered ? RECOVERED_TEXT : ""}
+    </p>
+  );
 }
 
 /** Fetches GET /api/items/{id} and seeds comments and activity, again after every resync. */
@@ -257,9 +275,14 @@ function PanelBody({
   const onDescriptionDirty = useCallback((d: boolean) => onDirtyChange("description", d), [onDirtyChange]);
   const onCommentDirty = useCallback((d: boolean) => onDirtyChange("comment", d), [onDirtyChange]);
   const ctx = useMemo(() => ({ members, statuses, labels }), [members, statuses, labels]);
+  const sysMessage = useSysMessage();
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4 pr-14 md:p-6 md:pr-14" aria-busy={resyncing || undefined}>
+    // Phone: the system bar covers the bottom of this full-screen sheet; keep the last rows scrollable past it.
+    <div
+      className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4 pr-14 max-md:pb-[calc(1rem+var(--sysbar-h,0px))] md:p-6 md:pr-14"
+      aria-busy={resyncing || undefined}
+    >
       <header className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2 text-sm text-muted">
           <h2 tabIndex={-1} data-panel-heading className="font-semibold outline-none">
@@ -280,6 +303,15 @@ function PanelBody({
           <p role="status" className="text-xs font-semibold text-muted">
             Menyinkronkan…
           </p>
+        )}
+        {sysMessage === "failing" && (
+          // The bar's buttons are outside the panel's focus trap: offer the retry in here too.
+          <div className="flex flex-wrap items-center gap-2 rounded-control bg-warning-bg px-3 py-2 text-sm text-warning-fg">
+            <span className="min-w-0 flex-1 font-medium">{SYS_TEXT.failing}</span>
+            <Button variant="secondary" onClick={retryNow}>
+              Coba lagi
+            </Button>
+          </div>
         )}
       </header>
 
