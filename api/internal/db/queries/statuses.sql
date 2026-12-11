@@ -52,3 +52,16 @@ LEFT JOIN work_items w ON w.status_id = s.id
 WHERE s.project_id = $1
 GROUP BY s.id, s.position
 ORDER BY s.position, s.id;
+
+-- name: StatusHasPendingConfirmation :one
+-- Whether a live item (board, archived or intake) of the status has a pending
+-- requester round. Plain read: the caller holds the project lock, which every
+-- writer of confirmations takes first.
+SELECT EXISTS (
+    SELECT 1 FROM confirmations c
+    JOIN work_items w ON w.id = c.item_id
+    WHERE w.status_id = $1 AND w.deleted_at IS NULL AND c.status = 'pending'
+)::boolean;
+
+-- name: DeleteStatus :execrows
+DELETE FROM statuses WHERE id = $1;

@@ -176,6 +176,32 @@ func (q *Queries) InsertRequesterLink(ctx context.Context, arg InsertRequesterLi
 	return err
 }
 
+const listDeletedItemIDsInStatus = `-- name: ListDeletedItemIDsInStatus :many
+SELECT id FROM work_items WHERE status_id = $1 AND deleted_at IS NOT NULL
+`
+
+// The soft-deleted rows of the status. Read after ListItemsInStatusForUpdate
+// locked them, so deleted_at cannot change in between.
+func (q *Queries) ListDeletedItemIDsInStatus(ctx context.Context, statusID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listDeletedItemIDsInStatus, statusID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDueConfirmations = `-- name: ListDueConfirmations :many
 SELECT c.id, c.item_id
 FROM confirmations c
@@ -211,6 +237,97 @@ func (q *Queries) ListDueConfirmations(ctx context.Context, arg ListDueConfirmat
 	for rows.Next() {
 		var i ListDueConfirmationsRow
 		if err := rows.Scan(&i.ID, &i.ItemID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listItemsInStatusForUpdate = `-- name: ListItemsInStatusForUpdate :many
+SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
+       status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
+       archived_at, unarchived_at, intake_state, intake_snoozed_until
+FROM work_items
+WHERE status_id = $1
+ORDER BY id
+FOR UPDATE
+`
+
+type ListItemsInStatusForUpdateRow struct {
+	ID                 uuid.UUID          `json:"id"`
+	ProjectID          uuid.UUID          `json:"project_id"`
+	Number             int32              `json:"number"`
+	Type               string             `json:"type"`
+	Title              string             `json:"title"`
+	HasDescription     bool               `json:"has_description"`
+	DescriptionRev     int32              `json:"description_rev"`
+	StatusID           uuid.UUID          `json:"status_id"`
+	Priority           string             `json:"priority"`
+	SortKey            string             `json:"sort_key"`
+	DueDate            pgtype.Date        `json:"due_date"`
+	CreatedBy          uuid.UUID          `json:"created_by"`
+	RequesterName      *string            `json:"requester_name"`
+	RequesterEmail     *string            `json:"requester_email"`
+	CompletionNote     *string            `json:"completion_note"`
+	BugSeverity        *string            `json:"bug_severity"`
+	BugAppVersion      *string            `json:"bug_app_version"`
+	BugEnvironment     *string            `json:"bug_environment"`
+	BugSteps           *string            `json:"bug_steps"`
+	Version            int64              `json:"version"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	ArchivedAt         pgtype.Timestamptz `json:"archived_at"`
+	UnarchivedAt       pgtype.Timestamptz `json:"unarchived_at"`
+	IntakeState        *string            `json:"intake_state"`
+	IntakeSnoozedUntil pgtype.Date        `json:"intake_snoozed_until"`
+}
+
+// workflow.ReassignStatus: every work_items row of the status, soft-deleted,
+// archived and intake ones included (the FK work_items.status_id), locked in
+// id order (lock order: project, status, then items by id). Lean columns of
+// items.Row.
+func (q *Queries) ListItemsInStatusForUpdate(ctx context.Context, statusID uuid.UUID) ([]ListItemsInStatusForUpdateRow, error) {
+	rows, err := q.db.Query(ctx, listItemsInStatusForUpdate, statusID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListItemsInStatusForUpdateRow
+	for rows.Next() {
+		var i ListItemsInStatusForUpdateRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Number,
+			&i.Type,
+			&i.Title,
+			&i.HasDescription,
+			&i.DescriptionRev,
+			&i.StatusID,
+			&i.Priority,
+			&i.SortKey,
+			&i.DueDate,
+			&i.CreatedBy,
+			&i.RequesterName,
+			&i.RequesterEmail,
+			&i.CompletionNote,
+			&i.BugSeverity,
+			&i.BugAppVersion,
+			&i.BugEnvironment,
+			&i.BugSteps,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ArchivedAt,
+			&i.UnarchivedAt,
+			&i.IntakeState,
+			&i.IntakeSnoozedUntil,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -279,7 +396,7 @@ UPDATE work_items SET
     version = version + 1,
     updated_at = now()
 WHERE id = $5
-RETURNING version
+RETURNING version, updated_at
 `
 
 type MoveItemStatusParams struct {
@@ -290,9 +407,15 @@ type MoveItemStatusParams struct {
 	ID             uuid.UUID `json:"id"`
 }
 
-// The only statement that changes work_items.status_id (workflow.Move).
-// completion_note is replaced only when set_note is true.
-func (q *Queries) MoveItemStatus(ctx context.Context, arg MoveItemStatusParams) (int64, error) {
+type MoveItemStatusRow struct {
+	Version   int64              `json:"version"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+// The only statement that changes work_items.status_id (workflow.Move and
+// workflow.ReassignStatus). completion_note is replaced only when set_note
+// is true.
+func (q *Queries) MoveItemStatus(ctx context.Context, arg MoveItemStatusParams) (MoveItemStatusRow, error) {
 	row := q.db.QueryRow(ctx, moveItemStatus,
 		arg.StatusID,
 		arg.SortKey,
@@ -300,9 +423,9 @@ func (q *Queries) MoveItemStatus(ctx context.Context, arg MoveItemStatusParams) 
 		arg.CompletionNote,
 		arg.ID,
 	)
-	var version int64
-	err := row.Scan(&version)
-	return version, err
+	var i MoveItemStatusRow
+	err := row.Scan(&i.Version, &i.UpdatedAt)
+	return i, err
 }
 
 const nextConfirmationRound = `-- name: NextConfirmationRound :one

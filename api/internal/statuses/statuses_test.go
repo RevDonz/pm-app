@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -496,4 +497,300 @@ func TestStatusEndpointsAdminOnly(t *testing.T) {
 	// The owner admin of the private project may change it.
 	rec = e.do("PATCH", "/api/statuses/"+privStatus.String(), `{"name":"Antrian"}`, bc)
 	assert.Equal(t, 200, rec.Code, rec.Body.String())
+}
+
+// del sends DELETE /api/statuses/{id}, with ?move_to= when moveTo is set.
+func (e *env) del(id uuid.UUID, moveTo string) *httptest.ResponseRecorder {
+	path := "/api/statuses/" + id.String()
+	if moveTo != "" {
+		path += "?move_to=" + moveTo
+	}
+	return e.do("DELETE", path, "", e.c)
+}
+
+func (e *env) count(q string, args ...any) int {
+	e.t.Helper()
+	var n int
+	require.NoError(e.t, e.pool.QueryRow(context.Background(), q, args...).Scan(&n))
+	return n
+}
+
+func (e *env) version(id uuid.UUID) int64 {
+	e.t.Helper()
+	var v int64
+	require.NoError(e.t, e.pool.QueryRow(context.Background(), `SELECT version FROM work_items WHERE id=$1`, id).Scan(&v))
+	return v
+}
+
+func TestDeleteStatusReassignsEveryState(t *testing.T) {
+	e := newEnv(t)
+	review, prog := e.byName("In Review"), e.byName("In Progress")
+	memberID := e.user("m@x.test", "Member", "member")
+	rec := e.do("POST", "/api/projects/"+e.pid.String()+"/members", `{"user_id":"`+memberID.String()+`"}`, e.c)
+	require.Less(t, rec.Code, 300, rec.Body.String())
+
+	board := e.item("Papan", review.ID)
+	arch := e.item("Arsip", review.ID)
+	e.exec(`UPDATE work_items SET archived_at = now() WHERE id=$1`, arch)
+	intake := e.item("Masuk", review.ID)
+	e.exec(`UPDATE work_items SET intake_state = 'pending' WHERE id=$1`, intake)
+	del := e.item("Hapus", review.ID)
+	e.exec(`UPDATE work_items SET deleted_at = now() WHERE id=$1`, del)
+	all := []uuid.UUID{board, arch, intake, del}
+	live := []uuid.UUID{board, arch, intake}
+	// A follower other than the actor: a real move would notify them.
+	for _, id := range all {
+		e.exec(`INSERT INTO work_item_followers (item_id, user_id) VALUES ($1, $2)`, id, memberID)
+	}
+	versions := map[uuid.UUID]int64{}
+	for _, id := range all {
+		versions[id] = e.version(id)
+	}
+	evs, err := events.LoadSince(context.Background(), e.pool, e.pid, 0, 100000)
+	require.NoError(t, err)
+	since := evs[len(evs)-1].Seq
+	var adminID uuid.UUID
+	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT id FROM users WHERE email='a@x.test'`).Scan(&adminID))
+
+	rec = e.del(review.ID, prog.ID.String())
+	require.Equal(t, 204, rec.Code, rec.Body.String())
+
+	for _, id := range all {
+		var st uuid.UUID
+		require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT status_id FROM work_items WHERE id=$1`, id).Scan(&st))
+		assert.Equal(t, prog.ID, st, "every row, the soft-deleted one included")
+		assert.Equal(t, versions[id]+1, e.version(id), "one version bump each")
+	}
+	var state string
+	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT intake_state FROM work_items WHERE id=$1`, intake).Scan(&state))
+	assert.Equal(t, "pending", state, "a reassign never changes intake_state")
+
+	assert.Equal(t, 4, e.count(`SELECT count(*) FROM item_status_history
+		WHERE item_id = ANY($1) AND source='reassign' AND from_status_id=$2 AND to_status_id=$3
+		  AND to_status_name='In Progress' AND to_category='started' AND actor_user_id=$4`, all, review.ID, prog.ID, adminID))
+	assert.Equal(t, 3, e.count(`SELECT count(*) FROM activities
+		WHERE item_id = ANY($1) AND kind='status_changed' AND data->>'reason'='status_deleted'
+		  AND data->'from'->>'name'='In Review' AND data->'to'->>'name'='In Progress' AND actor_label='Admin'`, live))
+	assert.Zero(t, e.count(`SELECT count(*) FROM activities WHERE item_id=$1 AND kind='status_changed'`, del))
+	assert.Zero(t, e.count(`SELECT count(*) FROM notifications`), "no notifications")
+	assert.Zero(t, e.count(`SELECT count(*) FROM email_outbox`), "no email")
+
+	evs, err = events.LoadSince(context.Background(), e.pool, e.pid, since, 100000)
+	require.NoError(t, err)
+	var itemEvs []string
+	for _, ev := range evs {
+		switch ev.Type {
+		case events.ActivityCreated:
+		default:
+			itemEvs = append(itemEvs, ev.Type+" "+ev.EntityID.String())
+		}
+	}
+	assert.Equal(t, []string{
+		events.ItemUpdated + " " + board.String(),
+		events.IntakeUpdated + " " + intake.String(),
+		events.StatusUpdated + " " + review.ID.String(),
+	}, itemEvs, "nothing for the archived and the deleted item; status.updated last")
+	assert.Equal(t, events.StatusUpdated, evs[len(evs)-1].Type)
+	for _, ev := range evs {
+		if ev.Type == events.ItemUpdated || ev.Type == events.IntakeUpdated {
+			var d struct {
+				StatusID uuid.UUID `json:"status_id"`
+				Version  int64     `json:"version"`
+			}
+			require.NoError(t, json.Unmarshal(ev.Payload, &d))
+			assert.Equal(t, prog.ID, d.StatusID)
+			assert.Equal(t, ev.Version, d.Version)
+			assert.Equal(t, e.version(ev.EntityID), d.Version)
+		}
+	}
+	got := e.list()
+	assert.Equal(t, []string{"Backlog", "To Do", "In Progress", "Menunggu Konfirmasi", "Done", "Dibatalkan"}, names(got))
+	assertPositions(t, got)
+	sev := e.statusEvents()
+	require.Len(t, sev, 1)
+	assert.Equal(t, got, sev[0])
+
+	// Ruling F22b: the reassigned request still accepts with one bump.
+	v := e.version(intake)
+	rec = e.doCM("POST", "/api/items/"+intake.String()+"/intake/accept", `{"status_id":"`+prog.ID.String()+`"}`, e.c, uuid.NewString())
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, v+1, e.version(intake))
+}
+
+func TestDeleteStatusTargetRules(t *testing.T) {
+	e := newEnv(t)
+	done, prog, todo := e.byName("Done"), e.byName("In Progress"), e.byName("To Do")
+	closed := e.item("Selesai", todo.ID)
+	rec := e.doCM("POST", "/api/items/"+closed.String()+"/move", `{"status_id":"`+done.ID.String()+`"}`, e.c, uuid.NewString())
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	e.item("Antri", todo.ID)
+	// A second done status, so the required-category check passes first.
+	rec = e.create(`{"name":"Selesai Lama","category":"done","color":"#22c55e"}`)
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	msg := "Pilih status tujuan dengan kategori yang sama."
+	requireErr(t, e.del(done.ID, prog.ID.String()), 422, "invalid_move_target", msg)
+	requireErr(t, e.del(done.ID, done.ID.String()), 422, "invalid_move_target", msg)
+	requireErr(t, e.del(done.ID, ""), 422, "invalid_move_target", msg)
+	requireErr(t, e.del(done.ID, "bukan-uuid"), 422, "invalid_move_target", msg)
+	requireErr(t, e.del(done.ID, uuid.Must(uuid.NewV7()).String()), 422, "invalid_move_target", msg)
+	other := e.project(e.c, "OTH", false)
+	var foreignDone uuid.UUID
+	require.NoError(t, e.pool.QueryRow(context.Background(),
+		`SELECT id FROM statuses WHERE project_id=$1 AND category='done'`, other).Scan(&foreignDone))
+	requireErr(t, e.del(done.ID, foreignDone.String()), 422, "invalid_move_target", msg)
+	// Ruling F7: an open status never moves into awaiting_confirmation.
+	review := e.byName("In Review")
+	requireErr(t, e.del(review.ID, e.byName("Menunggu Konfirmasi").ID.String()), 422, "invalid_move_target", msg)
+	withOld := []string{"Backlog", "To Do", "In Progress", "In Review", "Menunggu Konfirmasi", "Done", "Selesai Lama", "Dibatalkan"}
+	assert.Equal(t, withOld, names(e.list()))
+	assert.Len(t, e.statusEvents(), 1, "only the create")
+	assert.Zero(t, e.count(`SELECT count(*) FROM item_status_history WHERE source='reassign'`))
+
+	// Two open categories are fine: review → unstarted.
+	e.item("Tinjau", review.ID)
+	require.Equal(t, 204, e.del(review.ID, todo.ID.String()).Code)
+	assert.Equal(t, 2, e.count(`SELECT count(*) FROM work_items WHERE status_id=$1`, todo.ID))
+
+	// An empty status needs no move_to.
+	rec = e.create(`{"name":"QA","category":"review","color":"#8b5cf6"}`)
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	rec = e.del(statusOf(t, rec).ID, "")
+	require.Equal(t, 204, rec.Code, rec.Body.String())
+	assert.Equal(t, []string{"Backlog", "To Do", "In Progress", "Menunggu Konfirmasi", "Done", "Selesai Lama", "Dibatalkan"}, names(e.list()))
+	assertPositions(t, e.list())
+
+	// Same category: Done → Selesai Lama.
+	require.Equal(t, 204, e.del(done.ID, e.byName("Selesai Lama").ID.String()).Code)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_items WHERE id=$1 AND status_id=$2`, closed, e.byName("Selesai Lama").ID))
+
+	requireErr(t, e.del(uuid.Must(uuid.NewV7()), ""), 404, "status_not_found", "")
+	requireErr(t, e.do("DELETE", "/api/statuses/bukan-uuid", "", e.c), 404, "status_not_found", "")
+}
+
+func TestDeleteAwaitingWithPendingConfirmation409(t *testing.T) {
+	e := newEnv(t)
+	awaiting := e.byName("Menunggu Konfirmasi")
+	rec := e.create(`{"name":"Tunggu Pemohon","category":"awaiting_confirmation","color":"#f59e0b"}`)
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	other := statusOf(t, rec)
+
+	b, _ := json.Marshal(map[string]any{"title": "Laporan", "requester_email": "sari@kantor.id"})
+	rec = e.doCM("POST", "/api/projects/"+e.pid.String()+"/items", string(b), e.c, uuid.NewString())
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	var it struct{ ID uuid.UUID }
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &it))
+	rec = e.doCM("POST", "/api/items/"+it.ID.String()+"/move", `{"status_id":"`+e.byName("Done").ID.String()+`"}`, e.c, uuid.NewString())
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	require.Equal(t, 1, e.count(`SELECT count(*) FROM work_items WHERE id=$1 AND status_id=$2`, it.ID, awaiting.ID))
+	require.Equal(t, 1, e.count(`SELECT count(*) FROM confirmations WHERE item_id=$1 AND status='pending'`, it.ID))
+	evs := len(e.statusEvents())
+
+	requireErr(t, e.del(awaiting.ID, other.ID.String()), 409, "status_has_pending_confirmation",
+		"Masih ada task yang menunggu konfirmasi pemohon di status ini.")
+	assert.Len(t, e.statusEvents(), evs)
+
+	// Without a pending round (an old image's leftover) the item moves to the
+	// other awaiting status, and no round is started or cancelled.
+	e.exec(`UPDATE confirmations SET status='expired', resolved_at=now() WHERE item_id=$1`, it.ID)
+	outbox := e.count(`SELECT count(*) FROM email_outbox`)
+	rec = e.del(awaiting.ID, other.ID.String())
+	require.Equal(t, 204, rec.Code, rec.Body.String())
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_items WHERE id=$1 AND status_id=$2`, it.ID, other.ID))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM confirmations WHERE item_id=$1`, it.ID))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM confirmations WHERE item_id=$1 AND status='expired'`, it.ID))
+	assert.Equal(t, outbox, e.count(`SELECT count(*) FROM email_outbox`))
+}
+
+func TestDeleteLastRequiredStatus409(t *testing.T) {
+	e := newEnv(t)
+	cancelled := e.byName("Dibatalkan")
+	msg := "Proyek harus punya minimal satu status Dibatalkan."
+	requireErr(t, e.del(cancelled.ID, ""), 409, "status_required", msg)
+	requireErr(t, e.del(cancelled.ID, e.byName("Done").ID.String()), 409, "status_required", msg)
+	assert.Equal(t, defaultNames, names(e.list()))
+	// Backlog and review are optional.
+	require.Equal(t, 204, e.del(e.byName("Backlog").ID, "").Code)
+	require.Equal(t, 204, e.del(e.byName("In Review").ID, "").Code)
+}
+
+func TestDeleteStatusAdminOnly(t *testing.T) {
+	e := newEnv(t)
+	memberID := e.user("m@x.test", "Member", "member")
+	rec := e.do("POST", "/api/projects/"+e.pid.String()+"/members", `{"user_id":"`+memberID.String()+`"}`, e.c)
+	require.Less(t, rec.Code, 300, rec.Body.String())
+	mc := e.login("m@x.test")
+	review := e.byName("In Review")
+	requireErr(t, e.do("DELETE", "/api/statuses/"+review.ID.String(), "", mc), 403, "forbidden", "")
+
+	e.user("b@x.test", "Admin B", "admin")
+	bc := e.login("b@x.test")
+	priv := e.project(bc, "PRV", true)
+	var privReview uuid.UUID
+	require.NoError(t, e.pool.QueryRow(context.Background(),
+		`SELECT id FROM statuses WHERE project_id=$1 AND category='review'`, priv).Scan(&privReview))
+	requireErr(t, e.del(privReview, ""), 404, "status_not_found", "")
+	requireErr(t, e.del(privReview, "bukan-uuid"), 404, "status_not_found", "")
+	assert.Equal(t, defaultNames, names(e.list()))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM statuses WHERE id=$1`, privReview))
+}
+
+// Two admins each remove one of the two done statuses at the same time:
+// they serialise on the project lock, so exactly one wins and the other sees
+// the project's last done status (Task 7 review).
+func TestConcurrentLastRequiredChangesOneWins(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		req  func(e *env, a, b projects.Status) [2]func() *httptest.ResponseRecorder
+		ok   int
+	}{
+		{"patch", func(e *env, a, b projects.Status) [2]func() *httptest.ResponseRecorder {
+			return [2]func() *httptest.ResponseRecorder{
+				func() *httptest.ResponseRecorder { return e.patch(a.ID, `{"category":"review"}`) },
+				func() *httptest.ResponseRecorder { return e.patch(b.ID, `{"category":"review"}`) },
+			}
+		}, 200},
+		{"delete", func(e *env, a, b projects.Status) [2]func() *httptest.ResponseRecorder {
+			return [2]func() *httptest.ResponseRecorder{
+				func() *httptest.ResponseRecorder { return e.del(a.ID, b.ID.String()) },
+				func() *httptest.ResponseRecorder { return e.del(b.ID, a.ID.String()) },
+			}
+		}, 204},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.t = t
+			rec := e.create(`{"name":"Selesai Lama","category":"done","color":"#22c55e"}`)
+			require.Equal(t, 201, rec.Code, rec.Body.String())
+			a, b := e.byName("Done"), statusOf(t, rec)
+
+			// Hold the project lock so both requests pass their reads and queue on it.
+			ctx := context.Background()
+			holder, err := e.pool.Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = holder.Rollback(ctx) }()
+			_, err = holder.Exec(ctx, `SELECT id FROM projects WHERE id=$1 FOR NO KEY UPDATE`, e.pid)
+			require.NoError(t, err)
+			out := make(chan *httptest.ResponseRecorder, 2)
+			for _, f := range tc.req(e, a, b) {
+				go func() { out <- f() }()
+			}
+			require.Eventually(t, func() bool {
+				return e.count(`SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`) >= 2
+			}, 10*time.Second, 20*time.Millisecond, "both requests must wait on the project lock")
+			require.NoError(t, holder.Commit(ctx))
+
+			var codes []int
+			for range 2 {
+				rec := <-out
+				codes = append(codes, rec.Code)
+				if rec.Code == 409 {
+					got := errOf(t, rec)
+					assert.Equal(t, "status_required", got.Code)
+					assert.Equal(t, "Proyek harus punya minimal satu status Selesai.", got.Message)
+				}
+			}
+			assert.ElementsMatch(t, []int{tc.ok, 409}, codes)
+			assert.Equal(t, 1, e.count(`SELECT count(*) FROM statuses WHERE project_id=$1 AND category='done'`, e.pid))
+		})
+	}
 }

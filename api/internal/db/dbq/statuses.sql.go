@@ -11,6 +11,18 @@ import (
 	"github.com/google/uuid"
 )
 
+const deleteStatus = `-- name: DeleteStatus :execrows
+DELETE FROM statuses WHERE id = $1
+`
+
+func (q *Queries) DeleteStatus(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteStatus, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getStatusProjectID = `-- name: GetStatusProjectID :one
 
 SELECT project_id FROM statuses WHERE id = $1
@@ -76,6 +88,24 @@ SELECT EXISTS (SELECT 1 FROM work_items WHERE status_id = $1)::boolean
 // FK work_items.status_id).
 func (q *Queries) StatusHasItems(ctx context.Context, statusID uuid.UUID) (bool, error) {
 	row := q.db.QueryRow(ctx, statusHasItems, statusID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const statusHasPendingConfirmation = `-- name: StatusHasPendingConfirmation :one
+SELECT EXISTS (
+    SELECT 1 FROM confirmations c
+    JOIN work_items w ON w.id = c.item_id
+    WHERE w.status_id = $1 AND w.deleted_at IS NULL AND c.status = 'pending'
+)::boolean
+`
+
+// Whether a live item (board, archived or intake) of the status has a pending
+// requester round. Plain read: the caller holds the project lock, which every
+// writer of confirmations takes first.
+func (q *Queries) StatusHasPendingConfirmation(ctx context.Context, statusID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, statusHasPendingConfirmation, statusID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

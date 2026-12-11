@@ -17,22 +17,25 @@ import (
 	"pmapp/internal/httpx"
 	"pmapp/internal/mutation"
 	"pmapp/internal/projects"
+	"pmapp/internal/workflow"
 )
 
 // Handlers serves the status endpoints.
 type Handlers struct {
 	pool     *pgxpool.Pool
 	sessions *auth.Sessions
+	wf       *workflow.Service
 	mut      *mutation.Runner
 }
 
-// NewHandlers returns the status handlers; d may be nil.
-func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, d *events.Dispatcher) *Handlers {
+// NewHandlers returns the status handlers; d may be nil. wf reassigns the
+// items of a deleted status.
+func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, wf *workflow.Service, d *events.Dispatcher) *Handlers {
 	var notify func()
 	if d != nil {
 		notify = d.Notify
 	}
-	return &Handlers{pool: pool, sessions: sessions, mut: mutation.NewRunner(pool, notify, "statuses")}
+	return &Handlers{pool: pool, sessions: sessions, wf: wf, mut: mutation.NewRunner(pool, notify, "statuses")}
 }
 
 // Mount registers the routes on r (the /api router). Changing statuses is
@@ -49,6 +52,7 @@ func (h *Handlers) Mount(r chi.Router) {
 			r.Post("/projects/{id}/statuses", h.create)
 			r.Put("/projects/{id}/statuses/order", h.reorder)
 			r.Patch("/statuses/{id}", h.patch)
+			r.Delete("/statuses/{id}", h.delete)
 		})
 	})
 }
@@ -75,7 +79,7 @@ type listResp struct {
 }
 
 func actorOf(r *http.Request, user auth.User) Actor {
-	return Actor{UserID: user.ID, ClientMutationID: r.Header.Get("X-Client-Mutation-Id")}
+	return Actor{UserID: user.ID, Label: user.Name, ClientMutationID: r.Header.Get("X-Client-Mutation-Id")}
 }
 
 // create serves POST /api/projects/{id}/statuses {name, category, color}.
@@ -138,6 +142,39 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, statusResp{Status: out})
+}
+
+// delete serves DELETE /api/statuses/{id}?move_to=<statusId> and answers
+// 204. The target is a query parameter, not a body (spec §5.1); an empty
+// status needs none. In one tx: the project lock, the status row lock, the
+// checks, workflow.ReassignStatus, the DELETE and status.updated (Delete).
+func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
+	user, _ := auth.UserFrom(r.Context())
+	sid, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteError(w, ErrNotFound())
+		return
+	}
+	raw := r.URL.Query().Get("move_to")
+	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+		// 404 before validation errors, so hidden statuses stay hidden.
+		st, e := LockForWrite(ctx, tx, user, sid)
+		if e != nil {
+			return e
+		}
+		moveTo := uuid.Nil
+		if raw != "" {
+			id, err := uuid.Parse(raw)
+			if err != nil || id == uuid.Nil {
+				return errInvalidMoveTarget()
+			}
+			moveTo = id
+		}
+		return Delete(ctx, tx, h.wf, st, moveTo, actorOf(r, user))
+	}) {
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // LockForWrite resolves the status's project with a plain read (project_id

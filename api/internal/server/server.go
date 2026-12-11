@@ -120,7 +120,7 @@ func New(deps Deps) http.Handler {
 		notifyH.Mount(r)
 		archiveH.Mount(r)
 		intakeH.Mount(r)
-		statuses.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
+		statuses.NewHandlers(deps.Pool, sessions, wf, deps.Dispatcher).Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		requesterH.Mount(r) // public: no session
 	})

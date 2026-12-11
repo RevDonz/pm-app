@@ -1,6 +1,6 @@
-// Package statuses lets admins add, rename, recolor, recategorise and reorder
-// a project's statuses (spec §5.1). It may import workflow and projects;
-// projects never imports it.
+// Package statuses lets admins add, rename, recolor, recategorise, reorder
+// and delete a project's statuses (spec §5.1). It may import workflow and
+// projects; projects never imports it.
 //
 // Every function here runs in a tx whose first statement took the project
 // lock (mutation.RequireWrite). Lock order: project → status (LockStatus) →
@@ -26,7 +26,9 @@ import (
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
+	"pmapp/internal/items"
 	"pmapp/internal/projects"
+	"pmapp/internal/workflow"
 )
 
 // MaxStatuses is the most statuses a project may have.
@@ -96,6 +98,14 @@ func errNotEmpty() *httpx.Error {
 	return apiErr(http.StatusConflict, "status_not_empty", "Kosongkan status ini dulu untuk mengganti kategorinya.")
 }
 
+func errInvalidMoveTarget() *httpx.Error {
+	return apiErr(http.StatusUnprocessableEntity, "invalid_move_target", "Pilih status tujuan dengan kategori yang sama.")
+}
+
+func errHasPendingConfirmation() *httpx.Error {
+	return apiErr(http.StatusConflict, "status_has_pending_confirmation", "Masih ada task yang menunggu konfirmasi pemohon di status ini.")
+}
+
 func errInvalidOrder() *httpx.Error {
 	return apiErr(http.StatusUnprocessableEntity, "invalid_order", "Urutan status tidak valid.")
 }
@@ -155,9 +165,11 @@ func CheckKeepsRequired(all []projects.Status, st projects.Status) error {
 	return ErrRequired(st.Category)
 }
 
-// Actor identifies who changed the statuses, for the event.
+// Actor identifies who changed the statuses, for the events and the
+// activity of reassigned items.
 type Actor struct {
 	UserID           uuid.UUID
+	Label            string // the user's name, the activity label of a reassign
 	ClientMutationID string
 }
 
@@ -379,4 +391,75 @@ func Reorder(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, ids []uuid.UUI
 		return nil, err
 	}
 	return EmitUpdated(ctx, tx, projectID, uuid.Nil, actor)
+}
+
+// Delete removes st, a status row LockForWrite re-read and locked under the
+// project lock, after moving its items to moveTo through
+// workflow.ReassignStatus (the only door to work_items.status_id). moveTo
+// is uuid.Nil when the client sent none; it is required when st holds any
+// work_items row (soft-deleted ones included: the FK), and checked whenever
+// it is given. Checks, in order:
+//   - the project keeps a status of each required category (409
+//     status_required);
+//   - an awaiting_confirmation status with a pending requester round on a
+//     live item cannot go (409 status_has_pending_confirmation);
+//   - moveTo is another status of the project with the same category, or
+//     both are open (workflow.ValidReassignTarget), else 422
+//     invalid_move_target.
+//
+// Then the items are reassigned, the row deleted, the remaining positions
+// rewritten 0..n-1 and status.updated emitted, all in the caller's tx.
+func Delete(ctx context.Context, tx pgx.Tx, wf *workflow.Service, st dbq.Status, moveTo uuid.UUID, actor Actor) error {
+	q := dbq.New(tx)
+	all, err := List(ctx, q, st.ProjectID)
+	if err != nil {
+		return err
+	}
+	if err := CheckKeepsRequired(all, toDTO(st)); err != nil {
+		return err
+	}
+	if st.Category == "awaiting_confirmation" {
+		pending, err := q.StatusHasPendingConfirmation(ctx, st.ID)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return errHasPendingConfirmation()
+		}
+	}
+	used, err := q.StatusHasItems(ctx, st.ID)
+	if err != nil {
+		return err
+	}
+	if moveTo != uuid.Nil || used {
+		i := slices.IndexFunc(all, func(s projects.Status) bool { return s.ID == moveTo })
+		if moveTo == st.ID || i < 0 || !workflow.ValidReassignTarget(st.Category, all[i].Category) {
+			return errInvalidMoveTarget()
+		}
+	}
+	if used {
+		uid := actor.UserID
+		if _, err := wf.ReassignStatus(ctx, tx, st.ID, moveTo,
+			items.Actor{UserID: &uid, Label: actor.Label, Kind: "member"}); err != nil {
+			return err
+		}
+	}
+	n, err := q.DeleteStatus(ctx, st.ID)
+	if err != nil {
+		return err
+	}
+	if n != 1 { // cannot happen: the row is locked
+		return errors.New("statuses: delete: the status vanished under its lock")
+	}
+	rest := make([]uuid.UUID, 0, len(all)-1)
+	for _, s := range all {
+		if s.ID != st.ID {
+			rest = append(rest, s.ID)
+		}
+	}
+	if err := setPositions(ctx, q, st.ProjectID, rest); err != nil {
+		return err
+	}
+	_, err = EmitUpdated(ctx, tx, st.ProjectID, st.ID, actor)
+	return err
 }

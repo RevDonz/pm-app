@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"pmapp/internal/db"
+	"pmapp/internal/events"
 	"pmapp/internal/items"
 	"pmapp/internal/mail"
 	"pmapp/internal/rank"
@@ -878,4 +879,183 @@ func TestResendRefusesRowRedactedWhileWaitingForLock(t *testing.T) {
 
 	require.Equal(t, 409, <-done)
 	assert.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE id=$1 AND status='failed'`, ob.ID))
+}
+
+// seedItems inserts n plain tasks into status st straight in SQL (fast
+// fixtures for the bulk tests) and returns their ids.
+func (e *env) seedItems(n int, st uuid.UUID) []uuid.UUID {
+	e.t.Helper()
+	rows, err := e.pool.Query(context.Background(), `
+		WITH s AS (UPDATE projects SET item_seq = item_seq + $2 WHERE id = $1 RETURNING item_seq)
+		INSERT INTO work_items (id, project_id, number, type, title, status_id, sort_key, created_by)
+		SELECT gen_random_uuid(), $1, s.item_seq - $2 + g, 'task', 'Seed ' || g, $3, 'm' || lpad(g::text, 6, '0'), $4
+		FROM s, generate_series(1, $2::int) g
+		RETURNING id`, e.p.ID, n, st, e.uid)
+	require.NoError(e.t, err)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	require.NoError(e.t, err)
+	require.Len(e.t, ids, n)
+	return ids
+}
+
+func (e *env) exec(q string, args ...any) {
+	e.t.Helper()
+	_, err := e.pool.Exec(context.Background(), q, args...)
+	require.NoError(e.t, err)
+}
+
+func (e *env) lastSeq() int64 {
+	e.t.Helper()
+	evs := e.events()
+	if len(evs) == 0 {
+		return 0
+	}
+	return evs[len(evs)-1].Seq
+}
+
+func (e *env) eventsSince(seq int64) []events.Event {
+	e.t.Helper()
+	evs, err := events.LoadSince(context.Background(), e.pool, e.p.ID, seq, 100000)
+	require.NoError(e.t, err)
+	return evs
+}
+
+func (e *env) reassign(from, to uuid.UUID) int {
+	e.t.Helper()
+	admin := items.Actor{UserID: &e.uid, Label: "Admin", Kind: "member"}
+	var moved int
+	require.NoError(e.t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT id FROM projects WHERE id=$1 FOR NO KEY UPDATE`, e.p.ID); err != nil {
+			return err
+		}
+		var err error
+		moved, err = e.wf.ReassignStatus(ctx, tx, from, to, admin)
+		return err
+	}))
+	return moved
+}
+
+func TestReassignBulkThreshold(t *testing.T) {
+	e := newEnv(t)
+	review, started := e.status("review"), e.status("started")
+	ids := e.seedItems(items.BulkThreshold, review)
+	seq := e.lastSeq()
+
+	require.Equal(t, 100, e.reassign(review, started))
+	evs := e.eventsSince(seq)
+	assert.Len(t, ofType(evs, "item.updated"), 100)
+	assert.Len(t, ofType(evs, "activity.created"), 100)
+	assert.Empty(t, ofType(evs, "project.resync"))
+	assert.Equal(t, 100, e.count(`SELECT count(*) FROM work_items WHERE id = ANY($1) AND status_id=$2 AND version=2`, ids, started))
+
+	backlog := e.status("backlog")
+	ids = e.seedItems(items.BulkThreshold+1, backlog)
+	seq = e.lastSeq()
+	require.Equal(t, 101, e.reassign(backlog, review))
+	evs = e.eventsSince(seq)
+	require.Len(t, evs, 1, "one project.resync and nothing per item")
+	assert.Equal(t, "project.resync", evs[0].Type)
+	assert.JSONEq(t, `{"reason":"status_deleted","items":101}`, string(evs[0].Payload))
+	assert.Equal(t, &e.uid, evs[0].ActorUserID)
+	assert.Equal(t, 101, e.count(`SELECT count(*) FROM work_items WHERE id = ANY($1) AND status_id=$2 AND version=2`, ids, review))
+	assert.Equal(t, 101, e.count(`SELECT count(*) FROM item_status_history WHERE item_id = ANY($1) AND source='reassign'`, ids))
+	assert.Equal(t, 101, e.count(`SELECT count(*) FROM activities WHERE item_id = ANY($1) AND kind='status_changed' AND data->>'reason'='status_deleted'`, ids))
+}
+
+func TestReassignRefusesBadTargets(t *testing.T) {
+	e := newEnv(t)
+	done := e.status("done")
+	ids := e.seedItems(2, done)
+	admin := items.Actor{UserID: &e.uid, Label: "Admin", Kind: "member"}
+	other := e.do("POST", "/api/projects", `{"name":"Lain","key":"OTH"}`, e.c)
+	require.Equal(t, 201, other.Code, other.Body.String())
+	var op project
+	require.NoError(t, json.Unmarshal(other.Body.Bytes(), &op))
+	var foreignDone uuid.UUID
+	require.NoError(t, e.pool.QueryRow(context.Background(),
+		`SELECT id FROM statuses WHERE project_id=$1 AND category='done'`, op.ID).Scan(&foreignDone))
+	for name, to := range map[string]uuid.UUID{
+		"itself": done, "another category": e.status("started"), "another project": foreignDone, "missing": uuid.Must(uuid.NewV7()),
+	} {
+		err := db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := e.wf.ReassignStatus(ctx, tx, done, to, admin)
+			return err
+		})
+		assert.Error(t, err, name)
+	}
+	assert.Equal(t, 2, e.count(`SELECT count(*) FROM work_items WHERE id = ANY($1) AND status_id=$2 AND version=1`, ids, done))
+}
+
+func TestReassign2000ItemsTiming(t *testing.T) {
+	e := newEnv(t)
+	review := e.status("review")
+	ids := e.seedItems(2000, review)
+	e.exec(`UPDATE work_items SET deleted_at = now() WHERE id = ANY($1)`, ids[:100])
+	e.exec(`UPDATE work_items SET archived_at = now() WHERE id = ANY($1)`, ids[100:300])
+
+	start := time.Now()
+	rec := e.do("DELETE", "/api/statuses/"+review.String()+"?move_to="+e.status("started").String(), "", e.c)
+	took := time.Since(start)
+	require.Equal(t, 204, rec.Code, rec.Body.String())
+	t.Logf("DELETE /api/statuses/{id} reassigning 2000 items took %s", took)
+	assert.Less(t, took, 10*time.Second)
+	assert.Equal(t, 2000, e.count(`SELECT count(*) FROM work_items WHERE id = ANY($1) AND status_id=$2`, ids, e.status("started")))
+	assert.Equal(t, 2000, e.count(`SELECT count(*) FROM item_status_history WHERE item_id = ANY($1) AND source='reassign'`, ids))
+	assert.Equal(t, 1900, e.count(`SELECT count(*) FROM activities WHERE item_id = ANY($1) AND kind='status_changed'`, ids))
+}
+
+func TestDeleteOneOfTwoDoneStatuses(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaiting("")
+	raw := rawToken(t, e.outbox(d.ID)[0].Text)
+	rec := e.do("POST", "/api/projects/"+e.p.ID.String()+"/statuses", `{"name":"Selesai Lama","category":"done","color":"#22c55e"}`, e.c)
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	var created struct {
+		Status struct{ ID uuid.UUID } `json:"status"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+	old := created.Status.ID
+	closed := e.create(`{"title":"Sudah"}`)
+	e.mustMove(closed.ID, e.status("done"), nil)
+
+	rec = e.do("DELETE", "/api/statuses/"+e.status("done").String()+"?move_to="+old.String(), "", e.c)
+	require.Equal(t, 204, rec.Code, rec.Body.String())
+	assert.Equal(t, old, e.load(closed.ID).StatusID)
+	assert.Equal(t, old, e.status("done"), "the only done status left")
+
+	b, _ := json.Marshal(map[string]any{"confirmation_id": d.Requester.Confirmation.ID})
+	rec = e.do("POST", "/api/r/"+raw+"/confirm", string(b), nil)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, old, e.load(d.ID).StatusID, "the requester confirm lands in Selesai Lama")
+	assert.Equal(t, "confirmed", e.confirmations(d.ID)[0].Status)
+}
+
+func TestOldTabMoveIntoDeletedStatus(t *testing.T) {
+	e := newEnv(t)
+	rec := e.do("POST", "/api/projects/"+e.p.ID.String()+"/statuses", `{"name":"QA","category":"review","color":"#8b5cf6"}`, e.c)
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	var created struct {
+		Status struct{ ID uuid.UUID } `json:"status"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+	it := e.create(`{"title":"x"}`)
+	rec = e.do("DELETE", "/api/statuses/"+created.Status.ID.String(), "", e.c)
+	require.Equal(t, 204, rec.Code, rec.Body.String())
+
+	rec, _ = e.move(it.ID, created.Status.ID, nil)
+	require.Equal(t, 422, rec.Code, rec.Body.String())
+	assert.Equal(t, "invalid_status", errCode(t, rec))
+	assert.Equal(t, it.Version, e.load(it.ID).Version)
+}
+
+func TestMoveToCategoryResolvesUnderLock(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaiting("")
+	cid := d.Requester.Confirmation.ID
+	_, err := e.direct(workflow.MoveInput{ItemID: d.ID, ToCategory: "bogus", Actor: system, ExpectConfirmationID: &cid})
+	require.Error(t, err)
+	got, err := e.direct(workflow.MoveInput{ItemID: d.ID, ToCategory: "done", Actor: system, ExpectConfirmationID: &cid})
+	require.NoError(t, err)
+	assert.Equal(t, e.status("done"), got.StatusID)
+	assert.Equal(t, "expired", e.confirmations(d.ID)[0].Status)
 }
