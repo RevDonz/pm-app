@@ -240,7 +240,9 @@ test("390px: chart is full width and 200 px high", async ({ browser, project }) 
     // A tap on the last day (the plot's right end; 68 px are kept for the line names) shows that day, not today.
     await chart.locator("svg").tap({ position: { x: box.width - 70, y: 100 } });
     await expect(p.locator("[data-chart-tooltip]")).toHaveText(new RegExp(`^${dayLabel(todayWIB(10))} · ideal 0 poin$`));
-    await p.waitForTimeout(300); // the finger's pointerleave must not clear it
+    // The tap's pointerup/pointerleave were dispatched before tap() returned: two frames later React has rendered
+    // whatever they did, and the day must still be shown.
+    await p.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
     await expect(p.locator("[data-chart-tooltip]")).toHaveText(new RegExp(`^${dayLabel(todayWIB(10))} `));
     // The sparse x labels: 14 days on a phone never print 14 labels.
     const labels = await chart.locator("svg text").allInnerTexts();
