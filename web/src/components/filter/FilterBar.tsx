@@ -334,6 +334,8 @@ export interface FilterBarProps extends FilterSources {
   fase2?: boolean;
   /** Extra controls after the filters (the List's sort). */
   children?: ReactNode;
+  /** Before the search box: the saved views menu (spec §5.4: "[Tampilan ▾] [Cari…] [filter] …"). */
+  leading?: ReactNode;
 }
 
 /**
@@ -347,7 +349,7 @@ export interface FilterBarProps extends FilterSources {
  * - 768–1279 px: one "Filter · N" button opens every field in a popover; the
  *   active filters are removable chips on a second row (only when any).
  */
-export function FilterBar({ spec, onChange, members, labels, meId, shown, total, fase2 = false, statuses, cycles, modules, today, children }: FilterBarProps) {
+export function FilterBar({ spec, onChange, members, labels, meId, shown, total, fase2 = false, statuses, cycles, modules, today, children, leading }: FilterBarProps) {
   const f = spec.filters;
   const wide = useMediaQuery("(min-width: 1280px)");
 
@@ -402,6 +404,7 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
   return (
     <div role="search" aria-label="Filter task" className="flex shrink-0 flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
+        {leading}
         <div className="relative w-56 min-w-40 max-w-72 flex-1">
           <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
           <input

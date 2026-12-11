@@ -1,7 +1,7 @@
 "use client";
 
 import { Search, SlidersHorizontal } from "lucide-react";
-import { useRef, useState, type RefObject } from "react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { activeFilterCount, filterChips, isFilterActive, removeChip, type FilterSpecV1, type FilterUpdate } from "@/lib/filter";
 import type { Label, Member } from "@/lib/types";
 import { Button } from "@/components/ui/Button";
@@ -30,6 +30,8 @@ export interface FilterSheetProps extends FilterSources {
   returnFocus?: RefObject<HTMLElement | null>;
   /** The api speaks protocol 3: the Fase 2 fields show. */
   fase2?: boolean;
+  /** The sheet's first row: "Tampilan: Semua task ▾" (spec §5.9). */
+  views?: ReactNode;
 }
 
 /**
@@ -54,6 +56,7 @@ export function FilterSheet({
   cycles,
   modules,
   today,
+  views,
 }: FilterSheetProps) {
   const sources = { statuses, cycles, modules, today };
   const options = useFilterOptions(members, labels, meId, { ...sources, wrap: true });
@@ -89,6 +92,7 @@ export function FilterSheet({
       className="px-4 pt-5 max-md:pb-[max(var(--sysbar-h,0px),env(safe-area-inset-bottom))]"
     >
       <div className="-mx-4 mt-4 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain border-t border-border px-4 py-4">
+        {views}
         {deleted.length > 0 && (
           <div>
             <p className="mb-1.5 text-sm font-semibold text-muted">Filter yang tidak berlaku lagi</p>
@@ -140,10 +144,12 @@ export interface PhoneFilterBarProps extends FilterSources {
   meId: string;
   shown: number;
   fase2?: boolean;
+  /** Passed to the sheet's first row. */
+  views?: ReactNode;
 }
 
 /** Phones (< 768 px): one row above the column tabs, the search box and "Filter · N", which opens FilterSheet. */
-export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown, fase2, statuses, cycles, modules, today }: PhoneFilterBarProps) {
+export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown, fase2, statuses, cycles, modules, today, views }: PhoneFilterBarProps) {
   const { draft, typed, update, clear } = useSearchDraft(spec, onChange);
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -198,6 +204,7 @@ export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown, f
         cycles={cycles}
         modules={modules}
         today={today}
+        views={views}
       />
     </div>
   );

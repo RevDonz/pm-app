@@ -40,7 +40,13 @@ import { toastQueue } from "@/lib/toasts";
 import type { Item, Project } from "@/lib/types";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import { useTodayWIB } from "@/lib/useNow";
+import { sortFromSearch, withSort } from "@/lib/views";
+import { useSavedViews } from "@/components/views/useSavedViews";
+import { ViewsMenu } from "@/components/views/ViewsMenu";
 import { useUser } from "@/lib/user-context";
+
+/** The List's sortable columns (ListView's ListSortKey): a view's other sort keys show the board order here. */
+const LIST_SORT_KEYS: readonly NonNullable<ListSort>["key"][] = ["key", "title", "status", "priority", "assignees", "due"];
 
 export default function ProjectPage() {
   return (
@@ -96,7 +102,6 @@ function ProjectScreen({ project }: { project: Project }) {
   const workflow = useWorkflowDialogs(sync, state.statuses);
   const content = useRef<HTMLDivElement>(null);
   const me = useUser();
-  const [sort, setSort] = useState<ListSort>(null);
 
   // The filter lives in the URL (readable params, kept across Papan and Daftar); the store keeps every item.
   const searchKey = search.toString();
@@ -116,6 +121,33 @@ function ProjectScreen({ project }: { project: Project }) {
   const filterSources = { fase2: state.fase2, statuses: state.statuses, cycles: cycleList, modules: moduleList, today };
   // The board starts every column over at its first page when the filter changes (bounded work per change).
   const filterKey = useMemo(() => JSON.stringify(spec.filters), [spec]);
+
+  // --- saved views (T35): the List sort lives in the URL (sort=due / sort=-due) next to the filter and sv=<id>.
+  const sort = useMemo<ListSort>(() => {
+    const s = sortFromSearch(new URLSearchParams(searchKey));
+    return s && (LIST_SORT_KEYS as readonly string[]).includes(s.key) ? (s as ListSort) : null;
+  }, [searchKey]);
+  const setSort = useCallback(
+    (s: ListSort) => {
+      const qs = searchString(withSort(new URLSearchParams(window.location.search), s));
+      window.history.replaceState(null, "", qs ? `${pathname}?${qs}` : pathname);
+    },
+    [pathname],
+  );
+  const views = useSavedViews({
+    projectId: project.id,
+    archived: !!(state.project ?? project).archived_at,
+    fase2: state.fase2,
+    shared: state.views,
+    searchKey,
+    pathname,
+    members: state.members,
+    labels: state.labels,
+    statuses: state.statuses,
+    cycles: cycleList,
+    modules: moduleList,
+  });
+  // --- end saved views
   // --- end filter context
 
   // A quick add that the filter hides says so under its input until the next quick add (spec §5.7).
@@ -304,6 +336,7 @@ function ProjectScreen({ project }: { project: Project }) {
           shown={visible.size}
           total={state.items.size}
           {...filterSources}
+          leading={state.fase2 ? <ViewsMenu views={views} /> : undefined}
         >
           {view === "list" && <ListSortControl sort={sort} onSortChange={setSort} compact />}
         </FilterBar>
@@ -317,6 +350,7 @@ function ProjectScreen({ project }: { project: Project }) {
           meId={me.id}
           shown={visible.size}
           {...filterSources}
+          views={state.fase2 ? <ViewsMenu views={views} variant="sheet" /> : undefined}
         />
       )}
 
