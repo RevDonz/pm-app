@@ -172,15 +172,22 @@ test("the first card dropped in the gap just below it stays first", async ({ pag
   const { key, id } = await newProjectWithId(page);
   const todo = statusNamed(await snapshot(page.request, id), "To Do");
   for (const t of ["Celah A", "Celah B", "Celah C"]) await createItem(page.request, id, t, todo.id);
+  // Counted in the page when fetch is called (not when Playwright hears of the request).
+  await page.addInitScript(() => {
+    const w = window as unknown as { __moveCalls: number };
+    w.__moveCalls = 0;
+    const orig = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
+      if (/\/api\/items\/[^/]+\/move$/.test(url) && (init?.method ?? "GET") === "POST") w.__moveCalls++;
+      return orig(input, init);
+    };
+  });
   await page.goto(`/p/${key}`);
   await live(page);
   const titles = async () => (await column(page, "To Do").getByRole("link").allTextContents()).map((t) => /Celah [ABC]/.exec(t)?.[0]);
   await expect.poll(titles).toEqual(["Celah A", "Celah B", "Celah C"]);
 
-  const moves: string[] = [];
-  page.on("request", (r) => {
-    if (/\/api\/items\/[^/]+\/move$/.test(r.url()) && r.method() === "POST") moves.push(r.url());
-  });
   const a = (await cardIn(page, "To Do", "Celah A").boundingBox())!;
   const b = (await cardIn(page, "To Do", "Celah B").boundingBox())!;
   const gapY = (a.y + a.height + b.y) / 2;
@@ -191,8 +198,11 @@ test("the first card dropped in the gap just below it stays first", async ({ pag
   await page.mouse.move(x, gapY, { steps: 10 });
   await page.mouse.move(x, gapY + 0.5);
   await page.mouse.up();
-  await page.waitForTimeout(500);
-  expect(moves, "the drop at its own place sends no move").toEqual([]);
+  // The drop has been handled once it is announced (Board's onDragEnd runs first and would have
+  // started the move: useMoveItem only awaits the drop interceptor, microtasks, before fetch).
+  await expect(page.getByText(/Celah A (dijatuhkan di|dikembalikan ke)/)).toBeAttached();
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 0))); // let those microtasks run out
+  expect(await page.evaluate(() => (window as unknown as { __moveCalls: number }).__moveCalls), "the drop at its own place sends no move").toBe(0);
   await expect.poll(titles).toEqual(["Celah A", "Celah B", "Celah C"]);
   await page.reload();
   await expect.poll(titles).toEqual(["Celah A", "Celah B", "Celah C"]);
@@ -557,10 +567,9 @@ test.describe("phone extras", () => {
   });
 });
 
-test("a long Done column shows its latest 50 cards; the List view pages by 100", async ({ page }) => {
-  const { key, id } = await newProjectWithId(page);
-  const snap = await snapshot(page.request, id);
-  // 120 finished cards in one request: a generated Trello export with a single list mapped to Done.
+/** `count` finished cards in one request: a generated Trello export with a single list mapped to Done. */
+async function importDone(page: Page, projectId: string, count: number): Promise<void> {
+  const snap = await snapshot(page.request, projectId);
   const board = {
     id: "b1",
     name: "Papan panjang",
@@ -568,15 +577,68 @@ test("a long Done column shows its latest 50 cards; the List view pages by 100",
     members: [],
     actions: [],
     lists: [{ id: "l_done", name: "Selesai", closed: false, pos: 1 }],
-    cards: Array.from({ length: 120 }, (_, i) => ({
+    cards: Array.from({ length: count }, (_, i) => ({
       id: `c${i}`, idList: "l_done", name: `Selesai ${i + 1}`, desc: "", closed: false, pos: i + 1, due: null, idMembers: [], idLabels: [],
     })),
   };
-  const res = await page.request.post(`/api/projects/${id}/import/trello`, {
+  const res = await page.request.post(`/api/projects/${projectId}/import/trello`, {
     headers: { Origin: ORIGIN },
     data: { board, list_map: { l_done: statusNamed(snap, "Done").id }, member_map: {}, label_mode: "skip", include_archived: false },
   });
   expect(res.ok(), await res.text()).toBe(true);
+}
+
+test("a card dropped on a Done column of more than 50 shows there at once, before the server answers", async ({ page }) => {
+  await page.setViewportSize(WIDE);
+  const { key, id } = await newProjectWithId(page);
+  // Created before the Done cards, so by its own updated_at it is the oldest card of all: only the
+  // drop's optimistic updated_at stamp (Task 13c) can put it among the latest 50 that Done renders.
+  const item = await createItem(page.request, id, "Baru selesai", statusNamed(await snapshot(page.request, id), "To Do").id);
+  await importDone(page, id, 60);
+  // Product bug found in Task 14 (reported, not patched here): the board ranks Done cards by comparing
+  // updated_at strings (lib/board.ts visibleCards), the optimistic stamp is UTC ("…Z", useMoveItem) and
+  // the api writes the time in its process's zone. With an api outside UTC (this dev host runs WIB,
+  // "+07:00") the freshly moved card sorts as the oldest and stays hidden until the server answers.
+  // Expected to fail exactly there; once the comparison is fixed this annotation reports it and goes.
+  const apiZone = /(Z|[+-]\d\d:\d\d)$/.exec((item as unknown as { updated_at: string }).updated_at)?.[1];
+  test.fail(apiZone !== "Z", `api writes updated_at with offset ${apiZone}: the optimistic card is hidden in a capped Done column`);
+
+  await page.goto(`/p/${key}`);
+  const done = column(page, "Done");
+  await expect(done.getByRole("img", { name: "60 task" })).toBeVisible();
+  await expect(done.getByRole("link")).toHaveCount(50);
+  await expect(done.getByRole("button", { name: "Tampilkan 10 lainnya" })).toBeVisible();
+  await live(page);
+
+  // Hold the move at the network: what Done shows meanwhile is the page's own optimistic state.
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  let sent = false;
+  await page.route("**/api/items/*/move", async (route) => {
+    sent = true;
+    await held;
+    await route.continue();
+  });
+  const moved = page.waitForResponse((r) => /\/api\/items\/[^/]+\/move$/.test(r.url()) && r.request().method() === "POST");
+  await dragCard(page, cardIn(page, "To Do", "Baru selesai"), done);
+  await expect.poll(() => sent, { message: "the move request left the page" }).toBe(true);
+  await expect(cardIn(page, "Done", "Baru selesai")).toBeVisible();
+  await expect(done.getByRole("img", { name: "61 task" })).toBeVisible();
+  await expect(done.getByRole("link")).toHaveCount(50); // still capped: the oldest Done card made room
+  await expect(done.getByRole("button", { name: "Tampilkan 11 lainnya" })).toBeVisible();
+  await expect(cardIn(page, "To Do", "Baru selesai")).toHaveCount(0);
+
+  release();
+  expect((await moved).status()).toBe(200);
+  await expect.poll(async () => (await snapshot(page.request, id)).items.find((i) => i.id === item.id)?.status_id).toBe(statusNamed(await snapshot(page.request, id), "Done").id);
+  await page.reload();
+  await expect(cardIn(page, "Done", "Baru selesai")).toBeVisible();
+  await expect(done.getByRole("link")).toHaveCount(50);
+});
+
+test("a long Done column shows its latest 50 cards; the List view pages by 100", async ({ page }) => {
+  const { key, id } = await newProjectWithId(page);
+  await importDone(page, id, 120);
 
   await page.setViewportSize(WIDE);
   await page.goto(`/p/${key}`);
