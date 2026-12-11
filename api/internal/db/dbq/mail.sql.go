@@ -201,6 +201,7 @@ func (q *Queries) MarkEmailSent(ctx context.Context, arg MarkEmailSentParams) (i
 
 const notificationEmailBlock = `-- name: NotificationEmailBlock :one
 SELECT (CASE
+    WHEN i.deleted_at IS NOT NULL THEN 'task dihapus'
     WHEN u.deactivated_at IS NOT NULL THEN 'penerima nonaktif'
     WHEN NOT pm_can_view_project(i.project_id, u.id) THEN 'penerima tidak lagi bisa melihat proyek'
     WHEN NOT u.email_notifications THEN 'jenis email dimatikan'
@@ -213,7 +214,8 @@ WHERE n.id = $1::uuid
 `
 
 // Send-time re-check for a notification email: why it must not go out now, or ”.
-// Plain reads, no locks (the worker already holds the outbox row). Task 11a
+// No row = the notification is gone (user or item deleted, cascade). Plain
+// reads, no locks (the worker already holds the outbox row). Task 11a
 // changes only the third WHEN to NOT (n.kind = ANY(u.email_notify_kinds)).
 func (q *Queries) NotificationEmailBlock(ctx context.Context, notificationID uuid.UUID) (string, error) {
 	row := q.db.QueryRow(ctx, notificationEmailBlock, notificationID)

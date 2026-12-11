@@ -602,3 +602,48 @@ func TestRedactFailedKeepsRecentAndQueued(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 0, n, "already redacted rows are not rewritten")
 }
+
+func TestWorkerCancelsNotificationEmailForDeletedItem(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := newNotifEmail(t, pool, false, false)
+	_, err := pool.Exec(context.Background(), `UPDATE work_items SET deleted_at=now() WHERE project_id=$1`, f.projectID)
+	require.NoError(t, err)
+	requireCancelled(t, pool, f, &testutil.FakeSender{}, &statusLog{}, "task dihapus")
+}
+
+func TestWorkerCancelsNotificationEmailWhenNotificationGone(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := newNotifEmail(t, pool, false, false)
+	_, err := pool.Exec(context.Background(), `DELETE FROM notifications`)
+	require.NoError(t, err)
+	requireCancelled(t, pool, f, &testutil.FakeSender{}, &statusLog{}, "notifikasi tidak ada")
+}
+
+func TestWorkerSendsNotificationEmailWithUnparsableKey(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := newNotifEmail(t, pool, false, false)
+	_, err := pool.Exec(context.Background(), `UPDATE email_outbox SET dedupe_key='notif:bukan-uuid' WHERE id=$1`, f.outboxID)
+	require.NoError(t, err)
+	fake := &testutil.FakeSender{}
+	_, err = mail.NewWorker(pool, fake, nil).RunOnce(context.Background())
+	require.NoError(t, err)
+	require.Len(t, fake.Sent(), 1)
+}
+
+// A failing re-check must neither send nor consume an attempt: the row stays
+// leased (sending) and is retried after the lease expires.
+func TestWorkerRecheckErrorLeavesRowLeased(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := newNotifEmail(t, pool, false, false)
+	_, err := pool.Exec(context.Background(), `DROP FUNCTION pm_can_view_project(uuid, uuid)`)
+	require.NoError(t, err)
+	fake := &testutil.FakeSender{}
+	sl := &statusLog{}
+	_, err = mail.NewWorker(pool, fake, sl.fn).RunOnce(context.Background())
+	require.NoError(t, err)
+	r := getRow(t, pool, f.outboxID)
+	require.Equal(t, "sending", r.Status)
+	require.Equal(t, 0, r.Attempts)
+	require.Empty(t, fake.Sent())
+	require.Empty(t, sl.statuses())
+}

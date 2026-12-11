@@ -749,3 +749,33 @@ func TestResendRefusesRedactedFailedRow(t *testing.T) {
 	assert.Equal(t, "nothing_to_resend", errCode(t, rec))
 	assert.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE id=$1 AND status='failed'`, ob.ID))
 }
+
+// The redaction can land between the plain read of last_email and the lock:
+// the body must be re-checked under the lock.
+func TestResendRefusesRowRedactedWhileWaitingForLock(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaiting("")
+	ob := e.outbox(d.ID)[0]
+	ctx := context.Background()
+	_, err := e.pool.Exec(ctx, `UPDATE email_outbox SET status='failed', attempts=8, last_error='x' WHERE id=$1`, ob.ID)
+	require.NoError(t, err)
+
+	holder, err := e.pool.Begin(ctx)
+	require.NoError(t, err)
+	_, err = holder.Exec(ctx, `SELECT id FROM email_outbox WHERE id=$1 FOR UPDATE`, ob.ID)
+	require.NoError(t, err)
+
+	done := make(chan int, 1)
+	go func() {
+		done <- e.do("POST", "/api/items/"+d.ID.String()+"/requester/resend", "", e.c).Code
+	}()
+	require.Eventually(t, func() bool {
+		return e.count(`SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype IN ('transactionid','tuple')`) > 0
+	}, 5*time.Second, 20*time.Millisecond, "resend should be waiting on the row lock")
+	_, err = holder.Exec(ctx, `UPDATE email_outbox SET html=$2, text=$2 WHERE id=$1`, ob.ID, mail.RedactedBody)
+	require.NoError(t, err)
+	require.NoError(t, holder.Commit(ctx))
+
+	require.Equal(t, 409, <-done)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM email_outbox WHERE id=$1 AND status='failed'`, ob.ID))
+}

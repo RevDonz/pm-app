@@ -2,7 +2,9 @@ package mail
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
+	"net"
 	"time"
 
 	gomail "github.com/wneessen/go-mail"
@@ -32,7 +34,29 @@ func NewSMTPSenderWithTimeout(cfg config.Config, d time.Duration) Sender {
 }
 
 func (s *smtpSender) Send(ctx context.Context, to, subject, html, text string) error {
-	opts := []gomail.Option{gomail.WithPort(s.port), gomail.WithTimeout(s.timeout)}
+	// go-mail only bounds the dial with ctx; afterwards each exchange gets its
+	// own deadline, so a server dripping bytes could hold a send far past the
+	// budget (and past the outbox lease). Close the socket when ctx ends.
+	var stops []func() bool
+	defer func() {
+		for _, stop := range stops {
+			stop()
+		}
+	}()
+	dial := func(dctx context.Context, network, addr string) (net.Conn, error) {
+		var conn net.Conn
+		var err error
+		if s.username != "" && s.port == 465 {
+			conn, err = (&tls.Dialer{Config: &tls.Config{ServerName: s.host, MinVersion: tls.VersionTLS12}}).DialContext(dctx, network, addr)
+		} else {
+			conn, err = (&net.Dialer{}).DialContext(dctx, network, addr)
+		}
+		if err == nil {
+			stops = append(stops, context.AfterFunc(ctx, func() { _ = conn.Close() }))
+		}
+		return conn, err
+	}
+	opts := []gomail.Option{gomail.WithPort(s.port), gomail.WithTimeout(s.timeout), gomail.WithDialContextFunc(dial)}
 	switch {
 	case s.username == "":
 		opts = append(opts, gomail.WithTLSPolicy(gomail.NoTLS))
@@ -60,6 +84,9 @@ func (s *smtpSender) Send(ctx context.Context, to, subject, html, text string) e
 	m.SetBodyString(gomail.TypeTextPlain, text)
 	m.AddAlternativeString(gomail.TypeTextHTML, html)
 	if err := c.DialAndSendWithContext(ctx, m); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("smtp send: %w", ctx.Err())
+		}
 		return fmt.Errorf("smtp send: %w", err)
 	}
 	return nil

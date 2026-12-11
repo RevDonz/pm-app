@@ -59,25 +59,28 @@ func (w *Worker) SetSendTimeout(d time.Duration) *Worker {
 }
 
 // blockReason returns why a claimed notification email must not be sent now
-// (” = send). Other kinds, an unparsable key or a vanished notification send
-// as before; a failed check also sends (the row is not cancelled on a doubt).
-func (w *Worker) blockReason(ctx context.Context, row dbq.ClaimEmailsRow) string {
+// (” = send). ok=false means the check itself failed: the caller must neither
+// send nor record anything, so the row is retried when its lease expires.
+// Other kinds and keys that are not notif:<uuid> send as before. A well-formed
+// key whose notification row is gone means its user or item was deleted (the
+// FKs cascade), so the email is cancelled.
+func (w *Worker) blockReason(ctx context.Context, row dbq.ClaimEmailsRow) (reason string, ok bool) {
 	if row.Kind != "notification" || !strings.HasPrefix(row.DedupeKey, notifKeyPrefix) {
-		return ""
+		return "", true
 	}
 	nid, err := uuid.Parse(strings.TrimPrefix(row.DedupeKey, notifKeyPrefix))
 	if err != nil {
-		return ""
+		return "", true
 	}
-	reason, err := dbq.New(w.pool).NotificationEmailBlock(ctx, nid)
+	reason, err = dbq.New(w.pool).NotificationEmailBlock(ctx, nid)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ""
+		return "notifikasi tidak ada", true
 	}
 	if err != nil {
-		slog.Error("mail: notification re-check", "outbox_id", row.ID, "err", err)
-		return ""
+		slog.Error("mail: notification re-check, leaving row leased", "outbox_id", row.ID, "err", err)
+		return "", false
 	}
-	return reason
+	return reason, true
 }
 
 // backoff is the wait after the k-th failed attempt: 1m * 2^(k-1), capped at 1h.
@@ -123,7 +126,11 @@ func (w *Worker) RunOnce(ctx context.Context) (int, error) {
 			slog.Warn("mail: lost lease before send, skipping", "outbox_id", row.ID)
 			continue
 		}
-		if reason := w.blockReason(ctx, row); reason != "" {
+		reason, ok := w.blockReason(ctx, row)
+		if !ok {
+			continue
+		}
+		if reason != "" {
 			if _, err := dbq.New(w.pool).CancelClaimedEmail(ctx, dbq.CancelClaimedEmailParams{ID: row.ID, Reason: reason, ClaimToken: token}); err != nil {
 				slog.Error("mail: cancel", "outbox_id", row.ID, "err", err)
 			}

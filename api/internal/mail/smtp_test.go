@@ -47,3 +47,42 @@ func TestSMTPSilentServerTimesOut(t *testing.T) {
 	require.Error(t, err)
 	require.Less(t, time.Since(start), 2*time.Second)
 }
+
+// A server that greets and then drips one byte per 100 ms never trips a
+// per-exchange deadline; only the overall ctx budget may end the send, and the
+// socket must be closed when it does.
+func TestSMTPSlowDripServerHonoursOverallBudget(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	closed := make(chan struct{})
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = c.Write([]byte("220 hi\r\n"))
+		for {
+			// Client commands are ignored; drip a never-ending reply line.
+			if _, err := c.Write([]byte("2")); err != nil {
+				close(closed)
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+	s := mail.NewSMTPSenderWithTimeout(config.Config{SMTPHost: "127.0.0.1", SMTPPort: port, SMTPFrom: "pm-app@localhost"}, 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = s.Send(ctx, "a@example.com", "s", "<p>h</p>", "h")
+	require.Error(t, err)
+	require.Less(t, time.Since(start), 1500*time.Millisecond)
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("socket was not closed after the budget expired")
+	}
+}

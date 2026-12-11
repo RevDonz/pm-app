@@ -58,7 +58,7 @@ LIMIT 1;
 
 -- name: LockFailedEmail :one
 -- Locks an outbox row only while it is failed; the worker never claims failed rows.
-SELECT id FROM email_outbox WHERE id = $1 AND status = 'failed' FOR UPDATE;
+SELECT id, html FROM email_outbox WHERE id = $1 AND status = 'failed' FOR UPDATE;
 
 -- name: ListDueConfirmations :many
 -- @tried holds ids already attempted in this call so one failing row cannot starve the rest.
