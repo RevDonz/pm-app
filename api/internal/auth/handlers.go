@@ -125,7 +125,7 @@ func (h *Handlers) login(w http.ResponseWriter, r *http.Request) {
 	h.sessions.SetCookie(w, raw, int(sessionTTL.Seconds()))
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"user": User{
 		ID: row.ID, Email: row.Email, Name: row.Name, Handle: row.Handle, Role: row.Role,
-		AvatarColor: row.AvatarColor, Theme: row.Theme, EmailNotifications: row.EmailNotifications, EmailNotifyKinds: nonNil(row.EmailNotifyKinds),
+		AvatarColor: row.AvatarColor, Theme: row.Theme, EmailNotifications: LegacyEmailFlag(row.EmailNotifyKinds), EmailNotifyKinds: nonNil(row.EmailNotifyKinds),
 	}})
 }
 

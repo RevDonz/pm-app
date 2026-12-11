@@ -44,6 +44,9 @@ func nonNil(s []string) []string {
 	return s
 }
 
+// LegacyEmailFlag is the value of the legacy email_notifications JSON key.
+func LegacyEmailFlag(kinds []string) bool { return len(kinds) > 0 }
+
 // NonNilKinds is nonNil for packages that build a User themselves.
 func NonNilKinds(s []string) []string { return nonNil(s) }
 
@@ -109,7 +112,7 @@ func (s *Sessions) LookupSession(ctx context.Context, raw string) (u User, sessi
 	}
 	return User{
 		ID: row.UserID, Email: row.Email, Name: row.Name, Handle: row.Handle, Role: row.Role,
-		AvatarColor: row.AvatarColor, Theme: row.Theme, EmailNotifications: row.EmailNotifications, EmailNotifyKinds: nonNil(row.EmailNotifyKinds),
+		AvatarColor: row.AvatarColor, Theme: row.Theme, EmailNotifications: LegacyEmailFlag(row.EmailNotifyKinds), EmailNotifyKinds: nonNil(row.EmailNotifyKinds),
 	}, row.SessionID, slid, nil
 }
 

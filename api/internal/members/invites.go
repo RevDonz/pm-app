@@ -146,7 +146,7 @@ func (h *Handlers) acceptInvite(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		user = auth.User{ID: row.ID, Email: row.Email, Name: row.Name, Handle: row.Handle, Role: row.Role,
-			AvatarColor: row.AvatarColor, Theme: row.Theme, EmailNotifications: row.EmailNotifications,
+			AvatarColor: row.AvatarColor, Theme: row.Theme, EmailNotifications: auth.LegacyEmailFlag(row.EmailNotifyKinds),
 			EmailNotifyKinds: auth.NonNilKinds(row.EmailNotifyKinds)}
 		sid, err := uuid.NewV7()
 		if err != nil {

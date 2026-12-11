@@ -179,7 +179,7 @@ func (h *Handlers) patchMe(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"user": auth.User{
 		ID: row.ID, Email: row.Email, Name: row.Name, Handle: row.Handle, Role: row.Role,
-		AvatarColor: row.AvatarColor, Theme: row.Theme, EmailNotifications: row.EmailNotifications, EmailNotifyKinds: auth.NonNilKinds(row.EmailNotifyKinds),
+		AvatarColor: row.AvatarColor, Theme: row.Theme, EmailNotifications: auth.LegacyEmailFlag(row.EmailNotifyKinds), EmailNotifyKinds: auth.NonNilKinds(row.EmailNotifyKinds),
 	}})
 }
 

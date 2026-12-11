@@ -424,11 +424,9 @@ const updateMyPreferences = `-- name: UpdateMyPreferences :one
 UPDATE users SET
     name = COALESCE($1, name),
     theme = COALESCE($2, theme),
-    email_notify_kinds = COALESCE($3::text[], email_notify_kinds),
-    -- legacy boolean kept in sync for one release (api rollback)
-    email_notifications = cardinality(COALESCE($3::text[], email_notify_kinds)) > 0
+    email_notify_kinds = COALESCE($3::text[], email_notify_kinds)
 WHERE id = $4
-RETURNING id, email, name, handle, role, avatar_color, theme, email_notifications, email_notify_kinds
+RETURNING id, email, name, handle, role, avatar_color, theme, email_notify_kinds
 `
 
 type UpdateMyPreferencesParams struct {
@@ -439,15 +437,14 @@ type UpdateMyPreferencesParams struct {
 }
 
 type UpdateMyPreferencesRow struct {
-	ID                 uuid.UUID `json:"id"`
-	Email              string    `json:"email"`
-	Name               string    `json:"name"`
-	Handle             string    `json:"handle"`
-	Role               string    `json:"role"`
-	AvatarColor        string    `json:"avatar_color"`
-	Theme              string    `json:"theme"`
-	EmailNotifications bool      `json:"email_notifications"`
-	EmailNotifyKinds   []string  `json:"email_notify_kinds"`
+	ID               uuid.UUID `json:"id"`
+	Email            string    `json:"email"`
+	Name             string    `json:"name"`
+	Handle           string    `json:"handle"`
+	Role             string    `json:"role"`
+	AvatarColor      string    `json:"avatar_color"`
+	Theme            string    `json:"theme"`
+	EmailNotifyKinds []string  `json:"email_notify_kinds"`
 }
 
 func (q *Queries) UpdateMyPreferences(ctx context.Context, arg UpdateMyPreferencesParams) (UpdateMyPreferencesRow, error) {
@@ -466,7 +463,6 @@ func (q *Queries) UpdateMyPreferences(ctx context.Context, arg UpdateMyPreferenc
 		&i.Role,
 		&i.AvatarColor,
 		&i.Theme,
-		&i.EmailNotifications,
 		&i.EmailNotifyKinds,
 	)
 	return i, err
