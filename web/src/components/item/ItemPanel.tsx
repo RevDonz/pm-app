@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "@/lib/api";
 import { retryNow } from "@/lib/sync/socket";
 import { RECOVERED_TEXT, SYS_TEXT } from "@/lib/sysbar";
@@ -23,6 +23,7 @@ import { BlockedChip } from "@/components/board/MetaChips";
 import { useCreateItem } from "@/components/board/useCreateItem";
 import { RouteProjectContext } from "@/components/project/routeProject";
 import { Activity } from "./Activity";
+import { AttachmentsSection, AttachNotice } from "./AttachmentsSection";
 import { BugFields } from "./BugFields";
 import { Comments } from "./Comments";
 import { DescriptionEditor } from "./Editor";
@@ -36,6 +37,7 @@ import { RequesterSection } from "./RequesterSection";
 import { discardDraft } from "@/lib/descriptionDraft";
 import { loadItemDetail, useItemDescription } from "./useItemDescription";
 import { useItemPatch } from "./useItemPatch";
+import { usePasteToAttach } from "./usePasteToAttach";
 
 type ProjectState = ReturnType<typeof useProject>;
 
@@ -305,7 +307,7 @@ function useSeedDetail(project: ProjectState, itemId: string) {
 }
 
 /** Sections below the description; on a phone they all start folded (spec §7, this plan's choice). */
-type SectionKey = "subtasks" | "relations" | "requester" | "comments" | "activity";
+type SectionKey = "subtasks" | "relations" | "attachments" | "requester" | "comments" | "activity";
 
 const OFFLINE_COMMENTS = "Anda sedang offline. Komentar akan dimuat saat koneksi kembali.";
 const OFFLINE_ACTIVITY = "Anda sedang offline. Aktivitas akan dimuat saat koneksi kembali.";
@@ -383,7 +385,7 @@ function PanelBody({
 
   const [open, setOpen] = useState<Record<SectionKey, boolean>>(() => {
     const phone = typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches;
-    return { subtasks: !phone, relations: !phone, requester: !phone, comments: !phone, activity: !phone };
+    return { subtasks: !phone, relations: !phone, attachments: !phone, requester: !phone, comments: !phone, activity: !phone };
   });
   const toggle = (k: SectionKey) => setOpen((o) => ({ ...o, [k]: !o[k] }));
   const [addingSub, setAddingSub] = useState(false);
@@ -405,14 +407,36 @@ function PanelBody({
   const firstUnstarted = useMemo(() => sortedStatuses(statuses).find((st) => st.category === "unstarted")?.id ?? null, [statuses]);
   const createSubtask = useCallback((text: string) => create(text, firstUnstarted, item.id), [create, firstUnstarted, item.id]);
 
+  // Attachments (spec §5.6): an image pasted anywhere in the panel, or files dropped on it, become attachments of
+  // this task; never on a read-only task or before the api speaks protocol 3.
+  const paste = usePasteToAttach(item.id, fase2 && !readOnly);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const viewAttachments = useCallback(() => {
+    setOpen((o) => ({ ...o, attachments: true }));
+    requestAnimationFrame(() => {
+      const el = bodyRef.current?.querySelector<HTMLElement>('[data-panel-section="Lampiran"]');
+      if (!el) return;
+      el.scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      el.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+    });
+  }, []);
+
   const commentsUnavailable = seed.seeded ? null : sysMsg === "offline" ? OFFLINE_COMMENTS : seed.failed ? FAILED_COMMENTS : null;
 
   return (
     // Phone: the system bar covers the bottom of this full-screen sheet; keep the last rows scrollable past it.
     <div
+      ref={bodyRef}
       className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4 max-md:pb-[calc(1rem+var(--sysbar-h,0px))] md:p-6 md:pr-14"
       aria-busy={resyncing || undefined}
+      {...paste.panelProps}
     >
+      {paste.dragging && (
+        // Over the whole sheet (the dialog is the positioned box); the drop itself lands on whatever is below.
+        <div data-attach-overlay className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-card border-2 border-dashed border-accent bg-accent/10">
+          <p className="rounded-card bg-surface px-4 py-3 text-base font-semibold text-text shadow-card">Lepas untuk melampirkan</p>
+        </div>
+      )}
       <header className="flex flex-col gap-2">
         {/* Phones: only this row keeps clear of the sheet's close button (absolute, top right); the title gets the full width. */}
         <div className="flex flex-wrap items-center gap-2 text-sm text-muted max-md:pr-11">
@@ -512,6 +536,19 @@ function PanelBody({
         />
       )}
 
+      {fase2 && (
+        <AttachmentsSection
+          item={item}
+          members={members}
+          sync={sync}
+          open={open.attachments}
+          onToggle={() => toggle("attachments")}
+          writable={!readOnly}
+          disabled={resyncing}
+          dragging={paste.dragging}
+        />
+      )}
+
       <PanelSection title="Pemohon" open={open.requester} onToggle={() => toggle("requester")}>
         <RequesterSection
           item={item}
@@ -552,6 +589,8 @@ function PanelBody({
           <Activity rows={activity} ctx={ctx} loading={!seed.seeded} unavailable={!seed.seeded && sysMsg === "offline" ? OFFLINE_ACTIVITY : null} bare />
         </PanelSection>
       )}
+
+      <AttachNotice notice={paste.notice} onView={viewAttachments} onDismiss={paste.dismiss} />
 
       {fase2 && (
         <MakeSubtaskDialog

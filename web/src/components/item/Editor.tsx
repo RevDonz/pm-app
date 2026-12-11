@@ -6,6 +6,7 @@ import { EditorContent, useEditor, type Editor as TipTapEditor } from "@tiptap/r
 import StarterKit from "@tiptap/starter-kit";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
+import { pastedImages } from "@/lib/attachments";
 import { suggestMembers, type MentionItem } from "@/lib/itemFields";
 import { conflictText, reconcileDescription, saveDescription } from "@/lib/description";
 import { setCachedDescription } from "@/lib/descriptionCache";
@@ -103,6 +104,19 @@ export function buildExtensions(env: MentionEnv) {
 }
 
 /** The @mention suggestion list under the caret. Rows are 44px tall on touch screens. */
+/**
+ * editorProps for both editors: an image paste or a file drop never goes into
+ * the text (spec §5.6 "Ruling (tempel)"; there is no image node). Inside the
+ * item panel usePasteToAttach takes them first and uploads them as
+ * attachments; this only makes sure nothing reaches the document (or the
+ * browser's "open the dropped file") when the panel does not take them, e.g.
+ * on an archived task. A paste that carries text stays a text paste.
+ */
+export const FILE_GUARD = {
+  handlePaste: (_view: unknown, e: ClipboardEvent) => pastedImages(e.clipboardData).length > 0,
+  handleDrop: (_view: unknown, e: DragEvent) => (e.dataTransfer?.files?.length ?? 0) > 0,
+};
+
 export function MentionListbox({ popup, id }: { popup: Popup; id: string }) {
   return (
     <ul
@@ -281,6 +295,7 @@ function LoadedEditor({ item, userId, description, members, sync, remoteName, di
     editable,
     editorProps: {
       attributes: { role: "textbox", "aria-multiline": "true", "aria-label": "Deskripsi", class: "min-h-32 outline-none" },
+      ...FILE_GUARD,
       handleKeyDown: (_view, e) => {
         if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
           e.preventDefault();

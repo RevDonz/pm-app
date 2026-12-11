@@ -5,7 +5,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { docText } from "@/lib/comments";
 import type { Json, Member } from "@/lib/types";
 import { cn } from "@/components/ui/cn";
-import { buildExtensions, MentionEnv, MentionListbox, type Popup } from "./Editor";
+import { buildExtensions, FILE_GUARD, MentionEnv, MentionListbox, type Popup } from "./Editor";
 
 const EMPTY_DOC = { type: "doc", content: [{ type: "paragraph" }] };
 
@@ -50,6 +50,7 @@ export function CommentEditor({ members, label, initialDoc, disabled = false, au
     autofocus: autoFocus ? "end" : false,
     editorProps: {
       attributes: { role: "textbox", "aria-multiline": "true", "aria-label": label, class: "min-h-16 outline-none" },
+      ...FILE_GUARD,
       handleKeyDown: (_view, e) => {
         if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
           e.preventDefault();
@@ -93,7 +94,8 @@ export function CommentEditor({ members, label, initialDoc, disabled = false, au
   const setBox = useCallback((el: HTMLElement | null) => env.setBox(el), [env]);
 
   return (
-    <div ref={setBox} className="relative">
+    // data-attach-paste: an image pasted here is announced as a task attachment, not a comment one (usePasteToAttach).
+    <div ref={setBox} className="relative" data-attach-paste="comment">
       <div
         className={cn(
           "rounded-control border border-border-strong bg-surface px-3 py-2 text-base text-text transition-colors duration-150 ease-out",
