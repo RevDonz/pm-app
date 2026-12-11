@@ -309,13 +309,13 @@ func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
 
 // lockedItem runs the mutation prologue: RequireWrite on the project first,
 // then the item row FOR UPDATE.
-func lockedItem(ctx context.Context, tx pgx.Tx, user auth.User, pid, itemID uuid.UUID) (dbq.WorkItem, error) {
+func lockedItem(ctx context.Context, tx pgx.Tx, user auth.User, pid, itemID uuid.UUID) (dbq.LockItemRow, error) {
 	if e := projects.RequireWrite(ctx, tx, user, pid); e != nil {
-		return dbq.WorkItem{}, hidden(e)
+		return dbq.LockItemRow{}, hidden(e)
 	}
 	row, err := dbq.New(tx).LockItem(ctx, itemID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return dbq.WorkItem{}, itemNotFound()
+		return dbq.LockItemRow{}, itemNotFound()
 	}
 	return row, err
 }

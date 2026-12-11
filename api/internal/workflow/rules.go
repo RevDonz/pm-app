@@ -50,7 +50,7 @@ type plan struct {
 }
 
 // memberPlan applies rules 1–3 to a member move.
-func memberPlan(ctx context.Context, q *dbq.Queries, cur dbq.WorkItem, from, to dbq.GetStatusRow, in MoveInput) (plan, error) {
+func memberPlan(ctx context.Context, q *dbq.Queries, cur items.Row, from, to dbq.GetStatusRow, in MoveInput) (plan, error) {
 	p := plan{target: to}
 	if in.CompletionNote != nil {
 		n := strings.TrimSpace(*in.CompletionNote)
@@ -109,7 +109,7 @@ func memberPlan(ctx context.Context, q *dbq.Queries, cur dbq.WorkItem, from, to 
 // actionPlan applies rule 6 to a requester or system action. The expected
 // confirmation is locked FOR UPDATE (after the project and item rows) and must
 // be this item's pending round, else ErrStale.
-func actionPlan(ctx context.Context, q *dbq.Queries, cur dbq.WorkItem, from, to dbq.GetStatusRow, in MoveInput) (plan, error) {
+func actionPlan(ctx context.Context, q *dbq.Queries, cur items.Row, from, to dbq.GetStatusRow, in MoveInput) (plan, error) {
 	if in.ExpectConfirmationID == nil {
 		return plan{}, errors.New("workflow: requester and system moves need ExpectConfirmationID")
 	}

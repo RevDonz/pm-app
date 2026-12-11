@@ -104,7 +104,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		if e := projects.RequireWrite(ctx, tx, user, pid); e != nil {
 			return hide(e, itemNotFound)
 		}
-		if _, err := dbq.New(tx).LockItem(ctx, itemID); errors.Is(err, pgx.ErrNoRows) {
+		if _, err := dbq.New(tx).LockItemLean(ctx, itemID); errors.Is(err, pgx.ErrNoRows) {
 			return itemNotFound()
 		} else if err != nil {
 			return err

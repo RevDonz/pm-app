@@ -151,7 +151,7 @@ func (h *Handlers) resend(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		q := dbq.New(tx)
-		cur, err := q.LockItem(ctx, itemID)
+		cur, err := q.LockItemLean(ctx, itemID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return itemNotFound()
 		}
