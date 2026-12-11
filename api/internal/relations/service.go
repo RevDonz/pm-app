@@ -22,6 +22,7 @@ import (
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
 	"pmapp/internal/items"
+	"pmapp/internal/mutation"
 )
 
 // Kinds. KindBlockedBy exists only in requests: it is stored as KindBlocks
@@ -52,6 +53,16 @@ type DTO struct {
 
 // MsgInvalid is the message of every 422 invalid_relation.
 const MsgInvalid = "Relasi hanya antar-task aktif di proyek yang sama."
+
+// MaxPerItem is the most relations one task may take part in, either end
+// (AppSec L4: every relation is in every snapshot). The caller's project
+// lock serialises the count. 422 too_many_relations beyond it, for either
+// task.
+const MaxPerItem = 100
+
+func errTooMany() *httpx.Error {
+	return &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "too_many_relations", Message: "Maksimal 100 relasi per task."}
+}
 
 func errInvalid() *httpx.Error {
 	return &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "invalid_relation", Message: MsgInvalid}
@@ -112,7 +123,7 @@ func Create(ctx context.Context, tx pgx.Tx, in CreateInput) (DTO, error) {
 	}
 	src, err := items.GetRow(ctx, q, in.Source)
 	if errors.Is(err, items.ErrNotFound) || (err == nil && src.ProjectID != in.ProjectID) {
-		return DTO{}, &httpx.Error{Status: http.StatusNotFound, Code: "item_not_found", Message: "Task tidak ditemukan"}
+		return DTO{}, mutation.ErrItemNotFound()
 	}
 	if err != nil {
 		return DTO{}, err
@@ -166,6 +177,14 @@ func Create(ctx context.Context, tx pgx.Tx, in CreateInput) (DTO, error) {
 			} else if found {
 				return DTO{}, errCycle()
 			}
+		}
+	}
+
+	for _, end := range []uuid.UUID{from, to} {
+		if n, err := q.CountItemRelations(ctx, end); err != nil {
+			return DTO{}, fmt.Errorf("relations: count: %w", err)
+		} else if n >= MaxPerItem {
+			return DTO{}, errTooMany()
 		}
 	}
 

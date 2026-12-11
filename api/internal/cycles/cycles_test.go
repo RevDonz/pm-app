@@ -738,3 +738,19 @@ func TestCycleWritesHiddenFromNonMember(t *testing.T) {
 	assert.Len(t, e.events(priv), n)
 	assert.Equal(t, 2, e.count(`SELECT count(*) FROM cycles WHERE project_id = $1`, priv))
 }
+
+// AppSec L4: a project holds at most 500 cycles (every one is in every
+// snapshot); the 501st is 422 too_many_cycles.
+func TestCyclesCappedPerProject(t *testing.T) {
+	e := newEnv(t)
+	e.exec(`INSERT INTO cycles (id, project_id, name, start_date, end_date, created_by)
+		SELECT gen_random_uuid(), $1, 'Lama ' || g, date '2000-01-01' + g * 2, date '2000-01-01' + g * 2,
+		       (SELECT created_by FROM projects WHERE id = $1)
+		FROM generate_series(1, $2::int - 1) g`, e.pid, cycles.MaxCycles)
+	e.mustCreate("Terakhir", "2026-12-14", "2026-12-27")
+	rec := e.post(e.pid, map[string]any{"name": "Kelebihan", "start_date": "2027-01-04", "end_date": "2027-01-17"})
+	require.Equal(t, 422, rec.Code, rec.Body.String())
+	assert.Equal(t, apiErr{"too_many_cycles", "Maksimal 500 siklus per proyek. Hapus siklus lama yang tidak dipakai."}, errOf(t, rec))
+	other := e.project(e.c, "LAIN", false)
+	e.cycleIn(other, "Proyek lain", "2027-01-04", "2027-01-17")
+}

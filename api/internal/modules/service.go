@@ -30,7 +30,14 @@ import (
 const (
 	maxName        = 80
 	maxDescription = 2000
+	// MaxModules is the most modules one project may have (AppSec L4: every
+	// module is in every snapshot). 422 too_many_modules beyond it.
+	MaxModules = 500
 )
+
+func errTooManyModules() *httpx.Error {
+	return unprocessable("too_many_modules", "Maksimal 500 modul per proyek. Hapus modul lama yang tidak dipakai.")
+}
 
 // DTO is a module as sent in the snapshot and in module.created/updated.
 type DTO struct {
@@ -156,7 +163,8 @@ func emit(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, typ string, v
 }
 
 // Create stores a module and emits module.created. The caller's tx took
-// the project lock with RequireWrite, which serialises the name check.
+// the project lock with RequireWrite, which serialises the name check and
+// the MaxModules cap.
 func Create(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in Input, actor uuid.UUID, cmid string) (DTO, error) {
 	q := dbq.New(tx)
 	if in.LeadUserID != nil {
@@ -173,6 +181,11 @@ func Create(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in Input, actor
 	}
 	if taken {
 		return DTO{}, errTaken()
+	}
+	if n, err := q.CountProjectModules(ctx, projectID); err != nil {
+		return DTO{}, fmt.Errorf("modules: count: %w", err)
+	} else if n >= MaxModules {
+		return DTO{}, errTooManyModules()
 	}
 	id, err := uuid.NewV7()
 	if err != nil {

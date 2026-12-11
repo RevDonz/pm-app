@@ -19,6 +19,7 @@ import (
 	"pmapp/internal/db"
 	"pmapp/internal/events"
 	"pmapp/internal/items"
+	"pmapp/internal/relations"
 	"pmapp/internal/server"
 	"pmapp/internal/testutil"
 )
@@ -451,4 +452,27 @@ func TestRelationHiddenProject404(t *testing.T) {
 	unknown := `{"kind":"blocks","item_id":"` + uuid.NewString() + `"}`
 	rec2 := e.do("POST", "/api/items/"+pub.ID.String()+"/relations", unknown, mc)
 	assert.Equal(t, rec.Body.String(), rec2.Body.String())
+}
+
+// AppSec L4: a task takes part in at most 100 relations (either end); a new
+// one on a full task, as source or as target, is 422 too_many_relations.
+func TestRelationsCappedPerItem(t *testing.T) {
+	e := newEnv(t)
+	full, free, other := e.create("Penuh"), e.create("Bebas"), e.create("Lain")
+	e.exec(`WITH t AS (
+		INSERT INTO work_items (id, project_id, number, type, title, status_id, priority, sort_key, created_by)
+		SELECT gen_random_uuid(), w.project_id, 1000 + g, 'task', 'T' || g, w.status_id, 'none', 'z' || lpad(g::text, 4, '0'), w.created_by
+		FROM work_items w, generate_series(1, $2::int - 1) g WHERE w.id = $1
+		RETURNING id, project_id, created_by)
+		INSERT INTO item_relations (id, project_id, from_item_id, to_item_id, kind, created_by)
+		SELECT gen_random_uuid(), t.project_id, $1, t.id, 'blocks', t.created_by FROM t`, full.ID, relations.MaxPerItem)
+	e.mustAdd(other.ID, full.ID, "relates_to") // the 100th
+	want := apiErr{"too_many_relations", "Maksimal 100 relasi per task."}
+	rec := e.add(full.ID, free.ID, "blocks")
+	require.Equal(t, 422, rec.Code, rec.Body.String())
+	assert.Equal(t, want, errOf(t, rec))
+	rec = e.add(free.ID, full.ID, "duplicate_of")
+	require.Equal(t, 422, rec.Code, rec.Body.String())
+	assert.Equal(t, want, errOf(t, rec))
+	e.mustAdd(free.ID, other.ID, "blocks")
 }
