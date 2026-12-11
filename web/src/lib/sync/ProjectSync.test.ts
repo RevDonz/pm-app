@@ -14,7 +14,8 @@ function item(id: string, over: Partial<Item> = {}): Item {
     key: "BIL-1",
     type: "task",
     title: `title ${id}`,
-    description: null,
+    has_description: false,
+    description_rev: 0,
     status_id: "s-todo",
     priority: "none",
     sort_key: "a0",
@@ -102,6 +103,36 @@ describe("ProjectSync", () => {
     expect(st.items.has("i2")).toBe(true);
     expect(s.lastSeq).toBe(8);
     expect(s.needsReload).toBe(false);
+  });
+
+  test("ProjectSync stores snapshot, event and confirmed items without description", () => {
+    // Stored events from before the lean DTO (and a stray full DTO) still carry the doc: the store must not.
+    const full = (id: string, over: Partial<Item>) => ({ ...item(id, over), has_description: true, description: { type: "doc" } }) as Item;
+    const s = new ProjectSync(P, ME);
+    s.setSnapshot(snapshot(10, [full("i1", { version: 1 })]));
+    s.onEvent(itemEv(11, "item.created", full("i2", { version: 1 })));
+    s.onEvent(itemEv(12, "item.updated", full("i1", { version: 2, description_rev: 1 })));
+    s.confirm("m1", { item: full("i3", { version: 1 }) });
+    const st = s.getState();
+    for (const id of ["i1", "i2", "i3"]) {
+      expect(st.items.get(id)).toBeDefined();
+      expect(st.items.get(id)).not.toHaveProperty("description");
+      expect(st.items.get(id)?.has_description).toBe(true);
+    }
+    expect(st.items.get("i1")?.description_rev).toBe(1);
+  });
+
+  test("ProjectSync: an old event without description_rev leaves description_rev undefined", () => {
+    const s = ready([item("i1", { description_rev: 4, has_description: true })]);
+    const old = { ...item("i1", { version: 2, title: "lama" }), description: null } as Record<string, unknown>;
+    delete old.has_description;
+    delete old.description_rev;
+    s.onEvent(itemEv(11, "item.updated", old as unknown as Item));
+    const it = s.getState().items.get("i1")!;
+    expect(it.title).toBe("lama");
+    expect(it.description_rev).toBeUndefined();
+    expect(it.has_description).toBeUndefined();
+    expect(it).not.toHaveProperty("description");
   });
 
   test("snapshot older than subscribed seq needs reload", () => {

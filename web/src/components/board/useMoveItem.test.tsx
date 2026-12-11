@@ -23,7 +23,7 @@ const statuses: Snapshot["statuses"] = [
 
 function item(id: string, status: string, sort: string, over: Partial<Item> = {}): Item {
   return {
-    id, project_id: "p1", number: 1, key: `BIL-${id}`, type: "task", title: id, description: null, status_id: status,
+    id, project_id: "p1", number: 1, key: `BIL-${id}`, type: "task", title: id, has_description: false, description_rev: 0, status_id: status,
     priority: "none", sort_key: sort, due_date: null, assignee_ids: [], label_ids: [], created_by: "u-me",
     requester: null, bug: null, version: 1, created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z", ...over,
   };

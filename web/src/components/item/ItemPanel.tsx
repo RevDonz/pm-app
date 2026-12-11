@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ApiError, apiFetch } from "@/lib/api";
+import { ApiError } from "@/lib/api";
 import { retryNow } from "@/lib/sync/socket";
 import { RECOVERED_TEXT, SYS_TEXT } from "@/lib/sysbar";
 import { commentsOf } from "@/lib/comments";
@@ -9,7 +9,7 @@ import { deleteItem } from "@/lib/deleteItem";
 import { presenceText } from "@/lib/itemFields";
 import type { SyncEvent } from "@/lib/sync/ProjectSync";
 import type { useProject } from "@/lib/sync/useProject";
-import type { Activity as ActivityRow, Comment, Item } from "@/lib/types";
+import type { Activity as ActivityRow, Item } from "@/lib/types";
 import { useUser } from "@/lib/user-context";
 import { Button } from "@/components/ui/Button";
 import { Chip } from "@/components/ui/Chip";
@@ -22,6 +22,8 @@ import { DescriptionEditor } from "./Editor";
 import { Fields, TitleField } from "./Fields";
 import { ItemActionsMenu } from "./ItemActionsMenu";
 import { RequesterSection } from "./RequesterSection";
+import { discardDraft } from "@/lib/descriptionDraft";
+import { loadItemDetail, useItemDescription } from "./useItemDescription";
 import { useItemPatch } from "./useItemPatch";
 
 type ProjectState = ReturnType<typeof useProject>;
@@ -68,8 +70,10 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey }: ItemPanelPro
   const [opener] = useState(() => (typeof document === "undefined" ? null : document.activeElement));
   const itemId = item?.id;
 
+  const user = useUser();
   const requestClose = () => (dirty ? setClosing(true) : onClose());
   const discard = () => {
+    if (dirtyKinds.description && itemId) discardDraft(itemId, user.id);
     setDirtyKinds({ description: false, comment: false });
     if (switching) setShownKey(itemKey);
     else {
@@ -205,7 +209,11 @@ export function SysFailingRow() {
   );
 }
 
-/** Fetches GET /api/items/{id} and seeds comments and activity, again after every resync. */
+/**
+ * Fetches GET /api/items/{id} and seeds comments and activity, again after
+ * every resync. The response also seeds the description cache, and the
+ * description (useItemDescription) joins this request instead of making its own.
+ */
 function useSeedDetail(project: ProjectState, itemId: string) {
   const { sync } = project;
   const live = project.status === "ready" && !project.resyncing;
@@ -215,21 +223,23 @@ function useSeedDetail(project: ProjectState, itemId: string) {
 
   useEffect(() => {
     if (!live) return;
-    const ctl = new AbortController();
-    apiFetch<{ item: Item; comments: Comment[]; activity: ActivityRow[] }>(`/api/items/${encodeURIComponent(itemId)}`, {
-      signal: ctl.signal,
-      timeoutMs: 15_000,
-    })
-      .then((d) => {
+    let cancelled = false;
+    // fresh: a request still in flight from before a resync may predate the new snapshot.
+    loadItemDetail(itemId, true).then(
+      (d) => {
+        if (cancelled) return;
         sync.seedItemDetail(itemId, { comments: d.comments, activity: d.activity });
         setSeeded(true);
         setFailed(null);
-      })
-      .catch((err) => {
-        if (ctl.signal.aborted) return;
+      },
+      (err) => {
+        if (cancelled) return;
         setFailed(err instanceof ApiError ? err.message : "Gagal memuat detail task");
-      });
-    return () => ctl.abort();
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
   }, [live, itemId, sync, attempt]);
 
   return { seeded, failed, retry: useCallback(() => setAttempt((n) => n + 1), []) };
@@ -249,7 +259,9 @@ function PanelBody({
   const me = useUser();
   const { sync, members, labels, statuses, resyncing, presence, setOpenItem } = project;
   const patch = useItemPatch(sync, item.id);
+  // Seed first: its request starts first, and the description joins it.
   const seed = useSeedDetail(project, item.id);
+  const description = useItemDescription(item);
   const status = statuses.find((s) => s.id === item.status_id);
 
   // Presence: this panel is the open item while it is mounted.
@@ -322,7 +334,7 @@ function PanelBody({
       <Fields item={item} members={members} labels={labels} current={current} save={patch.save} errors={patch.errors} disabled={resyncing} />
       {item.type === "bug" && <BugFields item={item} save={patch.save} error={patch.errors.bug} disabled={resyncing} />}
       <RequesterSection item={item} sync={sync} save={patch.save} error={patch.errors.requester} clearError={patch.clearError} disabled={resyncing} />
-      <DescriptionEditor item={item} members={members} sync={sync} remoteName={remoteName} disabled={resyncing} onDirtyChange={onDescriptionDirty} />
+      <DescriptionEditor item={item} userId={me.id} description={description} members={members} sync={sync} remoteName={remoteName} disabled={resyncing} onDirtyChange={onDescriptionDirty} />
       <Comments item={item} members={members} sync={sync} comments={comments} loading={!seed.seeded} disabled={resyncing} onDirtyChange={onCommentDirty} />
 
       {seed.failed ? (
