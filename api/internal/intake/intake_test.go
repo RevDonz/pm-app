@@ -1171,3 +1171,30 @@ func TestUnsnoozeSkipsArchivedProject(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, n, "back after a restore")
 }
+
+// AppSec L2: a decline/reopen loop cannot mail-bomb a requester. At most 5
+// "cancelled" emails reach one address in any 24 hours (any item, any
+// project, case ignored); beyond it the decline still succeeds and the email
+// is skipped. Another address is not affected.
+func TestCancelledEmailThrottledPerRecipient(t *testing.T) {
+	e := newEnv(t, "BIL")
+	d := e.intakeItemWith("Minta laporan", "sari@kantor.id")
+	other := e.intakeItemWith("Minta data", "SARI@kantor.id")
+	for i := range 5 {
+		mustVersion(t, e.post(d.ID, "decline", `{}`, "cm-dec-"+strconv.Itoa(i)))
+		mustVersion(t, e.post(d.ID, "reopen", `{}`, "cm-re-"+strconv.Itoa(i)))
+	}
+	// The sixth: the same address on another item.
+	mustVersion(t, e.post(other.ID, "decline", `{}`, "cm-dec-other"))
+	assert.Equal(t, 5, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='cancelled' AND to_email='sari@kantor.id'`))
+	assert.Equal(t, "declined", *e.Load(other.ID).IntakeState, "the action itself succeeded")
+
+	fresh := e.intakeItemWith("Lain", "budi@kantor.id")
+	mustVersion(t, e.post(fresh.ID, "decline", `{}`, "cm-budi"))
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='cancelled' AND to_email='budi@kantor.id'`))
+
+	// Emails older than 24 hours no longer count.
+	e.Exec(`UPDATE email_outbox SET created_at = now() - interval '25 hours' WHERE to_email='sari@kantor.id'`)
+	mustVersion(t, e.post(d.ID, "decline", `{}`, "cm-dec-late"))
+	assert.Equal(t, 6, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='cancelled' AND to_email='sari@kantor.id'`))
+}
