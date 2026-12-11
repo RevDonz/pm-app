@@ -96,33 +96,36 @@ func projectID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 }
 
 // list serves GET /api/projects: the visible projects that are not archived,
-// or with ?archived=1 the visible archived ones (spec §5.3).
+// or with ?archived=1 the visible archived ones (spec §5.3). archived may be
+// absent, empty, "0" or "1"; anything else is 422 invalid_archived_param.
 func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	q := dbq.New(h.pool)
-	var out []Project
-	if r.URL.Query().Get("archived") == "1" {
-		rows, err := q.ListArchivedViewableProjects(r.Context(), user.ID)
-		if err != nil {
-			slog.Error("projects: list archived", "err", err)
-			httpx.WriteError(w, internalErr())
-			return
+	query := q.ListViewableProjects
+	switch r.URL.Query().Get("archived") {
+	case "", "0":
+	case "1":
+		query = func(ctx context.Context, userID uuid.UUID) ([]dbq.ListViewableProjectsRow, error) {
+			rows, err := q.ListArchivedViewableProjects(ctx, userID)
+			out := make([]dbq.ListViewableProjectsRow, len(rows))
+			for i, p := range rows {
+				out[i] = dbq.ListViewableProjectsRow(p)
+			}
+			return out, err
 		}
-		out = make([]Project, len(rows))
-		for i, p := range rows {
-			out[i] = toProject(dbq.GetProjectRow(p))
-		}
-	} else {
-		rows, err := q.ListViewableProjects(r.Context(), user.ID)
-		if err != nil {
-			slog.Error("projects: list", "err", err)
-			httpx.WriteError(w, internalErr())
-			return
-		}
-		out = make([]Project, len(rows))
-		for i, p := range rows {
-			out[i] = toProject(dbq.GetProjectRow(p))
-		}
+	default:
+		httpx.WriteError(w, apiErr(http.StatusUnprocessableEntity, "invalid_archived_param", "Parameter archived harus 0 atau 1."))
+		return
+	}
+	rows, err := query(r.Context(), user.ID)
+	if err != nil {
+		slog.Error("projects: list", "err", err)
+		httpx.WriteError(w, internalErr())
+		return
+	}
+	out := make([]Project, len(rows))
+	for i, p := range rows {
+		out[i] = toProject(dbq.GetProjectRow(p))
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
@@ -292,8 +295,10 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 	var out Project
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
-		// Project settings stay an admin's to change in an archived project
-		// (spec §5.3 freezes the content: items, labels, statuses...).
+		// Ruling F32: project settings (name, emoji, privacy, auto-archive)
+		// stay an admin's to change in an archived project, so access can be
+		// tightened without a restore; spec §5.3 freezes the content (items,
+		// labels, statuses...), which goes through RequireWrite.
 		if e := mutation.RequireAdminProject(ctx, tx, user, id); e != nil {
 			return e
 		}
@@ -392,8 +397,8 @@ func (h *Handlers) addMember(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
-		// Membership stays changeable in an archived project: access to it
-		// must stay revocable without restoring it first.
+		// Ruling F32: membership stays changeable in an archived project:
+		// access to it must stay revocable without restoring it first.
 		if e := mutation.RequireAdminProject(ctx, tx, user, id); e != nil {
 			return e
 		}
@@ -426,8 +431,8 @@ func (h *Handlers) removeMember(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
-		// Membership stays changeable in an archived project: access to it
-		// must stay revocable without restoring it first.
+		// Ruling F32: membership stays changeable in an archived project:
+		// access to it must stay revocable without restoring it first.
 		if e := mutation.RequireAdminProject(ctx, tx, user, id); e != nil {
 			return e
 		}

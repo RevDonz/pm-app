@@ -204,10 +204,10 @@ func itemNotFound() *httpx.Error {
 
 // checkNotArchived is the archive half of every attachment write (upload and
 // delete): the item is not archived (409 item_archived) and its project is
-// not archived (409 project_archived, mutation.ErrProjectArchived). Inside
-// the transaction mutation.RequireWrite already refused an archived project;
-// the project check here serves the lock-free pre-check, which runs before
-// the body is streamed.
+// not archived (409 project_archived, mutation.ErrProjectArchived). The
+// project check is for the lock-free pre-check only, which refuses before the
+// body is streamed; inside the transaction (record, delete) it is redundant:
+// mutation.RequireWrite already refused an archived project under the lock.
 func checkNotArchived(ctx context.Context, q *dbq.Queries, row items.Row) error {
 	if e := items.GateArchived(row); e != nil {
 		return e

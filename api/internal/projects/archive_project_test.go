@@ -133,6 +133,10 @@ func TestArchivedProjectRefusesMemberWrites(t *testing.T) {
 	p := e.createProject(ac, "ARS", false)
 	pid := p.ID.String()
 	item := e.createItem(mc, p.ID, `{"title":"Ada"}`)
+	arch := e.createItem(mc, p.ID, `{"title":"Arsip"}`)
+	done := e.statusOf(p.ID, "done")
+	require.Equal(t, 200, e.do("POST", "/api/items/"+arch.String()+"/move", `{"status_id":"`+done.String()+`"}`, mc).Code)
+	require.Equal(t, 200, e.do("POST", "/api/items/"+arch.String()+"/archive", "", mc).Code)
 	rec := e.do("POST", "/api/projects/"+pid+"/labels", `{"name":"Bug","color":"#AABBCC"}`, mc)
 	require.Equal(t, 201, rec.Code, rec.Body.String())
 	var label struct{ ID uuid.UUID }
@@ -156,6 +160,8 @@ func TestArchivedProjectRefusesMemberWrites(t *testing.T) {
 		{"label delete", "DELETE", "/api/labels/" + label.ID.String(), "", mc},
 		{"status create", "POST", "/api/projects/" + pid + "/statuses", `{"name":"QA","category":"review","color":"#AABBCC"}`, ac},
 		{"admin creates item", "POST", "/api/projects/" + pid + "/items", `{"title":"Baru"}`, ac},
+		{"item unarchive", "POST", "/api/items/" + arch.String() + "/unarchive", "", mc},
+		{"archive closed column", "POST", "/api/projects/" + pid + "/archive-closed", `{"status_id":"` + done.String() + `"}`, mc},
 	}
 	for _, c := range cases {
 		rec := e.do(c.method, c.path, c.body, c.c)
@@ -201,6 +207,13 @@ func TestArchivedProjectStillReadable(t *testing.T) {
 	}
 	assert.Equal(t, []uuid.UUID{live.ID}, list(mc, ""), "the default list omits archived projects")
 	assert.ElementsMatch(t, []uuid.UUID{pub.ID, priv.ID}, list(mc, "?archived=1"))
+	assert.Equal(t, []uuid.UUID{live.ID}, list(mc, "?archived=0"))
+	assert.Equal(t, []uuid.UUID{live.ID}, list(mc, "?archived="))
+	for _, bad := range []string{"2", "true", "yes", "1%20"} {
+		rec := e.do("GET", "/api/projects?archived="+bad, "", mc)
+		require.Equal(t, 422, rec.Code, bad+": "+rec.Body.String())
+		assert.Equal(t, "invalid_archived_param", errCode(t, rec))
+	}
 	assert.Equal(t, []uuid.UUID{pub.ID}, list(oc, "?archived=1"), "a private archived project only for its viewers")
 }
 
@@ -324,4 +337,40 @@ func TestArchivedProjectAdminSettingsStayWritable(t *testing.T) {
 	assert.Equal(t, 204, e.do("DELETE", "/api/projects/"+id+"/members/"+mia.String(), "", ac).Code)
 	assert.Equal(t, 404, e.do("GET", "/api/projects/"+id+"/snapshot", "", mc).Code, "access revoked")
 	assert.Equal(t, 403, e.do("PATCH", "/api/projects/"+id, `{"name":"x"}`, mc).Code)
+}
+
+// Ruling F32b (like F21b): the member's requester email resend stays allowed
+// in an archived project; it only re-queues an existing failed email.
+func TestRequesterResendAllowedInArchivedProject(t *testing.T) {
+	e := newEnv(t)
+	e.user("a@x.test", "Admin", "admin")
+	e.user("m@x.test", "Mia", "member")
+	ac, mc := e.login("a@x.test"), e.login("m@x.test")
+	p := e.createProject(ac, "RES", false)
+	id := e.createItem(mc, p.ID, `{"title":"Batal","requester_email":"sari@kantor.id"}`)
+	rec := e.do("POST", "/api/items/"+id.String()+"/move", `{"status_id":"`+e.statusOf(p.ID, "cancelled").String()+`"}`, mc)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var outbox uuid.UUID
+	require.NoError(t, e.pool.QueryRow(context.Background(),
+		`SELECT id FROM email_outbox WHERE item_id=$1 AND kind='cancelled'`, id).Scan(&outbox))
+	_, err := e.pool.Exec(context.Background(), `UPDATE email_outbox SET status='failed', attempts=8, last_error='x' WHERE id=$1`, outbox)
+	require.NoError(t, err)
+	code, _, _ := e.projectAction(ac, p.ID, "archive")
+	require.Equal(t, 200, code)
+
+	rec = e.do("POST", "/api/items/"+id.String()+"/requester/resend", "", mc)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var status string
+	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT status FROM email_outbox WHERE id=$1`, outbox).Scan(&status))
+	assert.Equal(t, "queued", status)
+
+	// Still only for viewers of the project.
+	e.user("o@x.test", "Orang", "member")
+	oc := e.login("o@x.test")
+	priv := e.createProject(ac, "PRV", true)
+	pid := e.createItem(ac, priv.ID, `{"title":"Rahasia","requester_email":"sari@kantor.id"}`)
+	code, _, _ = e.projectAction(ac, priv.ID, "archive")
+	require.Equal(t, 200, code)
+	rec = e.do("POST", "/api/items/"+pid.String()+"/requester/resend", "", oc)
+	assert.Equal(t, 404, rec.Code, rec.Body.String())
 }

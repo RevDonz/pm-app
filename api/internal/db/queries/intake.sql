@@ -64,7 +64,10 @@ LIMIT sqlc.arg(lim);
 -- name: ListDueSnoozedIntake :many
 -- Snoozed requests whose WIB date has come (today computed in Go), read
 -- without locks: the unsnooze job re-checks each under the item lock.
-SELECT id FROM work_items
-WHERE deleted_at IS NULL AND intake_state = 'snoozed' AND intake_snoozed_until <= sqlc.arg(today)::date
-ORDER BY intake_snoozed_until, id
+-- Requests of archived projects are skipped (ruling F32: an archived project
+-- is frozen; they come back on the first run after a restore).
+SELECT w.id FROM work_items w JOIN projects p ON p.id = w.project_id
+WHERE w.deleted_at IS NULL AND w.intake_state = 'snoozed' AND w.intake_snoozed_until <= sqlc.arg(today)::date
+  AND p.archived_at IS NULL
+ORDER BY w.intake_snoozed_until, w.id
 LIMIT sqlc.arg(lim);

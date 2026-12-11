@@ -149,10 +149,17 @@ func forbiddenErr() *httpx.Error {
 // project_not_found when the project is missing or hidden from the user;
 // then 409 project_archived when the project is archived (spec §5.3: every
 // member write, admins included; archived_at is read under the lock, so an
-// archive and a write never interleave). The requester flow and the jobs do
-// not come here (they lock through workflow.LockItem / their own lock) and
-// keep working in an archived project; project archive, restore, settings
-// and membership use RequireAdminProject.
+// archive and a write never interleave).
+//
+// Not through here, so they keep working in an archived project (spec §5.3:
+// the requester is never trapped by an internal decision): the public
+// requester flow (/api/r/{token} confirm, reject, reply: requester package,
+// locking through workflow), the confirmation-expiry job (workflow.Move as
+// the system), the reconcile and the attachment sweep. Exceptions with their
+// own door: project archive, restore, settings and membership
+// (RequireAdminProject) and the requester email resend
+// (RequireWriteAllowArchived). The auto-archive and unsnooze jobs skip
+// archived projects.
 func RequireWrite(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) *httpx.Error {
 	archived, e := lockVisible(ctx, tx, user, projectID)
 	if e != nil {
@@ -162,6 +169,17 @@ func RequireWrite(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid
 		return ErrProjectArchived()
 	}
 	return nil
+}
+
+// RequireWriteAllowArchived is RequireWrite without the archived-project
+// refusal: lock and visibility only. It is for the member's requester email
+// resend alone (ruling F32b, like F21b for archived items): it re-queues an
+// existing failed email to the requester and changes no member-editable
+// field, and a requester must not be left without the email because the
+// project was archived.
+func RequireWriteAllowArchived(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) *httpx.Error {
+	_, e := lockVisible(ctx, tx, user, projectID)
+	return e
 }
 
 // RequireAdminProject authorises an admin's project-level transaction
