@@ -125,7 +125,9 @@ function MemberRow({
   return (
     <li className="flex flex-wrap items-center gap-3 px-4 py-2">
       <Avatar name={u.name} color={u.avatar_color} />
-      <div className="flex min-w-0 flex-1 flex-col">
+      {/* Phones: avatar and name fill the first line (2rem avatar + 0.75rem gap); the role select and
+          Nonaktifkan wrap to the second, under the name, so the name is never cut to one letter. */}
+      <div className="flex min-w-0 flex-1 flex-col max-md:basis-[calc(100%-2.75rem)]">
         <span className="truncate font-semibold">
           {u.name}
           {isMe && <span className="font-normal text-muted"> (Anda)</span>}
@@ -139,7 +141,7 @@ function MemberRow({
         value={pending ?? u.role}
         aria-busy={busy}
         onChange={(e) => change(e.target.value as Role)}
-        className={`min-h-11 rounded-control border border-border-strong bg-surface px-3 text-base md:min-h-10${busy ? " opacity-60" : ""}`}
+        className={`min-h-11 rounded-control border border-border-strong bg-surface px-3 text-base max-md:ml-11 md:min-h-9${busy ? " opacity-60" : ""}`}
       >
         <option value="admin">Admin</option>
         <option value="member" disabled={lastAdmin}>
