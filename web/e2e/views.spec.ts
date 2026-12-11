@@ -166,6 +166,7 @@ test("Bagikan ke tim makes a shared copy", async ({ a, b, project }) => {
   const created = a.waitForResponse((r) => r.url().endsWith("/views") && r.request().method() === "POST");
   await a.getByRole("menuitem", { name: "Bagikan ke tim (buat salinan)" }).click();
   expect((await created).status()).toBe(201);
+  await expect(a.getByText("Salinan bersama dibuat. Tampilan pribadi Anda tetap ada.")).toBeVisible();
   // The copy is the view in use now; the personal one stays.
   await expect(viewsButton(a)).toHaveAccessibleName("Tampilan: Bug pilihan");
   await expect.poll(() => new URL(a.url()).searchParams.get("sv")).not.toBe(mine);
@@ -192,10 +193,106 @@ test("a view in use deleted by someone else falls back to 'Semua task' with 'Tam
 
   const res = await a.request.delete(`/api/views/${id}`, { headers: { Origin: ORIGIN, "X-Client-Mutation-Id": crypto.randomUUID() } });
   expect(res.status()).toBe(204);
-  await expect(search(b).getByRole("status").filter({ hasText: "Tampilan ini sudah dihapus." })).toBeVisible();
+  await expect(b.getByRole("status").filter({ hasText: "Tampilan ini sudah dihapus." })).toBeVisible();
   await expect(viewsButton(b)).toHaveAccessibleName("Tampilan: Semua task");
   await expect(count(b)).toHaveText("Menampilkan 3 dari 3 task");
   expect(new URL(b.url()).searchParams.has("sv")).toBe(false);
+});
+
+test("a view saved in this tab and deleted by another member falls back to 'Semua task' with the notice", async ({ a, b, project }) => {
+  await seedItems(a, project);
+  await a.goto(`/p/${project.key}?type=bug`);
+  await live(a);
+  const { status } = await saveViaDialog(a, "Bug sementara", true);
+  expect(status).toBe(201);
+  await expect(viewsButton(a)).toHaveAccessibleName("Tampilan: Bug sementara");
+  await expect.poll(() => new URL(a.url()).searchParams.get("sv")).not.toBeNull();
+  const id = new URL(a.url()).searchParams.get("sv")!;
+  // A's store holds the echo before B deletes it (the menu lists it under "Tampilan bersama").
+  await viewsButton(a).click();
+  await expect(a.getByRole("group", { name: "Tampilan bersama" }).getByRole("menuitem", { name: "Bug sementara", exact: true })).toBeVisible();
+  await a.keyboard.press("Escape");
+
+  const res = await b.request.delete(`/api/views/${id}`, { headers: { Origin: ORIGIN, "X-Client-Mutation-Id": crypto.randomUUID() } });
+  expect(res.status()).toBe(204);
+  await expect(a.getByRole("status").filter({ hasText: "Tampilan ini sudah dihapus." })).toBeVisible();
+  await expect(viewsButton(a)).toHaveAccessibleName("Tampilan: Semua task");
+  await expect(count(a)).toHaveText("Menampilkan 3 dari 3 task");
+  expect(new URL(a.url()).searchParams.has("sv")).toBe(false);
+  await viewsButton(a).click();
+  await expect(a.getByRole("menuitem", { name: "Bug sementara", exact: true })).toHaveCount(0);
+});
+
+test("deleting the view in use yourself goes back to 'Semua task' without a notice", async ({ a, project }) => {
+  await seedItems(a, project);
+  await apiView(a, project, "Hapus sendiri", "shared");
+  await a.goto(`/p/${project.key}`);
+  await live(a);
+  await viewsButton(a).click();
+  await a.getByRole("menuitem", { name: "Hapus sendiri", exact: true }).click();
+  await expect(viewsButton(a)).toHaveAccessibleName("Tampilan: Hapus sendiri");
+  await expect(count(a)).toHaveText("Menampilkan 2 dari 3 task");
+
+  await viewsButton(a).click();
+  await a.getByRole("menuitem", { name: "Pilihan untuk Hapus sendiri" }).click();
+  await a.getByRole("menuitem", { name: "Hapus", exact: true }).click();
+  const dialog = a.getByRole("dialog", { name: "Hapus tampilan Hapus sendiri?" });
+  const deleted = a.waitForResponse((r) => r.url().includes("/api/views/") && r.request().method() === "DELETE");
+  await dialog.getByRole("button", { name: "Hapus", exact: true }).click();
+  expect((await deleted).status()).toBe(204);
+  await expect(dialog).toBeHidden();
+  await expect(viewsButton(a)).toHaveAccessibleName("Tampilan: Semua task");
+  await expect(count(a)).toHaveText("Menampilkan 3 dari 3 task");
+  // The store's echo of the delete arrives too; still no notice.
+  await a.waitForTimeout(800);
+  await expect(a.getByText("Tampilan ini sudah dihapus.")).toHaveCount(0);
+  await expect(a.getByText("Tampilan tidak ditemukan.")).toHaveCount(0);
+});
+
+test("a link to an unknown view says 'Tampilan tidak ditemukan.'; a hand-made sv link without view= is not 'Diubah'", async ({ a, project }) => {
+  await seedItems(a, project);
+  const id = await apiView(a, project, "Bug tautan", "shared");
+  await a.goto(`/p/${project.key}?sv=${crypto.randomUUID()}`);
+  await live(a);
+  const notice = a.getByRole("status").filter({ hasText: "Tampilan tidak ditemukan." });
+  await expect(notice).toBeVisible();
+  await expect(viewsButton(a)).toHaveAccessibleName("Tampilan: Semua task");
+  expect(new URL(a.url()).searchParams.has("sv")).toBe(false);
+  await notice.getByRole("button", { name: "Tutup pemberitahuan" }).click();
+  await expect(notice).toHaveCount(0);
+
+  // sv + the view's filter, no view= (the default layout, Papan at this width): the view in use, unchanged.
+  await a.goto(`/p/${project.key}?sv=${id}&type=bug`);
+  await live(a);
+  await expect(viewsButton(a)).toHaveAccessibleName("Tampilan: Bug tautan");
+  await expect(count(a)).toHaveText("Menampilkan 2 dari 3 task");
+  await a.waitForTimeout(300);
+  await expect(search(a).getByRole("button", { name: "Tampilan Bug tautan diubah" })).toHaveCount(0);
+});
+
+test("the List sorts by Tanggal mulai, Estimasi, Dibuat and Diperbarui, and a view keeps that sort", async ({ a, project }) => {
+  await seedItems(a, project);
+  await a.goto(`/p/${project.key}?view=list`);
+  await live(a);
+  const select = search(a).getByLabel("Urutkan");
+  for (const [label, key] of [
+    ["Tanggal mulai", "start"],
+    ["Estimasi", "estimate"],
+    ["Dibuat", "created_at"],
+    ["Diperbarui", "updated_at"],
+  ] as const) {
+    await select.selectOption({ label });
+    await expect.poll(() => new URL(a.url()).searchParams.get("sort")).toBe(key);
+  }
+  // Newest first: "Task tiga" was created last.
+  await select.selectOption({ label: "Dibuat" });
+  await search(a).getByRole("button", { name: /Urutan naik/ }).click();
+  await expect.poll(() => new URL(a.url()).searchParams.get("sort")).toBe("-created_at");
+  await expect(a.getByRole("table").getByRole("row").nth(1)).toContainText("Task tiga");
+  const { status } = await saveViaDialog(a, "Terbaru", false);
+  expect(status).toBe(201);
+  await expect(search(a).getByRole("button", { name: "Tampilan Terbaru diubah" })).toHaveCount(0);
+  expect(new URL(a.url()).searchParams.get("sort")).toBe("-created_at");
 });
 
 test("390px: 'Tampilan: Semua task' tops the filter sheet", async ({ browser, project }) => {

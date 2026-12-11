@@ -29,6 +29,7 @@ function fake(over: Partial<SavedViews> = {}): SavedViews {
     personal: [],
     personalLoading: false,
     personalError: false,
+    retryPersonal: vi.fn(),
     active: null,
     modified: false,
     notice: null,
@@ -38,6 +39,7 @@ function fake(over: Partial<SavedViews> = {}): SavedViews {
     personalFull: false,
     pick: vi.fn(),
     draft: () => ({ filter: { v: 1, filters: { assignee_ids: [], label_ids: [], type: [], priority: [], q: "" } }, layout: "board", sort: null, dropped: 0, tooBig: false }),
+    draftOf: () => ({ filter: { v: 1, filters: { assignee_ids: [], label_ids: [], type: [], priority: [], q: "" } }, layout: "board", sort: null, dropped: 0, tooBig: false }),
     create: vi.fn(),
     saveChanges: vi.fn(),
     revert: vi.fn(),
@@ -79,14 +81,26 @@ test("ViewsMenu: shared and personal groups; a shared view in an archived projec
   expect(views.pick).toHaveBeenCalledWith(views.shared[0]);
 });
 
-test("ViewsMenu: the view in use names the trigger, 'Diubah' shows when modified, and the deleted-view notice is read out", () => {
+test("ViewsMenu: the view in use names the trigger, 'Diubah' shows when modified; the deleted-view notice is the page's, not the menu's", () => {
   const active = v("p1", "Punya saya", "personal");
   act(() => root.render(<ViewsMenu views={fake({ personal: [active], active, modified: true })} />));
   expect(host.querySelector('button[aria-label="Tampilan: Punya saya"]')).not.toBeNull();
   expect(host.querySelector('button[aria-label="Tampilan Punya saya diubah"]')?.textContent).toContain("Diubah");
+  expect(host.querySelector('button[aria-label="Tampilan: Punya saya"] [title="Punya saya"]')).not.toBeNull();
   act(() => root.render(<ViewsMenu views={fake({ notice: "Tampilan ini sudah dihapus." })} />));
-  expect(host.querySelector('[role="status"]')?.textContent).toBe("Tampilan ini sudah dihapus.");
+  expect(host.querySelector('[role="status"]')).toBeNull();
   expect(host.querySelector('button[aria-label="Tampilan: Semua task"]')).not.toBeNull();
+});
+
+test("ViewsMenu: personal views that failed to load offer 'Coba lagi', which refetches and keeps the menu open", async () => {
+  const views = fake({ personalError: true });
+  act(() => root.render(<ViewsMenu views={views} />));
+  const menu = await openMenu();
+  expect(menu.textContent).toContain("Tampilan saya tidak bisa dimuat.");
+  const retry = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent === "Coba lagi")!;
+  act(() => retry.click());
+  expect(views.retryPersonal).toHaveBeenCalled();
+  expect(document.querySelector('[role="menu"]')).not.toBeNull();
 });
 
 test("ViewsMenu (sheet): the first row reads 'Tampilan: Semua task'", () => {

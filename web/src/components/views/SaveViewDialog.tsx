@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { MAX_VIEW_NAME } from "@/lib/views";
+import { MAX_VIEW_NAME, MAX_VIEWS } from "@/lib/views";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { FormError } from "@/components/ui/FormError";
@@ -58,8 +58,12 @@ function SaveViewForm({ onOpenChange, mode, initialName = "", initialError = nul
   async function submit(e: FormEvent) {
     e.preventDefault();
     const n = name.trim();
-    if ([...n].length < 1 || [...n].length > MAX_VIEW_NAME) {
-      setNameError("Nama tampilan 1–60 karakter.");
+    if ([...n].length < 1) {
+      setNameError("Isi nama tampilan.");
+      return;
+    }
+    if ([...n].length > MAX_VIEW_NAME) {
+      setNameError(`Nama tampilan maksimal ${MAX_VIEW_NAME} karakter.`);
       return;
     }
     setNameError(null);
@@ -105,19 +109,26 @@ function SaveViewForm({ onOpenChange, mode, initialName = "", initialError = nul
           </span>
         </label>
       )}
-      {mode === "share" && <p className="text-sm text-muted">Salinan bersama dibuat; tampilan pribadi Anda tetap ada. Semua anggota bisa memakai dan mengubahnya.</p>}
+      {mode === "share" && <p className="text-sm text-muted">Salinan bersama akan dibuat; tampilan pribadi Anda tetap ada. Semua anggota bisa memakai dan mengubahnya.</p>}
       {mode !== "rename" && dropped > 0 && (
-        <p className="text-sm text-muted">{dropped} nilai filter yang sudah tidak ada di proyek ini tidak ikut disimpan.</p>
+        <p className="text-sm text-muted">{dropped} pilihan filter tidak ikut disimpan karena sudah dihapus dari proyek ini.</p>
       )}
       {mode !== "rename" && tooBig && <FormError message="Filter terlalu besar untuk disimpan. Kurangi pilihannya dulu." />}
-      {full && <FormError message="Maksimal 50 tampilan." />}
+      {/* A note, not an error: it is there before any attempt, and must not take the focus from Nama. */}
+      {full && (
+        <p className="rounded-control bg-bg px-3 py-2 text-sm text-muted">
+          {scopeShared
+            ? `Tampilan bersama sudah ${MAX_VIEWS} (batas maksimal). Hapus salah satu dulu.`
+            : `Tampilan saya sudah ${MAX_VIEWS} (batas maksimal). Hapus salah satu dulu, atau bagikan ke tim.`}
+        </p>
+      )}
       <FormError message={formError} />
       <div className="flex justify-end gap-2">
         <Button variant="secondary" onClick={() => onOpenChange(false)} disabled={busy}>
           Batal
         </Button>
         <Button type="submit" loading={busy} disabled={full || (mode !== "rename" && tooBig)}>
-          Simpan
+          {mode === "share" ? "Bagikan" : "Simpan"}
         </Button>
       </div>
     </form>

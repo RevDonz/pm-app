@@ -8,12 +8,17 @@ import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
 import { Dialog } from "@/components/ui/Dialog";
 import { FormError } from "@/components/ui/FormError";
+import { toastQueue } from "@/lib/toasts";
 import { SaveViewDialog, type SaveViewMode } from "./SaveViewDialog";
 import { viewErrorText, type SavedViews } from "./useSavedViews";
 import { ViewChangedChip } from "./ViewChangedChip";
 
 const row =
-  "relative flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-control py-1.5 pl-8 pr-2 text-sm text-text outline-none data-[highlighted]:bg-bg md:min-h-9";
+  "relative flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-control py-1.5 pl-8 pr-2 text-sm text-text outline-none data-[disabled]:cursor-default data-[disabled]:opacity-50 data-[highlighted]:bg-bg md:min-h-9";
+
+/** After a direct "Bagikan ke tim": the copy is made, the personal view stays. */
+export const SHARED_COPY_TOAST = "Salinan bersama dibuat. Tampilan pribadi Anda tetap ada.";
+let localToast = 0;
 const groupLabel = "flex items-center gap-1.5 px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-muted";
 
 /** The dialog in front: save (create / rename / share copy) or delete, with its view. */
@@ -29,8 +34,8 @@ export interface ViewsMenuProps {
  * Tampilan (spec §5.9): "Semua task", the shared views (Users icon), the
  * user's own (User icon) and "Simpan tampilan…"; each view has a ⋯ menu
  * (Ganti nama · Bagikan ke tim (buat salinan), personal only · Hapus). Next to
- * it, "Diubah" when the URL no longer matches the view in use, and the notice
- * when that view was deleted elsewhere.
+ * it, "Diubah" when the URL no longer matches the view in use. The notice of
+ * a view in use deleted elsewhere is the page's (under the toolbar).
  */
 export function ViewsMenu({ views, variant = "toolbar" }: ViewsMenuProps) {
   const [open, setOpen] = useState<Open>(null);
@@ -38,7 +43,8 @@ export function ViewsMenu({ views, variant = "toolbar" }: ViewsMenuProps) {
   const name = views.active?.name ?? "Semua task";
   // A dialog opened from a menu item waits for the menu to close (its focus return would fight the dialog's).
   const later = (o: Open) => setTimeout(() => setOpen(o), 0);
-  const draft = open && open.kind !== "delete" && open.kind !== "rename" ? views.draft() : null;
+  // What would be saved: the URL for a new view, the view itself for its shared copy.
+  const draft = open?.kind === "create" ? views.draft() : open?.kind === "share" && open.view ? views.draftOf(open.view) : null;
 
   const actions = (v: SavedView) => {
     const writable = v.scope === "personal" || views.canWriteShared;
@@ -61,7 +67,11 @@ export function ViewsMenu({ views, variant = "toolbar" }: ViewsMenuProps) {
                 className={cn(row, "pl-3")}
                 disabled={!views.canWriteShared}
                 onSelect={() => {
-                  views.create(v.name, "shared", v).catch((err) => later({ kind: "share", view: v, error: viewErrorText(err) }));
+                  views.create(v.name, "shared", v).then(
+                    // Not a remote change: an actor id of its own, so the queue neither skips nor merges it.
+                    () => toastQueue.push({ actorId: `local:views:${++localToast}`, actorName: "", text: SHARED_COPY_TOAST }),
+                    (err) => later({ kind: "share", view: v, error: viewErrorText(err) }),
+                  );
                 }}
               >
                 Bagikan ke tim (buat salinan)
@@ -80,7 +90,9 @@ export function ViewsMenu({ views, variant = "toolbar" }: ViewsMenuProps) {
     <div key={v.id} className="flex items-center">
       <Menu.Item className={row} onSelect={() => views.pick(v)} aria-current={views.active?.id === v.id || undefined}>
         {views.active?.id === v.id && <Check aria-hidden className="absolute left-2 size-4" />}
-        <span className="min-w-0 truncate">{v.name}</span>
+        <span className="min-w-0 truncate" title={v.name}>
+          {v.name}
+        </span>
       </Menu.Item>
       {actions(v)}
     </div>
@@ -90,17 +102,19 @@ export function ViewsMenu({ views, variant = "toolbar" }: ViewsMenuProps) {
 
   return (
     <div className={cn("flex items-center gap-2", sheet ? "flex-col items-stretch" : "flex-wrap")}>
-      <div className={cn("flex items-center gap-2", sheet && "flex-wrap")}>
+      <div className="flex min-w-0 items-center gap-2">
         <Menu.Root>
           <Menu.Trigger
             aria-label={`Tampilan: ${name}`}
             className={cn(
               "inline-flex min-w-0 items-center gap-1.5 rounded-control border border-border-strong bg-surface px-3 font-semibold text-text hover:bg-bg data-[state=open]:border-accent",
-              sheet ? "min-h-11 w-full text-base" : "min-h-9 max-w-56 text-sm",
+              sheet ? "min-h-11 flex-1 text-base" : "min-h-9 max-w-56 text-sm",
             )}
           >
             <Bookmark aria-hidden className="size-4 shrink-0 text-muted" />
-            <span className="min-w-0 truncate">{sheet ? `Tampilan: ${name}` : name}</span>
+            <span className="min-w-0 truncate" title={name}>
+              {sheet ? `Tampilan: ${name}` : name}
+            </span>
             <ChevronDown aria-hidden className={cn("size-4 shrink-0 text-muted", sheet && "ml-auto")} />
           </Menu.Trigger>
           <Menu.Portal>
@@ -108,7 +122,10 @@ export function ViewsMenu({ views, variant = "toolbar" }: ViewsMenuProps) {
               align="start"
               sideOffset={4}
               aria-label="Tampilan"
-              className="z-[60] max-h-[min(70vh,32rem)] w-72 overflow-y-auto rounded-card border border-border bg-surface p-1 shadow-card"
+              className={cn(
+                "z-[60] max-h-[min(70vh,32rem)] overflow-y-auto rounded-card border border-border bg-surface p-1 shadow-card",
+                sheet ? "w-[var(--radix-dropdown-menu-trigger-width)]" : "w-72",
+              )}
             >
               <Menu.Item className={row} onSelect={() => views.pick(null)} aria-current={!views.active || undefined}>
                 {!views.active && <Check aria-hidden className="absolute left-2 size-4" />}
@@ -133,13 +150,27 @@ export function ViewsMenu({ views, variant = "toolbar" }: ViewsMenuProps) {
                   </Menu.Label>
                   {views.personal.map(viewRow)}
                   {views.personalLoading && <p className="px-3 py-2 text-sm text-muted">Memuat…</p>}
-                  {views.personalError && <p className="px-3 py-2 text-sm text-danger">Tampilan saya tidak bisa dimuat.</p>}
+                  {views.personalError && (
+                    <>
+                      <p className="px-3 py-2 text-sm text-danger">Tampilan saya tidak bisa dimuat.</p>
+                      <Menu.Item
+                        className={cn(row, "pl-3 font-semibold")}
+                        onSelect={(e) => {
+                          // Stay open: "Memuat…", then the views or the error again.
+                          e.preventDefault();
+                          views.retryPersonal();
+                        }}
+                      >
+                        Coba lagi
+                      </Menu.Item>
+                    </>
+                  )}
                 </Menu.Group>
               )}
               {empty && <p className="px-3 py-2 text-sm text-muted">Belum ada tampilan tersimpan.</p>}
               <Menu.Separator className="my-1 h-px bg-border" />
-              <Menu.Item className={cn(row, "pl-3 font-semibold")} onSelect={() => later({ kind: "create" })}>
-                <Plus aria-hidden className="size-4" />
+              <Menu.Item className={cn(row, "font-semibold")} onSelect={() => later({ kind: "create" })}>
+                <Plus aria-hidden className="absolute left-2 size-4" />
                 Simpan tampilan…
               </Menu.Item>
             </Menu.Content>
@@ -156,11 +187,6 @@ export function ViewsMenu({ views, variant = "toolbar" }: ViewsMenuProps) {
           />
         )}
       </div>
-      {views.notice && (
-        <p role="status" className="text-sm font-semibold text-muted">
-          {views.notice}
-        </p>
-      )}
 
       <SaveViewDialog
         open={open !== null && open.kind !== "delete"}

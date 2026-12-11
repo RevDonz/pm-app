@@ -1,6 +1,6 @@
 "use client";
 
-import { Settings } from "lucide-react";
+import { Settings, X } from "lucide-react";
 import Link from "next/link";
 import { useParams, usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -352,6 +352,19 @@ function ProjectScreen({ project }: { project: Project }) {
           {...filterSources}
           views={state.fase2 ? <ViewsMenu views={views} variant="sheet" /> : undefined}
         />
+      )}
+      {loaded && views.notice && (
+        <p role="status" className="flex items-center gap-2 text-sm text-muted">
+          {views.notice}
+          <button
+            type="button"
+            aria-label="Tutup pemberitahuan"
+            onClick={views.dismissNotice}
+            className="inline-flex size-9 shrink-0 items-center justify-center rounded-control text-muted hover:bg-bg hover:text-text max-md:size-11"
+          >
+            <X aria-hidden className="size-4" />
+          </button>
+        </p>
       )}
 
       {state.status === "error" && loaded && (

@@ -44,7 +44,7 @@ export function ViewChangedChip({ view, canWriteShared, onSaveChanges, onSaveAs,
     }
   };
   return (
-    <span className="inline-flex items-center gap-2">
+    <span className={cn("inline-flex items-center gap-2", large && "shrink-0")}>
       <Menu.Root>
         <Menu.Trigger
           aria-label={`Tampilan ${view.name} diubah`}
@@ -63,7 +63,7 @@ export function ViewChangedChip({ view, canWriteShared, onSaveChanges, onSaveAs,
             <Menu.Item className={item} disabled={!canSave || busy} onSelect={() => void save()}>
               <span className="font-semibold">Simpan perubahan</span>
               {shared && canSave && <span className="text-xs text-muted">Perubahan berlaku untuk semua anggota.</span>}
-              {shared && !canSave && <span className="text-xs text-muted">Proyek ini diarsipkan.</span>}
+              {shared && !canSave && <span className="text-xs text-muted">Proyek diarsipkan: tampilan bersama tidak bisa diubah.</span>}
             </Menu.Item>
             <Menu.Item className={item} onSelect={() => setTimeout(onSaveAs, 0)}>
               <span className="font-semibold">Simpan sebagai tampilan baru</span>
