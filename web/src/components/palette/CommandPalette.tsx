@@ -273,7 +273,7 @@ function TaskLine({ row, q, project, foreign, status }: { row: TaskRow; q: strin
           {TYPE_EMOJI[it.type] ?? TYPE_EMOJI.task}
         </span>
         <span className="sr-only">{TYPE_NAME[it.type] ?? "Task"} </span>
-        <span className="shrink-0 font-mono text-xs font-semibold text-muted">{it.key}</span>
+        <span className="shrink-0 text-xs font-semibold tabular-nums text-muted">{it.key}</span>
         <span className="sr-only"> </span>
         <span className="min-w-0 flex-1 truncate text-text">
           <Marked segments={highlight(it.title, q)} />
@@ -553,7 +553,7 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
                   {p.emoji}
                 </span>
                 <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                <span className="shrink-0 font-mono text-xs text-muted">{p.key}</span>
+                <span className="shrink-0 text-xs font-semibold tabular-nums text-muted">{p.key}</span>
               </>
             ),
             select: () => choose({ kind: "none" }, () => onOpenProject(p)),
@@ -761,7 +761,7 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
             </div>
           );
         })}
-        {level !== null && level !== "archive" && flat.length === 0 && (
+        {(level !== null ? level !== "archive" : commandsOnly) && flat.length === 0 && (
           <p aria-hidden className="px-2 py-2 text-sm text-muted">
             {noMatchText(text)}
           </p>
