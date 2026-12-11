@@ -17,6 +17,9 @@ export function checkRequesterEmail(raw: string, opts: { required: boolean }): E
   return EMAIL.test(v) ? { ok: true, value: v } : { ok: false, error: EMAIL_INVALID };
 }
 
+/** Shown wherever a requester has a name but no email address. */
+export const NO_EMAIL_NOTE = "Tanpa email — pemohon tidak menerima email konfirmasi.";
+
 export function checkName(raw: string): string | null {
   return chars(raw.trim()) > NAME_MAX ? "Nama pemohon maksimal 100 karakter" : null;
 }

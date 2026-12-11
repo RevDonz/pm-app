@@ -1,5 +1,6 @@
 "use client";
 
+import { NO_EMAIL_NOTE } from "@/lib/requester";
 import { useSortable } from "@dnd-kit/sortable";
 import Link from "next/link";
 import { memo, type ComponentProps } from "react";
@@ -67,7 +68,8 @@ function CardBody({ item, category, members, now }: Pick<CardProps, "item" | "ca
       <span className="block break-words text-base font-semibold text-text">{item.title}</span>
       {req && (
         <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted">
-          <span>✉️ {req.name}</span>
+          {req.email ? <span>✉️ {req.name}</span> : <span>Pemohon: {req.name}</span>}
+          {!req.email && <span>{NO_EMAIL_NOTE}</span>}
           {expires && <span>sisa {daysLeft(expires, now)} hari</span>}
           {mail && <span className={mail.tone === "danger" ? "font-semibold text-danger" : undefined}>{mail.label}</span>}
         </span>

@@ -3,7 +3,7 @@
 import { useId, useState } from "react";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
 import { daysLeft } from "@/lib/board";
-import { checkName, checkRequesterEmail, confirmationLabel, emailStatusText } from "@/lib/requester";
+import { checkName, NO_EMAIL_NOTE, checkRequesterEmail, confirmationLabel, emailStatusText } from "@/lib/requester";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Requester } from "@/lib/types";
 import { useNow } from "@/lib/useNow";
@@ -46,23 +46,27 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
     setEmailDraft(null);
     setLocal((l) => ({ ...l, email: undefined }));
     if (c.value === (r?.email ?? "")) return clearError("requester");
+    // A cleared email keeps the name (the server stores a name-only requester).
     const optimistic: Requester | null = c.value
       ? { name: r?.name || c.value.split("@")[0], email: c.value, confirmation: r?.confirmation ?? null, last_email: r?.last_email ?? null }
-      : null;
+      : r?.name
+        ? { name: r.name, email: "", confirmation: null, last_email: null }
+        : null;
     const ok = await save("requester", { requester_email: c.value === "" ? null : c.value }, { requester: optimistic });
     if (!ok) setEmailDraft(draft); // keep what was typed, the message says what is wrong
   };
 
   const commitName = async () => {
-    if (nameDraft === null || !r) return;
+    if (nameDraft === null) return;
     const draft = nameDraft;
     const bad = checkName(draft);
     if (bad) return setLocal((l) => ({ ...l, name: bad }));
     setNameDraft(null);
     setLocal((l) => ({ ...l, name: undefined }));
     const clean = draft.trim();
-    if (clean === r.name) return;
-    const ok = await save("requester", { requester_name: clean }, { requester: { ...r, name: clean || r.email.split("@")[0] } });
+    if (clean === (r?.name ?? "")) return;
+    const name = clean || (r?.email ?? "").split("@")[0];
+    const ok = await save("requester", { requester_name: clean }, { requester: name ? { name, email: r?.email ?? "", confirmation: r?.confirmation ?? null, last_email: r?.last_email ?? null } : null });
     if (!ok) setNameDraft(draft);
   };
 
@@ -104,10 +108,9 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
         <Input
           label="Nama pemohon"
           value={nameDraft ?? r?.name ?? ""}
-          disabled={disabled || !r}
+          disabled={disabled}
           autoComplete="off"
           error={local.name}
-          hint={r ? undefined : "Isi email dulu"}
           onChange={(e) => setNameDraft(e.target.value)}
           onBlur={() => void commitName()}
           onKeyDown={enter(() => void commitName())}
@@ -129,6 +132,8 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
           onKeyDown={enter(() => void commitEmail())}
         />
       </div>
+
+      {r && !r.email && <p className="text-xs text-muted">{NO_EMAIL_NOTE}</p>}
 
       {(conf || last) && (
         <dl className="flex flex-col gap-1 text-sm">

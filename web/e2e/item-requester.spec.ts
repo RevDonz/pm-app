@@ -346,3 +346,20 @@ test("an untouched comment edit box does not block closing, a changed one does",
   await panel(a).getByRole("button", { name: "Tutup", exact: true }).click();
   await expect(a.getByRole("dialog", { name: "Buang komentar yang belum dikirim?" })).toBeVisible();
 });
+
+test("a requester name without email is kept and explained", async ({ a, project }) => {
+  const item = await seed(a, project, "Pemohon tanpa email");
+  await a.goto(`/p/${project.key}?item=${item.key}`);
+  await expect(panel(a)).toBeVisible();
+  await live(a);
+  const name = panel(a).getByLabel("Nama pemohon");
+  await name.fill("Budi");
+  await name.press("Enter");
+  await expect(panel(a).getByText("Tanpa email — pemohon tidak menerima email konfirmasi.")).toBeVisible();
+  await expect.poll(async () => (await snapshot(a.request, project.id)).items.find((i) => i.id === item.id)?.requester?.name).toBe("Budi");
+
+  await a.goto(`/p/${project.key}`);
+  const card = cardIn(a, "To Do", "Pemohon tanpa email");
+  await expect(card).toContainText("Pemohon: Budi");
+  await expect(card).toContainText("Tanpa email — pemohon tidak menerima email konfirmasi.");
+});

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
 import { compareItems } from "@/lib/board";
 import { parseQuickAdd } from "@/lib/quickadd";
@@ -18,8 +18,14 @@ export const isTempItem = (it: Pick<Item, "id">) => it.id.startsWith(TEMP_PREFIX
  * Resolves to an error message to show under the input, or null on success;
  * on failure the temporary card is rolled back.
  */
+/** Per attempt; a lost response is retried once with the same mutation id (the api replays the item). */
+const CREATE_TIMEOUT_MS = 15_000;
+const isLost = (err: unknown) => err instanceof ApiError && (err.code === "timeout" || err.code === "network");
+
 export function useCreateItem(project: Project, sync: ProjectSync) {
   const me = useUser();
+  // The mutation id of a submission whose outcome is unknown, per column + text: resubmitting the identical text reuses it.
+  const unsure = useRef(new Map<string, string>());
   return useCallback(
     async (raw: string, statusId: string | null): Promise<string | null> => {
       const st = sync.getState();
@@ -42,7 +48,8 @@ export function useCreateItem(project: Project, sync: ProjectSync) {
         }
       }
 
-      const cmid = newMutationId();
+      const retryKey = `${statusId ?? ""}\n${raw.trim()}`;
+      const cmid = unsure.current.get(retryKey) ?? newMutationId();
       const now = new Date().toISOString();
       const temp: Item = {
         id: TEMP_PREFIX + cmid,
@@ -69,10 +76,11 @@ export function useCreateItem(project: Project, sync: ProjectSync) {
         updated_at: now,
       };
       sync.applyOptimistic(cmid, (s) => ({ ...s, items: new Map(s.items).set(temp.id, temp) }));
-      try {
-        const dto = await apiFetch<Item>(`/api/projects/${encodeURIComponent(project.id)}/items`, {
+      const post = () =>
+        apiFetch<Item>(`/api/projects/${encodeURIComponent(project.id)}/items`, {
           method: "POST",
           mutationId: cmid,
+          timeoutMs: CREATE_TIMEOUT_MS,
           json: {
             type: parsed.type,
             title: parsed.title,
@@ -83,9 +91,20 @@ export function useCreateItem(project: Project, sync: ProjectSync) {
             sort_key: sortKey,
           },
         });
+      try {
+        let dto: Item;
+        try {
+          dto = await post();
+        } catch (err) {
+          if (!isLost(err)) throw err;
+          dto = await post(); // same mutation id: the api answers with the item if the first one got through
+        }
+        unsure.current.delete(retryKey);
         sync.confirm(cmid, { item: dto });
         return null;
       } catch (err) {
+        if (isLost(err)) unsure.current.set(retryKey, cmid);
+        else unsure.current.delete(retryKey);
         sync.rollback(cmid);
         return err instanceof ApiError ? err.message : "Gagal menambah task";
       }

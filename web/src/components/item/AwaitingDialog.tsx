@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { Input } from "@/components/ui/Input";
 import type { MoveExtras } from "@/components/board/useMoveItem";
-import { checkName, checkNote, checkRequesterEmail, noteLength, NOTE_MAX } from "@/lib/requester";
+import { checkName, NO_EMAIL_NOTE, checkNote, checkRequesterEmail, noteLength, NOTE_MAX } from "@/lib/requester";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item } from "@/lib/types";
 import { useItemPatch } from "./useItemPatch";
@@ -27,7 +27,7 @@ export function AwaitingDialog({ item, sync, onResolve, onCloseWithout }: Awaiti
   const id = useId();
   const patch = useItemPatch(sync, item.id);
   const known = item.requester?.email ?? "";
-  const [name, setName] = useState("");
+  const [name, setName] = useState(item.requester?.name ?? "");
   const [email, setEmail] = useState("");
   const [note, setNote] = useState("");
   const [errors, setErrors] = useState<{ name?: string; email?: string; note?: string }>({});
@@ -133,11 +133,14 @@ export function AwaitingDialog({ item, sync, onResolve, onCloseWithout }: Awaiti
           </div>
         </div>
 
+        {!recipient ? (
+          <p className="rounded-control border border-border bg-bg p-3 text-sm text-muted">{NO_EMAIL_NOTE}</p>
+        ) : (
         <section aria-label="Pratinjau email" className="flex flex-col gap-1 rounded-control border border-border bg-bg p-3 text-sm">
           <p className="text-xs font-semibold uppercase tracking-wide text-muted">Pratinjau email</p>
           <p>
             <span className="text-muted">Kepada: </span>
-            <span className="break-all">{recipient || "(isi email pemohon)"}</span>
+            <span className="break-all">{recipient}</span>
           </p>
           <p>
             <span className="text-muted">Subjek: </span>
@@ -151,6 +154,7 @@ export function AwaitingDialog({ item, sync, onResolve, onCloseWithout }: Awaiti
             </p>
           )}
         </section>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Button variant="ghost" onClick={onCloseWithout} disabled={busy}>
