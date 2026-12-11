@@ -130,7 +130,6 @@ export function leanItem(it: Item): Item {
   return rest;
 }
 
-/** Patch helper: shallow-merge fields into one item, if it exists. */
 /** Which list holds the item: the board (items) or the intake requests. */
 function placeOf(st: SyncState, id: string): "items" | "intake" | null {
   if (st.items.has(id)) return "items";
