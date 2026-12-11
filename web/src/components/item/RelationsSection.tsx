@@ -166,12 +166,13 @@ function RelationGroupList({
               key={e.relation.id}
               data-relation-row={e.otherId}
               aria-busy={temp || undefined}
-              className={cn("flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 py-1 pl-3 pr-1 md:min-h-10 md:flex-nowrap", temp && "opacity-70")}
+              className={cn("flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 py-2 pl-3 pr-1 md:min-h-10 md:flex-nowrap md:py-1", temp && "opacity-70")}
             >
               <span id={textId} className="sr-only">
                 {relationRowText(group, e)}
               </span>
-              <span className="shrink-0 md:w-28">
+              {/* Desktop: a fixed status column; phones: no empty gap before the key. */}
+              <span className={cn("shrink-0 md:w-28", (!st || e.declinedIntake) && "max-md:hidden")}>
                 {st && !e.declinedIntake && (
                   <Chip>
                     <span aria-hidden>{categoryEmoji(st.category)}</span>
@@ -354,7 +355,7 @@ function AddRelation({
       open={open}
       onOpenChange={setShown}
       anchorClassName={empty ? "flex" : "inline-flex"}
-      className="flex w-[26rem] max-w-[calc(100vw-2rem)] flex-col"
+      className="flex w-[28rem] max-w-[calc(100vw-2rem)] flex-col"
     >
       {body}
     </Popover>
