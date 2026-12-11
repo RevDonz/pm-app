@@ -1,0 +1,53 @@
+"use client";
+
+import { createContext, useContext, useState } from "react";
+import { useArchivedProjects, useProjects } from "@/lib/queries";
+import type { Project } from "@/lib/types";
+
+export type ProjectLookup =
+  | { status: "pending" }
+  | { status: "error"; retry: () => void; retrying: boolean }
+  | { status: "missing" }
+  | { status: "found"; project: Project };
+
+/** The project key in a /p/[key] route param (upper case), or null for a malformed escape such as %E0%A4. */
+export function routeKey(param: string): string | null {
+  try {
+    return decodeURIComponent(param).toUpperCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Finds the route's project among the active projects and, failing that, the
+ * archived ones (an archived project still opens, spec §5.3). Archiving or
+ * restoring refetches both lists and one may answer before the other: while
+ * either is fetching, the project found last for this key is kept, so the page
+ * does not flash "Proyek tidak ditemukan" and lose its state.
+ */
+export function useProjectByKey(key: string | null): ProjectLookup {
+  const active = useProjects();
+  const archived = useArchivedProjects();
+  const found = key === null ? undefined : (active.data?.find((p) => p.key === key) ?? archived.data?.find((p) => p.key === key));
+  const [last, setLast] = useState<Project | null>(null);
+  if (found && found !== last) setLast(found);
+
+  if (found) return { status: "found", project: found };
+  if (key === null) return { status: "missing" };
+  if (last?.key === key && (active.isFetching || archived.isFetching)) return { status: "found", project: last };
+  for (const q of [active, archived]) {
+    if (q.isPending) return { status: "pending" };
+    if (q.isError) return { status: "error", retry: () => void q.refetch(), retrying: q.isFetching };
+  }
+  return { status: "missing" };
+}
+
+/** The project of the current /p/[key] route, resolved once by its layout. */
+export const RouteProjectContext = createContext<Project | null>(null);
+
+export function useRouteProject(): Project {
+  const p = useContext(RouteProjectContext);
+  if (!p) throw new Error("useRouteProject: outside the /p/[key] layout");
+  return p;
+}

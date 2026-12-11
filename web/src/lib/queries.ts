@@ -31,3 +31,15 @@ export function useUsers(enabled = true) {
     enabled,
   });
 }
+
+/** Under projectsKey, so a projects_changed frame (which invalidates ["projects"]) refreshes it too. */
+export const archivedProjectsKey = ["projects", "archived"] as const;
+
+/** Archived projects the user can see (GET /api/projects?archived=1); a 1.1 api ignores the parameter, so its rows are dropped. */
+export function useArchivedProjects(enabled = true) {
+  return useQuery({
+    queryKey: archivedProjectsKey,
+    queryFn: async () => (await apiFetch<Project[]>("/api/projects?archived=1")).filter((p) => !!p.archived_at),
+    enabled,
+  });
+}
