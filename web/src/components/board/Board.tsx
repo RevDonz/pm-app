@@ -23,6 +23,7 @@ import { X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CAPPED_COLUMN_PAGE, categoryEmoji, compareItems, fullIndex, sortedStatuses, visibleCards } from "@/lib/board";
 import { COLUMN_DROP_PREFIX, dropTarget, gapIndex, type DropTarget } from "@/lib/dnd";
+import type { CardMeta } from "@/lib/subtasks";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Member, Project, Status } from "@/lib/types";
 import { useMediaQuery } from "@/lib/useMediaQuery";
@@ -60,6 +61,8 @@ export interface BoardProps {
   noMatches?: ReactNode;
   /** Shown under one column's quick add (a task created there that the filter hides). */
   createdNotice?: { statusId: string; node: ReactNode } | null;
+  /** Per-card meta over the whole project (lib/subtasks useCardMeta). */
+  meta?: ReadonlyMap<string, CardMeta>;
 }
 
 const SCREEN_READER_INSTRUCTIONS: ScreenReaderInstructions = {
@@ -137,6 +140,7 @@ export function Board({
   filtered = false,
   noMatches,
   createdNotice,
+  meta,
 }: BoardProps) {
   const now = useNow();
   const narrow = useMediaQuery("(max-width: 767px)");
@@ -392,6 +396,7 @@ export function Board({
         ghostHeight={ghostHeight}
         fullWidth={mobile}
         notice={createdNotice?.statusId === s.id ? createdNotice.node : undefined}
+        meta={meta}
       />
     );
   };
@@ -504,7 +509,7 @@ export function Board({
           </div>
         )}
         <DragOverlay dropAnimation={null}>
-          {activeItem && activeCategory ? <CardPreview item={activeItem} category={activeCategory} members={memberMap} now={now} /> : null}
+          {activeItem && activeCategory ? <CardPreview item={activeItem} category={activeCategory} members={memberMap} now={now} meta={meta?.get(activeItem.id)} /> : null}
         </DragOverlay>
       </DndContext>
     </div>

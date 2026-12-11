@@ -23,6 +23,7 @@ import { retryProject } from "@/lib/sync/socket";
 import { useProject } from "@/lib/sync/useProject";
 import { toastQueue } from "@/lib/toasts";
 import type { Item } from "@/lib/types";
+import { useCardMeta } from "@/lib/subtasks";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import { useUser } from "@/lib/user-context";
 
@@ -49,6 +50,8 @@ function ProjectScreen() {
   const content = useRef<HTMLDivElement>(null);
   const me = useUser();
   const [sort, setSort] = useState<ListSort>(null);
+  // Diblokir, sub-task progress and parent keys come from the whole project, not the filtered view.
+  const meta = useCardMeta(state.items, state.relations, state.statuses);
 
   // The filter lives in the URL (readable params, kept across Papan and Daftar); the store keeps every item.
   const searchKey = search.toString();
@@ -279,6 +282,7 @@ function ProjectScreen() {
               filtered={filtered}
               noMatches={noMatches}
               createdNotice={createdNotice?.node}
+              meta={meta}
             />
           ) : (
             <Board
@@ -297,6 +301,7 @@ function ProjectScreen() {
               filtered={filtered}
               noMatches={noMatches}
               createdNotice={createdNotice}
+              meta={meta}
             />
           )}
         </div>

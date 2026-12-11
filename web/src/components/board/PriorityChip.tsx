@@ -7,17 +7,17 @@ import { Chip } from "@/components/ui/Chip";
 export function PriorityChip({ priority, all = false }: { priority: Priority; all?: boolean }) {
   if (priority === "urgent")
     return (
-      <Chip tone="bug">
+      <Chip tone="bug" data-meta="priority">
         <Flame aria-hidden className="size-3" />
         {PRIORITY_LABEL.urgent}
       </Chip>
     );
   if (priority === "high")
     return (
-      <Chip tone="high">
+      <Chip tone="high" data-meta="priority">
         <ArrowUp aria-hidden className="size-3" />
         {PRIORITY_LABEL.high}
       </Chip>
     );
-  return all && priority !== "none" ? <Chip>{PRIORITY_LABEL[priority]}</Chip> : null;
+  return all && priority !== "none" ? <Chip data-meta="priority">{PRIORITY_LABEL[priority]}</Chip> : null;
 }

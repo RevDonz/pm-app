@@ -4,10 +4,12 @@ import { ArrowDown, ArrowUp, X } from "lucide-react";
 import Link from "next/link";
 import { useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { compareItems, formatDueDate, PRIORITY_LABEL, PRIORITY_RANK, sortedStatuses, TYPE_LABEL } from "@/lib/board";
+import type { CardMeta } from "@/lib/subtasks";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Member, Project, Status } from "@/lib/types";
 import { AssigneeAvatars } from "@/components/board/Card";
 import { QuickAdd, useNewTaskHotkey } from "@/components/board/QuickAdd";
+import { AttachmentsChip, BlockedChip, DueChip, ParentLine, PointsChip, SubtasksChip } from "@/components/board/MetaChips";
 import { MoveMenu } from "@/components/board/MoveMenu";
 import { PriorityChip } from "@/components/board/PriorityChip";
 import { isTempItem } from "@/components/board/useCreateItem";
@@ -69,6 +71,8 @@ export interface ListViewProps {
   noMatches?: ReactNode;
   /** Shown under the quick add (a task just created that the filter hides). */
   createdNotice?: ReactNode;
+  /** Per-row meta over the whole project (lib/subtasks useCardMeta). */
+  meta?: ReadonlyMap<string, CardMeta>;
 }
 
 /** "Urutkan" select plus the direction toggle: on the phone above the cards, on desktop in the filter toolbar. */
@@ -126,6 +130,7 @@ export function ListView({
   filtered = false,
   noMatches,
   createdNotice,
+  meta,
 }: ListViewProps) {
   const { move, pending, error, clearError } = useMoveItem(project, sync, dropInterceptor);
   const narrow = useMediaQuery("(max-width: 767px)");
@@ -234,7 +239,7 @@ export function ListView({
           {shown.map((it) => {
             const temp = isTempItem(it);
             const st = statusOf.get(it.status_id)?.s;
-            const due = formatDueDate(it.due_date);
+            const m = meta?.get(it.id);
             return (
               <li
                 key={it.id}
@@ -243,9 +248,12 @@ export function ListView({
                 className={cn("relative flex flex-col gap-2 rounded-card border border-border bg-surface p-3 pr-14 shadow-card", temp && "opacity-70")}
               >
                 <span className="flex flex-wrap items-center gap-1">
-                  <Chip tone={it.type === "bug" ? "bug" : it.type === "feature" ? "feature" : "neutral"}>{TYPE_LABEL[it.type]}</Chip>
+                  <Chip data-meta="type" tone={it.type === "bug" ? "bug" : it.type === "feature" ? "feature" : "neutral"}>
+                    {TYPE_LABEL[it.type]}
+                  </Chip>
                   <PriorityChip priority={it.priority} all />
                   {st && <Chip tone="accent">{st.name}</Chip>}
+                  {m?.blocked && <BlockedChip />}
                 </span>
                 {temp ? (
                   <span className="break-words text-base font-semibold">{it.title}</span>
@@ -254,10 +262,16 @@ export function ListView({
                     {it.title}
                   </Link>
                 )}
+                {m?.parentKey && <ParentLine parentKey={m.parentKey} />}
                 <span className="flex items-center justify-between gap-2 text-xs text-muted">
                   <span className="font-semibold">{it.key}</span>
-                  {due && <span>Tenggat {due}</span>}
-                  <AssigneeAvatars ids={it.assignee_ids} members={memberMap} />
+                  <span className="flex min-w-0 flex-wrap items-center justify-end gap-1">
+                    <PointsChip points={it.estimate_points} />
+                    <SubtasksChip progress={m?.progress} />
+                    <AttachmentsChip count={it.attachment_count} />
+                    <DueChip due={it.due_date} />
+                    <AssigneeAvatars ids={it.assignee_ids} members={memberMap} />
+                  </span>
                 </span>
                 {!temp && (
                   <MoveMenu
@@ -310,12 +324,18 @@ export function ListView({
               {shown.map((it) => {
                 const temp = isTempItem(it);
                 const st = statusOf.get(it.status_id)?.s;
+                const m = meta?.get(it.id);
+                const chips = m?.blocked || it.estimate_points != null || m?.progress?.label || !!it.attachment_count;
                 return (
                   <tr key={it.id} data-item-id={it.id} aria-busy={temp || undefined} className={cn("border-b border-border last:border-0", temp && "opacity-70")}>
                     <td className="whitespace-nowrap px-3 py-2 text-xs font-semibold text-muted">{it.key}</td>
                     <td className="px-3 py-2">
                       <span className="flex flex-wrap items-center gap-2">
-                        {it.type !== "task" && <Chip tone={it.type === "bug" ? "bug" : "feature"}>{TYPE_LABEL[it.type]}</Chip>}
+                        {it.type !== "task" && (
+                          <Chip data-meta="type" tone={it.type === "bug" ? "bug" : "feature"}>
+                            {TYPE_LABEL[it.type]}
+                          </Chip>
+                        )}
                         {temp ? (
                           <span className="font-semibold">{it.title}</span>
                         ) : (
@@ -323,7 +343,16 @@ export function ListView({
                             {it.title}
                           </Link>
                         )}
+                        {chips && (
+                          <span className="inline-flex flex-wrap items-center gap-1">
+                            {m?.blocked && <BlockedChip />}
+                            <PointsChip points={it.estimate_points} />
+                            <SubtasksChip progress={m?.progress} />
+                            <AttachmentsChip count={it.attachment_count} />
+                          </span>
+                        )}
                       </span>
+                      {m?.parentKey && <ParentLine parentKey={m.parentKey} />}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2">{st?.name ?? ""}</td>
                     <td className="whitespace-nowrap px-3 py-2">{it.priority === "none" ? <span className="text-muted">–</span> : PRIORITY_LABEL[it.priority]}</td>

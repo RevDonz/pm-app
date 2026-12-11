@@ -5,10 +5,12 @@ import { useSortable } from "@dnd-kit/sortable";
 import Link from "next/link";
 import { memo, type ComponentProps } from "react";
 import { daysLeft, emailStatus, TYPE_LABEL } from "@/lib/board";
+import type { CardMeta } from "@/lib/subtasks";
 import type { Item, Member, Status, StatusCategory } from "@/lib/types";
 import { Avatar } from "@/components/ui/Avatar";
 import { Chip } from "@/components/ui/Chip";
 import { cn } from "@/components/ui/cn";
+import { AttachmentsChip, BlockedChip, DueChip, ParentLine, PointsChip, SubtasksChip } from "./MetaChips";
 import { MoveMenu } from "./MoveMenu";
 import { PriorityChip } from "./PriorityChip";
 import { isTempItem } from "./useCreateItem";
@@ -21,7 +23,7 @@ export function AssigneeAvatars({ ids, members }: { ids: string[]; members: Map<
   const shown = known.slice(0, MAX_AVATARS);
   const more = known.length - shown.length;
   return (
-    <span className="flex items-center -space-x-1">
+    <span data-meta="avatars" className="flex items-center -space-x-1">
       {shown.map((m) => (
         <Avatar key={m.id} name={m.name} color={m.avatar_color} size="sm" className="ring-2 ring-surface" />
       ))}
@@ -51,6 +53,8 @@ export interface CardProps {
    * build the URL from its live state (`href` may lag: it leaves out the search text).
    */
   onOpen?: (item: Item) => void;
+  /** Diblokir, sub-task progress, parent key (lib/subtasks cardMeta); stable per item while unchanged. */
+  meta?: CardMeta;
 }
 
 const cardClass = cn(
@@ -58,7 +62,9 @@ const cardClass = cn(
   "transition-colors duration-150 ease-out",
 );
 
-function CardBody({ item, category, members, now }: Pick<CardProps, "item" | "category" | "members" | "now">) {
+type BodyProps = Pick<CardProps, "item" | "category" | "members" | "now" | "meta">;
+
+function CardBody({ item, category, members, now, meta }: BodyProps) {
   const req = item.requester;
   const awaiting = category === "awaiting_confirmation";
   const expires = awaiting ? req?.confirmation?.expires_at : undefined;
@@ -67,10 +73,14 @@ function CardBody({ item, category, members, now }: Pick<CardProps, "item" | "ca
     <>
       {/* Only this top row makes room for the absolutely positioned MoveMenu (right and height); the title and meta rows use the full width. */}
       <span className="flex flex-wrap items-center gap-1 pr-9 md:min-h-7 max-md:min-h-9 max-md:pr-11">
-        <Chip tone={item.type === "bug" ? "bug" : item.type === "feature" ? "feature" : "neutral"}>{TYPE_LABEL[item.type]}</Chip>
+        <Chip data-meta="type" tone={item.type === "bug" ? "bug" : item.type === "feature" ? "feature" : "neutral"}>
+          {TYPE_LABEL[item.type]}
+        </Chip>
         <PriorityChip priority={item.priority} />
+        {meta?.blocked && <BlockedChip />}
       </span>
       <span className="block break-words text-base font-semibold text-text">{item.title}</span>
+      {meta?.parentKey && <ParentLine parentKey={meta.parentKey} className="-mt-1" />}
       {req && (
         <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted">
           {req.email ? <span>✉️ {req.name}</span> : <span>Pemohon: {req.name}</span>}
@@ -81,14 +91,20 @@ function CardBody({ item, category, members, now }: Pick<CardProps, "item" | "ca
       )}
       <span className="flex items-center justify-between gap-2">
         <span className="text-xs font-semibold text-muted">{item.key}</span>
-        <AssigneeAvatars ids={item.assignee_ids} members={members} />
+        <span className="flex min-w-0 flex-wrap items-center justify-end gap-1">
+          <PointsChip points={item.estimate_points} />
+          <SubtasksChip progress={meta?.progress} />
+          <AttachmentsChip count={item.attachment_count} />
+          <DueChip due={item.due_date} />
+          <AssigneeAvatars ids={item.assignee_ids} members={members} />
+        </span>
       </span>
     </>
   );
 }
 
 /** What follows the pointer while dragging (DragOverlay). Not interactive. */
-export function CardPreview(props: Pick<CardProps, "item" | "category" | "members" | "now">) {
+export function CardPreview(props: BodyProps) {
   return (
     <div className={cn(cardClass, "rotate-2 cursor-grabbing border-accent shadow-lg ring-2 ring-accent/30")}>
       <CardBody {...props} />
@@ -108,7 +124,7 @@ export function CardPreview(props: Pick<CardProps, "item" | "category" | "member
  * when its own props change. Both need stable props from Column/Board
  * (listeners are stable as long as the sensors are).
  */
-export const Card = memo(function Card({ item, category, members, href, now, statuses, onMoveTo, locked, onOpen }: CardProps) {
+export const Card = memo(function Card({ item, category, members, href, now, statuses, onMoveTo, locked, onOpen, meta }: CardProps) {
   const temp = isTempItem(item);
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } = useSortable({
     id: item.id,
@@ -127,6 +143,7 @@ export const Card = memo(function Card({ item, category, members, href, now, sta
         onMoveTo={onMoveTo}
         locked={locked}
         onOpen={onOpen}
+        meta={meta}
         temp={temp}
         activatorRef={setActivatorNodeRef}
         listeners={listeners}
@@ -156,6 +173,7 @@ const CardFace = memo(function CardFace({
   onMoveTo,
   locked,
   onOpen,
+  meta,
   temp,
   activatorRef,
   listeners,
@@ -165,7 +183,7 @@ const CardFace = memo(function CardFace({
   if (temp)
     return (
       <div aria-busy="true" className={cn(cardClass, "opacity-70")}>
-        <CardBody item={item} category={category} members={members} now={now} />
+        <CardBody item={item} category={category} members={members} now={now} meta={meta} />
       </div>
     );
   return (
@@ -187,7 +205,7 @@ const CardFace = memo(function CardFace({
         {...listeners}
         className={cn(cardClass, "block space-y-2 hover:border-border-strong md:cursor-grab md:active:cursor-grabbing", "[-webkit-touch-callout:none] max-md:select-none")}
       >
-        <CardBody item={item} category={category} members={members} now={now} />
+        <CardBody item={item} category={category} members={members} now={now} meta={meta} />
       </Link>
       <MoveMenu
         item={item}
