@@ -99,12 +99,12 @@ func guardLastPrivateMember(ctx context.Context, tx pgx.Tx, userID uuid.UUID) er
 	if err != nil || len(ids) == 0 {
 		return err
 	}
-	names, err := q.PrivateProjectsSolelyHeldBy(ctx, dbq.PrivateProjectsSolelyHeldByParams{ProjectIds: ids, UserID: userID})
-	if err != nil || len(names) == 0 {
+	n, err := q.CountPrivateProjectsSolelyHeldBy(ctx, dbq.CountPrivateProjectsSolelyHeldByParams{ProjectIds: ids, UserID: userID})
+	if err != nil || n == 0 {
 		return err
 	}
 	return apiErr(http.StatusConflict, "last_private_member",
-		fmt.Sprintf("Pengguna ini satu-satunya anggota aktif di %d proyek privat. Tambahkan anggota lain dulu.", len(names)))
+		fmt.Sprintf("Pengguna ini satu-satunya anggota aktif di %d proyek privat. Tambahkan anggota lain dulu.", n))
 }
 
 // EmailKinds are the notification kinds a user can get email for, in canonical
