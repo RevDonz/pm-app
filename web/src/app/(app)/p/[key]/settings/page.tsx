@@ -32,9 +32,9 @@ function Settings({ project }: { project: Project }) {
   const p = state.project ?? project;
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
+    <div className="flex w-full max-w-3xl flex-col gap-8">
       <header className="flex flex-col gap-2">
-        <h2 className="text-xl font-bold">Pengaturan {p.name}</h2>
+        <h2 className="text-xl font-bold">Pengaturan proyek</h2>
         {!admin && <p className="text-sm text-muted">Hanya admin yang bisa mengubah pengaturan proyek. Label bisa diubah siapa saja.</p>}
       </header>
 

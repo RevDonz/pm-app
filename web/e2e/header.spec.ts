@@ -1,6 +1,6 @@
 import { expect, test as base, type BrowserContext, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { ADMIN_STATE_FILE, createMember, createProject, expectNoPageOverflow, live, ORIGIN, type E2EUser, type StorageState, type TestProject } from "./helpers";
+import { ADMIN_STATE_FILE, createItem, createMember, createProject, expectNoPageOverflow, live, ORIGIN, type E2EUser, type StorageState, type TestProject } from "./helpers";
 
 // Project header (spec §5.4), archived projects and the two new settings sections (spec §5.3).
 // A is the admin (cookies from global-setup), B a member invited through Mailpit.
@@ -75,7 +75,7 @@ test("one settings icon; the view toggle is the last toolbar control", async ({ 
   await expect(a).toHaveURL(/view=list/);
   // ⚙ opens the settings, under the same header; no tab is current there, the ⚙ link is.
   await a.getByRole("link", { name: "Pengaturan proyek" }).click();
-  await expect(a.getByRole("heading", { name: `Pengaturan ${project.name}` })).toBeVisible();
+  await expect(a.getByRole("heading", { name: "Pengaturan proyek", level: 2 })).toBeVisible();
   await expect(a.getByRole("link", { name: "Pengaturan proyek" })).toHaveAttribute("aria-current", "page");
   await expect(tabs(a).locator("[aria-current=page]")).toHaveCount(0);
   await tabs(a).getByRole("link", { name: "Task" }).click();
@@ -118,9 +118,29 @@ test.describe("phone", () => {
   });
 });
 
+/**
+ * Records, for the whole tab (sessionStorage survives reloads), whether "Proyek tidak ditemukan" was ever on
+ * screen: archiving and restoring move the project between two lists, and the page must not flash it.
+ */
+async function watchNotFound(p: Page): Promise<void> {
+  await p.addInitScript(() => {
+    if (sessionStorage.getItem("nf") === null) sessionStorage.setItem("nf", "0");
+    const check = () => {
+      if (document.body?.textContent?.includes("Proyek tidak ditemukan")) sessionStorage.setItem("nf", "1");
+    };
+    new MutationObserver(check).observe(document, { childList: true, subtree: true, characterData: true });
+  });
+}
+const sawNotFound = (p: Page) => p.evaluate(() => sessionStorage.getItem("nf"));
+
 test("archive a project: banner, sidebar group 'Diarsipkan (1)', restore", async ({ a, b, project }) => {
+  await createItem(a.request, project.id, "Kartu lama");
+  await watchNotFound(a);
+  await watchNotFound(b);
+  const card = b.getByRole("link", { name: /Kartu lama/ });
   await b.goto(`/p/${project.key}`);
   await expect(b.getByRole("combobox", { name: "Tambah task di To Do" })).toBeVisible();
+  await expect(card).toHaveAttribute("aria-roledescription", /.+/); // a card can be dragged
   await live(b);
 
   await a.goto(`/p/${project.key}/settings`);
@@ -140,12 +160,18 @@ test("archive a project: banner, sidebar group 'Diarsipkan (1)', restore", async
   const answered = a.waitForResponse((r) => r.url().endsWith(`/api/projects/${project.id}/archive`) && r.request().method() === "POST");
   await dialog.getByRole("button", { name: "Arsipkan proyek" }).click();
   expect((await answered).status()).toBe(200);
-  // The second browser sees it within 1 s.
+  // The second browser sees it within 1 s; a member reads why, and cannot restore.
   await expect(banner(b)).toContainText("Proyek ini diarsipkan.", { timeout: 1000 });
-  await expect(banner(b).getByRole("button", { name: "Pulihkan" })).toHaveCount(0); // members cannot restore
+  await expect(banner(b)).toContainText("Task tidak bisa ditambah atau diubah sampai admin memulihkannya.");
+  await expect(banner(b).getByRole("button", { name: "Pulihkan" })).toHaveCount(0);
+  // The board offers no write: no quick add, and the card is no drag handle any more.
+  await expect(b.getByRole("combobox", { name: /^Tambah task/ })).toHaveCount(0);
+  await expect(card).toBeVisible();
+  expect(await card.getAttribute("aria-roledescription")).toBeNull();
 
   await expect(dialog).toBeHidden();
   await expect(banner(a)).toContainText("Proyek ini diarsipkan.");
+  await expect(banner(a)).not.toContainText("Task tidak bisa ditambah"); // the admin gets Pulihkan instead
   // Gone from the projects list; in the closed "Diarsipkan (1)" group at the bottom instead.
   await expect(sidebar(a).getByRole("region", { name: "Proyek", exact: true }).getByRole("link", { name: new RegExp(project.name) })).toHaveCount(0);
   const group = sidebar(a).getByRole("button", { name: "Diarsipkan (1)" });
@@ -158,19 +184,23 @@ test("archive a project: banner, sidebar group 'Diarsipkan (1)', restore", async
   await group.click();
   await expect(sidebar(a).getByRole("link", { name: new RegExp(project.name) })).toBeVisible();
 
-  // A member's write is refused with the server's own message.
-  const input = b.getByRole("combobox", { name: "Tambah task di To Do" });
-  await input.fill("Tidak boleh");
-  await input.press("Enter");
-  await expect(b.getByText(ARCHIVED_TEXT)).toBeVisible();
-  await expect(input).toHaveValue("Tidak boleh");
-
-  // The archived project still opens from a fresh load (found through ?archived=1), with its banner.
-  await b.reload();
+  // The list view has no quick add either; the archived project still opens from a fresh load (?archived=1).
+  await b.goto(`/p/${project.key}?view=list`);
   await expect(banner(b)).toBeVisible();
   await expect(b.getByRole("heading", { level: 1 })).toContainText(project.name);
+  await expect(b.getByText("Kartu lama")).toBeVisible();
+  await expect(b.getByRole("combobox", { name: /^Tambah task/ })).toHaveCount(0);
+
+  // A write the page still offers (a label: anyone may manage them) is refused with the server's own message.
+  await b.goto(`/p/${project.key}/settings`);
+  await b.getByLabel("Nama label").fill("Tidak boleh");
+  await b.getByRole("button", { name: "Tambah label" }).click();
+  await expect(b.locator("p[role=alert]")).toContainText(ARCHIVED_TEXT);
 
   // Restore from the banner: the banner leaves both browsers, the project returns to the list, the group goes.
+  await b.goto(`/p/${project.key}`);
+  await expect(banner(b)).toBeVisible();
+  await live(b);
   await a.goto(`/p/${project.key}`);
   await banner(a).getByRole("button", { name: "Pulihkan" }).click();
   await expect(banner(a)).toHaveCount(0);
@@ -178,10 +208,16 @@ test("archive a project: banner, sidebar group 'Diarsipkan (1)', restore", async
   await expect(sidebar(a).getByRole("button", { name: /^Diarsipkan/ })).toHaveCount(0);
   await expect(sidebar(a).getByRole("link", { name: new RegExp(project.name) })).toBeVisible();
   await expect(b.getByRole("button", { name: /^Diarsipkan/ })).toHaveCount(0);
-  // Writable again (the reload above emptied the input).
+  // Writable again: the quick add is back and the card can be dragged.
+  const input = b.getByRole("combobox", { name: "Tambah task di To Do" });
   await input.fill("Boleh lagi");
   await input.press("Enter");
   await expect(b.getByRole("link", { name: /Boleh lagi/ })).toBeVisible();
+  await expect(card).toHaveAttribute("aria-roledescription", /.+/);
+
+  // Neither tab ever showed "Proyek tidak ditemukan" on the way.
+  expect(await sawNotFound(a)).toBe("0");
+  expect(await sawNotFound(b)).toBe("0");
 });
 
 test("auto-archive select saves and survives reload", async ({ a, b, project }) => {

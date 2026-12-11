@@ -130,8 +130,9 @@ export const Card = memo(function Card({ item, category, members, href, now, sta
         temp={temp}
         activatorRef={setActivatorNodeRef}
         listeners={listeners}
-        roleDescription={attributes["aria-roledescription"]}
-        describedBy={attributes["aria-describedby"]}
+        // A locked card (resync, archived project) cannot be lifted: it does not announce itself as draggable.
+        roleDescription={locked ? undefined : attributes["aria-roledescription"]}
+        describedBy={locked ? undefined : attributes["aria-describedby"]}
       />
     </li>
   );

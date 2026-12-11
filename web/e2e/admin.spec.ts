@@ -208,7 +208,7 @@ test("private project invisible to non-member", async ({ a, b }) => {
   await expect(b.getByRole("heading", { name: "Navigasi utama" })).toBeVisible();
   await live(b);
   await a.getByRole("link", { name: "Pengaturan proyek" }).click();
-  await expect(a.getByRole("heading", { name: `Pengaturan ${name}` })).toBeVisible();
+  await expect(a.getByRole("heading", { name: "Pengaturan proyek", level: 2 })).toBeVisible();
   // The last member of a private project cannot be removed.
   await a.getByRole("button", { name: "Keluarkan Admin E2E" }).click();
   await expect(a.locator("p[role=alert]")).toContainText("Proyek privat harus punya minimal satu anggota");
@@ -231,7 +231,7 @@ test("member cannot create project", async ({ b }) => {
 
 test("member sees project settings read-only but manages labels", async ({ b, project }) => {
   await b.goto(`/p/${project.key}/settings`);
-  await expect(b.getByRole("heading", { name: `Pengaturan ${project.name}` })).toBeVisible();
+  await expect(b.getByRole("heading", { name: "Pengaturan proyek", level: 2 })).toBeVisible();
   await expect(b.getByRole("button", { name: "Simpan", exact: true })).toHaveCount(0);
   await expect(b.getByLabel("Tambah anggota")).toHaveCount(0);
   await expect(b.getByLabel("Proyek privat")).toHaveCount(0);

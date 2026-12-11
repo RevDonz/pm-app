@@ -3,7 +3,7 @@
 import { Archive, ChevronRight, Inbox, Plus, Settings, Shield, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState, type ComponentType, type ReactNode } from "react";
+import { useId, useState, type ComponentType, type ReactNode } from "react";
 import { useArchivedProjects, useProjects } from "@/lib/queries";
 import { useNotifications } from "@/lib/sync/notifications";
 import { useUser } from "@/lib/user-context";
@@ -55,6 +55,7 @@ function ArchivedProjects({ onNavigate }: { onNavigate?: () => void }) {
   const archived = useArchivedProjects();
   const pathname = usePathname();
   const [open, setOpen] = useState<boolean | null>(null); // null: not toggled yet
+  const listId = useId(); // the sidebar is mounted twice (desktop and the phone drawer)
   const list = archived.data ?? [];
   if (list.length === 0) return null;
   const here = list.some((p) => pathname === `/p/${p.key}` || pathname.startsWith(`/p/${p.key}/`));
@@ -65,7 +66,7 @@ function ArchivedProjects({ onNavigate }: { onNavigate?: () => void }) {
       <button
         type="button"
         aria-expanded={expanded}
-        aria-controls="sidebar-archived"
+        aria-controls={listId}
         onClick={() => setOpen(!expanded)}
         className="flex min-h-11 w-full items-center gap-2 rounded-control px-3 text-sm font-semibold text-muted hover:bg-bg hover:text-text md:min-h-9"
       >
@@ -73,17 +74,22 @@ function ArchivedProjects({ onNavigate }: { onNavigate?: () => void }) {
         <span className="min-w-0 flex-1 truncate text-left">Diarsipkan ({list.length})</span>
         <ChevronRight aria-hidden className={cn("size-4 shrink-0 transition-transform duration-150 ease-out motion-reduce:transition-none", expanded && "rotate-90")} />
       </button>
-      <ul id="sidebar-archived" hidden={!expanded} className="mt-0.5 flex flex-col gap-0.5">
-        {list.map((p) => (
-          <li key={p.id}>
-            <NavLink href={`/p/${p.key}`} onNavigate={onNavigate}>
-              <span aria-hidden className="w-5 shrink-0 text-center opacity-60">
-                {p.emoji}
-              </span>
-              <span className="min-w-0 flex-1 truncate">{p.name}</span>
-            </NavLink>
-          </li>
-        ))}
+      <ul id={listId} hidden={!expanded} className="mt-0.5 flex flex-col gap-0.5">
+        {list.map((p) => {
+          const href = `/p/${p.key}`;
+          const active = pathname === href || pathname.startsWith(href + "/");
+          return (
+            <li key={p.id}>
+              <NavLink href={href} onNavigate={onNavigate}>
+                <span aria-hidden className="w-5 shrink-0 text-center opacity-60">
+                  {p.emoji}
+                </span>
+                {/* Muted like the archive it is, but the open one keeps NavLink's accent. */}
+                <span className={cn("min-w-0 flex-1 truncate", !active && "text-muted")}>{p.name}</span>
+              </NavLink>
+            </li>
+          );
+        })}
       </ul>
     </section>
   );

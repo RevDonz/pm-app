@@ -50,6 +50,8 @@ export interface BoardProps {
   quickAddDisabled: boolean;
   /** A reload is in flight: the board is not live, so nothing can be moved. */
   resyncing?: boolean;
+  /** An archived project: no quick add, no first-task button, nothing can be dragged or moved. */
+  readOnly?: boolean;
   /** Runs before a move is sent; `null` cancels it. Default: no extras (server defaults apply). */
   dropInterceptor?: DropInterceptor;
   /** `items` is a filtered subset of a project that has tasks: an empty result is "no match", not "no task yet". */
@@ -130,6 +132,7 @@ export function Board({
   onQuickAdd,
   quickAddDisabled,
   resyncing = false,
+  readOnly = false,
   dropInterceptor = defaultInterceptor,
   filtered = false,
   noMatches,
@@ -236,7 +239,9 @@ export function Board({
   }, []);
 
   const moveTo = useCallback((item: Item, status: Status) => void move(item.id, status.id, null), [move]);
-  const locked = resyncing;
+  // Locked cards cannot be lifted (useSortable `disabled`): a reload in flight, or an archived project. The
+  // sensors stay the same array (dnd-kit keys an effect on it, which must keep its length).
+  const locked = resyncing || readOnly;
   const resyncingRef = useRef(resyncing);
   useEffect(() => {
     resyncingRef.current = resyncing;
@@ -374,6 +379,7 @@ export function Board({
         onOpen={onOpen}
         onQuickAdd={onQuickAdd}
         quickAddDisabled={quickAddDisabled}
+        readOnly={readOnly}
         quickAddRef={setInput}
         collapsed={collapsible && !open[s.id]}
         onToggle={collapsible ? toggleOpen : undefined}
@@ -393,7 +399,7 @@ export function Board({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       {projectEmpty && (
-        <EmptyProject onAdd={addFirst} />
+        <EmptyProject onAdd={addFirst} readOnly={readOnly} />
       )}
       {filtered && items.size === 0 && noMatches}
       {error && (

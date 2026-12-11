@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { ProjectTabs } from "./ProjectTabs";
+import { ProjectTabs, ProjectTabsPlaceholder, tabRowFor } from "./ProjectTabs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -76,5 +76,39 @@ describe("ProjectTabs", () => {
     const links = render("/p/BIL", { fase2: false, intakePending: 3 });
     expect(names(links)).toEqual(["Task"]);
     expect(current(links)).toEqual(["Task"]);
+  });
+
+  test("tabRowFor: a placeholder while the snapshot loads; then five tabs on protocol 3, only Task below it or without a snapshot", () => {
+    expect(tabRowFor({ project: null, status: "loading", fase2: false })).toBe("placeholder");
+    expect(tabRowFor({ project: {}, status: "ready", fase2: true })).toBe("all");
+    expect(tabRowFor({ project: {}, status: "ready", fase2: false })).toBe("task");
+    // A reload keeps the last snapshot (and its protocol) on screen.
+    expect(tabRowFor({ project: {}, status: "error", fase2: true })).toBe("all");
+    expect(tabRowFor({ project: null, status: "forbidden", fase2: false })).toBe("task");
+    expect(tabRowFor({ project: null, status: "error", fase2: false })).toBe("task");
+  });
+
+  test("the placeholder row has the tab row's height, no links, and is hidden from assistive technology", () => {
+    act(() => root.render(<ProjectTabsPlaceholder />));
+    const row = host.firstElementChild as HTMLElement;
+    expect(row.getAttribute("aria-hidden")).toBe("true");
+    expect(host.querySelectorAll("a")).toHaveLength(0);
+    expect(row.querySelector("ul, div")?.className).toContain("h-11");
+    expect(row.querySelector("ul, div")?.className).toContain("md:h-10");
+  });
+
+  test("the active tab is scrolled into view (nearest), so a phone shows it even when it sits past the edge", () => {
+    const calls: unknown[] = [];
+    const proto = HTMLElement.prototype as { scrollIntoView?: (o?: unknown) => void };
+    const before = proto.scrollIntoView;
+    proto.scrollIntoView = function (o?: unknown) {
+      calls.push([(this as HTMLElement).textContent, o]);
+    };
+    try {
+      render("/p/BIL/archive");
+      expect(calls).toEqual([["Arsip", { inline: "nearest", block: "nearest" }]]);
+    } finally {
+      proto.scrollIntoView = before;
+    }
   });
 });

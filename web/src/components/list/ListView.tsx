@@ -56,6 +56,8 @@ export interface ListViewProps {
   onOpen?: (item: Item) => void;
   onQuickAdd: (text: string, statusId: string | null) => Promise<string | null>;
   quickAddDisabled: boolean;
+  /** An archived project: no quick add, no first-task button, no moves. */
+  readOnly?: boolean;
   /** A reload is in flight: nothing can be moved. */
   resyncing?: boolean;
   dropInterceptor?: DropInterceptor;
@@ -116,6 +118,7 @@ export function ListView({
   onOpen,
   onQuickAdd,
   quickAddDisabled,
+  readOnly = false,
   resyncing = false,
   dropInterceptor = defaultInterceptor,
   sort,
@@ -194,17 +197,19 @@ export function ListView({
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="max-w-xl" data-quick-add-host="">
-        <QuickAdd
-          label="Tambah task"
-          members={members}
-          disabled={quickAddDisabled}
-          inputRef={input}
-          onSubmit={(text) => onQuickAdd(text, target?.id ?? null)}
-        />
-        {target && <p className="mt-1 text-xs text-muted">Masuk ke {target.name}. Token: !bug !fitur @nama #tinggi req:email</p>}
-        {createdNotice && <div className="mt-2">{createdNotice}</div>}
-      </div>
+      {!readOnly && (
+        <div className="max-w-xl" data-quick-add-host="">
+          <QuickAdd
+            label="Tambah task"
+            members={members}
+            disabled={quickAddDisabled}
+            inputRef={input}
+            onSubmit={(text) => onQuickAdd(text, target?.id ?? null)}
+          />
+          {target && <p className="mt-1 text-xs text-muted">Masuk ke {target.name}. Token: !bug !fitur @nama #tinggi req:email</p>}
+          {createdNotice && <div className="mt-2">{createdNotice}</div>}
+        </div>
+      )}
 
       {error && (
         <p role="alert" className="flex items-start gap-2 rounded-control bg-danger-bg py-1 pl-3 pr-1 text-sm font-semibold text-danger">
@@ -221,7 +226,7 @@ export function ListView({
       )}
 
       {items.size === 0 ? (
-        filtered ? noMatches : <EmptyProject onAdd={() => input.current?.focus()} />
+        filtered ? noMatches : <EmptyProject onAdd={() => input.current?.focus()} readOnly={readOnly} />
       ) : narrow ? (
         <>
         <ListSortControl sort={sort} onSortChange={onSortChange} />
@@ -258,7 +263,7 @@ export function ListView({
                   <MoveMenu
                     item={it}
                     statuses={ordered}
-                    disabled={resyncing || pending.has(it.id)}
+                    disabled={readOnly || resyncing || pending.has(it.id)}
                     onSelect={(to) => void move(it.id, to.id, null)}
                     className="absolute right-1 top-1"
                   />
@@ -331,7 +336,7 @@ export function ListView({
                         <MoveMenu
                           item={it}
                           statuses={ordered}
-                          disabled={resyncing || pending.has(it.id)}
+                          disabled={readOnly || resyncing || pending.has(it.id)}
                           onSelect={(to) => void move(it.id, to.id, null)}
                         />
                       )}

@@ -7,7 +7,7 @@ import { Presence } from "@/components/shell/Presence";
 import { cn } from "@/components/ui/cn";
 import type { Project } from "@/lib/types";
 import { useProject } from "@/lib/sync/useProject";
-import { ProjectTabs } from "./ProjectTabs";
+import { ProjectTabs, ProjectTabsPlaceholder, tabRowFor } from "./ProjectTabs";
 
 /**
  * Rows 1 and 2 of the project header (spec §5.4), on every /p/[key] page:
@@ -22,17 +22,16 @@ export function ProjectHeader({ project }: { project: Project }) {
   const onSettings = pathname.split("/")[3] === "settings";
   let intakePending = 0;
   for (const it of state.intake.values()) if (it.intake_state === "pending") intakePending++;
-  // Until the snapshot says otherwise, assume the current api (protocol 3): the tab row does not jump from
-  // one tab to five on every load. A 1.1 api (rollback) drops the Fase 2 tabs once its snapshot arrives.
-  const fase2 = state.project === null || state.fase2;
+  // Until the first snapshot a placeholder holds the row's height; then five tabs on protocol 3, else only Task.
+  const row = tabRowFor(state);
 
   return (
     <header className="flex shrink-0 flex-col gap-2">
       <div className="flex items-center justify-between gap-3">
-        <h1 className="flex min-w-0 items-center gap-2 text-2xl font-bold">
+        <h1 className="flex min-w-0 items-center gap-2 text-xl font-bold md:text-2xl">
           <span aria-hidden>{p.emoji}</span>
-          <span className="truncate">{p.name}</span>
-          <span className="shrink-0 rounded-chip bg-bg px-2 text-xs font-semibold leading-5 text-muted">{p.key}</span>
+          <span className="line-clamp-2 break-words md:truncate">{p.name}</span>
+          <span className="shrink-0 rounded-chip border border-border bg-surface px-2 text-xs font-semibold leading-5 text-muted max-sm:hidden">{p.key}</span>
         </h1>
         <div className="flex shrink-0 items-center gap-3">
           <Presence projectId={project.id} members={state.members} />
@@ -50,7 +49,7 @@ export function ProjectHeader({ project }: { project: Project }) {
           </Link>
         </div>
       </div>
-      <ProjectTabs projectKey={project.key} fase2={fase2} intakePending={intakePending} />
+      {row === "placeholder" ? <ProjectTabsPlaceholder /> : <ProjectTabs projectKey={project.key} fase2={row === "all"} intakePending={intakePending} />}
     </header>
   );
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useParams, usePathname } from "next/navigation";
+import { useMemo } from "react";
 import { BoardSkeleton } from "@/components/board/BoardSkeleton";
 import { ProjectArchivedBanner } from "@/components/project/ProjectArchivedBanner";
 import { ProjectHeader } from "@/components/project/ProjectHeader";
@@ -56,8 +57,9 @@ export default function ProjectLayout({ children }: { children: React.ReactNode 
 function ProjectFrame({ project, children }: { project: Project; children: React.ReactNode }) {
   const state = useProject(project.id);
   const archived = !!(state.project ?? project).archived_at;
+  const route = useMemo(() => ({ project, archived }), [project, archived]);
   return (
-    <RouteProjectContext.Provider value={project}>
+    <RouteProjectContext.Provider value={route}>
       {/* A page marked data-fills (the board view) takes the rest of one viewport from md up; 3rem = main's md:p-6 x 2. */}
       <div className="flex flex-col gap-4 md:has-[>[data-fills]]:h-[calc(100dvh-3rem)]">
         <ProjectHeader project={project} />

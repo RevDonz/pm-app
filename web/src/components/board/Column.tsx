@@ -37,6 +37,8 @@ export interface ColumnProps {
   onOpen?: (item: Item) => void;
   onQuickAdd: (text: string, statusId: string) => Promise<string | null>;
   quickAddDisabled: boolean;
+  /** An archived project: no quick add. */
+  readOnly?: boolean;
   /** Called with this column's quick-add input (null on unmount). */
   quickAddRef?: (statusId: string, el: HTMLInputElement | null) => void;
   collapsed?: boolean;
@@ -75,6 +77,7 @@ export const Column = memo(function Column({
   onOpen,
   onQuickAdd,
   quickAddDisabled,
+  readOnly = false,
   quickAddRef,
   collapsed,
   onToggle,
@@ -152,7 +155,7 @@ export const Column = memo(function Column({
       </h3>
       {!collapsed && (
         <>
-          {canQuickAdd(status.category) && (
+          {!readOnly && canQuickAdd(status.category) && (
             <QuickAdd
               label={`Tambah task di ${status.name}`}
               members={members}

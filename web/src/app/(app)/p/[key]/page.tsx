@@ -12,7 +12,7 @@ import { HiddenCreatedNotice, hiddenCreatedText } from "@/components/board/Hidde
 import { FilterBar, NoFilterMatches } from "@/components/filter/FilterBar";
 import { PhoneFilterBar } from "@/components/filter/FilterSheet";
 import { ListSortControl, ListView, type ListSort } from "@/components/list/ListView";
-import { useRouteProject } from "@/components/project/routeProject";
+import { useRouteArchived, useRouteProject } from "@/components/project/routeProject";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
 import { EMPTY_FILTER, filterFromSearch, filterItems, isFilterActive, matches, nextFilterSearch, sameEntries, searchString, type FilterUpdate } from "@/lib/filter";
@@ -36,6 +36,8 @@ export default function ProjectPage() {
 
 function ProjectScreen() {
   const project = useRouteProject();
+  // An archived project: the board and list offer no writes (the api answers 409 project_archived anyway).
+  const archived = useRouteArchived();
   const state = useProject(project.id);
   const { sync } = state;
   const search = useSearchParams();
@@ -270,6 +272,7 @@ function ProjectScreen() {
               onOpen={openItem}
               onQuickAdd={createItem}
               quickAddDisabled={state.resyncing}
+              readOnly={archived}
               dropInterceptor={workflow.interceptor}
               sort={sort}
               onSortChange={setSort}
@@ -289,6 +292,7 @@ function ProjectScreen() {
               onOpen={openItem}
               onQuickAdd={createItem}
               quickAddDisabled={state.resyncing}
+              readOnly={archived}
               dropInterceptor={workflow.interceptor}
               filtered={filtered}
               noMatches={noMatches}

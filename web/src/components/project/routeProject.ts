@@ -43,11 +43,28 @@ export function useProjectByKey(key: string | null): ProjectLookup {
   return { status: "missing" };
 }
 
-/** The project of the current /p/[key] route, resolved once by its layout. */
-export const RouteProjectContext = createContext<Project | null>(null);
+/**
+ * The project of the current /p/[key] route, resolved once by its layout, and
+ * whether it is archived right now (live: the store's project.updated).
+ */
+export interface RouteProject {
+  project: Project;
+  archived: boolean;
+}
+
+export const RouteProjectContext = createContext<RouteProject | null>(null);
+
+function useRoute(): RouteProject {
+  const r = useContext(RouteProjectContext);
+  if (!r) throw new Error("useRouteProject: outside the /p/[key] layout");
+  return r;
+}
 
 export function useRouteProject(): Project {
-  const p = useContext(RouteProjectContext);
-  if (!p) throw new Error("useRouteProject: outside the /p/[key] layout");
-  return p;
+  return useRoute().project;
+}
+
+/** True while the route's project is archived: its pages offer no writes (the api refuses them anyway). */
+export function useRouteArchived(): boolean {
+  return useRoute().archived;
 }

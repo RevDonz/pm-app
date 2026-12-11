@@ -40,6 +40,7 @@ export function ProjectArchivedBanner({ projectId }: { projectId: string }) {
     >
       <Archive aria-hidden className="size-5 shrink-0" />
       <p className="min-w-0 flex-1 text-base font-semibold">Proyek ini diarsipkan.</p>
+      {!admin && <p className="basis-full text-sm text-warning-fg/90 sm:basis-auto">Task tidak bisa ditambah atau diubah sampai admin memulihkannya.</p>}
       {admin && (
         <Button variant="secondary" onClick={() => void restore()} loading={busy} className="shrink-0">
           Pulihkan
