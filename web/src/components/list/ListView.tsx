@@ -71,7 +71,8 @@ export interface ListViewProps {
   hrefFor: (item: Item) => string;
   /** Opens a row on a plain click instead of following `href` (see Card's onOpen). */
   onOpen?: (item: Item) => void;
-  onQuickAdd: (text: string, statusId: string | null) => Promise<string | null>;
+  /** `cycleId`: the `cycle` prop's id, sent by the quick add on a cycle's page. */
+  onQuickAdd: (text: string, statusId: string | null, cycleId?: string) => Promise<string | null>;
   quickAddDisabled: boolean;
   /** An archived project: no quick add, no first-task button, no moves. */
   readOnly?: boolean;
@@ -88,6 +89,9 @@ export interface ListViewProps {
   createdNotice?: ReactNode;
   /** Per-row meta over the whole project (lib/subtasks useCardMeta). */
   meta?: ReadonlyMap<string, CardMeta>;
+  // --- T32: a cycle's task list (spec §5.7): the quick add fills cycle_id; an ended cycle takes no new task (F31).
+  cycle?: { id: string; name: string; open: boolean };
+  // --- end T32
 }
 
 /** "Urutkan" select plus the direction toggle: on the phone above the cards, on desktop in the filter toolbar. */
@@ -192,6 +196,7 @@ export function ListView({
   noMatches,
   createdNotice,
   meta,
+  cycle,
 }: ListViewProps) {
   const { move, pending, error, clearError } = useMoveItem(project, sync, dropInterceptor);
   const narrow = useMediaQuery("(max-width: 767px)");
@@ -241,16 +246,21 @@ export function ListView({
 
   return (
     <div className="flex flex-col gap-3">
-      {!readOnly && (
+      {!readOnly && (!cycle || cycle.open) && (
         <div className="max-w-xl" data-quick-add-host="">
           <QuickAdd
             label="Tambah task"
             members={members}
             disabled={quickAddDisabled}
             inputRef={input}
-            onSubmit={(text) => onQuickAdd(text, target?.id ?? null)}
+            onSubmit={(text) => onQuickAdd(text, target?.id ?? null, cycle?.id)}
           />
-          {target && <p className="mt-1 text-xs text-muted">Masuk ke {target.name}. Token: !bug !fitur @nama #tinggi req:email</p>}
+          {target && (
+            <p className="mt-1 text-xs text-muted">
+              Masuk ke {target.name}
+              {cycle && ` · ${cycle.name}`}. Token: !bug !fitur @nama #tinggi req:email
+            </p>
+          )}
           {createdNotice && <div className="mt-2">{createdNotice}</div>}
         </div>
       )}
