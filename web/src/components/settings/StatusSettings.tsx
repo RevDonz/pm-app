@@ -17,7 +17,7 @@ import { CSS } from "@dnd-kit/utilities";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, GripVertical, MoreHorizontal, Plus, Trash2 } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApiError, newMutationId } from "@/lib/api";
 import { sortedStatuses } from "@/lib/board";
 import { colorName, DEFAULT_LABEL_COLOR } from "@/lib/labelPalette";
@@ -102,6 +102,8 @@ export function StatusSettings({ projectId, statuses, ready, sync, mode, resynci
   const [deleting, setDeleting] = useState<string | null>(null);
   const [announce, setAnnounce] = useState("");
   const focusAfter = useRef<{ id: string; dir: "up" | "down" } | null>(null);
+  /** After a delete: the index the deleted row had, so the focus lands on the row that takes its place. */
+  const focusAfterDelete = useRef<{ id: string; index: number } | null>(null);
   const editable = mode === "admin";
   const headingId = useId();
 
@@ -125,6 +127,22 @@ export function StatusSettings({ projectId, statuses, ready, sync, mode, resynci
     const other = row?.querySelector<HTMLButtonElement>(`[data-reorder="${f.dir === "up" ? "down" : "up"}"]`);
     (want && !want.disabled ? want : other)?.focus();
   }, [list]);
+
+  // A deleted row leaves with the status.updated echo, before or after the dialog closes: the focus then goes
+  // to the ⋯ of the row now in its place (or the last one).
+  const listRef = useRef(list);
+  const focusReplacement = useCallback(() => {
+    const d = focusAfterDelete.current;
+    if (!d || listRef.current.some((s) => s.id === d.id)) return false;
+    focusAfterDelete.current = null;
+    const menus = document.querySelectorAll<HTMLButtonElement>("[data-status-menu]");
+    menus[Math.min(d.index, menus.length - 1)]?.focus();
+    return true;
+  }, []);
+  useLayoutEffect(() => {
+    listRef.current = list;
+    if (!deleting) focusReplacement(); // while the dialog is open, its close does it
+  }, [list, deleting, focusReplacement]);
 
   function setError(id: string, message: string | null) {
     setErrors((cur) => {
@@ -173,7 +191,13 @@ export function StatusSettings({ projectId, statuses, ready, sync, mode, resynci
   }
 
   async function remove(st: Status, moveTo: string | null) {
-    await deleteStatus(st.id, moveTo, newMutationId());
+    focusAfterDelete.current = { id: st.id, index: list.findIndex((s) => s.id === st.id) };
+    try {
+      await deleteStatus(st.id, moveTo, newMutationId());
+    } catch (err) {
+      focusAfterDelete.current = null;
+      throw err; // shown in the dialog
+    }
     // The row leaves with the status.updated echo.
     setDeleting(null);
     setError(st.id, null);
@@ -289,6 +313,11 @@ export function StatusSettings({ projectId, statuses, ready, sync, mode, resynci
           usage={counts?.get(deletingStatus.id) ?? (usage.isFetching ? undefined : { status_id: deletingStatus.id, items: 0, archived: 0 })}
           onDelete={(moveTo) => remove(deletingStatus, moveTo)}
           onClose={() => setDeleting(null)}
+          onCloseAutoFocus={(e) => {
+            if (!focusAfterDelete.current) return; // cancelled: back to its ⋯
+            e.preventDefault();
+            focusReplacement(); // else when the echo removes the row
+          }}
         />
       )}
     </section>
@@ -450,7 +479,7 @@ function StatusRow({ status: st, usage, first, last, error, onPatch, onError, on
 function StatusMenu({ name, onDelete }: { name: string; onDelete: () => void }) {
   return (
     <Menu.Root modal={false}>
-      <Menu.Trigger aria-label={`Aksi lain untuk ${name}`} className={cn(iconButton, "md:order-last")}>
+      <Menu.Trigger data-status-menu aria-label={`Aksi lain untuk ${name}`} className={cn(iconButton, "md:order-last")}>
         <MoreHorizontal aria-hidden className="size-4" />
       </Menu.Trigger>
       <Menu.Portal>

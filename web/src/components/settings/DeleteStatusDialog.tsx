@@ -19,6 +19,8 @@ export interface DeleteStatusDialogProps {
   /** Deletes, moving the tasks to `moveTo`; rejects with the api's error. The caller closes on success. */
   onDelete: (moveTo: string | null) => Promise<void>;
   onClose: () => void;
+  /** Where the focus goes when the dialog closes (default: back to the trigger). */
+  onCloseAutoFocus?: (event: Event) => void;
 }
 
 /**
@@ -28,7 +30,7 @@ export interface DeleteStatusDialogProps {
  * The api's own refusals (pending confirmation, required category, a target
  * gone meanwhile, an archived project) are shown in the dialog.
  */
-export function DeleteStatusDialog({ status, statuses, usage, onDelete, onClose }: DeleteStatusDialogProps) {
+export function DeleteStatusDialog({ status, statuses, usage, onDelete, onClose, onCloseAutoFocus }: DeleteStatusDialogProps) {
   const selectId = useId();
   const [pick, setPick] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -55,7 +57,7 @@ export function DeleteStatusDialog({ status, statuses, usage, onDelete, onClose 
   }
 
   return (
-    <Dialog open onOpenChange={(o) => !o && !busy && onClose()} title={`Hapus status "${status.name}"?`}>
+    <Dialog open onOpenChange={(o) => !o && !busy && onClose()} onCloseAutoFocus={onCloseAutoFocus} title={`Hapus status "${status.name}"?`}>
       <div className="mt-4 flex flex-col gap-4">
         {blocked ? (
           <FormError message={blocked} />
