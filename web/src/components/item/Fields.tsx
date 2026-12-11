@@ -226,6 +226,31 @@ function MultiSelect<T extends { id: string }>({
   );
 }
 
+/**
+ * The one-line summary of a multi-select: "Belum ada", or the first value
+ * (truncated) and then "+N" whose aria-label and title name the rest.
+ */
+function Summary<T extends { id: string; name: string }>({ values, noun, render }: { values: T[]; noun: string; render: (v: T) => ReactNode }) {
+  if (values.length === 0) return <span className="text-muted">Belum ada</span>;
+  const rest = values.slice(1);
+  return (
+    <>
+      <span className="min-w-0 truncate">{render(values[0])}</span>
+      {rest.length > 0 && (
+        <span
+          data-summary-more=""
+          role="img"
+          aria-label={`dan ${rest.length} ${noun} lain: ${rest.map((v) => v.name).join(", ")}`}
+          title={rest.map((v) => v.name).join(", ")}
+          className="shrink-0 rounded-chip border border-border bg-bg px-2 text-xs font-semibold text-muted"
+        >
+          +{rest.length}
+        </span>
+      )}
+    </>
+  );
+}
+
 const TYPES: ItemType[] = ["task", "bug", "feature"];
 const PRIORITIES: Priority[] = ["none", "low", "medium", "high", "urgent"];
 
@@ -359,16 +384,16 @@ export function Fields({ item, members, labels, current, save, errors, disabled,
         error={errors.assignees}
         onToggle={(id, on) => toggle("assignees", "assignee_ids", id, on)}
         summary={
-          assignees.length === 0 ? (
-            <span className="text-muted">Belum ada</span>
-          ) : (
-            assignees.map((m) => (
-              <span key={m.id} className="inline-flex items-center gap-1">
+          <Summary
+            values={assignees}
+            noun="penerima tugas"
+            render={(m) => (
+              <span className="inline-flex min-w-0 max-w-full items-center gap-1">
                 <Avatar name={m.name} color={m.avatar_color} size="sm" />
-                <span className="text-sm">{m.name}</span>
+                <span className="truncate text-sm">{m.name}</span>
               </span>
-            ))
-          )
+            )}
+          />
         }
         renderOption={(m) => (
           <>
@@ -386,16 +411,16 @@ export function Fields({ item, members, labels, current, save, errors, disabled,
         error={errors.labels}
         onToggle={(id, on) => toggle("labels", "label_ids", id, on)}
         summary={
-          chosenLabels.length === 0 ? (
-            <span className="text-muted">Belum ada</span>
-          ) : (
-            chosenLabels.map((l) => (
-              <span key={l.id} className="inline-flex items-center gap-1 text-sm">
-                <span aria-hidden className="size-2.5 rounded-full" style={{ backgroundColor: l.color }} />
-                {l.name}
+          <Summary
+            values={chosenLabels}
+            noun="label"
+            render={(l) => (
+              <span className="inline-flex min-w-0 max-w-full items-center gap-1 text-sm">
+                <span aria-hidden className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: l.color }} />
+                <span className="truncate">{l.name}</span>
               </span>
-            ))
-          )
+            )}
+          />
         }
         renderOption={(l) => (
           <>
@@ -514,15 +539,11 @@ function ModulesField({
         void save("modules", { module_ids: next }, { module_ids: next });
       }}
       summary={
-        chosen.length === 0 ? (
-          <span className="text-muted">Belum ada</span>
-        ) : (
-          chosen.map((m) => (
-            <span key={m.id} className="min-w-0 truncate rounded-chip border border-border bg-bg px-2 text-sm">
-              {m.name}
-            </span>
-          ))
-        )
+        <Summary
+          values={chosen}
+          noun="modul"
+          render={(m) => <span className="block truncate rounded-chip border border-border bg-bg px-2 text-sm">{m.name}</span>}
+        />
       }
       renderOption={(m) => <span className="truncate">{m.name}</span>}
     />
