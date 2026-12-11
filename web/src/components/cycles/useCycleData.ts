@@ -45,34 +45,39 @@ export function useBurndown(cycleId: string, metric: "points" | "count" | null, 
   });
 }
 
-/** Events that may change a burndown or a progress bar: any item move or edit, cycle or module writes, a reload. */
-function touchesCycles(e: SyncEvent | null): boolean {
-  return (
-    e === null ||
-    e.type.startsWith("item.") ||
-    e.type.startsWith("cycle.") ||
-    e.type.startsWith("module.") ||
-    e.type.startsWith("intake.") ||
-    e.type === "project.resync"
-  );
+/**
+ * What an applied event may make stale: "all" (the progress bars and every
+ * burndown) for item moves and edits, cycle writes, intake and a reload;
+ * "progress" for module writes (a module is in no burndown); null otherwise.
+ */
+export function invalidationScope(e: SyncEvent | null): "all" | "progress" | null {
+  if (e === null || e.type.startsWith("item.") || e.type.startsWith("cycle.") || e.type.startsWith("intake.") || e.type === "project.resync") return "all";
+  if (e.type.startsWith("module.")) return "progress";
+  return null;
 }
 
 const SETTLE_MS = 400;
 
 /**
- * Marks the project's progress and every burndown stale when an applied event
- * may change them, once per burst (a bulk carry-over sends many events).
+ * Marks the project's progress (and, unless the burst held only module
+ * events, every burndown) stale when applied events may change them, once
+ * per burst (a bulk carry-over sends many events).
  */
 export function useCycleInvalidation(sync: ProjectSync, projectId: string) {
   const qc = useQueryClient();
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let burndowns = false;
     const off = sync.onApplied((e) => {
-      if (!touchesCycles(e) || timer) return;
+      const scope = invalidationScope(e);
+      if (!scope) return;
+      if (scope === "all") burndowns = true;
+      if (timer) return;
       timer = setTimeout(() => {
         timer = null;
         void qc.invalidateQueries({ queryKey: progressKey(projectId) });
-        void qc.invalidateQueries({ queryKey: ["burndown"] });
+        if (burndowns) void qc.invalidateQueries({ queryKey: ["burndown"] });
+        burndowns = false;
       }, SETTLE_MS);
     });
     return () => {

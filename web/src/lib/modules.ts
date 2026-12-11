@@ -114,6 +114,39 @@ export interface ModuleForm {
 
 export type ModuleFieldErrors = Partial<Record<"name" | "description" | "lead" | "dates" | "form", string>>;
 
+/** The JSON of POST /projects/{id}/modules and PATCH /modules/{id}. */
+export interface ModuleBody {
+  name?: string;
+  description?: string | null;
+  lead_user_id?: string | null;
+  start_date?: string | null;
+  target_date?: string | null;
+}
+
+/**
+ * The request body of the dialog: for a new module the trimmed name and the
+ * fields that are set; for `saved`, only what changed, an emptied field as
+ * null (an empty object when nothing changed).
+ */
+export function moduleBody(f: ModuleForm, saved?: Module): ModuleBody {
+  const next = {
+    name: f.name.trim(),
+    description: f.description.trim() || null,
+    lead_user_id: f.lead_user_id || null,
+    start_date: f.start_date || null,
+    target_date: f.target_date || null,
+  };
+  const body: ModuleBody = {};
+  if (!saved) {
+    body.name = next.name;
+    for (const k of ["description", "lead_user_id", "start_date", "target_date"] as const) if (next[k]) body[k] = next[k];
+    return body;
+  }
+  if (next.name !== saved.name) body.name = next.name;
+  for (const k of ["description", "lead_user_id", "start_date", "target_date"] as const) if (next[k] !== (saved[k] ?? null)) body[k] = next[k];
+  return body;
+}
+
 // The api's own copy (api/internal/modules), checked here before anything is sent.
 const NAME_ERROR = "Nama modul 1–80 karakter.";
 const DESCRIPTION_ERROR = "Deskripsi modul maksimal 2000 karakter.";

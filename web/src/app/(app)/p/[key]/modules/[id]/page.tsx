@@ -13,12 +13,13 @@ import { ItemPanel } from "@/components/item/ItemPanel";
 import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
 import { ListView, type ListSort } from "@/components/list/ListView";
 import { DeleteModuleDialog, ModuleDialog } from "@/components/modules/ModuleDialog";
+import { moduleAddTarget } from "@/components/modules/moduleTarget";
 import { useRouteArchived, useRouteProject } from "@/components/project/routeProject";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
 import { useLookupInvalidation } from "@/lib/lookup";
-import { moduleProgressOf, moduleProgressText, moduleShare, pointsProgressText, pointsShare, startText, targetText, withModule } from "@/lib/modules";
+import { moduleProgressOf, moduleProgressText, moduleShare, pointsProgressText, pointsShare, startText, targetText } from "@/lib/modules";
 import { useCardMeta } from "@/lib/subtasks";
 import { retryProject } from "@/lib/sync/socket";
 import { useProject } from "@/lib/sync/useProject";
@@ -77,23 +78,7 @@ function ModuleScreen() {
 
   const create = useCreateItem(project, sync);
   const quickAdd = useCallback((text: string, statusId: string | null) => create(text, statusId, undefined, undefined, moduleId), [create, moduleId]);
-  const target = useMemo<AddTarget | null>(
-    () =>
-      mod
-        ? {
-            name: mod.name,
-            has: (it) => !!it.module_ids?.includes(mod.id),
-            // The full set, read when it is sent; ids of modules deleted meanwhile are dropped (the api would refuse them).
-            change: (id) => {
-              const st = sync.getState();
-              const cur = st.items.get(id)?.module_ids?.filter((x) => st.modules.has(x));
-              return { module_ids: withModule(cur, mod.id) };
-            },
-            allIn: "Semua task di papan sudah ada di modul ini.",
-          }
-        : null,
-    [mod, sync],
-  );
+  const target = useMemo<AddTarget | null>(() => (mod ? moduleAddTarget(mod, () => sync.getState()) : null), [mod, sync]);
 
   // The task panel, like the board's: ?item=KEY through the history API (no server round trip).
   const itemKey = search.get("item");

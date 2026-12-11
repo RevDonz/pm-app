@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { ApiError } from "./api";
 import {
+  moduleBody,
   moduleErrorText,
   moduleProgressOf,
   moduleProgressText,
@@ -101,5 +102,28 @@ describe("dialog", () => {
     expect(moduleErrorText(new ApiError(422, "invalid_module", "Modul tidak valid."))).toEqual({ lead: "Penanggung jawab ini tidak bisa dipilih. Pilih anggota lain." });
     expect(moduleErrorText(new ApiError(0, "network", "offline"))).toEqual({ form: "Gagal menyimpan modul. Coba lagi." });
     expect(moduleErrorText(new ApiError(409, "project_archived", "Proyek ini diarsipkan."))).toEqual({ form: "Proyek ini diarsipkan." });
+  });
+});
+
+describe("moduleBody", () => {
+  const form = { name: " API ", description: "", lead_user_id: "", start_date: "", target_date: "2027-01-20" };
+  const saved: Module = { ...mod("m1", "API"), description: "Lama", lead_user_id: "u1", start_date: "2026-12-01", target_date: "2027-01-20" };
+
+  test("create: trimmed name, only the fields that are set", () => {
+    expect(moduleBody(form)).toEqual({ name: "API", target_date: "2027-01-20" });
+    expect(moduleBody({ ...form, description: "  Endpoint ", lead_user_id: "u1", start_date: "2026-12-01" })).toEqual({
+      name: "API",
+      description: "Endpoint",
+      lead_user_id: "u1",
+      start_date: "2026-12-01",
+      target_date: "2027-01-20",
+    });
+  });
+
+  test("edit: only what changed; an emptied field is null; nothing changed is an empty body", () => {
+    const same = { name: "API", description: "Lama", lead_user_id: "u1", start_date: "2026-12-01", target_date: "2027-01-20" };
+    expect(moduleBody(same, saved)).toEqual({});
+    expect(moduleBody({ ...same, name: "API v2", description: " ", start_date: "" }, saved)).toEqual({ name: "API v2", description: null, start_date: null });
+    expect(moduleBody({ ...same, lead_user_id: "" }, saved)).toEqual({ lead_user_id: null });
   });
 });

@@ -8,9 +8,9 @@ import { FormError } from "@/components/ui/FormError";
 import { Input } from "@/components/ui/Input";
 import { cn } from "@/components/ui/cn";
 import { ApiError, newMutationId } from "@/lib/api";
-import { MAX_MODULE_DESCRIPTION, MAX_MODULE_NAME, moduleErrorText, validateModuleDraft, type ModuleFieldErrors, type ModuleForm } from "@/lib/modules";
+import { MAX_MODULE_DESCRIPTION, MAX_MODULE_NAME, moduleBody, moduleErrorText, validateModuleDraft, type ModuleFieldErrors, type ModuleForm } from "@/lib/modules";
 import type { Member, Module } from "@/lib/types";
-import { createModule, deleteModule, patchModule, type ModuleBody } from "./useModuleData";
+import { createModule, deleteModule, patchModule } from "./useModuleData";
 
 export interface ModuleDialogProps {
   open: boolean;
@@ -51,6 +51,8 @@ function ModuleFormBody({ onOpenChange, projectId, members, module, onSaved }: M
   const [errors, setErrors] = useState<ModuleFieldErrors>({});
   const [busy, setBusy] = useState(false);
   const sorted = [...members].sort((a, b) => a.name.localeCompare(b.name, "id"));
+  // A lead who left the project stays selected (a disabled row) until someone picks another or "Belum ada" (sent as null).
+  const formerLead = module?.lead_user_id && !members.some((m) => m.id === module.lead_user_id) ? module.lead_user_id : null;
 
   const set = (k: keyof ModuleForm, v: string) => {
     setForm((f) => ({ ...f, [k]: v }));
@@ -71,26 +73,10 @@ function ModuleFormBody({ onOpenChange, projectId, members, module, onSaved }: M
       setErrors(local);
       return;
     }
-    const name = form.name.trim();
-    const description = form.description.trim() || null;
-    const lead = form.lead_user_id || null;
-    const start = form.start_date || null;
-    const target = form.target_date || null;
-    let body: ModuleBody;
-    if (module) {
-      // PATCH sends only what changed.
-      body = {};
-      if (name !== module.name) body.name = name;
-      if (description !== (module.description ?? null)) body.description = description;
-      if (lead !== (module.lead_user_id ?? null)) body.lead_user_id = lead;
-      if (start !== (module.start_date ?? null)) body.start_date = start;
-      if (target !== (module.target_date ?? null)) body.target_date = target;
-      if (Object.keys(body).length === 0) {
-        onOpenChange(false);
-        return;
-      }
-    } else {
-      body = { name, ...(description ? { description } : {}), ...(lead ? { lead_user_id: lead } : {}), ...(start ? { start_date: start } : {}), ...(target ? { target_date: target } : {}) };
+    const body = moduleBody(form, module); // PATCH sends only what changed
+    if (module && Object.keys(body).length === 0) {
+      onOpenChange(false);
+      return;
     }
     setBusy(true);
     setErrors({});
@@ -153,6 +139,11 @@ function ModuleFormBody({ onOpenChange, projectId, members, module, onSaved }: M
           className={cn(fieldClass, border(errors.lead))}
         >
           <option value="">Belum ada</option>
+          {formerLead && (
+            <option value={formerLead} disabled>
+              Penanggung jawab lama (bukan anggota lagi)
+            </option>
+          )}
           {sorted.map((m) => (
             <option key={m.id} value={m.id}>
               {m.name}
