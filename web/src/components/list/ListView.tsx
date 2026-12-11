@@ -263,13 +263,13 @@ export function ListView({
                   </Link>
                 )}
                 {m?.parentKey && <ParentLine parentKey={m.parentKey} />}
-                <span className="flex items-center justify-between gap-2 text-xs text-muted">
-                  <span className="font-semibold">{it.key}</span>
-                  <span className="flex min-w-0 flex-wrap items-center justify-end gap-1">
-                    <PointsChip points={it.estimate_points} />
-                    <SubtasksChip progress={m?.progress} />
-                    <AttachmentsChip count={it.attachment_count} />
-                    <DueChip due={it.due_date} />
+                <span className="flex flex-wrap items-center gap-1 text-xs text-muted">
+                  <span className="mr-1 whitespace-nowrap font-semibold">{it.key}</span>
+                  <PointsChip points={it.estimate_points} />
+                  <SubtasksChip progress={m?.progress} />
+                  <AttachmentsChip count={it.attachment_count} />
+                  <DueChip due={it.due_date} />
+                  <span className="ml-auto">
                     <AssigneeAvatars ids={it.assignee_ids} members={memberMap} />
                   </span>
                 </span>

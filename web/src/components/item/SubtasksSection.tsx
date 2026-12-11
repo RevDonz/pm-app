@@ -13,6 +13,9 @@ import { Chip } from "@/components/ui/Chip";
 import { cn } from "@/components/ui/cn";
 import { PanelSection } from "./PanelSection";
 
+// Phones: the title takes the first line, status · key · cycle · assignees the second.
+const title = "min-w-0 break-words text-sm font-semibold max-md:order-first max-md:basis-full md:flex-1";
+
 export interface SubtasksSectionProps {
   /** The board children of the open task, oldest first (lib/subtasks childrenOf). */
   subtasks: Item[];
@@ -107,7 +110,7 @@ export function SubtasksSection({
                   key={c.id}
                   data-subtask-row={c.id}
                   aria-busy={temp || undefined}
-                  className={cn("flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 md:min-h-10", temp && "opacity-70")}
+                  className={cn("flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 md:min-h-10 md:flex-nowrap md:py-1.5", temp && "opacity-70")}
                 >
                   {st && (
                     <Chip className="shrink-0">
@@ -117,7 +120,7 @@ export function SubtasksSection({
                   )}
                   <span className="shrink-0 text-xs font-semibold text-muted">{temp ? "" : c.key}</span>
                   {temp ? (
-                    <span className="min-w-0 flex-1 break-words text-sm font-semibold">{c.title}</span>
+                    <span className={cn(title, "text-text")}>{c.title}</span>
                   ) : (
                     <Link
                       href={hrefFor ? hrefFor(c) : `?item=${encodeURIComponent(c.key)}`}
@@ -129,7 +132,7 @@ export function SubtasksSection({
                           onOpen(c);
                         })
                       }
-                      className={cn("min-w-0 flex-1 break-words text-sm font-semibold hover:underline", finished ? "text-muted line-through decoration-muted/60" : "text-text")}
+                      className={cn(title, "hover:underline", finished ? "text-muted line-through decoration-muted/60" : "text-text")}
                     >
                       {c.title}
                     </Link>
@@ -140,7 +143,9 @@ export function SubtasksSection({
                       {cycle.name}
                     </Chip>
                   )}
-                  <AssigneeAvatars ids={c.assignee_ids} members={memberMap} />
+                  <span className="ml-auto shrink-0">
+                    <AssigneeAvatars ids={c.assignee_ids} members={memberMap} />
+                  </span>
                 </li>
               );
             })}

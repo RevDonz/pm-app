@@ -89,13 +89,14 @@ function CardBody({ item, category, members, now, meta }: BodyProps) {
           {mail && <span className={mail.tone === "danger" ? "font-semibold text-danger" : undefined}>{mail.label}</span>}
         </span>
       )}
-      <span className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-muted">{item.key}</span>
-        <span className="flex min-w-0 flex-wrap items-center justify-end gap-1">
-          <PointsChip points={item.estimate_points} />
-          <SubtasksChip progress={meta?.progress} />
-          <AttachmentsChip count={item.attachment_count} />
-          <DueChip due={item.due_date} />
+      {/* Key and metrics on the left, avatars pushed right; a crowded row wraps, the key never breaks. */}
+      <span className="flex flex-wrap items-center gap-1">
+        <span className="mr-1 whitespace-nowrap text-xs font-semibold text-muted">{item.key}</span>
+        <PointsChip points={item.estimate_points} />
+        <SubtasksChip progress={meta?.progress} />
+        <AttachmentsChip count={item.attachment_count} />
+        <DueChip due={item.due_date} />
+        <span className="ml-auto">
           <AssigneeAvatars ids={item.assignee_ids} members={members} />
         </span>
       </span>
