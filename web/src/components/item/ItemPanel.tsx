@@ -15,6 +15,7 @@ import { NOT_FOUND, useItemLookup } from "@/lib/lookup";
 import { inIntake, itemReadOnly, relationsWritable } from "@/lib/readOnly";
 import { intakeChip } from "@/lib/intake"; // --- T31
 import { showSnackbar } from "@/lib/snackbar";
+import { SnackbarHost } from "@/components/ui/Snackbar";
 import { copyTaskLink } from "@/lib/taskLink";
 import { childrenOf, isBlocked } from "@/lib/subtasks";
 import type { SyncEvent } from "@/lib/sync/ProjectSync";
@@ -261,6 +262,8 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
         }}
       >
         {content}
+        {/* The action snackbar renders here while the sheet is open (the modal hides the rest of the page). */}
+        <SnackbarHost />
       </Dialog>
       )}
       {/* --- end T31 */}

@@ -2,7 +2,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { dismissSnackbar, showSnackbar, SNACKBAR_MS } from "@/lib/snackbar";
-import { Snackbar } from "./Snackbar";
+import { Dialog } from "./Dialog";
+import { Snackbar, SnackbarHost } from "./Snackbar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -162,4 +163,78 @@ test("a snackbar that replaces one under the pointer or the focus is paused too"
   act(() => showSnackbar({ text: "TK-4 diarsipkan.", action: { label: "Urungkan", run: () => {} } }));
   act(() => vi.advanceTimersByTime(SNACKBAR_MS * 3));
   expect(region().textContent).toContain("TK-4 diarsipkan.");
+});
+
+// --- Fase 2 fix wave (web I2 and the replaced-focus finding)
+test("a focused Urungkan replaced by a snackbar without one leaves the new snackbar's clock running", () => {
+  act(() => showSnackbar({ text: "TK-1 diarsipkan.", action: { label: "Urungkan", run: () => {} } }));
+  act(() => button("Urungkan")!.focus());
+  // The button goes with the old snackbar: focus is nowhere, so nothing holds the new one.
+  act(() => showSnackbar({ text: "Gagal mengarsipkan TK-2." }));
+  expect(button("Urungkan")).toBeUndefined();
+  act(() => vi.advanceTimersByTime(SNACKBAR_MS + 1));
+  expect(box()).toBeNull();
+});
+
+/** A primary-button click: Radix dialogs defer the outside dismissal from pointerdown to the click. */
+async function press(el: Element) {
+  await act(async () => {
+    el.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }));
+    el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    vi.advanceTimersByTime(1);
+    await Promise.resolve();
+  });
+}
+
+test("with a task sheet open the snackbar renders inside it: announced, and clicking it keeps the sheet open (I2)", async () => {
+  const onOpenChange = vi.fn();
+  const sheetRoot = createRoot(document.body.appendChild(document.createElement("div")));
+  act(() =>
+    sheetRoot.render(
+      <Dialog open onOpenChange={onOpenChange} title="TK-5 Permintaan" variant="sheet" data-item-panel="">
+        <p>isi</p>
+        <SnackbarHost />
+      </Dialog>,
+    ),
+  );
+  act(() => vi.runAllTimers()); // Radix hides the rest of the page and arms its outside listeners on the next tick
+  const sheet = document.querySelector('[role="dialog"]') as HTMLElement;
+
+  act(() => showSnackbar({ text: "TK-5 dibuka lagi." }));
+  const status = [...document.querySelectorAll('[role="status"]')].find((s) => s.textContent === "TK-5 dibuka lagi.") as HTMLElement;
+  // Inside the sheet: not under the aria-hidden the modal puts on the rest of the page.
+  expect(status).toBeDefined();
+  expect(sheet.contains(status)).toBe(true);
+  expect(status.closest("[aria-hidden=true]")).toBeNull();
+  // Nothing left in the shell's copy.
+  expect(region()).toBeNull();
+
+  const close = [...sheet.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Tutup" && b.closest("[data-snackbar]")) as HTMLButtonElement;
+  await press(close);
+  expect(onOpenChange).not.toHaveBeenCalled();
+  expect(sheet.querySelector("[data-snackbar]")).toBeNull();
+
+  // The sheet closes: the snackbar is back in the shell, its live region in place before the next text.
+  act(() => sheetRoot.unmount());
+  expect(region()).not.toBeNull();
+  act(() => vi.advanceTimersByTime(20)); // the next frame
+  act(() => showSnackbar({ text: "TK-6 ditolak." }));
+  expect(region().textContent).toBe("TK-6 ditolak.");
+});
+
+test("a click on a snackbar outside an open dialog does not close it", async () => {
+  const onOpenChange = vi.fn();
+  const dlgRoot = createRoot(document.body.appendChild(document.createElement("div")));
+  act(() =>
+    dlgRoot.render(
+      <Dialog open onOpenChange={onOpenChange} title="Hapus?">
+        <p>isi</p>
+      </Dialog>,
+    ),
+  );
+  act(() => vi.runAllTimers());
+  act(() => showSnackbar({ text: "TK-1 diarsipkan." }));
+  await press(button("Tutup")!);
+  expect(onOpenChange).not.toHaveBeenCalled();
+  act(() => dlgRoot.unmount());
 });

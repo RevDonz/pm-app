@@ -28,11 +28,13 @@ export interface DialogProps {
 
 /**
  * A click on the system bar (components/shell/SystemBar.tsx, which stays above
- * dialogs) is not a click "outside": it must not close a panel or raise its
- * unsaved-draft prompt.
+ * dialogs) or on the action snackbar is not a click "outside": it must not
+ * close a panel or raise its unsaved-draft prompt.
  */
 export function keepOpenForSystemBar(event: Event) {
-  if (event.target instanceof Element && event.target.closest("[data-sysbar]")) event.preventDefault();
+  // The action snackbar too (components/ui/Snackbar): its Tutup or Urungkan is not a click on the page behind.
+  // It is judged after the click, when the button may already have left the closed snackbar: it carries its own mark.
+  if (event.target instanceof Element && event.target.closest("[data-sysbar], [data-snackbar], [data-snackbar-part]")) event.preventDefault();
 }
 
 /** Radix dialog: focus trap, Esc to close, focus returns to the trigger. */

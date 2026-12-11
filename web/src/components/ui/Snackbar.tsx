@@ -1,11 +1,26 @@
 "use client";
 
 import { X } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
+import { cn } from "@/components/ui/cn";
 import { focusMain } from "@/lib/focusMain";
-import { dismissSnackbar, getSnackbar, SNACKBAR_MS, subscribeSnackbar, type SnackbarEntry } from "@/lib/snackbar";
+import { dismissSnackbar, getSnackbar, getSnackbarHost, registerSnackbarHost, SNACKBAR_MS, subscribeSnackbar, type SnackbarEntry } from "@/lib/snackbar";
 
 const noSnackbar = () => null;
+const noHost = () => null;
+
+/**
+ * Put inside a modal task sheet (ItemPanel): while it is mounted the snackbar
+ * renders here, so it is announced (the modal hides the rest of the page from
+ * screen readers) and a click on it is a click inside the sheet.
+ */
+export function SnackbarHost() {
+  const ref = useRef<HTMLDivElement>(null);
+  // Before paint: a snackbar shown in the same commit as the sheet already lands in it.
+  useLayoutEffect(() => registerSnackbarHost(ref.current!), []);
+  return <div ref={ref} data-snackbar-host="" />;
+}
 
 /** `[data-column-heading="…"]` for a status id (ids are uuids; quotes and backslashes are escaped all the same). */
 function headingSelector(statusId: string): string {
@@ -27,10 +42,20 @@ function returnFocus(e: Pick<SnackbarEntry, "statusId" | "focusFallback">): void
  * so it is announced); the buttons sit beside it. When it closes with focus
  * inside it, or with focus nowhere (the archived card's panel just closed),
  * focus goes to the heading of the column the action came from (or the
- * fallback, or the main region).
+ * fallback, or the main region). While a task sheet is open it renders inside
+ * the sheet (SnackbarHost), lifted above the sheet's intake action bar.
  */
 export function Snackbar() {
   const entry = useSyncExternalStore(subscribeSnackbar, getSnackbar, noSnackbar);
+  const host = useSyncExternalStore(subscribeSnackbar, getSnackbarHost, noHost);
+  // A live region announces changes, not its first content: after a move (into a sheet or back) the empty
+  // region is on screen for a frame first, and the text follows.
+  const [liveIn, setLiveIn] = useState<HTMLElement | null>(host);
+  useEffect(() => {
+    const f = requestAnimationFrame(() => setLiveIn(host));
+    return () => cancelAnimationFrame(f);
+  }, [host]);
+  const shown = liveIn === host ? entry : null;
   const box = useRef<HTMLDivElement>(null);
   const id = entry?.id ?? null;
   // Hover and focus count for the snackbar they happened on: a dismissed or replaced one leaves nothing paused.
@@ -44,6 +69,19 @@ export function Snackbar() {
     setHoverOn(hoverOn === null || id === null ? null : id);
     const focusInside = typeof document !== "undefined" && !!document.activeElement?.closest?.("[data-snackbar]");
     setFocusOn(focusOn === null || id === null || !focusInside ? null : id);
+  }
+  // After the commit, focus is where it really is: a focused Urungkan that went with the replaced snackbar
+  // (or a box that moved into or out of a sheet) leaves focus nowhere, and the new clock must run.
+  useEffect(() => {
+    if (id === null) return;
+    const inside = !!box.current?.contains(document.activeElement);
+    setFocusOn((cur) => (inside ? id : cur === id ? null : cur));
+  }, [id, host]);
+  // A move gives the box a new element: the pointer is no longer known to be over it.
+  const [hoverHost, setHoverHost] = useState(host);
+  if (hoverHost !== host) {
+    setHoverHost(host);
+    setHoverOn(null);
   }
   const paused = id !== null && (hoverOn === id || focusOn === id);
   // Time left on the shown snackbar's clock.
@@ -75,11 +113,19 @@ export function Snackbar() {
     };
   }, [id, paused]);
 
-  return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(1rem+var(--sysbar-h,0px))] z-[70] flex justify-center px-4 md:bottom-6">
+  const view = (
+    <div
+      className={cn(
+        "pointer-events-none fixed bottom-[calc(1rem+var(--sysbar-h,0px))] z-[70] flex justify-center px-4",
+        host
+          ? // In a task sheet: centred in it (the sheet's own width, Dialog "sheet"), above its sticky intake action bar.
+            "right-0 w-full md:bottom-6 md:w-[min(640px,50vw)] md:min-w-[26rem] [[data-item-panel]:has([data-intake-bar=bottom])_&]:bottom-[calc(5.25rem+var(--sysbar-h,0px))] md:[[data-item-panel]:has([data-intake-bar=bottom])_&]:bottom-[4.75rem]"
+          : "inset-x-0 md:bottom-6",
+      )}
+    >
       <div
         ref={box}
-        data-snackbar={entry ? "" : undefined}
+        data-snackbar={shown ? "" : undefined}
         onMouseEnter={() => setHoverOn(id)}
         onMouseLeave={() => setHoverOn(null)}
         onFocus={() => setFocusOn(id)}
@@ -87,31 +133,35 @@ export function Snackbar() {
           if (!ev.currentTarget.contains(ev.relatedTarget as Node | null)) setFocusOn(null);
         }}
         className={
-          entry
+          shown
             ? "pointer-events-auto flex w-full max-w-md items-center gap-1 rounded-card border border-toast-border bg-toast py-1 pl-4 pr-1 text-sm text-white shadow-card motion-safe:animate-sysbar-in md:w-auto md:min-w-80"
             : "sr-only"
         }
       >
         <p role="status" className="min-w-0 flex-1 py-2 pr-2 font-semibold">
-          {entry?.text ?? ""}
+          {shown?.text ?? ""}
         </p>
-        {entry?.action && (
+        {shown?.action && (
           <button
             type="button"
+            // Kept on the button itself: Radix judges a click "outside" a dialog only after it, when the
+            // closed snackbar's button is already out of the page (Dialog keepOpenForSystemBar).
+            data-snackbar-part=""
             onClick={() => {
-              entry.action!.run();
-              close(entry);
+              shown.action!.run();
+              close(shown);
             }}
             className="inline-flex min-h-11 shrink-0 items-center rounded-control px-3 font-bold text-white underline decoration-white/50 underline-offset-4 transition-colors duration-150 ease-out hover:bg-white/10 hover:decoration-white focus-visible:outline-white md:min-h-9"
           >
-            {entry.action.label}
+            {shown.action.label}
           </button>
         )}
-        {entry && (
+        {shown && (
           <button
             type="button"
             aria-label="Tutup"
-            onClick={() => close(entry)}
+            data-snackbar-part=""
+            onClick={() => close(shown)}
             className="inline-flex size-11 shrink-0 items-center justify-center rounded-control text-white/80 transition-colors duration-150 ease-out hover:bg-white/10 hover:text-white focus-visible:outline-white md:size-9"
           >
             <X aria-hidden className="size-4" />
@@ -120,4 +170,5 @@ export function Snackbar() {
       </div>
     </div>
   );
+  return host ? createPortal(view, host) : view;
 }
