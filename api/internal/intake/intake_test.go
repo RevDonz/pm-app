@@ -33,67 +33,67 @@ const (
 
 // intakeItem creates an intake request through the API.
 func (e *env) intakeItem(title string) items.DTO {
-	e.t.Helper()
+	e.T.Helper()
 	b, _ := json.Marshal(map[string]any{"title": title, "intake": true})
-	rec := e.do("POST", "/api/projects/"+e.p.ID.String()+"/items", string(b), e.c, "X-Client-Mutation-Id", "cm-intake-"+strings.ReplaceAll(title, " ", "-"))
-	require.Equal(e.t, 201, rec.Code, rec.Body.String())
+	rec := e.Do("POST", "/api/projects/"+e.P.ID.String()+"/items", string(b), e.C, "X-Client-Mutation-Id", "cm-intake-"+strings.ReplaceAll(title, " ", "-"))
+	require.Equal(e.T, 201, rec.Code, rec.Body.String())
 	var d items.DTO
-	require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &d))
+	require.NoError(e.T, json.Unmarshal(rec.Body.Bytes(), &d))
 	return d
 }
 
 func (e *env) accept(id uuid.UUID, body map[string]any, cmid string) *httptest.ResponseRecorder {
 	b, _ := json.Marshal(body)
-	return e.do("POST", "/api/items/"+id.String()+"/intake/accept", string(b), e.c, "X-Client-Mutation-Id", cmid)
+	return e.Do("POST", "/api/items/"+id.String()+"/intake/accept", string(b), e.C, "X-Client-Mutation-Id", cmid)
 }
 
 // snapshot returns the ids of the snapshot's items and intake arrays.
 func (e *env) snapshot() (board, intake []uuid.UUID, intakeRaw []json.RawMessage) {
-	e.t.Helper()
-	rec := e.do("GET", "/api/projects/"+e.p.ID.String()+"/snapshot", "", e.c)
-	require.Equal(e.t, 200, rec.Code, rec.Body.String())
+	e.T.Helper()
+	rec := e.Do("GET", "/api/projects/"+e.P.ID.String()+"/snapshot", "", e.C)
+	require.Equal(e.T, 200, rec.Code, rec.Body.String())
 	var sn struct {
 		Items  []struct{ ID uuid.UUID } `json:"items"`
 		Intake []json.RawMessage        `json:"intake"`
 	}
-	require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &sn))
+	require.NoError(e.T, json.Unmarshal(rec.Body.Bytes(), &sn))
 	for _, it := range sn.Items {
 		board = append(board, it.ID)
 	}
 	for _, raw := range sn.Intake {
 		var id struct{ ID uuid.UUID }
-		require.NoError(e.t, json.Unmarshal(raw, &id))
+		require.NoError(e.T, json.Unmarshal(raw, &id))
 		intake = append(intake, id.ID)
 	}
 	return board, intake, sn.Intake
 }
 
 func (e *env) intakeState(id uuid.UUID) *string {
-	e.t.Helper()
+	e.T.Helper()
 	var s *string
-	require.NoError(e.t, e.pool.QueryRow(context.Background(), `SELECT intake_state FROM work_items WHERE id=$1`, id).Scan(&s))
+	require.NoError(e.T, e.Pool.QueryRow(context.Background(), `SELECT intake_state FROM work_items WHERE id=$1`, id).Scan(&s))
 	return s
 }
 
 func (e *env) historySources(id uuid.UUID) []string {
-	e.t.Helper()
-	rows, err := e.pool.Query(context.Background(),
+	e.T.Helper()
+	rows, err := e.Pool.Query(context.Background(),
 		`SELECT source FROM item_status_history WHERE item_id=$1 ORDER BY at, id`, id)
-	require.NoError(e.t, err)
+	require.NoError(e.T, err)
 	defer rows.Close()
 	var out []string
 	for rows.Next() {
 		var s string
-		require.NoError(e.t, rows.Scan(&s))
+		require.NoError(e.T, rows.Scan(&s))
 		out = append(out, s)
 	}
 	return out
 }
 
 func (e *env) statusName(id uuid.UUID) string {
-	e.t.Helper()
+	e.T.Helper()
 	var n string
-	require.NoError(e.t, e.pool.QueryRow(context.Background(),
+	require.NoError(e.T, e.Pool.QueryRow(context.Background(),
 		`SELECT s.name FROM work_items w JOIN statuses s ON s.id = w.status_id WHERE w.id=$1`, id).Scan(&n))
 	return n
 }
@@ -108,17 +108,17 @@ func kinds(acts []activity) []string {
 
 func TestCreateIntakeItem(t *testing.T) {
 	e := newEnv(t, "BIL")
-	board := e.create("Di papan")
+	board := e.Create("Di papan")
 	d := e.intakeItem("Minta laporan")
 
 	require.NotNil(t, d.IntakeState)
 	assert.Equal(t, "pending", *d.IntakeState)
 	assert.Nil(t, d.IntakeSnoozedUntil)
 	assert.Equal(t, "Backlog", e.statusName(d.ID))
-	assert.Equal(t, e.status("backlog"), d.StatusID)
+	assert.Equal(t, e.Status("backlog"), d.StatusID)
 	assert.Equal(t, []string{items.SourceCreate}, e.historySources(d.ID))
 
-	evs := itemEvents(e.events(), d.ID)
+	evs := itemEvents(e.Events(), d.ID)
 	require.Len(t, evs, 1)
 	assert.Equal(t, events.IntakeCreated, evs[0].Type)
 	assert.Equal(t, "cm-intake-Minta-laporan", evs[0].ClientMutationID)
@@ -135,11 +135,11 @@ func TestCreateIntakeItem(t *testing.T) {
 	assert.Equal(t, "pending", m["intake_state"])
 
 	// GET still answers it (the panel reads intake items).
-	rec := e.do("GET", "/api/items/"+d.ID.String(), "", e.c)
+	rec := e.Do("GET", "/api/items/"+d.ID.String(), "", e.C)
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 
 	// The board item carries no intake keys at all (snapshot size, ruling F3).
-	rec = e.do("GET", "/api/items/"+board.ID.String(), "", e.c)
+	rec = e.Do("GET", "/api/items/"+board.ID.String(), "", e.C)
 	require.Equal(t, 200, rec.Code)
 	var full struct{ Item map[string]json.RawMessage }
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &full))
@@ -149,68 +149,68 @@ func TestCreateIntakeItem(t *testing.T) {
 
 func TestCreateIntakeFallsBackToUnstarted(t *testing.T) {
 	e := newEnv(t, "BIL")
-	e.exec(`DELETE FROM statuses WHERE project_id=$1 AND category='backlog'`, e.p.ID)
+	e.Exec(`DELETE FROM statuses WHERE project_id=$1 AND category='backlog'`, e.P.ID)
 	d := e.intakeItem("Tanpa backlog")
 	assert.Equal(t, "To Do", e.statusName(d.ID))
-	assert.Equal(t, e.status("unstarted"), d.StatusID)
+	assert.Equal(t, e.Status("unstarted"), d.StatusID)
 	require.NotNil(t, d.IntakeState)
 	assert.Equal(t, "pending", *d.IntakeState)
 }
 
 func TestIntakeWithStatusID422(t *testing.T) {
 	e := newEnv(t, "BIL")
-	b, _ := json.Marshal(map[string]any{"title": "Minta", "intake": true, "status_id": e.status("unstarted")})
-	rec := e.do("POST", "/api/projects/"+e.p.ID.String()+"/items", string(b), e.c)
+	b, _ := json.Marshal(map[string]any{"title": "Minta", "intake": true, "status_id": e.Status("unstarted")})
+	rec := e.Do("POST", "/api/projects/"+e.P.ID.String()+"/items", string(b), e.C)
 	require.Equal(t, 422, rec.Code, rec.Body.String())
 	assert.Equal(t, apiErr{"invalid_status", "Status tidak valid"}, errOf(t, rec))
-	assert.Equal(t, 0, e.count(`SELECT count(*) FROM work_items WHERE project_id=$1`, e.p.ID))
-	assert.Empty(t, e.events())
+	assert.Equal(t, 0, e.Count(`SELECT count(*) FROM work_items WHERE project_id=$1`, e.P.ID))
+	assert.Empty(t, e.Events())
 }
 
 func TestIntakeItemGates(t *testing.T) {
 	e := newEnv(t, "BIL")
 	d := e.intakeItem("Minta laporan")
-	n := len(e.events())
+	n := len(e.Events())
 
 	checks := []struct {
 		name string
 		run  func() *httptest.ResponseRecorder
 	}{
-		{"member move", func() *httptest.ResponseRecorder { return e.move(d.ID, e.status("started"), nil) }},
+		{"member move", func() *httptest.ResponseRecorder { return e.Move(d.ID, e.Status("started"), nil) }},
 		{"member move same column", func() *httptest.ResponseRecorder {
 			key, err := rank.After(d.SortKey)
 			require.NoError(t, err)
-			return e.move(d.ID, e.status("backlog"), map[string]any{"sort_key": key})
+			return e.Move(d.ID, e.Status("backlog"), map[string]any{"sort_key": key})
 		}},
-		{"archive", func() *httptest.ResponseRecorder { return e.action(d.ID, "archive", "", e.c) }},
+		{"archive", func() *httptest.ResponseRecorder { return e.Action(d.ID, "archive", "", e.C) }},
 	}
 	for _, c := range checks {
 		rec := c.run()
 		assert.Equal(t, 409, rec.Code, c.name+": "+rec.Body.String())
 		assert.Equal(t, apiErr{"item_in_intake", msgInIntake}, errOf(t, rec), c.name)
 	}
-	assert.Len(t, e.events(), n, "refused writes emit nothing")
-	assert.Equal(t, d.Version, e.load(d.ID).Version, "refused writes change nothing")
-	assert.Nil(t, e.load(d.ID).ArchivedAt)
+	assert.Len(t, e.Events(), n, "refused writes emit nothing")
+	assert.Equal(t, d.Version, e.Load(d.ID).Version, "refused writes change nothing")
+	assert.Nil(t, e.Load(d.ID).ArchivedAt)
 
 	// Ordinary edits are allowed and route as intake.updated.
-	rec := e.do("PATCH", "/api/items/"+d.ID.String(), `{"title":"Minta laporan bulanan"}`, e.c)
+	rec := e.Do("PATCH", "/api/items/"+d.ID.String(), `{"title":"Minta laporan bulanan"}`, e.C)
 	require.Equal(t, 200, rec.Code, rec.Body.String())
-	evs := itemEvents(e.events(), d.ID)
+	evs := itemEvents(e.Events(), d.ID)
 	last := evs[len(evs)-1]
 	assert.Equal(t, events.IntakeUpdated, last.Type)
 	assert.Equal(t, d.Version+1, last.Version)
 
-	rec = e.do("POST", "/api/items/"+d.ID.String()+"/comments", commentBody, e.c)
+	rec = e.Do("POST", "/api/items/"+d.ID.String()+"/comments", commentBody, e.C)
 	require.Equal(t, 201, rec.Code, rec.Body.String())
 
 	_, intakeIDs, _ := e.snapshot()
 	assert.Equal(t, []uuid.UUID{d.ID}, intakeIDs, "still in intake")
 
 	// Delete stays allowed and reads as intake.deleted.
-	rec = e.do("DELETE", "/api/items/"+d.ID.String(), "", e.c)
+	rec = e.Do("DELETE", "/api/items/"+d.ID.String(), "", e.C)
 	require.Equal(t, 204, rec.Code, rec.Body.String())
-	evs = itemEvents(e.events(), d.ID)
+	evs = itemEvents(e.Events(), d.ID)
 	last = evs[len(evs)-1]
 	assert.Equal(t, events.IntakeDeleted, last.Type)
 	assert.JSONEq(t, `{"id":"`+d.ID.String()+`"}`, string(last.Payload))
@@ -234,15 +234,15 @@ func decodeAccept(t *testing.T, rec *httptest.ResponseRecorder) acceptResp {
 func TestAcceptIntake(t *testing.T) {
 	e := newEnv(t, "BIL")
 	d := e.intakeItem("Minta laporan")
-	n := len(itemEvents(e.events(), d.ID))
+	n := len(itemEvents(e.Events(), d.ID))
 
-	rec := e.accept(d.ID, map[string]any{"status_id": e.status("started"), "assign_to_me": true}, "cm-accept")
+	rec := e.accept(d.ID, map[string]any{"status_id": e.Status("started"), "assign_to_me": true}, "cm-accept")
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	v := decodeAccept(t, rec)
 	assert.Equal(t, d.ID, v.ID)
 	assert.Equal(t, d.Version+1, v.Version)
 
-	evs := itemEvents(e.events(), d.ID)
+	evs := itemEvents(e.Events(), d.ID)
 	require.Len(t, evs, n+1, "exactly one new item event")
 	ev := evs[len(evs)-1]
 	assert.Equal(t, events.ItemCreated, ev.Type)
@@ -252,17 +252,17 @@ func TestAcceptIntake(t *testing.T) {
 	require.NoError(t, json.Unmarshal(ev.Payload, &payload))
 	require.NotNil(t, payload.IntakeState)
 	assert.Equal(t, "accepted", *payload.IntakeState)
-	assert.Equal(t, e.status("started"), payload.StatusID)
-	assert.Equal(t, []uuid.UUID{e.uid}, payload.AssigneeIDs)
+	assert.Equal(t, e.Status("started"), payload.StatusID)
+	assert.Equal(t, []uuid.UUID{e.UID}, payload.AssigneeIDs)
 
-	after := e.load(d.ID)
+	after := e.Load(d.ID)
 	assert.Equal(t, v.Version, after.Version)
 	require.NotNil(t, e.intakeState(d.ID))
 	assert.Equal(t, "accepted", *e.intakeState(d.ID))
 	assert.Equal(t, "In Progress", e.statusName(d.ID))
-	assert.Equal(t, []uuid.UUID{e.uid}, after.AssigneeIDs)
+	assert.Equal(t, []uuid.UUID{e.UID}, after.AssigneeIDs)
 	assert.Equal(t, []string{items.SourceCreate, items.SourceMove}, e.historySources(d.ID))
-	ks := kinds(e.activities(d.ID))
+	ks := kinds(e.Activities(d.ID))
 	assert.Contains(t, ks, "intake_accepted")
 	assert.Contains(t, ks, "assignee_added")
 
@@ -271,40 +271,40 @@ func TestAcceptIntake(t *testing.T) {
 	assert.Empty(t, intakeIDs)
 
 	// Board rules apply again: a member move is allowed.
-	require.Equal(t, 200, e.move(d.ID, e.status("unstarted"), nil).Code)
+	require.Equal(t, 200, e.Move(d.ID, e.Status("unstarted"), nil).Code)
 }
 
 func TestAcceptIntakeSameStatusStillBumps(t *testing.T) {
 	e := newEnv(t, "BIL")
 	d := e.intakeItem("Minta laporan")
-	n := len(itemEvents(e.events(), d.ID))
+	n := len(itemEvents(e.Events(), d.ID))
 
-	rec := e.accept(d.ID, map[string]any{"status_id": e.status("backlog")}, "cm-same")
+	rec := e.accept(d.ID, map[string]any{"status_id": e.Status("backlog")}, "cm-same")
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	v := decodeAccept(t, rec)
 	assert.Equal(t, d.Version+1, v.Version)
 
-	evs := itemEvents(e.events(), d.ID)
+	evs := itemEvents(e.Events(), d.ID)
 	require.Len(t, evs, n+1)
 	assert.Equal(t, events.ItemCreated, evs[len(evs)-1].Type)
 	assert.Equal(t, v.Version, evs[len(evs)-1].Version)
 	assert.Equal(t, "accepted", *e.intakeState(d.ID))
 	assert.Equal(t, "Backlog", e.statusName(d.ID))
-	assert.Empty(t, e.load(d.ID).AssigneeIDs, "assign_to_me defaults to false")
+	assert.Empty(t, e.Load(d.ID).AssigneeIDs, "assign_to_me defaults to false")
 	assert.Equal(t, []string{items.SourceCreate}, e.historySources(d.ID), "no status change, no history row")
-	assert.Contains(t, kinds(e.activities(d.ID)), "intake_accepted")
+	assert.Contains(t, kinds(e.Activities(d.ID)), "intake_accepted")
 }
 
 func TestAcceptIntakeRejectsClosedTarget(t *testing.T) {
 	e := newEnv(t, "BIL")
 	d := e.intakeItem("Minta laporan")
-	other := e.project(e.c, "LAIN", false)
-	n := len(e.events())
+	other := e.Project(e.C, "LAIN", false)
+	n := len(e.Events())
 	for name, st := range map[string]uuid.UUID{
-		"done":          e.status("done"),
-		"cancelled":     e.status("cancelled"),
-		"awaiting":      e.status("awaiting_confirmation"),
-		"other project": e.statusIn(other.ID, "started"),
+		"done":          e.Status("done"),
+		"cancelled":     e.Status("cancelled"),
+		"awaiting":      e.Status("awaiting_confirmation"),
+		"other project": e.StatusIn(other.ID, "started"),
 		"unknown":       uuid.New(),
 	} {
 		rec := e.accept(d.ID, map[string]any{"status_id": st}, "")
@@ -315,69 +315,69 @@ func TestAcceptIntakeRejectsClosedTarget(t *testing.T) {
 	require.Equal(t, 422, rec.Code, rec.Body.String())
 	assert.Equal(t, "invalid_status", errOf(t, rec).Code)
 
-	assert.Len(t, e.events(), n)
+	assert.Len(t, e.Events(), n)
 	assert.Equal(t, "pending", *e.intakeState(d.ID))
-	assert.Equal(t, d.Version, e.load(d.ID).Version)
+	assert.Equal(t, d.Version, e.Load(d.ID).Version)
 }
 
 func TestAcceptNonIntake409(t *testing.T) {
 	e := newEnv(t, "BIL")
-	board := e.create("Di papan")
-	rec := e.accept(board.ID, map[string]any{"status_id": e.status("started")}, "")
+	board := e.Create("Di papan")
+	rec := e.accept(board.ID, map[string]any{"status_id": e.Status("started")}, "")
 	require.Equal(t, 409, rec.Code, rec.Body.String())
 	assert.Equal(t, apiErr{"not_in_intake", msgNotInIntake}, errOf(t, rec))
 
 	// Declined and already accepted requests are not in the queue either.
 	d := e.intakeItem("Minta")
-	require.Equal(t, 200, e.accept(d.ID, map[string]any{"status_id": e.status("unstarted")}, "").Code)
-	rec = e.accept(d.ID, map[string]any{"status_id": e.status("started")}, "")
+	require.Equal(t, 200, e.accept(d.ID, map[string]any{"status_id": e.Status("unstarted")}, "").Code)
+	rec = e.accept(d.ID, map[string]any{"status_id": e.Status("started")}, "")
 	require.Equal(t, 409, rec.Code, rec.Body.String())
 	assert.Equal(t, "not_in_intake", errOf(t, rec).Code)
 
 	dec := e.intakeItem("Ditolak")
-	e.exec(`UPDATE work_items SET intake_state='declined' WHERE id=$1`, dec.ID)
-	rec = e.accept(dec.ID, map[string]any{"status_id": e.status("started")}, "")
+	e.Exec(`UPDATE work_items SET intake_state='declined' WHERE id=$1`, dec.ID)
+	rec = e.accept(dec.ID, map[string]any{"status_id": e.Status("started")}, "")
 	require.Equal(t, 409, rec.Code, rec.Body.String())
 	assert.Equal(t, "not_in_intake", errOf(t, rec).Code)
 
 	// A snoozed request can be accepted.
 	sn := e.intakeItem("Ditunda")
-	e.exec(`UPDATE work_items SET intake_state='snoozed', intake_snoozed_until='2027-01-04' WHERE id=$1`, sn.ID)
-	require.Equal(t, 200, e.accept(sn.ID, map[string]any{"status_id": e.status("started")}, "").Code)
+	e.Exec(`UPDATE work_items SET intake_state='snoozed', intake_snoozed_until='2027-01-04' WHERE id=$1`, sn.ID)
+	require.Equal(t, 200, e.accept(sn.ID, map[string]any{"status_id": e.Status("started")}, "").Code)
 	var until *string
-	require.NoError(t, e.pool.QueryRow(context.Background(),
+	require.NoError(t, e.Pool.QueryRow(context.Background(),
 		`SELECT intake_snoozed_until::text FROM work_items WHERE id=$1`, sn.ID).Scan(&until))
 	assert.Nil(t, until, "accept clears the snooze date")
 }
 
 func TestAcceptIntakeHidden404(t *testing.T) {
 	e := newEnv(t, "BIL")
-	priv := e.project(e.c, "RHS", true)
+	priv := e.Project(e.C, "RHS", true)
 	b, _ := json.Marshal(map[string]any{"title": "Rahasia", "intake": true})
-	rec := e.do("POST", "/api/projects/"+priv.ID.String()+"/items", string(b), e.c)
+	rec := e.Do("POST", "/api/projects/"+priv.ID.String()+"/items", string(b), e.C)
 	require.Equal(t, 201, rec.Code, rec.Body.String())
 	var d items.DTO
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &d))
 
-	e.user("m@x.test", "Mira", "member")
-	mc := e.login("m@x.test")
-	body, _ := json.Marshal(map[string]any{"status_id": e.statusIn(priv.ID, "started")})
+	e.User("m@x.test", "Mira", "member")
+	mc := e.Login("m@x.test")
+	body, _ := json.Marshal(map[string]any{"status_id": e.StatusIn(priv.ID, "started")})
 	for _, id := range []uuid.UUID{d.ID, uuid.New()} {
-		rec := e.do("POST", "/api/items/"+id.String()+"/intake/accept", string(body), mc)
+		rec := e.Do("POST", "/api/items/"+id.String()+"/intake/accept", string(body), mc)
 		require.Equal(t, 404, rec.Code, rec.Body.String())
 		assert.Equal(t, "item_not_found", errOf(t, rec).Code)
 	}
 	// The private project's intake list is not readable either.
-	rec = e.do("GET", "/api/projects/"+priv.ID.String()+"/snapshot", "", mc)
+	rec = e.Do("GET", "/api/projects/"+priv.ID.String()+"/snapshot", "", mc)
 	require.Equal(t, 404, rec.Code, rec.Body.String())
 	assert.Equal(t, "pending", *e.intakeState(d.ID))
-	assert.Equal(t, 401, e.do("POST", "/api/items/"+d.ID.String()+"/intake/accept", string(body), nil).Code)
+	assert.Equal(t, 401, e.Do("POST", "/api/items/"+d.ID.String()+"/intake/accept", string(body), nil).Code)
 }
 
 func TestAcceptIntakeConcurrentlyOnlyOneWins(t *testing.T) {
 	e := newEnv(t, "BIL")
 	d := e.intakeItem("Minta laporan")
-	targets := []uuid.UUID{e.status("started"), e.status("unstarted")}
+	targets := []uuid.UUID{e.Status("started"), e.Status("unstarted")}
 	recs := make([]*httptest.ResponseRecorder, len(targets))
 	var wg sync.WaitGroup
 	start := make(chan struct{})
@@ -387,7 +387,7 @@ func TestAcceptIntakeConcurrentlyOnlyOneWins(t *testing.T) {
 			defer wg.Done()
 			<-start
 			b, _ := json.Marshal(map[string]any{"status_id": st})
-			recs[i] = e.do("POST", "/api/items/"+d.ID.String()+"/intake/accept", string(b), e.c)
+			recs[i] = e.Do("POST", "/api/items/"+d.ID.String()+"/intake/accept", string(b), e.C)
 		}(i, st)
 	}
 	close(start)
@@ -407,32 +407,32 @@ func TestAcceptIntakeConcurrentlyOnlyOneWins(t *testing.T) {
 	}
 	assert.Equal(t, 1, ok)
 	assert.Equal(t, 1, conflict)
-	assert.Len(t, ofType(itemEvents(e.events(), d.ID), events.ItemCreated), 1)
-	assert.Equal(t, d.Version+1, e.load(d.ID).Version)
+	assert.Len(t, ofType(itemEvents(e.Events(), d.ID), events.ItemCreated), 1)
+	assert.Equal(t, d.Version+1, e.Load(d.ID).Version)
 	assert.Len(t, e.historySources(d.ID), 2, "one create and one move")
 }
 
 func TestArchiveClosedSkipsIntake(t *testing.T) {
 	e := newEnv(t, "BIL")
-	board := e.create("Batal")
-	require.Equal(t, 200, e.move(board.ID, e.status("cancelled"), nil).Code)
+	board := e.Create("Batal")
+	require.Equal(t, 200, e.Move(board.ID, e.Status("cancelled"), nil).Code)
 	dec := e.intakeItem("Ditolak")
 	// A declined request sits in the cancelled column, off the board (T6
 	// moves it there through workflow; the state is set directly here).
-	e.exec(`UPDATE work_items SET intake_state='declined', status_id=$2 WHERE id=$1`, dec.ID, e.status("cancelled"))
+	e.Exec(`UPDATE work_items SET intake_state='declined', status_id=$2 WHERE id=$1`, dec.ID, e.Status("cancelled"))
 
-	b, _ := json.Marshal(map[string]any{"status_id": e.status("cancelled")})
-	rec := e.do("POST", "/api/projects/"+e.p.ID.String()+"/archive-closed", string(b), e.c)
+	b, _ := json.Marshal(map[string]any{"status_id": e.Status("cancelled")})
+	rec := e.Do("POST", "/api/projects/"+e.P.ID.String()+"/archive-closed", string(b), e.C)
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	assert.JSONEq(t, `{"archived":1,"skipped":0}`, rec.Body.String())
-	assert.NotNil(t, e.load(board.ID).ArchivedAt)
-	assert.Nil(t, e.load(dec.ID).ArchivedAt, "intake items are never archived")
+	assert.NotNil(t, e.Load(board.ID).ArchivedAt)
+	assert.Nil(t, e.Load(dec.ID).ArchivedAt, "intake items are never archived")
 
 	// The single archive refuses it too, and it is not on the archive page.
-	rec = e.action(dec.ID, "archive", "", e.c)
+	rec = e.Action(dec.ID, "archive", "", e.C)
 	require.Equal(t, 409, rec.Code, rec.Body.String())
 	assert.Equal(t, apiErr{"item_in_intake", msgInIntake}, errOf(t, rec))
-	rec = e.do("GET", "/api/projects/"+e.p.ID.String()+"/archived", "", e.c)
+	rec = e.Do("GET", "/api/projects/"+e.P.ID.String()+"/archived", "", e.C)
 	require.Equal(t, 200, rec.Code)
 	var pg struct{ Items []struct{ ID uuid.UUID } }
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &pg))
@@ -443,28 +443,28 @@ func TestArchiveClosedSkipsIntake(t *testing.T) {
 // ---- Task 6: decline, snooze, reopen, unsnooze, declined list ----
 
 func (e *env) post(id uuid.UUID, verb, body, cmid string) *httptest.ResponseRecorder {
-	return e.do("POST", "/api/items/"+id.String()+"/intake/"+verb, body, e.c, "X-Client-Mutation-Id", cmid)
+	return e.Do("POST", "/api/items/"+id.String()+"/intake/"+verb, body, e.C, "X-Client-Mutation-Id", cmid)
 }
 
 func (e *env) intakeItemWith(title, email string) items.DTO {
-	e.t.Helper()
+	e.T.Helper()
 	b, _ := json.Marshal(map[string]any{"title": title, "intake": true, "requester_email": email})
-	rec := e.do("POST", "/api/projects/"+e.p.ID.String()+"/items", string(b), e.c)
-	require.Equal(e.t, 201, rec.Code, rec.Body.String())
+	rec := e.Do("POST", "/api/projects/"+e.P.ID.String()+"/items", string(b), e.C)
+	require.Equal(e.T, 201, rec.Code, rec.Body.String())
 	var d items.DTO
-	require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &d))
+	require.NoError(e.T, json.Unmarshal(rec.Body.Bytes(), &d))
 	return d
 }
 
 func (e *env) outboxKinds(id uuid.UUID) []string {
-	e.t.Helper()
-	rows, err := e.pool.Query(context.Background(), `SELECT kind FROM email_outbox WHERE item_id=$1 ORDER BY created_at, id`, id)
-	require.NoError(e.t, err)
+	e.T.Helper()
+	rows, err := e.Pool.Query(context.Background(), `SELECT kind FROM email_outbox WHERE item_id=$1 ORDER BY created_at, id`, id)
+	require.NoError(e.T, err)
 	defer rows.Close()
 	var out []string
 	for rows.Next() {
 		var k string
-		require.NoError(e.t, rows.Scan(&k))
+		require.NoError(e.T, rows.Scan(&k))
 		out = append(out, k)
 	}
 	return out
@@ -481,12 +481,12 @@ func mustVersion(t *testing.T, rec *httptest.ResponseRecorder) versionResp {
 func TestDeclineIntakeMovesToCancelledAndEmails(t *testing.T) {
 	e := newEnv(t, "BIL")
 	d := e.intakeItemWith("Minta laporan", "sari@kantor.id")
-	n := len(itemEvents(e.events(), d.ID))
+	n := len(itemEvents(e.Events(), d.ID))
 
 	v := mustVersion(t, e.post(d.ID, "decline", `{"reason":"Sudah ada di BIL-3"}`, "cm-dec"))
 	assert.Equal(t, d.ID, v.ID)
 	assert.Equal(t, d.Version+1, v.Version, "one bump")
-	got := e.load(d.ID)
+	got := e.Load(d.ID)
 	assert.Equal(t, v.Version, got.Version)
 	assert.Equal(t, "Dibatalkan", e.statusName(d.ID))
 	require.NotNil(t, e.intakeState(d.ID))
@@ -496,19 +496,19 @@ func TestDeclineIntakeMovesToCancelledAndEmails(t *testing.T) {
 	var body string
 	var toReq bool
 	var kind string
-	require.NoError(t, e.pool.QueryRow(context.Background(),
+	require.NoError(t, e.Pool.QueryRow(context.Background(),
 		`SELECT body_text, to_requester, kind FROM comments WHERE item_id=$1`, d.ID).Scan(&body, &toReq, &kind))
 	assert.Equal(t, "Sudah ada di BIL-3", body)
 	assert.False(t, toReq)
 	assert.Equal(t, "member", kind)
-	assert.Equal(t, 0, e.count(`SELECT count(*) FROM email_outbox WHERE item_id=$1 AND kind<>'cancelled'`, d.ID))
+	assert.Equal(t, 0, e.Count(`SELECT count(*) FROM email_outbox WHERE item_id=$1 AND kind<>'cancelled'`, d.ID))
 
 	var data string
-	require.NoError(t, e.pool.QueryRow(context.Background(),
+	require.NoError(t, e.Pool.QueryRow(context.Background(),
 		`SELECT data::text FROM activities WHERE item_id=$1 AND kind='intake_declined'`, d.ID).Scan(&data))
 	assert.JSONEq(t, `{"reason":"Sudah ada di BIL-3"}`, data)
 
-	evs := itemEvents(e.events(), d.ID)
+	evs := itemEvents(e.Events(), d.ID)
 	require.Len(t, evs, n+1, "only one item/intake event")
 	last := evs[len(evs)-1]
 	assert.Equal(t, events.IntakeUpdated, last.Type)
@@ -532,7 +532,7 @@ func TestDeclineWithoutNotifySendsNothing(t *testing.T) {
 	d := e.intakeItemWith("Minta laporan", "sari@kantor.id")
 	mustVersion(t, e.post(d.ID, "decline", `{"notify_requester":false}`, ""))
 	assert.Empty(t, e.outboxKinds(d.ID))
-	assert.Equal(t, 0, e.count(`SELECT count(*) FROM comments WHERE item_id=$1`, d.ID), "no reason, no comment")
+	assert.Equal(t, 0, e.Count(`SELECT count(*) FROM comments WHERE item_id=$1`, d.ID), "no reason, no comment")
 	assert.Equal(t, "declined", *e.intakeState(d.ID))
 
 	// An empty body works too.
@@ -569,15 +569,15 @@ func TestSnoozeValidatesWIBDates(t *testing.T) {
 
 	v := mustVersion(t, e.post(d.ID, "snooze", `{"until":"2026-12-16"}`, "cm-sn"))
 	assert.Equal(t, d.Version+1, v.Version)
-	got := e.load(d.ID)
+	got := e.Load(d.ID)
 	require.NotNil(t, got.IntakeSnoozedUntil)
 	assert.Equal(t, "2026-12-16", *got.IntakeSnoozedUntil)
 	assert.Equal(t, "snoozed", *e.intakeState(d.ID))
 	var data string
-	require.NoError(t, e.pool.QueryRow(context.Background(),
+	require.NoError(t, e.Pool.QueryRow(context.Background(),
 		`SELECT data::text FROM activities WHERE item_id=$1 AND kind='intake_snoozed'`, d.ID).Scan(&data))
 	assert.JSONEq(t, `{"until":"2026-12-16"}`, data)
-	evs := itemEvents(e.events(), d.ID)
+	evs := itemEvents(e.Events(), d.ID)
 	assert.Equal(t, events.IntakeUpdated, evs[len(evs)-1].Type)
 	_, intakeIDs, _ := e.snapshot()
 	assert.Equal(t, []uuid.UUID{d.ID}, intakeIDs, "snoozed stays in the snapshot queue")
@@ -603,11 +603,11 @@ func TestReopenDeclinedReturnsToBacklog(t *testing.T) {
 	assert.Equal(t, dv.Version+1, v.Version)
 	assert.Equal(t, "Backlog", e.statusName(d.ID))
 	assert.Equal(t, "pending", *e.intakeState(d.ID))
-	evs := itemEvents(e.events(), d.ID)
+	evs := itemEvents(e.Events(), d.ID)
 	last := evs[len(evs)-1]
 	assert.Equal(t, events.IntakeUpdated, last.Type)
 	assert.Equal(t, "cm-re", last.ClientMutationID)
-	assert.Equal(t, "intake_reopened", lastActivity(e.activities(d.ID)).Kind)
+	assert.Equal(t, "intake_reopened", lastActivity(e.Activities(d.ID)).Kind)
 	_, intakeIDs, _ := e.snapshot()
 	assert.Equal(t, []uuid.UUID{d.ID}, intakeIDs)
 
@@ -619,13 +619,13 @@ func TestReopenDeclinedReturnsToBacklog(t *testing.T) {
 	sv := mustVersion(t, e2.post(s.ID, "reopen", ``, ""))
 	assert.Equal(t, s.Version+2, sv.Version)
 	assert.Equal(t, "pending", *e2.intakeState(s.ID))
-	assert.Nil(t, e2.load(s.ID).IntakeSnoozedUntil)
+	assert.Nil(t, e2.Load(s.ID).IntakeSnoozedUntil)
 
 	// A pending one cannot be reopened; a board item neither.
 	rec := e2.post(s.ID, "reopen", ``, "")
 	assert.Equal(t, 409, rec.Code)
 	assert.Equal(t, apiErr{"not_in_intake", msgNotInIntake}, errOf(t, rec))
-	b := e2.create("Di papan")
+	b := e2.Create("Di papan")
 	rec = e2.post(b.ID, "reopen", ``, "")
 	assert.Equal(t, 409, rec.Code)
 }
@@ -638,33 +638,33 @@ func TestUnsnoozeAtWIBMidnight(t *testing.T) {
 	other := e.intakeItem("Tetap pending")
 	ctx := context.Background()
 
-	n, err := intake.Unsnooze(ctx, e.pool, e.wf, time.Date(2026, 12, 14, 16, 59, 59, 0, time.UTC))
+	n, err := intake.Unsnooze(ctx, e.Pool, e.WF, time.Date(2026, 12, 14, 16, 59, 59, 0, time.UTC))
 	require.NoError(t, err)
 	assert.Equal(t, 0, n, "14 Des 23:59:59 WIB is not yet 15 Des")
 	assert.Equal(t, "snoozed", *e.intakeState(d.ID))
 
-	n, err = intake.Unsnooze(ctx, e.pool, e.wf, time.Date(2026, 12, 14, 17, 0, 0, 0, time.UTC))
+	n, err = intake.Unsnooze(ctx, e.Pool, e.WF, time.Date(2026, 12, 14, 17, 0, 0, 0, time.UTC))
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
 	assert.Equal(t, "pending", *e.intakeState(d.ID))
 	assert.Equal(t, "pending", *e.intakeState(other.ID))
-	got := e.load(d.ID)
+	got := e.Load(d.ID)
 	assert.Equal(t, sv.Version+1, got.Version)
 	assert.Nil(t, got.IntakeSnoozedUntil)
-	a := lastActivity(e.activities(d.ID))
+	a := lastActivity(e.Activities(d.ID))
 	assert.Equal(t, "intake_reopened", a.Kind)
 	assert.Nil(t, a.ActorUserID)
 	require.NotNil(t, a.ActorLabel)
 	assert.Equal(t, "Sistem", *a.ActorLabel)
-	evs := itemEvents(e.events(), d.ID)
+	evs := itemEvents(e.Events(), d.ID)
 	assert.Equal(t, events.IntakeUpdated, evs[len(evs)-1].Type)
 	assert.Equal(t, got.Version, evs[len(evs)-1].Version)
 
 	// Idempotent: a second run (an overlapping instance) does nothing.
-	n, err = intake.Unsnooze(ctx, e.pool, e.wf, time.Date(2026, 12, 14, 17, 0, 0, 0, time.UTC))
+	n, err = intake.Unsnooze(ctx, e.Pool, e.WF, time.Date(2026, 12, 14, 17, 0, 0, 0, time.UTC))
 	require.NoError(t, err)
 	assert.Equal(t, 0, n)
-	assert.Equal(t, got.Version, e.load(d.ID).Version)
+	assert.Equal(t, got.Version, e.Load(d.ID).Version)
 }
 
 func TestUnsnoozeRespectsReSnoozeAndRaces(t *testing.T) {
@@ -681,14 +681,14 @@ func TestUnsnoozeRespectsReSnoozeAndRaces(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			c, err := intake.Unsnooze(context.Background(), e.pool, e.wf, now)
+			c, err := intake.Unsnooze(context.Background(), e.Pool, e.WF, now)
 			assert.NoError(t, err)
 			counts[i] = c
 		}()
 	}
 	wg.Wait()
 	assert.Equal(t, 1, counts[0]+counts[1])
-	assert.Equal(t, 1, e.count(`SELECT count(*) FROM activities WHERE item_id=$1 AND kind='intake_reopened'`, d.ID))
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM activities WHERE item_id=$1 AND kind='intake_reopened'`, d.ID))
 
 	// A request re-snoozed to a later date after the job read its due list
 	// (simulated by calling UnsnoozeDue directly: the due-list query would no
@@ -697,18 +697,18 @@ func TestUnsnoozeRespectsReSnoozeAndRaces(t *testing.T) {
 	mustVersion(t, e.post(r.ID, "snooze", `{"until":"2026-12-15"}`, ""))
 	rv := mustVersion(t, e.post(r.ID, "snooze", `{"until":"2026-12-20"}`, ""))
 	var reopened bool
-	require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+	require.NoError(t, db.WithTx(context.Background(), e.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		reopened, err = e.wf.UnsnoozeDue(ctx, tx, r.ID, wib.Today(now))
+		reopened, err = e.WF.UnsnoozeDue(ctx, tx, r.ID, wib.Today(now))
 		return err
 	}))
 	assert.False(t, reopened)
-	got := e.load(r.ID)
+	got := e.Load(r.ID)
 	assert.Equal(t, "snoozed", *got.IntakeState)
 	require.NotNil(t, got.IntakeSnoozedUntil)
 	assert.Equal(t, "2026-12-20", *got.IntakeSnoozedUntil)
 	assert.Equal(t, rv.Version, got.Version)
-	assert.Zero(t, e.count(`SELECT count(*) FROM activities WHERE item_id=$1 AND kind='intake_reopened'`, r.ID))
+	assert.Zero(t, e.Count(`SELECT count(*) FROM activities WHERE item_id=$1 AND kind='intake_reopened'`, r.ID))
 }
 
 // TestIntakeActionsAuthzMatrix: decline, snooze and reopen answer alike for
@@ -720,22 +720,22 @@ func TestUnsnoozeRespectsReSnoozeAndRaces(t *testing.T) {
 func TestIntakeActionsAuthzMatrix(t *testing.T) {
 	e := newEnv(t, "BIL")
 	until := `{"until":"` + wib.Today(time.Now()).AddDate(0, 0, 3).Format(time.DateOnly) + `"}`
-	priv := e.project(e.c, "RHS", true)
-	e.user("m@x.test", "Mira", "member")
-	mc := e.login("m@x.test")
+	priv := e.Project(e.C, "RHS", true)
+	e.User("m@x.test", "Mira", "member")
+	mc := e.Login("m@x.test")
 	privItem := func(declined bool) items.DTO {
-		d := e.createIn(priv, `{"title":"Rahasia","intake":true}`)
+		d := e.CreateIn(priv, `{"title":"Rahasia","intake":true}`)
 		if declined {
 			mustVersion(t, e.post(d.ID, "decline", `{}`, ""))
 		}
-		return e.load(d.ID)
+		return e.Load(d.ID)
 	}
 	pubItem := func(declined bool) items.DTO {
 		d := e.intakeItem("Publik " + uuid.NewString()[:8])
 		if declined {
 			mustVersion(t, e.post(d.ID, "decline", `{}`, ""))
 		}
-		return e.load(d.ID)
+		return e.Load(d.ID)
 	}
 	for _, v := range []struct {
 		verb, body, badBody string
@@ -749,24 +749,24 @@ func TestIntakeActionsAuthzMatrix(t *testing.T) {
 			path := func(id string) string { return "/api/items/" + id + "/intake/" + v.verb }
 			pub, hidden := pubItem(v.declined), privItem(v.declined)
 
-			assert.Equal(t, 401, e.do("POST", path(pub.ID.String()), v.body, nil).Code)
+			assert.Equal(t, 401, e.Do("POST", path(pub.ID.String()), v.body, nil).Code)
 			for _, id := range []string{hidden.ID.String(), uuid.NewString(), "bukan-uuid"} {
-				rec := e.do("POST", path(id), v.body, mc)
+				rec := e.Do("POST", path(id), v.body, mc)
 				require.Equal(t, 404, rec.Code, "%s: %s", id, rec.Body.String())
 				assert.Equal(t, "item_not_found", errOf(t, rec).Code)
 			}
-			assert.Equal(t, hidden.Version, e.load(hidden.ID).Version, "the hidden request is untouched")
+			assert.Equal(t, hidden.Version, e.Load(hidden.ID).Version, "the hidden request is untouched")
 			if v.badBody != "" {
 				for _, id := range []uuid.UUID{hidden.ID, pub.ID} {
-					assert.Equal(t, 422, e.do("POST", path(id.String()), v.badBody, mc).Code, "bad body before the item lookup")
+					assert.Equal(t, 422, e.Do("POST", path(id.String()), v.badBody, mc).Code, "bad body before the item lookup")
 				}
 			}
-			board := e.create("Papan " + v.verb)
-			rec := e.do("POST", path(board.ID.String()), v.body, mc)
+			board := e.Create("Papan " + v.verb)
+			rec := e.Do("POST", path(board.ID.String()), v.body, mc)
 			require.Equal(t, 409, rec.Code, rec.Body.String())
 			assert.Equal(t, apiErr{"not_in_intake", msgNotInIntake}, errOf(t, rec))
 
-			rec = e.do("POST", path(pub.ID.String()), v.body, mc)
+			rec = e.Do("POST", path(pub.ID.String()), v.body, mc)
 			require.Equal(t, 200, rec.Code, rec.Body.String())
 			assert.Greater(t, mustVersion(t, rec).Version, pub.Version)
 		})
@@ -782,14 +782,14 @@ func TestDeclinedListPages(t *testing.T) {
 		ids = append(ids, d.ID)
 	}
 	keep := e.intakeItem("Masih pending")
-	e.create("Di papan")
+	e.Create("Di papan")
 
 	type pageResp struct {
 		Items      []items.DTO `json:"items"`
 		NextCursor *string     `json:"next_cursor"`
 	}
 	get := func(q string) (*httptest.ResponseRecorder, pageResp) {
-		rec := e.do("GET", "/api/projects/"+e.p.ID.String()+"/intake?"+q, "", e.c)
+		rec := e.Do("GET", "/api/projects/"+e.P.ID.String()+"/intake?"+q, "", e.C)
 		var p pageResp
 		if rec.Code == 200 {
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &p))
@@ -823,10 +823,10 @@ func TestDeclinedListPages(t *testing.T) {
 	assert.Equal(t, 422, rec.Code)
 
 	// A private project is invisible to a non-member.
-	priv := e.project(e.c, "RHS", true)
-	e.user("m@x.test", "Mira", "member")
-	mc := e.login("m@x.test")
-	rec = e.do("GET", "/api/projects/"+priv.ID.String()+"/intake?state=declined", "", mc)
+	priv := e.Project(e.C, "RHS", true)
+	e.User("m@x.test", "Mira", "member")
+	mc := e.Login("m@x.test")
+	rec = e.Do("GET", "/api/projects/"+priv.ID.String()+"/intake?state=declined", "", mc)
 	assert.Equal(t, 404, rec.Code)
 }
 
@@ -835,13 +835,13 @@ func TestDeclinedListPages(t *testing.T) {
 func TestAcceptWithRequesterEmailCreatesNoConfirmationOrEmail(t *testing.T) {
 	e := newEnv(t, "BIL")
 	d := e.intakeItemWith("Minta laporan", "sari@kantor.id")
-	n := len(itemEvents(e.events(), d.ID))
-	rec := e.accept(d.ID, map[string]any{"status_id": e.status("started")}, "cm-acc")
+	n := len(itemEvents(e.Events(), d.ID))
+	rec := e.accept(d.ID, map[string]any{"status_id": e.Status("started")}, "cm-acc")
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 
-	assert.Equal(t, 0, e.count(`SELECT count(*) FROM confirmations WHERE item_id=$1`, d.ID))
-	assert.Equal(t, 0, e.count(`SELECT count(*) FROM email_outbox WHERE item_id=$1`, d.ID))
-	evs := itemEvents(e.events(), d.ID)
+	assert.Equal(t, 0, e.Count(`SELECT count(*) FROM confirmations WHERE item_id=$1`, d.ID))
+	assert.Equal(t, 0, e.Count(`SELECT count(*) FROM email_outbox WHERE item_id=$1`, d.ID))
+	evs := itemEvents(e.Events(), d.ID)
 	require.Len(t, evs, n+1)
 	assert.Equal(t, events.ItemCreated, evs[len(evs)-1].Type)
 	assert.Len(t, ofType(evs, events.ItemCreated), 1)
@@ -856,54 +856,54 @@ func TestMemberMoveOfDeclinedAndSnoozedIs409(t *testing.T) {
 	mustVersion(t, e.post(declined.ID, "decline", `{}`, ""))
 	snoozed := e.intakeItem("Ditunda")
 	mustVersion(t, e.post(snoozed.ID, "snooze", `{"until":"2026-12-20"}`, ""))
-	n := len(e.events())
+	n := len(e.Events())
 	for name, id := range map[string]uuid.UUID{"declined": declined.ID, "snoozed": snoozed.ID} {
 		for _, to := range []string{"started", "backlog", "cancelled"} {
-			rec := e.move(id, e.status(to), nil)
+			rec := e.Move(id, e.Status(to), nil)
 			assert.Equal(t, 409, rec.Code, name+" to "+to+": "+rec.Body.String())
 			assert.Equal(t, apiErr{"item_in_intake", msgInIntake}, errOf(t, rec), name)
 		}
 	}
-	assert.Len(t, e.events(), n)
+	assert.Len(t, e.Events(), n)
 }
 
 func TestIntakeDuplicate(t *testing.T) {
 	e := newEnv(t, "BIL")
-	target := e.create("Laporan bulanan")
+	target := e.Create("Laporan bulanan")
 	req := e.intakeItem("Minta laporan bulanan")
-	evBefore := len(e.events())
+	evBefore := len(e.Events())
 
 	// The general endpoint still refuses an intake source.
-	rec := e.do("POST", "/api/items/"+req.ID.String()+"/relations",
-		`{"kind":"duplicate_of","item_id":"`+target.ID.String()+`"}`, e.c)
+	rec := e.Do("POST", "/api/items/"+req.ID.String()+"/relations",
+		`{"kind":"duplicate_of","item_id":"`+target.ID.String()+`"}`, e.C)
 	require.Equal(t, 422, rec.Code, rec.Body.String())
 	assert.Equal(t, "invalid_relation", errOf(t, rec).Code)
-	assert.Len(t, e.events(), evBefore)
+	assert.Len(t, e.Events(), evBefore)
 
 	// An unusable target leaves the request untouched (one tx).
-	other := e.project(e.c, "OTH", false)
-	foreign := e.createIn(other, `{"title":"Lain"}`)
+	other := e.Project(e.C, "OTH", false)
+	foreign := e.CreateIn(other, `{"title":"Lain"}`)
 	for _, id := range []uuid.UUID{foreign.ID, req.ID, uuid.New(), uuid.Nil} {
-		rec = e.do("POST", "/api/items/"+req.ID.String()+"/intake/duplicate", `{"item_id":"`+id.String()+`"}`, e.c)
+		rec = e.Do("POST", "/api/items/"+req.ID.String()+"/intake/duplicate", `{"item_id":"`+id.String()+`"}`, e.C)
 		require.Equal(t, 422, rec.Code, id.String()+": "+rec.Body.String())
 		assert.Equal(t, "invalid_relation", errOf(t, rec).Code)
 	}
-	assert.Len(t, e.events(), evBefore)
-	assert.Equal(t, 0, e.count(`SELECT count(*) FROM item_relations`))
+	assert.Len(t, e.Events(), evBefore)
+	assert.Equal(t, 0, e.Count(`SELECT count(*) FROM item_relations`))
 
-	rec = e.do("POST", "/api/items/"+req.ID.String()+"/intake/duplicate",
-		`{"item_id":"`+target.ID.String()+`","notify_requester":false}`, e.c, "X-Client-Mutation-Id", "cm-dup")
+	rec = e.Do("POST", "/api/items/"+req.ID.String()+"/intake/duplicate",
+		`{"item_id":"`+target.ID.String()+`","notify_requester":false}`, e.C, "X-Client-Mutation-Id", "cm-dup")
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	v := decodeAccept(t, rec)
 	assert.Equal(t, req.ID, v.ID)
 
-	got := e.load(req.ID)
+	got := e.Load(req.ID)
 	require.NotNil(t, got.IntakeState)
 	assert.Equal(t, "declined", *got.IntakeState)
-	assert.Equal(t, "cancelled", e.category(req.ID))
+	assert.Equal(t, "cancelled", e.Category(req.ID))
 	assert.Equal(t, got.Version, v.Version)
 
-	evs := e.events()[evBefore:]
+	evs := e.Events()[evBefore:]
 	require.Len(t, ofType(evs, events.IntakeUpdated), 1)
 	rel := ofType(evs, events.RelationCreated)
 	require.Len(t, rel, 1)
@@ -918,7 +918,7 @@ func TestIntakeDuplicate(t *testing.T) {
 	assert.Equal(t, req.ID, dto.FromItemID)
 	assert.Equal(t, target.ID, dto.ToItemID)
 
-	acts := e.activities(req.ID)
+	acts := e.Activities(req.ID)
 	var kinds []string
 	for _, a := range acts {
 		kinds = append(kinds, a.Kind)
@@ -927,36 +927,36 @@ func TestIntakeDuplicate(t *testing.T) {
 	assert.Contains(t, kinds, "intake_duplicate")
 	assert.Contains(t, kinds, "relation_added")
 	var data string
-	require.NoError(t, e.pool.QueryRow(context.Background(),
+	require.NoError(t, e.Pool.QueryRow(context.Background(),
 		`SELECT data::text FROM activities WHERE item_id=$1 AND kind='intake_duplicate'`, req.ID).Scan(&data))
 	assert.JSONEq(t, `{"item":{"id":"`+target.ID.String()+`","key":"`+target.Key+`"}}`, data)
 
 	// Only a request in the queue can be marked: it is declined now.
-	rec = e.do("POST", "/api/items/"+req.ID.String()+"/intake/duplicate", `{"item_id":"`+target.ID.String()+`"}`, e.c)
+	rec = e.Do("POST", "/api/items/"+req.ID.String()+"/intake/duplicate", `{"item_id":"`+target.ID.String()+`"}`, e.C)
 	assert.Equal(t, 409, rec.Code)
 	assert.Equal(t, "not_in_intake", errOf(t, rec).Code)
 
 	// A plain task is not a request.
-	rec = e.do("POST", "/api/items/"+target.ID.String()+"/intake/duplicate", `{"item_id":"`+target.ID.String()+`"}`, e.c)
+	rec = e.Do("POST", "/api/items/"+target.ID.String()+"/intake/duplicate", `{"item_id":"`+target.ID.String()+`"}`, e.C)
 	assert.Equal(t, 409, rec.Code)
-	assert.Equal(t, 1, e.count(`SELECT count(*) FROM item_relations`))
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM item_relations`))
 
 	// Deleting the declined request takes its relation, silently.
-	require.Equal(t, 204, e.do("DELETE", "/api/items/"+req.ID.String(), "", e.c).Code)
-	assert.Equal(t, 0, e.count(`SELECT count(*) FROM item_relations`))
-	assert.Empty(t, ofType(e.events(), events.RelationDeleted))
+	require.Equal(t, 204, e.Do("DELETE", "/api/items/"+req.ID.String(), "", e.C).Code)
+	assert.Equal(t, 0, e.Count(`SELECT count(*) FROM item_relations`))
+	assert.Empty(t, ofType(e.Events(), events.RelationDeleted))
 }
 
 // --- Task 16: cycles ---
 
 // cycleIn creates a cycle of projectID through the API.
 func (e *env) cycleIn(projectID uuid.UUID, name, start, end string) uuid.UUID {
-	e.t.Helper()
+	e.T.Helper()
 	b, _ := json.Marshal(map[string]any{"name": name, "start_date": start, "end_date": end})
-	rec := e.do("POST", "/api/projects/"+projectID.String()+"/cycles", string(b), e.c)
-	require.Equal(e.t, 201, rec.Code, rec.Body.String())
+	rec := e.Do("POST", "/api/projects/"+projectID.String()+"/cycles", string(b), e.C)
+	require.Equal(e.T, 201, rec.Code, rec.Body.String())
 	var out struct{ ID uuid.UUID }
-	require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &out))
+	require.NoError(e.T, json.Unmarshal(rec.Body.Bytes(), &out))
 	return out.ID
 }
 
@@ -965,30 +965,30 @@ func cycleNow() time.Time { return time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC)
 
 func TestIntakeAcceptWithCycleWritesScope(t *testing.T) {
 	e := newEnvAt(t, "BIL", cycleNow)
-	cyc := e.cycleIn(e.p.ID, "Sprint 1", "2026-12-14", "2026-12-27")
-	d := e.createIn(e.p, `{"title":"Minta laporan","intake":true,"estimate_points":2}`)
-	assert.Zero(t, e.count(`SELECT count(*) FROM item_scope_history WHERE item_id=$1`, d.ID), "an estimate on a request records nothing")
+	cyc := e.cycleIn(e.P.ID, "Sprint 1", "2026-12-14", "2026-12-27")
+	d := e.CreateIn(e.P, `{"title":"Minta laporan","intake":true,"estimate_points":2}`)
+	assert.Zero(t, e.Count(`SELECT count(*) FROM item_scope_history WHERE item_id=$1`, d.ID), "an estimate on a request records nothing")
 
 	// A foreign or unknown cycle: 422, nothing changes.
-	foreign := e.cycleIn(e.project(e.c, "OTH", false).ID, "Lain", "2026-12-14", "2026-12-27")
+	foreign := e.cycleIn(e.Project(e.C, "OTH", false).ID, "Lain", "2026-12-14", "2026-12-27")
 	for _, id := range []uuid.UUID{foreign, uuid.Must(uuid.NewV7())} {
-		rec := e.accept(d.ID, map[string]any{"status_id": e.status("unstarted"), "cycle_id": id}, "cm-bad")
+		rec := e.accept(d.ID, map[string]any{"status_id": e.Status("unstarted"), "cycle_id": id}, "cm-bad")
 		require.Equal(t, 422, rec.Code, rec.Body.String())
 		assert.Equal(t, apiErr{"invalid_cycle", "Siklus tidak valid."}, errOf(t, rec))
 	}
-	assert.Equal(t, d.Version, e.load(d.ID).Version)
+	assert.Equal(t, d.Version, e.Load(d.ID).Version)
 	assert.Equal(t, "pending", *e.intakeState(d.ID))
 
-	n := len(itemEvents(e.events(), d.ID))
-	rec := e.accept(d.ID, map[string]any{"status_id": e.status("unstarted"), "cycle_id": cyc}, "cm-accept")
+	n := len(itemEvents(e.Events(), d.ID))
+	rec := e.accept(d.ID, map[string]any{"status_id": e.Status("unstarted"), "cycle_id": cyc}, "cm-accept")
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	v := decodeAccept(t, rec)
 	assert.Equal(t, d.Version+1, v.Version, "still exactly one bump")
 
-	after := e.load(d.ID)
+	after := e.Load(d.ID)
 	require.NotNil(t, after.CycleID)
 	assert.Equal(t, cyc, *after.CycleID)
-	evs := itemEvents(e.events(), d.ID)
+	evs := itemEvents(e.Events(), d.ID)
 	require.Len(t, evs, n+1)
 	var payload items.DTO
 	require.NoError(t, json.Unmarshal(evs[n].Payload, &payload))
@@ -1003,90 +1003,90 @@ func TestIntakeAcceptWithCycleWritesScope(t *testing.T) {
 		source  string
 		at      time.Time
 	)
-	require.Equal(t, 1, e.count(`SELECT count(*) FROM item_scope_history WHERE item_id=$1`, d.ID))
-	require.NoError(t, e.pool.QueryRow(context.Background(),
+	require.Equal(t, 1, e.Count(`SELECT count(*) FROM item_scope_history WHERE item_id=$1`, d.ID))
+	require.NoError(t, e.Pool.QueryRow(context.Background(),
 		`SELECT cycle_id, estimate_points, removed, actor_user_id, source, at FROM item_scope_history WHERE item_id=$1`, d.ID).
 		Scan(&cycleID, &points, &removed, &actor, &source, &at))
 	assert.Equal(t, cyc, *cycleID)
 	assert.Equal(t, int16(2), *points)
 	assert.False(t, removed)
-	assert.Equal(t, e.uid, *actor)
+	assert.Equal(t, e.UID, *actor)
 	assert.Equal(t, items.ScopeIntakeAccept, source)
 	var updated time.Time
-	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT updated_at FROM work_items WHERE id=$1`, d.ID).Scan(&updated))
+	require.NoError(t, e.Pool.QueryRow(context.Background(), `SELECT updated_at FROM work_items WHERE id=$1`, d.ID).Scan(&updated))
 	assert.True(t, at.Equal(updated), "at is the accept transaction's now()")
 
 	// Accepting without a cycle leaves cycle_id null and writes no row.
 	d2 := e.intakeItem("Tanpa siklus")
-	require.Equal(t, 200, e.accept(d2.ID, map[string]any{"status_id": e.status("unstarted")}, "cm-2").Code)
-	assert.Nil(t, e.load(d2.ID).CycleID)
-	assert.Zero(t, e.count(`SELECT count(*) FROM item_scope_history WHERE item_id=$1`, d2.ID))
+	require.Equal(t, 200, e.accept(d2.ID, map[string]any{"status_id": e.Status("unstarted")}, "cm-2").Code)
+	assert.Nil(t, e.Load(d2.ID).CycleID)
+	assert.Zero(t, e.Count(`SELECT count(*) FROM item_scope_history WHERE item_id=$1`, d2.ID))
 }
 
 func TestIntakeCannotJoinCycle(t *testing.T) {
 	e := newEnvAt(t, "BIL", cycleNow)
-	cyc := e.cycleIn(e.p.ID, "Sprint 1", "2026-12-14", "2026-12-27")
+	cyc := e.cycleIn(e.P.ID, "Sprint 1", "2026-12-14", "2026-12-27")
 	d := e.intakeItem("Minta laporan")
-	n := len(e.events())
+	n := len(e.Events())
 
-	rec := e.do("PATCH", "/api/items/"+d.ID.String(), `{"cycle_id":"`+cyc.String()+`"}`, e.c)
+	rec := e.Do("PATCH", "/api/items/"+d.ID.String(), `{"cycle_id":"`+cyc.String()+`"}`, e.C)
 	require.Equal(t, 409, rec.Code, rec.Body.String())
 	assert.Equal(t, apiErr{"item_in_intake", msgInIntake}, errOf(t, rec))
 	// Clearing it is no change and is allowed.
-	rec = e.do("PATCH", "/api/items/"+d.ID.String(), `{"cycle_id":null}`, e.c)
+	rec = e.Do("PATCH", "/api/items/"+d.ID.String(), `{"cycle_id":null}`, e.C)
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 
 	// Creating a request in a cycle is refused too.
 	b, _ := json.Marshal(map[string]any{"title": "x", "intake": true, "cycle_id": cyc})
-	rec = e.do("POST", "/api/projects/"+e.p.ID.String()+"/items", string(b), e.c)
+	rec = e.Do("POST", "/api/projects/"+e.P.ID.String()+"/items", string(b), e.C)
 	require.Equal(t, 409, rec.Code, rec.Body.String())
 	assert.Equal(t, apiErr{"item_in_intake", msgInIntake}, errOf(t, rec))
 
 	// A declined request cannot join a cycle either.
 	dec := e.intakeItem("Ditolak")
 	mustVersion(t, e.post(dec.ID, "decline", `{"notify_requester":false}`, "cm-dec"))
-	n = len(e.events())
-	rec = e.do("PATCH", "/api/items/"+dec.ID.String(), `{"cycle_id":"`+cyc.String()+`"}`, e.c)
+	n = len(e.Events())
+	rec = e.Do("PATCH", "/api/items/"+dec.ID.String(), `{"cycle_id":"`+cyc.String()+`"}`, e.C)
 	require.Equal(t, 409, rec.Code, rec.Body.String())
 	assert.Equal(t, apiErr{"item_in_intake", msgInIntake}, errOf(t, rec))
 	assert.Equal(t, "declined", *e.intakeState(dec.ID))
 
-	assert.Len(t, e.events(), n, "refused writes emit nothing")
-	assert.Equal(t, d.Version, e.load(d.ID).Version)
-	assert.Nil(t, e.load(d.ID).CycleID)
-	assert.Nil(t, e.load(dec.ID).CycleID)
-	assert.Zero(t, e.count(`SELECT count(*) FROM item_scope_history`))
+	assert.Len(t, e.Events(), n, "refused writes emit nothing")
+	assert.Equal(t, d.Version, e.Load(d.ID).Version)
+	assert.Nil(t, e.Load(d.ID).CycleID)
+	assert.Nil(t, e.Load(dec.ID).CycleID)
+	assert.Zero(t, e.Count(`SELECT count(*) FROM item_scope_history`))
 }
 
 // Ruling F31: accepting into a cycle that has ended is 422 invalid_cycle.
 func TestIntakeAcceptIntoEndedCycle422(t *testing.T) {
 	e := newEnvAt(t, "BIL", cycleNow)
-	ended := e.cycleIn(e.p.ID, "Sprint 1", "2026-12-01", "2026-12-14")
+	ended := e.cycleIn(e.P.ID, "Sprint 1", "2026-12-01", "2026-12-14")
 	d := e.intakeItem("Minta laporan")
-	rec := e.accept(d.ID, map[string]any{"status_id": e.status("unstarted"), "cycle_id": ended}, "cm-ended")
+	rec := e.accept(d.ID, map[string]any{"status_id": e.Status("unstarted"), "cycle_id": ended}, "cm-ended")
 	require.Equal(t, 422, rec.Code, rec.Body.String())
 	assert.Equal(t, apiErr{"invalid_cycle", "Siklus tidak valid."}, errOf(t, rec))
 	assert.Equal(t, "pending", *e.intakeState(d.ID))
-	assert.Equal(t, d.Version, e.load(d.ID).Version)
+	assert.Equal(t, d.Version, e.Load(d.ID).Version)
 }
 
 // AcceptInput.Today is required with a cycle: a zero Today never reads as
 // "no cycle has ended" (it is an internal error, nothing changes).
 func TestAcceptIntoCycleWithoutTodayIsRefused(t *testing.T) {
 	e := newEnvAt(t, "BIL", cycleNow)
-	ended := e.cycleIn(e.p.ID, "Sprint 1", "2026-12-01", "2026-12-14")
+	ended := e.cycleIn(e.P.ID, "Sprint 1", "2026-12-01", "2026-12-14")
 	d := e.intakeItem("Minta laporan")
-	err := db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := e.wf.AcceptIntake(ctx, tx, workflow.AcceptInput{
-			ItemID: d.ID, StatusID: e.status("unstarted"), CycleID: &ended,
-			Actor: items.Actor{UserID: &e.uid, Label: "Admin", Kind: "member"},
+	err := db.WithTx(context.Background(), e.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := e.WF.AcceptIntake(ctx, tx, workflow.AcceptInput{
+			ItemID: d.ID, StatusID: e.Status("unstarted"), CycleID: &ended,
+			Actor: items.Actor{UserID: &e.UID, Label: "Admin", Kind: "member"},
 		})
 		return err
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "without Today")
 	assert.Equal(t, "pending", *e.intakeState(d.ID))
-	assert.Equal(t, d.Version, e.load(d.ID).Version)
+	assert.Equal(t, d.Version, e.Load(d.ID).Version)
 }
 
 // Ruling F32: an archived project is frozen; its snoozed requests come back
@@ -1097,28 +1097,28 @@ func TestUnsnoozeSkipsArchivedProject(t *testing.T) {
 	e := newEnvAt(t, "BIL", clock)
 	d := e.intakeItem("Tunda")
 	sv := mustVersion(t, e.post(d.ID, "snooze", `{"until":"2026-12-15"}`, ""))
-	e.exec(`UPDATE projects SET archived_at = now() WHERE id = $1`, e.p.ID)
+	e.Exec(`UPDATE projects SET archived_at = now() WHERE id = $1`, e.P.ID)
 	ctx := context.Background()
 	now := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
 
-	n, err := intake.Unsnooze(ctx, e.pool, e.wf, now)
+	n, err := intake.Unsnooze(ctx, e.Pool, e.WF, now)
 	require.NoError(t, err)
 	assert.Equal(t, 0, n)
 	assert.Equal(t, "snoozed", *e.intakeState(d.ID))
-	assert.Equal(t, sv.Version, e.load(d.ID).Version)
+	assert.Equal(t, sv.Version, e.Load(d.ID).Version)
 
 	// Archived after the due list was read: the re-check under the lock.
 	var ok bool
-	require.NoError(t, db.WithTx(ctx, e.pool, func(ctx context.Context, tx pgx.Tx) error {
+	require.NoError(t, db.WithTx(ctx, e.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		ok, err = e.wf.UnsnoozeDue(ctx, tx, d.ID, wib.Today(now))
+		ok, err = e.WF.UnsnoozeDue(ctx, tx, d.ID, wib.Today(now))
 		return err
 	}))
 	assert.False(t, ok)
 	assert.Equal(t, "snoozed", *e.intakeState(d.ID))
 
-	e.exec(`UPDATE projects SET archived_at = NULL WHERE id = $1`, e.p.ID)
-	n, err = intake.Unsnooze(ctx, e.pool, e.wf, now)
+	e.Exec(`UPDATE projects SET archived_at = NULL WHERE id = $1`, e.P.ID)
+	n, err = intake.Unsnooze(ctx, e.Pool, e.WF, now)
 	require.NoError(t, err)
 	assert.Equal(t, 1, n, "back after a restore")
 }
