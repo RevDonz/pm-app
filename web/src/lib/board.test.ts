@@ -97,6 +97,12 @@ describe("visibleCards (long Done/Dibatalkan columns)", () => {
       expect(v.hidden).toBe(2);
     }
   });
+  test("an open column also shows a pinned card past its page, in column order; Done ignores pins", () => {
+    const v = visibleCards(col, "started", 2, (c) => c.id === "e");
+    expect(v.shown.map((x) => x.id)).toEqual(["a", "b", "e"]);
+    expect(v.hidden).toBe(2);
+    expect(visibleCards(col, "done", 3, (c) => c.id === "a").shown.map((x) => x.id)).toEqual(["b", "d", "e"]);
+  });
   test("page sizes: 50 for Done and Dibatalkan, a smaller page for open columns", () => {
     expect(columnPage("done")).toBe(50);
     expect(columnPage("cancelled")).toBe(50);

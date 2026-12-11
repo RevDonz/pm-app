@@ -25,6 +25,7 @@ import {
 } from "@/lib/palette";
 import type { RecentEntry } from "@/lib/recentItems";
 import { MAX_QUERY_CHARS, SEARCH_LIMIT, searchItems, type ProjectRef, type SearchScope } from "@/lib/search";
+import { TYPE_NAME } from "@/lib/board";
 import type { Item, ItemType, Project, SavedView, SearchResult, Segment } from "@/lib/types";
 import { cn } from "@/components/ui/cn";
 import { keysText, type CommandId, type CommandSpec, type LevelOption } from "./commands";
@@ -65,7 +66,6 @@ export interface CommandPaletteProps {
 }
 
 const TYPE_EMOJI: Record<ItemType, string> = { task: "📋", bug: "🐞", feature: "✨" };
-const TYPE_NAME: Record<ItemType, string> = { task: "Task", bug: "Bug", feature: "Fitur" };
 
 /** After `ms` of the same value; the first value immediately. */
 function useSettled<T>(value: T, ms: number): T {

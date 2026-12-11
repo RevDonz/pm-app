@@ -4,6 +4,7 @@
 // evaluates the same spec in api/internal/filter (Match); both pass the shared
 // vectors in api/internal/filter/testdata/cases.json.
 
+import { PRIORITY_LABEL, TYPE_NAME } from "./board";
 import { addDays, formatDayMonth, formatDayMonthYear } from "./wib";
 import type { Cycle, Item, ItemType, Priority, StatusCategory } from "./types";
 
@@ -506,8 +507,6 @@ export interface FilterChip {
   deleted: boolean;
 }
 
-export const TYPE_NAME: Record<ItemType, string> = { task: "Task", bug: "Bug", feature: "Fitur" };
-export const PRIORITY_NAME: Record<Priority, string> = { none: "Tidak ada", low: "Rendah", medium: "Sedang", high: "Tinggi", urgent: "Mendesak" };
 export const CATEGORY_NAME: Record<StatusCategory, string> = {
   backlog: "Backlog",
   unstarted: "Belum dimulai",
@@ -560,14 +559,16 @@ export function filterChips(spec: FilterSpecV1, known: ChipLookup): FilterChip[]
   ids("assignee_ids", f.assignee_ids, known.members, "Penerima", "Anggota terhapus", { [ASSIGNEE_ME]: "Penerima: Saya", [ASSIGNEE_NONE]: "Tanpa penerima" });
   ids("label_ids", f.label_ids, known.labels, "Label", "Label terhapus");
   for (const t of f.type ?? []) add("type", t, `Tipe: ${TYPE_NAME[t] ?? t}`);
-  for (const p of f.priority ?? []) add("priority", p, `Prioritas: ${PRIORITY_NAME[p] ?? p}`);
+  for (const p of f.priority ?? []) add("priority", p, `Prioritas: ${PRIORITY_LABEL[p] ?? p}`);
   ids("status_ids", f.status_ids, known.statuses, "Status", "Status terhapus");
   for (const c of f.categories ?? []) add("categories", c, `Kategori: ${CATEGORY_NAME[c] ?? c}`);
   ids("cycle_ids", f.cycle_ids, known.cycles, "Siklus", "Siklus terhapus", { [CYCLE_CURRENT]: "Siklus berjalan", [FILTER_NONE]: "Tanpa siklus" });
   ids("module_ids", f.module_ids, known.modules, "Modul", "Modul terhapus", { [FILTER_NONE]: "Tanpa modul" });
-  if (f.due && !dateEmpty(f.due)) add("due", "", `Tenggat: ${dateChipText(f.due, DUE_PRESET_NAME)}`);
-  if (f.start && !dateEmpty(f.start)) add("start", "", `Tanggal mulai: ${dateChipText(f.start, START_PRESET_NAME)}`);
-  if (f.requester) add("requester", "", `Pemohon: ${REQUESTER_NAME[f.requester as "with"] ?? f.requester}`);
+  // "Tanpa tenggat", "Tanpa tanggal mulai", "Ada pemohon" already name their field: no prefix.
+  if (f.due && !dateEmpty(f.due)) add("due", "", f.due.preset === "none" ? DUE_PRESET_NAME.none : `Tenggat: ${dateChipText(f.due, DUE_PRESET_NAME)}`);
+  if (f.start && !dateEmpty(f.start))
+    add("start", "", f.start.preset === "none" ? START_PRESET_NAME.none : `Tanggal mulai: ${dateChipText(f.start, START_PRESET_NAME)}`);
+  if (f.requester) add("requester", "", REQUESTER_NAME[f.requester as "with"] ?? `Pemohon: ${f.requester}`);
   return out;
 }
 

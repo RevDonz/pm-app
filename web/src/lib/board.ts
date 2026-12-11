@@ -55,11 +55,21 @@ export const columnPage = (c: StatusCategory) => (isCappedCategory(c) ? CAPPED_C
  *   optimistic stamp may write different zones), still in column (sort_key)
  *   order: a long-lived board keeps hundreds of finished cards;
  * - an open column shows its first `limit` cards (the top of the column, a
- *   prefix: a drop index among them is the same index in the whole column).
+ *   prefix: a drop index among them is the same index in the whole column),
+ *   plus any `pinned` card further down (one the user just put there), in
+ *   column order.
  */
-export function visibleCards<T extends Pick<Item, "id" | "updated_at">>(column: T[], category: StatusCategory, limit: number): { shown: T[]; hidden: number } {
+export function visibleCards<T extends Pick<Item, "id" | "updated_at">>(
+  column: T[],
+  category: StatusCategory,
+  limit: number,
+  pinned?: (card: T) => boolean,
+): { shown: T[]; hidden: number } {
   if (column.length <= limit) return { shown: column, hidden: 0 };
-  if (!isCappedCategory(category)) return { shown: column.slice(0, limit), hidden: column.length - limit };
+  if (!isCappedCategory(category)) {
+    const shown = pinned ? column.filter((c, i) => i < limit || pinned(c)) : column.slice(0, limit);
+    return { shown, hidden: column.length - shown.length };
+  }
   const latest = [...column]
     .sort((a, b) => compareInstant(b.updated_at, a.updated_at) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
     .slice(0, limit);
@@ -130,7 +140,10 @@ export function formatDueDate(due: string | null | undefined): string {
   return Number.isNaN(d.getTime()) ? "" : dueFormat.format(d);
 }
 
-export const TYPE_LABEL = { task: "Task", bug: "🐞 Bug", feature: "✨ Fitur" } as const;
+/** Item type names (Task / Bug / Fitur), their glyphs, and the two together as cards and chips show them. */
+export const TYPE_NAME = { task: "Task", bug: "Bug", feature: "Fitur" } as const;
+export const TYPE_GLYPH = { task: "", bug: "🐞", feature: "✨" } as const;
+export const TYPE_LABEL = { task: TYPE_NAME.task, bug: `${TYPE_GLYPH.bug} ${TYPE_NAME.bug}`, feature: `${TYPE_GLYPH.feature} ${TYPE_NAME.feature}` } as const;
 export const PRIORITY_LABEL: Record<Priority, string> = {
   none: "Tidak ada",
   low: "Rendah",

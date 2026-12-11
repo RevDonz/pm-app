@@ -311,6 +311,15 @@ describe("filter", () => {
     expect(bad.cycle_ids).toBeUndefined();
     expect(filterFromSearch(new URLSearchParams("due=2026-02-30..")).filters.due).toBeUndefined();
     expect(filterFromSearch(new URLSearchParams("due=2026-12-31..2026-12-01")).filters.due).toBeUndefined();
+    // Start ranges, start=none and requester=without round-trip too.
+    for (const qs2 of ["start=2026-12-01..2026-12-15", "start=..2026-12-15", "start=2026-12-01..", "start=none", "requester=without", "start=today&requester=with"]) {
+      const s2 = filterFromSearch(new URLSearchParams(qs2));
+      expect(searchString(filterToSearch(s2, new URLSearchParams())), qs2).toBe(qs2);
+      expect(filterFromSearch(filterToSearch(s2, new URLSearchParams())), qs2).toEqual(s2);
+    }
+    expect(filterFromSearch(new URLSearchParams("start=none")).filters.start).toEqual({ preset: "none" });
+    expect(filterFromSearch(new URLSearchParams("requester=without")).filters.requester).toBe("without");
+    expect(filterFromSearch(new URLSearchParams("start=2026-12-01..2026-12-15")).filters.start).toEqual({ from: "2026-12-01", to: "2026-12-15" });
     // Clearing removes every filter param, the new ones too.
     expect([...filterToSearch(EMPTY_FILTER, back).keys()].sort()).toEqual(["item", "view"]);
   });
@@ -359,7 +368,7 @@ describe("filter", () => {
       "Tanpa modul",
       "Tenggat: Terlambat",
       "Tanggal mulai: 1 Des – 31 Des 2026",
-      "Pemohon: Tanpa pemohon",
+      "Tanpa pemohon",
     ]);
     const gone = chips.find((c) => c.label === "Label terhapus")!;
     expect(gone.deleted).toBe(true);
@@ -371,6 +380,12 @@ describe("filter", () => {
     expect(removeChip(spec({ module_ids: ["m-gone"] }).filters, { field: "module_ids", value: "m-gone" })).not.toHaveProperty("module_ids");
     expect(removeChip(s.filters, chips.find((c) => c.field === "due")!)).not.toHaveProperty("due");
     expect(removeChip(s.filters, chips.find((c) => c.field === "requester")!)).not.toHaveProperty("requester");
+    // "none" presets and the requester name their field already: no prefix.
+    expect(filterChips(spec({ due: { preset: "none" }, start: { preset: "none" }, requester: "with" }), lookup).map((c) => c.label)).toEqual([
+      "Tanpa tenggat",
+      "Tanpa tanggal mulai",
+      "Ada pemohon",
+    ]);
   });
 
   test("activeFilterCount / sameFilter cover the Fase 2 fields; intake_states is not a board filter", () => {
