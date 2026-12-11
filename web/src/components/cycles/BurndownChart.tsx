@@ -5,7 +5,7 @@ import { axisDate, burndownGeometry, sparseLabelStep, summaryText, tooltipText, 
 import { metricUnit } from "@/lib/cycles";
 
 /** Room around the plot: "Hari ini" above, the y values left, the line names right, the dates below. */
-const M = { top: 22, right: 68, bottom: 26, left: 34 };
+const M = { top: 22, right: 68, bottom: 26, left: 40 };
 /** Gaps the labels keep (px). */
 const X_LABEL_GAP = 40;
 const END_LABEL_GAP = 15;
@@ -168,7 +168,7 @@ export function BurndownChart({ data, todayIdx, showToday, height }: BurndownCha
             </g>
           ))}
           {/* The unit of the y values, above the axis. */}
-          <text x={-8} y={-9} textAnchor="end" fill="var(--muted)">
+          <text x={-8} y={-14} textAnchor="end" fill="var(--muted)">
             {metricUnit(data.metric)}
           </text>
           {xLabels.map((p) => {
