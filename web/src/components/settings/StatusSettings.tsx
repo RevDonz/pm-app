@@ -441,7 +441,7 @@ function StatusRow({ status: st, usage, first, last, error, onPatch, onError, on
               </option>
             ))}
           </select>
-          <span className="shrink-0 text-right text-sm text-muted tabular-nums md:w-16">{items} task</span>
+          <span className="w-16 shrink-0 text-right text-sm text-muted tabular-nums">{items} task</span>
           <button type="button" data-reorder="up" aria-label={`Naikkan ${st.name}`} disabled={first} onClick={() => onMove("up")} className={cn(iconButton, "md:hidden")}>
             <ArrowUp aria-hidden className="size-4" />
           </button>
