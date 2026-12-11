@@ -31,6 +31,7 @@ import (
 	"pmapp/internal/notify"
 	"pmapp/internal/realtime"
 	"pmapp/internal/server"
+	"pmapp/internal/storage"
 	"pmapp/internal/workflow"
 )
 
@@ -157,6 +158,23 @@ func serve() error {
 	if err != nil {
 		return err
 	}
+	// Attachments, checked before migrating: a set but unusable UPLOAD_DIR
+	// (missing root, not writable) is a deployment error, so the api refuses
+	// to start rather than run without them. Empty disables them (503
+	// uploads_disabled).
+	var store storage.Store // stays a nil interface when disabled
+	if cfg.UploadDir == "" {
+		slog.Warn("UPLOAD_DIR is empty: attachments are disabled")
+	} else {
+		ds, err := storage.NewDiskStore(cfg.UploadDir)
+		if err != nil {
+			slog.Error("UPLOAD_DIR is not usable; create it, writable by the api's user, or leave UPLOAD_DIR empty to disable attachments",
+				"dir", cfg.UploadDir, "err", err)
+			return fmt.Errorf("UPLOAD_DIR %q: %w", cfg.UploadDir, err)
+		}
+		store = ds
+		slog.Info("attachments enabled", "dir", cfg.UploadDir)
+	}
 	if err := db.Migrate(cfg.DatabaseURL); err != nil {
 		return err
 	}
@@ -223,7 +241,7 @@ func serve() error {
 			return nil
 		})
 	}
-	runner := jobs.NewRunner(pool, jobs.DefaultJobs(jobs.Deps{Pool: pool, Workflow: wf, Notify: dispatcher.Notify}))
+	runner := jobs.NewRunner(pool, jobs.DefaultJobs(jobs.Deps{Pool: pool, Workflow: wf, Notify: dispatcher.Notify, Store: store}))
 	workers.Go(func() error {
 		runner.Run(workCtx)
 		return nil
@@ -244,6 +262,7 @@ func serve() error {
 			Disconnector:        hub,
 			SessionDisconnector: hub,
 			Hub:                 hub,
+			Store:               store,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

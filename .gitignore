@@ -7,5 +7,7 @@ node_modules/
 .e2e-api.log
 .e2e-api.pid
 .e2e-api.stop
+.e2e-uploads/
+.dev-uploads/
 web/e2e/.auth/
 backups/

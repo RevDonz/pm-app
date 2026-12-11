@@ -10,9 +10,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"pmapp/internal/archive"
+	"pmapp/internal/attachments"
 	"pmapp/internal/events"
 	"pmapp/internal/intake"
 	"pmapp/internal/mail"
+	"pmapp/internal/storage"
 	"pmapp/internal/workflow"
 )
 
@@ -43,7 +45,7 @@ const (
 	lockPrune           int64 = 0x706d_0002
 	lockAutoArchive     int64 = 0x706d_0003
 	lockUnsnooze        int64 = 0x706d_0004
-	lockAttachmentSweep int64 = 0x706d_0005 // reserved: registered in DefaultJobs by its task
+	lockAttachmentSweep int64 = 0x706d_0005
 )
 
 // Deps are what the jobs need.
@@ -56,18 +58,22 @@ type Deps struct {
 	// events without going through Workflow (auto-archive); nil leaves it
 	// to the dispatcher's poll.
 	Notify func()
+	// Store is the attachment store; nil (UPLOAD_DIR empty) registers no
+	// attachment sweep.
+	Store storage.Store
 }
 
 // DefaultJobs is the production schedule: auto-close every minute, unsnooze
 // intake requests every 10 minutes, reconcile and auto-archive every hour,
-// event and sent-email pruning every 6 hours. New jobs are appended (tests
-// address the existing ones by index).
+// event and sent-email pruning every 6 hours, and, when d.Store is set, the
+// attachment sweep every 6 hours (last in the list). New jobs are appended
+// (tests address the existing ones by index).
 func DefaultJobs(d Deps) []Job {
 	pool, wf, prune := d.Pool, d.Workflow, d.Prune
 	if prune == nil {
 		prune = events.Prune
 	}
-	return []Job{
+	js := []Job{
 		{Name: "expire-confirmations", LockID: lockExpire, Interval: time.Minute, Run: func(ctx context.Context) error {
 			n, err := ExpireDue(ctx, pool, wf, time.Now())
 			if n > 0 {
@@ -129,4 +135,15 @@ func DefaultJobs(d Deps) []Job {
 			return errors.Join(rerr, err)
 		}},
 	}
+	if d.Store != nil {
+		st := d.Store
+		js = append(js, Job{Name: "attachment-sweep", LockID: lockAttachmentSweep, Interval: 6 * time.Hour, Run: func(ctx context.Context) error {
+			res, err := attachments.Sweep(ctx, pool, st, time.Now())
+			if res != (attachments.SweepResult{}) {
+				slog.Info("jobs: attachments swept", "blobs", res.Blobs, "rows", res.Rows, "tmp", res.Tmp)
+			}
+			return err
+		}})
+	}
+	return js
 }

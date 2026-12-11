@@ -2,7 +2,7 @@ COMPOSE_DEV := docker compose -f compose.dev.yml
 DEV_DATABASE_URL := postgres://pm:pm@localhost:55432/pm?sslmode=disable
 SQLC_VERSION := v1.31.1
 
-.PHONY: dev-up dev-down api test-api sqlc migrate rank-vectors web test-web e2e-reset e2e e2e-webkit
+.PHONY: seed-search dev-up dev-down api test-api sqlc migrate rank-vectors web test-web e2e-reset e2e e2e-webkit
 
 dev-up:
 	$(COMPOSE_DEV) up -d --wait
@@ -10,9 +10,17 @@ dev-up:
 dev-down:
 	$(COMPOSE_DEV) down
 
+# Attachment blobs of the dev and E2E apis live in git-ignored folders of the
+# repo (absolute paths: the api runs from api/). The api refuses to start when
+# UPLOAD_DIR is set but missing, so the targets create it first.
+DEV_UPLOAD_DIR := $(CURDIR)/.dev-uploads
+E2E_UPLOAD_DIR := $(CURDIR)/.e2e-uploads
+
 api:
+	mkdir -p '$(DEV_UPLOAD_DIR)'
 	cd api && DATABASE_URL='$(DEV_DATABASE_URL)' BASE_URL=http://localhost:8780 \
 		SMTP_HOST=localhost SMTP_PORT=1785 SMTP_FROM=pm-app@localhost \
+		UPLOAD_DIR='$(DEV_UPLOAD_DIR)' \
 		go run ./cmd/api serve
 
 test-api:
@@ -35,11 +43,18 @@ test-web:
 
 E2E_DATABASE_URL := postgres://pm:pm@localhost:55432/pm_e2e?sslmode=disable
 E2E_API_ENV := DATABASE_URL='$(E2E_DATABASE_URL)' BASE_URL=http://localhost:8780 \
-	SMTP_HOST=localhost SMTP_PORT=1785 SMTP_FROM=pm-app@localhost
+	SMTP_HOST=localhost SMTP_PORT=1785 SMTP_FROM=pm-app@localhost \
+	UPLOAD_DIR='$(E2E_UPLOAD_DIR)'
+
+# Search-only seed (no intake mix, assignees, labels or confirmations).
+seed-search:
+	cd api && DATABASE_URL='$(E2E_DATABASE_URL)' go run ./cmd/seedsearch
 
 e2e-reset:
 	$(COMPOSE_DEV) exec -T postgres psql -U pm -d postgres -v ON_ERROR_STOP=1 \
 		-c 'DROP DATABASE IF EXISTS pm_e2e WITH (FORCE)' -c 'CREATE DATABASE pm_e2e'
+	rm -rf '$(E2E_UPLOAD_DIR)' # its blobs belonged to the dropped database
+	mkdir -p '$(E2E_UPLOAD_DIR)'
 	cd api && $(E2E_API_ENV) go run ./cmd/api migrate
 	cd api && $(E2E_API_ENV) go run ./cmd/api admin create \
 		--email admin@e2e.test --name "Admin E2E" --password rahasia123

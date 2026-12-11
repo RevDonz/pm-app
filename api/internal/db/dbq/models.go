@@ -20,6 +20,22 @@ type Activity struct {
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 }
 
+type Attachment struct {
+	ID             uuid.UUID          `json:"id"`
+	ProjectID      uuid.UUID          `json:"project_id"`
+	ItemID         uuid.UUID          `json:"item_id"`
+	UploaderUserID uuid.UUID          `json:"uploader_user_id"`
+	FileName       string             `json:"file_name"`
+	ContentType    string             `json:"content_type"`
+	SizeBytes      int64              `json:"size_bytes"`
+	Sha256         []byte             `json:"sha256"`
+	StorageKey     string             `json:"storage_key"`
+	ThumbKey       *string            `json:"thumb_key"`
+	Width          *int32             `json:"width"`
+	Height         *int32             `json:"height"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
 type Comment struct {
 	ID             uuid.UUID          `json:"id"`
 	ItemID         uuid.UUID          `json:"item_id"`
@@ -35,6 +51,7 @@ type Comment struct {
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	EditedAt       pgtype.Timestamptz `json:"edited_at"`
 	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
+	SearchVec      interface{}        `json:"search_vec"`
 }
 
 type Confirmation struct {
@@ -46,6 +63,12 @@ type Confirmation struct {
 	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
 	ResolvedAt pgtype.Timestamptz `json:"resolved_at"`
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+}
+
+type DeletedAttachment struct {
+	StorageKey string             `json:"storage_key"`
+	ThumbKey   *string            `json:"thumb_key"`
+	DeletedAt  pgtype.Timestamptz `json:"deleted_at"`
 }
 
 type EmailOutbox struct {
@@ -248,6 +271,7 @@ type WorkItem struct {
 	UnarchivedAt       pgtype.Timestamptz `json:"unarchived_at"`
 	IntakeState        *string            `json:"intake_state"`
 	IntakeSnoozedUntil pgtype.Date        `json:"intake_snoozed_until"`
+	SearchVec          interface{}        `json:"search_vec"`
 }
 
 type WorkItemAssignee struct {
