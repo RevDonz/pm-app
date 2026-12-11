@@ -24,12 +24,8 @@ import {
 // people like realtime.spec.ts: A is the admin, B a member invited through Mailpit.
 
 const PHONE = { width: 390, height: 844 };
-/**
- * The phone Filter button with one active filter. Its accessible name becomes "Filter, 1 aktif" in
- * the Fase 1.1 fix wave (feat/fase-1-1-fixfe); "Filter · 1" is the name before it. Drop that
- * alternative once both branches are merged.
- */
-const FILTER_ONE = /^Filter(, 1 aktif| · 1)$/;
+/** The phone Filter button's accessible name with one active filter. */
+const FILTER_ONE = /^Filter, 1 aktif$/;
 
 let adminState: StorageState;
 let member: E2EUser;
@@ -108,11 +104,10 @@ const search = (p: Page) => p.getByRole("search", { name: "Filter task" });
 const count = (p: Page) => search(p).getByTestId("filter-count");
 
 /**
- * Ticks one value in a toolbar dropdown, then closes the menu. The item's
- * aria-checked comes from the filter the bar renders (the URL), so waiting for
- * it means the bar has the new value before the test types on: the search box
- * builds its next filter from the rendered one, and a keystroke that beats the
- * re-render drops the value just ticked (reported to the controller, Task 14).
+ * Ticks one value in a toolbar dropdown, waits for the tick to show, then
+ * closes the menu. A keystroke that beats the re-render used to drop the value
+ * just ticked (Task 14 bug P1, fixed); filter-race.spec.ts covers acting
+ * without this wait.
  */
 async function pick(p: Page, field: string, value: string) {
   await search(p).getByRole("button", { name: field }).click();

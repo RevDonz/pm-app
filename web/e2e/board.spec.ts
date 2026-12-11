@@ -595,13 +595,8 @@ test("a card dropped on a Done column of more than 50 shows there at once, befor
   // drop's optimistic updated_at stamp (Task 13c) can put it among the latest 50 that Done renders.
   const item = await createItem(page.request, id, "Baru selesai", statusNamed(await snapshot(page.request, id), "To Do").id);
   await importDone(page, id, 60);
-  // Product bug found in Task 14 (reported, not patched here): the board ranks Done cards by comparing
-  // updated_at strings (lib/board.ts visibleCards), the optimistic stamp is UTC ("…Z", useMoveItem) and
-  // the api writes the time in its process's zone. With an api outside UTC (this dev host runs WIB,
-  // "+07:00") the freshly moved card sorts as the oldest and stays hidden until the server answers.
-  // Expected to fail exactly there; once the comparison is fixed this annotation reports it and goes.
-  const apiZone = /(Z|[+-]\d\d:\d\d)$/.exec((item as unknown as { updated_at: string }).updated_at)?.[1];
-  test.fail(apiZone !== "Z", `api writes updated_at with offset ${apiZone}: the optimistic card is hidden in a capped Done column`);
+  // The optimistic stamp is UTC ("…Z") while an api outside UTC (WIB here and in production) writes
+  // "+07:00": the board ranks the stamps as instants (lib/instant.ts), not as strings (Task 14 bug P2).
 
   await page.goto(`/p/${key}`);
   const done = column(page, "Done");
