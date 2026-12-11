@@ -19,14 +19,14 @@ export function ModuleChips({ ids, modules, className }: { ids: readonly string[
   if (list.length === 0) return <span className={cn("text-muted", className)}>–</span>;
   const rest = list.length - SHOWN;
   return (
-    <span data-meta="modules" className={cn("inline-flex min-w-0 flex-wrap items-center gap-1", className)}>
+    <span data-meta="modules" className={cn("inline-flex min-w-0 max-w-full flex-nowrap items-center gap-1", className)}>
       {list.slice(0, SHOWN).map((m) => (
-        <Chip key={m.id} className="max-w-[10rem]">
+        <Chip key={m.id} title={m.name} className="min-w-0 max-w-[7.5rem]">
           <span className="truncate">{m.name}</span>
         </Chip>
       ))}
       {rest > 0 && (
-        <Chip role="img" aria-label={`dan ${rest} modul lain: ${list.slice(SHOWN).map((m) => m.name).join(", ")}`} title={list.slice(SHOWN).map((m) => m.name).join(", ")}>
+        <Chip role="img" aria-label={`dan ${rest} modul lain: ${list.slice(SHOWN).map((m) => m.name).join(", ")}`} title={list.slice(SHOWN).map((m) => m.name).join(", ")} className="shrink-0">
           +{rest}
         </Chip>
       )}
