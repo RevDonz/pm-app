@@ -1,25 +1,35 @@
 "use client";
 
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import { Check, ChevronDown, Search, X } from "lucide-react";
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import { PRIORITY_LABEL } from "@/lib/board";
+import { Check, ChevronDown, Plus, Search, SlidersHorizontal, X } from "lucide-react";
+import { forwardRef, Fragment, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { categoryEmoji, PRIORITY_LABEL, sortedStatuses } from "@/lib/board";
 import {
+  activeFilterCount,
   ASSIGNEE_ME,
   ASSIGNEE_NONE,
+  CYCLE_CURRENT,
   EMPTY_FILTER,
+  FILTER_NONE,
   FILTER_PRIORITIES,
   FILTER_TYPES,
+  filterChips,
   isFilterActive,
+  MAX_Q,
+  removeChip,
   toggleField,
+  type ChipLookup,
+  type FilterChip,
   type FilterSpecV1,
   type FilterUpdate,
   type ListField,
 } from "@/lib/filter";
-import type { ItemType, Label, Member } from "@/lib/types";
+import type { Cycle, ItemType, Label, Member, Module, Status } from "@/lib/types";
+import { useMediaQuery } from "@/lib/useMediaQuery";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
+import { ALL_FIELDS, FieldStack, FilterChips, FilterPopover, MORE_FIELDS, usePendingFilters, V1_FIELDS, type FieldName } from "./FilterFields";
 
 type Filters = FilterSpecV1["filters"];
 
@@ -51,8 +61,9 @@ function FilterMenu({
   short?: string;
   /** Groups are separated by a line. */
   options: Option[][];
-  selected: string[];
-  /** One value ticked or unticked (applied to the latest filter written, not to `selected`, which may lag). */
+  /** What the menu shows ticked: the pending ticks until the URL answers (usePendingFilters), so a fast second click unticks. */
+  selected: readonly string[];
+  /** One value ticked or unticked (applied to the latest filter written, not to `selected`). */
   onToggle: (value: string, on: boolean) => void;
   empty?: string;
 }) {
@@ -139,7 +150,10 @@ export function useSearchDraft(spec: FilterSpecV1, onChange: (update: FilterUpda
   }
   const update = (change: (latest: Filters) => Filters) => onChange((latest) => ({ v: 1, filters: change(latest.filters) }));
   const toggle = (field: ListField, value: string, on: boolean) => update((latest) => toggleField(latest, field, value, on));
-  const typed = (q: string) => {
+  const typed = (raw: string) => {
+    // The api caps q at 200 characters (code points, ruling F33); the URL reader cuts there too.
+    const chars = [...raw];
+    const q = chars.length > MAX_Q ? chars.slice(0, MAX_Q).join("") : raw;
     setDraft(q);
     setSent((s) => [...s.slice(-49), q.trim()]);
     update((latest) => ({ ...latest, q }));
@@ -152,12 +166,30 @@ export function useSearchDraft(spec: FilterSpecV1, onChange: (update: FilterUpda
   return { draft, typed, toggle, update, clear };
 }
 
+/** The Fase 2 fields' sources (cycles, modules, statuses); absent fields offer no rows. */
+export interface FilterSources {
+  statuses?: Status[];
+  cycles?: Cycle[];
+  modules?: Module[];
+  /** Today's WIB date, for the cycle states. */
+  today?: string;
+}
+
+const NO_STATUSES: Status[] = [];
+const NO_CYCLES: Cycle[] = [];
+const NO_MODULES: Module[] = [];
+
 /**
- * The options of the four fields, shared by the desktop menus and the phone
- * sheet. `wrap`: long member and label names wrap (the sheet) instead of being
- * cut with an ellipsis (the menus).
+ * The options of every field, shared by the desktop menus, the popovers and
+ * the phone sheet. `wrap`: long names wrap (the sheet and popovers) instead of
+ * being cut with an ellipsis (the menus).
  */
-export function useFilterOptions(members: Member[], labels: Label[], meId: string, { wrap = false }: { wrap?: boolean } = {}) {
+export function useFilterOptions(
+  members: Member[],
+  labels: Label[],
+  meId: string,
+  { wrap = false, statuses = NO_STATUSES, cycles = NO_CYCLES, modules = NO_MODULES, today = "" }: { wrap?: boolean } & FilterSources = {},
+) {
   const name = wrap ? "min-w-0 break-words [overflow-wrap:anywhere]" : "truncate";
   const others = members.filter((m) => m.id !== meId).sort((a, b) => a.name.localeCompare(b.name, "id"));
   const assigneeOptions: Option[][] = [
@@ -202,10 +234,97 @@ export function useFilterOptions(members: Member[], labels: Label[], meId: strin
     })),
   ];
   const priorityOptions: Option[][] = [FILTER_PRIORITIES.map((p) => ({ value: p, label: PRIORITY_LABEL[p] }))];
-  return { assigneeOptions, labelOptions, typeOptions, priorityOptions };
+  // Newest first; the running one says so, an ended one too (it can still be filtered on).
+  const cycleOptions: Option[][] = [
+    [{ value: CYCLE_CURRENT, label: "Siklus berjalan" }],
+    [...cycles]
+      .sort((a, b) => (a.start_date < b.start_date ? 1 : a.start_date > b.start_date ? -1 : a.name.localeCompare(b.name, "id")))
+      .map((c) => {
+        const state = !today ? "" : c.end_date < today ? "berakhir" : c.start_date > today ? "akan datang" : "berjalan";
+        return {
+          value: c.id,
+          label: (
+            <>
+              <span className={name}>{c.name}</span>
+              {state && <span className="shrink-0 text-xs font-normal text-muted">{state}</span>}
+            </>
+          ),
+        };
+      }),
+    [{ value: FILTER_NONE, label: "Tanpa siklus" }],
+  ];
+  const statusOptions: Option[][] = [
+    sortedStatuses(statuses).map((st) => ({
+      value: st.id,
+      label: (
+        <>
+          <span aria-hidden className="inline-block w-5 shrink-0 text-center">
+            {categoryEmoji(st.category)}
+          </span>
+          <span className={name}>{st.name}</span>
+        </>
+      ),
+    })),
+  ];
+  const moduleOptions: Option[][] = [
+    [...modules].sort((a, b) => a.name.localeCompare(b.name, "id")).map((m) => ({ value: m.id, label: <span className={name}>{m.name}</span> })),
+    [{ value: FILTER_NONE, label: "Tanpa modul" }],
+  ];
+  return { assigneeOptions, labelOptions, typeOptions, priorityOptions, cycleOptions, statusOptions, moduleOptions };
 }
 
-export interface FilterBarProps {
+/** What the chips need to name the ids (a missing one was deleted). */
+export function useChipLookup(members: Member[], labels: Label[], { statuses = NO_STATUSES, cycles = NO_CYCLES, modules = NO_MODULES }: FilterSources): ChipLookup {
+  return useMemo(
+    () => ({
+      members: new Map(members.map((m) => [m.id, m.name])),
+      labels: new Map(labels.map((l) => [l.id, l.name])),
+      statuses: new Map(statuses.map((s) => [s.id, s.name])),
+      cycles: new Map(cycles.map((c) => [c.id, c.name])),
+      modules: new Map(modules.map((m) => [m.id, m.name])),
+    }),
+    [members, labels, statuses, cycles, modules],
+  );
+}
+
+/** The chip's field in the toolbar's terms. */
+const CHIP_FIELD: Record<FilterChip["field"], FieldName> = {
+  assignee_ids: "assignee",
+  label_ids: "label",
+  type: "type",
+  priority: "priority",
+  status_ids: "status",
+  categories: "status",
+  cycle_ids: "cycle",
+  module_ids: "module",
+  due: "due",
+  start: "start",
+  requester: "requester",
+};
+
+/** A toolbar button that opens a popover (forwardRef: Radix passes the trigger props and ref). */
+const PopoverButton = forwardRef<HTMLButtonElement, ComponentProps<"button"> & { count: number }>(function PopoverButton(
+  { count, className, children, ...rest },
+  ref,
+) {
+  return (
+    <button
+      ref={ref}
+      type="button"
+      {...rest}
+      className={cn(
+        "inline-flex min-h-9 items-center gap-1.5 rounded-control border px-3 text-sm font-semibold transition-colors duration-150 ease-out",
+        "data-[state=open]:border-accent",
+        count ? "border-accent bg-accent/10 text-accent-text" : "border-border-strong bg-surface text-text hover:bg-bg",
+        className,
+      )}
+    >
+      {children}
+    </button>
+  );
+});
+
+export interface FilterBarProps extends FilterSources {
   spec: FilterSpecV1;
   onChange: (update: FilterUpdate) => void;
   members: Member[];
@@ -215,19 +334,31 @@ export interface FilterBarProps {
   shown: number;
   /** Tasks in the project. */
   total: number;
+  /** The api speaks protocol 3: the Fase 2 fields (Siklus, Status, Modul, dates, Pemohon) show. */
+  fase2?: boolean;
   /** Extra controls after the filters (the List's sort). */
   children?: ReactNode;
 }
 
 /**
- * The desktop filter toolbar above the board and the list (spec §5.7): text
- * search, one dropdown per field, "Hapus filter", the List's sort, and the
- * match count at the right. It may wrap to two rows on narrow desktops.
+ * The desktop filter toolbar above the board and the list (spec §5.4, §5.7,
+ * §5.9): text search, the fields, "Hapus filter", the List's sort, and the
+ * match count at the right.
+ * - ≥ 1280 px: Penerima tugas, Label, Tipe, Prioritas and Siklus inline; Status,
+ *   Modul, Tenggat, Tanggal mulai and Pemohon under "+ Filter". A second row of
+ *   chips shows what the inline menus cannot: those fields' values and ids
+ *   that no longer exist.
+ * - 768–1279 px: one "Filter · N" button opens every field in a popover; the
+ *   active filters are removable chips on a second row (only when any).
  */
-export function FilterBar({ spec, onChange, members, labels, meId, shown, total, children }: FilterBarProps) {
+export function FilterBar({ spec, onChange, members, labels, meId, shown, total, fase2 = false, statuses, cycles, modules, today, children }: FilterBarProps) {
   const f = spec.filters;
+  const wide = useMediaQuery("(min-width: 1280px)");
 
-  const { draft, typed, toggle, clear } = useSearchDraft(spec, onChange);
+  const { draft, typed, update, clear } = useSearchDraft(spec, onChange);
+  // The boxes and menus show the pending ticks until the URL answers (a fast second click unticks).
+  const { shown: ticks, change, reset } = usePendingFilters(f, update);
+  const toggle = (field: ListField, value: string, on: boolean) => change((latest) => toggleField(latest, field, value, on));
 
   const active = isFilterActive(spec);
   const countText = `Menampilkan ${shown} dari ${total} task`;
@@ -245,49 +376,124 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
     firstKey.current = "";
     const t = setTimeout(() => {
       // The same sentence twice would not be read again: nudge it.
-      setSaid((prev) => (prev === latest.current ? `${latest.current} ` : latest.current));
+      setSaid((prev) => (prev === latest.current ? `${latest.current} ` : latest.current));
     }, COUNT_ANNOUNCE_MS);
     return () => clearTimeout(t);
   }, [filterKey]);
 
-  const { assigneeOptions, labelOptions, typeOptions, priorityOptions } = useFilterOptions(members, labels, meId);
+  const sources = { statuses, cycles, modules, today };
+  const options = useFilterOptions(members, labels, meId, sources);
+  const wrapped = useFilterOptions(members, labels, meId, { ...sources, wrap: true });
+  const lookup = useChipLookup(members, labels, sources);
+  const allChips = filterChips({ v: 1, filters: ticks }, lookup);
+  const inline: readonly FieldName[] = fase2 ? [...V1_FIELDS, "cycle"] : V1_FIELDS;
+  // Wide: chips only for what the inline menus cannot show or untick.
+  const chips = wide ? allChips.filter((c) => c.deleted || !inline.includes(CHIP_FIELD[c.field])) : allChips;
+  const removeOne = (c: FilterChip) => change((latest) => removeChip(latest, c));
+  const clearAll = () => {
+    reset();
+    clear();
+  };
+  const fields = fase2 ? ALL_FIELDS : V1_FIELDS;
+  const moreCount = activeFilterCount({ v: 1, filters: { ...EMPTY_FILTER.filters, ...pick(ticks, MORE_KEYS) } });
+  const count = activeFilterCount({ v: 1, filters: ticks });
 
   return (
-    <div role="search" aria-label="Filter task" className="flex shrink-0 flex-wrap items-center gap-2">
-      <div className="relative w-56 min-w-40 max-w-72 flex-1">
-        <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
-        <input
-          type="search"
-          aria-label="Cari task"
-          placeholder="Cari kode atau judul"
-          value={draft}
-          onChange={(e) => typed(e.target.value)}
-          className="min-h-9 w-full rounded-control border border-border-strong bg-surface pl-8 pr-2 text-sm text-text placeholder:text-muted hover:border-muted"
-        />
+    <div role="search" aria-label="Filter task" className="flex shrink-0 flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative w-56 min-w-40 max-w-72 flex-1">
+          <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
+          <input
+            type="search"
+            aria-label="Cari task"
+            placeholder="Cari kode atau judul"
+            value={draft}
+            onChange={(e) => typed(e.target.value)}
+            className="min-h-9 w-full rounded-control border border-border-strong bg-surface pl-8 pr-2 text-sm text-text placeholder:text-muted hover:border-muted"
+          />
+        </div>
+        {wide ? (
+          <>
+            <FilterMenu label="Penerima tugas" short="Penerima" options={options.assigneeOptions} selected={ticks.assignee_ids} onToggle={(v, on) => toggle("assignee_ids", v, on)} />
+            <FilterMenu
+              label="Label"
+              options={options.labelOptions}
+              selected={ticks.label_ids}
+              onToggle={(v, on) => toggle("label_ids", v, on)}
+              empty="Proyek ini belum punya label"
+            />
+            <FilterMenu label="Tipe" options={options.typeOptions} selected={ticks.type} onToggle={(v, on) => toggle("type", v, on)} />
+            <FilterMenu label="Prioritas" options={options.priorityOptions} selected={ticks.priority} onToggle={(v, on) => toggle("priority", v, on)} />
+            {fase2 && <FilterMenu label="Siklus" options={options.cycleOptions} selected={ticks.cycle_ids ?? []} onToggle={(v, on) => toggle("cycle_ids", v, on)} />}
+            {fase2 && (
+              <FilterPopover
+                title="Filter lainnya"
+                className="flex w-[22rem] flex-col"
+                trigger={
+                  <PopoverButton count={moreCount} aria-label={moreCount ? `Filter lainnya, ${moreCount} aktif` : "Filter lainnya"}>
+                    <Plus aria-hidden className="size-4" />
+                    Filter
+                    {moreCount > 0 && (
+                      <span aria-hidden className="rounded-chip bg-accent-text px-1.5 text-xs leading-5 text-on-accent">
+                        {moreCount}
+                      </span>
+                    )}
+                  </PopoverButton>
+                }
+              >
+                <FieldStack fields={MORE_FIELDS} options={wrapped} filters={ticks} change={change} className="flex flex-col gap-4" />
+              </FilterPopover>
+            )}
+          </>
+        ) : (
+          <FilterPopover
+            title="Filter"
+            className="w-[min(40rem,calc(100vw-1rem))]"
+            trigger={
+              <PopoverButton count={count} aria-label={count ? `Filter, ${count} aktif` : "Filter"}>
+                <SlidersHorizontal aria-hidden className="size-4" />
+                Filter
+                {count > 0 && (
+                  <>
+                    {" · "}
+                    <span className="rounded-chip bg-accent-text px-1.5 text-xs leading-5 text-on-accent">{count}</span>
+                  </>
+                )}
+              </PopoverButton>
+            }
+          >
+            <FieldStack fields={fields} options={wrapped} filters={ticks} change={change} className="grid gap-x-6 gap-y-4 sm:grid-cols-2" />
+          </FilterPopover>
+        )}
+        {active && (
+          <button
+            type="button"
+            onClick={clearAll}
+            className="inline-flex min-h-9 items-center gap-1 rounded-control px-2 text-sm font-semibold text-muted hover:bg-bg hover:text-text"
+          >
+            <X aria-hidden className="size-4" />
+            Hapus filter
+          </button>
+        )}
+        {children}
+        <p className="order-last ml-auto whitespace-nowrap text-sm tabular-nums text-muted" data-testid="filter-count">
+          {countText}
+        </p>
       </div>
-      <FilterMenu label="Penerima tugas" short="Penerima" options={assigneeOptions} selected={f.assignee_ids} onToggle={(v, on) => toggle("assignee_ids", v, on)} />
-      <FilterMenu label="Label" options={labelOptions} selected={f.label_ids} onToggle={(v, on) => toggle("label_ids", v, on)} empty="Proyek ini belum punya label" />
-      <FilterMenu label="Tipe" options={typeOptions} selected={f.type} onToggle={(v, on) => toggle("type", v, on)} />
-      <FilterMenu label="Prioritas" options={priorityOptions} selected={f.priority} onToggle={(v, on) => toggle("priority", v, on)} />
-      {active && (
-        <button
-          type="button"
-          onClick={clear}
-          className="inline-flex min-h-9 items-center gap-1 rounded-control px-2 text-sm font-semibold text-muted hover:bg-bg hover:text-text"
-        >
-          <X aria-hidden className="size-4" />
-          Hapus filter
-        </button>
-      )}
-      {children}
-      <p className="order-last ml-auto whitespace-nowrap text-sm tabular-nums text-muted" data-testid="filter-count">
-        {countText}
-      </p>
+      <FilterChips chips={chips} onRemove={removeOne} />
       <span role="status" className="sr-only">
         {said}
       </span>
     </div>
   );
+}
+
+const MORE_KEYS = ["status_ids", "categories", "module_ids", "due", "start", "requester"] as const;
+
+function pick<K extends keyof Filters>(f: Filters, keys: readonly K[]): Partial<Filters> {
+  const out: Partial<Filters> = {};
+  for (const k of keys) if (f[k] !== undefined) out[k] = f[k];
+  return out;
 }
 
 /** Shown instead of the cards when a filter leaves nothing. */

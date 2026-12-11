@@ -111,6 +111,9 @@ function ProjectScreen({ project }: { project: Project }) {
   useEffect(() => {
     ctxNow.current = matchCtx;
   }, [matchCtx]);
+  const cycleList = useMemo(() => [...state.cycles.values()], [state.cycles]);
+  const moduleList = useMemo(() => [...state.modules.values()], [state.modules]);
+  const filterSources = { fase2: state.fase2, statuses: state.statuses, cycles: cycleList, modules: moduleList, today };
   // --- end filter context
 
   // A quick add that the filter hides says so under its input until the next quick add (spec §5.7).
@@ -298,12 +301,21 @@ function ProjectScreen({ project }: { project: Project }) {
           meId={me.id}
           shown={visible.size}
           total={state.items.size}
+          {...filterSources}
         >
           {view === "list" && <ListSortControl sort={sort} onSortChange={setSort} compact />}
         </FilterBar>
       )}
       {loaded && narrow && (
-        <PhoneFilterBar spec={spec} onChange={setFilter} members={state.members} labels={state.labels} meId={me.id} shown={visible.size} />
+        <PhoneFilterBar
+          spec={spec}
+          onChange={setFilter}
+          members={state.members}
+          labels={state.labels}
+          meId={me.id}
+          shown={visible.size}
+          {...filterSources}
+        />
       )}
 
       {state.status === "error" && loaded && (
