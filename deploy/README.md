@@ -5,9 +5,22 @@ Hanya halaman pemohon `/r/*` yang dibuka untuk orang di luar tim; sisanya butuh 
 
 ## Prasyarat
 
-- Docker Engine + plugin Compose v2 (`docker compose version`).
+- Docker Engine + plugin Compose **v2.24.4 atau lebih baru** (`docker compose version`; varian di belakang reverse proxy memakai tag `!override` yang baru ada sejak versi itu).
 - Domain publik dengan **A record** yang mengarah ke IP VPS (mis. `pm.example.co.id`). DNS harus sudah menyebar sebelum start, kalau tidak Let's Encrypt gagal menerbitkan sertifikat.
 - Port **80 dan 443** (TCP; 443/UDP untuk HTTP/3) terbuka di firewall VPS dan tidak dipakai layanan lain. Port 80 dipakai Caddy untuk validasi sertifikat dan redirect ke https.
+
+## Perintah compose (`$DC`)
+
+Semua perintah di dokumen ini memakai variabel `$DC`. Set **sekali** per sesi shell, di folder repo, sesuai varian server:
+
+```bash
+# Standar: Caddy memegang port 80/443 dan mengurus TLS sendiri
+DC="docker compose -f compose.prod.yml --env-file .env"
+# Di belakang reverse proxy (nginx host), lihat bagian "Di belakang reverse proxy"
+DC="docker compose -f compose.prod.yml -f compose.behind-proxy.yml --env-file .env"
+```
+
+> **Peringatan (varian reverse proxy):** jangan pernah menjalankan `up`/`run` dengan `-f compose.prod.yml` saja. Compose akan membuat ulang container sesuai file dasar: **api** kehilangan gateway di `TRUSTED_PROXIES`, sehingga semua pengunjung terbaca sebagai `172.30.80.1` dan berbagi satu kuota rate limit (login bisa terkunci untuk semua orang, tanpa pesan error), dan **caddy** mencoba membuka port 80/443 lalu bentrok dengan nginx. Menaruh `COMPOSE_FILE` di `.env` tidak menolong karena variabel itu diabaikan begitu `-f` dipakai.
 
 ## Deploy pertama
 
@@ -15,7 +28,7 @@ Hanya halaman pemohon `/r/*` yang dibuka untuk orang di luar tim; sisanya butuh 
 git clone <url-repo> pm-app && cd pm-app
 cp .env.example .env
 nano .env          # isi DOMAIN, BASE_URL, POSTGRES_PASSWORD, SMTP_*
-docker compose -f compose.prod.yml --env-file .env up -d --build
+$DC up -d --build   # $DC: lihat bagian sebelumnya
 deploy/smoke.sh https://pm.example.co.id
 ```
 
@@ -31,7 +44,7 @@ API menjalankan migrasi database otomatis setiap start.
 ## Membuat admin pertama
 
 ```bash
-docker compose -f compose.prod.yml --env-file .env exec api \
+$DC exec api \
   /api admin create --email kamu@perusahaan.co.id --name "Nama Kamu" --password 'password-kuat-min-8'
 ```
 
@@ -53,7 +66,7 @@ SMTP_FROM=pm-app@example.co.id
 - `SMTP_HOST` kosong = pengiriman email **dimatikan**; email menumpuk di antrean (outbox) dan terkirim nanti setelah SMTP diisi.
 - Bila `SMTP_HOST` diisi, `SMTP_FROM` **wajib** berupa alamat email yang valid (`pm-app@example.co.id` atau `PM App <pm-app@example.co.id>`); kalau tidak, api menolak start.
 - **`SMTP_USERNAME` kosong berarti email dikirim tanpa autentikasi dan dalam plaintext.** API mencatat peringatan di log untuk host non-lokal. Jangan dipakai untuk server SMTP di internet.
-- Setelah mengubah `.env`: `docker compose -f compose.prod.yml --env-file .env up -d api`.
+- Setelah mengubah `.env`: `$DC up -d api`.
 
 ### Memeriksa email yang gagal terkirim
 
@@ -61,9 +74,9 @@ Email dikirim di latar belakang (maks. 8 percobaan dengan jeda bertambah, lalu `
 
 ```bash
 # Log api: setiap percobaan gagal dicatat sebagai "mail: send failed" beserta errornya
-docker compose -f compose.prod.yml --env-file .env logs api | grep 'mail:'
+$DC logs api | grep 'mail:'
 # Antrean email: yang belum terkirim atau gagal
-docker compose -f compose.prod.yml --env-file .env exec db psql -U pm -d pm -c \
+$DC exec db psql -U pm -d pm -c \
   "SELECT created_at, kind, to_email, status, attempts, last_error FROM email_outbox WHERE status <> 'sent' ORDER BY created_at DESC LIMIT 20;"
 ```
 
@@ -97,7 +110,13 @@ Rantai IP klien (rate limit per IP harus melihat IP asli, dan tidak boleh bisa d
 
 Konsekuensinya: proses apa pun **di server itu sendiri** yang bisa membuka `127.0.0.1:8787` (atau IP container secara langsung) dapat memalsukan `X-Forwarded-For`. Varian ini cocok bila pengguna shell di server dipercaya.
 
-`.env` sama seperti biasa, ditambah `PROXY_PORT=8787` (opsional; `HTTP_PORT`/`HTTPS_PORT` tidak dipakai). **Semua perintah `docker compose` di dokumen ini harus memakai kedua file**; tanpa `-f compose.behind-proxy.yml`, perintah `up` mengembalikan Caddy ke port 80/443 dan bentrok dengan nginx. (`deploy/backup.sh` aman karena hanya `exec` ke db.)
+Cloudflare harus memakai mode SSL **Full** atau **Full (strict)** (strict butuh sertifikat yang valid di origin: Let's Encrypt atau Cloudflare Origin CA). Mode **Flexible** menyambung ke origin lewat http, nginx membalas redirect ke https, dan browser terjebak redirect loop.
+
+Request yang datang dari Cloudflare tanpa `CF-Connecting-IP` (seharusnya tidak terjadi) tercatat dengan IP edge Cloudflare, jadi berbagi satu kuota rate limit dengan request lain dari edge yang sama. Ini dapat diterima: akibatnya hanya rate limit yang lebih ketat, bukan celah.
+
+Pengerasan opsional: siapa pun yang tahu IP server bisa langsung ke port 443 tanpa lewat WAF/proteksi DDoS Cloudflare (rate limit tetap berlaku per IP aslinya). Untuk menutupnya, batasi port 443 di firewall hanya untuk rentang IP Cloudflare, atau aktifkan **Authenticated Origin Pulls** (nginx `ssl_verify_client` dengan sertifikat CA origin-pull Cloudflare).
+
+`.env` sama seperti biasa, ditambah `PROXY_PORT=8787` (opsional; `HTTP_PORT`/`HTTPS_PORT` tidak dipakai). Pakai `$DC` versi reverse proxy (kedua file) untuk **semua** perintah, lihat [Perintah compose](#perintah-compose-dc).
 
 ```bash
 DC="docker compose -f compose.prod.yml -f compose.behind-proxy.yml --env-file .env"
@@ -130,8 +149,8 @@ Vhost contoh mematikan `access_log` dan menurunkan `error_log` ke `crit`, karena
 ```bash
 cd pm-app
 git pull
-docker compose -f compose.prod.yml --env-file .env up -d --build --no-deps api   # migrasi jalan otomatis
-docker compose -f compose.prod.yml --env-file .env up -d --build --no-deps web
+$DC up -d --build --no-deps api   # migrasi jalan otomatis
+$DC up -d --build --no-deps web
 deploy/smoke.sh https://pm.example.co.id
 ```
 
@@ -140,6 +159,8 @@ Satu container per service, jadi tiap restart ada jeda beberapa detik (Caddy mem
 ## Backup harian
 
 `deploy/backup.sh` (umask 077; folder `backups/` mode 700, file 600, karena dump berisi hash password dan token) membuat `backups/pm-YYYY-MM-DD.dump` (pg_dump format custom) dan `backups/uploads-YYYY-MM-DD.tgz` (volume uploads), lalu menghapus file yang lebih tua dari 14 hari. Keluar dengan status non-nol bila ada langkah yang gagal. Env opsional: `COMPOSE_PROJECT` (default `pm-app`), `COMPOSE_FILE`, `ENV_FILE`, `BACKUP_DIR` (path relatif diubah jadi absolut), `RETENTION_DAYS`.
+
+`backup.sh` memakai `compose.prod.yml` saja (`COMPOSE_FILE` di sini berarti **satu** path), dan itu aman untuk kedua varian: skrip hanya menjalankan `exec` ke container `db` yang sudah berjalan (tidak membuat ulang container) dan membaca volume `pm-app_uploads`. Jangan mengisi `COMPOSE_FILE` dengan dua path berpemisah `:` untuk skrip ini.
 
 Cron (`crontab -e` sebagai user yang boleh memakai docker), jam 02:30 setiap hari:
 
@@ -153,18 +174,18 @@ Salin folder `backups/` ke tempat lain (mesin lain / object storage); backup di 
 
 ```bash
 cd pm-app
-docker compose -f compose.prod.yml --env-file .env stop api web
+$DC stop api web
 # Database: kosongkan lalu pulihkan
-docker compose -f compose.prod.yml --env-file .env exec -T db dropdb -U pm pm
-docker compose -f compose.prod.yml --env-file .env exec -T db createdb -U pm pm
-docker compose -f compose.prod.yml --env-file .env exec -T db \
+$DC exec -T db dropdb -U pm pm
+$DC exec -T db createdb -U pm pm
+$DC exec -T db \
   pg_restore -U pm -d pm --no-owner < backups/pm-2026-12-10.dump
 # WAJIB setelah restore, sebelum api melayani klien (lihat di bawah)
-docker compose -f compose.prod.yml --env-file .env run --rm --no-deps api admin after-restore
+$DC run --rm --no-deps api admin after-restore
 # Uploads
 docker run --rm -v pm-app_uploads:/data -v "$PWD/backups:/backup" alpine:3 \
   sh -c 'rm -rf /data/* && tar xzf /backup/uploads-2026-12-10.tgz -C /data'
-docker compose -f compose.prod.yml --env-file .env up -d
+$DC up -d
 ```
 
 Nama volume `pm-app_uploads` mengikuti nama project compose (`pm-app`).
@@ -173,11 +194,7 @@ Nama volume `pm-app_uploads` mengikuti nama project compose (`pm-app`).
 
 ## Operator
 
-Perintah darurat dijalankan di container api (`exec` saat api berjalan, `run --rm --no-deps` saat api dihentikan). Semuanya menulis langsung ke database, jadi tidak butuh login atau SMTP.
-
-```bash
-DC="docker compose -f compose.prod.yml --env-file .env"
-```
+Perintah darurat dijalankan di container api (`exec` saat api berjalan, `run --rm --no-deps` saat api dihentikan). Semuanya menulis langsung ke database, jadi tidak butuh login atau SMTP. `$DC` sesuai varian server, lihat [Perintah compose](#perintah-compose-dc).
 
 **Reset password** (mis. admin lupa password dan SMTP belum jalan). Mengganti password dan mencabut semua sesi user itu; WebSocket yang masih terbuka putus pada pemeriksaan sesi berikutnya (≤ 5 menit). User yang dinonaktifkan harus diaktifkan dulu.
 
@@ -218,9 +235,9 @@ $DC exec db psql -U pm -d pm -c "INSERT INTO project_members (project_id, user_i
 ## Melihat log
 
 ```bash
-docker compose -f compose.prod.yml --env-file .env logs -f api
-docker compose -f compose.prod.yml --env-file .env logs -f --tail=100 caddy web db
-docker compose -f compose.prod.yml --env-file .env ps     # status + healthcheck
+$DC logs -f api
+$DC logs -f --tail=100 caddy web db
+$DC ps     # status + healthcheck
 ```
 
 ## Log: tidak ada access log, URI tidak pernah dicatat (disengaja)
@@ -236,7 +253,7 @@ Dua lapis perlindungan di `deploy/Caddyfile`:
 1. Tidak ada access log (tanpa direktif `log` di blok situs, Caddy tidak mencatat request biasa).
 2. **Log error Caddy** (mis. `dial tcp ... api` saat api sedang restart dan pengguna menerima 502) secara bawaan memuat seluruh request termasuk URI. Karena itu blok global `log` memakai filter yang menghapus `request>uri`, `Cookie`, `Authorization` dan `Referer` dari setiap entri. Jangan hapus filter ini; bila menambah access log, filter yang sama harus tetap berlaku.
 
-Log aplikasi (`logs api`) tidak mencatat path rute bertoken. Semua container memakai rotasi log `json-file` (10 MB x 3 file). Karena Caddy admin API dimatikan (`admin off`), perubahan Caddyfile diterapkan dengan `docker compose ... restart caddy`.
+Log aplikasi (`logs api`) tidak mencatat path rute bertoken. Semua container memakai rotasi log `json-file` (10 MB x 3 file). Karena Caddy admin API dimatikan (`admin off`), perubahan Caddyfile diterapkan dengan `$DC restart caddy`.
 
 ## Pemeriksaan cepat
 
