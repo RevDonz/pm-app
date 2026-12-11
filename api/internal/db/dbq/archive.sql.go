@@ -681,6 +681,39 @@ func (q *Queries) SetItemArchived(ctx context.Context, id uuid.UUID) (SetItemArc
 	return i, err
 }
 
+const setItemArchivedAt = `-- name: SetItemArchivedAt :execrows
+WITH target AS (
+    SELECT w.id FROM work_items w
+    JOIN statuses s ON s.id = w.status_id
+    WHERE w.id = $2 AND w.deleted_at IS NULL AND w.archived_at IS NULL
+      AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
+      AND s.category = ANY($3::text[])
+    FOR UPDATE OF w
+)
+UPDATE work_items SET archived_at = $1, version = version + 1, updated_at = now()
+WHERE id = (SELECT id FROM target)
+`
+
+type SetItemArchivedAtParams struct {
+	ArchivedAt pgtype.Timestamptz `json:"archived_at"`
+	ID         uuid.UUID          `json:"id"`
+	Categories []string           `json:"categories"`
+}
+
+// An imported task that was archived at its source (archive.ArchiveImported):
+// archived_at is the original time. The guards keep the archive invariant
+// (live, not archived, a board item or accepted request, closed category:
+// Reconcile restores an archived open item); 0 rows when one fails. The
+// status check sits in the CTE: only MoveItemStatus may name status_id in
+// an UPDATE of work_items (TestOnlyMoveItemStatusWritesStatusID).
+func (q *Queries) SetItemArchivedAt(ctx context.Context, arg SetItemArchivedAtParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setItemArchivedAt, arg.ArchivedAt, arg.ID, arg.Categories)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setItemUnarchived = `-- name: SetItemUnarchived :one
 UPDATE work_items SET archived_at = NULL, unarchived_at = now(), version = version + 1, updated_at = now()
 WHERE id = $1 AND deleted_at IS NULL AND archived_at IS NOT NULL

@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
@@ -182,6 +183,28 @@ func setArchived(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) (int64, 
 		return 0, time.Time{}, fmt.Errorf("archive: set archived: %w", err)
 	}
 	return r.Version, r.ArchivedAt.Time, nil
+}
+
+// ArchiveImported archives an item the import just inserted that was
+// archived at its source (Linear "Archived"), with archived_at = at, the
+// original time. The caller's tx is the import's: it holds the project lock
+// (RequireWrite) and emits one project.resync at the end, so nothing is
+// emitted or logged here (the item's activity stays "imported"). The item
+// must be live, not archived, not an open intake request and in a done or
+// cancelled status, like any archived item (Reconcile restores an archived
+// item in an open status); otherwise an error and nothing is written. The
+// version is bumped and updated_at is the import time.
+func ArchiveImported(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, at time.Time) error {
+	n, err := dbq.New(tx).SetItemArchivedAt(ctx, dbq.SetItemArchivedAtParams{
+		ArchivedAt: pgtype.Timestamptz{Time: at, Valid: true}, ID: itemID, Categories: closedCategories,
+	})
+	if err != nil {
+		return fmt.Errorf("archive: archive imported: %w", err)
+	}
+	if n != 1 {
+		return fmt.Errorf("archive: imported item %s is not a live, unarchived, closed board item", itemID)
+	}
+	return nil
 }
 
 // UnarchiveItem restores an archived item to the board and returns its

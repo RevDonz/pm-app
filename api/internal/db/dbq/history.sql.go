@@ -9,30 +9,34 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const insertStatusHistory = `-- name: InsertStatusHistory :execrows
 INSERT INTO item_status_history
     (id, project_id, item_id, from_status_id, to_status_id, to_status_name, to_category, actor_user_id, source, at)
 SELECT $1::uuid, $2::uuid, $3::uuid, $4::uuid,
-       s.id, s.name, s.category, $5::uuid, $6::text, now()
+       s.id, s.name, s.category, $5::uuid, $6::text,
+       COALESCE($7::timestamptz, now())
 FROM statuses s
-WHERE s.id = $7::uuid
+WHERE s.id = $8::uuid
 `
 
 type InsertStatusHistoryParams struct {
-	ID           uuid.UUID  `json:"id"`
-	ProjectID    uuid.UUID  `json:"project_id"`
-	ItemID       uuid.UUID  `json:"item_id"`
-	FromStatusID *uuid.UUID `json:"from_status_id"`
-	ActorUserID  *uuid.UUID `json:"actor_user_id"`
-	Source       string     `json:"source"`
-	ToStatusID   uuid.UUID  `json:"to_status_id"`
+	ID           uuid.UUID          `json:"id"`
+	ProjectID    uuid.UUID          `json:"project_id"`
+	ItemID       uuid.UUID          `json:"item_id"`
+	FromStatusID *uuid.UUID         `json:"from_status_id"`
+	ActorUserID  *uuid.UUID         `json:"actor_user_id"`
+	Source       string             `json:"source"`
+	At           pgtype.Timestamptz `json:"at"`
+	ToStatusID   uuid.UUID          `json:"to_status_id"`
 }
 
 // One item_status_history row; name and category are copied from the target
 // status so the row stays readable after that status is gone. Returns 0 rows
 // when to_status_id does not exist (RecordStatus treats that as an error).
+// at is now() unless given: only an import writes an original time (G46).
 func (q *Queries) InsertStatusHistory(ctx context.Context, arg InsertStatusHistoryParams) (int64, error) {
 	result, err := q.db.Exec(ctx, insertStatusHistory,
 		arg.ID,
@@ -41,6 +45,7 @@ func (q *Queries) InsertStatusHistory(ctx context.Context, arg InsertStatusHisto
 		arg.FromStatusID,
 		arg.ActorUserID,
 		arg.Source,
+		arg.At,
 		arg.ToStatusID,
 	)
 	if err != nil {

@@ -23,7 +23,7 @@ import (
 )
 
 // InsertInput is the input of Insert, the single insert path shared by the
-// create handler and the Trello importer.
+// create handler and the importers (Trello, Jira, Linear).
 type InsertInput struct {
 	ProjectID        uuid.UUID
 	Type, Title      string
@@ -46,18 +46,90 @@ type InsertInput struct {
 	Imported         bool   // activity "imported", and no activity.created event
 	SkipEvent        bool   // do not emit item.created
 	ClientMutationID string // echoed in item.created
+
+	// Importers only (Insert refuses them without Imported), spec §5.10.1.
+	// CreatedAt is the original creation time (G46): work_items.created_at
+	// and the first history row; nil is now. ResolvedAt is the original
+	// done/cancelled time, read only with CreatedAt and a done or cancelled
+	// target; nil is now. A time after now counts as nil, and a ResolvedAt
+	// before CreatedAt as CreatedAt, so the history stays in order.
+	// updated_at is always the insert time.
+	CreatedAt  *time.Time
+	ResolvedAt *time.Time
+	// ImportSource ("jira", "linear" or "trello") and ImportRef (the source's
+	// own key) are both set or both empty (G51, G65). The pair is unique per
+	// project, soft-deleted tasks included: the caller skips refs that
+	// ImportedRefs reports, or the insert fails with a unique violation.
+	ImportSource string
+	ImportRef    string
+}
+
+// importSources are the valid InsertInput.ImportSource values (the CHECK of
+// migration 0030).
+var importSources = map[string]bool{"jira": true, "linear": true, "trello": true}
+
+// checkImport refuses import fields on a non-import insert and half an
+// import pair; these are programming errors, not client input.
+func checkImport(in InsertInput) error {
+	if !in.Imported && (in.CreatedAt != nil || in.ResolvedAt != nil || in.ImportSource != "" || in.ImportRef != "") {
+		return errors.New("items: import fields on a non-import insert")
+	}
+	if (in.ImportSource == "") != (in.ImportRef == "") {
+		return errors.New("items: import_source and import_ref go together")
+	}
+	if in.ImportSource != "" && !importSources[in.ImportSource] {
+		return fmt.Errorf("items: unknown import source %q", in.ImportSource)
+	}
+	return nil
+}
+
+// pastOrNil is *t when it is not after now, else nil (now).
+func pastOrNil(t *time.Time, now time.Time) *time.Time {
+	if t == nil || t.After(now) {
+		return nil
+	}
+	v := *t
+	return &v
+}
+
+// ImportedRefs reports which of refs were already imported into the project
+// from source, as ref -> soft-deleted (G51: a deleted import counts as a
+// duplicate too, "sudah pernah diimpor (dihapus)"). Refs not in the map are
+// new. One query on work_items_import_ref_uq.
+func ImportedRefs(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, source string, refs []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(refs) == 0 {
+		return out, nil
+	}
+	rows, err := q.ImportedRefs(ctx, dbq.ImportedRefsParams{ProjectID: projectID, ImportSource: source, Refs: refs})
+	if err != nil {
+		return nil, fmt.Errorf("items: imported refs: %w", err)
+	}
+	for _, r := range rows {
+		out[r.ImportRef] = r.Deleted
+	}
+	return out, nil
 }
 
 // Insert creates an item. The caller's tx must have started with
 // projects.RequireWrite (the project row lock serialises number allocation and
 // sort keys). It allocates the number, applies defaults, records the initial
-// status in item_status_history (source create, or import), records the
+// status in item_status_history (source create, or import; an import with
+// original dates may write two rows, recordInitialStatus), records the
 // scope (source create) when the item is created in a cycle, adds the
 // creator and assignees as followers, logs activity and emits item.created, or
 // intake.created for an Intake request. Input values are assumed validated by
 // the caller, except that the requester email is normalized and a default
 // status, priority, type and sort key are filled in.
 func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
+	if err := checkImport(in); err != nil {
+		return DTO{}, err
+	}
+	now := time.Now()
+	createdAt, resolvedAt := pastOrNil(in.CreatedAt, now), pastOrNil(in.ResolvedAt, now)
+	if createdAt != nil && resolvedAt != nil && resolvedAt.Before(*createdAt) {
+		resolvedAt = createdAt
+	}
 	q := dbq.New(tx)
 	email, err := NormalizeRequesterEmail(in.RequesterEmail)
 	if err != nil {
@@ -142,7 +214,8 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 		DueDate: dateOf(in.DueDate), CreatedBy: in.CreatedBy, RequesterName: name, RequesterEmail: emailPtr,
 		CreateMutationID: createMutationID, IntakeState: intakeState,
 		StartDate: dateOf(in.StartDate), EstimatePoints: in.EstimatePoints, ParentID: in.ParentID,
-		CycleID: in.CycleID,
+		CycleID: in.CycleID, ImportSource: strOrNil(in.ImportSource), ImportRef: strOrNil(in.ImportRef),
+		CreatedAt: tsOf(createdAt),
 	}); err != nil {
 		return DTO{}, fmt.Errorf("items: insert: %w", err)
 	}
@@ -150,9 +223,9 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 	if in.Imported {
 		source = SourceImport
 	}
-	if err := RecordStatus(ctx, tx, StatusChange{
-		ProjectID: in.ProjectID, ItemID: id, To: *statusID, ActorUserID: &in.CreatedBy, Source: source,
-	}); err != nil {
+	if err := recordInitialStatus(ctx, tx, q, StatusChange{
+		ProjectID: in.ProjectID, ItemID: id, To: *statusID, ActorUserID: &in.CreatedBy, Source: source, At: createdAt,
+	}, resolvedAt); err != nil {
 		return DTO{}, err
 	}
 	if in.CycleID != nil {
@@ -214,6 +287,50 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 		return DTO{}, err
 	}
 	return item, nil
+}
+
+// recordInitialStatus writes the status history of a new item: one row at
+// c.At (nil: now()). An import with an original creation time (c.At set,
+// G46) whose target is done or cancelled gets two rows instead: the
+// project's first open status (unstarted, else backlog) at c.At, then the
+// target at resolvedAt (nil: now()), so "Selesai" and "status at T" are
+// defined before the resolution. A project with neither open category keeps
+// the single row.
+func recordInitialStatus(ctx context.Context, tx pgx.Tx, q *dbq.Queries, c StatusChange, resolvedAt *time.Time) error {
+	if c.At == nil {
+		return RecordStatus(ctx, tx, c)
+	}
+	target, err := q.GetStatus(ctx, c.To)
+	if err != nil {
+		return fmt.Errorf("items: initial status: %w", err)
+	}
+	if !projects.IsClosedCategory(target.Category) {
+		return RecordStatus(ctx, tx, c)
+	}
+	open, err := projects.StatusByCategory(ctx, q, c.ProjectID, "unstarted")
+	if errors.Is(err, pgx.ErrNoRows) {
+		open, err = projects.StatusByCategory(ctx, q, c.ProjectID, "backlog")
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RecordStatus(ctx, tx, c)
+	}
+	if err != nil {
+		return fmt.Errorf("items: first open status: %w", err)
+	}
+	first := c
+	first.To = open.ID
+	if err := RecordStatus(ctx, tx, first); err != nil {
+		return err
+	}
+	c.From, c.At = &open.ID, resolvedAt
+	return RecordStatus(ctx, tx, c)
+}
+
+func strOrNil(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 // intakeStatus is where a new intake request waits: the first backlog

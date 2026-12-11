@@ -63,12 +63,26 @@ SELECT COALESCE(max(sort_key), '')::text AS sort_key FROM work_items WHERE proje
 -- start_date, estimate_points, parent_id and cycle_id were validated by the
 -- caller under the project lock (parent: same project, active, not a
 -- sub-task; cycle: of the same project, and none for an intake request).
+-- import_source/import_ref are both NULL or both set (importers only, G51);
+-- created_at is the original creation time of an imported task (G46), else
+-- now(); updated_at is always the insert time.
 INSERT INTO work_items (id, project_id, number, type, title, description, description_text, status_id,
                         priority, sort_key, due_date, created_by, requester_name, requester_email,
-                        create_mutation_id, intake_state, start_date, estimate_points, parent_id, cycle_id)
+                        create_mutation_id, intake_state, start_date, estimate_points, parent_id, cycle_id,
+                        import_source, import_ref, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, sqlc.narg(create_mutation_id),
         sqlc.narg(intake_state), sqlc.narg(start_date), sqlc.narg(estimate_points), sqlc.narg(parent_id),
-        sqlc.narg(cycle_id));
+        sqlc.narg(cycle_id), sqlc.narg(import_source), sqlc.narg(import_ref),
+        COALESCE(sqlc.narg(created_at)::timestamptz, now()));
+
+-- name: ImportedRefs :many
+-- Which of refs were already imported into the project from source,
+-- soft-deleted tasks included (G51: a deleted import is not recreated).
+-- Served by work_items_import_ref_uq.
+SELECT import_ref::text AS import_ref, (deleted_at IS NOT NULL)::boolean AS deleted
+FROM work_items
+WHERE project_id = sqlc.arg(project_id) AND import_source = sqlc.arg(import_source)::text
+  AND import_ref = ANY(sqlc.arg(refs)::text[]);
 
 -- name: GetItemByCreateMutationID :one
 -- Deleted rows included: the caller answers 404 for them. Needs the project lock.
