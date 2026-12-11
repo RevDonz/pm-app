@@ -1,0 +1,536 @@
+"use client";
+
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import {
+  createContext,
+  Suspense,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { createPortal } from "react-dom";
+import { useMoveItem } from "@/components/board/useMoveItem";
+import { useItemPatch, type FieldName } from "@/components/item/useItemPatch";
+import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
+import { Button } from "@/components/ui/Button";
+import { Dialog } from "@/components/ui/Dialog";
+import { ApiError, apiFetch, newMutationId } from "@/lib/api";
+import { deleteItem } from "@/lib/deleteItem";
+import { searchString } from "@/lib/filter";
+import { INITIAL_PALETTE, paletteReducer, type LevelId, type PaletteAction, type PaletteState } from "@/lib/palette";
+import { useProjects } from "@/lib/queries";
+import { pushRecent, recentKeys, resolveRecent, type RecentEntry } from "@/lib/recentItems";
+import { fetchLookup, lookupQueryKey, type LookupResult, type ProjectRef } from "@/lib/search";
+import { removeItem } from "@/lib/sync/ProjectSync";
+import { useProject } from "@/lib/sync/useProject";
+import type { Item, Priority, Project, SavedView, ThemePref } from "@/lib/types";
+import { useUpdateMe } from "@/lib/useUpdateMe";
+import { useUser } from "@/lib/user-context";
+import { buildCommands, commandHref, levelOptions, type CommandId, type CommandSpec, type LevelOption } from "./commands";
+import { CommandPalette } from "./CommandPalette";
+
+export interface PaletteApi {
+  /** Opens the palette; focus comes back to the element focused now when it closes. */
+  open(): void;
+  /**
+   * The "?" overlay (Task 37) registers how to open itself; until then the
+   * palette has no "Pintasan keyboard" command. Returns the unregister function.
+   */
+  registerShortcutsHelp(open: () => void): () => void;
+}
+
+const PaletteContext = createContext<PaletteApi | null>(null);
+
+export function usePalette(): PaletteApi {
+  const api = useContext(PaletteContext);
+  if (!api) throw new Error("usePalette outside PaletteProvider");
+  return api;
+}
+
+/** Ctrl+K, or ⌘K on a Mac. e.code too: on a non-Latin layout e.key is another letter. */
+function isPaletteKey(e: KeyboardEvent): boolean {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return false;
+  return e.key.toLowerCase() === "k" || e.code === "KeyK";
+}
+
+/**
+ * Owns the palette: its state, Ctrl+K / ⌘K from anywhere (editors included:
+ * a capture listener on window runs before TipTap's own Mod-k link shortcut),
+ * and the host that runs its commands.
+ */
+export function PaletteProvider({ children }: { children: ReactNode }) {
+  const [state, dispatch] = useReducer(paletteReducer, INITIAL_PALETTE);
+  const opener = useRef<Element | null>(null);
+  const isOpen = useRef(false);
+  useEffect(() => {
+    isOpen.current = state.open;
+  }, [state.open]);
+  const [help, setHelp] = useState<{ open: () => void } | null>(null);
+
+  const api = useMemo<PaletteApi>(
+    () => ({
+      open() {
+        if (isOpen.current) return;
+        isOpen.current = true;
+        opener.current = document.activeElement;
+        dispatch({ type: "open" });
+      },
+      registerShortcutsHelp(open) {
+        const entry = { open };
+        setHelp(entry);
+        return () => setHelp((cur) => (cur === entry ? null : cur));
+      },
+    }),
+    [],
+  );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!isPaletteKey(e) || e.repeat) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (isOpen.current) dispatch({ type: "close" });
+      else api.open();
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [api]);
+
+  return (
+    <PaletteContext.Provider value={api}>
+      {children}
+      {/* useSearchParams needs a Suspense boundary; the app itself stays outside it. */}
+      <Suspense fallback={null}>
+        <PaletteRoot state={state} dispatch={dispatch} opener={opener} help={help?.open ?? null} />
+      </Suspense>
+    </PaletteContext.Provider>
+  );
+}
+
+interface RootProps {
+  state: PaletteState;
+  dispatch: (a: PaletteAction) => void;
+  opener: RefObject<Element | null>;
+  help: (() => void) | null;
+}
+
+/** The project of a /p/KEY… route and whether it is the Task page itself. */
+function routeProject(pathname: string): { key: string; taskPage: boolean } | null {
+  const m = /^\/p\/([^/]+)(\/.*)?$/.exec(pathname);
+  if (!m) return null;
+  try {
+    return { key: decodeURIComponent(m[1]).toUpperCase(), taskPage: !m[2] || m[2] === "/" };
+  } catch {
+    return null;
+  }
+}
+
+function PaletteRoot(props: RootProps) {
+  const pathname = usePathname();
+  const search = useSearchParams();
+  const projects = useProjects();
+  const route = routeProject(pathname);
+  const project = route ? (projects.data?.find((p) => p.key === route.key) ?? null) : null;
+  if (project && route) {
+    return <ProjectScope key={project.id} {...props} project={project} taskPage={route.taskPage} itemKey={route.taskPage ? search.get("item") : null} />;
+  }
+  return <PaletteView {...props} scope={null} />;
+}
+
+const QUICK_ADD = 'input[placeholder="+ Tambah task…"]';
+
+/** Waits (polling) until `find` answers, then calls `then`; gives up after `ms`. */
+function whenFound<T>(find: () => T | null | undefined, then: (v: T) => void, ms = 5_000) {
+  const start = Date.now();
+  const tick = () => {
+    const v = find();
+    if (v) return then(v);
+    if (Date.now() - start < ms) setTimeout(tick, 50);
+  };
+  tick();
+}
+
+/**
+ * Focus for a dialog opened by a palette command (a workflow dialog has no
+ * trigger to give focus back to): once every dialog other than the task panel
+ * and the palette is gone, and focus was left on the page body, the panel
+ * heading gets it. Gives up when no dialog shows within 1.5 s.
+ */
+function focusPanelAfterDialogs() {
+  const others = () =>
+    [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')].some((d) => !d.querySelector("[data-panel-heading]") && !d.hasAttribute("data-palette"));
+  let seen = others();
+  const obs = new MutationObserver(() => {
+    const open = others();
+    if (open) seen = true;
+    else if (seen) {
+      obs.disconnect();
+      // Radix moves focus on the next tick after the dialog unmounts.
+      setTimeout(() => {
+        const a = document.activeElement;
+        if (!a || a === document.body) document.querySelector<HTMLElement>("[data-panel-heading]")?.focus();
+      }, 0);
+    }
+  });
+  obs.observe(document.body, { childList: true, subtree: true });
+  setTimeout(() => {
+    if (!seen) obs.disconnect();
+  }, 1_500);
+}
+
+/** What a project route adds to the palette. */
+interface Scope {
+  project: Project;
+  taskPage: boolean;
+  localItems: Iterable<Item>;
+  statusName: (item: Item) => string | null;
+  views: SavedView[];
+  /** Commands of the open task (empty without one), ahead of the general ones. */
+  commands: (shortcutsHelp: boolean) => CommandSpec[];
+  levelOptions: (level: LevelId) => LevelOption[];
+  onTaskCommand: (id: CommandId) => void;
+  onTaskOption: (level: LevelId, id: string) => void;
+}
+
+const TASK_COMMANDS: ReadonlySet<CommandId> = new Set(["status", "assign", "assign-me", "priority", "labels", "cycle", "copy-link", "archive", "delete"]);
+/** The panel save hook has no "cycle" field name yet; errors are only shown by this host. */
+const CYCLE_FIELD = "cycle" as string as FieldName;
+const ARCHIVE_TIMEOUT_MS = 15_000;
+const NOTICE_MS = 5_000;
+
+/** Short feedback of a palette command. Rendered inside the open task panel when there is one (the rest of the page is hidden from screen readers then). */
+function Notice({ text, onDone }: { text: string; onDone: () => void }) {
+  useEffect(() => {
+    const t = setTimeout(onDone, NOTICE_MS);
+    return () => clearTimeout(t);
+  }, [text, onDone]);
+  const panel = document.querySelector("[data-panel-heading]")?.closest('[role="dialog"]') ?? document.body;
+  return createPortal(
+    <p
+      role="status"
+      data-palette-notice
+      className="fixed bottom-[calc(1rem+var(--sysbar-h,0px))] left-1/2 z-[70] max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-card border border-toast-border bg-toast px-4 py-2 text-sm font-semibold text-white shadow-card"
+    >
+      {text}
+    </p>,
+    panel,
+  );
+}
+
+/** The palette on a project route: local search, views and the open task's commands, run with the board's own hooks. */
+function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; itemKey: string | null }) {
+  const { project, itemKey, state: palette } = props;
+  const me = useUser();
+  const st = useProject(project.id);
+  const { sync } = st;
+  const workflow = useWorkflowDialogs(sync, st.statuses);
+  const mover = useMoveItem(project, sync, workflow.interceptor);
+  const item = useMemo(() => {
+    if (!itemKey) return null;
+    for (const it of st.items.values()) if (it.key === itemKey) return it;
+    return null;
+  }, [st.items, itemKey]);
+  const patch = useItemPatch(sync, item?.id ?? "");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<{ item: Item; busy: boolean; error: string | null } | null>(null);
+  const pathname = usePathname();
+
+  // "Terakhir dibuka": every task whose panel opens, wherever it was opened from.
+  const openKey = item?.key;
+  useEffect(() => {
+    if (openKey) pushRecent(me.id, openKey);
+  }, [openKey, me.id]);
+
+  // Personal views are behind REST; fetched while the palette is open (shared ones are in the store).
+  const personal = useQuery({
+    queryKey: ["palette-views", project.id],
+    queryFn: async () => (await apiFetch<{ views: SavedView[] }>(`/api/projects/${encodeURIComponent(project.id)}/views`)).views,
+    enabled: palette.open && st.fase2,
+    staleTime: 0,
+    retry: false,
+  });
+  const views = useMemo(() => [...st.views.values(), ...(personal.data ?? [])].sort((a, b) => a.name.localeCompare(b.name, "id")), [st.views, personal.data]);
+
+  const closePanel = useCallback(() => {
+    const q = new URLSearchParams(window.location.search);
+    q.delete("item");
+    const qs = searchString(q);
+    window.history.replaceState(null, "", qs ? `${pathname}?${qs}` : pathname);
+  }, [pathname]);
+
+  const toggleIn = (key: "assignee_ids" | "label_ids", id: string): string[] => {
+    const cur = (item && sync.getState().items.get(item.id)?.[key]) ?? [];
+    return cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
+  };
+
+  const onTaskOption = (level: LevelId, id: string) => {
+    if (!item) return;
+    switch (level) {
+      case "status":
+        if (item.status_id !== id) {
+          focusPanelAfterDialogs();
+          void mover.move(item.id, id, null);
+        }
+        return;
+      case "assign": {
+        const next = toggleIn("assignee_ids", id);
+        void patch.save("assignees", { assignee_ids: next }, { assignee_ids: next });
+        return;
+      }
+      case "labels": {
+        const next = toggleIn("label_ids", id);
+        void patch.save("labels", { label_ids: next }, { label_ids: next });
+        return;
+      }
+      case "priority":
+        void patch.save("priority", { priority: id }, { priority: id as Priority });
+        return;
+      case "cycle": {
+        const cycle = id === "none" ? null : id;
+        void patch.save(CYCLE_FIELD, { cycle_id: cycle }, { cycle_id: cycle });
+        return;
+      }
+    }
+  };
+
+  const archive = async (it: Item) => {
+    if (sync.getState().resyncing) return setNotice("Papan sedang disinkronkan, coba lagi");
+    const cmid = newMutationId();
+    sync.applyOptimistic(cmid, removeItem(it.id));
+    closePanel();
+    try {
+      const r = await apiFetch<{ id: string; version: number }>(`/api/items/${encodeURIComponent(it.id)}/archive`, {
+        method: "POST",
+        mutationId: cmid,
+        timeoutMs: ARCHIVE_TIMEOUT_MS,
+      });
+      sync.confirm(cmid, { removed: r });
+      setNotice(`${it.key} diarsipkan.`);
+    } catch (err) {
+      sync.rollback(cmid);
+      setNotice(err instanceof ApiError && err.status !== 0 ? err.message : "Gagal mengarsipkan task");
+    }
+  };
+
+  const onTaskCommand = (id: CommandId) => {
+    if (!item) return;
+    switch (id) {
+      case "assign-me":
+        if (item.assignee_ids.includes(me.id)) setNotice(`${item.key} sudah ditugaskan ke Anda.`);
+        else {
+          const next = [...item.assignee_ids, me.id];
+          void patch.save("assignees", { assignee_ids: next }, { assignee_ids: next });
+        }
+        return;
+      case "copy-link": {
+        const url = `${window.location.origin}/p/${encodeURIComponent(project.key)}?item=${encodeURIComponent(item.key)}`;
+        if (!navigator.clipboard) return setNotice("Gagal menyalin tautan.");
+        navigator.clipboard.writeText(url).then(
+          () => setNotice("Tautan task disalin."),
+          () => setNotice("Gagal menyalin tautan."),
+        );
+        return;
+      }
+      case "archive":
+        void archive(item);
+        return;
+      case "delete":
+        setDeleting({ item, busy: false, error: null });
+        return;
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleting || deleting.busy) return;
+    setDeleting({ ...deleting, busy: true, error: null });
+    const res = await deleteItem(sync, deleting.item.id);
+    if (res.ok) {
+      setDeleting(null);
+      closePanel();
+    } else setDeleting((cur) => cur && { ...cur, busy: false, error: res.message });
+  };
+
+  const fieldError = Object.values(patch.errors)[0] ?? null;
+  const shown = notice ?? mover.error ?? fieldError;
+  const clearNotice = useCallback(() => {
+    setNotice(null);
+    mover.clearError();
+    patch.clearError("assignees");
+    patch.clearError("labels");
+    patch.clearError("priority");
+    patch.clearError(CYCLE_FIELD);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the hooks' clear functions are stable
+  }, []);
+
+  const statuses = st.statuses;
+  const scope: Scope = {
+    project,
+    taskPage: props.taskPage,
+    localItems: st.items.values(),
+    statusName: (it) => (it.project_id === project.id ? (statuses.find((s) => s.id === it.status_id)?.name ?? null) : null),
+    views,
+    commands: (shortcutsHelp) =>
+      buildCommands({ projectKey: project.key, fase2: st.fase2, task: item ? { item, statuses, items: st.items.values() } : null, shortcutsHelp }),
+    levelOptions: (level) =>
+      levelOptions(level, { item, statuses, members: st.members, labels: st.labels, cycles: st.cycles.values(), meId: me.id, theme: me.theme }),
+    onTaskCommand,
+    onTaskOption,
+  };
+
+  return (
+    <>
+      <PaletteView {...props} scope={scope} />
+      {workflow.dialogs}
+      <Dialog
+        open={deleting !== null}
+        onOpenChange={(open) => !open && !deleting?.busy && setDeleting(null)}
+        title={deleting ? `Hapus ${deleting.item.key}?` : "Hapus task?"}
+        description="Task akan hilang dari papan untuk semua orang."
+        onCloseAutoFocus={(e) => {
+          // Cancelled: back to the panel. Deleted: the panel closed and gave focus back itself.
+          e.preventDefault();
+          document.querySelector<HTMLElement>("[data-panel-heading]")?.focus();
+        }}
+      >
+        {deleting?.error && (
+          <p role="alert" className="mt-3 rounded-control bg-danger-bg px-3 py-2 text-sm font-semibold text-danger">
+            {deleting.error}
+          </p>
+        )}
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
+          <Button variant="secondary" disabled={deleting?.busy} onClick={() => setDeleting(null)}>
+            Batal
+          </Button>
+          <Button variant="danger" loading={deleting?.busy} onClick={() => void confirmDelete()}>
+            Hapus
+          </Button>
+        </div>
+      </Dialog>
+      {shown && <Notice text={shown} onDone={clearNotice} />}
+    </>
+  );
+}
+
+/** The palette itself with what every route offers: projects, recent tasks, navigation, theme. */
+function PaletteView({ state, dispatch, opener, help, scope }: RootProps & { scope: Scope | null }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const me = useUser();
+  const qc = useQueryClient();
+  const projects = useProjects();
+  const updateMe = useUpdateMe();
+
+  // "Terakhir dibuka": resolved again on every opening (a key that answers 404 is dropped).
+  const [recent, setRecent] = useState<{ session: number; entries: RecentEntry[] } | null>(null);
+  useEffect(() => {
+    if (!state.open) return;
+    const session = state.session;
+    let live = true;
+    // staleTime 0: asked again on every opening, so access lost since the last one shows at once.
+    const lookup = (k: string) =>
+      qc.fetchQuery<LookupResult>({ queryKey: lookupQueryKey(k), queryFn: ({ signal }) => fetchLookup(k, signal), staleTime: 0, retry: false });
+    void resolveRecent(recentKeys(me.id), lookup).then((entries) => {
+      if (live) setRecent({ session, entries });
+    });
+    return () => {
+      live = false;
+    };
+  }, [state.open, state.session, me.id, qc]);
+
+  const projectPath = scope ? `/p/${encodeURIComponent(scope.project.key)}` : null;
+
+  const onOpenTask = (it: Item, project: ProjectRef) => {
+    pushRecent(me.id, it.key);
+    const path = `/p/${encodeURIComponent(project.key)}`;
+    if (pathname === path) {
+      // Like a card click: keep the filter in the URL, no server round trip.
+      const q = new URLSearchParams(window.location.search);
+      q.set("item", it.key);
+      window.history.pushState(null, "", `${path}?${searchString(q)}`);
+    } else router.push(`${path}?item=${encodeURIComponent(it.key)}`);
+  };
+
+  const newTask = () => {
+    const focusQuickAdd = () => {
+      // The board's own N handler picks the right column; then make sure a quick add has focus.
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "n", bubbles: true, cancelable: true }));
+      if (!(document.activeElement instanceof HTMLInputElement)) {
+        const input = [...document.querySelectorAll<HTMLInputElement>(QUICK_ADD)].find((el) => !el.disabled && el.offsetParent !== null);
+        input?.focus();
+      }
+    };
+    if (!projectPath) return;
+    const panel = document.querySelector("[data-panel-heading]")?.closest('[role="dialog"]');
+    if (pathname !== projectPath) {
+      router.push(projectPath);
+      whenFound(() => document.querySelector(QUICK_ADD), () => setTimeout(focusQuickAdd, 0));
+    } else if (panel) {
+      // Close the panel through its own button: unsaved text still asks first (then nothing more happens).
+      panel.querySelector<HTMLButtonElement>('button[aria-label="Tutup"]')?.click();
+      whenFound(
+        () => !document.querySelector("[data-panel-heading]") && !document.querySelector('[role="dialog"], [role="alertdialog"]'),
+        () => setTimeout(focusQuickAdd, 0),
+        3_000,
+      );
+    } else focusQuickAdd();
+  };
+
+  const onCommand = (id: CommandId) => {
+    if (scope && TASK_COMMANDS.has(id)) return scope.onTaskCommand(id);
+    switch (id) {
+      case "new-task":
+        return newTask();
+      case "shortcuts":
+        return help?.();
+      case "go-board":
+      case "go-list":
+        if (projectPath && pathname === projectPath) {
+          // Same page: switch the view in place and keep the filter (like the view toggle).
+          const q = new URLSearchParams(window.location.search);
+          q.set("view", id === "go-board" ? "board" : "list");
+          window.history.replaceState(null, "", `${projectPath}?${searchString(q)}`);
+          return;
+        }
+    }
+    const href = commandHref(id, scope?.project.key ?? "");
+    if (href) router.push(href);
+  };
+
+  const onOption = (level: LevelId, id: string) => {
+    if (level === "theme") updateMe.mutate({ theme: id as ThemePref });
+    else scope?.onTaskOption(level, id);
+  };
+
+  const commands = scope ? scope.commands(help !== null) : buildCommands({ projectKey: null, fase2: false, task: null, shortcutsHelp: help !== null });
+  const meTheme = me.theme;
+
+  return (
+    <CommandPalette
+      state={state}
+      dispatch={dispatch}
+      opener={opener}
+      localItems={scope?.localItems ?? []}
+      currentProject={scope ? { id: scope.project.id, key: scope.project.key, name: scope.project.name, emoji: scope.project.emoji } : null}
+      statusName={scope?.statusName ?? (() => null)}
+      projects={projects.data ?? []}
+      views={scope?.views ?? []}
+      commands={commands}
+      levelOptions={(level) =>
+        scope ? scope.levelOptions(level) : levelOptions(level, { item: null, statuses: [], members: [], labels: [], cycles: [], meId: me.id, theme: meTheme })
+      }
+      recent={recent && recent.session === state.session ? recent.entries : null}
+      onOpenTask={onOpenTask}
+      onOpenProject={(p) => router.push(`/p/${encodeURIComponent(p.key)}`)}
+      onOpenView={(v) => projectPath && router.push(`${projectPath}?sv=${encodeURIComponent(v.id)}`)}
+      onCommand={onCommand}
+      onOption={onOption}
+    />
+  );
+}

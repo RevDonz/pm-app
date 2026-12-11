@@ -1,18 +1,28 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { Menu } from "lucide-react";
+import { Menu, Search } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { startSocket, useSocketStatus } from "@/lib/sync/socket";
 import { toastQueue } from "@/lib/toasts";
 import { useUser } from "@/lib/user-context";
+import { PaletteProvider, usePalette } from "@/components/palette/PaletteProvider";
 import { Dialog } from "@/components/ui/Dialog";
 import { TooltipProvider } from "@/components/ui/Tooltip";
 import { Sidebar } from "./Sidebar";
 import { SystemBar } from "./SystemBar";
 import { Toasts } from "./Toasts";
 
+// Task 36: the Ctrl+K palette wraps the whole signed-in app.
 export function AppShell({ children }: { children: ReactNode }) {
+  return (
+    <PaletteProvider>
+      <Shell>{children}</Shell>
+    </PaletteProvider>
+  );
+}
+
+function Shell({ children }: { children: ReactNode }) {
   const [drawer, setDrawer] = useState(false);
   const queryClient = useQueryClient();
   const user = useUser();
@@ -54,6 +64,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <Menu aria-hidden className="size-5" />
             </button>
             <span className="text-lg font-bold">pm-app</span>
+            <PaletteButton />
           </header>
           {/*
             The system bar is outside the page flow. Desktop: its 24 px strip lives in main's md:p-6 top
@@ -69,5 +80,20 @@ export function AppShell({ children }: { children: ReactNode }) {
         </Dialog>
       </div>
     </TooltipProvider>
+  );
+}
+
+/** Task 36: on phones the palette opens from a 44 px search button in the top bar (desktop: the sidebar button). */
+function PaletteButton() {
+  const palette = usePalette();
+  return (
+    <button
+      type="button"
+      aria-label="Cari atau jalankan perintah"
+      onClick={() => palette.open()}
+      className="ml-auto inline-flex size-11 items-center justify-center rounded-control hover:bg-bg"
+    >
+      <Search aria-hidden className="size-5" />
+    </button>
   );
 }

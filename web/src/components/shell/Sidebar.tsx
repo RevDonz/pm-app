@@ -1,12 +1,13 @@
 "use client";
 
-import { Inbox, Plus, Settings, Shield, X } from "lucide-react";
+import { Inbox, Plus, Search, Settings, Shield, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState, type ComponentType, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 import { useProjects } from "@/lib/queries";
 import { useNotifications } from "@/lib/sync/notifications";
 import { useUser } from "@/lib/user-context";
+import { usePalette } from "@/components/palette/PaletteProvider";
 import { cn } from "@/components/ui/cn";
 import { NewProjectDialog } from "./NewProjectDialog";
 import { ThemeToggle } from "./ThemeToggle";
@@ -73,6 +74,8 @@ export function Sidebar({ onNavigate, onClose }: { onNavigate?: () => void; onCl
           </button>
         )}
       </div>
+
+      <PaletteButton />
 
       {/*
         relative: the scroller is the containing block of the sr-only spans inside it ("(privat)", "belum dibaca").
@@ -165,3 +168,25 @@ export function Sidebar({ onNavigate, onClose }: { onNavigate?: () => void; onCl
   );
 }
 
+const noSubscribe = () => () => {};
+const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
+/** Task 36: the desktop entry to the Ctrl+K palette, at the top of the sidebar (phones use the top bar button). */
+function PaletteButton() {
+  const palette = usePalette();
+  const mac = useSyncExternalStore(noSubscribe, isMac, () => false);
+  return (
+    <div className="px-2 pb-1 max-md:hidden">
+      <button
+        type="button"
+        aria-label="Cari atau jalankan perintah"
+        onClick={() => palette.open()}
+        className="flex min-h-9 w-full items-center gap-2 rounded-control border border-border bg-bg px-3 text-base text-muted transition-colors duration-150 ease-out hover:border-border-strong hover:text-text"
+      >
+        <Search aria-hidden className="size-4 shrink-0" />
+        <span className="min-w-0 flex-1 truncate text-left">Cari…</span>
+        <kbd className="rounded-[4px] border border-border bg-surface px-1.5 font-sans text-[11px] font-semibold leading-5">{mac ? "⌘ K" : "Ctrl K"}</kbd>
+      </button>
+    </div>
+  );
+}

@@ -7,6 +7,14 @@ import { compareInstant } from "./instant";
 import type { ProjectRef } from "./search";
 import type { Item, SearchResult, Segment } from "./types";
 
+/**
+ * How long typing must pause before the server is asked (ruling F26: at least
+ * 250 ms; the api allows 60 searches a minute per user). Local results show at once.
+ */
+export const SEARCH_DEBOUNCE_MS = 250;
+/** "Mencari…" shows, and the live region speaks, once a state has lasted this long. */
+export const LIVE_DELAY_MS = 150;
+
 /** Nested lists a command can open inside the palette. */
 export type LevelId = "status" | "assign" | "priority" | "labels" | "cycle" | "theme" | "archive";
 
