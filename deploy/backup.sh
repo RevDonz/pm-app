@@ -41,8 +41,10 @@ trap 'rm -f "$DUMP.part" "$UPLOADS.part"' EXIT
 chmod 600 "$DUMP.part"
 mv "$DUMP.part" "$DUMP"
 
-docker run --rm --user "$(id -u):$(id -g)" -v "${PROJECT}_uploads:/data:ro" -v "$BACKUP_DIR:/backup" alpine:3 \
-  tar czf "/backup/uploads-$DATE.tgz.part" -C /data .
+# Run as the api's uid (65532, see api/Dockerfile) so blobs may stay 0600/0700, and stream the
+# tarball to stdout: the host user (not 65532) writes the .part file inside the 700 backup dir.
+docker run --rm --user 65532:65532 -v "${PROJECT}_uploads:/data:ro" alpine:3 \
+  tar czf - -C /data . > "$UPLOADS.part"
 chmod 600 "$UPLOADS.part"
 mv "$UPLOADS.part" "$UPLOADS"
 

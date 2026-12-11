@@ -182,7 +182,7 @@ Update ini menjalankan migrasi `0007`–`0011` (otomatis saat api start). Ikuti 
    ```
 5. **Update: api dulu, baru web** (seperti [Update (restart bergulir)](#update-restart-bergulir)):
    ```bash
-   git pull
+   git fetch && git checkout <tag-atau-commit-Fase-1.1>   # server memakai worktree detached: sebut commit/tag-nya, jangan `git pull`
    $DC up -d --build --no-deps api   # migrasi 0007–0011 jalan di sini
    $DC logs --tail=50 api            # tidak boleh ada error migrasi / restart berulang
    $DC up -d --build --no-deps web
@@ -218,15 +218,57 @@ git checkout "$(cat ../pm-app-pra-1.1.commit)"   # commit dari langkah 2
 $DC build api web                                # image Fase 1
 ```
 
-Lalu pulihkan database dan uploads persis seperti bagian [Restore](#restore) (mulai dari `dropdb`), **termasuk `admin after-restore`**, dengan file dari langkah 3: `backups/pra-fase-1-1/pm-<tanggal>.dump` dan, di perintah `tar`, `/backup/pra-fase-1-1/uploads-<tanggal>.tgz`. Perintah terakhirnya (`$DC up -d`) menyalakan image Fase 1. Jalankan `deploy/smoke.sh`, lalu minta tim memuat ulang semua tab. Untuk maju lagi ke Fase 1.1 nanti, ulangi checklist dari langkah 1 (`git checkout` ke branch utama lalu `git pull`).
+Lalu pulihkan database dan uploads persis seperti bagian [Restore](#restore) (mulai dari `dropdb`), **termasuk `admin after-restore`**, dengan file dari langkah 3: `backups/pra-fase-1-1/pm-<tanggal>.dump` dan, di perintah `tar`, `/backup/pra-fase-1-1/uploads-<tanggal>.tgz`. Perintah terakhirnya (`$DC up -d`) menyalakan image Fase 1. Jalankan `deploy/smoke.sh`, lalu minta tim memuat ulang semua tab. Untuk maju lagi ke Fase 1.1 nanti, ulangi checklist dari langkah 1 (`git fetch && git checkout <tag-atau-commit>`).
 
 Image api yang dibangun dari rilis Fase 1.1 dan sesudahnya (bukan image Fase 1) boleh berjalan terhadap database yang sudah dimigrasi oleh versi yang lebih baru: api mencatat peringatan (`database schema is newer than this binary's migrations`) dan melewati migrasi, selama migrasi yang lebih baru itu hanya aditif. Ini untuk update berikutnya, bukan untuk kembali ke Fase 1.
+
+## Update ke Fase 2
+
+Update ini menjalankan migrasi `0012`–`0022` (otomatis saat api start; database Fase 1.1 berada di `0011`, jadi semuanya jalan berurutan). Ikuti checklist yang sama dengan [Update ke Fase 1.1](#update-ke-fase-11), **berurutan**, di folder repo, di luar jam sibuk.
+
+1. **Pakai `$DC` yang benar** untuk varian server ini, untuk **semua** perintah (di belakang reverse proxy: **kedua** file compose).
+2. **Catat commit yang sedang berjalan** (untuk rollback): `git rev-parse HEAD > ../pm-app-pra-2.commit`
+3. **Backup** ke folder tersendiri: `BACKUP_DIR=backups/pra-fase-2 deploy/backup.sh`. Harus berakhir dengan `backup ok: ...` (database **dan** volume `uploads`). Tanpa backup ini tidak ada jalan kembali ke Fase 1.
+4. **Update: api dulu, baru web:**
+   ```bash
+   git fetch && git checkout <tag-atau-commit-Fase-2>
+   $DC up -d --build --no-deps api   # migrasi 0012–0022 jalan di sini
+   $DC logs --tail=50 api            # tidak boleh ada error migrasi / restart berulang
+   $DC up -d --build --no-deps web
+   deploy/smoke.sh https://pm.example.co.id
+   ```
+   `smoke.sh` kini juga memeriksa `GET /api/search` dan `GET /api/attachments/<id>` tanpa sesi harus `401`. Bila api gagal start karena migrasi: **jangan perbaiki database dengan tangan**; lakukan rollback di bawah.
+5. **Umumkan ke tim: muat ulang semua tab pm-app yang masih terbuka.** Tab lama menampilkan "Versi baru pm-app sudah tersedia…"; muat ulang supaya memakai aplikasi Fase 2.
+6. **Kirim satu email uji** (bila `SMTP_HOST` diisi) seperti di langkah 7 Fase 1.1, dan cek `email_outbox`.
+
+Memori api: compose kini memberi api `mem_limit: 1g` dan `GOMEMLIMIT=768MiB` (`compose.prod.yml`, berlaku juga untuk varian reverse proxy karena file itu hanya menimpa `TRUSTED_PROXIES`). Pratinjau lampiran gambar mendekode gambar dengan anggaran 512 MiB; gambar di atas anggaran tidak dapat thumbnail, filenya tetap tersimpan. Bila server punya RAM kecil, sesuaikan keduanya bersama (`GOMEMLIMIT` < `mem_limit`).
+
+Lampiran disimpan di volume `uploads` (`/data/uploads` di container api) dan sudah termasuk dalam `deploy/backup.sh`.
+
+Pemeriksaan sebelum rilis (belum ada CI): jalankan `govulncheck ./...` di folder `api/` dan perbaiki temuan yang relevan sebelum membangun image.
+
+### Rollback dari Fase 2
+
+Urutan: **web dulu, baru api.**
+
+```bash
+git checkout <commit-Fase-1.1-atau-lebih-baru>   # commit yang dicatat di langkah 2
+$DC up -d --build --no-deps web
+$DC up -d --build --no-deps api
+```
+
+- **Api ke image Fase 1.1** hanya boleh bila image itu memuat Fase 1.1 Task 15 (`db.Migrate` mengizinkan database yang lebih baru: api mencatat `database schema is newer than this binary's migrations` dan melewati migrasi). Image 1.1 lebih lama dari Task 15 crashloop pada database `0022`.
+- **Api ke image Fase 1** tidak bisa dengan database yang sudah dimigrasi: wajib **restore backup pra-update** dan kembalikan kedua image, persis seperti [Rollback dari Fase 1.1 ke Fase 1](#rollback-dari-fase-11-ke-fase-1) (pakai `backups/pra-fase-2/` dan `../pm-app-pra-2.commit`; semua data sejak update hilang).
+- **Penurunan yang diterima selama api 1.1 berjalan di database `0022`:** task yang diarsipkan dan task intake muncul kembali di papan; tidak ada pencarian, lampiran, atau siklus; login dan notifikasi tetap normal (sampai trigger `0013`).
+- **Rekonsiliasi pada start Fase 2 berikutnya:** task terarsip yang berstatus kategori terbuka dikembalikan sebagai "Sistem", dan baris lampiran milik task yang sudah dihapus disapu.
 
 ## Backup harian
 
 `deploy/backup.sh` (umask 077; folder `backups/` mode 700, file 600, karena dump berisi hash password dan token) membuat `backups/pm-YYYY-MM-DD.dump` (pg_dump format custom) dan `backups/uploads-YYYY-MM-DD.tgz` (volume uploads), lalu menghapus file yang lebih tua dari 14 hari. Keluar dengan status non-nol bila ada langkah yang gagal. Env opsional: `COMPOSE_PROJECT` (default `pm-app`), `COMPOSE_FILE`, `ENV_FILE`, `BACKUP_DIR` (path relatif diubah jadi absolut), `RETENTION_DAYS`.
 
 `backup.sh` memakai `compose.prod.yml` saja (`COMPOSE_FILE` di sini berarti **satu** path), dan itu aman untuk kedua varian: skrip hanya menjalankan `exec` ke container `db` yang sudah berjalan (tidak membuat ulang container) dan membaca volume `pm-app_uploads`. Jangan mengisi `COMPOSE_FILE` dengan dua path berpemisah `:` untuk skrip ini.
+
+Tarball uploads dibuat dengan `docker run --user 65532:65532` (uid api; lihat `api/Dockerfile`) dan dialirkan ke stdout, sehingga blob lampiran boleh tetap mode 0600/0700 dan file hasilnya tetap dimiliki user backup dengan mode 600.
 
 Cron (`crontab -e` sebagai user yang boleh memakai docker), jam 02:30 setiap hari:
 
@@ -250,9 +292,13 @@ $DC exec -T db \
 $DC run --rm --no-deps api admin after-restore
 # Uploads
 docker run --rm -v pm-app_uploads:/data -v "$PWD/backups:/backup" alpine:3 \
-  sh -c 'rm -rf /data/* && tar xzf /backup/uploads-2026-12-10.tgz -C /data'
+  sh -c 'rm -rf /data/* && tar xzf /backup/uploads-2026-12-10.tgz -C /data && chown -R 65532:65532 /data'
 $DC up -d
 ```
+
+`chown` ke 65532 (uid api) wajib: tanpa itu api tidak bisa membaca/menulis lampiran hasil restore. Dump database dan `uploads-*.tgz` harus berasal dari **backup yang sama** (tanggal sama).
+
+**Restore backup Fase 1 / Fase 1.1 ke server yang menjalankan kode Fase 2:** dump lama tidak punya tabel Fase 2; saat api Fase 2 start, migrasi `0007`–`0022` yang belum ada dijalankan berurutan dan hasilnya sama dengan update biasa. Jadi urutan yang aman: restore, `admin after-restore`, lalu `up -d` seperti di atas. Uploads dari backup Fase 1 kosong (lampiran baru ada sejak Fase 2).
 
 Nama volume `pm-app_uploads` mengikuti nama project compose (`pm-app`).
 
