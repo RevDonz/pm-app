@@ -6,6 +6,7 @@ import {
   createItem,
   createMember,
   createProject,
+  live,
   moveViaApi,
   ORIGIN,
   snapshot,
@@ -51,7 +52,6 @@ async function seed(a: Page, project: TestProject, title: string, status = "To D
 
 const panel = (p: Page) => p.getByRole("dialog");
 const editorOf = (p: Page) => panel(p).getByRole("textbox", { name: "Deskripsi" });
-const live = (p: Page) => expect(p.getByText("Menyambung ulang…", { exact: true })).toHaveCount(0);
 
 /** Opens the panel by clicking the card, the way a person does. */
 async function openPanel(p: Page, project: TestProject, title: string) {

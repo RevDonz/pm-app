@@ -265,6 +265,41 @@ export async function dragWithAutoscroll(page: Page, card: Locator, target: Loca
   await page.mouse.up();
 }
 
+/**
+ * The signed-in app is live: its one socket is open (`data-socket` on the
+ * AppShell root, spec §5.1). Wait for this before acting on realtime updates.
+ */
+export async function live(page: Page): Promise<void> {
+  await expect(page.locator("[data-socket]")).toHaveAttribute("data-socket", "open");
+}
+
+/** The system bar (components/shell/SystemBar.tsx): empty and hidden while there is nothing to say. */
+export const sysbar = (page: Page): Locator => page.locator("[data-sysbar]");
+
+/**
+ * Before page.goto: routes the page's `/ws` upgrades through the test. While
+ * blocked, a new upgrade is refused (closed before it ever opens, as a proxy
+ * with no api behind it would); a socket that is already open is untouched.
+ * Used with killApi() so the browser cannot reach the restarted api until
+ * allow(), whatever the supervisor does.
+ */
+export async function blockSocket(page: Page): Promise<{ block(): void; allow(): void }> {
+  let blocked = false;
+  await page.routeWebSocket("**/ws", async (ws) => {
+    // close() before the handler returns: Playwright would open the mocked socket otherwise.
+    if (blocked) await ws.close();
+    else ws.connectToServer();
+  });
+  return {
+    block: () => {
+      blocked = true;
+    },
+    allow: () => {
+      blocked = false;
+    },
+  };
+}
+
 const PID_FILE = path.resolve(__dirname, "../../.e2e-api.pid");
 const readPid = () => Number(readFileSync(PID_FILE, "utf8").trim());
 
