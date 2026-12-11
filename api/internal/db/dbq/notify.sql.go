@@ -17,7 +17,7 @@ SELECT count(*) FROM notifications n
 JOIN work_items w ON w.id = n.item_id AND w.deleted_at IS NULL
 JOIN projects p ON p.id = w.project_id
 WHERE n.user_id = $1 AND n.read_at IS NULL
-  AND (NOT p.is_private OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = n.user_id))
+  AND pm_can_view_project(p.id, n.user_id)
 `
 
 func (q *Queries) CountUnreadNotifications(ctx context.Context, userID uuid.UUID) (int64, error) {
@@ -126,7 +126,7 @@ JOIN projects p ON p.id = w.project_id
 LEFT JOIN comments c ON c.id = CASE WHEN n.data->>'comment_id' ~ '^[0-9a-f-]{36}$' THEN (n.data->>'comment_id')::uuid END
                     AND c.deleted_at IS NULL
 WHERE n.user_id = $1
-  AND (NOT p.is_private OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = n.user_id))
+  AND pm_can_view_project(p.id, n.user_id)
   AND (NOT $2::boolean OR n.read_at IS NULL)
   AND ($3::timestamptz IS NULL OR n.created_at < $3::timestamptz)
 ORDER BY n.created_at DESC, n.id DESC

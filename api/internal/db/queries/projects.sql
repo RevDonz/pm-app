@@ -26,23 +26,13 @@ WHERE m.project_id = $1 AND u.deactivated_at IS NULL
 ORDER BY m.user_id;
 
 -- name: CanViewProject :one
-SELECT EXISTS (
-    SELECT 1 FROM projects p
-    WHERE p.id = sqlc.arg(project_id)
-      AND (NOT p.is_private
-           OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = sqlc.arg(user_id)))
-);
+SELECT pm_can_view_project(sqlc.arg(project_id), sqlc.arg(user_id))::boolean AS can_view;
 
 -- name: FilterProjectViewers :many
 -- The subset of user_ids that may view the project (same rule as CanViewProject).
 SELECT u.user_id::uuid AS user_id
 FROM unnest(sqlc.arg(user_ids)::uuid[]) AS u(user_id)
-WHERE EXISTS (
-    SELECT 1 FROM projects p
-    WHERE p.id = sqlc.arg(project_id)
-      AND (NOT p.is_private
-           OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = u.user_id))
-);
+WHERE pm_can_view_project(sqlc.arg(project_id), u.user_id);
 
 -- name: GetProject :one
 SELECT id, key, name, emoji, is_private, created_at FROM projects WHERE id = $1;
@@ -51,8 +41,7 @@ SELECT id, key, name, emoji, is_private, created_at FROM projects WHERE id = $1;
 SELECT p.id, p.key, p.name, p.emoji, p.is_private, p.created_at
 FROM projects p
 WHERE p.archived_at IS NULL
-  AND (NOT p.is_private
-       OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = $1))
+  AND pm_can_view_project(p.id, $1)
 ORDER BY p.name, p.id;
 
 -- name: UpdateProject :one

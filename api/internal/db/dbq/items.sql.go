@@ -669,8 +669,7 @@ func (q *Queries) UpdateItemFields(ctx context.Context, arg UpdateItemFieldsPara
 const validAssignees = `-- name: ValidAssignees :many
 SELECT u.id FROM users u JOIN projects p ON p.id = $1
 WHERE u.id = ANY($2::uuid[]) AND u.deactivated_at IS NULL
-  AND (NOT p.is_private
-       OR EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = u.id))
+  AND pm_can_view_project(p.id, u.id)
 `
 
 type ValidAssigneesParams struct {
