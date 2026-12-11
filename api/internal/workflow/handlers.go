@@ -72,20 +72,8 @@ func begin(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID) err
 // or for resend mutation.RequireWriteAllowArchived).
 func beginWith(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID,
 	require func(context.Context, pgx.Tx, auth.User, uuid.UUID) *httpx.Error) error {
-	pid, err := dbq.New(tx).GetItemProjectID(ctx, itemID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return itemNotFound()
-	}
-	if err != nil {
-		return err
-	}
-	if e := require(ctx, tx, user, pid); e != nil {
-		if e.Status == http.StatusNotFound {
-			return itemNotFound()
-		}
-		return e
-	}
-	return nil
+	_, err := mutation.RequireItemWrite(ctx, tx, user, itemID, require)
+	return err
 }
 
 func params(w http.ResponseWriter, r *http.Request) (itemID uuid.UUID, cmid string, ok bool) {

@@ -293,18 +293,9 @@ func record(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID, na
 	if !active {
 		return DTO{}, errForbidden()
 	}
-	pid, err := q.GetItemProjectID(ctx, itemID) // immutable: safe before the lock
-	if errors.Is(err, pgx.ErrNoRows) {
-		return DTO{}, itemNotFound()
-	}
+	pid, err := mutation.RequireItemWrite(ctx, tx, user, itemID, mutation.RequireWrite) // project_id is immutable: safe before the lock
 	if err != nil {
 		return DTO{}, err
-	}
-	if e := mutation.RequireWrite(ctx, tx, user, pid); e != nil {
-		if e.Status == http.StatusNotFound {
-			return DTO{}, itemNotFound()
-		}
-		return DTO{}, e
 	}
 	row, err := items.LockLean(ctx, q, itemID)
 	if errors.Is(err, items.ErrNotFound) {

@@ -35,15 +35,13 @@ func benchUser(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
 	return id
 }
 
-func TestSeedRefusesExistingKey(t *testing.T) {
+// TestSeedShape: the search seed writes the items, comments and history a
+// live board has (the latency benchmark's data must look real).
+func TestSeedShape(t *testing.T) {
 	pool := testutil.NewTestDB(t)
 	benchUser(t, pool)
-	o := SeedOptions{ProjectKey: "SRCH", Items: 40, Comments: 60, CreatorEmail: benchEmail}
-	pid, err := Seed(context.Background(), pool, o)
+	pid, err := Seed(context.Background(), pool, SeedOptions{ProjectKey: "SRCH", Items: 40, Comments: 60, CreatorEmail: benchEmail})
 	require.NoError(t, err)
-
-	_, err = Seed(context.Background(), pool, o)
-	require.ErrorIs(t, err, ErrSeedKeyExists)
 
 	count := func(sql string) (n int) {
 		require.NoError(t, pool.QueryRow(context.Background(), sql, pid).Scan(&n))
@@ -62,6 +60,19 @@ func TestSeedRefusesExistingKey(t *testing.T) {
 	// Sort keys are unique and strictly increasing with the number.
 	assert.Equal(t, 0, count(`SELECT count(*) FROM (SELECT sort_key, lag(sort_key) OVER (ORDER BY number) AS prev
 	    FROM work_items WHERE project_id = $1) x WHERE prev IS NOT NULL AND sort_key <= prev`))
+}
+
+// TestSeedRefusesExistingKey: a second run with the same key (a retried
+// Playwright beforeAll) and an unknown creator are refused.
+func TestSeedRefusesExistingKey(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	benchUser(t, pool)
+	o := SeedOptions{ProjectKey: "SRCH", Items: 3, Comments: 2, CreatorEmail: benchEmail}
+	_, err := Seed(context.Background(), pool, o)
+	require.NoError(t, err)
+
+	_, err = Seed(context.Background(), pool, o)
+	require.ErrorIs(t, err, ErrSeedKeyExists)
 
 	_, err = Seed(context.Background(), pool, SeedOptions{ProjectKey: "OTH", Items: 1, CreatorEmail: "nobody@x.test"})
 	require.Error(t, err)

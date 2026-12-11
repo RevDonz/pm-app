@@ -50,10 +50,12 @@ func (h *Handlers) importTrello(w http.ResponseWriter, r *http.Request) {
 	if err := dec.Decode(&req); err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
-			httpx.WriteError(w, &httpx.Error{Status: http.StatusRequestEntityTooLarge, Code: "payload_too_large", Message: "Permintaan terlalu besar"})
+			httpx.WriteError(w, httpx.ErrPayloadTooLarge())
 			return
 		}
-		httpx.WriteError(w, &httpx.Error{Status: http.StatusBadRequest, Code: "invalid_json", Message: "Format JSON tidak valid"})
+		// Its own decoder (a larger body limit than DecodeJSON), the shared
+		// errors.
+		httpx.WriteError(w, httpx.ErrInvalidJSON())
 		return
 	}
 	var res Result

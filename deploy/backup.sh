@@ -17,7 +17,7 @@ FILE="${COMPOSE_FILE:-$ROOT/compose.prod.yml}"
 ENVF="${ENV_FILE:-}"
 if [[ -z "$ENVF" && -f "$ROOT/.env" ]]; then ENVF="$ROOT/.env"; fi
 BACKUP_DIR="${BACKUP_DIR:-$ROOT/backups}"
-# Must be absolute: `docker run -v relative:/x` would mean a named volume, not a path.
+# Kept absolute so the backup path is unambiguous regardless of the cwd (cron runs elsewhere).
 case "$BACKUP_DIR" in
   /*) ;;
   *) BACKUP_DIR="$(realpath -m "$BACKUP_DIR")" ;;
@@ -41,8 +41,10 @@ trap 'rm -f "$DUMP.part" "$UPLOADS.part"' EXIT
 chmod 600 "$DUMP.part"
 mv "$DUMP.part" "$DUMP"
 
-docker run --rm --user "$(id -u):$(id -g)" -v "${PROJECT}_uploads:/data:ro" -v "$BACKUP_DIR:/backup" alpine:3 \
-  tar czf "/backup/uploads-$DATE.tgz.part" -C /data .
+# Run as the api's uid (65532, see api/Dockerfile) so blobs may stay 0600/0700, and stream the
+# tarball to stdout: the host user (not 65532) writes the .part file inside the 700 backup dir.
+docker run --rm --network none --user 65532:65532 -v "${PROJECT}_uploads:/data:ro" alpine:3 \
+  tar czf - --exclude=./tmp -C /data . > "$UPLOADS.part"
 chmod 600 "$UPLOADS.part"
 mv "$UPLOADS.part" "$UPLOADS"
 

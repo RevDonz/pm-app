@@ -9,3 +9,6 @@ func SetAutoArchiveBudget(d time.Duration) (restore func()) {
 	autoArchiveBudget = d
 	return func() { autoArchiveBudget = old }
 }
+
+// ClosedCategories exposes the SQL parameter list to its sync test.
+func ClosedCategories() []string { return closedCategories }

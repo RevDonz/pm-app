@@ -53,6 +53,9 @@ type Hub struct {
 	// afterSnapshot, if set (tests only), runs after a subscribe read its
 	// snapshot, while the subscription is still pending.
 	afterSnapshot func()
+	// beforeRegister, if set (tests only), runs in the handshake between the
+	// session lookup and register.
+	beforeRegister func()
 }
 
 // room is the hub state of one project.
@@ -129,6 +132,12 @@ func (h *Hub) register(c *conn) error {
 	}
 	h.byUser[c.userID][c] = struct{}{}
 	return nil
+}
+
+func (h *Hub) beforeRegisterHook() func() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.beforeRegister
 }
 
 // unregister drops c with its subscriptions and presence.

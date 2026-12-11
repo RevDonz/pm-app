@@ -177,6 +177,39 @@ func RequireWrite(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid
 	return nil
 }
 
+// ErrItemNotFound is 404 item_not_found: the answer for a missing item and
+// for an item of a project hidden from the user, alike.
+func ErrItemNotFound() *httpx.Error {
+	return &httpx.Error{Status: http.StatusNotFound, Code: "item_not_found", Message: "Task tidak ditemukan"}
+}
+
+// RequireItemWrite is the prologue of a mutation of one item: it resolves
+// the item's project with a plain read (project_id is immutable, so the read
+// cannot go stale), then authorises the user with require (RequireWrite, or
+// RequireWriteAllowArchived for the requester resend), which takes the
+// project lock first; the caller locks the item after it. A missing item and
+// a hidden project are both 404 item_not_found, so an item of a private
+// project reads like an unknown one. Other refusals of require (409
+// project_archived) pass through; a DB error is returned as is. It returns
+// the item's project id.
+func RequireItemWrite(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID,
+	require func(context.Context, pgx.Tx, auth.User, uuid.UUID) *httpx.Error) (uuid.UUID, error) {
+	pid, err := dbq.New(tx).GetItemProjectID(ctx, itemID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, ErrItemNotFound()
+	}
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if e := require(ctx, tx, user, pid); e != nil {
+		if e.Status == http.StatusNotFound {
+			return uuid.Nil, ErrItemNotFound()
+		}
+		return uuid.Nil, e
+	}
+	return pid, nil
+}
+
 // RequireWriteAllowArchived is RequireWrite without the archived-project
 // refusal: lock and visibility only. It is for the member's requester email
 // resend alone (ruling F32b, like F21b for archived items): it re-queues an

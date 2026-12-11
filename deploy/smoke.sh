@@ -51,5 +51,13 @@ case "$code" in
   *) fail "GET /ws upgrade without session -> $code, expected 401" ;;
 esac
 
+# 6. Search and attachments are behind the session: no cookie -> 401 (also proves the proxy routes both to the api).
+for path in "api/search?q=a" "api/attachments/00000000-0000-7000-8000-000000000000"; do
+  code=$(curl "${CURL_OPTS[@]}" -o /dev/null -w '%{http_code}' "$BASE/$path" 2>/dev/null) || true
+  code=${code:-000}
+  label="GET /${path%%\?*}"
+  if [[ "$code" == "401" ]]; then ok "$label without session -> 401"; else fail "$label without session -> $code, expected 401"; fi
+done
+
 if ((fails > 0)); then echo "$fails check(s) failed" >&2; exit 1; fi
 echo "all checks passed"

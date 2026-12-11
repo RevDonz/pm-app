@@ -468,3 +468,50 @@ func (e *env) exec(q string, args ...any) {
 	_, err := e.pool.Exec(context.Background(), q, args...)
 	require.NoError(e.t, err)
 }
+
+// Every module event echoes the request's X-Client-Mutation-Id and carries
+// the DTO of the answer (module.updated) or {"id"} (module.deleted): the
+// payloads a subscribe replays after a reconnect (T11 review). Re-sending
+// the stored dates is a no-op (no version, no event).
+func TestModuleEventsCarryMutationIDAndDTO(t *testing.T) {
+	e := newEnv(t)
+	send := func(method, path, body, cmid string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Origin", baseURL)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Client-Mutation-Id", cmid)
+		req.AddCookie(e.c)
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := send("POST", "/api/projects/"+e.pid.String()+"/modules", `{"name":"API","start_date":"2026-12-01","target_date":"2027-01-20"}`, "cm-create")
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	var m modDTO
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &m))
+	rec = send("PATCH", "/api/modules/"+m.ID.String(), `{"description":"Baru"}`, "cm-update")
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	updatedBody := rec.Body.String()
+
+	// The same dates again: nothing changes.
+	rec = send("PATCH", "/api/modules/"+m.ID.String(), `{"start_date":"2026-12-01","target_date":"2027-01-20"}`, "cm-same")
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var same modDTO
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &same))
+	assert.Equal(t, int64(2), same.Version)
+
+	require.Equal(t, 204, send("DELETE", "/api/modules/"+m.ID.String(), "", "cm-delete").Code)
+
+	evs := e.events(e.pid)
+	var got []string
+	for _, ev := range evs {
+		if strings.HasPrefix(ev.Type, "module.") {
+			got = append(got, ev.Type+" "+ev.ClientMutationID)
+		}
+	}
+	assert.Equal(t, []string{"module.created cm-create", "module.updated cm-update", "module.deleted cm-delete"}, got)
+	upd := ofType(evs, events.ModuleUpdated)
+	require.Len(t, upd, 1)
+	assert.JSONEq(t, updatedBody, string(upd[0].Payload), "module.updated carries the PATCH answer")
+	assert.Equal(t, int64(2), upd[0].Version)
+}

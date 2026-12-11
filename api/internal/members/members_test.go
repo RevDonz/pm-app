@@ -617,7 +617,11 @@ func TestDeactivateSoleActiveMemberOfPrivateProject409(t *testing.T) {
 	require.Equal(t, 409, rec.Code, rec.Body.String())
 	code, msg := errCode(t, rec)
 	assert.Equal(t, "last_private_member", code)
-	assert.Equal(t, "Pengguna ini satu-satunya anggota aktif di proyek privat: Gaji, Rahasia. Tambahkan anggota lain dulu.", msg)
+	// The admin is not a member of either project, so their names stay
+	// hidden (private projects never leak, no admin bypass): a count only.
+	assert.Equal(t, "Pengguna ini satu-satunya anggota aktif di 2 proyek privat. Tambahkan anggota lain dulu.", msg)
+	assert.NotContains(t, rec.Body.String(), "Rahasia")
+	assert.NotContains(t, rec.Body.String(), "Gaji")
 	assert.Empty(t, e.disc.ids)
 	var deactivated bool
 	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT deactivated_at IS NOT NULL FROM users WHERE id=$1`, bid).Scan(&deactivated))

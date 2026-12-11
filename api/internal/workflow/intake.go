@@ -156,10 +156,14 @@ func (s *Service) AcceptIntake(ctx context.Context, tx pgx.Tx, in AcceptInput) (
 	return after.Version, nil
 }
 
-// assignActor adds the actor as an assignee and follower of the item, with
-// the assignee_added activity, unless already assigned. No assignment
-// notification: the actor assigned themself (notify skips the actor anyway).
-// The row write changes no version (accept bumps once for everything).
+// assignActor adds the actor as an assignee and follower of the item
+// (items.Assign, the row writes PATCH assignee_ids uses too), with the
+// assignee_added activity, unless already assigned. It differs from the
+// PATCH path on purpose in three ways: no assignee validation (the actor
+// passed RequireWrite on this project, which is exactly the "may be
+// assigned" rule), no OnAssigned notification (the actor assigned
+// themself; notify skips the actor anyway), and no version bump of its own
+// (accept bumps once for everything and emits one intake event).
 func assignActor(ctx context.Context, tx pgx.Tx, q *dbq.Queries, cur items.Row, userID uuid.UUID, label string) error {
 	have, err := q.ListItemAssignees(ctx, []uuid.UUID{cur.ID})
 	if err != nil {
@@ -168,13 +172,10 @@ func assignActor(ctx context.Context, tx pgx.Tx, q *dbq.Queries, cur items.Row, 
 	if slices.ContainsFunc(have, func(a dbq.WorkItemAssignee) bool { return a.UserID == userID }) {
 		return nil
 	}
-	if err := q.InsertItemAssignee(ctx, dbq.InsertItemAssigneeParams{ItemID: cur.ID, UserID: userID}); err != nil {
-		return fmt.Errorf("workflow: assign: %w", err)
-	}
-	if err := items.Follow(ctx, tx, cur.ID, userID); err != nil {
+	if err := items.Assign(ctx, tx, cur.ID, userID); err != nil {
 		return err
 	}
-	return items.LogActivity(ctx, tx, cur.ProjectID, &cur.ID, &userID, label, "assignee_added", map[string]any{"user_id": userID})
+	return items.LogActivity(ctx, tx, cur.ProjectID, &cur.ID, &userID, label, items.KindAssigneeAdded, map[string]any{"user_id": userID})
 }
 
 // Activity kinds of the intake actions besides accept.

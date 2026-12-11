@@ -34,6 +34,8 @@ services:
   api:
     build: ./api
     restart: unless-stopped
+    mem_limit: 1g
+    memswap_limit: 1g
     # No `ports:` on purpose: only Caddy (same network) may reach the api, because
     # X-Forwarded-For is trusted only from caddy's address (TRUSTED_PROXIES). See deploy/README.md.
     depends_on:
@@ -51,6 +53,9 @@ services:
       SMTP_FROM: ${SMTP_FROM:-}
       COOKIE_SECURE: "true"
       UPLOAD_DIR: /data/uploads
+      # Go soft limit, below mem_limit so the GC works harder before the kernel OOM-kills the api.
+      # Attachment previews decode images under a 512 MiB budget.
+      GOMEMLIMIT: 768MiB
       TRUSTED_PROXIES: 172.30.80.10/32 # caddy's fixed address on `frontend`
     volumes:
       - uploads:/data/uploads

@@ -112,20 +112,9 @@ func (h *Handlers) itemAction(w http.ResponseWriter, r *http.Request,
 	}
 	var out versionResp
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
-		// project_id is immutable, so a plain read resolves the project; the
-		// item is then locked (and re-checked) after the project lock.
-		pid, err := dbq.New(tx).GetItemProjectID(ctx, itemID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return itemNotFound()
-		}
-		if err != nil {
+		// The project lock first; fn locks (and re-checks) the item after it.
+		if _, err := mutation.RequireItemWrite(ctx, tx, user, itemID, mutation.RequireWrite); err != nil {
 			return err
-		}
-		if e := mutation.RequireWrite(ctx, tx, user, pid); e != nil {
-			if e.Status == http.StatusNotFound {
-				return itemNotFound()
-			}
-			return e
 		}
 		actor := items.Actor{UserID: &user.ID, Label: user.Name, Kind: "member"}
 		ver, err := fn(ctx, tx, actor, itemID, cmid)

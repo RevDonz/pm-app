@@ -17,7 +17,6 @@ import (
 
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
-	"pmapp/internal/db/dbq"
 	"pmapp/internal/events"
 	"pmapp/internal/items"
 	"pmapp/internal/server"
@@ -266,6 +265,29 @@ func TestRelationValidation(t *testing.T) {
 
 	// Unknown source.
 	assert.Equal(t, 404, e.add(uuid.New(), a.ID, "blocks").Code)
+
+	// A malformed item_id is a body error: 400 invalid_json, before any item
+	// is read.
+	for _, body := range []string{`{"kind":"blocks","item_id":"bukan-uuid"}`, `{"kind":"blocks","item_id":42}`} {
+		rec = e.do("POST", "/api/items/"+a.ID.String()+"/relations", body, e.c)
+		assert.Equal(t, 400, rec.Code, body)
+		assert.Equal(t, "invalid_json", errOf(t, rec).Code, body)
+	}
+}
+
+// Only a direct pair is a cycle (spec §5.2: longer cycles are not checked;
+// the Fase 3 Gantt must tolerate them): A blocks B, B blocks C, C blocks A is
+// stored.
+func TestBlocksChainOfThreeIsAllowed(t *testing.T) {
+	e := newEnv(t)
+	a, b, c := e.create("A"), e.create("B"), e.create("C")
+	e.mustAdd(a.ID, b.ID, "blocks")
+	e.mustAdd(b.ID, c.ID, "blocks")
+	e.mustAdd(c.ID, a.ID, "blocks")
+	assert.Equal(t, 3, e.count(`SELECT count(*) FROM item_relations WHERE kind = 'blocks'`))
+	// The direct reverse of any link is still refused.
+	assert.Equal(t, "relation_cycle", errOf(t, e.add(b.ID, a.ID, "blocks")).Code)
+	assert.Equal(t, "relation_cycle", errOf(t, e.add(a.ID, c.ID, "blocks")).Code)
 }
 
 func TestRelationEventsAndActivity(t *testing.T) {
@@ -383,7 +405,7 @@ func TestRelationHiddenProject404(t *testing.T) {
 	e := newEnv(t)
 	priv := e.project(e.c, "PRV", true)
 	a, b := e.createIn(priv, e.c, nil), e.createIn(priv, e.c, nil)
-	r := e.mustAddIn(a.ID, b.ID)
+	r := e.mustAdd(a.ID, b.ID, "blocks")
 
 	e.user("m@x.test", "Member", "member")
 	mc := e.login("m@x.test")
@@ -406,7 +428,3 @@ func TestRelationHiddenProject404(t *testing.T) {
 	rec2 := e.do("POST", "/api/items/"+pub.ID.String()+"/relations", unknown, mc)
 	assert.Equal(t, rec.Body.String(), rec2.Body.String())
 }
-
-func (e *env) mustAddIn(src, dst uuid.UUID) relDTO { return e.mustAdd(src, dst, "blocks") }
-
-var _ = dbq.New

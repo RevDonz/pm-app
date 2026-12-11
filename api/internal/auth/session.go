@@ -116,6 +116,23 @@ func (s *Sessions) LookupSession(ctx context.Context, raw string) (u User, sessi
 	}, row.SessionID, slid, nil
 }
 
+// SessionID re-checks raw without sliding it: the id of its session while
+// the session is live and its user active, else ErrUnauthenticated. The
+// websocket handshake uses it after register (one lookup already slid).
+func (s *Sessions) SessionID(ctx context.Context, raw string) (uuid.UUID, error) {
+	if raw == "" {
+		return uuid.Nil, ErrUnauthenticated
+	}
+	row, err := dbq.New(s.pool).GetSessionUser(ctx, token.Hash(raw))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, ErrUnauthenticated
+	}
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return row.SessionID, nil
+}
+
 // Revoke deletes the session for raw and returns its id (uuid.Nil when no row
 // matched; an unknown token is not an error).
 func (s *Sessions) Revoke(ctx context.Context, raw string) (uuid.UUID, error) {

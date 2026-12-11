@@ -11,20 +11,29 @@ import (
 	neturl "net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/pgx/v5" // registers the pgx5:// driver
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
-// Open creates a pool and verifies connectivity.
+// Open creates a pool and verifies connectivity. Every connection scans
+// timestamptz values in UTC (utcTimestamptz), so the JSON the api writes
+// carries "Z" instants whatever the process zone is.
 func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
-	pool, err := pgxpool.New(ctx, url)
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, fmt.Errorf("db open: %w", err)
+	}
+	cfg.AfterConnect = utcTimestamptz
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("db open: %w", err)
 	}
@@ -33,6 +42,19 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("db ping: %w", err)
 	}
 	return pool, nil
+}
+
+// utcTimestamptz makes conn scan timestamptz in UTC instead of the process
+// zone (pgx's default is time.Local, Asia/Jakarta on the hosts): time.Time
+// marshals as RFC3339Nano with its own offset, and every timestamp the api
+// serialises (DTOs, event payloads) comes from a scan. The instant is
+// unchanged; only the location is.
+func utcTimestamptz(_ context.Context, conn *pgx.Conn) error {
+	conn.TypeMap().RegisterType(&pgtype.Type{
+		Name: "timestamptz", OID: pgtype.TimestamptzOID,
+		Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC},
+	})
+	return nil
 }
 
 func newMigrator(url string) (*migrate.Migrate, error) {

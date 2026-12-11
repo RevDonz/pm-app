@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -43,6 +44,32 @@ func realisticDescription(t *testing.T) json.RawMessage {
 	return b
 }
 
+// seedBoard inserts n board items of p in the unstarted status, each with a
+// realisticDescription, in rank order, created by admin: the 1,200-card board
+// of the snapshot size tests. No Fase 2 column is set.
+func (e *env) seedBoard(p project, admin uuid.UUID, n int) {
+	e.t.Helper()
+	ctx := context.Background()
+	keys := make([]string, n)
+	k := ""
+	for i := range keys {
+		var err error
+		k, err = rank.After(k)
+		require.NoError(e.t, err)
+		keys[i] = k
+	}
+	desc := realisticDescription(e.t)
+	_, err := e.pool.Exec(ctx, `
+		INSERT INTO work_items (id, project_id, number, type, title, description, description_text, status_id, sort_key, created_by)
+		SELECT gen_random_uuid(), $1, g, 'task', 'Perbaiki tampilan laporan bulanan #' || g,
+		       $2::jsonb, $3, $4, ($5::text[])[g], $6
+		FROM generate_series(1, $7::int) AS g`,
+		p.ID, string(desc), richtext.PlainText(desc), e.statusID(p, "unstarted"), keys, admin, n)
+	require.NoError(e.t, err)
+	_, err = e.pool.Exec(ctx, `UPDATE projects SET item_seq = $2 WHERE id = $1`, p.ID, n)
+	require.NoError(e.t, err)
+}
+
 // TestSnapshotLeanUnder40PercentOfFull measures the snapshot of a 1,200-card
 // board: the lean DTO must be under 40% of the size the snapshot had when it
 // carried every description (spec §5.2 "Target terukur").
@@ -54,24 +81,7 @@ func TestSnapshotLeanUnder40PercentOfFull(t *testing.T) {
 	ctx := context.Background()
 
 	const n = 1200
-	keys := make([]string, n)
-	k := ""
-	for i := range keys {
-		var err error
-		k, err = rank.After(k)
-		require.NoError(t, err)
-		keys[i] = k
-	}
-	desc := realisticDescription(t)
-	_, err := e.pool.Exec(ctx, `
-		INSERT INTO work_items (id, project_id, number, type, title, description, description_text, status_id, sort_key, created_by)
-		SELECT gen_random_uuid(), $1, g, 'task', 'Perbaiki tampilan laporan bulanan #' || g,
-		       $2::jsonb, $3, $4, ($5::text[])[g], $6
-		FROM generate_series(1, $7::int) AS g`,
-		p.ID, string(desc), richtext.PlainText(desc), e.statusID(p, "unstarted"), keys, admin, n)
-	require.NoError(t, err)
-	_, err = e.pool.Exec(ctx, `UPDATE projects SET item_seq = $2 WHERE id = $1`, p.ID, n)
-	require.NoError(t, err)
+	e.seedBoard(p, admin, n)
 
 	rec := e.do("GET", "/api/projects/"+p.ID.String()+"/snapshot", "", c)
 	require.Equal(t, 200, rec.Code)

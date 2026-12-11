@@ -1003,10 +1003,34 @@ func TestReassign2000ItemsTiming(t *testing.T) {
 	took := time.Since(start)
 	require.Equal(t, 204, rec.Code, rec.Body.String())
 	t.Logf("DELETE /api/statuses/{id} reassigning 2000 items took %s", took)
-	assert.Less(t, took, 10*time.Second)
+	// A smoke bound, not a benchmark: generous so a loaded CI host (the
+	// shared test Postgres runs every package at once) does not flake; the
+	// log line is the measurement.
+	assert.Less(t, took, 30*time.Second)
 	assert.Equal(t, 2000, e.count(`SELECT count(*) FROM work_items WHERE id = ANY($1) AND status_id=$2`, ids, e.status("started")))
 	assert.Equal(t, 2000, e.count(`SELECT count(*) FROM item_status_history WHERE item_id = ANY($1) AND source='reassign'`, ids))
 	assert.Equal(t, 1900, e.count(`SELECT count(*) FROM activities WHERE item_id = ANY($1) AND kind='status_changed'`, ids))
+	// The reassign moves status only: archived items stay archived, deleted
+	// ones deleted.
+	assert.Equal(t, 200, e.count(`SELECT count(*) FROM work_items WHERE id = ANY($1) AND archived_at IS NOT NULL`, ids[100:300]))
+	assert.Equal(t, 0, e.count(`SELECT count(*) FROM work_items WHERE id = ANY($1) AND archived_at IS NOT NULL`, ids[300:]))
+	assert.Equal(t, 100, e.count(`SELECT count(*) FROM work_items WHERE id = ANY($1) AND deleted_at IS NOT NULL`, ids[:100]))
+}
+
+// TestValidReassignTarget: the same category, or two open ones (ruling F7);
+// awaiting_confirmation, done and cancelled only into themselves.
+func TestValidReassignTarget(t *testing.T) {
+	cats := []string{"backlog", "unstarted", "started", "review", "awaiting_confirmation", "done", "cancelled"}
+	open := map[string]bool{"backlog": true, "unstarted": true, "started": true, "review": true}
+	for _, from := range cats {
+		for _, to := range cats {
+			want := from == to || (open[from] && open[to])
+			assert.Equal(t, want, workflow.ValidReassignTarget(from, to), "%s -> %s", from, to)
+		}
+	}
+	assert.False(t, workflow.ValidReassignTarget("started", "bogus"))
+	assert.False(t, workflow.ValidReassignTarget("bogus", "started"))
+	assert.True(t, workflow.ValidReassignTarget("bogus", "bogus"), "same category is always allowed (the caller validates categories)")
 }
 
 func TestDeleteOneOfTwoDoneStatuses(t *testing.T) {

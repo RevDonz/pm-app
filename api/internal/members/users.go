@@ -3,10 +3,10 @@ package members
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
-	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -88,19 +88,23 @@ func (h *Handlers) deactivateUser(w http.ResponseWriter, r *http.Request) {
 // guardLastPrivateMember refuses to deactivate the only active member of a
 // private project: nobody (not even an admin) could reach it afterwards. The
 // project rows are locked first, like every member change, so two concurrent
-// deactivations or a removal cannot both pass the check.
+// deactivations or a removal cannot both pass the check. The 409 gives the
+// number of such projects, never their names: the acting admin is not an
+// active member of any of them (else the user would not be the only one),
+// and a private project's name is not shown to a non-member (product ruling,
+// Fase 1.1 AppSec m9).
 func guardLastPrivateMember(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
 	q := dbq.New(tx)
 	ids, err := q.LockPrivateProjectsOfUser(ctx, userID)
 	if err != nil || len(ids) == 0 {
 		return err
 	}
-	names, err := q.PrivateProjectsSolelyHeldBy(ctx, dbq.PrivateProjectsSolelyHeldByParams{ProjectIds: ids, UserID: userID})
-	if err != nil || len(names) == 0 {
+	n, err := q.CountPrivateProjectsSolelyHeldBy(ctx, dbq.CountPrivateProjectsSolelyHeldByParams{ProjectIds: ids, UserID: userID})
+	if err != nil || n == 0 {
 		return err
 	}
 	return apiErr(http.StatusConflict, "last_private_member",
-		"Pengguna ini satu-satunya anggota aktif di proyek privat: "+strings.Join(names, ", ")+". Tambahkan anggota lain dulu.")
+		fmt.Sprintf("Pengguna ini satu-satunya anggota aktif di %d proyek privat. Tambahkan anggota lain dulu.", n))
 }
 
 // EmailKinds are the notification kinds a user can get email for, in canonical

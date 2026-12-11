@@ -151,25 +151,13 @@ func (h *Handlers) accept(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
-// begin resolves the item's project with a plain read (project_id is
-// immutable) and authorises the user with RequireWrite, which locks the
-// project row first; the workflow function locks the item after it. A hidden
-// project answers 404 item_not_found, like an unknown item.
+// begin authorises the user on the item's project (mutation.RequireItemWrite:
+// RequireWrite, which locks the project row first; the workflow function
+// locks the item after it). A hidden project answers 404 item_not_found,
+// like an unknown item.
 func begin(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID) error {
-	pid, err := dbq.New(tx).GetItemProjectID(ctx, itemID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return itemNotFound()
-	}
-	if err != nil {
-		return err
-	}
-	if e := mutation.RequireWrite(ctx, tx, user, pid); e != nil {
-		if e.Status == http.StatusNotFound {
-			return itemNotFound()
-		}
-		return e
-	}
-	return nil
+	_, err := mutation.RequireItemWrite(ctx, tx, user, itemID, mutation.RequireWrite)
+	return err
 }
 
 // MaxReasonRunes is the longest decline reason.

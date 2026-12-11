@@ -73,16 +73,16 @@ WHERE p.is_private
 ORDER BY p.id
 FOR NO KEY UPDATE OF p;
 
--- name: PrivateProjectsSolelyHeldBy :many
--- Names of the private projects among @project_ids whose only active member
--- is @user_id.
-SELECT p.name FROM projects p
+-- name: CountPrivateProjectsSolelyHeldBy :one
+-- How many of the private projects @project_ids have @user_id as their only
+-- active member. A count only: the 409 last_private_member never names a
+-- private project (the acting admin is not a member of any of them).
+SELECT count(*)::int AS n FROM projects p
 WHERE p.id = ANY(sqlc.arg(project_ids)::uuid[])
   AND NOT EXISTS (
     SELECT 1 FROM project_members m JOIN users u ON u.id = m.user_id
     WHERE m.project_id = p.id AND m.user_id <> sqlc.arg(user_id) AND u.deactivated_at IS NULL
-  )
-ORDER BY p.name;
+  );
 
 -- name: GetUserByEmailAny :one
 -- Active or not (admin CLI).

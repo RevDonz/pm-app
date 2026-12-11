@@ -54,6 +54,30 @@ func (q *Queries) CountActiveAdminsExcept(ctx context.Context, id uuid.UUID) (in
 	return count, err
 }
 
+const countPrivateProjectsSolelyHeldBy = `-- name: CountPrivateProjectsSolelyHeldBy :one
+SELECT count(*)::int AS n FROM projects p
+WHERE p.id = ANY($1::uuid[])
+  AND NOT EXISTS (
+    SELECT 1 FROM project_members m JOIN users u ON u.id = m.user_id
+    WHERE m.project_id = p.id AND m.user_id <> $2 AND u.deactivated_at IS NULL
+  )
+`
+
+type CountPrivateProjectsSolelyHeldByParams struct {
+	ProjectIds []uuid.UUID `json:"project_ids"`
+	UserID     uuid.UUID   `json:"user_id"`
+}
+
+// How many of the private projects @project_ids have @user_id as their only
+// active member. A count only: the 409 last_private_member never names a
+// private project (the acting admin is not a member of any of them).
+func (q *Queries) CountPrivateProjectsSolelyHeldBy(ctx context.Context, arg CountPrivateProjectsSolelyHeldByParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countPrivateProjectsSolelyHeldBy, arg.ProjectIds, arg.UserID)
+	var n int32
+	err := row.Scan(&n)
+	return n, err
+}
+
 const countRecentPasswordResets = `-- name: CountRecentPasswordResets :one
 SELECT count(*) FROM password_resets
 WHERE user_id = $1 AND created_at > now() - interval '1 hour'
@@ -313,43 +337,6 @@ func (q *Queries) LockPrivateProjectsOfUser(ctx context.Context, userID uuid.UUI
 			return nil, err
 		}
 		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const privateProjectsSolelyHeldBy = `-- name: PrivateProjectsSolelyHeldBy :many
-SELECT p.name FROM projects p
-WHERE p.id = ANY($1::uuid[])
-  AND NOT EXISTS (
-    SELECT 1 FROM project_members m JOIN users u ON u.id = m.user_id
-    WHERE m.project_id = p.id AND m.user_id <> $2 AND u.deactivated_at IS NULL
-  )
-ORDER BY p.name
-`
-
-type PrivateProjectsSolelyHeldByParams struct {
-	ProjectIds []uuid.UUID `json:"project_ids"`
-	UserID     uuid.UUID   `json:"user_id"`
-}
-
-// Names of the private projects among @project_ids whose only active member
-// is @user_id.
-func (q *Queries) PrivateProjectsSolelyHeldBy(ctx context.Context, arg PrivateProjectsSolelyHeldByParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, privateProjectsSolelyHeldBy, arg.ProjectIds, arg.UserID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		items = append(items, name)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

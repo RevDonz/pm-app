@@ -232,25 +232,8 @@ func errInvalidDescription() *httpx.Error {
 	return unprocessable("invalid_description", "Deskripsi tidak valid")
 }
 
-// Opt is a JSON field that distinguishes absent from null.
-type Opt[T any] struct {
-	Set bool
-	Val *T // nil when the JSON value was null
-}
-
-func (o *Opt[T]) UnmarshalJSON(b []byte) error {
-	o.Set = true
-	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
-		o.Val = nil
-		return nil
-	}
-	var v T
-	if err := json.Unmarshal(b, &v); err != nil {
-		return err
-	}
-	o.Val = &v
-	return nil
-}
+// Opt is a JSON field that distinguishes absent from null (httpx.Opt).
+type Opt[T any] = httpx.Opt[T]
 
 // patchReq is the PATCH /api/items/{id} body. Status changes are rejected
 // (use_move) by the handler before any DB work.
@@ -712,16 +695,13 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 		}
 	}
 	for _, uid := range addedAssignees {
-		if err := q.InsertItemAssignee(ctx, dbq.InsertItemAssigneeParams{ItemID: cur.ID, UserID: uid}); err != nil {
+		if err := Assign(ctx, tx, cur.ID, uid); err != nil {
 			return DTO{}, err
 		}
-		if err := Follow(ctx, tx, cur.ID, uid); err != nil {
-			return DTO{}, err
-		}
-		log("assignee_added", map[string]any{"user_id": uid})
+		log(KindAssigneeAdded, map[string]any{"user_id": uid})
 	}
 	for _, uid := range removedAssignees {
-		log("assignee_removed", map[string]any{"user_id": uid})
+		log(KindAssigneeRemoved, map[string]any{"user_id": uid})
 	}
 	if len(removedLabels) > 0 {
 		if err := q.DeleteItemLabels(ctx, dbq.DeleteItemLabelsParams{ItemID: cur.ID, LabelIds: removedLabels}); err != nil {
