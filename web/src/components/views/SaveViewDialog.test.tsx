@@ -91,6 +91,14 @@ test("SaveViewDialog: in an archived project only a personal view can be saved; 
   expect(document.activeElement).toBe(nameInput());
 });
 
+test("SaveViewDialog: a filter over 8 KB is a note (no alert, focus stays on Nama) and Simpan is off", () => {
+  render({ tooBig: true });
+  expect(dialog().textContent).toContain("Filter terlalu besar untuk disimpan. Kurangi pilihannya dulu.");
+  expect(dialog().querySelector('[role="alert"]')).toBeNull();
+  expect(document.activeElement).toBe(nameInput());
+  expect(saveButton().disabled).toBe(true);
+});
+
 test("SaveViewDialog: shared scope full says so for the shared views", () => {
   render({ sharedFull: true });
   act(() => sw().click());

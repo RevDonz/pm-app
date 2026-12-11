@@ -113,7 +113,7 @@ function SaveViewForm({ onOpenChange, mode, initialName = "", initialError = nul
       {mode !== "rename" && dropped > 0 && (
         <p className="text-sm text-muted">{dropped} pilihan filter tidak ikut disimpan karena sudah dihapus dari proyek ini.</p>
       )}
-      {mode !== "rename" && tooBig && <FormError message="Filter terlalu besar untuk disimpan. Kurangi pilihannya dulu." />}
+      {mode !== "rename" && tooBig && <p className="rounded-control bg-bg px-3 py-2 text-sm text-muted">Filter terlalu besar untuk disimpan. Kurangi pilihannya dulu.</p>}
       {/* A note, not an error: it is there before any attempt, and must not take the focus from Nama. */}
       {full && (
         <p className="rounded-control bg-bg px-3 py-2 text-sm text-muted">

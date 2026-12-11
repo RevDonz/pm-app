@@ -15,12 +15,13 @@ import { isTempItem } from "@/components/board/useCreateItem";
 import { defaultInterceptor, useMoveItem, type DropInterceptor } from "@/components/board/useMoveItem";
 import { EmptyProject } from "@/components/board/EmptyProject";
 import { useMediaQuery } from "@/lib/useMediaQuery";
+import { VIEW_SORT_KEYS, type ViewSortKey } from "@/lib/views";
 import { Chip } from "@/components/ui/Chip";
 import { cn } from "@/components/ui/cn";
 
-/** The sorts the List can show; every one is also a saved view's sort key (lib/views.ts VIEW_SORT_KEYS). */
-export const LIST_SORT_KEYS = ["key", "title", "status", "priority", "assignees", "due", "start", "estimate", "created_at", "updated_at"] as const;
-export type ListSortKey = (typeof LIST_SORT_KEYS)[number];
+/** The sorts the List can show: exactly the sort keys a saved view may store (one list, in lib/views.ts). */
+export const LIST_SORT_KEYS = VIEW_SORT_KEYS;
+export type ListSortKey = ViewSortKey;
 type SortKey = ListSortKey;
 
 /** Rows rendered at first and per "Tampilkan lebih banyak": a long-lived project has thousands. */
