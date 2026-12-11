@@ -103,3 +103,43 @@ test("a new snackbar replaces the shown one and starts its own 10 s; Tutup close
   act(() => button("Tutup")!.click());
   expect(box()).toBeNull();
 });
+
+test("only the text is announced; without the column heading focus goes to the fallback, then the main region; a dismissed hover pauses nothing", () => {
+  act(() => showSnackbar({ text: "TK-3 dipulihkan.", action: { label: "Urungkan", run: () => {} }, statusId: "s-gone" }));
+  // The live region holds the text alone; the buttons sit beside it.
+  expect(region().textContent).toBe("TK-3 dipulihkan.");
+  expect(region().querySelector("button")).toBeNull();
+
+  const search = document.createElement("input");
+  search.dataset.archiveSearch = "";
+  document.body.append(search);
+  act(() => button("Tutup")!.click());
+
+  // No heading for this column: the fallback selector.
+  act(() => showSnackbar({ text: "A", statusId: "s-gone", focusFallback: "[data-archive-search]" }));
+  act(() => button("Tutup")!.focus());
+  act(() => button("Tutup")!.click());
+  expect(document.activeElement).toBe(search);
+  search.remove();
+
+  // Neither: the main region.
+  const main = document.createElement("main");
+  document.body.append(main);
+  act(() => showSnackbar({ text: "B", statusId: "s-gone" }));
+  act(() => button("Tutup")!.focus());
+  act(() => button("Tutup")!.click());
+  expect(document.activeElement).toBe(main);
+  // Focusable only while it holds focus.
+  act(() => main.blur());
+  expect(main.hasAttribute("tabindex")).toBe(false);
+
+  // Hovered, then dismissed from outside: the next snackbar's clock runs.
+  act(() => showSnackbar({ text: "C" }));
+  act(() => {
+    box()!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body }));
+  });
+  act(() => dismissSnackbar());
+  act(() => showSnackbar({ text: "D" }));
+  act(() => vi.advanceTimersByTime(SNACKBAR_MS + 1));
+  expect(box()).toBeNull();
+});

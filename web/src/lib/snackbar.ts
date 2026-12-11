@@ -19,6 +19,12 @@ export interface SnackbarOptions {
    * in it (or nowhere), focus goes to `[data-column-heading="{statusId}"]`.
    */
   statusId?: string;
+  /**
+   * Where focus goes instead when that heading is not on screen (the List view,
+   * the Arsip page): a CSS selector, e.g. the archive's search box. Failing both,
+   * the page's main region (AppShell's <main>).
+   */
+  focusFallback?: string;
 }
 
 export interface SnackbarEntry extends SnackbarOptions {

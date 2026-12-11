@@ -2,6 +2,7 @@
 
 import { X } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { focusMain } from "@/lib/focusMain";
 import { dismissSnackbar, getSnackbar, SNACKBAR_MS, subscribeSnackbar, type SnackbarEntry } from "@/lib/snackbar";
 
 const noSnackbar = () => null;
@@ -11,32 +12,39 @@ function headingSelector(statusId: string): string {
   return `[data-column-heading="${statusId.replace(/["\\]/g, "\\$&")}"]`;
 }
 
+/** Focus once a snackbar closes: the column heading, else the fallback, else the main region. */
+function returnFocus(e: Pick<SnackbarEntry, "statusId" | "focusFallback">): void {
+  const heading = e.statusId ? document.querySelector<HTMLElement>(headingSelector(e.statusId)) : null;
+  const target = heading ?? (e.focusFallback ? document.querySelector<HTMLElement>(e.focusFallback) : null);
+  if (target) target.focus();
+  else focusMain();
+}
+
 /**
  * The action snackbar (lib/snackbar.ts): bottom centre, above the phone's
  * system bar (--sysbar-h), 10 s, the clock stopped while it is hovered or
- * focused. The live region (role="status") is always in the DOM so its text is
- * announced. When it closes with focus inside it, or with focus nowhere (the
- * archived card's panel just closed), focus goes to the heading of the column
- * the action came from.
+ * focused. Only its text is the live region (role="status", always in the DOM
+ * so it is announced); the buttons sit beside it. When it closes with focus
+ * inside it, or with focus nowhere (the archived card's panel just closed),
+ * focus goes to the heading of the column the action came from (or the
+ * fallback, or the main region).
  */
 export function Snackbar() {
   const entry = useSyncExternalStore(subscribeSnackbar, getSnackbar, noSnackbar);
   const box = useRef<HTMLDivElement>(null);
-  const [hover, setHover] = useState(false);
-  const [focus, setFocus] = useState(false);
-  const paused = hover || focus;
+  const id = entry?.id ?? null;
+  // Hover and focus count for the snackbar they happened on: a dismissed or replaced one leaves nothing paused.
+  const [hoverOn, setHoverOn] = useState<number | null>(null);
+  const [focusOn, setFocusOn] = useState<number | null>(null);
+  const paused = id !== null && (hoverOn === id || focusOn === id);
   // Time left on the shown snackbar's clock.
   const left = useRef(SNACKBAR_MS);
-  const id = entry?.id ?? null;
 
   const close = (e: SnackbarEntry) => {
     const active = document.activeElement;
     const focusHere = !active || active === document.body || !!box.current?.contains(active);
     dismissSnackbar(e.id);
-    // The box under the pointer (or holding focus) goes away without a mouseleave/blur.
-    setHover(false);
-    setFocus(false);
-    if (focusHere && e.statusId) document.querySelector<HTMLElement>(headingSelector(e.statusId))?.focus();
+    if (focusHere) returnFocus(e);
   };
   const closeRef = useRef(close);
   useEffect(() => {
@@ -59,35 +67,38 @@ export function Snackbar() {
   }, [id, paused]);
 
   return (
-    <div
-      role="status"
-      className="pointer-events-none fixed inset-x-0 bottom-[calc(1rem+var(--sysbar-h,0px))] z-[70] flex justify-center px-4 md:bottom-6"
-    >
-      {entry && (
-        <div
-          ref={box}
-          data-snackbar
-          onMouseEnter={() => setHover(true)}
-          onMouseLeave={() => setHover(false)}
-          onFocus={() => setFocus(true)}
-          onBlur={(ev) => {
-            if (!ev.currentTarget.contains(ev.relatedTarget as Node | null)) setFocus(false);
-          }}
-          className="pointer-events-auto flex w-full max-w-md items-center gap-1 rounded-card border border-toast-border bg-toast py-1 pl-4 pr-1 text-sm text-white shadow-card motion-safe:animate-sysbar-in md:w-auto md:min-w-80"
-        >
-          <p className="min-w-0 flex-1 py-2 pr-2 font-semibold">{entry.text}</p>
-          {entry.action && (
-            <button
-              type="button"
-              onClick={() => {
-                entry.action!.run();
-                close(entry);
-              }}
-              className="inline-flex min-h-11 shrink-0 items-center rounded-control px-3 font-bold text-white underline decoration-white/50 underline-offset-4 transition-colors duration-150 ease-out hover:bg-white/10 hover:decoration-white focus-visible:outline-white md:min-h-9"
-            >
-              {entry.action.label}
-            </button>
-          )}
+    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(1rem+var(--sysbar-h,0px))] z-[70] flex justify-center px-4 md:bottom-6">
+      <div
+        ref={box}
+        data-snackbar={entry ? "" : undefined}
+        onMouseEnter={() => setHoverOn(id)}
+        onMouseLeave={() => setHoverOn(null)}
+        onFocus={() => setFocusOn(id)}
+        onBlur={(ev) => {
+          if (!ev.currentTarget.contains(ev.relatedTarget as Node | null)) setFocusOn(null);
+        }}
+        className={
+          entry
+            ? "pointer-events-auto flex w-full max-w-md items-center gap-1 rounded-card border border-toast-border bg-toast py-1 pl-4 pr-1 text-sm text-white shadow-card motion-safe:animate-sysbar-in md:w-auto md:min-w-80"
+            : "sr-only"
+        }
+      >
+        <p role="status" className="min-w-0 flex-1 py-2 pr-2 font-semibold">
+          {entry?.text ?? ""}
+        </p>
+        {entry?.action && (
+          <button
+            type="button"
+            onClick={() => {
+              entry.action!.run();
+              close(entry);
+            }}
+            className="inline-flex min-h-11 shrink-0 items-center rounded-control px-3 font-bold text-white underline decoration-white/50 underline-offset-4 transition-colors duration-150 ease-out hover:bg-white/10 hover:decoration-white focus-visible:outline-white md:min-h-9"
+          >
+            {entry.action.label}
+          </button>
+        )}
+        {entry && (
           <button
             type="button"
             aria-label="Tutup"
@@ -96,8 +107,8 @@ export function Snackbar() {
           >
             <X aria-hidden className="size-4" />
           </button>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

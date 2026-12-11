@@ -69,9 +69,9 @@ export function Dialog({
             className,
           )}
         >
-          <RadixDialog.Title className={hideTitle ? "sr-only" : "pr-8 text-lg font-semibold"}>{title}</RadixDialog.Title>
+          <RadixDialog.Title className={hideTitle ? "sr-only" : "pr-8 text-lg font-semibold max-md:pr-10"}>{title}</RadixDialog.Title>
           {description ? (
-            <RadixDialog.Description className="mt-1 text-sm text-muted">{description}</RadixDialog.Description>
+            <RadixDialog.Description className="mt-1 pr-8 text-sm text-muted max-md:pr-10">{description}</RadixDialog.Description>
           ) : (
             <RadixDialog.Description className="sr-only">{title}</RadixDialog.Description>
           )}

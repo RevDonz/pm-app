@@ -46,7 +46,8 @@ function Shell({ children }: { children: ReactNode }) {
 
   return (
     <TooltipProvider>
-      <div className="flex min-h-dvh" data-socket={socket}>
+      {/* group/shell: the realtime toasts move up while the action snackbar is shown (Toasts.tsx). */}
+      <div className="group/shell flex min-h-dvh" data-socket={socket}>
         {/* First in the DOM (it is fixed, so the layout does not change): its buttons sit at the top of the desktop
             screen and must come before the page in keyboard order, not after every card. */}
         <SystemBar />
