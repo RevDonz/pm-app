@@ -1,8 +1,17 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { usePalette } from "@/components/palette/PaletteProvider";
-import { afterTaskPanelCloses, createShortcutResolver, openTaskPanel, singleKeyShortcutsOn, useSingleKeyShortcuts } from "@/lib/shortcuts";
+import {
+  afterTaskPanelCloses,
+  cancelAfterTaskPanelCloses,
+  createShortcutResolver,
+  openTaskPanel,
+  pageQuickAdd,
+  singleKeyShortcutsOn,
+  useSingleKeyShortcuts,
+} from "@/lib/shortcuts";
 import { ShortcutsHelp } from "./ShortcutsHelp";
 
 interface ShortcutsApi {
@@ -30,23 +39,24 @@ function searchBox(): HTMLInputElement | null {
   return [...document.querySelectorAll<HTMLInputElement>('main input[type="search"]')].find(usable) ?? null;
 }
 
-/** A quick add input of the page (e.g. the Intake page's "Catat permintaan…"), for pages without their own N handler. */
-function quickAdd(): HTMLInputElement | null {
-  return [...document.querySelectorAll<HTMLInputElement>("input[data-quick-add]")].find(usable) ?? null;
-}
-
 /**
  * The single-key shortcuts of spec §5.11 and the "?" overlay. One capture
  * listener reads each key once: the second key of a "G then X" sequence never
  * reaches anyone else. Ctrl+K stays the palette's own listener and Esc every
  * dialog's own, so the off switch never touches them. N is answered by the
  * page's own target first (useNewTaskHotkey: the board picks its column),
- * then by any quick add on the page, then by the palette's "Buat task baru".
+ * then by the page's quick add (the Intake page's "Catat permintaan…"), then
+ * by the palette's "Buat task baru" (cycle and module pages: to the board).
+ * An open task sheet closes first, through its own close flow.
  */
 export function ShortcutsProvider({ children }: { children: ReactNode }) {
   const palette = usePalette();
   const [helpOpen, setHelpOpen] = useState(false);
   const [enabled] = useSingleKeyShortcuts();
+  const pathname = usePathname();
+
+  // A panel close still waiting (draft prompt) belongs to the page it started on.
+  useEffect(() => cancelAfterTaskPanelCloses, [pathname]);
 
   // The palette lists "Pintasan keyboard (?)" from now on.
   useEffect(() => palette.registerShortcutsHelp(() => setHelpOpen(true)), [palette]);
@@ -90,14 +100,12 @@ export function ShortcutsProvider({ children }: { children: ReactNode }) {
       if (e !== newTask) return;
       newTask = null;
       if (e.defaultPrevented) return; // the board or the list took it
-      const input = quickAdd();
-      if (input) {
-        e.preventDefault();
-        afterTaskPanelCloses(() => {
-          if (usable(input)) input.focus();
-          else quickAdd()?.focus();
-        });
-      } else if (palette.run("new-task")) e.preventDefault();
+      e.preventDefault();
+      afterTaskPanelCloses(() => {
+        const input = pageQuickAdd();
+        if (input) input.focus();
+        else palette.run("new-task");
+      });
     };
 
     window.addEventListener("keydown", onCapture, { capture: true });

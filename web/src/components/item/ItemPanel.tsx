@@ -214,6 +214,7 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
         <section
           aria-label={item ? `${item.key} ${item.title}` : shownKey}
           data-intake-panel
+          data-item-panel
           className="relative flex h-full min-h-0 flex-col overflow-hidden rounded-card border border-border bg-surface text-text shadow-card"
         >
           {content}
@@ -235,6 +236,8 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
         hideTitle
         variant="sheet"
         className="overflow-y-auto"
+        // Keyboard shortcuts (lib/shortcuts.ts): the task panel never blocks them, other dialogs do.
+        data-item-panel=""
         onOpenAutoFocus={(e) => {
           // A phone keyboard must not pop up on every open: land on the heading instead.
           if (window.matchMedia("(max-width: 767px)").matches) {

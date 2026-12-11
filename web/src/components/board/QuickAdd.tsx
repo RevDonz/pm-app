@@ -193,12 +193,16 @@ export function useNewTaskHotkey(getTarget: () => HTMLElement | null) {
       const usable = (el: HTMLElement | null): el is HTMLElement => !!el && !(el as HTMLInputElement).disabled;
       if (!usable(ref.current())) return;
       e.preventDefault();
-      afterTaskPanelCloses(() => {
+      cancel = afterTaskPanelCloses(() => {
         const el = ref.current();
         if (usable(el)) el.focus();
       });
     }
+    let cancel = () => {};
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      cancel();
+    };
   }, []);
 }

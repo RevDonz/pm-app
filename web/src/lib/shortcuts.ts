@@ -13,18 +13,29 @@ export const SHORTCUTS_KEY = "pm-shortcuts";
 /** How long a pressed G waits for its second key. */
 export const CHORD_TIMEOUT_MS = 1_000;
 
-const TYPING = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
+/** Where typing happens: text inputs (not checkboxes, radios or buttons), textareas, selects, editors (TipTap). */
+const TYPING =
+  "input:not([type='checkbox']):not([type='radio']):not([type='button']):not([type='submit']):not([type='reset']), textarea, select, [contenteditable]:not([contenteditable='false'])";
 const DIALOGS = '[role="dialog"], [role="alertdialog"]';
+/** The task panel marks itself (ItemPanel: the sheet's dialog, or the Intake page's inline section). */
+const PANEL = "[data-item-panel]";
 
-/** The task panel's dialog: it is marked data-item-panel, or holds the panel heading. */
+/** The task panel: marked data-item-panel; a dialog holding the panel heading still counts (fallback). */
 export function isTaskPanel(el: Element): boolean {
-  return el.hasAttribute("data-item-panel") || el.querySelector("[data-panel-heading]") !== null;
+  return el.matches(PANEL) || (el.matches(DIALOGS) && el.querySelector("[data-panel-heading]") !== null);
 }
 
-/** The open task panel (a dialog), if any. */
+/** The open task panel (the sheet, or the Intake page's inline panel), if any. Also while it is loading or says "not found". */
 export function openTaskPanel(doc: Document = document): Element | null {
+  const marked = doc.querySelector(PANEL);
+  if (marked) return marked;
   for (const d of doc.querySelectorAll(DIALOGS)) if (isTaskPanel(d)) return d;
   return null;
+}
+
+/** Open dialogs other than the task panel (a prompt over it, the help overlay, a popover, the palette). */
+function otherDialogs(doc: Document): Element[] {
+  return [...doc.querySelectorAll(DIALOGS)].filter((d) => !isTaskPanel(d));
 }
 
 function typingIn(el: unknown): boolean {
@@ -34,9 +45,10 @@ function typingIn(el: unknown): boolean {
 
 /**
  * True when a single-key shortcut must not fire: during an IME composition,
- * while typing (focus in an input, textarea, select or contenteditable, e.g.
- * TipTap), with a menu open, or with a dialog open other than the task panel
- * (the panel never blocks: its task is what S, A, I, P and L act on).
+ * while typing (focus in a text input, textarea, select or contenteditable,
+ * e.g. TipTap), with a menu open, or with a dialog open other than the task
+ * panel (`[role=dialog]:not([data-item-panel])`; the panel never blocks: its
+ * task is what S, A, I, P and L act on).
  */
 export function isShortcutBlocked(e: KeyboardEvent): boolean {
   if (e.isComposing || e.keyCode === 229) return true;
@@ -44,8 +56,7 @@ export function isShortcutBlocked(e: KeyboardEvent): boolean {
   if (typingIn(e.target) || typingIn(doc.activeElement)) return true;
   // A menu's letters are its own type-ahead.
   if (doc.querySelector('[role="menu"]') || (doc.activeElement instanceof Element && doc.activeElement.closest('[role="menu"], [role="menubar"]'))) return true;
-  for (const d of doc.querySelectorAll(DIALOGS)) if (!isTaskPanel(d)) return true;
-  return false;
+  return otherDialogs(doc).length > 0;
 }
 
 /** Keys that never interrupt a waiting G (a lone Shift on the way to the second key). */
@@ -188,27 +199,67 @@ export function isMac(nav: Pick<Navigator, "platform" | "userAgent"> | undefined
 
 const PANEL_CLOSE_GIVE_UP_MS = 30_000;
 /** With the panel still open and no prompt over it this long after "Tutup", the user chose to stay. */
-const PANEL_STAYED_MS = 600;
+export const PANEL_STAYED_MS = 600;
+const POLL_MS = 50;
+
+/** The page's own quick add (inside main: the panel's inputs are portaled outside it), shown and enabled. */
+export function pageQuickAdd(doc: Document = document): HTMLInputElement | null {
+  for (const el of doc.querySelectorAll<HTMLInputElement>("main input[data-quick-add]")) {
+    if (!el.disabled && el.isConnected && (el.offsetParent !== null || el.getClientRects().length > 0)) return el;
+  }
+  return null;
+}
+
+let pending: (() => void) | null = null;
+
+/** Stops a waiting afterTaskPanelCloses (unmount, navigation). */
+export function cancelAfterTaskPanelCloses(): void {
+  pending?.();
+}
 
 /**
- * Runs `then` once no task panel is open: at once without one; with one, the
+ * Runs `then` once no task panel sheet is open: at once without one (or with
+ * the Intake page's inline panel, which leaves the page usable); with one, the
  * panel is closed through its own "Tutup" button (so unsaved text still asks
  * first) and `then` runs after every dialog is gone. Nothing runs when the
- * user keeps the panel open.
+ * user keeps the panel open ("Lanjut menyunting"), after 30 s, or once
+ * cancelled; a new call cancels the one before. Returns the cancel function.
  */
-export function afterTaskPanelCloses(then: () => void, doc: Document = document): void {
+export function afterTaskPanelCloses(then: () => void, doc: Document = document): () => void {
+  pending?.();
   const panel = openTaskPanel(doc);
-  if (!panel) return then();
-  panel.querySelector<HTMLButtonElement>('button[aria-label="Tutup"]')?.click();
+  if (!panel || !panel.matches(DIALOGS)) {
+    then();
+    return () => {};
+  }
+  // Its own close button (a direct child): a failed upload row's "Tutup" comes earlier in the DOM.
+  panel.querySelector<HTMLButtonElement>(':scope > button[aria-label="Tutup"]')?.click();
   const start = Date.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let live = true;
+  const cancel = () => {
+    live = false;
+    clearTimeout(timer);
+    if (pending === cancel) pending = null;
+  };
+  pending = cancel;
   const tick = () => {
-    const dialogs = [...doc.querySelectorAll(DIALOGS)];
-    // Radix gives focus back on the next tick after the dialog unmounts; focus after that.
-    if (dialogs.length === 0) return void setTimeout(then, 0);
+    if (!live) return;
+    const stillOpen = openTaskPanel(doc);
+    const others = otherDialogs(doc).length;
+    if (!stillOpen && others === 0) {
+      // Radix gives focus back on the next tick after the dialog unmounts; focus after that.
+      timer = setTimeout(() => {
+        if (!live) return;
+        cancel();
+        then();
+      }, 0);
+      return;
+    }
     const elapsed = Date.now() - start;
-    const onlyPanel = dialogs.every(isTaskPanel);
-    if (elapsed > PANEL_CLOSE_GIVE_UP_MS || (onlyPanel && elapsed > PANEL_STAYED_MS)) return;
-    setTimeout(tick, 50);
+    if (elapsed > PANEL_CLOSE_GIVE_UP_MS || (stillOpen && others === 0 && elapsed > PANEL_STAYED_MS)) return cancel();
+    timer = setTimeout(tick, POLL_MS);
   };
   tick();
+  return cancel;
 }

@@ -22,6 +22,8 @@ export interface DialogProps {
   onCloseAutoFocus?: (event: Event) => void;
   /** Called when focus moves into the dialog; `preventDefault()` to place it yourself. */
   onOpenAutoFocus?: (event: Event) => void;
+  /** data-* attributes for the dialog element itself (e.g. data-item-panel, which keyboard shortcuts look for). */
+  [dataAttribute: `data-${string}`]: string | boolean | undefined;
 }
 
 /**
@@ -46,12 +48,14 @@ export function Dialog({
   onEscapeKeyDown,
   onCloseAutoFocus,
   onOpenAutoFocus,
+  ...data
 }: DialogProps) {
   return (
     <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
       <RadixDialog.Portal>
         <RadixDialog.Overlay className="fixed inset-0 z-50 bg-overlay transition-opacity duration-200 ease-out" />
         <RadixDialog.Content
+          {...data}
           onEscapeKeyDown={onEscapeKeyDown}
           onCloseAutoFocus={onCloseAutoFocus}
           onOpenAutoFocus={onOpenAutoFocus}

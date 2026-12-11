@@ -1,7 +1,12 @@
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { paletteKeyAction } from "./palette";
 import {
+  afterTaskPanelCloses,
+  cancelAfterTaskPanelCloses,
   createChordMatcher,
+  openTaskPanel,
+  pageQuickAdd,
+  PANEL_STAYED_MS,
   createShortcutResolver,
   isMac,
   isShortcutBlocked,
@@ -26,9 +31,9 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string,
   return node;
 }
 
-/** The task panel as ItemPanel renders it: a dialog holding the panel heading. */
+/** The task panel as ItemPanel renders it: a marked dialog holding the panel heading. */
 function taskPanel(): HTMLElement {
-  const d = el("div", { role: "dialog" });
+  const d = el("div", { role: "dialog", "data-item-panel": "" });
   el("h2", { "data-panel-heading": "", tabindex: "-1" }, d);
   return d;
 }
@@ -72,6 +77,40 @@ describe("isShortcutBlocked", () => {
     // Any other dialog (a workflow dialog over the panel, the help overlay, a popover) blocks.
     el("div", { role: "alertdialog" });
     expect(isShortcutBlocked(press("s"))).toBe(true);
+  });
+
+  test("a panel still loading or saying 'not found' (no heading yet) does not block N, a G-sequence or ?", () => {
+    // ItemPanel's sheet before the task is there: marked, but no [data-panel-heading].
+    el("div", { role: "dialog", "data-item-panel": "" });
+    expect(isShortcutBlocked(press("n"))).toBe(false);
+    expect(openTaskPanel()).not.toBeNull();
+    const resolve = createShortcutResolver({ enabled: () => true, panelOpen: () => openTaskPanel() !== null });
+    expect(resolve(press("n"))).toEqual({ kind: "new-task" });
+    expect(resolve(press("?", { shiftKey: true }))).toEqual({ kind: "help" });
+    resolve(press("g"));
+    expect(resolve(press("a"))).toEqual({ kind: "command", id: "go-archive" });
+  });
+
+  test("a plain dialog blocks; the Intake page's inline panel (a marked section) is a panel and blocks nothing", () => {
+    const plain = el("div", { role: "dialog" });
+    expect(isShortcutBlocked(press("n"))).toBe(true);
+    plain.remove();
+    const inline = el("section", { "data-item-panel": "" });
+    el("h2", { "data-panel-heading": "", tabindex: "-1" }, inline);
+    expect(isShortcutBlocked(press("s"))).toBe(false);
+    expect(openTaskPanel()).toBe(inline);
+  });
+
+  test("checkboxes, radios and buttons are not typing", () => {
+    for (const type of ["checkbox", "radio", "button", "submit", "reset"]) {
+      const input = el("input", { type });
+      input.focus();
+      expect(isShortcutBlocked(press("n", { target: input })), type).toBe(false);
+      input.remove();
+    }
+    const text = el("input", { type: "search" });
+    text.focus();
+    expect(isShortcutBlocked(press("n", { target: text }))).toBe(true);
   });
 
   test("an open menu and an IME composition block too", () => {
@@ -209,4 +248,106 @@ test("isMac: ⌘ on Apple platforms, Ctrl elsewhere", () => {
   expect(isMac({ platform: "Win32", userAgent: "" })).toBe(false);
   expect(isMac({ platform: "Linux x86_64", userAgent: "" })).toBe(false);
   expect(isMac({ platform: "", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)" })).toBe(true);
+});
+
+describe("afterTaskPanelCloses", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    cancelAfterTaskPanelCloses();
+    vi.useRealTimers();
+  });
+
+  /** A sheet like ItemPanel's: a failed-upload row's "Tutup" inside, the sheet's own "Tutup" as a direct child. */
+  function sheet(onClose: () => void) {
+    const d = taskPanel();
+    const row = el("div", {}, d);
+    const rowClose = el("button", { "aria-label": "Tutup" }, row);
+    rowClose.addEventListener("click", () => {
+      throw new Error("the upload row's Tutup was clicked");
+    });
+    const own = el("button", { "aria-label": "Tutup" }, d);
+    own.addEventListener("click", onClose);
+    return d;
+  }
+
+  test("without a panel (or with the Intake page's inline one) it runs at once", () => {
+    const then = vi.fn();
+    afterTaskPanelCloses(then);
+    expect(then).toHaveBeenCalledTimes(1);
+    el("section", { "data-item-panel": "" });
+    afterTaskPanelCloses(then);
+    expect(then).toHaveBeenCalledTimes(2);
+  });
+
+  test("clicks the sheet's own Tutup (not an earlier one) and runs once every dialog is gone", () => {
+    const then = vi.fn();
+    const d = sheet(() => d.remove());
+    afterTaskPanelCloses(then);
+    expect(then).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(100);
+    expect(then).toHaveBeenCalledTimes(1);
+  });
+
+  test("with a draft prompt: Buang closes and then runs; Lanjut menyunting (Batal) gives up and never runs", () => {
+    const then = vi.fn();
+    let prompt: HTMLElement | null = null;
+    const d = sheet(() => {
+      prompt = el("div", { role: "dialog" }); // "Buang komentar yang belum dikirim?"
+    });
+    afterTaskPanelCloses(then);
+    vi.advanceTimersByTime(2_000); // the user reads the prompt: still waiting
+    expect(then).not.toHaveBeenCalled();
+    prompt!.remove();
+    d.remove(); // Buang
+    vi.advanceTimersByTime(100);
+    expect(then).toHaveBeenCalledTimes(1);
+
+    const then2 = vi.fn();
+    sheet(() => {
+      prompt = el("div", { role: "dialog" });
+    });
+    afterTaskPanelCloses(then2);
+    vi.advanceTimersByTime(1_000);
+    prompt!.remove(); // Lanjut menyunting: the panel stays
+    vi.advanceTimersByTime(PANEL_STAYED_MS + 100);
+    document.querySelector("[data-item-panel]")!.remove(); // closed much later by other means
+    vi.advanceTimersByTime(1_000);
+    expect(then2).not.toHaveBeenCalled();
+  });
+
+  test("cancel (unmount, navigation, or a newer call) stops it", () => {
+    const then = vi.fn();
+    const d = sheet(() => {});
+    const cancel = afterTaskPanelCloses(then);
+    cancel();
+    d.remove();
+    vi.advanceTimersByTime(500);
+    expect(then).not.toHaveBeenCalled();
+
+    const first = vi.fn();
+    const second = vi.fn();
+    const d2 = sheet(() => {});
+    afterTaskPanelCloses(first);
+    afterTaskPanelCloses(second);
+    d2.remove();
+    vi.advanceTimersByTime(500);
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+});
+
+test("pageQuickAdd: only the page's own (in main), shown and enabled; never an input of the portaled panel", () => {
+  const shown = (input: HTMLInputElement) => {
+    input.getClientRects = () => [{}] as unknown as DOMRectList;
+    return input;
+  };
+  const panel = taskPanel();
+  shown(el("input", { "data-quick-add": "" }, panel)); // e.g. a sub-task quick add inside the panel
+  expect(pageQuickAdd()).toBeNull();
+  const main = el("main");
+  const disabled = shown(el("input", { "data-quick-add": "" }, main));
+  disabled.disabled = true;
+  expect(pageQuickAdd()).toBeNull();
+  const ok = shown(el("input", { "data-quick-add": "" }, main));
+  expect(pageQuickAdd()).toBe(ok);
 });
