@@ -132,8 +132,13 @@ test("record, accept with a cycle, and the other browser's board shows the card 
     await dialog.getByLabel("Tugaskan ke saya").check();
     await dialog.getByLabel("Siklus").selectOption({ label: "Sprint E2E" });
 
-    const started = Date.now();
+    // The clock starts at the accept's answer (the write is done; what is measured is its trip to B), with B
+    // still live right before: a page compiled on first use in dev or a slow write must not count.
+    await live(b);
+    const answered = a.waitForResponse((r) => r.url().endsWith("/intake/accept") && r.request().method() === "POST");
     await dialog.getByRole("button", { name: "Terima" }).click();
+    expect((await answered).status()).toBeLessThan(300);
+    const started = Date.now();
     await expect(cardIn(b, "To Do", "Akses laporan keuangan")).toBeVisible({ timeout: 1_000 });
     const elapsed = Date.now() - started;
     console.log(`intake accept → other board: ${elapsed} ms`);
@@ -148,6 +153,54 @@ test("record, accept with a cycle, and the other browser's board shows the card 
     const accepted = snap.items.find((i) => i.key === key)!;
     expect(accepted.cycle_id).toBe(cycleId);
     expect(accepted.assignee_ids).toHaveLength(1);
+  } finally {
+    await bctx.close();
+  }
+});
+
+// Spec §8: intake create, decline and snooze reach another browser's Intake page within 1 s (accept: above).
+test("the other browser's Intake follows a new request, a decline and a snooze within 1 s", async ({ a, project, browser }) => {
+  const bctx = await browser.newContext({ baseURL: ORIGIN, storageState: member.state, viewport: WIDE });
+  const b = await bctx.newPage();
+  try {
+    await b.goto(`/p/${project.key}/intake`);
+    await expect(b.getByText("Semua permintaan sudah disaring.")).toBeVisible();
+    await live(b);
+    await a.goto(`/p/${project.key}/intake`);
+    await expect(a.getByText("Semua permintaan sudah disaring.")).toBeVisible();
+    await live(a);
+
+    // Create, from A's quick add.
+    const quick = a.getByRole("combobox", { name: "Catat permintaan" });
+    await quick.fill("Laporan stok harian");
+    const created = a.waitForResponse((r) => r.url().endsWith(`/api/projects/${project.id}/items`) && r.request().method() === "POST");
+    await quick.press("Enter");
+    const res = await created;
+    expect(res.status(), await res.text()).toBe(201);
+    let t0 = Date.now();
+    const one: Request = await res.json();
+    await expect(row(b, one.key)).toBeVisible({ timeout: 1_000 });
+    expect(Date.now() - t0, "B listed the new request (ms after A's answer)").toBeLessThan(1_000);
+    await expect(tab(b, /^Menunggu \(1\)$/)).toBeVisible();
+
+    // Decline: it leaves B's Menunggu list.
+    await declineViaApi(a.request, one.id);
+    t0 = Date.now();
+    await expect(row(b, one.key)).toHaveCount(0, { timeout: 1_000 });
+    expect(Date.now() - t0, "B dropped the declined request (ms)").toBeLessThan(1_000);
+    await expect(b.getByText("Semua permintaan sudah disaring.")).toBeVisible();
+
+    // Snooze: a second request moves from Menunggu to Ditunda on B.
+    const two = await record(a.request, project, "Ganti logo struk");
+    await expect(row(b, two.key)).toBeVisible({ timeout: 1_000 });
+    const snoozed = await a.request.post(`/api/items/${two.id}/intake/snooze`, { headers: { Origin: ORIGIN }, data: { until: wibDate(1) } });
+    expect(snoozed.status(), await snoozed.text()).toBeLessThan(300);
+    t0 = Date.now();
+    await expect(tab(b, /^Ditunda \(1\)$/)).toBeVisible({ timeout: 1_000 });
+    expect(Date.now() - t0, "B moved the snoozed request to Ditunda (ms)").toBeLessThan(1_000);
+    await expect(row(b, two.key)).toHaveCount(0);
+    await tab(b, /^Ditunda/).click();
+    await expect(row(b, two.key)).toContainText(`Ditunda sampai ${weekdayDayMonth(wibDate(1))}`);
   } finally {
     await bctx.close();
   }

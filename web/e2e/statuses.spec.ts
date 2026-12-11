@@ -129,6 +129,7 @@ test("admin adds, renames, recolors, reorders and deletes statuses; a member's b
     await live(board);
     await memberSettings.goto(`/p/${project.key}/settings`);
     await expect(memberSettings.locator("li[data-status-row]").first()).toBeVisible({ timeout: 15_000 });
+    await live(memberSettings); // its recolour check below is a live one too
     await openSettings(admin, project);
 
     // Add: a review status lands after In Review (the last of its category).
