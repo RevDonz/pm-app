@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -77,9 +78,12 @@ func TestAutoArchiveEligibility(t *testing.T) {
 	e.exec(`UPDATE projects SET archived_at=now() WHERE id=$1`, gone.ID)
 
 	n, nOff, nGone := len(e.events()), len(e.eventsOf(off.ID)), len(e.eventsOf(gone.ID))
-	res, err := archive.AutoArchive(ctx, e.pool, now)
+	var woken atomic.Int32
+	wake := func() { woken.Add(1) }
+	res, err := archive.AutoArchive(ctx, e.pool, now, wake)
 	require.NoError(t, err)
 	assert.Equal(t, archive.AutoResult{Projects: 1, Archived: 2, Skipped: 1}, res)
+	assert.Equal(t, int32(1), woken.Load(), "the dispatcher is woken after the commit")
 
 	evs := e.events()[n:]
 	for _, d := range []items.DTO{old, cancelled} {
@@ -106,14 +110,15 @@ func TestAutoArchiveEligibility(t *testing.T) {
 	assert.Empty(t, ofType(evs, events.ProjectResync))
 
 	// Nothing more to do: the parent is still skipped.
-	res, err = archive.AutoArchive(ctx, e.pool, now)
+	res, err = archive.AutoArchive(ctx, e.pool, now, wake)
 	require.NoError(t, err)
 	assert.Equal(t, archive.AutoResult{Projects: 1, Archived: 0, Skipped: 1}, res)
+	assert.Equal(t, int32(1), woken.Load(), "nothing emitted, nothing to wake")
 
 	// Turning the setting off stops it.
 	e.setAutoArchive(e.p.ID, nil)
 	e.statusAt(fresh.ID, now.Add(-8*24*time.Hour))
-	res, err = archive.AutoArchive(ctx, e.pool, now)
+	res, err = archive.AutoArchive(ctx, e.pool, now, nil)
 	require.NoError(t, err)
 	assert.Equal(t, archive.AutoResult{}, res)
 	assert.Nil(t, e.archivedAt(fresh.ID))
@@ -132,18 +137,18 @@ func TestAutoArchiveRespectsUnarchivedAt(t *testing.T) {
 	restored := now.Add(-2 * 24 * time.Hour).Truncate(time.Microsecond)
 	e.exec(`UPDATE work_items SET unarchived_at=$2 WHERE id=$1`, d.ID, restored)
 
-	res, err := archive.AutoArchive(ctx, e.pool, now)
+	res, err := archive.AutoArchive(ctx, e.pool, now, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 0, res.Archived)
 	assert.Nil(t, e.archivedAt(d.ID))
 
 	// Exactly N days after the restore is not older than N days yet.
-	res, err = archive.AutoArchive(ctx, e.pool, restored.Add(7*24*time.Hour))
+	res, err = archive.AutoArchive(ctx, e.pool, restored.Add(7*24*time.Hour), nil)
 	require.NoError(t, err)
 	assert.Equal(t, 0, res.Archived)
 	assert.Nil(t, e.archivedAt(d.ID))
 
-	res, err = archive.AutoArchive(ctx, e.pool, restored.Add(7*24*time.Hour+time.Second))
+	res, err = archive.AutoArchive(ctx, e.pool, restored.Add(7*24*time.Hour+time.Second), nil)
 	require.NoError(t, err)
 	assert.Equal(t, 1, res.Archived)
 	assert.NotNil(t, e.archivedAt(d.ID))
@@ -167,7 +172,10 @@ func TestAutoArchiveBatch200(t *testing.T) {
 	}
 	start := len(e.events())
 
-	res, err := archive.AutoArchive(ctx, e.pool, now)
+	// Out of time budget: one transaction (one batch) per project only.
+	restore := archive.SetAutoArchiveBudget(0)
+	res, err := archive.AutoArchive(ctx, e.pool, now, nil)
+	restore()
 	require.NoError(t, err)
 	assert.Equal(t, archive.AutoResult{Projects: 1, Archived: archive.AutoArchiveBatch}, res)
 	evs := e.events()[start:]
@@ -190,7 +198,7 @@ func TestAutoArchiveBatch200(t *testing.T) {
 
 	// The next round takes the rest, with an event per item (5 <= 100).
 	start = len(e.events())
-	res, err = archive.AutoArchive(ctx, e.pool, now)
+	res, err = archive.AutoArchive(ctx, e.pool, now, nil)
 	require.NoError(t, err)
 	assert.Equal(t, archive.AutoResult{Projects: 1, Archived: 5}, res)
 	evs = e.events()[start:]
@@ -220,7 +228,7 @@ func TestAutoArchiveConcurrentRunnersSingleEffect(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i], errs[i] = archive.AutoArchive(context.Background(), e.pool, now)
+			results[i], errs[i] = archive.AutoArchive(context.Background(), e.pool, now, nil)
 		}()
 	}
 	wg.Wait()
@@ -251,7 +259,7 @@ func TestReconcileRestoresOpenArchived(t *testing.T) {
 	before := e.load(moved.ID)
 	n := len(e.events())
 
-	restored, err := archive.Reconcile(ctx, e.pool)
+	restored, err := archive.Reconcile(ctx, e.pool, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 1, restored)
 
@@ -278,7 +286,7 @@ func TestReconcileRestoresOpenArchived(t *testing.T) {
 	assert.NotNil(t, e.archivedAt(deleted.ID), "a deleted item is left alone")
 	assert.Empty(t, itemEvents(evs, deleted.ID))
 
-	restored, err = archive.Reconcile(ctx, e.pool)
+	restored, err = archive.Reconcile(ctx, e.pool, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 0, restored, "idempotent")
 }
@@ -296,7 +304,7 @@ func TestReconcileBulkThreshold(t *testing.T) {
 	e.exec(`UPDATE work_items SET status_id=$2 WHERE project_id=$1`, e.p.ID, e.status("unstarted"))
 	start := len(e.events())
 
-	restored, err := archive.Reconcile(ctx, e.pool)
+	restored, err := archive.Reconcile(ctx, e.pool, nil)
 	require.NoError(t, err)
 	assert.Equal(t, n, restored)
 	evs := e.events()[start:]
@@ -332,6 +340,11 @@ func TestPatchAutoArchiveDays(t *testing.T) {
 		require.Equal(t, 422, rec.Code, bad+": "+rec.Body.String())
 		assert.Equal(t, apiErr{"invalid_auto_archive_days", "Pilihan arsip otomatis tidak valid."}, errOf(t, rec))
 	}
+	for _, bad := range []string{`"30"`, "7.5", "true"} {
+		rec = e.do("PATCH", path, `{"auto_archive_days":`+bad+`}`, e.c)
+		require.Equal(t, 400, rec.Code, bad+": "+rec.Body.String())
+		assert.Equal(t, "invalid_json", errOf(t, rec).Code)
+	}
 	assert.Equal(t, days(30), stored(), "a refused PATCH changes nothing")
 	for _, ok := range []int{7, 14, 60, 90} {
 		rec = e.do("PATCH", path, fmt.Sprintf(`{"auto_archive_days":%d}`, ok), e.c)
@@ -348,4 +361,93 @@ func TestPatchAutoArchiveDays(t *testing.T) {
 	rec = e.do("PATCH", path, `{"auto_archive_days":30}`, mc)
 	assert.Equal(t, 403, rec.Code, rec.Body.String())
 	assert.Nil(t, stored())
+}
+
+// createDone creates n items, puts them all in Done and dates their last
+// status change at.
+func (e *env) createDone(n int, at time.Time) []uuid.UUID {
+	e.t.Helper()
+	ids := make([]uuid.UUID, 0, n)
+	for i := range n {
+		ids = append(ids, e.create(fmt.Sprintf("Task %d", i)).ID)
+	}
+	e.exec(`UPDATE work_items SET status_id=$2 WHERE project_id=$1`, e.p.ID, e.status("done"))
+	e.exec(`UPDATE item_status_history SET at=$2 WHERE project_id=$1`, e.p.ID, at)
+	return ids
+}
+
+// Within its time budget one call drains more than one batch per project,
+// each batch in its own transaction (and under the bulk rule on its own).
+func TestAutoArchiveDrainsSeveralBatches(t *testing.T) {
+	e := newEnv(t, "BIL")
+	now := time.Now()
+	e.setAutoArchive(e.p.ID, days(7))
+	const n = archive.AutoArchiveBatch + 5
+	e.createDone(n, now.Add(-8*24*time.Hour))
+	start := len(e.events())
+
+	var woken atomic.Int32
+	res, err := archive.AutoArchive(context.Background(), e.pool, now, func() { woken.Add(1) })
+	require.NoError(t, err)
+	assert.Equal(t, archive.AutoResult{Projects: 1, Archived: n}, res)
+	evs := e.events()[start:]
+	resync := ofType(evs, events.ProjectResync)
+	require.Len(t, resync, 1)
+	assert.JSONEq(t, fmt.Sprintf(`{"reason":"auto_archive","items":%d}`, archive.AutoArchiveBatch), string(resync[0].Payload))
+	assert.Len(t, ofType(evs, events.ItemDeleted), 5)
+	assert.Equal(t, int32(2), woken.Load(), "one wake per committed batch")
+	assert.Empty(t, e.snapshotIDs())
+}
+
+// insertHistory adds a status-history row of the item (its current status)
+// with the given source at at.
+func (e *env) insertHistory(itemID uuid.UUID, source string, at time.Time) {
+	e.t.Helper()
+	e.exec(`INSERT INTO item_status_history (id, project_id, item_id, from_status_id, to_status_id, to_status_name, to_category, source, at)
+		SELECT gen_random_uuid(), w.project_id, w.id, w.status_id, w.status_id, s.name, s.category, $2, $3
+		FROM work_items w JOIN statuses s ON s.id = w.status_id WHERE w.id = $1`, itemID, source, at)
+}
+
+// Ruling B2 with several history rows: the latest status change counts; a
+// status delete (source 'reassign', done→done) does not restart the clock.
+func TestAutoArchiveClockUsesLatestChangeNotReassign(t *testing.T) {
+	e := newEnv(t, "BIL")
+	now := time.Now()
+	e.setAutoArchive(e.p.ID, days(7))
+	recent := e.done("Pindah 3 hari lalu")
+	e.statusAt(recent.ID, now.Add(-20*24*time.Hour))
+	e.insertHistory(recent.ID, "move", now.Add(-10*24*time.Hour))
+	e.insertHistory(recent.ID, "move", now.Add(-3*24*time.Hour))
+	older := e.done("Pindah 10 hari lalu")
+	e.statusAt(older.ID, now.Add(-20*24*time.Hour))
+	e.insertHistory(older.ID, "move", now.Add(-10*24*time.Hour))
+	reassigned := e.done("Statusnya dihapus kemarin")
+	e.statusAt(reassigned.ID, now.Add(-10*24*time.Hour))
+	e.insertHistory(reassigned.ID, "reassign", now.Add(-24*time.Hour))
+
+	res, err := archive.AutoArchive(context.Background(), e.pool, now, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 2, res.Archived)
+	assert.Nil(t, e.archivedAt(recent.ID), "its latest change is 3 days old")
+	assert.NotNil(t, e.archivedAt(older.ID))
+	assert.NotNil(t, e.archivedAt(reassigned.ID), "a status delete is not a change of the item")
+}
+
+// Reconcile covers archived projects too (the archive is not the project's
+// state but the item's).
+func TestReconcileInArchivedProject(t *testing.T) {
+	e := newEnv(t, "BIL")
+	d := e.done("Di proyek arsip")
+	e.mustAction(d.ID, "archive")
+	e.exec(`UPDATE work_items SET status_id=$2 WHERE id=$1`, d.ID, e.status("review"))
+	e.exec(`UPDATE projects SET archived_at=now() WHERE id=$1`, e.p.ID)
+
+	var woken atomic.Int32
+	restored, err := archive.Reconcile(context.Background(), e.pool, func() { woken.Add(1) })
+	require.NoError(t, err)
+	assert.Equal(t, 1, restored)
+	assert.Nil(t, e.archivedAt(d.ID))
+	assert.Equal(t, int32(1), woken.Load())
+	ie := itemEvents(e.events(), d.ID)
+	assert.Equal(t, events.ItemCreated, ie[len(ie)-1].Type)
 }

@@ -52,6 +52,10 @@ type Deps struct {
 	Workflow *workflow.Service
 	// Prune deletes old events; nil means events.Prune.
 	Prune PruneFunc
+	// Notify wakes the event dispatcher after a job commit that emitted
+	// events without going through Workflow (auto-archive); nil leaves it
+	// to the dispatcher's poll.
+	Notify func()
 }
 
 // DefaultJobs is the production schedule: auto-close every minute, unsnooze
@@ -105,16 +109,19 @@ func DefaultJobs(d Deps) []Job {
 		// Every round first restores archived items a rolled-back api moved
 		// out of Selesai/Dibatalkan (spec §5.0.6), then auto-archives.
 		{Name: "auto-archive", LockID: lockAutoArchive, Interval: time.Hour, Run: func(ctx context.Context) error {
-			restored, rerr := archive.Reconcile(ctx, pool)
+			restored, rerr := archive.Reconcile(ctx, pool, d.Notify)
 			if restored > 0 {
 				slog.Info("jobs: archived items restored by reconcile", "count", restored)
 			}
 			if rerr != nil {
 				rerr = fmt.Errorf("reconcile archive: %w", rerr)
 			}
-			res, err := archive.AutoArchive(ctx, pool, time.Now())
-			if res.Archived > 0 || res.Skipped > 0 {
+			res, err := archive.AutoArchive(ctx, pool, time.Now(), d.Notify)
+			switch {
+			case res.Archived > 0:
 				slog.Info("jobs: items auto-archived", "projects", res.Projects, "count", res.Archived, "skipped", res.Skipped)
+			case res.Skipped > 0:
+				slog.Debug("jobs: auto-archive skipped parents with open sub-tasks", "projects", res.Projects, "skipped", res.Skipped)
 			}
 			if err != nil {
 				err = fmt.Errorf("auto-archive: %w", err)

@@ -81,27 +81,63 @@ ORDER BY id;
 SELECT auto_archive_days, (archived_at IS NOT NULL)::boolean AS archived
 FROM projects WHERE id = $1 FOR NO KEY UPDATE;
 
--- name: ListAutoArchiveCandidates :many
--- The ids of the items auto-archive may take, in id order (the lock order):
--- live, unarchived, ON_BOARD (intake requests never: Ruling B1 / F22a), in a
--- status whose category is one of categories (done, cancelled: archive.Closed),
--- and whose clock (Ruling B2: greatest of the last status change and the last
--- restore) is older than cutoff, which the caller computes in Go (WIB, §3).
--- An item without a history row (none should exist: 0008 backfilled every
--- item) counts from created_at. Parents with an open sub-task are filtered in
--- Go (projects.IsNotClosedCategory, Ruling B3/F23) and counted as skipped.
--- The caller holds the project lock: every writer of status_id, archived_at,
--- intake_state and the history takes it first, so the list stays true until
--- commit; the items are then locked one by one in this order.
-SELECT w.id FROM work_items w JOIN statuses s ON s.id = w.status_id
+-- name: LockAutoArchiveCandidates :many
+-- At most lim items auto-archive takes in one project, locked in id order
+-- (lock order: project, then items by id). Lean columns of items.Row. The
+-- caller holds the project lock: every writer of status_id, archived_at,
+-- intake_state, parent_id and the history takes it first. Eligible:
+--   - live, unarchived, ON_BOARD (intake requests never: Ruling B1 / F22a);
+--   - in a status whose category is one of categories (done, cancelled: the
+--     closedCategories of archive.Closed);
+--   - clock older than cutoff (computed in Go, WIB, §3). The clock (Ruling
+--     B2) is the later of the last status change and the last restore.
+--     History rows of source 'reassign' (a status delete moving items
+--     done→done) are not a change of the item and do not restart it. An
+--     item without a history row (0008 backfilled every item) counts from
+--     created_at. max(h.at) reads item_status_history_item_at_idx;
+--   - not a parent with an open sub-task (Ruling B3/F23): a live, unarchived
+--     child whose category is not one of categories. Since every category
+--     outside done/cancelled is "not closed", this is exactly
+--     projects.IsNotClosedCategory (and ListSubtaskCategories +
+--     openSubtaskParents for manual archive): change them together.
+-- CountAutoArchiveBlockedParents counts the parents this last rule leaves.
+SELECT w.id, w.project_id, w.number, w.type, w.title, (w.description_text <> '')::boolean AS has_description, w.description_rev,
+       w.status_id, w.priority, w.sort_key, w.due_date, w.created_by, w.requester_name, w.requester_email, w.completion_note,
+       w.bug_severity, w.bug_app_version, w.bug_environment, w.bug_steps, w.version, w.created_at, w.updated_at,
+       w.archived_at, w.unarchived_at, w.intake_state, w.intake_snoozed_until,
+       w.start_date, w.estimate_points, w.parent_id
+FROM work_items w JOIN statuses s ON s.id = w.status_id
 WHERE w.project_id = sqlc.arg(project_id)
   AND w.deleted_at IS NULL AND w.archived_at IS NULL
   AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
   AND s.category = ANY(sqlc.arg(categories)::text[])
   AND greatest(
-        COALESCE((SELECT max(h.at) FROM item_status_history h WHERE h.item_id = w.id), w.created_at),
+        COALESCE((SELECT max(h.at) FROM item_status_history h WHERE h.item_id = w.id AND h.source <> 'reassign'), w.created_at),
         w.unarchived_at) < sqlc.arg(cutoff)::timestamptz
-ORDER BY w.id;
+  AND NOT EXISTS (
+        SELECT 1 FROM work_items c JOIN statuses cs ON cs.id = c.status_id
+        WHERE c.parent_id = w.id AND c.deleted_at IS NULL AND c.archived_at IS NULL
+          AND NOT (cs.category = ANY(sqlc.arg(categories)::text[])))
+ORDER BY w.id
+LIMIT sqlc.arg(lim)
+FOR UPDATE OF w;
+
+-- name: CountAutoArchiveBlockedParents :one
+-- The items LockAutoArchiveCandidates would take but for an open sub-task
+-- (the same predicates, with the last one inverted): the "skipped" count.
+SELECT count(*)::int AS n
+FROM work_items w JOIN statuses s ON s.id = w.status_id
+WHERE w.project_id = sqlc.arg(project_id)
+  AND w.deleted_at IS NULL AND w.archived_at IS NULL
+  AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
+  AND s.category = ANY(sqlc.arg(categories)::text[])
+  AND greatest(
+        COALESCE((SELECT max(h.at) FROM item_status_history h WHERE h.item_id = w.id AND h.source <> 'reassign'), w.created_at),
+        w.unarchived_at) < sqlc.arg(cutoff)::timestamptz
+  AND EXISTS (
+        SELECT 1 FROM work_items c JOIN statuses cs ON cs.id = c.status_id
+        WHERE c.parent_id = w.id AND c.deleted_at IS NULL AND c.archived_at IS NULL
+          AND NOT (cs.category = ANY(sqlc.arg(categories)::text[])));
 
 -- name: ListReconcileProjects :many
 -- Projects with an archived, live item outside the given (closed)
@@ -114,13 +150,19 @@ WHERE w.archived_at IS NOT NULL AND w.deleted_at IS NULL
   AND NOT (s.category = ANY(sqlc.arg(categories)::text[]))
 ORDER BY 1;
 
--- name: ListReconcileCandidates :many
--- The ids of one project's archived, live items outside the given (closed)
--- categories, in id order (the lock order), at most lim. The caller holds the
--- project lock.
-SELECT w.id FROM work_items w JOIN statuses s ON s.id = w.status_id
+-- name: LockReconcileCandidates :many
+-- At most lim of one project's archived, live items outside the given
+-- (closed) categories, locked in id order. Lean columns of items.Row. The
+-- caller holds the project lock.
+SELECT w.id, w.project_id, w.number, w.type, w.title, (w.description_text <> '')::boolean AS has_description, w.description_rev,
+       w.status_id, w.priority, w.sort_key, w.due_date, w.created_by, w.requester_name, w.requester_email, w.completion_note,
+       w.bug_severity, w.bug_app_version, w.bug_environment, w.bug_steps, w.version, w.created_at, w.updated_at,
+       w.archived_at, w.unarchived_at, w.intake_state, w.intake_snoozed_until,
+       w.start_date, w.estimate_points, w.parent_id
+FROM work_items w JOIN statuses s ON s.id = w.status_id
 WHERE w.project_id = sqlc.arg(project_id)
   AND w.archived_at IS NOT NULL AND w.deleted_at IS NULL
   AND NOT (s.category = ANY(sqlc.arg(categories)::text[]))
 ORDER BY w.id
-LIMIT sqlc.arg(lim);
+LIMIT sqlc.arg(lim)
+FOR UPDATE OF w;

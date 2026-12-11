@@ -43,9 +43,18 @@ const maxReconcileRounds = 20
 // Every transaction takes the project lock first and selects its items under
 // it, so two api instances starting at once, or the start-up call racing the
 // hourly job, restore every item once. It runs when the api starts (after
-// db.Migrate) and at the start of every auto-archive round. A failing project
-// is logged and does not stop the others; the errors are joined.
-func Reconcile(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+// db.Migrate, in the background) and at the start of every auto-archive
+// round. notify (the dispatcher's Notify; nil for none) is called after each
+// commit that restored something. A failing project is logged and does not
+// stop the others; the errors are joined.
+//
+// Intended (AppSec ruling on T18): the archive only holds closed work, so ANY
+// archived item outside done/cancelled is restored, whatever moved it there.
+// Today only a rolled-back api can: statuses.Update refuses a category change
+// of a status that holds any work_items row (archived ones included). Should
+// that rule ever allow a closed→open category change, Reconcile would restore
+// that status's archived items on its next run, which is the wanted result.
+func Reconcile(ctx context.Context, pool *pgxpool.Pool, notify func()) (int, error) {
 	pids, err := dbq.New(pool).ListReconcileProjects(ctx, closedCategories)
 	if err != nil {
 		return 0, fmt.Errorf("archive: list reconcile projects: %w", err)
@@ -61,6 +70,9 @@ func Reconcile(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			err := db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
 				n, err = reconcileProject(ctx, tx, pid)
+				if err == nil && n > 0 && notify != nil {
+					db.OnCommit(ctx, notify)
+				}
 				return err
 			})
 			if err != nil {
@@ -87,15 +99,15 @@ func reconcileProject(ctx context.Context, tx pgx.Tx, projectID uuid.UUID) (int,
 		}
 		return 0, fmt.Errorf("lock project: %w", err)
 	}
-	ids, err := q.ListReconcileCandidates(ctx, dbq.ListReconcileCandidatesParams{
+	locked, err := q.LockReconcileCandidates(ctx, dbq.LockReconcileCandidatesParams{
 		ProjectID: projectID, Categories: closedCategories, Lim: reconcileBatch,
 	})
 	if err != nil {
-		return 0, fmt.Errorf("list candidates: %w", err)
+		return 0, fmt.Errorf("lock candidates: %w", err)
 	}
-	rows, err := lockRows(ctx, q, ids)
-	if err != nil {
-		return 0, err
+	rows := make([]items.Row, len(locked))
+	for i, r := range locked {
+		rows[i] = items.Row(r)
 	}
 	befores, err := items.LoadRows(ctx, q, projectID, rows)
 	if err != nil {

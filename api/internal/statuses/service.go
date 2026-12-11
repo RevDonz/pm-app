@@ -322,6 +322,11 @@ func (p *Patch) Validate() *httpx.Error {
 // own name. A category change needs the status to hold no work_items row at
 // all (soft-deleted included) and the project to keep a status of a required
 // old category. status.updated is emitted only when something changed.
+//
+// The "no row at all" rule also covers archived items: a closed status that
+// holds archived work cannot become open. Were it ever relaxed, a closed→open
+// change would un-archive those items through archive.Reconcile (the archive
+// only holds closed work): intended, per the T18 AppSec ruling.
 func Update(ctx context.Context, tx pgx.Tx, st dbq.Status, p Patch, actor Actor) (projects.Status, error) {
 	q := dbq.New(tx)
 	if p.Name != nil && *p.Name != st.Name {

@@ -159,14 +159,14 @@ type patchReq struct {
 	Emoji     *string `json:"emoji"`
 	IsPrivate *bool   `json:"is_private"`
 	// AutoArchiveDays is the project's auto-archive setting (spec §5.3):
-	// absent keeps it, null turns it off, else one of AutoArchiveDayChoices.
+	// absent keeps it, null turns it off, else one of autoArchiveDayChoices.
 	// Only the Fase 2 web sends it.
 	AutoArchiveDays optInt `json:"auto_archive_days"`
 }
 
-// AutoArchiveDayChoices are the values projects.auto_archive_days may take
+// autoArchiveDayChoices are the values projects.auto_archive_days may take
 // (the CHECK of migration 0016); null means off.
-var AutoArchiveDayChoices = []int{7, 14, 30, 60, 90}
+var autoArchiveDayChoices = []int{7, 14, 30, 60, 90}
 
 func invalidAutoArchiveDays() *httpx.Error {
 	return apiErr(http.StatusUnprocessableEntity, "invalid_auto_archive_days", "Pilihan arsip otomatis tidak valid.")
@@ -220,7 +220,7 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 	var autoArchiveDays *int16
 	if req.AutoArchiveDays.Val != nil {
 		d := *req.AutoArchiveDays.Val
-		if !slices.Contains(AutoArchiveDayChoices, d) {
+		if !slices.Contains(autoArchiveDayChoices, d) {
 			httpx.WriteError(w, invalidAutoArchiveDays())
 			return
 		}

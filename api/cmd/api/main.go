@@ -193,13 +193,16 @@ func serve() error {
 	}()
 
 	// Roll forward after a rollback window (spec §5.0.6): archived items the
-	// Fase 1.1 api moved out of Selesai/Dibatalkan go back to the board,
-	// before this instance serves a snapshot. It is idempotent and safe with
-	// another instance starting at once (project locks); a failure is logged,
-	// not fatal: the hourly auto-archive round runs it again.
-	if err := reconcileArchive(ctx, pool); err != nil {
-		slog.Error("archive reconcile at start", "err", err)
-	}
+	// Fase 1.1 api moved out of Selesai/Dibatalkan go back to the board. It
+	// runs in the background so serving never waits for it; it is idempotent
+	// and safe with another instance starting at once (project locks). A
+	// failure is logged, not fatal: every auto-archive round runs it again.
+	workers.Go(func() error {
+		if err := reconcileArchive(workCtx, pool, dispatcher.Notify); err != nil && workCtx.Err() == nil {
+			slog.Error("archive reconcile at start", "err", err)
+		}
+		return nil
+	})
 
 	renderer := mail.NewRenderer(cfg.AppName, cfg.BaseURL)
 	// The single workflow instance: the item hooks and the move endpoints use
@@ -220,7 +223,7 @@ func serve() error {
 			return nil
 		})
 	}
-	runner := jobs.NewRunner(pool, jobs.DefaultJobs(jobs.Deps{Pool: pool, Workflow: wf}))
+	runner := jobs.NewRunner(pool, jobs.DefaultJobs(jobs.Deps{Pool: pool, Workflow: wf, Notify: dispatcher.Notify}))
 	workers.Go(func() error {
 		runner.Run(workCtx)
 		return nil
@@ -267,10 +270,10 @@ func serve() error {
 // reconcileArchiveTimeout bounds the start-up reconcile.
 const reconcileArchiveTimeout = 2 * time.Minute
 
-func reconcileArchive(ctx context.Context, pool *pgxpool.Pool) error {
+func reconcileArchive(ctx context.Context, pool *pgxpool.Pool, notify func()) error {
 	ctx, cancel := context.WithTimeout(ctx, reconcileArchiveTimeout)
 	defer cancel()
-	n, err := archive.Reconcile(ctx, pool)
+	n, err := archive.Reconcile(ctx, pool, notify)
 	if n > 0 {
 		slog.Info("archive reconcile at start: items restored to the board", "count", n)
 	}

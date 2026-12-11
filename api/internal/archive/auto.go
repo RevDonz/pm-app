@@ -31,61 +31,91 @@ const ResyncReasonAutoArchive = "auto_archive"
 // gets item_archived or item_in_intake.
 var systemActor = items.Actor{Kind: "system", Label: systemLabel}
 
-// AutoResult is what one auto-archive round did: Projects is the number of
+// autoArchiveRounds is the most transactions AutoArchive runs per project in
+// one call (each at most AutoArchiveBatch items), and autoArchiveBudget the
+// time after which it stops starting extra ones (every project still gets
+// its first): a backlog drains at up to 1000 items an hour per project while
+// the project lock is never held for more than one batch. Vars for tests.
+var (
+	autoArchiveRounds = 5
+	autoArchiveBudget = 30 * time.Second
+)
+
+// AutoResult is what one auto-archive call did: Projects is the number of
 // projects it processed (auto-archive on and not archived, re-read under the
 // project lock), Archived the items it archived and Skipped the otherwise
-// eligible parents it left because a sub-task is still open (Ruling B3).
+// eligible parents it left because a sub-task is still open (Ruling B3),
+// counted once per project.
 type AutoResult struct {
 	Projects, Archived, Skipped int
 }
 
 // AutoArchive runs one auto-archive round (spec §5.3) as the system actor.
-// For each non-archived project with auto_archive_days N it archives, in one
-// transaction per project, at most AutoArchiveBatch items that are live, not
-// in intake, of category done or cancelled, whose clock (Ruling B2: the later
-// of the last status change and the last restore) is older than now − N days,
-// and that are not a parent with an open sub-task. The cut-off is computed in
-// Go (§3): N calendar days back from now in WIB, which (no DST) is exactly
-// N×24 h, so an item is due from its clock + N days + any instant after.
+// For each non-archived project with auto_archive_days N it archives the
+// items that are live, not in intake, of category done or cancelled, whose
+// clock (Ruling B2: the later of the last status change, status deletes not
+// counted, and the last restore) is older than now − N days, and that are
+// not a parent with an open sub-task. The cut-off is computed in Go (§3): N
+// calendar days back from now in WIB, which (no DST) is exactly N×24 h, so an
+// item is due from its clock + N days + any instant after.
 //
-// Each project's transaction takes the project lock first and re-reads the
-// setting under it, then selects and locks its items in id order, so two
-// runners (a deploy overlap; the job's advisory lock normally prevents it)
-// archive every item once. Above items.BulkThreshold items the project gets
-// one project.resync instead of per-item events (spec §5.0.5a). A failing
-// project is logged and does not stop the others; the errors are joined.
-func AutoArchive(ctx context.Context, pool *pgxpool.Pool, now time.Time) (AutoResult, error) {
+// Each transaction archives at most AutoArchiveBatch items of one project;
+// a project runs up to autoArchiveRounds of them while the call is within
+// autoArchiveBudget. Each takes the project lock first, re-reads the setting
+// under it, then selects and locks its items in one query in id order, so
+// two runners (a deploy overlap; the job's advisory lock normally prevents
+// it) archive every item once. Above items.BulkThreshold items a transaction
+// emits one project.resync instead of per-item events (spec §5.0.5a).
+// notify (the dispatcher's Notify; nil for none) is called after each commit
+// that archived something. A failing project is logged and does not stop the
+// others; the errors are joined.
+func AutoArchive(ctx context.Context, pool *pgxpool.Pool, now time.Time, notify func()) (AutoResult, error) {
 	var res AutoResult
+	start := time.Now()
 	ids, err := dbq.New(pool).ListAutoArchiveProjects(ctx)
 	if err != nil {
 		return res, fmt.Errorf("archive: list auto-archive projects: %w", err)
 	}
 	var errs []error
 	for _, pid := range ids {
-		if ctx.Err() != nil {
-			return res, errors.Join(append(errs, ctx.Err())...)
-		}
-		var r projectRound
-		err := db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			r, err = autoArchiveProject(ctx, tx, pid, now)
-			return err
-		})
-		if err != nil {
-			slog.Error("jobs: auto-archive project", "project", pid, "err", err)
-			errs = append(errs, fmt.Errorf("archive: auto-archive project %s: %w", pid, err))
-			continue
-		}
-		if r.processed {
-			res.Projects++
+		for round := range autoArchiveRounds {
+			if ctx.Err() != nil {
+				return res, errors.Join(append(errs, ctx.Err())...)
+			}
+			if round > 0 && time.Since(start) > autoArchiveBudget {
+				break
+			}
+			var r projectRound
+			err := db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				r, err = autoArchiveProject(ctx, tx, pid, now, round == 0)
+				if err == nil && r.archived > 0 && notify != nil {
+					db.OnCommit(ctx, notify)
+				}
+				return err
+			})
+			if err != nil {
+				slog.Error("archive: auto-archive project", "project", pid, "err", err)
+				errs = append(errs, fmt.Errorf("archive: auto-archive project %s: %w", pid, err))
+				break
+			}
+			if !r.processed {
+				break
+			}
+			if round == 0 {
+				res.Projects++
+				res.Skipped += r.skipped
+			}
 			res.Archived += r.archived
-			res.Skipped += r.skipped
+			if r.archived < AutoArchiveBatch {
+				break
+			}
 		}
 	}
 	return res, errors.Join(errs...)
 }
 
-// projectRound is one project's part of an auto-archive round.
+// projectRound is one transaction of a project's auto-archive.
 type projectRound struct {
 	processed         bool
 	archived, skipped int
@@ -97,7 +127,9 @@ func AutoArchiveCutoff(now time.Time, days int) time.Time {
 	return now.In(wib.Loc).AddDate(0, 0, -days)
 }
 
-func autoArchiveProject(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, now time.Time) (projectRound, error) {
+// autoArchiveProject runs one transaction of a project's auto-archive;
+// countSkipped also counts the parents left for an open sub-task.
+func autoArchiveProject(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, now time.Time, countSkipped bool) (projectRound, error) {
 	q := dbq.New(tx)
 	p, err := q.LockAutoArchiveProject(ctx, projectID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -109,49 +141,32 @@ func autoArchiveProject(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, now
 	if p.Archived || p.AutoArchiveDays == nil {
 		return projectRound{}, nil // turned off or archived meanwhile
 	}
-	cutoff := AutoArchiveCutoff(now, int(*p.AutoArchiveDays))
-	cands, err := q.ListAutoArchiveCandidates(ctx, dbq.ListAutoArchiveCandidatesParams{
-		ProjectID: projectID, Categories: closedCategories,
-		Cutoff: pgtype.Timestamptz{Time: cutoff, Valid: true},
+	cutoff := pgtype.Timestamptz{Time: AutoArchiveCutoff(now, int(*p.AutoArchiveDays)), Valid: true}
+	locked, err := q.LockAutoArchiveCandidates(ctx, dbq.LockAutoArchiveCandidatesParams{
+		ProjectID: projectID, Categories: closedCategories, Cutoff: cutoff, Lim: AutoArchiveBatch,
 	})
 	if err != nil {
-		return projectRound{}, fmt.Errorf("list candidates: %w", err)
+		return projectRound{}, fmt.Errorf("lock candidates: %w", err)
 	}
-	open, err := openSubtaskParents(ctx, q, cands)
-	if err != nil {
-		return projectRound{}, err
-	}
-	take := make([]uuid.UUID, 0, min(len(cands), AutoArchiveBatch))
-	for _, id := range cands {
-		if !open[id] && len(take) < AutoArchiveBatch {
-			take = append(take, id)
-		}
-	}
-	rows, err := lockRows(ctx, q, take)
-	if err != nil {
-		return projectRound{}, err
+	rows := make([]items.Row, len(locked))
+	for i, r := range locked {
+		rows[i] = items.Row(r)
 	}
 	n, err := archiveRows(ctx, tx, q, projectID, rows, systemActor, "", ResyncReasonAutoArchive)
 	if err != nil {
 		return projectRound{}, err
 	}
-	return projectRound{processed: true, archived: n, skipped: len(open)}, nil
-}
-
-// lockRows locks the given items (FOR UPDATE, in the order given: callers
-// pass id order) and returns their lean rows. The caller holds the project
-// lock, which every writer of these items takes first, so an item listed
-// under it is still there; a vanished one is an error.
-func lockRows(ctx context.Context, q *dbq.Queries, ids []uuid.UUID) ([]items.Row, error) {
-	rows := make([]items.Row, 0, len(ids))
-	for _, id := range ids {
-		r, err := items.LockLean(ctx, q, id)
+	r := projectRound{processed: true, archived: n}
+	if countSkipped {
+		blocked, err := q.CountAutoArchiveBlockedParents(ctx, dbq.CountAutoArchiveBlockedParentsParams{
+			ProjectID: projectID, Categories: closedCategories, Cutoff: cutoff,
+		})
 		if err != nil {
-			return nil, fmt.Errorf("archive: lock item %s: %w", id, err)
+			return projectRound{}, fmt.Errorf("count skipped: %w", err)
 		}
-		rows = append(rows, r)
+		r.skipped = int(blocked)
 	}
-	return rows, nil
+	return r, nil
 }
 
 // archiveRows archives locked, archivable rows of one project through the
