@@ -45,6 +45,10 @@ CREATE INDEX email_outbox_requester_key_idx
     WHERE kind IN ('cancelled', 'developer_reply');
 CREATE INDEX email_outbox_actor_idx ON email_outbox (actor_user_id, created_at)
     WHERE actor_user_id IS NOT NULL AND kind IN ('cancelled', 'developer_reply');
+-- A reply "kirim ke pemohon" whose email the throttle skipped stays visible
+-- to the team (round 3): the comment DTO carries requester_email_status
+-- "skipped". A constant default: no table rewrite, older rows false.
+ALTER TABLE comments ADD COLUMN requester_email_skipped boolean NOT NULL DEFAULT false;
 
 -- Final review round 2: the roll-forward sweeps read only what they need.
 -- The intake reconcile reads the live intake requests (pending, snoozed,

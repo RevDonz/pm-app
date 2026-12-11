@@ -1214,30 +1214,44 @@ func TestCancelledEmailThrottleFoldsPlusTag(t *testing.T) {
 	assert.Equal(t, 5, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='cancelled'`))
 }
 
-// AppSec L2 round 2: one member triggers at most 20 throttled requester
+// AppSec L2 rounds 2-3: one member triggers at most 100 throttled requester
 // emails ("cancelled" and "developer_reply" together) in 24 hours, whatever
-// the recipients; another member is not affected. The actions succeed.
+// the recipients; another member is not affected. The actions succeed, and
+// the skip is visible: a "Sistem" activity for a cancel, the comment's
+// requester_email_status "skipped" for a reply.
 func TestRequesterMailCappedPerActor(t *testing.T) {
 	e := newEnv(t, "BIL")
-	for i := range 21 {
-		d := e.intakeItemWith("Minta "+strconv.Itoa(i), fmt.Sprintf("pemohon%d@kantor.id", i))
-		mustVersion(t, e.post(d.ID, "decline", `{}`, "cm-dec-"+strconv.Itoa(i)))
-	}
-	assert.Equal(t, 20, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='cancelled'`))
-	assert.Equal(t, 20, e.Count(`SELECT count(*) FROM email_outbox WHERE actor_user_id IS NOT NULL`))
+	// 99 earlier emails of this member to 99 different inboxes.
+	e.Exec(`INSERT INTO email_outbox (id, kind, to_email, dedupe_key, subject, html, text, actor_user_id)
+		SELECT gen_random_uuid(), CASE WHEN g % 2 = 0 THEN 'cancelled' ELSE 'developer_reply' END,
+		       'lama' || g || '@kantor.id', 'old:' || g, 's', 'h', 't', $1
+		FROM generate_series(1, 99) g`, e.UID)
+	sent := e.intakeItemWith("Keseratus", "baru1@kantor.id")
+	mustVersion(t, e.post(sent.ID, "decline", `{}`, "cm-dec-100"))
+	skipped := e.intakeItemWith("Keseratus satu", "baru2@kantor.id")
+	mustVersion(t, e.post(skipped.ID, "decline", `{}`, "cm-dec-101"))
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM email_outbox WHERE to_email='baru1@kantor.id'`))
+	assert.Zero(t, e.Count(`SELECT count(*) FROM email_outbox WHERE to_email='baru2@kantor.id'`))
+	assert.Equal(t, "declined", *e.Load(skipped.ID).IntakeState, "the action itself succeeded")
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM activities WHERE item_id=$1 AND kind='requester_email_skipped'
+		AND actor_user_id IS NULL AND actor_label='Sistem' AND data->>'email_kind'='cancelled' AND data->>'reason'='daily_limit'`, skipped.ID))
+	assert.Zero(t, e.Count(`SELECT count(*) FROM activities WHERE item_id=$1 AND kind='requester_email_skipped'`, sent.ID))
 
-	// A developer reply by the same member is skipped too; the comment is saved.
+	// A developer reply by the same member is skipped too; the comment is
+	// saved and says so.
 	it := e.CreateIn(e.P, `{"title":"Balasan","requester_email":"lain@kantor.id"}`)
 	rec := e.Do("POST", "/api/items/"+it.ID.String()+"/comments", replyBody("Sudah kami cek"), e.C)
 	require.Equal(t, 201, rec.Code, rec.Body.String())
-	assert.Zero(t, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='developer_reply'`))
-	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM comments WHERE item_id=$1 AND to_requester`, it.ID))
+	assert.Contains(t, rec.Body.String(), `"requester_email_status":"skipped"`)
+	assert.Zero(t, e.Count(`SELECT count(*) FROM email_outbox WHERE to_email='lain@kantor.id'`))
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM comments WHERE item_id=$1 AND to_requester AND requester_email_skipped`, it.ID))
 
 	e.User("m@x.test", "Mira", "member")
 	mc := e.Login("m@x.test")
 	rec = e.Do("POST", "/api/items/"+it.ID.String()+"/comments", replyBody("Dari Mira"), mc)
 	require.Equal(t, 201, rec.Code, rec.Body.String())
-	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='developer_reply'`))
+	assert.NotContains(t, rec.Body.String(), "requester_email_status", "absent when sent (ruling F3)")
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM email_outbox WHERE to_email='lain@kantor.id'`))
 }
 
 // AppSec L2 round 2: developer replies (free text to the requester) have the
@@ -1256,6 +1270,23 @@ func TestDeveloperReplyThrottledPerRecipient(t *testing.T) {
 	}
 	assert.Equal(t, 5, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='developer_reply'`))
 	assert.Equal(t, 6, e.Count(`SELECT count(*) FROM comments WHERE to_requester`))
+	// The skipped one says so in the comment list, the activity and the
+	// comment.created event; the sent ones carry no status key.
+	rec := e.Do("GET", "/api/items/"+other.ID.String(), "", e.C)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var full struct {
+		Comments []struct {
+			RequesterEmailStatus string `json:"requester_email_status"`
+		} `json:"comments"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &full))
+	require.Len(t, full.Comments, 1)
+	assert.Equal(t, "skipped", full.Comments[0].RequesterEmailStatus)
+	rec = e.Do("GET", "/api/items/"+it.ID.String(), "", e.C)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "requester_email_status")
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM activities WHERE kind='comment_added' AND data->>'requester_email_status'='skipped'`))
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM project_events WHERE type='comment.created' AND payload->>'requester_email_status'='skipped'`))
 	// Cancelled emails have their own count per inbox.
 	assert.Equal(t, 200, e.Move(it.ID, e.Status("cancelled"), nil).Code)
 	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM email_outbox WHERE kind='cancelled'`))

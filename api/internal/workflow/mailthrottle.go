@@ -33,7 +33,7 @@ const (
 	// MaxRequesterMailPerActor throttled emails (both kinds together) one
 	// member may trigger in any RequesterMailWindow, whatever the
 	// recipients.
-	MaxRequesterMailPerActor = 20
+	MaxRequesterMailPerActor = 100
 	RequesterMailWindow      = 24 * time.Hour
 
 	// The int4 classes of the two advisory locks (registered in
@@ -43,6 +43,11 @@ const (
 	lockRequesterMail      int32 = 0x706d_0013
 	lockRequesterMailActor int32 = 0x706d_0014
 )
+
+// KindRequesterEmailSkipped is the activity of a "cancelled" email the
+// throttle skipped (data {"email_kind","reason":"daily_limit"}); a skipped
+// reply shows on its comment instead (requester_email_status "skipped").
+const KindRequesterEmailSkipped = "requester_email_skipped"
 
 // The throttled kinds.
 const (

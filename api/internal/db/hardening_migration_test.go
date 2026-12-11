@@ -69,6 +69,7 @@ func TestHardeningMigrationOnLiveData(t *testing.T) {
 	assert.Error(t, exec(`SELECT intake_declined_at FROM work_items`))
 	assert.Error(t, exec(`SELECT uploader_user_id FROM deleted_attachments`))
 	assert.Error(t, exec(`SELECT actor_user_id FROM email_outbox`))
+	assert.Error(t, exec(`SELECT requester_email_skipped FROM comments`))
 	require.NoError(t, conn.QueryRow(ctx, `SELECT count(*) FROM pg_indexes WHERE indexname = ANY($1)`, indexes).Scan(&n))
 	assert.Zero(t, n)
 	require.NoError(t, conn.QueryRow(ctx, `SELECT count(*) FROM work_items`).Scan(&n))

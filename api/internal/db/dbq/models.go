@@ -37,21 +37,22 @@ type Attachment struct {
 }
 
 type Comment struct {
-	ID             uuid.UUID          `json:"id"`
-	ItemID         uuid.UUID          `json:"item_id"`
-	Kind           string             `json:"kind"`
-	AuthorUserID   *uuid.UUID         `json:"author_user_id"`
-	AuthorLabel    *string            `json:"author_label"`
-	RequesterName  *string            `json:"requester_name"`
-	RequesterEmail *string            `json:"requester_email"`
-	Body           []byte             `json:"body"`
-	BodyText       string             `json:"body_text"`
-	ToRequester    bool               `json:"to_requester"`
-	Version        int64              `json:"version"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	EditedAt       pgtype.Timestamptz `json:"edited_at"`
-	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
-	SearchVec      interface{}        `json:"search_vec"`
+	ID                    uuid.UUID          `json:"id"`
+	ItemID                uuid.UUID          `json:"item_id"`
+	Kind                  string             `json:"kind"`
+	AuthorUserID          *uuid.UUID         `json:"author_user_id"`
+	AuthorLabel           *string            `json:"author_label"`
+	RequesterName         *string            `json:"requester_name"`
+	RequesterEmail        *string            `json:"requester_email"`
+	Body                  []byte             `json:"body"`
+	BodyText              string             `json:"body_text"`
+	ToRequester           bool               `json:"to_requester"`
+	Version               int64              `json:"version"`
+	CreatedAt             pgtype.Timestamptz `json:"created_at"`
+	EditedAt              pgtype.Timestamptz `json:"edited_at"`
+	DeletedAt             pgtype.Timestamptz `json:"deleted_at"`
+	SearchVec             interface{}        `json:"search_vec"`
+	RequesterEmailSkipped bool               `json:"requester_email_skipped"`
 }
 
 type Confirmation struct {

@@ -35,7 +35,7 @@ func (q *Queries) GetCommentRef(ctx context.Context, id uuid.UUID) (GetCommentRe
 const insertComment = `-- name: InsertComment :one
 INSERT INTO comments (id, item_id, kind, author_user_id, author_label, requester_name, requester_email, body, body_text, to_requester)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-RETURNING id, item_id, kind, author_user_id, author_label, requester_name, body, body_text, to_requester, version, created_at, edited_at
+RETURNING id, item_id, kind, author_user_id, author_label, requester_name, body, body_text, to_requester, requester_email_skipped, version, created_at, edited_at
 `
 
 type InsertCommentParams struct {
@@ -52,18 +52,19 @@ type InsertCommentParams struct {
 }
 
 type InsertCommentRow struct {
-	ID            uuid.UUID          `json:"id"`
-	ItemID        uuid.UUID          `json:"item_id"`
-	Kind          string             `json:"kind"`
-	AuthorUserID  *uuid.UUID         `json:"author_user_id"`
-	AuthorLabel   *string            `json:"author_label"`
-	RequesterName *string            `json:"requester_name"`
-	Body          []byte             `json:"body"`
-	BodyText      string             `json:"body_text"`
-	ToRequester   bool               `json:"to_requester"`
-	Version       int64              `json:"version"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
-	EditedAt      pgtype.Timestamptz `json:"edited_at"`
+	ID                    uuid.UUID          `json:"id"`
+	ItemID                uuid.UUID          `json:"item_id"`
+	Kind                  string             `json:"kind"`
+	AuthorUserID          *uuid.UUID         `json:"author_user_id"`
+	AuthorLabel           *string            `json:"author_label"`
+	RequesterName         *string            `json:"requester_name"`
+	Body                  []byte             `json:"body"`
+	BodyText              string             `json:"body_text"`
+	ToRequester           bool               `json:"to_requester"`
+	RequesterEmailSkipped bool               `json:"requester_email_skipped"`
+	Version               int64              `json:"version"`
+	CreatedAt             pgtype.Timestamptz `json:"created_at"`
+	EditedAt              pgtype.Timestamptz `json:"edited_at"`
 }
 
 func (q *Queries) InsertComment(ctx context.Context, arg InsertCommentParams) (InsertCommentRow, error) {
@@ -90,6 +91,7 @@ func (q *Queries) InsertComment(ctx context.Context, arg InsertCommentParams) (I
 		&i.Body,
 		&i.BodyText,
 		&i.ToRequester,
+		&i.RequesterEmailSkipped,
 		&i.Version,
 		&i.CreatedAt,
 		&i.EditedAt,
@@ -155,23 +157,24 @@ func (q *Queries) ListCommentMentionedUsers(ctx context.Context, commentID strin
 }
 
 const listItemComments = `-- name: ListItemComments :many
-SELECT id, item_id, kind, author_user_id, author_label, requester_name, body, body_text, to_requester, version, created_at, edited_at
+SELECT id, item_id, kind, author_user_id, author_label, requester_name, body, body_text, to_requester, requester_email_skipped, version, created_at, edited_at
 FROM comments WHERE item_id = $1 AND deleted_at IS NULL ORDER BY created_at, id
 `
 
 type ListItemCommentsRow struct {
-	ID            uuid.UUID          `json:"id"`
-	ItemID        uuid.UUID          `json:"item_id"`
-	Kind          string             `json:"kind"`
-	AuthorUserID  *uuid.UUID         `json:"author_user_id"`
-	AuthorLabel   *string            `json:"author_label"`
-	RequesterName *string            `json:"requester_name"`
-	Body          []byte             `json:"body"`
-	BodyText      string             `json:"body_text"`
-	ToRequester   bool               `json:"to_requester"`
-	Version       int64              `json:"version"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
-	EditedAt      pgtype.Timestamptz `json:"edited_at"`
+	ID                    uuid.UUID          `json:"id"`
+	ItemID                uuid.UUID          `json:"item_id"`
+	Kind                  string             `json:"kind"`
+	AuthorUserID          *uuid.UUID         `json:"author_user_id"`
+	AuthorLabel           *string            `json:"author_label"`
+	RequesterName         *string            `json:"requester_name"`
+	Body                  []byte             `json:"body"`
+	BodyText              string             `json:"body_text"`
+	ToRequester           bool               `json:"to_requester"`
+	RequesterEmailSkipped bool               `json:"requester_email_skipped"`
+	Version               int64              `json:"version"`
+	CreatedAt             pgtype.Timestamptz `json:"created_at"`
+	EditedAt              pgtype.Timestamptz `json:"edited_at"`
 }
 
 func (q *Queries) ListItemComments(ctx context.Context, itemID uuid.UUID) ([]ListItemCommentsRow, error) {
@@ -193,6 +196,7 @@ func (q *Queries) ListItemComments(ctx context.Context, itemID uuid.UUID) ([]Lis
 			&i.Body,
 			&i.BodyText,
 			&i.ToRequester,
+			&i.RequesterEmailSkipped,
 			&i.Version,
 			&i.CreatedAt,
 			&i.EditedAt,
@@ -232,24 +236,25 @@ func (q *Queries) ListItemFollowerIDs(ctx context.Context, itemID uuid.UUID) ([]
 }
 
 const lockComment = `-- name: LockComment :one
-SELECT c.id, c.item_id, c.kind, c.author_user_id, c.author_label, c.requester_name, c.body, c.body_text, c.to_requester, c.version, c.created_at, c.edited_at
+SELECT c.id, c.item_id, c.kind, c.author_user_id, c.author_label, c.requester_name, c.body, c.body_text, c.to_requester, c.requester_email_skipped, c.version, c.created_at, c.edited_at
 FROM comments c JOIN work_items w ON w.id = c.item_id AND w.deleted_at IS NULL
 WHERE c.id = $1 AND c.deleted_at IS NULL FOR UPDATE OF c
 `
 
 type LockCommentRow struct {
-	ID            uuid.UUID          `json:"id"`
-	ItemID        uuid.UUID          `json:"item_id"`
-	Kind          string             `json:"kind"`
-	AuthorUserID  *uuid.UUID         `json:"author_user_id"`
-	AuthorLabel   *string            `json:"author_label"`
-	RequesterName *string            `json:"requester_name"`
-	Body          []byte             `json:"body"`
-	BodyText      string             `json:"body_text"`
-	ToRequester   bool               `json:"to_requester"`
-	Version       int64              `json:"version"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
-	EditedAt      pgtype.Timestamptz `json:"edited_at"`
+	ID                    uuid.UUID          `json:"id"`
+	ItemID                uuid.UUID          `json:"item_id"`
+	Kind                  string             `json:"kind"`
+	AuthorUserID          *uuid.UUID         `json:"author_user_id"`
+	AuthorLabel           *string            `json:"author_label"`
+	RequesterName         *string            `json:"requester_name"`
+	Body                  []byte             `json:"body"`
+	BodyText              string             `json:"body_text"`
+	ToRequester           bool               `json:"to_requester"`
+	RequesterEmailSkipped bool               `json:"requester_email_skipped"`
+	Version               int64              `json:"version"`
+	CreatedAt             pgtype.Timestamptz `json:"created_at"`
+	EditedAt              pgtype.Timestamptz `json:"edited_at"`
 }
 
 func (q *Queries) LockComment(ctx context.Context, id uuid.UUID) (LockCommentRow, error) {
@@ -265,11 +270,23 @@ func (q *Queries) LockComment(ctx context.Context, id uuid.UUID) (LockCommentRow
 		&i.Body,
 		&i.BodyText,
 		&i.ToRequester,
+		&i.RequesterEmailSkipped,
 		&i.Version,
 		&i.CreatedAt,
 		&i.EditedAt,
 	)
 	return i, err
+}
+
+const markCommentEmailSkipped = `-- name: MarkCommentEmailSkipped :exec
+UPDATE comments SET requester_email_skipped = true WHERE id = $1
+`
+
+// The reply's requester email was skipped by the throttle (workflow
+// mailthrottle.go); the comment DTO shows requester_email_status "skipped".
+func (q *Queries) MarkCommentEmailSkipped(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, markCommentEmailSkipped, id)
+	return err
 }
 
 const softDeleteComment = `-- name: SoftDeleteComment :one
@@ -286,7 +303,7 @@ func (q *Queries) SoftDeleteComment(ctx context.Context, id uuid.UUID) (int64, e
 const updateCommentBody = `-- name: UpdateCommentBody :one
 UPDATE comments SET body = $2, body_text = $3, version = version + 1, edited_at = now()
 WHERE id = $1
-RETURNING id, item_id, kind, author_user_id, author_label, requester_name, body, body_text, to_requester, version, created_at, edited_at
+RETURNING id, item_id, kind, author_user_id, author_label, requester_name, body, body_text, to_requester, requester_email_skipped, version, created_at, edited_at
 `
 
 type UpdateCommentBodyParams struct {
@@ -296,18 +313,19 @@ type UpdateCommentBodyParams struct {
 }
 
 type UpdateCommentBodyRow struct {
-	ID            uuid.UUID          `json:"id"`
-	ItemID        uuid.UUID          `json:"item_id"`
-	Kind          string             `json:"kind"`
-	AuthorUserID  *uuid.UUID         `json:"author_user_id"`
-	AuthorLabel   *string            `json:"author_label"`
-	RequesterName *string            `json:"requester_name"`
-	Body          []byte             `json:"body"`
-	BodyText      string             `json:"body_text"`
-	ToRequester   bool               `json:"to_requester"`
-	Version       int64              `json:"version"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
-	EditedAt      pgtype.Timestamptz `json:"edited_at"`
+	ID                    uuid.UUID          `json:"id"`
+	ItemID                uuid.UUID          `json:"item_id"`
+	Kind                  string             `json:"kind"`
+	AuthorUserID          *uuid.UUID         `json:"author_user_id"`
+	AuthorLabel           *string            `json:"author_label"`
+	RequesterName         *string            `json:"requester_name"`
+	Body                  []byte             `json:"body"`
+	BodyText              string             `json:"body_text"`
+	ToRequester           bool               `json:"to_requester"`
+	RequesterEmailSkipped bool               `json:"requester_email_skipped"`
+	Version               int64              `json:"version"`
+	CreatedAt             pgtype.Timestamptz `json:"created_at"`
+	EditedAt              pgtype.Timestamptz `json:"edited_at"`
 }
 
 func (q *Queries) UpdateCommentBody(ctx context.Context, arg UpdateCommentBodyParams) (UpdateCommentBodyRow, error) {
@@ -323,6 +341,7 @@ func (q *Queries) UpdateCommentBody(ctx context.Context, arg UpdateCommentBodyPa
 		&i.Body,
 		&i.BodyText,
 		&i.ToRequester,
+		&i.RequesterEmailSkipped,
 		&i.Version,
 		&i.CreatedAt,
 		&i.EditedAt,

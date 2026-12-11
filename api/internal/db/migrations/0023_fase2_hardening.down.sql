@@ -1,5 +1,6 @@
 DROP INDEX IF EXISTS work_items_deleted_idx;
 DROP INDEX IF EXISTS work_items_intake_live_idx;
+ALTER TABLE comments DROP COLUMN IF EXISTS requester_email_skipped;
 DROP INDEX IF EXISTS email_outbox_actor_idx;
 DROP INDEX IF EXISTS email_outbox_requester_key_idx;
 ALTER TABLE email_outbox DROP COLUMN IF EXISTS actor_user_id;
