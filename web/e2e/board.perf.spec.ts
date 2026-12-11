@@ -56,6 +56,10 @@ let mine = 0;
 let total = 0;
 
 test.beforeAll(async ({ browser }) => {
+  // A beforeAll hook gets the project's timeout (30 s), not describe.configure's: 960 writes on a busy shared host
+  // overran it (Task 38, run 2). The hook's own budget, logged so a slow seed shows before it fails.
+  test.setTimeout(300_000);
+  const seedStart = Date.now();
   const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: JSON.parse(readFileSync(ADMIN_STATE_FILE, "utf8")) });
   const request = ctx.request;
   try {
@@ -96,6 +100,7 @@ test.beforeAll(async ({ browser }) => {
       created.filter((c) => c.done).map((c) => () => post(request, `/api/items/${c.id}/move`, { status_id: done })),
       8,
     );
+    console.info(`board perf: seeded ${total} tasks in ${Date.now() - seedStart} ms`);
   } finally {
     await ctx.close();
   }
