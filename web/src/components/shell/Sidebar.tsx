@@ -74,7 +74,11 @@ export function Sidebar({ onNavigate, onClose }: { onNavigate?: () => void; onCl
         )}
       </div>
 
-      <nav aria-label="Navigasi utama" className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-2 py-2">
+      {/*
+        relative: the scroller is the containing block of the sr-only spans inside it ("(privat)", "belum dibaca").
+        Without it they escape the clip and, far down a long project list, give the window a scrollbar.
+      */}
+      <nav aria-label="Navigasi utama" className="relative flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-2 py-2">
         <section aria-labelledby="sidebar-projects">
           <h3 id="sidebar-projects" className="px-3 pb-1 text-xs font-semibold uppercase tracking-wide text-muted">
             Proyek
