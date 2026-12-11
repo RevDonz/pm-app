@@ -170,6 +170,8 @@ export interface Comment {
   body: Json;
   body_text: string;
   to_requester: boolean;
+  /** "skipped": a "Kirim ke pemohon" reply whose email the api did not send (daily limit). Absent: sent (F3). */
+  requester_email_status?: "skipped";
   version: number;
   created_at: string;
   edited_at: string | null;

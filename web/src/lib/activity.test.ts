@@ -71,6 +71,16 @@ describe("activityText", () => {
     ["type_changed", row("type_changed", { from: "task", to: "bug" }), "Andi mengubah tipe dari Task menjadi 🐞 Bug"],
     ["comment_added", row("comment_added", { comment_id: "c1", to_requester: false }), "Andi berkomentar"],
     ["comment_added to requester", row("comment_added", { comment_id: "c1", to_requester: true }), "Andi berkomentar dan mengirimnya ke pemohon"],
+    [
+      "comment_added to requester, email skipped",
+      row("comment_added", { comment_id: "c1", to_requester: true, requester_email_status: "skipped" }),
+      "Andi berkomentar untuk pemohon; emailnya tidak dikirim (batas harian)",
+    ],
+    [
+      "requester_email_skipped",
+      row("requester_email_skipped", { email_kind: "cancelled", reason: "daily_limit" }, sys),
+      "Email ke pemohon tidak dikirim: batas harian tercapai.",
+    ],
     ["confirmation_sent", row("confirmation_sent", { round: 1, to: "sari@x.id" }), "Andi meminta konfirmasi dari sari@x.id"],
     ["confirmation_sent round 2", row("confirmation_sent", { round: 2, to: "sari@x.id" }), "Andi meminta konfirmasi dari sari@x.id (putaran 2)"],
     ["confirmation_confirmed", row("confirmation_confirmed", { round: 1 }, { actor_user_id: null, actor_label: "Sari" }), "Sari mengonfirmasi pekerjaan selesai"],
@@ -97,6 +107,7 @@ describe("activityText", () => {
       "label_added", "label_removed", "due_changed", "requester_changed", "type_changed", "comment_added",
       "confirmation_sent", "confirmation_confirmed", "confirmation_rejected", "confirmation_expired",
       "closed_without_confirmation", "email_failed", "imported", "start_changed", "estimate_changed", "parent_changed",
+      "requester_email_skipped",
     ]) {
       expect(kinds.has(k), k).toBe(true);
     }

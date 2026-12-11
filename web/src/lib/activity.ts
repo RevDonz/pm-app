@@ -114,7 +114,9 @@ export function activityText(row: Activity, ctx: ActivityCtx): string {
     case "type_changed":
       return `${who} mengubah tipe dari ${type(d.from)} menjadi ${type(d.to)}`;
     case "comment_added":
-      return d.to_requester === true ? `${who} berkomentar dan mengirimnya ke pemohon` : `${who} berkomentar`;
+      if (d.to_requester !== true) return `${who} berkomentar`;
+      // The api skipped the email past its daily limit; the comment itself was saved.
+      return d.requester_email_status === "skipped" ? `${who} berkomentar untuk pemohon; emailnya tidak dikirim (batas harian)` : `${who} berkomentar dan mengirimnya ke pemohon`;
     case "confirmation_sent": {
       const round = typeof d.round === "number" && d.round > 1 ? ` (putaran ${d.round})` : "";
       return `${who} meminta konfirmasi dari ${str(d.to)}${round}`;
@@ -149,6 +151,9 @@ export function activityText(row: Activity, ctx: ActivityCtx): string {
     // --- end T31
     case "email_failed":
       return `${who}: email ke ${str(d.to)} gagal terkirim`;
+    // A cancel or decline email the api skipped (daily limit per inbox or per member); actor "Sistem".
+    case "requester_email_skipped":
+      return "Email ke pemohon tidak dikirim: batas harian tercapai.";
     default:
       return `${who} mengubah task ini`;
   }

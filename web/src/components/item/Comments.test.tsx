@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { ProjectSync } from "@/lib/sync/ProjectSync";
 import { UserProvider } from "@/lib/user-context";
 import type { Item, User } from "@/lib/types";
+import { TooltipProvider } from "@/components/ui/Tooltip";
 import { Comments } from "./Comments";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -53,4 +54,33 @@ test("inside a PanelSection (bare) there is no second heading or region", () => 
   expect(host.querySelector("section")).toBeNull();
   render({ loading: false });
   expect(host.querySelector("section h3")?.textContent).toBe("Komentar");
+});
+
+test("a reply to the requester whose email was skipped (daily limit) says so instead of 'dikirim ke pemohon'", () => {
+  const c = (id: string, extra: Record<string, unknown>) => ({
+    id, item_id: "i1", kind: "comment", author_user_id: "u-me", requester_name: null, body: null, body_text: `isi ${id}`,
+    to_requester: true, version: 1, created_at: "2026-12-10T01:00:00Z", edited_at: null, ...extra,
+  });
+  act(() =>
+    root.render(
+      <UserProvider value={me}>
+        <TooltipProvider>
+        <Comments
+          item={item}
+          members={[]}
+          sync={new ProjectSync("p1", "u-me")}
+          comments={[c("k1", {}), c("k2", { requester_email_status: "skipped" })] as never}
+          loading={false}
+          disabled={false}
+          onDirtyChange={() => {}}
+        />
+        </TooltipProvider>
+      </UserProvider>,
+    ),
+  );
+  const sent = host.querySelector('[data-comment-id="k1"]')!;
+  const skipped = host.querySelector('[data-comment-id="k2"]')!;
+  expect(sent.textContent).toContain("dikirim ke pemohon");
+  expect(skipped.textContent).toContain("Email tidak dikirim (batas harian)");
+  expect(skipped.textContent).not.toContain("dikirim ke pemohon");
 });

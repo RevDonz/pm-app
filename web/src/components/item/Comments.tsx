@@ -261,7 +261,8 @@ function CommentRow({ comment: c, members, now, mine, disabled, onEditing, onEdi
         {c.to_requester && (
           <span className="inline-flex items-center gap-1 text-muted">
             <Mail aria-hidden className="size-3.5" />
-            dikirim ke pemohon
+            {/* The api skips a requester email past its daily limit (the reply itself is saved). */}
+            {c.requester_email_status === "skipped" ? "Email tidak dikirim (batas harian)" : "dikirim ke pemohon"}
           </span>
         )}
         <span className="ml-auto flex items-center gap-2 text-muted">
