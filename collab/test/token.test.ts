@@ -130,4 +130,24 @@ describe("verifyToken", () => {
     expect(small.seen("x4", 1_000)).toBe(false); // x1..x3 expired and swept
     expect(small.size).toBeLessThanOrEqual(3);
   });
+
+  test("a jti is kept until its token's exp + 5 s even past the 65 s TTL (no replay at +65…+70 s)", () => {
+    const sec = NOW / 1000;
+    const c = claims(NOW, { exp: sec + 65 }); // the latest exp still accepted
+    const token = makeToken(c, secret);
+    const doc = `page:${c.pid}`;
+    const jti = new JtiCache();
+    verifyToken(token, secret, doc, NOW, jti);
+    for (const t of [NOW + 65_000, NOW + 67_000, NOW + 70_000]) {
+      expect(codeOf(() => verifyToken(token, secret, doc, t, jti)), String(t - NOW)).toBe("replayed");
+    }
+    expect(codeOf(() => verifyToken(token, secret, doc, NOW + 70_001, jti))).toBe("expired");
+    // The cache keeps an entry for the later of TTL and untilMs.
+    const cache = new JtiCache();
+    cache.seen("b", 0, 10_000); // shorter than the TTL: the TTL wins
+    expect(cache.seen("b", 64_999)).toBe(true);
+    cache.seen("c", 0, 70_001);
+    expect(cache.seen("c", 70_000)).toBe(true);
+    expect(cache.seen("c", 70_001)).toBe(false);
+  });
 });

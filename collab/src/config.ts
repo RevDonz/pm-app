@@ -1,5 +1,5 @@
 import { isIP } from "node:net";
-import { parseCidrs, type Cidr } from "./clientip.js";
+import { isUnspecifiedIp, parseCidrs, type Cidr } from "./clientip.js";
 
 const PLACEHOLDER_PREFIX = "ganti-";
 const MIN_SECRET_BYTES = 32;
@@ -8,6 +8,8 @@ const DEFAULT_TRUSTED_PROXIES = "127.0.0.1/32,::1/128,172.16.0.0/12";
 export type Config = {
   /** WebSocket port (behind Caddy `/collab`). */
   port: number;
+  /** Address of the WebSocket listener (`BIND`, default 127.0.0.1). */
+  bind: string;
   /** Internal control port (Go → collab, /healthz). */
   internalPort: number;
   /** Address of the internal listener; never a wildcard (G85). */
@@ -42,12 +44,13 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const port = parsePort(env, "PORT", 1234, problems);
   const internalPort = parsePort(env, "INTERNAL_PORT", 1235, problems);
 
-  const internalBind = (env.INTERNAL_BIND ?? "").trim() || "127.0.0.1";
-  if (!isIP(internalBind)) {
-    problems.push("INTERNAL_BIND must be an IP address (no brackets, no port)");
-  } else if (internalBind === "0.0.0.0" || /^[0:]+$/.test(internalBind)) {
-    problems.push("INTERNAL_BIND must not be a wildcard address");
-  }
+  if (port === internalPort) problems.push("PORT and INTERNAL_PORT must be different");
+
+  // The WebSocket listener: loopback unless told otherwise. A wildcard is only
+  // allowed in production, where the container's networks are internal (G85).
+  const bind = parseBind(env.BIND, "BIND", "127.0.0.1", env.NODE_ENV === "production", problems);
+  // The internal (Go → collab) listener: never a wildcard, in any environment.
+  const internalBind = parseBind(env.INTERNAL_BIND, "INTERNAL_BIND", "127.0.0.1", false, problems);
 
   const apiInternalUrl = parseOrigin(env.API_INTERNAL_URL, "API_INTERNAL_URL", problems);
   const baseUrl = parseOrigin(env.BASE_URL, "BASE_URL", problems);
@@ -82,6 +85,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const [token, toApi, toCollab] = secrets.map((s) => Buffer.from(s.value, "utf8"));
   return {
     port,
+    bind,
     internalPort,
     internalBind,
     apiInternalUrl,
@@ -91,6 +95,26 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     collabToApiSecret: toApi!,
     apiToCollabSecret: toCollab!,
   };
+}
+
+function parseBind(
+  raw: string | undefined,
+  name: string,
+  def: string,
+  allowWildcard: boolean,
+  problems: string[],
+): string {
+  const ip = (raw ?? "").trim() || def;
+  if (!isIP(ip)) {
+    problems.push(`${name} must be an IP address (no brackets, no port)`);
+  } else if (isUnspecifiedIp(ip) && !allowWildcard) {
+    problems.push(
+      name === "BIND"
+        ? "BIND must not be a wildcard address unless NODE_ENV=production"
+        : `${name} must not be a wildcard address`,
+    );
+  }
+  return ip;
 }
 
 function parsePort(env: NodeJS.ProcessEnv, name: string, def: number, problems: string[]): number {

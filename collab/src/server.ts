@@ -20,6 +20,15 @@ export const AUTH_REFUSED_REASON = "4401";
 /** P12: `ws` maxPayload; a larger frame closes 1009. (T16 moves the limits into limits.ts.) */
 export const MAX_MESSAGE_BYTES = 1024 * 1024;
 
+/** P12: malformed message. */
+export const CLOSE_MALFORMED = 4400;
+/**
+ * The only document names collab serves. The provider's `sessionAwareness`
+ * (name + "\0" + session id) is off by default and must stay off in the web.
+ */
+const DOCUMENT_NAME = /^page:[0-9a-f-]{36}$/;
+const MAX_NAME_BYTES = 64;
+
 /** The connection context set by onAuthenticate. */
 export type CollabContext = {
   userId: string;
@@ -63,6 +72,12 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     // G21: onStoreDocument only marks the document dirty (T15); spec values.
     debounce: 2_000,
     maxDebounce: 10_000,
+    // G77 pre-authentication limits that Hocuspocus enforces itself (T16 adds the
+    // per-IP, per-user and per-process limits and the close codes).
+    authenticationTimeout: 5_000,
+    maxUnauthenticatedQueueSize: 64 * 1024,
+    maxUnauthenticatedQueueMessages: 8,
+    maxPendingDocuments: 2,
 
     async onAuthenticate({ token, documentName, connectionConfig, request }) {
       let claims;
@@ -138,7 +153,16 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
         ws.close(1003, "binary only");
         return;
       }
-      conn.handleMessage(toBytes(data));
+      const bytes = toBytes(data);
+      // Every Hocuspocus message starts with the document name, which Hocuspocus
+      // prints in some warnings: anything but "page:<uuid>" is closed here, before
+      // it can reach a hook or a log line (no log injection, no odd names).
+      if (!DOCUMENT_NAME.test(readVarString(bytes, MAX_NAME_BYTES) ?? "")) {
+        log.warn("collab message refused", { reason: "document_name", ip });
+        ws.close(CLOSE_MALFORMED, "malformed message");
+        return;
+      }
+      conn.handleMessage(bytes);
     });
     ws.on("pong", () => conn.touch());
     ws.on("close", (code: number, reason: Buffer) => conn.handleClose({ code, reason: reason.toString("utf8") }));
@@ -156,13 +180,9 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     },
 
     listen() {
-      // In dev every port is loopback (INTERNAL_BIND=127.0.0.1); in production the
-      // WebSocket port must be reachable by Caddy on collab_edge, so all interfaces
-      // of the container (the internal port stays on INTERNAL_BIND).
-      const host = isLoopback(cfg.internalBind) ? cfg.internalBind : undefined;
       return new Promise<void>((resolve, reject) => {
         server.once("error", reject);
-        server.listen(cfg.port, host, () => {
+        server.listen(cfg.port, cfg.bind, () => {
           server.off("error", reject);
           const a = server.address() as AddressInfo;
           log.info("collab listening", { address: a.address, port: a.port });
@@ -199,12 +219,31 @@ function refuse(socket: Duplex, status: 403 | 404 | 503, reason: string, ip: str
   (socket as Socket).destroySoon?.();
 }
 
+/**
+ * Decodes the lib0 varString at the start of `bytes` (varUint byte length, then
+ * UTF-8); null when it is malformed or longer than `maxBytes`.
+ */
+export function readVarString(bytes: Uint8Array, maxBytes: number): string | null {
+  let len = 0;
+  let shift = 0;
+  let i = 0;
+  for (;;) {
+    if (i >= bytes.length || shift > 28) return null;
+    const b = bytes[i++]!;
+    len += (b & 0x7f) * 2 ** shift;
+    if (b < 0x80) break;
+    shift += 7;
+  }
+  if (len > maxBytes || i + len > bytes.length) return null;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(i, i + len));
+  } catch {
+    return null;
+  }
+}
+
 function toBytes(data: RawData): Uint8Array {
   if (Array.isArray(data)) return new Uint8Array(Buffer.concat(data));
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
   return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-}
-
-function isLoopback(ip: string): boolean {
-  return ip.startsWith("127.") || ip === "::1";
 }

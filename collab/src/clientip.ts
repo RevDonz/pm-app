@@ -76,6 +76,15 @@ export function clientIp(req: http.IncomingMessage, trusted: Cidr[]): string {
   return formatAddr(peer);
 }
 
+/**
+ * True for an unspecified ("any") address in any spelling: 0.0.0.0, ::,
+ * 0:0:0:0:0:0:0:0, ::ffff:0.0.0.0 … (false for anything that is not an IP).
+ */
+export function isUnspecifiedIp(text: string): boolean {
+  const a = parseAddr(text, true);
+  return a !== null && a.every((b) => b === 0);
+}
+
 /** Parses an IPv4 or IPv6 literal (zone stripped). With `unmap`, ::ffff:a.b.c.d becomes IPv4. */
 function parseAddr(text: string, unmap: boolean): Addr | null {
   const s = text.includes("%") ? text.slice(0, text.indexOf("%")) : text;

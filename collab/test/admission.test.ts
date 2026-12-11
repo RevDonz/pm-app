@@ -11,6 +11,7 @@ import {
   connectProvider,
   makeToken,
   startCollab,
+  testConfig,
   waitFor,
   sleep,
   type Running,
@@ -75,6 +76,28 @@ function wsAttempt(url: string, origin?: string): Promise<"open" | "error" | num
       ws.terminate();
     });
     ws.on("error", () => resolve("error")); // after unexpected-response this is a no-op
+  });
+}
+
+/** A Hocuspocus frame: varString(document name), varUint(type), then `rest`. */
+function frame(name: string, type: number, rest: number[] = []): Buffer {
+  const nameBytes = Buffer.from(name, "utf8");
+  const len: number[] = [];
+  let n = nameBytes.length;
+  do {
+    len.push((n & 0x7f) | (n > 0x7f ? 0x80 : 0));
+    n >>>= 7;
+  } while (n > 0);
+  return Buffer.concat([Buffer.from(len), nameBytes, Buffer.from([type, ...rest])]);
+}
+
+/** Opens a raw `ws` client with the right Origin, sends `frames`, resolves the close code. */
+function rawSession(url: string, frames: Buffer[]): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url, { origin: BASE_URL });
+    ws.on("open", () => frames.forEach((f) => ws.send(f)));
+    ws.on("close", (code) => resolve(code));
+    ws.on("error", reject);
   });
 }
 
@@ -162,6 +185,13 @@ describe("admission", () => {
     expect(await again.outcome).toEqual({ failed: "4401" });
   });
 
+  test("the WebSocket port listens on BIND, never on INTERNAL_BIND", async () => {
+    const r = await running(testConfig({ bind: "127.0.0.2", internalBind: "127.0.0.1" }));
+    expect(r.collab.address()?.address).toBe("127.0.0.2");
+    expect(await wsAttempt(`ws://127.0.0.2:${r.port}/collab`, BASE_URL)).toBe("open");
+    expect(await wsAttempt(`ws://127.0.0.1:${r.port}/collab`, BASE_URL)).toBe("error");
+  });
+
   test("shutdown closes live connections and stops the listener", async () => {
     const r = await startCollab();
     const c = claims(Date.now());
@@ -175,6 +205,60 @@ describe("admission", () => {
     expect(typeof (await closed)).toBe("number"); // Hocuspocus's per-document CLOSE (1000), then 1001
     expect(r.collab.hocuspocus.getConnectionsCount()).toBe(0);
     expect(await wsAttempt(r.url, BASE_URL)).toBe("error"); // the listener is gone
+  });
+
+  test("a document name other than page:<uuid> closes 4400 before Hocuspocus sees it (no log injection)", async () => {
+    const logs = captureLogs();
+    cleanups.push(() => logs.restore());
+    const consoleLines: string[] = [];
+    for (const m of ["log", "info", "warn", "error", "debug"] as const) {
+      const spy = vi.spyOn(console, m).mockImplementation((...a: unknown[]) => {
+        consoleLines.push(a.map(String).join(" "));
+      });
+      cleanups.push(() => spy.mockRestore());
+    }
+    const r = await running();
+    const injected = `page:00000000-0000-0000-0000-000000000000\n{"level":"error","msg":"INJECTED"}`;
+    expect(await rawSession(r.url, [frame(injected, 0, [0, 0])])).toBe(4400);
+    expect(await rawSession(r.url, [frame("page:not-a-uuid", 0, [0, 0])])).toBe(4400);
+    expect(await rawSession(r.url, [frame("x".repeat(100_000), 0, [0, 0])])).toBe(4400);
+    expect(await rawSession(r.url, [Buffer.from([0xff, 0xff, 0xff])])).toBe(4400); // truncated varUint
+    expect(await rawSession(r.url, [frame("page:\u0000", 2, [0])])).toBe(4400);
+    for (const line of [...logs.lines, ...consoleLines]) expect(line).not.toContain("INJECTED");
+    expect(logs.lines.filter((l) => l.includes('"reason":"document_name"'))).toHaveLength(5);
+    expect(r.collab.hocuspocus.documents.size).toBe(0);
+  });
+
+  test("pre-auth limits: 5 s auth timeout, ≤ 8 messages / 64 KiB queued, ≤ 2 pending documents", async () => {
+    const r = await running();
+    const cfg = r.collab.hocuspocus.configuration;
+    expect([cfg.authenticationTimeout, cfg.maxUnauthenticatedQueueSize]).toEqual([5_000, 64 * 1024]);
+    expect([cfg.maxUnauthenticatedQueueMessages, cfg.maxPendingDocuments]).toEqual([8, 2]);
+    const name = `page:${claims(Date.now()).pid}`;
+    const sync = () => frame(name, 0, [0, 0]);
+    // 9 queued messages before auth: the connection is torn down (T16 maps the close code to 4429).
+    const nine = await rawSession(r.url, Array.from({ length: 9 }, sync));
+    expect(nine).not.toBe(1000);
+    // A third pending document on one socket: torn down too.
+    const names = [0, 1, 2].map(() => `page:${claims(Date.now()).pid}`);
+    expect(await rawSession(r.url, names.map((n) => frame(n, 0, [0, 0])))).not.toBe(1000);
+  });
+
+  test("a refused upgrade logs the client IP from X-Forwarded-For when the peer is a trusted proxy", async () => {
+    const logs = captureLogs();
+    cleanups.push(() => logs.restore());
+    const r = await running(); // TRUSTED_PROXIES default: 127.0.0.1/32 is the test peer
+    expect(await rawUpgrade(r.port, "/collab", { Origin: "https://evil.example", "X-Forwarded-For": "203.0.113.7, 127.0.0.1" })).toBe(403);
+    expect(await rawUpgrade(r.port, "/nope", { Origin: BASE_URL, "X-Forwarded-For": "198.51.100.4" })).toBe(404);
+    const refused = logs.lines.map((l) => JSON.parse(l)).filter((l) => l.msg === "collab upgrade refused");
+    expect(refused).toEqual([
+      expect.objectContaining({ status: 403, reason: "origin", ip: "203.0.113.7" }),
+      expect.objectContaining({ status: 404, reason: "path", ip: "198.51.100.4" }),
+    ]);
+    // An untrusted peer's header is ignored: same server, proxies limited to another range.
+    const strict = await running({ ...r.cfg, port: 0, trustedProxies: parseCidrs("10.0.0.0/8") });
+    expect(await rawUpgrade(strict.port, "/collab", { "X-Forwarded-For": "203.0.113.7" })).toBe(403);
+    expect(JSON.parse(logs.lines.at(-1)!)).toMatchObject({ status: 403, ip: "127.0.0.1" });
   });
 
   test("clientIp takes the right-most X-Forwarded-For entry outside TRUSTED_PROXIES", () => {

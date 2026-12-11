@@ -70,11 +70,15 @@ export function verifyToken(raw: string, secret: Buffer, documentName: string, n
 
   const expMs = claims.exp * 1000;
   if (nowMs > expMs + EXP_TOLERANCE_MS) throw new TokenError("expired");
-  // Go never issues more than 60 s ahead; a later exp would outlive the jti window.
+  // Go never issues more than 60 s ahead (clock skew within the tolerance is fine).
+  // The brief's code list has no dedicated code for this, so it is bad_format:
+  // such a token is not one Go would issue.
   if (expMs > nowMs + MAX_LIFETIME_MS + EXP_TOLERANCE_MS) throw new TokenError("bad_format");
 
   if (documentName !== `page:${claims.pid}`) throw new TokenError("wrong_document");
-  if (jti.seen(claims.jti, nowMs)) throw new TokenError("replayed");
+  // Remember the jti for as long as the token itself is accepted (through
+  // exp + tolerance, inclusive), at least the cache TTL: no replay window between.
+  if (jti.seen(claims.jti, nowMs, expMs + EXP_TOLERANCE_MS + 1)) throw new TokenError("replayed");
   return claims;
 }
 

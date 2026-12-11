@@ -4,8 +4,10 @@
  * forgets them, which is fine because a token also expires within 65 s.
  */
 export class JtiCache {
-  // Insertion order is expiry order (constant TTL, clock only moves forward),
-  // so expired entries are always at the front.
+  // Insertion order is close to expiry order (constant TTL, clock only moves
+  // forward; `untilMs` extends an entry by at most a few seconds, see verifyToken),
+  // so the sweep from the front finds expired entries; one stuck behind a later
+  // entry is only cleaned up a little later, `seen` stays exact either way.
   private readonly entries = new Map<string, number>();
 
   constructor(
@@ -14,18 +16,20 @@ export class JtiCache {
   ) {}
 
   /**
-   * True when `jti` was already seen within the TTL (a replay). Otherwise records
-   * it and returns false. When the cache is full of live entries it returns true
-   * (refuses) rather than forget a live jti: failing closed only blocks new
+   * True when `jti` was already seen and is still remembered (a replay).
+   * Otherwise records it until the later of `nowMs + ttlMs` and `untilMs` (the
+   * last instant its token is still accepted, so a token can never outlive its
+   * jti) and returns false. When the cache is full of live entries it returns
+   * true (refuses) rather than forget a live jti: failing closed only blocks new
    * connections until entries expire, forgetting would allow a replay.
    */
-  seen(jti: string, nowMs: number): boolean {
+  seen(jti: string, nowMs: number, untilMs = 0): boolean {
     this.sweep(nowMs);
     const until = this.entries.get(jti);
     if (until !== undefined && until > nowMs) return true;
     if (until !== undefined) this.entries.delete(jti);
     if (this.entries.size >= this.max) return true;
-    this.entries.set(jti, nowMs + this.ttlMs);
+    this.entries.set(jti, Math.max(nowMs + this.ttlMs, untilMs));
     return false;
   }
 

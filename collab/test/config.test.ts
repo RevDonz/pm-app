@@ -87,4 +87,21 @@ describe("loadConfig", () => {
     const all = refusal(testEnv({ BASE_URL: undefined, COLLAB_TOKEN_SECRET: "x" }));
     expect(all.problems.length).toBe(2);
   });
+
+  test("BIND is loopback by default and a wildcard only in production; INTERNAL_BIND never; PORT ≠ INTERNAL_PORT", () => {
+    expect(loadConfig(testEnv({ BIND: undefined })).bind).toBe("127.0.0.1");
+    expect(loadConfig(testEnv({ BIND: "::1" })).bind).toBe("::1");
+    // Not derived from INTERNAL_BIND.
+    expect(loadConfig(testEnv({ BIND: undefined, INTERNAL_BIND: "172.30.81.3" })).bind).toBe("127.0.0.1");
+    for (const wildcard of ["0.0.0.0", "::", "0:0:0:0:0:0:0:0", "::ffff:0.0.0.0", "::0"]) {
+      const e = refusal(testEnv({ BIND: wildcard }));
+      expect(e.message).toContain("BIND must not be a wildcard");
+      expect(loadConfig(testEnv({ BIND: wildcard, NODE_ENV: "production" })).bind).toBe(wildcard);
+      refusal(testEnv({ INTERNAL_BIND: wildcard, NODE_ENV: "production" }));
+    }
+    refusal(testEnv({ BIND: "[::]", NODE_ENV: "production" }));
+    refusal(testEnv({ BIND: "localhost" }));
+    refusal(testEnv({ PORT: "8783", INTERNAL_PORT: "8783" }));
+    refusal(testEnv({ PORT: undefined, INTERNAL_PORT: "1234" })); // default PORT 1234
+  });
 });
