@@ -319,3 +319,35 @@ describe("quick-add create", () => {
     expect(isTempItem({ id: "tmp-x" })).toBe(true);
   });
 });
+
+// --- T31: the Intake page's quick add ("Catat permintaan…")
+describe("quick-add create, intake", () => {
+  test("intake: true sends no status or sort key; the temporary row and the DTO stay in the intake list, never on the board", async () => {
+    const sync = setup([item("a", { sort_key: "a5" })], { protocol: 3, intake: [] });
+    function Probe() {
+      create = useCreateItem(project, sync, undefined, { intake: true });
+      return null;
+    }
+    act(() => root.render(<Probe />));
+    let temp: Item | undefined;
+    let resolve!: (v: Item) => void;
+    mocks.apiFetch.mockImplementation(() => {
+      temp = [...sync.getState().intake.values()].find((i) => i.id.startsWith("tmp-"));
+      return new Promise((r) => (resolve = r));
+    });
+    const done = create("Minta akses req:sari@contoh.id", null);
+    expect(temp).toMatchObject({ title: "Minta akses", intake_state: "pending", requester: { email: "sari@contoh.id" } });
+    expect(ids(sync)).toEqual(["a"]);
+    const body = mocks.apiFetch.mock.calls[0][1].json;
+    expect(body).toMatchObject({ intake: true, title: "Minta akses", requester_email: "sari@contoh.id" });
+    expect(body.status_id).toBeUndefined();
+    expect(body.sort_key).toBeUndefined();
+    await act(async () => {
+      resolve(item("r1", { title: "Minta akses", intake_state: "pending", key: "BIL-2" }));
+      expect(await done).toBeNull();
+    });
+    expect([...sync.getState().intake.keys()]).toEqual(["r1"]);
+    expect(ids(sync)).toEqual(["a"]);
+  });
+});
+// --- end T31
