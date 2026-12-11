@@ -112,12 +112,14 @@ export function SubtasksSection({
                   aria-busy={temp || undefined}
                   className={cn("flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 md:min-h-10 md:flex-nowrap md:py-1.5", temp && "opacity-70")}
                 >
-                  {st && (
-                    <Chip className="shrink-0">
-                      <span aria-hidden>{categoryEmoji(st.category)}</span>
-                      {st.name}
-                    </Chip>
-                  )}
+                  <span className="shrink-0 md:w-28">
+                    {st && (
+                      <Chip>
+                        <span aria-hidden>{categoryEmoji(st.category)}</span>
+                        {st.name}
+                      </Chip>
+                    )}
+                  </span>
                   <span className="shrink-0 text-xs font-semibold text-muted">{temp ? "" : c.key}</span>
                   {temp ? (
                     <span className={cn(title, "text-text")}>{c.title}</span>
@@ -143,7 +145,7 @@ export function SubtasksSection({
                       {cycle.name}
                     </Chip>
                   )}
-                  <span className="ml-auto shrink-0">
+                  <span className="ml-auto flex min-w-11 shrink-0 justify-end">
                     <AssigneeAvatars ids={c.assignee_ids} members={memberMap} />
                   </span>
                 </li>

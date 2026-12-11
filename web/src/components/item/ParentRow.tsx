@@ -13,9 +13,10 @@ import type { FieldName } from "./useItemPatch";
 
 type Save = (field: FieldName, body: Record<string, unknown>, optimistic: Partial<Item>) => Promise<boolean>;
 
-// The api's invalid_parent messages (items/subtasks.go), checked here first so the common cases need no round trip.
+// invalid_parent cases (items/subtasks.go), checked here first so the common cases need no round trip. The
+// wording of PARENT_IS_SUBTASK is the UI Designer's (it names the chosen task); the others match the api.
 export const PARENT_SELF = "Task tidak bisa menjadi induk dirinya sendiri.";
-export const PARENT_IS_SUBTASK = "Sub-task tidak bisa punya sub-task.";
+export const PARENT_IS_SUBTASK = "Task itu sudah sub-task, jadi tidak bisa menjadi induk.";
 export const ITEM_HAS_SUBTASKS = "Task yang punya sub-task tidak bisa dijadikan sub-task.";
 export const PARENT_NOT_FOUND = "Task tidak ditemukan.";
 
@@ -145,15 +146,15 @@ export function MakeSubtaskDialog({ open, onOpenChange, item, projectKey, items,
   };
 
   return (
-    <Dialog open={open} onOpenChange={close} title="Jadikan sub-task dari…" description={`Pilih task induk untuk ${item.key}.`}>
+    <Dialog open={open} onOpenChange={close} title="Jadikan sub-task" description={`Ketik kode task induk untuk ${item.key}.`}>
       <form onSubmit={(e) => void submit(e)} className="mt-4 flex flex-col gap-4">
         <Input
-          label="Kunci task induk"
+          label="Kode task induk"
           value={text}
           autoFocus
           autoComplete="off"
           placeholder={`${projectKey}-1`}
-          hint="Ketik kunci task, misalnya nomornya saja."
+          hint={`Contoh: ${projectKey}-12 atau 12.`}
           error={local ?? error}
           onChange={(e) => {
             setText(e.target.value);

@@ -245,9 +245,10 @@ export function ListView({
                 key={it.id}
                 data-item-id={it.id}
                 aria-busy={temp || undefined}
-                className={cn("relative flex flex-col gap-2 rounded-card border border-border bg-surface p-3 pr-14 shadow-card", temp && "opacity-70")}
+                className={cn("relative flex flex-col gap-2 rounded-card border border-border bg-surface p-3 shadow-card", temp && "opacity-70")}
               >
-                <span className="flex flex-wrap items-center gap-1">
+                {/* Only this top row makes room for the move menu (absolute, 44 px); title and meta use the full width. */}
+                <span className="flex min-h-9 flex-wrap items-center gap-1 pr-11">
                   <Chip data-meta="type" tone={it.type === "bug" ? "bug" : it.type === "feature" ? "feature" : "neutral"}>
                     {TYPE_LABEL[it.type]}
                   </Chip>
