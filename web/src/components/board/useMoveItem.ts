@@ -104,7 +104,8 @@ export function useMoveItem(project: Project, sync: ProjectSync, interceptor: Dr
       const item = first.items.get(itemId);
       const to = first.statuses.find((s) => s.id === toStatusId);
       // A retried move (the awaiting dialog is still open) must always hear back, or the dialog stays busy.
-      const bail = (message: string) => interceptor.settled?.(itemId, { error: message, retry: () => void moveRef.current?.(itemId, toStatusId, index) });
+      // Every retry keeps `among`: `index` counts among the visible cards, not the whole column.
+      const bail = (message: string) => interceptor.settled?.(itemId, { error: message, retry: () => void moveRef.current?.(itemId, toStatusId, index, among) });
       if (inflight.current.has(itemId)) return; // the call in flight reports for itself
       if (!item || !to || isTempItem(item)) return bail(FAILED_MESSAGE);
       if (first.resyncing) {
@@ -173,7 +174,7 @@ export function useMoveItem(project: Project, sync: ProjectSync, interceptor: Dr
         }
       } finally {
         release(itemId);
-        if (outcome) interceptor.settled?.(itemId, { error: outcome.error, retry: () => void moveRef.current?.(itemId, toStatusId, index) });
+        if (outcome) interceptor.settled?.(itemId, { error: outcome.error, retry: () => void moveRef.current?.(itemId, toStatusId, index, among) });
       }
     },
     [interceptor, release, sync],
