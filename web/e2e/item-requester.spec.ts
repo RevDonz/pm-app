@@ -7,6 +7,7 @@ import {
   createMember,
   createProject,
   dragCard,
+  live,
   moveViaApi,
   MAILPIT,
   ORIGIN,
@@ -102,7 +103,6 @@ async function statusOf(a: Page, project: TestProject, itemId: string) {
 }
 
 const panel = (p: Page) => p.getByRole("dialog", { name: /^[A-Z0-9]+-\d+ / });
-const live = (p: Page) => expect(p.getByText("Menyambung ulang…", { exact: true })).toHaveCount(0);
 
 async function openBoard(p: Page, project: TestProject, title: string) {
   await p.goto(`/p/${project.key}`);

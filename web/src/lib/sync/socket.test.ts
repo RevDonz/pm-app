@@ -2,16 +2,26 @@ import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ApiError } from "@/lib/api";
 import type { Notification, Snapshot } from "@/lib/types";
+import { _resetProtocolForTests, isAppOutdated } from "@/lib/protocol";
 import { notificationStore } from "./notifications";
 import {
   _resetSocketForTests,
+  BACKOFF_MAX_MS,
   configureSocket,
+  FAILING_AFTER,
+  FAILING_MIN_MS,
   getPresence,
   getSocketStatus,
+  HEARTBEAT_MS,
   openProject,
   retainProject,
+  retryNow,
   setPresence,
+  SILENCE_MS,
+  type SocketStatus,
   startSocket,
+  subscribeSocketStatus,
+  VISIBLE_PROBE_MS,
   type WebSocketLike,
 } from "./socket";
 
@@ -81,6 +91,8 @@ let fetchUnreadCount: ReturnType<typeof vi.fn<() => Promise<number>>>;
 let isAuthenticated: ReturnType<typeof vi.fn<() => Promise<boolean>>>;
 let redirect: ReturnType<typeof vi.fn<(url: string) => void>>;
 let snapSeq: number;
+let online: boolean;
+let visible: boolean;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -90,6 +102,8 @@ beforeEach(() => {
   fetchUnreadCount = vi.fn(async () => 2);
   isAuthenticated = vi.fn(async () => true);
   redirect = vi.fn();
+  online = true;
+  visible = true;
   configureSocket({
     createWebSocket: (url) => new FakeWS(url),
     fetchSnapshot,
@@ -98,11 +112,14 @@ beforeEach(() => {
     redirect,
     random: () => 1, // jitter factor 1: delays are exactly 0.5s × 2^n
     url: () => "ws://test/ws",
+    isOnline: () => online,
+    isVisible: () => visible,
   });
 });
 
 afterEach(() => {
   _resetSocketForTests();
+  _resetProtocolForTests();
   vi.useRealTimers();
 });
 
@@ -128,8 +145,9 @@ describe("socket", () => {
     startSocket();
     expect(last().url).toBe("ws://test/ws");
     last().open();
-    expect(getSocketStatus()).toBe("connected");
+    expect(getSocketStatus()).toBe("open");
     last().serverClose(1001);
+    await flush(); // after the auth probe
     expect(getSocketStatus()).toBe("reconnecting");
   });
 
@@ -242,6 +260,7 @@ describe("socket", () => {
     expect(fetchUnreadCount).toHaveBeenCalledTimes(1);
 
     ws.serverClose(1008); // inbound rate limit
+    await flush(); // after the auth probe
     expect(getSocketStatus()).toBe("reconnecting");
     await vi.advanceTimersByTimeAsync(499);
     expect(FakeWS.all).toHaveLength(1);
@@ -260,7 +279,7 @@ describe("socket", () => {
 
     const ws4 = last();
     ws4.open();
-    expect(getSocketStatus()).toBe("connected");
+    expect(getSocketStatus()).toBe("open");
     expect(ws4.ofType("subscribe")).toEqual([{ type: "subscribe", project_id: P, since: 4 }]);
     await flush();
     expect(fetchUnreadCount).toHaveBeenCalledTimes(2);
@@ -270,16 +289,6 @@ describe("socket", () => {
     await flush();
     expect(sync.lastSeq).toBe(5);
     expect(fetchSnapshot).toHaveBeenCalledTimes(1);
-  });
-
-  test("backoff is capped at 10s", async () => {
-    startSocket();
-    for (let i = 0; i < 8; i++) {
-      last().serverClose(1006);
-      await flush();
-      await vi.advanceTimersByTimeAsync(10_000);
-    }
-    expect(FakeWS.all).toHaveLength(9);
   });
 
   test("resync_required while a snapshot fetch is in flight: the stale fetch is ignored", async () => {
@@ -496,5 +505,341 @@ describe("socket", () => {
     }
     await vi.advanceTimersByTimeAsync(10_000);
     expect(ws.ofType("subscribe")).toHaveLength(20);
+  });
+});
+
+describe("socket status and liveness", () => {
+  const unsubs: Array<() => void> = [];
+  afterEach(() => {
+    unsubs.splice(0).forEach((u) => u());
+  });
+
+  /** Every status the UI would have seen, starting with the current one. */
+  function recordStatuses(): SocketStatus[] {
+    const seen: SocketStatus[] = [getSocketStatus()];
+    unsubs.push(subscribeSocketStatus(() => seen.push(getSocketStatus())));
+    return seen;
+  }
+
+  /** The pending attempt closes without ever opening (api down, refused upgrade). */
+  async function failAttempt() {
+    expect(last().readyState).toBe(0);
+    last().serverClose(1006);
+    await flush(); // auth probe
+  }
+
+  const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  const fire = (target: EventTarget, type: string) => target.dispatchEvent(new Event(type));
+
+  test("status is open after onopen; reconnecting only after the auth probe resolves", async () => {
+    const probe = deferred<boolean>();
+    startSocket();
+    last().open();
+    expect(getSocketStatus()).toBe("open");
+    isAuthenticated.mockReturnValueOnce(probe.promise);
+    last().serverClose(1001);
+    await flush();
+    expect(getSocketStatus()).toBe("open"); // not yet: the session may be gone
+    expect(FakeWS.all).toHaveLength(1);
+    probe.resolve(true);
+    await flush();
+    expect(getSocketStatus()).toBe("reconnecting");
+    await advance(500);
+    expect(FakeWS.all).toHaveLength(2);
+  });
+
+  test("session gone on close: redirects to /login and never reports reconnecting", async () => {
+    const seen = recordStatuses();
+    startSocket();
+    last().open();
+    isAuthenticated.mockResolvedValue(false);
+    last().serverClose(1006);
+    await flush();
+    expect(redirect).toHaveBeenCalledWith("/login");
+    await advance(60_000);
+    expect(FakeWS.all).toHaveLength(1);
+    expect(seen).not.toContain("reconnecting");
+    expect(seen).not.toContain("failing");
+  });
+
+  test("heartbeat: a ping every 25 s while open", async () => {
+    startSocket();
+    const ws = last();
+    await advance(HEARTBEAT_MS * 2);
+    expect(ws.ofType("ping")).toEqual([]); // not before open
+    ws.open();
+    await advance(HEARTBEAT_MS - 1);
+    expect(ws.ofType("ping")).toEqual([]);
+    await advance(1);
+    expect(ws.ofType("ping")).toEqual([{ type: "ping" }]);
+    ws.recv({ type: "pong" });
+    await advance(HEARTBEAT_MS);
+    expect(ws.ofType("ping")).toHaveLength(2);
+    ws.recv({ type: "pong" });
+    ws.serverClose(1001);
+    await advance(HEARTBEAT_MS * 4); // the next attempt never opens
+    expect(ws.ofType("ping")).toHaveLength(2);
+    expect(last().ofType("ping")).toEqual([]);
+  });
+
+  test("dead connection detected ≤ 60 s: no frame for 55 s forces a reconnect", async () => {
+    startSocket();
+    const ws = last();
+    ws.open();
+    await advance(SILENCE_MS - 1);
+    expect(ws.closedByClient).toBe(false);
+    await advance(60_000 - (SILENCE_MS - 1));
+    expect(ws.closedByClient).toBe(true);
+    expect(ws.onmessage).toBeNull(); // handlers detached: a late close event changes nothing
+    expect(ws.onclose).toBeNull();
+    expect(FakeWS.all).toHaveLength(2);
+    expect(["reconnecting", "open"]).toContain(getSocketStatus());
+  });
+
+  test("any inbound frame (pong included) postpones the forced close", async () => {
+    startSocket();
+    const ws = last();
+    ws.open();
+    await advance(50_000);
+    ws.recv({ type: "pong" });
+    await advance(45_000); // t = 95 s
+    ws.recv({ type: "some_future_frame" }); // unknown types still count as life
+    await advance(SILENCE_MS - 1); // t = 150 s - 1 ms
+    expect(ws.closedByClient).toBe(false);
+    expect(FakeWS.all).toHaveLength(1);
+    await advance(1);
+    expect(ws.closedByClient).toBe(true);
+    await advance(500);
+    expect(FakeWS.all).toHaveLength(2);
+  });
+
+  test("offline event → offline at once; online event → connects at once with backoff reset", async () => {
+    startSocket();
+    last().open();
+    last().serverClose(1001);
+    await flush();
+    await advance(500);
+    await failAttempt(); // next delay 1 s
+    await advance(1000);
+    await failAttempt(); // next delay 1.5 s
+    expect(getSocketStatus()).toBe("reconnecting");
+
+    online = false;
+    fire(window, "offline");
+    expect(getSocketStatus()).toBe("offline");
+    await advance(1500);
+    await failAttempt(); // attempts continue; the status stays offline
+    expect(getSocketStatus()).toBe("offline");
+
+    const before = FakeWS.all.length;
+    online = true;
+    fire(window, "online");
+    expect(FakeWS.all).toHaveLength(before + 1); // at once, not after the pending 1.5 s
+    expect(getSocketStatus()).toBe("reconnecting");
+    await failAttempt();
+    await advance(499);
+    expect(FakeWS.all).toHaveLength(before + 1);
+    await advance(1); // backoff restarted at 0.5 s
+    expect(FakeWS.all).toHaveLength(before + 2);
+    last().open();
+    expect(getSocketStatus()).toBe("open");
+  });
+
+  test("offline at page load reports offline", () => {
+    online = false;
+    startSocket();
+    expect(getSocketStatus()).toBe("offline");
+  });
+
+  test("visible after hidden: ping at once; no frame within 5 s forces a reconnect", async () => {
+    startSocket();
+    const ws = last();
+    ws.open();
+    await advance(10_000);
+    visible = false;
+    fire(document, "visibilitychange");
+    expect(ws.ofType("ping")).toEqual([]);
+    await advance(2000);
+
+    // Answered probe: nothing happens.
+    visible = true;
+    fire(document, "visibilitychange");
+    expect(ws.ofType("ping")).toHaveLength(1);
+    ws.recv({ type: "pong" });
+    await advance(VISIBLE_PROBE_MS);
+    expect(ws.closedByClient).toBe(false);
+
+    // Unanswered probe: forced close after 5 s.
+    visible = false;
+    fire(document, "visibilitychange");
+    visible = true;
+    fire(document, "visibilitychange");
+    expect(ws.ofType("ping")).toHaveLength(2);
+    await advance(VISIBLE_PROBE_MS - 1);
+    expect(ws.closedByClient).toBe(false);
+    await advance(1);
+    expect(ws.closedByClient).toBe(true);
+    await advance(500);
+    expect(FakeWS.all).toHaveLength(2);
+  });
+
+  test("laptop wake: visible after 8 h of silence reconnects at once and resumes with since=lastSeq", async () => {
+    const { ws, sync } = await readyProject();
+    ws.recv({ type: "event", project_id: P, event: { seq: 4, type: "project.updated", entity_id: P, version: null, client_mutation_id: null, actor_user_id: "x", payload: snapshot(0).project } });
+    expect(sync.lastSeq).toBe(4);
+    visible = false;
+    fire(document, "visibilitychange");
+    vi.setSystemTime(Date.now() + 8 * 60 * 60 * 1000); // asleep: no timer ran
+    visible = true;
+    fire(document, "visibilitychange");
+    await flush();
+    expect(ws.closedByClient).toBe(true);
+    expect(FakeWS.all).toHaveLength(2); // no 5 s probe, no backoff wait
+    const ws2 = last();
+    ws2.open();
+    expect(getSocketStatus()).toBe("open");
+    expect(ws2.ofType("subscribe")).toEqual([{ type: "subscribe", project_id: P, since: 4 }]);
+  });
+
+  test("5 attempts that never open → failing only once 30 s passed without open; an open resets counter and clock", async () => {
+    const seen = recordStatuses();
+    startSocket(); // page load: the clock starts here
+    const t0 = Date.now();
+    let attempts = 0;
+    while (Date.now() - t0 < FAILING_MIN_MS) {
+      await failAttempt();
+      attempts++;
+      expect(getSocketStatus()).toBe("reconnecting");
+      await advance(BACKOFF_MAX_MS);
+    }
+    expect(attempts).toBeGreaterThanOrEqual(FAILING_AFTER);
+    await failAttempt();
+    expect(getSocketStatus()).toBe("failing");
+
+    // Attempts go on while failing; an open resets both.
+    await advance(BACKOFF_MAX_MS);
+    last().open();
+    expect(getSocketStatus()).toBe("open");
+    last().serverClose(1001);
+    await flush();
+    for (let i = 0; i < FAILING_AFTER + 2; i++) {
+      await advance(BACKOFF_MAX_MS);
+      await failAttempt();
+      expect(getSocketStatus()).toBe("reconnecting");
+    }
+    expect(seen.filter((s) => s === "failing")).toHaveLength(1);
+  });
+
+  test("api down for 10 s (deploy) never reaches failing", async () => {
+    const seen = recordStatuses();
+    startSocket();
+    const ws = last();
+    ws.open();
+    for (let i = 0; i < 24; i++) {
+      await advance(HEARTBEAT_MS); // a long-lived connection: 10 minutes
+      ws.recv({ type: "pong" });
+    }
+    expect(FakeWS.all).toHaveLength(1);
+
+    ws.serverClose(1001); // the api restarts
+    await flush();
+    const backAt = Date.now() + 10_000;
+    while (Date.now() < backAt) {
+      await advance(BACKOFF_MAX_MS);
+      await failAttempt();
+    }
+    expect(FakeWS.all.length - 1).toBeGreaterThan(FAILING_AFTER); // enough failures to count
+    await advance(BACKOFF_MAX_MS);
+    last().open();
+    expect(getSocketStatus()).toBe("open");
+    expect(seen).toContain("reconnecting");
+    expect(seen).not.toContain("failing");
+  });
+
+  test("retryNow resets the backoff and connects at once", async () => {
+    startSocket();
+    await failAttempt();
+    await advance(500);
+    await failAttempt();
+    await advance(1000);
+    await failAttempt(); // next delay 1.5 s
+    const n = FakeWS.all.length;
+    retryNow();
+    expect(FakeWS.all).toHaveLength(n + 1);
+    await failAttempt();
+    await advance(499);
+    expect(FakeWS.all).toHaveLength(n + 1);
+    await advance(1);
+    expect(FakeWS.all).toHaveLength(n + 2);
+    await advance(5000); // the cancelled 1.5 s timer never fires
+    expect(FakeWS.all).toHaveLength(n + 2);
+  });
+
+  test("retryNow resets the failure counter: failing goes back to reconnecting", async () => {
+    startSocket();
+    const t0 = Date.now();
+    while (getSocketStatus() !== "failing") {
+      await failAttempt();
+      await advance(BACKOFF_MAX_MS);
+      expect(Date.now() - t0).toBeLessThan(FAILING_MIN_MS + 5 * BACKOFF_MAX_MS);
+    }
+    retryNow();
+    expect(getSocketStatus()).toBe("reconnecting");
+    await failAttempt();
+    expect(getSocketStatus()).toBe("reconnecting");
+  });
+
+  test("retryNow while open keeps the socket and probes it", async () => {
+    startSocket();
+    const ws = last();
+    ws.open();
+    retryNow();
+    expect(FakeWS.all).toHaveLength(1);
+    expect(ws.ofType("ping")).toHaveLength(1);
+    expect(getSocketStatus()).toBe("open");
+  });
+
+  test("reconnect delay never exceeds 1.5 s", async () => {
+    expect(BACKOFF_MAX_MS).toBe(1500);
+    startSocket();
+    for (let i = 0; i < 10; i++) {
+      await failAttempt();
+      const n = FakeWS.all.length;
+      await advance(BACKOFF_MAX_MS);
+      expect(FakeWS.all).toHaveLength(n + 1);
+    }
+  });
+
+  test("stopping the socket removes the browser listeners", async () => {
+    const stop = startSocket();
+    last().open();
+    stop();
+    expect(getSocketStatus()).toBe("connecting");
+    online = false;
+    fire(window, "offline");
+    fire(window, "online");
+    fire(document, "visibilitychange");
+    await advance(10_000);
+    expect(getSocketStatus()).toBe("connecting");
+    expect(FakeWS.all).toHaveLength(1);
+  });
+
+  test("the subscribed frame feeds the server protocol version", async () => {
+    startSocket();
+    const ws = last();
+    ws.open();
+    openProject(P, ME);
+    retainProject(P);
+    ws.recv({ type: "subscribed", project_id: P, seq: 3 }); // today's api: no protocol field
+    await flush();
+    expect(isAppOutdated()).toBe(false);
+    ws.recv({ type: "resync_required", project_id: P });
+    ws.recv({ type: "subscribed", project_id: P, seq: 3, protocol: 2 });
+    await flush();
+    expect(isAppOutdated()).toBe(false);
+    ws.recv({ type: "resync_required", project_id: P });
+    ws.recv({ type: "subscribed", project_id: P, seq: 3, protocol: 3 });
+    await flush();
+    expect(isAppOutdated()).toBe(true);
   });
 });

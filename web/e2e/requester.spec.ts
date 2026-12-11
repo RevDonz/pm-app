@@ -5,6 +5,7 @@ import {
   arrivedAt,
   cardIn,
   createProject,
+  live,
   MAILPIT,
   moveViaApi,
   ORIGIN,
@@ -116,7 +117,7 @@ test("requester confirms from email link and developer sees Done live", async ({
 
   await dev.goto(`/p/${project.key}`);
   await expect(cardIn(dev, "Menunggu Konfirmasi", item.title)).toBeVisible();
-  await expect(dev.getByText("Menyambung ulang…", { exact: true })).toHaveCount(0);
+  await live(dev);
   await trackCard(dev, item.id);
 
   const page = await requesterCtx.newPage();

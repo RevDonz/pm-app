@@ -27,6 +27,8 @@
   --danger-bg: #fde8ee;
   --success: #17703f;
   --success-bg: #e2f6ea;
+  --warning-fg: #7a4d00; /* system bar: connection notices, 6.6:1 on --warning-bg */
+  --warning-bg: #fff4d6;
   --toast: #2a2c3d;
   --toast-border: #1f2140;
   --shadow-card-raw: 0 1px 2px rgb(31 33 64 / 0.05), 0 4px 12px rgb(31 33 64 / 0.06);
@@ -55,6 +57,8 @@
   --danger-bg: #3a1d27;
   --success: #6ee7a0;
   --success-bg: #12301f;
+  --warning-fg: #f5c451; /* 8.9:1 on --warning-bg */
+  --warning-bg: #33280b;
   --toast: #2a2c3d;
   --toast-border: #44475f; /* toast surface "dengan border" on the dark background */
   --shadow-card-raw: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 12px rgb(0 0 0 / 0.25);
@@ -82,6 +86,8 @@
   --color-danger-bg: var(--danger-bg);
   --color-success: var(--success);
   --color-success-bg: var(--success-bg);
+  --color-warning-fg: var(--warning-fg);
+  --color-warning-bg: var(--warning-bg);
   --color-toast: var(--toast);
   --color-toast-border: var(--toast-border);
   --color-overlay: var(--overlay);
