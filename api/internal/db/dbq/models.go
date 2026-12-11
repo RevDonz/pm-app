@@ -77,6 +77,16 @@ type Invite struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
+type ItemRelation struct {
+	ID         uuid.UUID          `json:"id"`
+	ProjectID  uuid.UUID          `json:"project_id"`
+	FromItemID uuid.UUID          `json:"from_item_id"`
+	ToItemID   uuid.UUID          `json:"to_item_id"`
+	Kind       string             `json:"kind"`
+	CreatedBy  uuid.UUID          `json:"created_by"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+}
+
 type ItemStatusHistory struct {
 	ID           uuid.UUID          `json:"id"`
 	ProjectID    uuid.UUID          `json:"project_id"`
@@ -217,6 +227,9 @@ type WorkItem struct {
 	DeletedAt          pgtype.Timestamptz `json:"deleted_at"`
 	DescriptionRev     int32              `json:"description_rev"`
 	CreateMutationID   *string            `json:"create_mutation_id"`
+	StartDate          pgtype.Date        `json:"start_date"`
+	EstimatePoints     *int16             `json:"estimate_points"`
+	ParentID           *uuid.UUID         `json:"parent_id"`
 	ArchivedAt         pgtype.Timestamptz `json:"archived_at"`
 	UnarchivedAt       pgtype.Timestamptz `json:"unarchived_at"`
 	IntakeState        *string            `json:"intake_state"`

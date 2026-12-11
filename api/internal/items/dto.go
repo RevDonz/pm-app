@@ -78,6 +78,13 @@ type DTO struct {
 	// (snapshot size, ruling F3): clients read a missing key as null.
 	IntakeState        *string `json:"intake_state,omitempty"`
 	IntakeSnoozedUntil *string `json:"intake_snoozed_until,omitempty"`
+	// StartDate (YYYY-MM-DD), EstimatePoints (0-100) and ParentID (the
+	// parent of a sub-task, spec §5.2) are omitted when null (snapshot size,
+	// ruling F3); an estimate of 0 is sent. Clients read a missing key as
+	// null.
+	StartDate      *string    `json:"start_date,omitempty"`
+	EstimatePoints *int16     `json:"estimate_points,omitempty"`
+	ParentID       *uuid.UUID `json:"parent_id,omitempty"`
 
 	removed bool `json:"-"` // set by Removed: the after of a soft delete (PlaceOf)
 }
@@ -323,6 +330,11 @@ func assemble(ctx context.Context, q *dbq.Queries, key string, rows []Row) ([]DT
 			s := r.IntakeSnoozedUntil.Time.Format(time.DateOnly)
 			d.IntakeSnoozedUntil = &s
 		}
+		if r.StartDate.Valid {
+			s := r.StartDate.Time.Format(time.DateOnly)
+			d.StartDate = &s
+		}
+		d.EstimatePoints, d.ParentID = r.EstimatePoints, r.ParentID
 		if name, email := strOr(r.RequesterName), strOr(r.RequesterEmail); name != "" || email != "" {
 			d.Requester = &Requester{Name: name, Email: email, Confirmation: confs[r.ID], LastEmail: emails[r.ID]}
 		}

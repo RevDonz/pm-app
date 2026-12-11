@@ -109,6 +109,11 @@ type createReq struct {
 	// Intake creates a request in the intake queue instead of a board item
 	// (spec §5.5). It picks its own status: status_id with it is 422.
 	Intake bool `json:"intake"`
+	// Fase 2 fields (spec §5.2): start_date <= due_date, estimate 0-100, and
+	// parent_id an active task of the project that is not a sub-task.
+	StartDate      *string    `json:"start_date"`
+	EstimatePoints *int       `json:"estimate_points"`
+	ParentID       *uuid.UUID `json:"parent_id"`
 }
 
 func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
@@ -158,6 +163,23 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.StartDate != nil {
+		if in.StartDate, e = parseStartDate(*req.StartDate); e != nil {
+			httpx.WriteError(w, e)
+			return
+		}
+	}
+	if e := checkDates(dateOf(in.StartDate), dateOf(in.DueDate)); e != nil {
+		httpx.WriteError(w, e)
+		return
+	}
+	if req.EstimatePoints != nil {
+		if in.EstimatePoints, e = validEstimate(*req.EstimatePoints); e != nil {
+			httpx.WriteError(w, e)
+			return
+		}
+	}
+	in.ParentID = req.ParentID
 	if in.SortKey != "" {
 		if e := validSortKey(in.SortKey); e != nil {
 			httpx.WriteError(w, e)
@@ -240,6 +262,16 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 			if len(ok) != len(in.LabelIDs) {
 				return unprocessable("invalid_label", "Label tidak valid")
 			}
+		}
+		if in.ParentID != nil {
+			if _, err := checkParent(ctx, q, uuid.Nil, pid, in.Intake, *in.ParentID); err != nil {
+				return err
+			}
+			// Ruling B3 seam (T16, cycles): a sub-task inherits its parent's
+			// cycle_id here, at creation only, when the request names no
+			// cycle (the sub-task quick-add). checkParent returns the
+			// parent's lean row; T16 adds CycleID to items.Row and copies it
+			// into InsertInput. Modules are never inherited.
 		}
 		// The event is emitted after the hooks so it carries what they changed.
 		in.SkipEvent = true
@@ -389,6 +421,10 @@ func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
 		q := dbq.New(tx)
 		before, err := Load(ctx, q, itemID)
 		if err != nil {
+			return err
+		}
+		// Sub-tasks are released, not deleted (spec §5.2).
+		if err := detachChildren(ctx, tx, before, user.ID, user.Name, cmid); err != nil {
 			return err
 		}
 		ver, err := q.SoftDeleteItem(ctx, itemID)

@@ -72,11 +72,46 @@ func (q *Queries) DeleteItemLabels(ctx context.Context, arg DeleteItemLabelsPara
 	return err
 }
 
+const detachChildren = `-- name: DetachChildren :many
+UPDATE work_items SET parent_id = NULL, version = version + 1, updated_at = now()
+WHERE parent_id = $1 AND deleted_at IS NULL
+RETURNING id, version, updated_at
+`
+
+type DetachChildrenRow struct {
+	ID        uuid.UUID          `json:"id"`
+	Version   int64              `json:"version"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+// Releases the live sub-tasks of a parent being deleted: parent_id NULL and a
+// version bump each (the caller locked them with ListChildrenForUpdate).
+func (q *Queries) DetachChildren(ctx context.Context, parentID *uuid.UUID) ([]DetachChildrenRow, error) {
+	rows, err := q.db.Query(ctx, detachChildren, parentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DetachChildrenRow
+	for rows.Next() {
+		var i DetachChildrenRow
+		if err := rows.Scan(&i.ID, &i.Version, &i.UpdatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getItem = `-- name: GetItem :one
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
-       archived_at, unarchived_at, intake_state, intake_snoozed_until
+       archived_at, unarchived_at, intake_state, intake_snoozed_until,
+       start_date, estimate_points, parent_id
 FROM work_items WHERE id = $1 AND deleted_at IS NULL
 `
 
@@ -107,6 +142,9 @@ type GetItemRow struct {
 	UnarchivedAt       pgtype.Timestamptz `json:"unarchived_at"`
 	IntakeState        *string            `json:"intake_state"`
 	IntakeSnoozedUntil pgtype.Date        `json:"intake_snoozed_until"`
+	StartDate          pgtype.Date        `json:"start_date"`
+	EstimatePoints     *int16             `json:"estimate_points"`
+	ParentID           *uuid.UUID         `json:"parent_id"`
 }
 
 // Archived and intake items included (panel, archive page, intake); deleted
@@ -141,6 +179,9 @@ func (q *Queries) GetItem(ctx context.Context, id uuid.UUID) (GetItemRow, error)
 		&i.UnarchivedAt,
 		&i.IntakeState,
 		&i.IntakeSnoozedUntil,
+		&i.StartDate,
+		&i.EstimatePoints,
+		&i.ParentID,
 	)
 	return i, err
 }
@@ -192,6 +233,26 @@ func (q *Queries) GetItemProjectID(ctx context.Context, id uuid.UUID) (uuid.UUID
 	return project_id, err
 }
 
+const getItemRef = `-- name: GetItemRef :one
+SELECT w.id, (p.key || '-' || w.number::text)::text AS key
+FROM work_items w JOIN projects p ON p.id = w.project_id
+WHERE w.id = $1
+`
+
+type GetItemRefRow struct {
+	ID  uuid.UUID `json:"id"`
+	Key string    `json:"key"`
+}
+
+// The {id, key} of an item for activity data (parent_changed). Deleted and
+// archived items included: a parent_changed row names the parent it left.
+func (q *Queries) GetItemRef(ctx context.Context, id uuid.UUID) (GetItemRefRow, error) {
+	row := q.db.QueryRow(ctx, getItemRef, id)
+	var i GetItemRefRow
+	err := row.Scan(&i.ID, &i.Key)
+	return i, err
+}
+
 const getProjectKey = `-- name: GetProjectKey :one
 SELECT key FROM projects WHERE id = $1
 `
@@ -230,6 +291,19 @@ func (q *Queries) GetUserName(ctx context.Context, id uuid.UUID) (string, error)
 	return name, err
 }
 
+const hasLiveChildren = `-- name: HasLiveChildren :one
+SELECT EXISTS (SELECT 1 FROM work_items WHERE parent_id = $1 AND deleted_at IS NULL)::boolean AS has_children
+`
+
+// Whether the item is a parent: it has a sub-task that is not deleted
+// (archived ones count: restoring them must not make two levels).
+func (q *Queries) HasLiveChildren(ctx context.Context, parentID *uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasLiveChildren, parentID)
+	var has_children bool
+	err := row.Scan(&has_children)
+	return has_children, err
+}
+
 const insertActivity = `-- name: InsertActivity :one
 INSERT INTO activities (id, project_id, item_id, actor_user_id, actor_label, kind, data)
 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING created_at
@@ -263,9 +337,9 @@ func (q *Queries) InsertActivity(ctx context.Context, arg InsertActivityParams) 
 const insertItem = `-- name: InsertItem :exec
 INSERT INTO work_items (id, project_id, number, type, title, description, description_text, status_id,
                         priority, sort_key, due_date, created_by, requester_name, requester_email,
-                        create_mutation_id, intake_state)
+                        create_mutation_id, intake_state, start_date, estimate_points, parent_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-        $16)
+        $16, $17, $18, $19)
 `
 
 type InsertItemParams struct {
@@ -285,9 +359,14 @@ type InsertItemParams struct {
 	RequesterEmail   *string     `json:"requester_email"`
 	CreateMutationID *string     `json:"create_mutation_id"`
 	IntakeState      *string     `json:"intake_state"`
+	StartDate        pgtype.Date `json:"start_date"`
+	EstimatePoints   *int16      `json:"estimate_points"`
+	ParentID         *uuid.UUID  `json:"parent_id"`
 }
 
 // intake_state is NULL for a board item, 'pending' for an intake request.
+// start_date, estimate_points and parent_id were validated by the caller
+// under the project lock (parent: same project, active, not a sub-task).
 func (q *Queries) InsertItem(ctx context.Context, arg InsertItemParams) error {
 	_, err := q.db.Exec(ctx, insertItem,
 		arg.ID,
@@ -306,6 +385,9 @@ func (q *Queries) InsertItem(ctx context.Context, arg InsertItemParams) error {
 		arg.RequesterEmail,
 		arg.CreateMutationID,
 		arg.IntakeState,
+		arg.StartDate,
+		arg.EstimatePoints,
+		arg.ParentID,
 	)
 	return err
 }
@@ -376,6 +458,103 @@ func (q *Queries) LabelsInProject(ctx context.Context, arg LabelsInProjectParams
 	for rows.Next() {
 		var i LabelsInProjectRow
 		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listChildrenForUpdate = `-- name: ListChildrenForUpdate :many
+SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
+       status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
+       archived_at, unarchived_at, intake_state, intake_snoozed_until,
+       start_date, estimate_points, parent_id
+FROM work_items
+WHERE parent_id = $1 AND deleted_at IS NULL
+ORDER BY id
+FOR UPDATE
+`
+
+type ListChildrenForUpdateRow struct {
+	ID                 uuid.UUID          `json:"id"`
+	ProjectID          uuid.UUID          `json:"project_id"`
+	Number             int32              `json:"number"`
+	Type               string             `json:"type"`
+	Title              string             `json:"title"`
+	HasDescription     bool               `json:"has_description"`
+	DescriptionRev     int32              `json:"description_rev"`
+	StatusID           uuid.UUID          `json:"status_id"`
+	Priority           string             `json:"priority"`
+	SortKey            string             `json:"sort_key"`
+	DueDate            pgtype.Date        `json:"due_date"`
+	CreatedBy          uuid.UUID          `json:"created_by"`
+	RequesterName      *string            `json:"requester_name"`
+	RequesterEmail     *string            `json:"requester_email"`
+	CompletionNote     *string            `json:"completion_note"`
+	BugSeverity        *string            `json:"bug_severity"`
+	BugAppVersion      *string            `json:"bug_app_version"`
+	BugEnvironment     *string            `json:"bug_environment"`
+	BugSteps           *string            `json:"bug_steps"`
+	Version            int64              `json:"version"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	ArchivedAt         pgtype.Timestamptz `json:"archived_at"`
+	UnarchivedAt       pgtype.Timestamptz `json:"unarchived_at"`
+	IntakeState        *string            `json:"intake_state"`
+	IntakeSnoozedUntil pgtype.Date        `json:"intake_snoozed_until"`
+	StartDate          pgtype.Date        `json:"start_date"`
+	EstimatePoints     *int16             `json:"estimate_points"`
+	ParentID           *uuid.UUID         `json:"parent_id"`
+}
+
+// The live sub-tasks of a parent being deleted (archived ones included),
+// locked in id order (lock order: project, then items by id). The lean
+// column list of items.Row.
+func (q *Queries) ListChildrenForUpdate(ctx context.Context, parentID *uuid.UUID) ([]ListChildrenForUpdateRow, error) {
+	rows, err := q.db.Query(ctx, listChildrenForUpdate, parentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListChildrenForUpdateRow
+	for rows.Next() {
+		var i ListChildrenForUpdateRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Number,
+			&i.Type,
+			&i.Title,
+			&i.HasDescription,
+			&i.DescriptionRev,
+			&i.StatusID,
+			&i.Priority,
+			&i.SortKey,
+			&i.DueDate,
+			&i.CreatedBy,
+			&i.RequesterName,
+			&i.RequesterEmail,
+			&i.CompletionNote,
+			&i.BugSeverity,
+			&i.BugAppVersion,
+			&i.BugEnvironment,
+			&i.BugSteps,
+			&i.Version,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ArchivedAt,
+			&i.UnarchivedAt,
+			&i.IntakeState,
+			&i.IntakeSnoozedUntil,
+			&i.StartDate,
+			&i.EstimatePoints,
+			&i.ParentID,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -574,7 +753,8 @@ const listProjectItems = `-- name: ListProjectItems :many
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
-       archived_at, unarchived_at, intake_state, intake_snoozed_until
+       archived_at, unarchived_at, intake_state, intake_snoozed_until,
+       start_date, estimate_points, parent_id
 FROM work_items
 WHERE project_id = $1 AND deleted_at IS NULL AND archived_at IS NULL AND (intake_state IS NULL OR intake_state = 'accepted')
 ORDER BY sort_key, id
@@ -607,6 +787,9 @@ type ListProjectItemsRow struct {
 	UnarchivedAt       pgtype.Timestamptz `json:"unarchived_at"`
 	IntakeState        *string            `json:"intake_state"`
 	IntakeSnoozedUntil pgtype.Date        `json:"intake_snoozed_until"`
+	StartDate          pgtype.Date        `json:"start_date"`
+	EstimatePoints     *int16             `json:"estimate_points"`
+	ParentID           *uuid.UUID         `json:"parent_id"`
 }
 
 // The board. "On the board" (spec §5.0.3) is defined once, here, and used
@@ -648,6 +831,9 @@ func (q *Queries) ListProjectItems(ctx context.Context, projectID uuid.UUID) ([]
 			&i.UnarchivedAt,
 			&i.IntakeState,
 			&i.IntakeSnoozedUntil,
+			&i.StartDate,
+			&i.EstimatePoints,
+			&i.ParentID,
 		); err != nil {
 			return nil, err
 		}
@@ -663,7 +849,7 @@ const lockItem = `-- name: LockItem :one
 SELECT id, project_id, number, type, title, description, description_text, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
-       archived_at, intake_state
+       archived_at, intake_state, start_date, estimate_points, parent_id
 FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE
 `
 
@@ -693,6 +879,9 @@ type LockItemRow struct {
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
 	ArchivedAt      pgtype.Timestamptz `json:"archived_at"`
 	IntakeState     *string            `json:"intake_state"`
+	StartDate       pgtype.Date        `json:"start_date"`
+	EstimatePoints  *int16             `json:"estimate_points"`
+	ParentID        *uuid.UUID         `json:"parent_id"`
 }
 
 // Full row including the description doc; only applyPatch needs it. Explicit
@@ -728,6 +917,9 @@ func (q *Queries) LockItem(ctx context.Context, id uuid.UUID) (LockItemRow, erro
 		&i.UpdatedAt,
 		&i.ArchivedAt,
 		&i.IntakeState,
+		&i.StartDate,
+		&i.EstimatePoints,
+		&i.ParentID,
 	)
 	return i, err
 }
@@ -736,7 +928,8 @@ const lockItemLean = `-- name: LockItemLean :one
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
-       archived_at, unarchived_at, intake_state, intake_snoozed_until
+       archived_at, unarchived_at, intake_state, intake_snoozed_until,
+       start_date, estimate_points, parent_id
 FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE
 `
 
@@ -767,6 +960,9 @@ type LockItemLeanRow struct {
 	UnarchivedAt       pgtype.Timestamptz `json:"unarchived_at"`
 	IntakeState        *string            `json:"intake_state"`
 	IntakeSnoozedUntil pgtype.Date        `json:"intake_snoozed_until"`
+	StartDate          pgtype.Date        `json:"start_date"`
+	EstimatePoints     *int16             `json:"estimate_points"`
+	ParentID           *uuid.UUID         `json:"parent_id"`
 }
 
 // Lean row (no description doc), the lock the workflow and requester paths take.
@@ -800,6 +996,9 @@ func (q *Queries) LockItemLean(ctx context.Context, id uuid.UUID) (LockItemLeanR
 		&i.UnarchivedAt,
 		&i.IntakeState,
 		&i.IntakeSnoozedUntil,
+		&i.StartDate,
+		&i.EstimatePoints,
+		&i.ParentID,
 	)
 	return i, err
 }
@@ -859,6 +1058,7 @@ UPDATE work_items SET
     description = $6, description_text = $7,
     requester_name = $8, requester_email = $9,
     bug_severity = $10, bug_app_version = $11, bug_environment = $12, bug_steps = $13,
+    start_date = $14, estimate_points = $15, parent_id = $16,
     version = version + 1, updated_at = now()
 WHERE id = $1
 `
@@ -877,6 +1077,9 @@ type UpdateItemFieldsParams struct {
 	BugAppVersion   *string     `json:"bug_app_version"`
 	BugEnvironment  *string     `json:"bug_environment"`
 	BugSteps        *string     `json:"bug_steps"`
+	StartDate       pgtype.Date `json:"start_date"`
+	EstimatePoints  *int16      `json:"estimate_points"`
+	ParentID        *uuid.UUID  `json:"parent_id"`
 }
 
 // The only description writer after insert. description_rev is bumped here,
@@ -897,6 +1100,9 @@ func (q *Queries) UpdateItemFields(ctx context.Context, arg UpdateItemFieldsPara
 		arg.BugAppVersion,
 		arg.BugEnvironment,
 		arg.BugSteps,
+		arg.StartDate,
+		arg.EstimatePoints,
+		arg.ParentID,
 	)
 	return err
 }

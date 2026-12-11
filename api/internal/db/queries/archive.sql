@@ -25,7 +25,8 @@ RETURNING version;
 SELECT w.id, w.project_id, w.number, w.type, w.title, (w.description_text <> '')::boolean AS has_description, w.description_rev,
        w.status_id, w.priority, w.sort_key, w.due_date, w.created_by, w.requester_name, w.requester_email, w.completion_note,
        w.bug_severity, w.bug_app_version, w.bug_environment, w.bug_steps, w.version, w.created_at, w.updated_at,
-       w.archived_at, w.unarchived_at, w.intake_state, w.intake_snoozed_until
+       w.archived_at, w.unarchived_at, w.intake_state, w.intake_snoozed_until,
+       w.start_date, w.estimate_points, w.parent_id
 FROM work_items w JOIN projects p ON p.id = w.project_id
 WHERE w.project_id = sqlc.arg(project_id) AND w.deleted_at IS NULL AND w.archived_at IS NOT NULL
   AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
@@ -45,9 +46,19 @@ LIMIT sqlc.arg(lim);
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
-       archived_at, unarchived_at, intake_state, intake_snoozed_until
+       archived_at, unarchived_at, intake_state, intake_snoozed_until,
+       start_date, estimate_points, parent_id
 FROM work_items
 WHERE project_id = $1 AND status_id = $2
   AND deleted_at IS NULL AND archived_at IS NULL AND (intake_state IS NULL OR intake_state = 'accepted')
 ORDER BY id
 FOR UPDATE;
+
+-- name: ListSubtaskCategories :many
+-- The status categories of the live, unarchived sub-tasks of the given
+-- parents; archive.openSubtaskParents applies projects.IsOpenCategory in Go
+-- (Ruling B3: a parent with an open sub-task cannot be archived). The caller
+-- holds the project lock, so no sub-task changes status meanwhile.
+SELECT w.parent_id::uuid AS parent_id, s.category
+FROM work_items w JOIN statuses s ON s.id = w.status_id
+WHERE w.parent_id = ANY(sqlc.arg(parent_ids)::uuid[]) AND w.deleted_at IS NULL AND w.archived_at IS NULL;

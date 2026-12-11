@@ -16,7 +16,8 @@ const listArchivedItems = `-- name: ListArchivedItems :many
 SELECT w.id, w.project_id, w.number, w.type, w.title, (w.description_text <> '')::boolean AS has_description, w.description_rev,
        w.status_id, w.priority, w.sort_key, w.due_date, w.created_by, w.requester_name, w.requester_email, w.completion_note,
        w.bug_severity, w.bug_app_version, w.bug_environment, w.bug_steps, w.version, w.created_at, w.updated_at,
-       w.archived_at, w.unarchived_at, w.intake_state, w.intake_snoozed_until
+       w.archived_at, w.unarchived_at, w.intake_state, w.intake_snoozed_until,
+       w.start_date, w.estimate_points, w.parent_id
 FROM work_items w JOIN projects p ON p.id = w.project_id
 WHERE w.project_id = $1 AND w.deleted_at IS NULL AND w.archived_at IS NOT NULL
   AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
@@ -64,6 +65,9 @@ type ListArchivedItemsRow struct {
 	UnarchivedAt       pgtype.Timestamptz `json:"unarchived_at"`
 	IntakeState        *string            `json:"intake_state"`
 	IntakeSnoozedUntil pgtype.Date        `json:"intake_snoozed_until"`
+	StartDate          pgtype.Date        `json:"start_date"`
+	EstimatePoints     *int16             `json:"estimate_points"`
+	ParentID           *uuid.UUID         `json:"parent_id"`
 }
 
 // One page of the archive page, newest archive first, keyset on
@@ -113,7 +117,45 @@ func (q *Queries) ListArchivedItems(ctx context.Context, arg ListArchivedItemsPa
 			&i.UnarchivedAt,
 			&i.IntakeState,
 			&i.IntakeSnoozedUntil,
+			&i.StartDate,
+			&i.EstimatePoints,
+			&i.ParentID,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSubtaskCategories = `-- name: ListSubtaskCategories :many
+SELECT w.parent_id::uuid AS parent_id, s.category
+FROM work_items w JOIN statuses s ON s.id = w.status_id
+WHERE w.parent_id = ANY($1::uuid[]) AND w.deleted_at IS NULL AND w.archived_at IS NULL
+`
+
+type ListSubtaskCategoriesRow struct {
+	ParentID uuid.UUID `json:"parent_id"`
+	Category string    `json:"category"`
+}
+
+// The status categories of the live, unarchived sub-tasks of the given
+// parents; archive.openSubtaskParents applies projects.IsOpenCategory in Go
+// (Ruling B3: a parent with an open sub-task cannot be archived). The caller
+// holds the project lock, so no sub-task changes status meanwhile.
+func (q *Queries) ListSubtaskCategories(ctx context.Context, parentIds []uuid.UUID) ([]ListSubtaskCategoriesRow, error) {
+	rows, err := q.db.Query(ctx, listSubtaskCategories, parentIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSubtaskCategoriesRow
+	for rows.Next() {
+		var i ListSubtaskCategoriesRow
+		if err := rows.Scan(&i.ParentID, &i.Category); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -128,7 +170,8 @@ const lockArchivableInStatus = `-- name: LockArchivableInStatus :many
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
-       archived_at, unarchived_at, intake_state, intake_snoozed_until
+       archived_at, unarchived_at, intake_state, intake_snoozed_until,
+       start_date, estimate_points, parent_id
 FROM work_items
 WHERE project_id = $1 AND status_id = $2
   AND deleted_at IS NULL AND archived_at IS NULL AND (intake_state IS NULL OR intake_state = 'accepted')
@@ -168,6 +211,9 @@ type LockArchivableInStatusRow struct {
 	UnarchivedAt       pgtype.Timestamptz `json:"unarchived_at"`
 	IntakeState        *string            `json:"intake_state"`
 	IntakeSnoozedUntil pgtype.Date        `json:"intake_snoozed_until"`
+	StartDate          pgtype.Date        `json:"start_date"`
+	EstimatePoints     *int16             `json:"estimate_points"`
+	ParentID           *uuid.UUID         `json:"parent_id"`
 }
 
 // "Arsipkan semua di kolom": the ON_BOARD items of one status (intake
@@ -210,6 +256,9 @@ func (q *Queries) LockArchivableInStatus(ctx context.Context, arg LockArchivable
 			&i.UnarchivedAt,
 			&i.IntakeState,
 			&i.IntakeSnoozedUntil,
+			&i.StartDate,
+			&i.EstimatePoints,
+			&i.ParentID,
 		); err != nil {
 			return nil, err
 		}

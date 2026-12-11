@@ -23,6 +23,7 @@ import (
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
 	"pmapp/internal/items"
+	"pmapp/internal/projects"
 )
 
 // Activity kinds.
@@ -38,6 +39,13 @@ const systemLabel = "Sistem"
 func ErrNotClosed() *httpx.Error {
 	return &httpx.Error{Status: http.StatusConflict, Code: "archive_not_closed",
 		Message: "Hanya task berkategori Selesai atau Dibatalkan yang bisa diarsipkan."}
+}
+
+// ErrHasOpenSubtasks answers an archive of a parent that still has an open
+// sub-task (Ruling B3).
+func ErrHasOpenSubtasks() *httpx.Error {
+	return &httpx.Error{Status: http.StatusConflict, Code: "has_open_subtasks",
+		Message: "Selesaikan atau lepaskan sub-task dulu sebelum mengarsipkan."}
 }
 
 // Closed reports whether a status category may be archived.
@@ -61,8 +69,9 @@ func label(actor items.Actor) string {
 // or deleted.
 //
 // An intake request (pending, snoozed or declined) is never archivable: 409
-// item_in_intake (Ruling B1), whoever the actor. Parents with open sub-tasks
-// (T9, Ruling B3: 409 has_open_subtasks) belong in checkArchivable too.
+// item_in_intake (Ruling B1), whoever the actor. A parent with an open
+// sub-task is not archivable either: 409 has_open_subtasks (Ruling B3,
+// HasOpenSubtasks).
 func ArchiveItem(ctx context.Context, tx pgx.Tx, actor items.Actor, itemID uuid.UUID, cmid string) (int64, error) {
 	q := dbq.New(tx)
 	cur, err := items.LockLean(ctx, q, itemID)
@@ -111,7 +120,47 @@ func checkArchivable(ctx context.Context, q *dbq.Queries, cur items.Row) error {
 	if !Closed(st.Category) {
 		return ErrNotClosed()
 	}
+	open, err := HasOpenSubtasks(ctx, q, cur.ID)
+	if err != nil {
+		return err
+	}
+	if open {
+		return ErrHasOpenSubtasks()
+	}
 	return nil
+}
+
+// HasOpenSubtasks reports whether the item has a sub-task that is live (not
+// deleted), not archived and in an open category (projects.IsOpenCategory:
+// backlog, unstarted, started, review; ruling F7). Such a parent is not
+// archivable (Ruling B3): manual archive answers 409 has_open_subtasks,
+// archive-closed and auto-archive skip it. The caller holds the project
+// lock, so no sub-task changes status or parent meanwhile.
+func HasOpenSubtasks(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) (bool, error) {
+	open, err := openSubtaskParents(ctx, q, []uuid.UUID{itemID})
+	if err != nil {
+		return false, err
+	}
+	return open[itemID], nil
+}
+
+// openSubtaskParents returns which of the given items have an open sub-task
+// (see HasOpenSubtasks), in one query.
+func openSubtaskParents(ctx context.Context, q *dbq.Queries, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+	out := map[uuid.UUID]bool{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := q.ListSubtaskCategories(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("archive: sub-task categories: %w", err)
+	}
+	for _, r := range rows {
+		if projects.IsOpenCategory(r.Category) {
+			out[r.ParentID] = true
+		}
+	}
+	return out, nil
 }
 
 // setArchived sets archived_at and bumps the version of a locked, archivable

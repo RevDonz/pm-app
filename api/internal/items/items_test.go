@@ -1613,3 +1613,350 @@ func TestSnapshotItemKeySet(t *testing.T) {
 		}
 	}
 }
+
+// --- Task 9: start date, estimate, one-level sub-tasks ---
+
+const (
+	msgInvalidDates    = "Tanggal mulai harus sebelum atau sama dengan tenggat."
+	msgInvalidEstimate = "Estimasi harus angka 0–100."
+	msgParentSelf      = "Task tidak bisa menjadi induk dirinya sendiri."
+	msgParentNotActive = "Induk harus task aktif di proyek yang sama."
+	msgParentIsSubtask = "Sub-task tidak bisa punya sub-task."
+	msgItemHasSubtasks = "Task yang punya sub-task tidak bisa dijadikan sub-task."
+	msgParentArchived  = "Task arsip tidak bisa dijadikan induk."
+	msgItemInIntake    = "Terima task ini dulu dari Intake."
+)
+
+type apiErr struct{ Code, Message string }
+
+func errOf(t *testing.T, rec *httptest.ResponseRecorder) apiErr {
+	t.Helper()
+	var b struct{ Error apiErr }
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &b), rec.Body.String())
+	return b.Error
+}
+
+type actRow struct {
+	Kind  string
+	Data  string
+	Actor *uuid.UUID
+}
+
+// activities returns the item's activity rows of one kind, oldest first.
+func (e *env) activities(itemID uuid.UUID, kind string) []actRow {
+	e.t.Helper()
+	rows, err := e.pool.Query(context.Background(),
+		`SELECT kind, coalesce(data::text, 'null'), actor_user_id FROM activities WHERE item_id = $1 AND kind = $2 ORDER BY created_at, id`, itemID, kind)
+	require.NoError(e.t, err)
+	defer rows.Close()
+	var out []actRow
+	for rows.Next() {
+		var a actRow
+		require.NoError(e.t, rows.Scan(&a.Kind, &a.Data, &a.Actor))
+		out = append(out, a)
+	}
+	require.NoError(e.t, rows.Err())
+	return out
+}
+
+func TestStartDateAndEstimate(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"x","due_date":"2026-12-19"}`)
+
+	rec, _ := e.patch(c, it.ID, `{"start_date":"2026-12-20"}`)
+	require.Equal(t, 422, rec.Code, rec.Body.String())
+	assert.Equal(t, apiErr{"invalid_dates", msgInvalidDates}, errOf(t, rec))
+
+	for _, bad := range []string{"101", "-1"} {
+		rec, _ = e.patch(c, it.ID, `{"estimate_points":`+bad+`}`)
+		require.Equal(t, 422, rec.Code, rec.Body.String())
+		assert.Equal(t, apiErr{"invalid_estimate", msgInvalidEstimate}, errOf(t, rec))
+	}
+	rec, _ = e.patch(c, it.ID, `{"start_date":"19-12-2026"}`)
+	assert.Equal(t, 422, rec.Code, "a malformed start date")
+	assert.Equal(t, it.Version, e.load(it.ID).Version, "refused patches change nothing")
+
+	rec, d := e.patch(c, it.ID, `{"estimate_points":13}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	require.NotNil(t, d.EstimatePoints)
+	assert.Equal(t, int16(13), *d.EstimatePoints)
+	acts := e.activities(it.ID, "estimate_changed")
+	require.Len(t, acts, 1)
+	assert.JSONEq(t, `{"from":null,"to":13}`, acts[0].Data)
+
+	// The start date may equal the due date.
+	rec, d = e.patch(c, it.ID, `{"start_date":"2026-12-19"}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	require.NotNil(t, d.StartDate)
+	assert.Equal(t, "2026-12-19", *d.StartDate)
+	acts = e.activities(it.ID, "start_changed")
+	require.Len(t, acts, 1)
+	assert.JSONEq(t, `{"from":null,"to":"2026-12-19"}`, acts[0].Data)
+
+	// 0 is a valid estimate; clearing logs {from, null}.
+	rec, d = e.patch(c, it.ID, `{"estimate_points":0}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, int16(0), *d.EstimatePoints)
+	assert.Contains(t, rec.Body.String(), `"estimate_points":0`)
+	rec, d = e.patch(c, it.ID, `{"estimate_points":null,"start_date":null}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Nil(t, d.EstimatePoints)
+	assert.Nil(t, d.StartDate)
+	acts = e.activities(it.ID, "estimate_changed")
+	require.Len(t, acts, 3)
+	assert.JSONEq(t, `{"from":0,"to":null}`, acts[2].Data)
+	acts = e.activities(it.ID, "start_changed")
+	require.Len(t, acts, 2)
+	assert.JSONEq(t, `{"from":"2026-12-19","to":null}`, acts[1].Data)
+}
+
+func TestStartDateCheckedAgainstStoredDue(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	it := e.mustCreate(c, p, `{"title":"x"}`)
+	rec, _ := e.patch(c, it.ID, `{"start_date":"2026-12-10"}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+
+	// Only due_date sent, earlier than the stored start.
+	rec, _ = e.patch(c, it.ID, `{"due_date":"2026-12-09"}`)
+	require.Equal(t, 422, rec.Code, rec.Body.String())
+	assert.Equal(t, apiErr{"invalid_dates", msgInvalidDates}, errOf(t, rec))
+	// Both sides in one request are checked against each other.
+	rec, _ = e.patch(c, it.ID, `{"start_date":"2026-12-15","due_date":"2026-12-14"}`)
+	assert.Equal(t, 422, rec.Code, rec.Body.String())
+	rec, d := e.patch(c, it.ID, `{"start_date":"2026-12-01","due_date":"2026-12-09"}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, "2026-12-01", *d.StartDate)
+	assert.Equal(t, "2026-12-09", *d.DueDate)
+	// No due date: any start.
+	rec, _ = e.patch(c, it.ID, `{"due_date":null}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	rec, _ = e.patch(c, it.ID, `{"start_date":"2027-06-01"}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+}
+
+func TestParentRules(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	other := e.project(c, "OTH", false)
+	parent := e.mustCreate(c, p, `{"title":"induk"}`)
+	child := e.mustCreate(c, p, `{"title":"anak","parent_id":"`+parent.ID.String()+`"}`)
+	free := e.mustCreate(c, p, `{"title":"bebas"}`)
+	foreign := e.mustCreate(c, other, `{"title":"asing"}`)
+	gone := e.mustCreate(c, p, `{"title":"hapus"}`)
+	require.Equal(t, 204, e.do("DELETE", "/api/items/"+gone.ID.String(), "", c).Code)
+	intake := e.mustCreate(c, p, `{"title":"permintaan","intake":true}`)
+	archived := e.mustCreate(c, p, `{"title":"arsip"}`)
+	_, err := e.pool.Exec(context.Background(), `UPDATE work_items SET archived_at = now() WHERE id = $1`, archived.ID)
+	require.NoError(t, err)
+
+	setParent := func(id, parentID uuid.UUID) *httptest.ResponseRecorder {
+		rec, _ := e.patch(c, id, `{"parent_id":"`+parentID.String()+`"}`)
+		return rec
+	}
+	check := func(rec *httptest.ResponseRecorder, status int, want apiErr) {
+		t.Helper()
+		require.Equal(t, status, rec.Code, rec.Body.String())
+		assert.Equal(t, want, errOf(t, rec))
+	}
+
+	check(setParent(free.ID, free.ID), 422, apiErr{"invalid_parent", msgParentSelf})
+	for _, bad := range []uuid.UUID{foreign.ID, gone.ID, intake.ID, uuid.New()} {
+		check(setParent(free.ID, bad), 422, apiErr{"invalid_parent", msgParentNotActive})
+	}
+	check(setParent(free.ID, child.ID), 422, apiErr{"invalid_parent", msgParentIsSubtask})
+	check(setParent(parent.ID, free.ID), 422, apiErr{"invalid_parent", msgItemHasSubtasks})
+	check(setParent(free.ID, archived.ID), 409, apiErr{"item_archived", msgParentArchived}) // ruling F5
+	check(setParent(intake.ID, free.ID), 409, apiErr{"item_in_intake", msgItemInIntake})
+	assert.Equal(t, free.Version, e.load(free.ID).Version, "refused patches change nothing")
+
+	// The same rules on create.
+	rec, _ := e.create(c, p, `{"title":"x","parent_id":"`+child.ID.String()+`"}`)
+	check(rec, 422, apiErr{"invalid_parent", msgParentIsSubtask})
+	rec, _ = e.create(c, p, `{"title":"x","parent_id":"`+foreign.ID.String()+`"}`)
+	check(rec, 422, apiErr{"invalid_parent", msgParentNotActive})
+	rec, _ = e.create(c, p, `{"title":"x","parent_id":"`+archived.ID.String()+`"}`)
+	check(rec, 409, apiErr{"item_archived", msgParentArchived})
+	rec, _ = e.create(c, p, `{"title":"x","intake":true,"parent_id":"`+free.ID.String()+`"}`)
+	check(rec, 409, apiErr{"item_in_intake", msgItemInIntake})
+
+	// A deleted sub-task does not make its old parent a parent any more.
+	require.Equal(t, 204, e.do("DELETE", "/api/items/"+child.ID.String(), "", c).Code)
+	rec = setParent(parent.ID, free.ID)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	// Re-sending the current parent is a no-op even when the parent was archived since.
+	_, err = e.pool.Exec(context.Background(), `UPDATE work_items SET archived_at = now() WHERE id = $1`, free.ID)
+	require.NoError(t, err)
+	v := e.load(parent.ID).Version
+	rec = setParent(parent.ID, free.ID)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, v, e.load(parent.ID).Version)
+}
+
+func TestParentChangedActivity(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	parent := e.mustCreate(c, p, `{"title":"induk"}`)
+	it := e.mustCreate(c, p, `{"title":"anak"}`)
+	n := len(e.events(p))
+
+	rec, d := e.patch(c, it.ID, `{"parent_id":"`+parent.ID.String()+`"}`, "X-Client-Mutation-Id", "cm-p")
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	require.NotNil(t, d.ParentID)
+	assert.Equal(t, parent.ID, *d.ParentID)
+	acts := e.activities(it.ID, "parent_changed")
+	require.Len(t, acts, 1)
+	assert.JSONEq(t, `{"from":null,"to":{"id":"`+parent.ID.String()+`","key":"BIL-1"}}`, acts[0].Data)
+	ups := eventsOfType(e.events(p)[n:], events.ItemUpdated)
+	require.Len(t, ups, 1)
+	assert.Equal(t, it.Version+1, ups[0].Version)
+	var ev items.DTO
+	require.NoError(t, json.Unmarshal(ups[0].Payload, &ev))
+	require.NotNil(t, ev.ParentID)
+	assert.Equal(t, parent.ID, *ev.ParentID)
+
+	rec, d = e.patch(c, it.ID, `{"parent_id":null}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Nil(t, d.ParentID)
+	assert.NotContains(t, rec.Body.String(), `"parent_id"`, "omitted when null (ruling F3)")
+	acts = e.activities(it.ID, "parent_changed")
+	require.Len(t, acts, 2)
+	assert.JSONEq(t, `{"from":{"id":"`+parent.ID.String()+`","key":"BIL-1"},"to":null}`, acts[1].Data)
+	assert.Empty(t, e.activities(parent.ID, "parent_changed"), "logged on the sub-task only")
+}
+
+func TestDeleteParentDetachesChildren(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	mia := e.user("m@x.test", "Mia", "member")
+	c, mc := e.login("a@x.test"), e.login("m@x.test")
+	p := e.project(c, "BIL", false)
+	parent := e.mustCreate(c, p, `{"title":"induk"}`)
+	body := `{"title":"anak","parent_id":"` + parent.ID.String() + `"}`
+	kids := []items.DTO{e.mustCreate(c, p, body), e.mustCreate(c, p, body)}
+	other := e.mustCreate(c, p, `{"title":"lain"}`)
+	arch := e.mustCreate(c, p, `{"title":"anak arsip","parent_id":"`+parent.ID.String()+`"}`)
+	_, err := e.pool.Exec(context.Background(), `UPDATE work_items SET archived_at = now() WHERE id = $1`, arch.ID)
+	require.NoError(t, err)
+	n := len(e.events(p))
+
+	rec := e.do("DELETE", "/api/items/"+parent.ID.String(), "", mc, "X-Client-Mutation-Id", "cm-del")
+	require.Equal(t, 204, rec.Code, rec.Body.String())
+	evs := e.events(p)[n:]
+	for _, k := range kids {
+		d := e.load(k.ID)
+		assert.Nil(t, d.ParentID, "detached")
+		assert.Nil(t, d.ArchivedAt)
+		assert.Equal(t, k.Version+1, d.Version)
+		var mine []events.Event
+		for _, ev := range evs {
+			if ev.EntityID == k.ID {
+				mine = append(mine, ev)
+			}
+		}
+		require.Len(t, mine, 1, "one item.updated per child")
+		assert.Equal(t, events.ItemUpdated, mine[0].Type)
+		assert.Equal(t, d.Version, mine[0].Version)
+		assert.Equal(t, "cm-del", mine[0].ClientMutationID)
+		assert.NotContains(t, string(mine[0].Payload), `"parent_id"`)
+		acts := e.activities(k.ID, "parent_changed")
+		require.Len(t, acts, 1)
+		assert.JSONEq(t, `{"from":{"id":"`+parent.ID.String()+`","key":"BIL-1"},"to":null}`, acts[0].Data)
+		assert.Equal(t, &mia, acts[0].Actor)
+	}
+	// An archived sub-task is released too, silently (archived items emit
+	// nothing; spec §5.0.5).
+	a := e.load(arch.ID)
+	assert.Nil(t, a.ParentID)
+	assert.NotNil(t, a.ArchivedAt)
+	assert.Equal(t, arch.Version+1, a.Version)
+	for _, ev := range evs {
+		assert.NotEqual(t, arch.ID, ev.EntityID, ev.Type)
+	}
+	assert.Len(t, e.activities(arch.ID, "parent_changed"), 1)
+	dels := eventsOfType(evs, events.ItemDeleted)
+	require.Len(t, dels, 1)
+	assert.Equal(t, parent.ID, dels[0].EntityID)
+	assert.Equal(t, other.Version, e.load(other.ID).Version, "other items untouched")
+	assert.Equal(t, 3, e.count(`SELECT count(*) FROM work_items WHERE title LIKE 'anak%' AND deleted_at IS NULL AND parent_id IS NULL`), "children are not deleted")
+	assert.Equal(t, 0, e.count(`SELECT count(*) FROM work_items WHERE parent_id = $1`, parent.ID))
+}
+
+func TestCreateWithNewFields(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	parent := e.mustCreate(c, p, `{"title":"induk"}`)
+
+	rec := e.do("POST", "/api/projects/"+p.ID.String()+"/items",
+		`{"title":"anak","start_date":"2026-12-01","due_date":"2026-12-05","estimate_points":5,"parent_id":"`+parent.ID.String()+`"}`, c)
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	var d items.DTO
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &d))
+	require.NotNil(t, d.StartDate)
+	assert.Equal(t, "2026-12-01", *d.StartDate)
+	require.NotNil(t, d.EstimatePoints)
+	assert.Equal(t, int16(5), *d.EstimatePoints)
+	require.NotNil(t, d.ParentID)
+	assert.Equal(t, parent.ID, *d.ParentID)
+	requireKeyTypes(t, rec.Body.Bytes(), with(itemKeyTypes, "due_date", "string",
+		"start_date", "string", "estimate_points", "number", "parent_id", "string"), "create with new fields")
+	// The snapshot carries them too; a plain item omits them (ruling F3).
+	snap := e.do("GET", "/api/projects/"+p.ID.String()+"/snapshot", "", c)
+	require.Equal(t, 200, snap.Code)
+	var sn struct{ Items []items.DTO }
+	require.NoError(t, json.Unmarshal(snap.Body.Bytes(), &sn))
+	require.Len(t, sn.Items, 2)
+	assert.Equal(t, parent.ID, *sn.Items[1].ParentID)
+	plain := e.do("POST", "/api/projects/"+p.ID.String()+"/items", `{"title":"biasa"}`, c)
+	require.Equal(t, 201, plain.Code)
+	requireKeyTypes(t, plain.Body.Bytes(), itemKeyTypes, "plain create")
+
+	for body, want := range map[string]apiErr{
+		`{"title":"x","start_date":"2026-12-06","due_date":"2026-12-05"}`: {"invalid_dates", msgInvalidDates},
+		`{"title":"x","estimate_points":101}`:                             {"invalid_estimate", msgInvalidEstimate},
+	} {
+		rec, _ := e.create(c, p, body)
+		require.Equal(t, 422, rec.Code, rec.Body.String())
+		assert.Equal(t, want, errOf(t, rec), body)
+	}
+}
+
+func TestOldBundlePatchKeepsNewFields(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	parent := e.mustCreate(c, p, `{"title":"induk"}`)
+	it := e.mustCreate(c, p, `{"title":"anak","start_date":"2026-12-01","estimate_points":8,"parent_id":"`+parent.ID.String()+`"}`)
+
+	rec, d := e.patch(c, it.ID, `{"title":"x","due_date":"2026-12-24","priority":"high"}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, "x", d.Title)
+	require.NotNil(t, d.StartDate)
+	assert.Equal(t, "2026-12-01", *d.StartDate)
+	require.NotNil(t, d.EstimatePoints)
+	assert.Equal(t, int16(8), *d.EstimatePoints)
+	require.NotNil(t, d.ParentID)
+	assert.Equal(t, parent.ID, *d.ParentID)
+	assert.Empty(t, e.activities(it.ID, "start_changed"))
+	assert.Empty(t, e.activities(it.ID, "estimate_changed"))
+	assert.Empty(t, e.activities(it.ID, "parent_changed"))
+}
+
+func (e *env) load(id uuid.UUID) items.DTO {
+	e.t.Helper()
+	d, err := items.Load(context.Background(), dbq.New(e.pool), id)
+	require.NoError(e.t, err)
+	return d
+}
