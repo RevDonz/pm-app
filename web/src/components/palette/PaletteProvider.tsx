@@ -12,6 +12,7 @@ import {
   useReducer,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -21,7 +22,10 @@ import { pickViewOnPage } from "@/components/views/useSavedViews";
 import { DeleteTaskDialog, type DeleteTaskState } from "@/components/item/DeleteTaskDialog";
 import { useItemPatch, type FieldName } from "@/components/item/useItemPatch";
 import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
+import { cn } from "@/components/ui/cn";
+import { toastBottom } from "@/components/ui/Snackbar";
 import { RESYNC_MESSAGE } from "@/lib/api";
+import { getSnackbar, subscribeSnackbar } from "@/lib/snackbar";
 import { announceArchived, archiveItem } from "@/lib/archive";
 import { copyTaskLink } from "@/lib/taskLink";
 import { deleteItem } from "@/lib/deleteItem";
@@ -218,19 +222,28 @@ const TASK_COMMANDS: ReadonlySet<CommandId> = new Set(["status", "assign", "assi
 const CYCLE_FIELD: FieldName = "cycle";
 const RECENT_LOOKUP_STALE_MS = 30_000;
 const NOTICE_MS = 5_000;
+const noSnackbar = () => null;
 
-/** Short feedback of a palette command. Rendered inside the open task panel when there is one (the rest of the page is hidden from screen readers then). */
-function Notice({ text, onDone }: { text: string; onDone: () => void }) {
+/**
+ * Short feedback of a palette command. Rendered inside the open task panel when there is one (the rest of the
+ * page is hidden from screen readers then), with the snackbar's bottom offsets; a snackbar on screen keeps
+ * its place and the notice sits above it.
+ */
+export function PaletteNotice({ text, onDone }: { text: string; onDone: () => void }) {
   useEffect(() => {
     const t = setTimeout(onDone, NOTICE_MS);
     return () => clearTimeout(t);
   }, [text, onDone]);
+  const snackbar = useSyncExternalStore(subscribeSnackbar, getSnackbar, noSnackbar);
   const panel = document.querySelector("[data-panel-heading]")?.closest('[role="dialog"]') ?? document.body;
   return createPortal(
     <p
       role="status"
       data-palette-notice
-      className="fixed bottom-[calc(1rem+var(--sysbar-h,0px))] left-1/2 z-[70] max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-card border border-toast-border bg-toast px-4 py-2 text-sm font-semibold text-white shadow-card"
+      className={cn(
+        "fixed left-1/2 z-[70] max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-card border border-toast-border bg-toast px-4 py-2 text-sm font-semibold text-white shadow-card",
+        toastBottom(snackbar !== null),
+      )}
     >
       {text}
     </p>,
@@ -420,7 +433,7 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
           document.querySelector<HTMLElement>("[data-panel-heading]")?.focus();
         }}
       />
-      {shown && <Notice text={shown} onDone={clearNotice} />}
+      {shown && <PaletteNotice text={shown} onDone={clearNotice} />}
     </>
   );
 }

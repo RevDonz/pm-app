@@ -4,11 +4,25 @@ import { X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/components/ui/cn";
+import { SHEET_WIDTH } from "@/components/ui/Dialog";
 import { focusMain } from "@/lib/focusMain";
 import { dismissSnackbar, getSnackbar, getSnackbarHost, registerSnackbarHost, SNACKBAR_MS, subscribeSnackbar, type SnackbarEntry } from "@/lib/snackbar";
 
 const noSnackbar = () => null;
 const noHost = () => null;
+
+// Bottom offsets of a toast (this snackbar, the palette's Notice): above the phone's system bar, and inside a
+// task sheet above its sticky intake action bar. The second set sits a snackbar's height higher, for a Notice
+// shown while a snackbar is up (they would cover each other otherwise).
+const BOTTOM =
+  "bottom-[calc(1rem+var(--sysbar-h,0px))] md:bottom-6 [[data-item-panel]:has([data-intake-bar=bottom])_&]:bottom-[calc(5.25rem+var(--sysbar-h,0px))] md:[[data-item-panel]:has([data-intake-bar=bottom])_&]:bottom-[4.75rem]";
+const BOTTOM_ABOVE_SNACKBAR =
+  "bottom-[calc(5rem+var(--sysbar-h,0px))] md:bottom-[5.5rem] [[data-item-panel]:has([data-intake-bar=bottom])_&]:bottom-[calc(9.25rem+var(--sysbar-h,0px))] md:[[data-item-panel]:has([data-intake-bar=bottom])_&]:bottom-[8.25rem]";
+
+/** The bottom offset classes of a toast; `aboveSnackbar`: one stacked over a shown snackbar. */
+export function toastBottom(aboveSnackbar: boolean): string {
+  return aboveSnackbar ? BOTTOM_ABOVE_SNACKBAR : BOTTOM;
+}
 
 /**
  * Put inside a modal task sheet (ItemPanel): while it is mounted the snackbar
@@ -27,8 +41,13 @@ function headingSelector(statusId: string): string {
   return `[data-column-heading="${statusId.replace(/["\\]/g, "\\$&")}"]`;
 }
 
-/** Focus once a snackbar closes: the column heading, else the fallback, else the main region. */
-function returnFocus(e: Pick<SnackbarEntry, "statusId" | "focusFallback">): void {
+/**
+ * Focus once a snackbar closes: the column heading, else the fallback, else the main region. Inside a
+ * task sheet (`host`) the page behind the modal is out of reach: the open panel's heading instead.
+ */
+function returnFocus(e: Pick<SnackbarEntry, "statusId" | "focusFallback">, host: HTMLElement | null): void {
+  const panelHeading = host?.closest('[role="dialog"]')?.querySelector<HTMLElement>("[data-panel-heading]");
+  if (panelHeading) return panelHeading.focus();
   const heading = e.statusId ? document.querySelector<HTMLElement>(headingSelector(e.statusId)) : null;
   const target = heading ?? (e.focusFallback ? document.querySelector<HTMLElement>(e.focusFallback) : null);
   if (target) target.focus();
@@ -91,7 +110,7 @@ export function Snackbar() {
     const active = document.activeElement;
     const focusHere = !active || active === document.body || !!box.current?.contains(active);
     dismissSnackbar(e.id);
-    if (focusHere) returnFocus(e);
+    if (focusHere) returnFocus(e, host);
   };
   const closeRef = useRef(close);
   useEffect(() => {
@@ -116,11 +135,10 @@ export function Snackbar() {
   const view = (
     <div
       className={cn(
-        "pointer-events-none fixed bottom-[calc(1rem+var(--sysbar-h,0px))] z-[70] flex justify-center px-4",
-        host
-          ? // In a task sheet: centred in it (the sheet's own width, Dialog "sheet"), above its sticky intake action bar.
-            "right-0 w-full md:bottom-6 md:w-[min(640px,50vw)] md:min-w-[26rem] [[data-item-panel]:has([data-intake-bar=bottom])_&]:bottom-[calc(5.25rem+var(--sysbar-h,0px))] md:[[data-item-panel]:has([data-intake-bar=bottom])_&]:bottom-[4.75rem]"
-          : "inset-x-0 md:bottom-6",
+        "pointer-events-none fixed z-[70] flex justify-center px-4",
+        toastBottom(false),
+        // In a task sheet: centred in it (the sheet's own width), above its sticky intake action bar (toastBottom).
+        host ? cn("right-0", SHEET_WIDTH) : "inset-x-0",
       )}
     >
       <div

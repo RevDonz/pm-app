@@ -2,8 +2,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { dismissSnackbar, showSnackbar, SNACKBAR_MS } from "@/lib/snackbar";
-import { Dialog } from "./Dialog";
-import { Snackbar, SnackbarHost } from "./Snackbar";
+import { Dialog, SHEET_WIDTH } from "./Dialog";
+import { Snackbar, SnackbarHost, toastBottom } from "./Snackbar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -237,4 +237,51 @@ test("a click on a snackbar outside an open dialog does not close it", async () 
   await press(button("Tutup")!);
   expect(onOpenChange).not.toHaveBeenCalled();
   act(() => dlgRoot.unmount());
+});
+
+// --- Fix wave round 2
+test("a snackbar closed inside a sheet gives focus to the panel heading, not to the page behind the modal", async () => {
+  const sheetRoot = createRoot(document.body.appendChild(document.createElement("div")));
+  act(() =>
+    sheetRoot.render(
+      <Dialog open onOpenChange={() => {}} title="TK-5 Permintaan" variant="sheet" data-item-panel="">
+        <h2 tabIndex={-1} data-panel-heading>
+          TK-5
+        </h2>
+        <SnackbarHost />
+      </Dialog>,
+    ),
+  );
+  act(() => vi.runAllTimers());
+  act(() => showSnackbar({ text: "TK-5 dibuka lagi.", statusId: "s-done" }));
+  const sheet = document.querySelector('[role="dialog"]') as HTMLElement;
+  const close = [...sheet.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Tutup" && b.closest("[data-snackbar]")) as HTMLButtonElement;
+  act(() => close.focus());
+  act(() => close.click());
+  // Not the board's column heading (aria-hidden behind the modal): the open panel's heading.
+  expect(document.activeElement).toBe(sheet.querySelector("[data-panel-heading]"));
+  act(() => sheetRoot.unmount());
+});
+
+test("in a sheet the snackbar takes the sheet's own width class (one constant with Dialog), and toastBottom lifts a second toast above it", () => {
+  const sheetRoot = createRoot(document.body.appendChild(document.createElement("div")));
+  act(() =>
+    sheetRoot.render(
+      <Dialog open onOpenChange={() => {}} title="TK-5" variant="sheet" data-item-panel="">
+        <SnackbarHost />
+      </Dialog>,
+    ),
+  );
+  act(() => vi.runAllTimers());
+  act(() => showSnackbar({ text: "TK-5 dibuka lagi." }));
+  const sheet = document.querySelector('[role="dialog"]') as HTMLElement;
+  const container = sheet.querySelector("[data-snackbar]")!.parentElement as HTMLElement;
+  for (const c of SHEET_WIDTH.split(" ")) {
+    expect(sheet.classList.contains(c)).toBe(true);
+    expect(container.classList.contains(c)).toBe(true);
+  }
+  act(() => sheetRoot.unmount());
+  // Above a shown snackbar every bottom offset is higher (phone, md, and over the sheet's intake bar).
+  expect(toastBottom(false)).not.toBe(toastBottom(true));
+  expect(toastBottom(true).split(" ")).toHaveLength(toastBottom(false).split(" ").length);
 });
