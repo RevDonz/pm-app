@@ -78,7 +78,7 @@ export function DateFilterField({ field, legend, value, onChange, large = false 
       <legend className="mb-1 text-sm font-semibold text-muted">{legend}</legend>
       <div className="grid grid-cols-2 gap-x-3">
         {options.map(([m, label]) => (
-          <label key={m || "all"} className={cn(row, m === "range" && "col-span-2")}>
+          <label key={m || "all"} className={cn(row, (m === "range" || m === "none") && "col-span-2")}>
             <input type="radio" name={`${id}-mode`} checked={mode === m} onChange={() => pick(m)} className={radio} />
             <span>{label}</span>
           </label>

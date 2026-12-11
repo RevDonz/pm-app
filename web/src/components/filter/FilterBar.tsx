@@ -3,7 +3,7 @@
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { Check, ChevronDown, Plus, Search, SlidersHorizontal, X } from "lucide-react";
 import { forwardRef, Fragment, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { categoryEmoji, PRIORITY_LABEL, sortedStatuses } from "@/lib/board";
+import { categoryEmoji, PRIORITY_LABEL, sortedStatuses, TYPE_GLYPH, TYPE_NAME } from "@/lib/board";
 import {
   activeFilterCount,
   ASSIGNEE_ME,
@@ -24,7 +24,7 @@ import {
   type FilterUpdate,
   type ListField,
 } from "@/lib/filter";
-import type { Cycle, ItemType, Label, Member, Module, Status } from "@/lib/types";
+import type { Cycle, Label, Member, Module, Status } from "@/lib/types";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
@@ -32,10 +32,6 @@ import { cn } from "@/components/ui/cn";
 import { ALL_FIELDS, FieldStack, FilterChips, FilterPopover, MORE_FIELDS, usePendingFilters, V1_FIELDS, type FieldName } from "./FilterFields";
 
 type Filters = FilterSpecV1["filters"];
-
-/** The type menu's rows: the glyph in an aligned slot (Task has none), the name read out alone. */
-const TYPE_GLYPH: Record<ItemType, string> = { task: "", bug: "🐞", feature: "✨" };
-const TYPE_NAME: Record<ItemType, string> = { task: "Task", bug: "Bug", feature: "Fitur" };
 
 /** How long the count waits for the filter to settle before it is read out. */
 export const COUNT_ANNOUNCE_MS = 500;
@@ -436,7 +432,7 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
                 className="flex w-[22rem] flex-col"
                 trigger={
                   <PopoverButton count={moreCount} aria-label={moreCount ? `Filter lainnya, ${moreCount} aktif` : "Filter lainnya"}>
-                    <Plus aria-hidden className="size-4" />
+                    {moreCount > 0 ? <SlidersHorizontal aria-hidden className="size-4" /> : <Plus aria-hidden className="size-4" />}
                     Filter
                     {moreCount > 0 && (
                       <span aria-hidden className="rounded-chip bg-accent-text px-1.5 text-xs leading-5 text-on-accent">
@@ -481,13 +477,13 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
           </button>
         )}
         {children}
-        {chips.length === 0 && countNode}
+        {(chips.length === 0 || !wide) && countNode}
       </div>
-      {/* With chips the count ends their row, so a full toolbar does not wrap into a third row. */}
+      {/* Wide, with chips, the count ends their row, so the full toolbar does not wrap into a third row. */}
       {chips.length > 0 && (
         <div className="flex flex-wrap items-center gap-2">
           <FilterChips chips={chips} onRemove={removeOne} />
-          {countNode}
+          {wide && countNode}
         </div>
       )}
       <span role="status" className="sr-only">

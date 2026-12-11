@@ -63,8 +63,11 @@ export function FilterSheet({
   // outside change (Hapus filter) ends that at once.
   const { shown: f, change, reset } = usePendingFilters(filters, write);
   const active = isFilterActive({ v: 1, filters: f });
-  // Ids that no longer exist have no box to untick: they show as chips at the top.
-  const deleted = filterChips({ v: 1, filters: f }, lookup).filter((c) => c.deleted);
+  // Ids that no longer exist have no box to untick, and status categories (from a link or a saved view) have
+  // no field: both show as chips at the top, where they can be removed.
+  const chips = filterChips({ v: 1, filters: f }, lookup);
+  const deleted = chips.filter((c) => c.deleted);
+  const categories = chips.filter((c) => c.field === "categories");
   const show = useRef<HTMLButtonElement>(null);
   return (
     <Dialog
@@ -86,7 +89,18 @@ export function FilterSheet({
       className="px-4 pt-5 max-md:pb-[max(var(--sysbar-h,0px),env(safe-area-inset-bottom))]"
     >
       <div className="-mx-4 mt-4 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain border-t border-border px-4 py-4">
-        <FilterChips chips={deleted} onRemove={(c) => change((latest) => removeChip(latest, c))} large label="Filter yang tidak berlaku lagi" />
+        {deleted.length > 0 && (
+          <div>
+            <p className="mb-1.5 text-sm font-semibold text-muted">Filter yang tidak berlaku lagi</p>
+            <FilterChips chips={deleted} onRemove={(c) => change((latest) => removeChip(latest, c))} large label="Filter yang tidak berlaku lagi" />
+          </div>
+        )}
+        {categories.length > 0 && (
+          <div>
+            <p className="mb-1.5 text-sm font-semibold text-muted">Kategori status</p>
+            <FilterChips chips={categories} onRemove={(c) => change((latest) => removeChip(latest, c))} large label="Kategori status" />
+          </div>
+        )}
         <FieldStack fields={fase2 ? ALL_FIELDS : V1_FIELDS} options={options} filters={f} change={change} large className="flex flex-col gap-5" />
       </div>
       <div data-testid="filter-sheet-footer" className="-mx-4 flex shrink-0 gap-2 border-t border-border bg-surface px-4 py-3">

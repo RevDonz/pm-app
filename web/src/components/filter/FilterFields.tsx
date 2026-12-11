@@ -230,7 +230,9 @@ export function FilterChips({ chips, onRemove, large = false, label = "Filter ak
             c.deleted ? "border-dashed border-border-strong bg-surface text-muted" : "border-accent/40 bg-accent/10 text-accent-text",
           )}
         >
-          <span className="py-1">{c.label}</span>
+          <span className="py-1" title={c.deleted ? "Sudah dihapus: filter ini tidak cocok dengan task apa pun." : undefined}>
+            {c.label}
+          </span>
           <button
             type="button"
             aria-label={`Hapus filter ${c.label}`}
