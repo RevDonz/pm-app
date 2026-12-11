@@ -23,12 +23,16 @@ const (
 	PlaceDeleted  Place = "deleted"
 )
 
-// PlaceOf returns where d lives. A DTO from Removed is deleted; Load never
-// returns a deleted item, so every other DTO is on the board. (T4 adds
-// archived, T5 intake, from the DTO's archived_at and intake_state.)
+// PlaceOf returns where d lives. A DTO from Removed is deleted, and that check
+// comes first: deleting an archived item is item.deleted reason "deleted".
+// Load never returns a deleted item; a DTO with archived_at is archived, every
+// other one is on the board. (T5 adds intake, from intake_state.)
 func PlaceOf(d DTO) Place {
 	if d.removed {
 		return PlaceDeleted
+	}
+	if d.ArchivedAt != nil {
+		return PlaceArchived
 	}
 	return PlaceBoard
 }

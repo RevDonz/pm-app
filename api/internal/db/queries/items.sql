@@ -5,29 +5,36 @@ SELECT project_id FROM work_items WHERE id = $1 AND deleted_at IS NULL;
 -- name: LockItem :one
 -- Full row including the description doc; only applyPatch needs it. Explicit
 -- column list: never SELECT * from work_items (generated/search columns).
+-- archived_at: applyPatch refuses archived items (items.GateArchived).
 SELECT id, project_id, number, type, title, description, description_text, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
-       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
+       archived_at
 FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
 
 -- name: LockItemLean :one
 -- Lean row (no description doc), the lock the workflow and requester paths take.
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
-       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
+       archived_at, unarchived_at
 FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
 
 -- name: GetItem :one
+-- Archived items included (panel, archive page); deleted ones are not.
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
-       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
+       archived_at, unarchived_at
 FROM work_items WHERE id = $1 AND deleted_at IS NULL;
 
 -- name: ListProjectItems :many
+-- The board: items not deleted and not archived (spec §5.0.3).
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
-       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at
-FROM work_items WHERE project_id = $1 AND deleted_at IS NULL ORDER BY sort_key, id;
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
+       archived_at, unarchived_at
+FROM work_items WHERE project_id = $1 AND deleted_at IS NULL AND archived_at IS NULL ORDER BY sort_key, id;
 
 -- name: GetItemDescription :one
 SELECT description FROM work_items WHERE id = $1;

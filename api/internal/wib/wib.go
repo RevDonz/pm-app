@@ -30,7 +30,8 @@ func Today(now time.Time) time.Time {
 
 // DayStart returns the instant of 00:00 WIB on date's year, month and day as
 // written in date's own zone (a DB date column reads back as midnight UTC,
-// whose Y-M-D is the date meant), in Loc.
+// whose Y-M-D is the date meant), in Loc. For an instant use Today(t);
+// DayStart is only for date column values.
 func DayStart(date time.Time) time.Time {
 	y, m, d := date.Date()
 	return time.Date(y, m, d, 0, 0, 0, 0, Loc)

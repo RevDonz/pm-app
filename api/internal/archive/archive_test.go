@@ -1,0 +1,507 @@
+package archive_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"pmapp/internal/events"
+	"pmapp/internal/items"
+	"pmapp/internal/jobs"
+	"pmapp/internal/rank"
+)
+
+const msgNotClosed = "Hanya task berkategori Selesai atau Dibatalkan yang bisa diarsipkan."
+const msgArchived = "Task ini diarsipkan. Pulihkan dulu untuk mengubahnya."
+
+const commentBody = `{"body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"hai"}]}]}}`
+
+func TestArchiveOnlyClosed(t *testing.T) {
+	e := newEnv(t, "BIL")
+	todo := e.create("Belum selesai")
+	rec := e.action(todo.ID, "archive", "", e.c)
+	require.Equal(t, 409, rec.Code, rec.Body.String())
+	assert.Equal(t, apiErr{"archive_not_closed", msgNotClosed}, errOf(t, rec))
+	assert.Equal(t, todo.Version, e.load(todo.ID).Version, "a refused archive changes nothing")
+
+	// Awaiting confirmation and started are not closed either.
+	aw := e.awaiting("Menunggu")
+	assert.Equal(t, 409, e.action(aw.ID, "archive", "", e.c).Code)
+	started := e.create("Dikerjakan")
+	require.Equal(t, 200, e.move(started.ID, e.status("started"), nil).Code)
+	assert.Equal(t, 409, e.action(started.ID, "archive", "", e.c).Code)
+
+	for _, cat := range []string{"done", "cancelled"} {
+		d := e.create("Tutup " + cat)
+		require.Equal(t, 200, e.move(d.ID, e.status(cat), nil).Code)
+		rec = e.action(d.ID, "archive", "", e.c)
+		require.Equal(t, 200, rec.Code, rec.Body.String())
+		var m map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &m))
+		assert.ElementsMatch(t, []string{"id", "version"}, keys(m), "never a DTO")
+		var v versionResp
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &v))
+		assert.Equal(t, d.ID, v.ID)
+		assert.Equal(t, e.load(d.ID).Version, v.Version)
+	}
+}
+
+func keys(m map[string]json.RawMessage) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+func TestArchiveEmitsDeletedReasonArchived(t *testing.T) {
+	e := newEnv(t, "BIL")
+	d := e.done("Selesai")
+	old := e.load(d.ID).Version
+
+	v := e.mustAction(d.ID, "archive")
+	assert.Equal(t, old+1, v.Version)
+
+	evs := itemEvents(e.events(), d.ID)
+	last := evs[len(evs)-1]
+	assert.Equal(t, events.ItemDeleted, last.Type)
+	assert.JSONEq(t, fmt.Sprintf(`{"id":%q,"reason":"archived"}`, d.ID), string(last.Payload))
+	assert.Equal(t, v.Version, last.Version, "envelope version == response version")
+	assert.Equal(t, "cm-archive", last.ClientMutationID)
+	require.NotNil(t, last.ActorUserID)
+	assert.Equal(t, e.uid, *last.ActorUserID)
+
+	a := lastActivity(e.activities(d.ID))
+	assert.Equal(t, "archived", a.Kind)
+	require.NotNil(t, a.ActorLabel)
+	assert.Equal(t, "Admin", *a.ActorLabel)
+	require.NotNil(t, a.ActorUserID)
+	assert.Equal(t, e.uid, *a.ActorUserID)
+
+	// Archiving again answers the current version and writes nothing.
+	n := len(e.events())
+	again := e.mustAction(d.ID, "archive")
+	assert.Equal(t, v, again)
+	assert.Len(t, e.events(), n)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM activities WHERE item_id=$1 AND kind='archived'`, d.ID))
+}
+
+func TestArchivedItemLeavesSnapshotNotGet(t *testing.T) {
+	e := newEnv(t, "BIL")
+	keep := e.done("Tetap")
+	d := e.done("Arsip")
+	e.mustAction(d.ID, "archive")
+
+	ids := e.snapshotIDs()
+	assert.Contains(t, ids, keep.ID)
+	assert.NotContains(t, ids, d.ID)
+
+	rec := e.do("GET", "/api/items/"+d.ID.String(), "", e.c)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var body struct {
+		Item struct {
+			ArchivedAt *time.Time `json:"archived_at"`
+		} `json:"item"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.NotNil(t, body.Item.ArchivedAt)
+	assert.WithinDuration(t, time.Now(), *body.Item.ArchivedAt, time.Minute)
+}
+
+func TestUnarchiveEmitsCreated(t *testing.T) {
+	e := newEnv(t, "BIL")
+	d := e.done("Arsip")
+	arch := e.mustAction(d.ID, "archive")
+
+	v := e.mustAction(d.ID, "unarchive")
+	assert.Equal(t, arch.Version+1, v.Version)
+	evs := itemEvents(e.events(), d.ID)
+	last := evs[len(evs)-1]
+	assert.Equal(t, events.ItemCreated, last.Type)
+	assert.Equal(t, v.Version, last.Version)
+	assert.Equal(t, "cm-unarchive", last.ClientMutationID)
+	var payload map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(last.Payload, &payload))
+	assert.JSONEq(t, fmt.Sprint(v.Version), string(payload["version"]), "payload.version == response version")
+	_, has := payload["archived_at"]
+	assert.False(t, has, "a board item carries no archived_at")
+
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_items WHERE id=$1 AND archived_at IS NULL AND unarchived_at IS NOT NULL`, d.ID))
+	assert.Equal(t, "unarchived", lastActivity(e.activities(d.ID)).Kind)
+	assert.Contains(t, e.snapshotIDs(), d.ID)
+	assert.Nil(t, e.load(d.ID).ArchivedAt)
+
+	// Unarchiving an item that is not archived answers its version, no event.
+	n := len(e.events())
+	again := e.mustAction(d.ID, "unarchive")
+	assert.Equal(t, v, again)
+	assert.Len(t, e.events(), n)
+
+	// Archive → restore → archive again: every step bumps the version.
+	re := e.mustAction(d.ID, "archive")
+	assert.Equal(t, v.Version+1, re.Version)
+}
+
+func TestArchivedItemIsReadOnlyForMembers(t *testing.T) {
+	e := newEnv(t, "BIL")
+	d := e.done("Arsip")
+	rec := e.do("POST", "/api/items/"+d.ID.String()+"/comments", commentBody, e.c)
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	var cm struct{ ID uuid.UUID }
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &cm))
+	arch := e.mustAction(d.ID, "archive")
+	n := len(e.events())
+
+	checks := []struct {
+		name string
+		run  func() (int, apiErr)
+	}{
+		{"PATCH title", func() (int, apiErr) {
+			r := e.do("PATCH", "/api/items/"+d.ID.String(), `{"title":"Baru"}`, e.c)
+			return r.Code, errOf(t, r)
+		}},
+		{"POST move", func() (int, apiErr) {
+			r := e.move(d.ID, e.status("started"), nil)
+			return r.Code, errOf(t, r)
+		}},
+		{"POST move same column", func() (int, apiErr) {
+			key, err := rank.After(d.SortKey)
+			require.NoError(t, err)
+			r := e.move(d.ID, e.status("done"), map[string]any{"sort_key": key})
+			return r.Code, errOf(t, r)
+		}},
+		{"POST comment", func() (int, apiErr) {
+			r := e.do("POST", "/api/items/"+d.ID.String()+"/comments", commentBody, e.c)
+			return r.Code, errOf(t, r)
+		}},
+		{"PATCH comment", func() (int, apiErr) {
+			r := e.do("PATCH", "/api/comments/"+cm.ID.String(), commentBody, e.c)
+			return r.Code, errOf(t, r)
+		}},
+	}
+	for _, c := range checks {
+		code, er := c.run()
+		assert.Equal(t, 409, code, c.name)
+		assert.Equal(t, apiErr{"item_archived", msgArchived}, er, c.name)
+	}
+	assert.Len(t, e.events(), n, "refused writes emit nothing")
+	assert.Equal(t, arch.Version, e.load(d.ID).Version, "refused writes change nothing")
+	assert.Equal(t, "Arsip", e.load(d.ID).Title)
+
+	// Delete stays allowed, and reads as a real delete.
+	rec = e.do("DELETE", "/api/items/"+d.ID.String(), "", e.c)
+	require.Equal(t, 204, rec.Code, rec.Body.String())
+	evs := itemEvents(e.events(), d.ID)
+	last := evs[len(evs)-1]
+	assert.Equal(t, events.ItemDeleted, last.Type)
+	assert.JSONEq(t, fmt.Sprintf(`{"id":%q,"reason":"deleted"}`, d.ID), string(last.Payload))
+	assert.Equal(t, arch.Version+1, last.Version)
+}
+
+func TestArchiveGateIsMemberOnly(t *testing.T) {
+	e := newEnv(t, "BIL")
+	// An archived item awaiting confirmation cannot be produced by this api
+	// (archive needs Done/Dibatalkan); it is what the Fase 1.1 image can leave
+	// behind after a rollback, so it is set by SQL.
+	conf := e.awaiting("Dikonfirmasi pemohon")
+	exp := e.awaiting("Kedaluwarsa")
+	raw := e.requesterToken(conf.ID)
+	e.exec(`UPDATE work_items SET archived_at = now() WHERE id = ANY($1)`, []uuid.UUID{conf.ID, exp.ID})
+	n := len(e.events())
+
+	// A member is gated...
+	rec := e.move(conf.ID, e.status("done"), map[string]any{"close_without_confirmation_reason": "selesai"})
+	require.Equal(t, 409, rec.Code, rec.Body.String())
+	assert.Equal(t, "item_archived", errOf(t, rec).Code)
+
+	// ...the requester is not: the confirmation lands (never stale).
+	b, _ := json.Marshal(map[string]any{"confirmation_id": conf.Requester.Confirmation.ID})
+	rec = e.do("POST", "/api/r/"+raw+"/confirm", string(b), nil)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, "done", e.category(conf.ID))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM confirmations WHERE item_id=$1 AND status='confirmed'`, conf.ID))
+
+	// ...and neither is the system expiry.
+	closed, err := jobs.ExpireDue(context.Background(), e.pool, e.wf, time.Now().Add(8*24*time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, 1, closed)
+	assert.Equal(t, "done", e.category(exp.ID))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM confirmations WHERE item_id=$1 AND status='expired'`, exp.ID))
+
+	// Both stay archived; archived → archived emits no item event.
+	assert.NotNil(t, e.load(conf.ID).ArchivedAt)
+	assert.NotNil(t, e.load(exp.ID).ArchivedAt)
+	evs := e.events()[n:]
+	assert.Empty(t, itemEvents(evs, conf.ID))
+	assert.Empty(t, itemEvents(evs, exp.ID))
+}
+
+// archivedPage is the body of GET /api/projects/{id}/archived.
+type archivedPage struct {
+	Items      []items.DTO `json:"items"`
+	NextCursor *string     `json:"next_cursor"`
+}
+
+func (e *env) archived(q, cursor string) (int, archivedPage, []byte) {
+	e.t.Helper()
+	v := url.Values{}
+	if q != "" {
+		v.Set("q", q)
+	}
+	if cursor != "" {
+		v.Set("cursor", cursor)
+	}
+	rec := e.do("GET", "/api/projects/"+e.p.ID.String()+"/archived?"+v.Encode(), "", e.c)
+	var p archivedPage
+	if rec.Code == 200 {
+		require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &p))
+	}
+	return rec.Code, p, rec.Body.Bytes()
+}
+
+func TestArchivedListPagesAndFilters(t *testing.T) {
+	e := newEnv(t, "ART")
+	done := e.status("done")
+	var all []items.DTO
+	for i := 1; i <= 51; i++ {
+		title := fmt.Sprintf("Pekerjaan %d", i)
+		if i == 7 {
+			title = "Laporan pajak tahunan"
+		}
+		all = append(all, e.create(title))
+	}
+	live := e.create("Masih di papan")
+	gone := e.create("Terhapus")
+	// Status and archive time by SQL (the list reads, it does not care how).
+	// Pairs share an archived_at, so the id breaks ties across pages.
+	e.exec(`UPDATE work_items SET status_id=$2,
+	            archived_at = timestamptz '2026-12-01 00:00:00+00' + (number / 2) * interval '1 minute' + interval '0.000123 second'
+	        WHERE project_id=$1 AND id <> $3`, e.p.ID, done, live.ID)
+	require.Equal(t, 204, e.do("DELETE", "/api/items/"+gone.ID.String(), "", e.c).Code)
+
+	type key struct {
+		at time.Time
+		id uuid.UUID
+	}
+	var want []key
+	rows, err := e.pool.Query(context.Background(),
+		`SELECT archived_at, id FROM work_items WHERE project_id=$1 AND archived_at IS NOT NULL AND deleted_at IS NULL`, e.p.ID)
+	require.NoError(t, err)
+	for rows.Next() {
+		var k key
+		require.NoError(t, rows.Scan(&k.at, &k.id))
+		want = append(want, k)
+	}
+	rows.Close()
+	require.Len(t, want, 51)
+	slices.SortFunc(want, func(a, b key) int {
+		if c := b.at.Compare(a.at); c != 0 {
+			return c
+		}
+		return strings.Compare(b.id.String(), a.id.String())
+	})
+
+	code, p1, body := e.archived("", "")
+	require.Equal(t, 200, code, string(body))
+	require.Len(t, p1.Items, 50)
+	require.NotNil(t, p1.NextCursor)
+	last := want[49]
+	assert.Equal(t, last.at.UTC().Format(time.RFC3339Nano)+","+last.id.String(), *p1.NextCursor)
+	code, p2, body := e.archived("", *p1.NextCursor)
+	require.Equal(t, 200, code, string(body))
+	require.Len(t, p2.Items, 1)
+	assert.Nil(t, p2.NextCursor)
+	got := append(p1.Items, p2.Items...)
+	for i, k := range want {
+		assert.Equal(t, k.id, got[i].ID, "position %d", i)
+		require.NotNil(t, got[i].ArchivedAt, "the archive page carries archived_at")
+		assert.True(t, k.at.Equal(*got[i].ArchivedAt))
+	}
+	assert.NotContains(t, idsOf(got), live.ID)
+	assert.NotContains(t, idsOf(got), gone.ID)
+
+	// q matches the key or the title, case-insensitively.
+	code, pk, _ := e.archived("T-3", "")
+	require.Equal(t, 200, code)
+	var wantKeys []string
+	for _, d := range all {
+		if strings.Contains(fmt.Sprintf("ART-%d", d.Number), "T-3") {
+			wantKeys = append(wantKeys, fmt.Sprintf("ART-%d", d.Number))
+		}
+	}
+	require.Len(t, wantKeys, 11) // ART-3, ART-30..39
+	var gotKeys []string
+	for _, d := range pk.Items {
+		gotKeys = append(gotKeys, d.Key)
+	}
+	assert.ElementsMatch(t, wantKeys, gotKeys)
+	assert.Nil(t, pk.NextCursor)
+
+	code, pt, _ := e.archived("PAJAK", "")
+	require.Equal(t, 200, code)
+	require.Len(t, pt.Items, 1)
+	assert.Equal(t, all[6].ID, pt.Items[0].ID)
+
+	// LIKE wildcards in q are literal.
+	for _, q := range []string{"%", "_", `\`} {
+		code, pw, _ := e.archived(q, "")
+		require.Equal(t, 200, code)
+		assert.Empty(t, pw.Items, "q %q", q)
+	}
+
+	code, empty, _ := e.archived("tidak ada", "")
+	require.Equal(t, 200, code)
+	assert.NotNil(t, empty.Items)
+	assert.Empty(t, empty.Items)
+
+	for _, c := range []string{"x", "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z,bukan-uuid", "kemarin," + uuid.NewString()} {
+		code, _, body := e.archived("", c)
+		require.Equal(t, 422, code, c)
+		var b struct{ Error apiErr }
+		require.NoError(t, json.Unmarshal(body, &b))
+		assert.Equal(t, apiErr{"invalid_cursor", "cursor tidak valid"}, b.Error, c)
+	}
+}
+
+func idsOf(ds []items.DTO) []uuid.UUID {
+	out := make([]uuid.UUID, len(ds))
+	for i, d := range ds {
+		out[i] = d.ID
+	}
+	return out
+}
+
+func TestArchiveHiddenProject404(t *testing.T) {
+	e := newEnv(t, "BIL")
+	priv := e.project(e.c, "RHS", true)
+	d := e.createIn(priv, `{"title":"Rahasia"}`)
+	require.Equal(t, 200, e.move(d.ID, e.statusIn(priv.ID, "done"), nil).Code)
+	arch := e.createIn(priv, `{"title":"Rahasia arsip"}`)
+	require.Equal(t, 200, e.move(arch.ID, e.statusIn(priv.ID, "done"), nil).Code)
+	e.mustAction(arch.ID, "archive")
+
+	e.user("m@x.test", "Mira", "member")
+	mc := e.login("m@x.test")
+	for _, c := range []struct {
+		id   uuid.UUID
+		verb string
+	}{{d.ID, "archive"}, {arch.ID, "unarchive"}, {uuid.New(), "archive"}} {
+		rec := e.action(c.id, c.verb, "", mc)
+		require.Equal(t, 404, rec.Code, rec.Body.String())
+		assert.Equal(t, "item_not_found", errOf(t, rec).Code)
+	}
+	rec := e.do("GET", "/api/projects/"+priv.ID.String()+"/archived", "", mc)
+	require.Equal(t, 404, rec.Code, rec.Body.String())
+	assert.Equal(t, "project_not_found", errOf(t, rec).Code)
+	b, _ := json.Marshal(map[string]any{"status_id": e.statusIn(priv.ID, "done")})
+	rec = e.do("POST", "/api/projects/"+priv.ID.String()+"/archive-closed", string(b), mc)
+	require.Equal(t, 404, rec.Code, rec.Body.String())
+	assert.Equal(t, "project_not_found", errOf(t, rec).Code)
+
+	assert.Nil(t, e.load(d.ID).ArchivedAt, "nothing changed")
+	assert.NotNil(t, e.load(arch.ID).ArchivedAt)
+
+	// Logged out is 401, not a leak either.
+	assert.Equal(t, 401, e.action(d.ID, "archive", "", nil).Code)
+	assert.Equal(t, 401, e.do("GET", "/api/projects/"+priv.ID.String()+"/archived", "", nil).Code)
+}
+
+func (e *env) archiveClosed(statusID uuid.UUID) (int, []byte) {
+	e.t.Helper()
+	b, _ := json.Marshal(map[string]any{"status_id": statusID})
+	rec := e.do("POST", "/api/projects/"+e.p.ID.String()+"/archive-closed", string(b), e.c, "X-Client-Mutation-Id", "cm-col")
+	return rec.Code, rec.Body.Bytes()
+}
+
+func TestArchiveClosedColumn(t *testing.T) {
+	e := newEnv(t, "BIL")
+	var col []items.DTO
+	for i := range 3 {
+		col = append(col, e.done(fmt.Sprintf("Selesai %d", i)))
+	}
+	already := e.done("Sudah arsip")
+	e.mustAction(already.ID, "archive")
+	todo := e.create("Belum")
+	cancelled := e.create("Batal")
+	require.Equal(t, 200, e.move(cancelled.ID, e.status("cancelled"), nil).Code)
+	n := len(e.events())
+
+	code, body := e.archiveClosed(e.status("done"))
+	require.Equal(t, 200, code, string(body))
+	assert.JSONEq(t, `{"archived":3,"skipped":0}`, string(body))
+	evs := e.events()[n:]
+	for _, d := range col {
+		de := itemEvents(evs, d.ID)
+		require.Len(t, de, 1)
+		assert.Equal(t, events.ItemDeleted, de[0].Type)
+		assert.JSONEq(t, fmt.Sprintf(`{"id":%q,"reason":"archived"}`, d.ID), string(de[0].Payload))
+		assert.Equal(t, d.Version+1, de[0].Version)
+		assert.Equal(t, "cm-col", de[0].ClientMutationID)
+		assert.Equal(t, "archived", lastActivity(e.activities(d.ID)).Kind)
+	}
+	assert.Empty(t, itemEvents(evs, already.ID))
+	assert.Empty(t, ofType(evs, events.ProjectResync))
+	assert.Nil(t, e.load(todo.ID).ArchivedAt)
+	assert.Nil(t, e.load(cancelled.ID).ArchivedAt, "only the given column")
+
+	// Nothing left: 0 archived.
+	code, body = e.archiveClosed(e.status("done"))
+	require.Equal(t, 200, code)
+	assert.JSONEq(t, `{"archived":0,"skipped":0}`, string(body))
+
+	// Only a Selesai/Dibatalkan column of this project.
+	other := e.project(e.c, "OTH", false)
+	for _, st := range []uuid.UUID{e.status("unstarted"), e.status("awaiting_confirmation"), e.statusIn(other.ID, "done"), uuid.New()} {
+		code, body = e.archiveClosed(st)
+		require.Equal(t, 422, code, string(body))
+		var b struct{ Error apiErr }
+		require.NoError(t, json.Unmarshal(body, &b))
+		assert.Equal(t, "invalid_status", b.Error.Code)
+	}
+	code, body = e.archiveClosed(e.status("cancelled"))
+	require.Equal(t, 200, code, string(body))
+	assert.JSONEq(t, `{"archived":1,"skipped":0}`, string(body))
+	rec := e.do("POST", "/api/projects/"+e.p.ID.String()+"/archive-closed", `{}`, e.c)
+	assert.Equal(t, 422, rec.Code)
+}
+
+func TestArchiveClosedBulkThreshold(t *testing.T) {
+	e := newEnv(t, "BIL")
+	const n = items.BulkThreshold + 1
+	var ids []uuid.UUID
+	for i := range n {
+		ids = append(ids, e.create(fmt.Sprintf("Task %d", i)).ID)
+	}
+	e.exec(`UPDATE work_items SET status_id=$2 WHERE project_id=$1`, e.p.ID, e.status("done"))
+	versions := map[uuid.UUID]int64{}
+	for _, id := range ids {
+		versions[id] = e.load(id).Version
+	}
+	start := len(e.events())
+
+	code, body := e.archiveClosed(e.status("done"))
+	require.Equal(t, 200, code, string(body))
+	assert.JSONEq(t, fmt.Sprintf(`{"archived":%d,"skipped":0}`, n), string(body))
+
+	evs := e.events()[start:]
+	require.Len(t, evs, 1, "one project.resync, no item or activity events")
+	assert.Equal(t, events.ProjectResync, evs[0].Type)
+	assert.JSONEq(t, fmt.Sprintf(`{"reason":"archive_closed","items":%d}`, n), string(evs[0].Payload))
+	assert.Equal(t, "cm-col", evs[0].ClientMutationID)
+	assert.Equal(t, n, e.count(`SELECT count(*) FROM activities WHERE project_id=$1 AND kind='archived'`, e.p.ID))
+	for _, id := range ids {
+		d := e.load(id)
+		assert.Equal(t, versions[id]+1, d.Version, "every item's version is bumped")
+		assert.NotNil(t, d.ArchivedAt)
+	}
+	assert.Empty(t, e.snapshotIDs())
+}

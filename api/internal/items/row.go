@@ -41,6 +41,8 @@ type Row struct {
 	Version        int64
 	CreatedAt      pgtype.Timestamptz
 	UpdatedAt      pgtype.Timestamptz
+	ArchivedAt     pgtype.Timestamptz // set: archived (PlaceArchived), read-only for members
+	UnarchivedAt   pgtype.Timestamptz // last restore; restarts the auto-archive clock
 }
 
 // The converters use Go struct conversion (tags ignored): a column added to

@@ -262,6 +262,10 @@ func strOr(p *string) string {
 // unchanged (no version bump, no event) when nothing differs.
 func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur dbq.LockItemRow, req patchReq, cmid string) (DTO, error) {
 	q := dbq.New(tx)
+	// An archived item is read-only for members (PATCH is always a member).
+	if e := gateArchivedAt(cur.ArchivedAt); e != nil {
+		return DTO{}, e
+	}
 	// The description write gate runs before any other work: nothing is
 	// written and no event is emitted when it refuses.
 	if req.Description.Set {

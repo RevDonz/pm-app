@@ -145,7 +145,8 @@ func NewService(n *notify.Service, r DeveloperReplier) *Service {
 var errRequesterRequired = unprocessable("requester_required", items.MsgRequesterRequired)
 
 // Create adds a member comment to the locked item. The caller has already run
-// projects.RequireWrite and locked the item row.
+// projects.RequireWrite and locked the item row. An archived item is 409
+// item_archived.
 func (s *Service) Create(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID, body json.RawMessage, toRequester bool, cmid string) (Comment, error) {
 	text, e := checkBody(body)
 	if e != nil {
@@ -155,6 +156,11 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, user auth.User, itemID 
 	item, err := items.Load(ctx, q, itemID)
 	if err != nil {
 		return Comment{}, err
+	}
+	// Archived items are read-only for members (requester comments are not
+	// gated: InsertRequesterComment).
+	if item.ArchivedAt != nil {
+		return Comment{}, items.ErrItemArchived()
 	}
 	if toRequester && !item.Requester.HasEmail() {
 		return Comment{}, errRequesterRequired
@@ -251,13 +257,27 @@ func (s *Service) mentionedViewers(ctx context.Context, q *dbq.Queries, projectI
 }
 
 // Edit replaces the body of a locked comment owned by user and notifies only
-// the users the edit newly mentions.
+// the users the edit newly mentions. The tx holds the project lock
+// (RequireWrite). A comment of an archived item is 409 item_archived.
 func (s *Service) Edit(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID, cur dbq.LockCommentRow, body json.RawMessage, cmid string) (Comment, error) {
 	text, e := checkBody(body)
 	if e != nil {
 		return Comment{}, e
 	}
 	q := dbq.New(tx)
+	// The comment of an archived item is read-only too. A plain read is
+	// enough: the caller holds the project lock, which every archive writer
+	// takes first.
+	it, err := q.GetItem(ctx, cur.ItemID)
+	if errors.Is(err, pgx.ErrNoRows) { // cannot happen: LockComment joined the live item
+		return Comment{}, commentNotFound()
+	}
+	if err != nil {
+		return Comment{}, fmt.Errorf("comments: item: %w", err)
+	}
+	if it.ArchivedAt.Valid {
+		return Comment{}, items.ErrItemArchived()
+	}
 	row, err := q.UpdateCommentBody(ctx, dbq.UpdateCommentBodyParams{ID: cur.ID, Body: body, BodyText: text})
 	if err != nil {
 		return Comment{}, fmt.Errorf("comments: update: %w", err)

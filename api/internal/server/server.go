@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/archive"
 	"pmapp/internal/auth"
 	"pmapp/internal/comments"
 	"pmapp/internal/events"
@@ -86,6 +87,7 @@ func New(deps Deps) http.Handler {
 	itemsH := items.NewHandlers(deps.Pool, sessions, deps.Dispatcher, hooks).WithCommentLoader(comments.ListAny)
 	commentsH := comments.NewHandlers(deps.Pool, sessions, comments.NewService(notifySvc, wf), deps.Dispatcher)
 	notifyH := notify.NewHandlers(deps.Pool, sessions)
+	archiveH := archive.NewHandlers(deps.Pool, sessions, deps.Dispatcher)
 	workflowH := workflow.NewHandlers(deps.Pool, sessions, wf)
 	requesterH := requester.NewHandlers(deps.Pool, requester.NewService(wf, notifySvc, renderer.AppName()), deps.Dispatcher, deps.TrustedProxies)
 	if deps.Hub != nil {
@@ -107,6 +109,7 @@ func New(deps Deps) http.Handler {
 		workflowH.Mount(r)
 		commentsH.Mount(r)
 		notifyH.Mount(r)
+		archiveH.Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		requesterH.Mount(r) // public: no session
 	})

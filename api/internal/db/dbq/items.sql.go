@@ -75,7 +75,8 @@ func (q *Queries) DeleteItemLabels(ctx context.Context, arg DeleteItemLabelsPara
 const getItem = `-- name: GetItem :one
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
-       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
+       archived_at, unarchived_at
 FROM work_items WHERE id = $1 AND deleted_at IS NULL
 `
 
@@ -102,8 +103,11 @@ type GetItemRow struct {
 	Version        int64              `json:"version"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	ArchivedAt     pgtype.Timestamptz `json:"archived_at"`
+	UnarchivedAt   pgtype.Timestamptz `json:"unarchived_at"`
 }
 
+// Archived items included (panel, archive page); deleted ones are not.
 func (q *Queries) GetItem(ctx context.Context, id uuid.UUID) (GetItemRow, error) {
 	row := q.db.QueryRow(ctx, getItem, id)
 	var i GetItemRow
@@ -130,6 +134,8 @@ func (q *Queries) GetItem(ctx context.Context, id uuid.UUID) (GetItemRow, error)
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ArchivedAt,
+		&i.UnarchivedAt,
 	)
 	return i, err
 }
@@ -558,8 +564,9 @@ func (q *Queries) ListLatestConfirmations(ctx context.Context, itemIds []uuid.UU
 const listProjectItems = `-- name: ListProjectItems :many
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
-       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at
-FROM work_items WHERE project_id = $1 AND deleted_at IS NULL ORDER BY sort_key, id
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
+       archived_at, unarchived_at
+FROM work_items WHERE project_id = $1 AND deleted_at IS NULL AND archived_at IS NULL ORDER BY sort_key, id
 `
 
 type ListProjectItemsRow struct {
@@ -585,8 +592,11 @@ type ListProjectItemsRow struct {
 	Version        int64              `json:"version"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	ArchivedAt     pgtype.Timestamptz `json:"archived_at"`
+	UnarchivedAt   pgtype.Timestamptz `json:"unarchived_at"`
 }
 
+// The board: items not deleted and not archived (spec §5.0.3).
 func (q *Queries) ListProjectItems(ctx context.Context, projectID uuid.UUID) ([]ListProjectItemsRow, error) {
 	rows, err := q.db.Query(ctx, listProjectItems, projectID)
 	if err != nil {
@@ -619,6 +629,8 @@ func (q *Queries) ListProjectItems(ctx context.Context, projectID uuid.UUID) ([]
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ArchivedAt,
+			&i.UnarchivedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -633,7 +645,8 @@ func (q *Queries) ListProjectItems(ctx context.Context, projectID uuid.UUID) ([]
 const lockItem = `-- name: LockItem :one
 SELECT id, project_id, number, type, title, description, description_text, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
-       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
+       archived_at
 FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE
 `
 
@@ -661,10 +674,12 @@ type LockItemRow struct {
 	Version         int64              `json:"version"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	ArchivedAt      pgtype.Timestamptz `json:"archived_at"`
 }
 
 // Full row including the description doc; only applyPatch needs it. Explicit
 // column list: never SELECT * from work_items (generated/search columns).
+// archived_at: applyPatch refuses archived items (items.GateArchived).
 func (q *Queries) LockItem(ctx context.Context, id uuid.UUID) (LockItemRow, error) {
 	row := q.db.QueryRow(ctx, lockItem, id)
 	var i LockItemRow
@@ -692,6 +707,7 @@ func (q *Queries) LockItem(ctx context.Context, id uuid.UUID) (LockItemRow, erro
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ArchivedAt,
 	)
 	return i, err
 }
@@ -699,7 +715,8 @@ func (q *Queries) LockItem(ctx context.Context, id uuid.UUID) (LockItemRow, erro
 const lockItemLean = `-- name: LockItemLean :one
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
-       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at
+       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
+       archived_at, unarchived_at
 FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE
 `
 
@@ -726,6 +743,8 @@ type LockItemLeanRow struct {
 	Version        int64              `json:"version"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	ArchivedAt     pgtype.Timestamptz `json:"archived_at"`
+	UnarchivedAt   pgtype.Timestamptz `json:"unarchived_at"`
 }
 
 // Lean row (no description doc), the lock the workflow and requester paths take.
@@ -755,6 +774,8 @@ func (q *Queries) LockItemLean(ctx context.Context, id uuid.UUID) (LockItemLeanR
 		&i.Version,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ArchivedAt,
+		&i.UnarchivedAt,
 	)
 	return i, err
 }

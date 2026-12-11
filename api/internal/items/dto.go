@@ -67,6 +67,10 @@ type DTO struct {
 	Version        int64       `json:"version"`
 	CreatedAt      time.Time   `json:"created_at"`
 	UpdatedAt      time.Time   `json:"updated_at"`
+	// ArchivedAt is set only on archived items, which reach clients through
+	// GET /api/items/{id}, the archive page and lookup, never the snapshot or
+	// item.created/updated; omitted when null (snapshot size, ruling F3).
+	ArchivedAt *time.Time `json:"archived_at,omitempty"`
 
 	removed bool `json:"-"` // set by Removed: the after of a soft delete (PlaceOf)
 }
@@ -166,8 +170,9 @@ func fullOf(d DTO, desc []byte) FullDTO {
 	return f
 }
 
-// LoadProject returns every non-deleted item of the project ordered by
-// (sort_key, id), loading children in four batched queries.
+// LoadProject returns the board of the project (items neither deleted nor
+// archived) ordered by (sort_key, id), loading children in four batched
+// queries.
 func LoadProject(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([]DTO, error) {
 	rows, err := q.ListProjectItems(ctx, projectID)
 	if err != nil {
@@ -199,6 +204,25 @@ func LoadProjectAny(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([
 		out[i] = d
 	}
 	return out, nil
+}
+
+// LoadRows assembles the DTOs of lean rows of one project (the archive page,
+// bulk operations) with the same batched child queries as LoadProject. The
+// rows keep their order; none may be of another project.
+func LoadRows(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, rows []Row) ([]DTO, error) {
+	if len(rows) == 0 {
+		return []DTO{}, nil
+	}
+	for _, r := range rows {
+		if r.ProjectID != projectID {
+			return nil, fmt.Errorf("items: load rows: item %s is not in project %s", r.ID, projectID)
+		}
+	}
+	key, err := q.GetProjectKey(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("items: load project key: %w", err)
+	}
+	return assemble(ctx, q, key, rows)
 }
 
 func assemble(ctx context.Context, q *dbq.Queries, key string, rows []Row) ([]DTO, error) {
@@ -253,6 +277,10 @@ func assemble(ctx context.Context, q *dbq.Queries, key string, rows []Row) ([]DT
 		if r.DueDate.Valid {
 			s := r.DueDate.Time.Format(time.DateOnly)
 			d.DueDate = &s
+		}
+		if r.ArchivedAt.Valid {
+			at := r.ArchivedAt.Time
+			d.ArchivedAt = &at
 		}
 		if name, email := strOr(r.RequesterName), strOr(r.RequesterEmail); name != "" || email != "" {
 			d.Requester = &Requester{Name: name, Email: email, Confirmation: confs[r.ID], LastEmail: emails[r.ID]}

@@ -119,16 +119,17 @@ type PasswordReset struct {
 }
 
 type Project struct {
-	ID         uuid.UUID          `json:"id"`
-	Key        string             `json:"key"`
-	Name       string             `json:"name"`
-	Emoji      string             `json:"emoji"`
-	IsPrivate  bool               `json:"is_private"`
-	EventSeq   int64              `json:"event_seq"`
-	ItemSeq    int64              `json:"item_seq"`
-	CreatedBy  uuid.UUID          `json:"created_by"`
-	CreatedAt  pgtype.Timestamptz `json:"created_at"`
-	ArchivedAt pgtype.Timestamptz `json:"archived_at"`
+	ID              uuid.UUID          `json:"id"`
+	Key             string             `json:"key"`
+	Name            string             `json:"name"`
+	Emoji           string             `json:"emoji"`
+	IsPrivate       bool               `json:"is_private"`
+	EventSeq        int64              `json:"event_seq"`
+	ItemSeq         int64              `json:"item_seq"`
+	CreatedBy       uuid.UUID          `json:"created_by"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	ArchivedAt      pgtype.Timestamptz `json:"archived_at"`
+	AutoArchiveDays *int16             `json:"auto_archive_days"`
 }
 
 type ProjectEvent struct {
@@ -216,6 +217,8 @@ type WorkItem struct {
 	DeletedAt        pgtype.Timestamptz `json:"deleted_at"`
 	DescriptionRev   int32              `json:"description_rev"`
 	CreateMutationID *string            `json:"create_mutation_id"`
+	ArchivedAt       pgtype.Timestamptz `json:"archived_at"`
+	UnarchivedAt     pgtype.Timestamptz `json:"unarchived_at"`
 }
 
 type WorkItemAssignee struct {

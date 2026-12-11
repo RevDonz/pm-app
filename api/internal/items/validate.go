@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"pmapp/internal/httpx"
 	"pmapp/internal/rank"
@@ -38,6 +39,27 @@ func unprocessable(code, msg string) *httpx.Error {
 // (moving to Menunggu Konfirmasi, replying to the requester, or clearing the
 // email while a confirmation is pending).
 const MsgRequesterRequired = "Task ini perlu email pemohon. Isi email pemohon dulu."
+
+// ErrItemArchived is the answer to a member write on an archived item (spec
+// §5.3: archived items are read-only for members; delete stays allowed).
+func ErrItemArchived() *httpx.Error {
+	return &httpx.Error{Status: http.StatusConflict, Code: "item_archived", Message: "Task ini diarsipkan. Pulihkan dulu untuk mengubahnya."}
+}
+
+// GateArchived refuses a member write on an archived item: 409 item_archived,
+// else nil. Callers apply it to member actors only (PATCH, member moves,
+// comment create and edit); requester and system actors are never gated, so
+// a confirmation button never dies on internal state (spec §5.0.5). r must
+// come from the item lock, or from a read under the project lock (every
+// archive writer holds it).
+func GateArchived(r Row) *httpx.Error { return gateArchivedAt(r.ArchivedAt) }
+
+func gateArchivedAt(at pgtype.Timestamptz) *httpx.Error {
+	if at.Valid {
+		return ErrItemArchived()
+	}
+	return nil
+}
 
 func itemNotFound() *httpx.Error {
 	return &httpx.Error{Status: http.StatusNotFound, Code: "item_not_found", Message: "Task tidak ditemukan"}

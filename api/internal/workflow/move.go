@@ -102,6 +102,8 @@ type MoveInput struct {
 // job and call Move directly, e.g. the expiry job selects due confirmations
 // without locking them (or in a separate tx) and lets Move lock and recheck.
 //
+// A member move of an archived item is 409 item_archived (GateArchived).
+//
 // A move that lands on the item's current status is a reorder only: no
 // confirmation logic, no status_changed activity and no email; the version is
 // bumped and item.updated emitted only when the sort key changes.
@@ -110,6 +112,15 @@ func (s *Service) Move(ctx context.Context, tx pgx.Tx, in MoveInput) (items.DTO,
 	cur, err := lockItem(ctx, q, in.ItemID)
 	if err != nil {
 		return items.DTO{}, err
+	}
+	// Archived items are read-only for members, reorders included. Requester
+	// and system moves are never gated (spec §5.0.5): an archived item has no
+	// running round, except one the Fase 1.1 image left behind after a
+	// rollback, and its confirm/reject/expiry must still land.
+	if in.Actor.Kind == kindMember {
+		if e := items.GateArchived(cur); e != nil {
+			return items.DTO{}, e
+		}
 	}
 	db.OnCommit(ctx, s.dispatcher.Notify)
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -82,6 +83,19 @@ func TestPlaceOfAndRemoved(t *testing.T) {
 	b, err := json.Marshal(r)
 	require.NoError(t, err)
 	assert.JSONEq(t, string(a), string(b))
+
+	// archived_at set → archived; deleted wins over archived (a deleted
+	// archived item is item.deleted reason "deleted").
+	at := time.Now()
+	arch := d
+	arch.ArchivedAt = &at
+	assert.Equal(t, items.PlaceArchived, items.PlaceOf(arch))
+	assert.Equal(t, items.PlaceDeleted, items.PlaceOf(items.Removed(arch)))
+	// archived_at is omitted when null (board items keep their key set).
+	assert.NotContains(t, string(a), "archived_at")
+	c, err := json.Marshal(arch)
+	require.NoError(t, err)
+	assert.Contains(t, string(c), `"archived_at":`)
 }
 
 // withItem creates a project with one item and passes it to fn, which runs in a tx that
@@ -296,5 +310,29 @@ func TestBulkEmitterRejectsIllegalMovesAndOverflow(t *testing.T) {
 		small := items.NewBulkEmitter(p.ID, 1)
 		require.NoError(t, small.Change(ctx, tx, &d, d, &actor, ""))
 		assert.Error(t, small.Change(ctx, tx, &d, d, &actor, ""))
+	})
+}
+
+func TestBulkEmitterFinishIsChecked(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.withItem(func(ctx context.Context, tx pgx.Tx, p project, d items.DTO, actor uuid.UUID) {
+		// Finish with fewer changes than announced is an error (a caller that
+		// announced 101 and changed 5 would resync for nothing, one that
+		// announced 5 and skipped the rest lost events).
+		short := items.NewBulkEmitter(p.ID, 2)
+		require.NoError(t, short.Change(ctx, tx, &d, d, &actor, ""))
+		assert.Error(t, short.Finish(ctx, tx, &actor, "", "test"))
+
+		// A second Finish, or a Change after Finish, is an error.
+		b := items.NewBulkEmitter(p.ID, 1)
+		require.NoError(t, b.Change(ctx, tx, &d, d, &actor, ""))
+		require.NoError(t, b.Finish(ctx, tx, &actor, "", "test"))
+		assert.Error(t, b.Finish(ctx, tx, &actor, "", "test"))
+		assert.Error(t, b.Change(ctx, tx, &d, d, &actor, ""))
+
+		// An empty operation finishes cleanly and emits nothing.
+		n := countEvents(t, ctx, tx, p.ID)
+		require.NoError(t, items.NewBulkEmitter(p.ID, 0).Finish(ctx, tx, &actor, "", "test"))
+		assert.Equal(t, n, countEvents(t, ctx, tx, p.ID))
 	})
 }
