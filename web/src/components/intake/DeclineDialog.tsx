@@ -12,13 +12,21 @@ export const MAX_REASON = 1000;
 
 export const NOTIFY_LABEL = "Beri tahu pemohon lewat email bahwa permintaannya dibatalkan.";
 export const SECOND_EMAIL_WARNING =
-  "Permintaan ini pernah ditolak, jadi pemohon sudah menerima email pembatalan. Bila dicentang, pemohon akan menerima email kedua.";
+  "Permintaan ini pernah ditolak sebelumnya, jadi pemohon mungkin sudah menerima email pembatalan. Bila tetap dicentang, pemohon akan menerima email lagi.";
+
+/**
+ * Whether the request was declined before: true / false once known; null
+ * while its activity loads or when it could not be read ("unknown": the
+ * warning shows, to be safe).
+ */
+export type DeclinedBefore = boolean | null;
 
 /**
  * The cancel email choice of a decline (and of Tandai duplikat, which
  * declines too): only when the request has a requester email, on by default
  * (the api's default too). A request that was declined before and reopened
- * has already cost the requester one email: say so while a second would go out.
+ * has already cost the requester one email: say so while a second would go out
+ * (also while that is unknown, `declinedBefore` null).
  */
 export function NotifyRequester({
   item,
@@ -29,7 +37,7 @@ export function NotifyRequester({
   item: Item;
   checked: boolean;
   onChange: (on: boolean) => void;
-  declinedBefore: boolean;
+  declinedBefore: DeclinedBefore;
 }) {
   const id = useId();
   const email = item.requester?.email;
@@ -54,7 +62,7 @@ export function NotifyRequester({
           </span>
         </div>
       </div>
-      {declinedBefore && checked && (
+      {declinedBefore !== false && checked && (
         <p data-second-email className="flex items-start gap-2 rounded-control bg-warning-bg px-3 py-2 text-sm text-warning-fg">
           <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0" />
           <span>{SECOND_EMAIL_WARNING}</span>
@@ -78,11 +86,14 @@ export interface DeclineInput {
 export function DeclineDialog({
   item,
   declinedBefore,
+  checking = false,
   onDecline,
   onClose,
 }: {
   item: Item;
-  declinedBefore: boolean;
+  declinedBefore: DeclinedBefore;
+  /** The check is still running: Tolak waits (a second email must not go out unwarned). */
+  checking?: boolean;
   onDecline: (input: DeclineInput) => Promise<string | null>;
   onClose: () => void;
 }) {
@@ -94,7 +105,7 @@ export function DeclineDialog({
   const hasEmail = !!item.requester?.email;
 
   const submit = async () => {
-    if (busy) return;
+    if (busy || (checking && hasEmail && notify)) return;
     setBusy(true);
     setError(null);
     const err = await onDecline(hasEmail ? { reason: reason.trim(), notify_requester: notify } : { reason: reason.trim() });
@@ -130,7 +141,7 @@ export function DeclineDialog({
           <Button variant="secondary" disabled={busy} onClick={onClose}>
             Batal
           </Button>
-          <Button type="submit" variant="danger" loading={busy}>
+          <Button type="submit" variant="danger" loading={busy} disabled={checking && hasEmail && notify}>
             Tolak
           </Button>
         </div>

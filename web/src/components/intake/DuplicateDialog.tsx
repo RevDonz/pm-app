@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { FormError } from "@/components/ui/FormError";
 import { TaskPicker } from "@/components/item/TaskPicker";
-import { NotifyRequester } from "./DeclineDialog";
+import { NotifyRequester, type DeclinedBefore } from "./DeclineDialog";
 
 /**
  * "Tandai duplikat" (spec §5.5): "Duplikat dari…" picks a task of the board
@@ -22,6 +22,7 @@ export function DuplicateDialog({
   project,
   items,
   declinedBefore,
+  checking = false,
   onDuplicate,
   onClose,
 }: {
@@ -29,8 +30,11 @@ export function DuplicateDialog({
   project: Pick<Project, "id" | "key">;
   /** The project's board tasks (the store). */
   items: Iterable<Item>;
-  declinedBefore: boolean;
-  onDuplicate: (input: { item_id: string; notify_requester?: boolean }) => Promise<string | null>;
+  declinedBefore: DeclinedBefore;
+  /** The decline-again check is still running: Tandai duplikat waits while an email would go out. */
+  checking?: boolean;
+  /** `target`: the chosen task (its key names it in the snackbar). */
+  onDuplicate: (input: { item_id: string; notify_requester?: boolean }, target: Item) => Promise<string | null>;
   onClose: () => void;
 }) {
   const [chosen, setChosen] = useState<Item | null>(null);
@@ -41,10 +45,10 @@ export function DuplicateDialog({
   const hasEmail = !!item.requester?.email;
 
   const submit = async () => {
-    if (busy || !chosen) return;
+    if (busy || !chosen || (checking && hasEmail && notify)) return;
     setBusy(true);
     setError(null);
-    const err = await onDuplicate(hasEmail ? { item_id: chosen.id, notify_requester: notify } : { item_id: chosen.id });
+    const err = await onDuplicate(hasEmail ? { item_id: chosen.id, notify_requester: notify } : { item_id: chosen.id }, chosen);
     setBusy(false);
     if (err) setError(err);
   };
@@ -93,7 +97,7 @@ export function DuplicateDialog({
           <Button variant="secondary" disabled={busy} onClick={onClose}>
             Batal
           </Button>
-          <Button loading={busy} disabled={!chosen} onClick={() => void submit()}>
+          <Button loading={busy} disabled={!chosen || (checking && hasEmail && notify)} onClick={() => void submit()}>
             Tandai duplikat
           </Button>
         </div>

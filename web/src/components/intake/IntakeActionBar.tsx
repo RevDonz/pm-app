@@ -72,7 +72,7 @@ export function IntakeActionBar({
           <Menu.Root modal={false}>
             <Menu.Trigger
               disabled={disabled}
-              aria-label={`Aksi lain untuk permintaan ${item.key}`}
+              aria-label={`Tandai duplikat atau tunda ${item.key}`}
               className="inline-flex size-11 shrink-0 items-center justify-center rounded-control border border-border bg-surface text-muted transition-colors duration-150 ease-out hover:bg-bg hover:text-text disabled:opacity-50 md:size-9"
             >
               <MoreHorizontal aria-hidden className="size-4" />
