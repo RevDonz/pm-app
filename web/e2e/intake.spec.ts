@@ -359,6 +359,25 @@ test("1440px: the empty state spans the full width (no empty right column); a re
   await a.unrouteAll({ behavior: "ignoreErrors" });
 });
 
+// A failed snapshot on Ditolak (≥ 1280): the load-failed card at full width, no empty "Pilih permintaan…" column
+// (its own list never starts without the snapshot, so it is not "loading").
+test("1440px: Ditolak with a failed snapshot shows 'Intake tidak bisa dimuat.' at full width, without the split", async ({ a, project }) => {
+  await a.setViewportSize({ width: 1440, height: 900 });
+  await a.route(`**/api/projects/${project.id}/snapshot`, (route) =>
+    route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: { code: "internal", message: "Kesalahan server." } }) }),
+  );
+  await a.goto(`/p/${project.key}/intake?tab=declined`);
+  const failed = a.getByRole("alert").filter({ hasText: "Intake tidak bisa dimuat." });
+  await expect(failed).toBeVisible({ timeout: 30_000 });
+  await expect(a.getByText(/^Pilih permintaan untuk melihat detail/)).toHaveCount(0);
+  const tabs = (await a.getByRole("tablist", { name: "Keadaan permintaan" }).boundingBox())!;
+  expect((await failed.boundingBox())!.width).toBeGreaterThan(tabs.width - 2);
+  // Coba lagi asks for the snapshot again: once it answers, the (empty) Ditolak list shows.
+  await a.unrouteAll({ behavior: "ignoreErrors" });
+  await failed.getByRole("button", { name: "Coba lagi" }).click();
+  await expect(a.getByText("Belum ada yang ditolak.")).toBeVisible({ timeout: 30_000 });
+});
+
 // Spec §5.11 (Task 37): N on this page focuses the request quick add.
 test("N on the intake page focuses 'Catat permintaan…'", async ({ a, project }) => {
   await a.goto(`/p/${project.key}/intake`);

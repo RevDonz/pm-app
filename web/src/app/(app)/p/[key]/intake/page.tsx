@@ -356,10 +356,12 @@ function IntakeScreen() {
     );
   }
 
-  const failed = tab === "declined" ? declined.isError && declinedRows.length === 0 : !loaded && state.status === "error";
+  // Without the snapshot Ditolak's own list never starts: a failed snapshot fails every tab.
+  const snapshotFailed = !loaded && state.status === "error";
+  const failed = snapshotFailed || (tab === "declined" && declined.isError && declinedRows.length === 0);
   const loading = tab === "declined" ? !loaded || declined.isPending : !loaded;
   const listBody = failed ? (
-    <LoadFailed text={INTAKE_LOAD_FAILED} onRetry={() => (tab === "declined" ? void declined.refetch() : retryProject(project.id))} busy={tab === "declined" && declined.isFetching} />
+    <LoadFailed text={INTAKE_LOAD_FAILED} onRetry={() => (snapshotFailed ? retryProject(project.id) : void declined.refetch())} busy={!snapshotFailed && declined.isFetching} />
   ) : loading ? (
     <IntakeSkeleton />
   ) : shown.length === 0 ? (
@@ -413,8 +415,9 @@ function IntakeScreen() {
     loaded && itemKey ? (
       <ItemPanel itemKey={itemKey} project={state} onClose={closePanel} onOpenKey={openKey} intake={{ bar: barFor, inline: wide }} />
     ) : null;
-  // Ditolak loads on its own after the tab switch: keep the split meanwhile, so its rows do not make the layout jump.
-  const split = wide && (shown.length > 0 || panel !== null || (tab === "declined" && declined.isPending));
+  // Ditolak loads on its own after the tab switch: keep the split while it is in flight, so its rows do not make the
+  // layout jump. isLoading, not isPending: a disabled query (no snapshot yet, or it failed) stays pending forever.
+  const split = wide && (shown.length > 0 || panel !== null || (tab === "declined" && declined.isLoading));
 
   return (
     <div data-fills={wide || undefined} className={cn("flex flex-col gap-4", wide && "md:min-h-0 md:flex-1")}>
