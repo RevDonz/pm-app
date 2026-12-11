@@ -5,7 +5,7 @@
 // echo; archive-page DTOs live in TanStack (["archived", projectId, q]), never
 // in ProjectSync.
 
-import { ApiError, apiFetch, newMutationId } from "./api";
+import { apiErrorText, apiFetch, newMutationId, RESYNC_MESSAGE } from "./api";
 import { showSnackbar } from "./snackbar";
 import { removeItem, type ProjectSync } from "./sync/ProjectSync";
 import type { Item, StatusCategory } from "./types";
@@ -17,7 +17,6 @@ export const ARCHIVE_OPEN_SUBTASKS = "Sub-task belum selesai.";
 export const ARCHIVE_IN_INTAKE = "Terima task ini dulu dari Intake.";
 
 export const ARCHIVE_TIMEOUT_MS = 15_000;
-const RESYNC_MESSAGE = "Papan sedang disinkronkan, coba lagi";
 export const ARCHIVE_FAILED = "Gagal mengarsipkan task";
 export const UNARCHIVE_FAILED = "Gagal memulihkan task";
 
@@ -50,8 +49,6 @@ export function archiveBlockReason(
 
 export type ActionResult = { ok: true } | { ok: false; message: string };
 
-const failure = (err: unknown, fallback: string): string => (err instanceof ApiError && err.status !== 0 ? err.message : fallback);
-
 /**
  * POST /api/items/{id}/archive: the card leaves the board at once; the answer
  * {id, version} confirms it (ConfirmedDTO `removed`), a failure puts it back.
@@ -70,7 +67,7 @@ export async function archiveItem(sync: ProjectSync, itemId: string): Promise<Ac
     return { ok: true };
   } catch (err) {
     sync.rollback(cmid);
-    return { ok: false, message: failure(err, ARCHIVE_FAILED) };
+    return { ok: false, message: apiErrorText(err, ARCHIVE_FAILED) };
   }
 }
 
@@ -84,7 +81,7 @@ export async function unarchiveItem(itemId: string): Promise<ActionResult> {
     });
     return { ok: true };
   } catch (err) {
-    return { ok: false, message: failure(err, UNARCHIVE_FAILED) };
+    return { ok: false, message: apiErrorText(err, UNARCHIVE_FAILED) };
   }
 }
 

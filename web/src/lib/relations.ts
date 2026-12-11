@@ -5,7 +5,7 @@
 // marked a duplicate): the caller resolves it through the lookup cache (F10)
 // and passes it in `items` with the board items.
 
-import { ApiError, apiFetch, newMutationId } from "./api";
+import { ApiError, apiErrorText, apiFetch, newMutationId, RESYNC_MESSAGE } from "./api";
 import { compareInstant } from "./instant";
 import type { Patch, ProjectSync } from "./sync/ProjectSync";
 import type { Item, Relation, RelationKind } from "./types";
@@ -155,13 +155,12 @@ export function removeRelationPatch(id: string): Patch {
 export const RELATION_TIMEOUT_MS = 15_000;
 export const ADD_FAILED = "Gagal menambah relasi. Coba lagi.";
 export const REMOVE_FAILED = "Gagal menghapus relasi.";
-const RESYNC_MESSAGE = "Papan sedang disinkronkan, coba lagi";
 
 export type RelationResult = { ok: true } | { ok: false; message: string };
 
 function failure(err: unknown, fallback: string): RelationResult {
   // The api's own words (invalid_relation, relation_exists, relation_cycle, item_archived, …); never a raw status.
-  return { ok: false, message: err instanceof ApiError && err.status !== 0 ? err.message : fallback };
+  return { ok: false, message: apiErrorText(err, fallback) };
 }
 
 /**

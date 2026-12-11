@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, apiFetch, newMutationId } from "@/lib/api";
+import { ApiError, apiFetch, newMutationId, RESYNC_MESSAGE } from "@/lib/api";
 import { compareItems } from "@/lib/board";
 import { celebrateIfAllowed } from "@/lib/confetti";
 import { between } from "@/lib/rank";
@@ -28,7 +28,7 @@ export interface DropInterceptor {
 
 /** A move that gets no answer for this long is rolled back: the card must not stay locked forever. */
 export const MOVE_TIMEOUT_MS = 15_000;
-export const RESYNC_MESSAGE = "Papan sedang disinkronkan, coba lagi";
+export { RESYNC_MESSAGE };
 const FAILED_MESSAGE = "Gagal memindahkan task";
 
 export const defaultInterceptor: DropInterceptor = async () => ({});

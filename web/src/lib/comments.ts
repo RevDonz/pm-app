@@ -1,11 +1,11 @@
-import { ApiError, apiFetch, newMutationId } from "@/lib/api";
+import { ApiError, apiFetch, newMutationId, RESYNC_MESSAGE } from "@/lib/api";
 import { compareInstant } from "@/lib/instant";
 import { addComment, removeComment, type ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Comment, Json } from "@/lib/types";
 
 /** A comment request that gets no answer for this long is rolled back (the echo corrects it if the server did apply it). */
 export const COMMENT_TIMEOUT_MS = 15_000;
-export const RESYNC_MESSAGE = "Papan sedang disinkronkan, coba lagi";
+export { RESYNC_MESSAGE };
 export const SEND_FAILED = "Gagal mengirim komentar";
 export const SEND_UNSURE = "Belum pasti terkirim. Periksa daftar komentar sebelum mengirim ulang.";
 const TEMP_PREFIX = "temp-comment-";

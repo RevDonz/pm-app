@@ -7,7 +7,7 @@
 // duplicate → ConfirmedDTO `removed`; snooze, reopen → intake.updated).
 
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
-import { ApiError, apiFetch, newMutationId } from "./api";
+import { apiErrorText, apiFetch, newMutationId, RESYNC_MESSAGE } from "./api";
 import type { ActionResult } from "./archive";
 import { sortedStatuses } from "./board";
 import { compareInstant } from "./instant";
@@ -129,14 +129,11 @@ export function acceptCycles(cycles: Iterable<Cycle>, today: string): Cycle[] {
 // --- actions ----------------------------------------------------------------
 
 export const INTAKE_TIMEOUT_MS = 15_000;
-const RESYNC_MESSAGE = "Papan sedang disinkronkan, coba lagi";
 export const ACCEPT_FAILED = "Gagal menerima permintaan";
 export const DECLINE_FAILED = "Gagal menolak permintaan";
 export const DUPLICATE_FAILED = "Gagal menandai duplikat";
 export const SNOOZE_FAILED = "Gagal menunda permintaan";
 export const REOPEN_FAILED = "Gagal membuka lagi permintaan";
-
-const failure = (err: unknown, fallback: string): string => (err instanceof ApiError && err.status !== 0 ? err.message : fallback);
 
 type Version = { id: string; version: number };
 
@@ -167,7 +164,7 @@ async function act(
     return { ok: true };
   } catch (err) {
     sync.rollback(cmid);
-    return { ok: false, message: failure(err, fallback) };
+    return { ok: false, message: apiErrorText(err, fallback) };
   }
 }
 
@@ -213,7 +210,7 @@ export async function reopenIntake(sync: ProjectSync, itemId: string): Promise<A
     await post(itemId, "reopen", newMutationId());
     return { ok: true };
   } catch (err) {
-    return { ok: false, message: failure(err, REOPEN_FAILED) };
+    return { ok: false, message: apiErrorText(err, REOPEN_FAILED) };
   }
 }
 

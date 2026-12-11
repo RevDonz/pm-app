@@ -2,14 +2,14 @@
 
 import { QueryClientContext } from "@tanstack/react-query";
 import { useCallback, useContext, useState } from "react";
-import { ApiError, apiFetch, newMutationId } from "@/lib/api";
+import { ApiError, apiFetch, newMutationId, RESYNC_MESSAGE } from "@/lib/api";
 import { lookupItem, patchLookups } from "@/lib/lookup";
 import { patchItem, type ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item } from "@/lib/types";
 
 /** A save that gets no answer for this long is rolled back (the server may still apply it; the echo corrects the panel). */
 export const PATCH_TIMEOUT_MS = 15_000;
-export const RESYNC_MESSAGE = "Papan sedang disinkronkan, coba lagi";
+export { RESYNC_MESSAGE };
 export const FAILED_MESSAGE = "Gagal menyimpan perubahan";
 
 export type FieldName =

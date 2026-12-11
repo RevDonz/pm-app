@@ -1,9 +1,8 @@
-import { ApiError, apiFetch, newMutationId } from "@/lib/api";
+import { ApiError, apiFetch, newMutationId, RESYNC_MESSAGE } from "@/lib/api";
 import { removeItem, type ProjectSync } from "@/lib/sync/ProjectSync";
 
 export const DELETE_TIMEOUT_MS = 15_000;
 export const DELETE_FAILED = "Gagal menghapus task";
-const RESYNC_MESSAGE = "Papan sedang disinkronkan, coba lagi";
 
 /**
  * Optimistic DELETE /api/items/{id}: the card disappears at once; a failure

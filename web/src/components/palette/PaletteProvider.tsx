@@ -21,6 +21,7 @@ import { pickViewOnPage } from "@/components/views/useSavedViews";
 import { DeleteTaskDialog, type DeleteTaskState } from "@/components/item/DeleteTaskDialog";
 import { useItemPatch, type FieldName } from "@/components/item/useItemPatch";
 import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
+import { RESYNC_MESSAGE } from "@/lib/api";
 import { announceArchived, archiveItem } from "@/lib/archive";
 import { copyTaskLink } from "@/lib/taskLink";
 import { deleteItem } from "@/lib/deleteItem";
@@ -323,7 +324,7 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
   };
 
   const archive = async (it: Item) => {
-    if (sync.getState().resyncing) return setNotice("Papan sedang disinkronkan, coba lagi");
+    if (sync.getState().resyncing) return setNotice(RESYNC_MESSAGE);
     // The card leaves the board at once (lib/archive); the panel closes with it.
     const done = archiveItem(sync, it.id);
     closePanel();

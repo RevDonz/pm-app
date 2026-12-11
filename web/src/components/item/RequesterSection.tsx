@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useState } from "react";
-import { ApiError, apiFetch, newMutationId } from "@/lib/api";
+import { ApiError, apiFetch, newMutationId, RESYNC_MESSAGE } from "@/lib/api";
 import { daysLeft } from "@/lib/board";
 import { checkName, NO_EMAIL_NOTE, checkRequesterEmail, confirmationLabel, emailStatusText } from "@/lib/requester";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
@@ -102,7 +102,7 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
 
   const resend = async () => {
     if (resending) return;
-    if (sync.getState().resyncing) return setResendMsg("Papan sedang disinkronkan, coba lagi");
+    if (sync.getState().resyncing) return setResendMsg(RESYNC_MESSAGE);
     setResending(true);
     setResendMsg(null);
     const cmid = newMutationId();

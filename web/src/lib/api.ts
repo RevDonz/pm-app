@@ -12,6 +12,14 @@ export class ApiError extends Error {
   }
 }
 
+/** What every write refused during a board reload (ProjectSync `resyncing`) says. */
+export const RESYNC_MESSAGE = "Papan sedang disinkronkan, coba lagi";
+
+/** A failed request in words: the api's own message, else `fallback` (no connection, a timeout, not an api answer). */
+export function apiErrorText(err: unknown, fallback: string): string {
+  return err instanceof ApiError && err.status !== 0 ? err.message : fallback;
+}
+
 export type ApiInit = RequestInit & {
   json?: unknown;
   mutationId?: string;

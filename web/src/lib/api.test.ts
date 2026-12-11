@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, apiFetch, newMutationId } from "./api";
+import { ApiError, apiErrorText, apiFetch, newMutationId, RESYNC_MESSAGE } from "./api";
 
 function mockFetch(res: Response | Error | DOMException) {
   const f = vi.fn<typeof fetch>(async () => {
@@ -136,5 +136,14 @@ describe("newMutationId", () => {
     const a = newMutationId();
     expect(a).toMatch(/^[0-9a-f-]{36}$/);
     expect(newMutationId()).not.toBe(a);
+  });
+});
+
+describe("shared mutation copy (one source for every write path)", () => {
+  it("RESYNC_MESSAGE and apiErrorText: the api's own words, else the fallback (no connection, timeout, not an ApiError)", () => {
+    expect(RESYNC_MESSAGE).toBe("Papan sedang disinkronkan, coba lagi");
+    expect(apiErrorText(new ApiError(409, "item_archived", "Task ini diarsipkan."), "Gagal")).toBe("Task ini diarsipkan.");
+    expect(apiErrorText(new ApiError(0, "timeout", "timeout"), "Gagal")).toBe("Gagal");
+    expect(apiErrorText(new Error("boom"), "Gagal")).toBe("Gagal");
   });
 });
