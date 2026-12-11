@@ -493,7 +493,6 @@ function PanelBody({
         </div>
       )}
       <header className="flex flex-col gap-2">
-        {readOnly && <ArchivedBanner itemId={item.id} archivedAt={item.archived_at} projectArchived={projectArchived} />}
         {/* Phones: only this row keeps clear of the sheet's close button (absolute, top right); the title gets the full width. */}
         <div className="flex flex-wrap items-center gap-2 text-sm text-muted max-md:pr-11">
           <h2 tabIndex={-1} data-panel-heading className="font-semibold outline-none">
@@ -512,6 +511,8 @@ function PanelBody({
             />
           </div>
         </div>
+        {/* Under the key row: that row keeps clear of the phone sheet's close button, the banner gets the full width. */}
+        {readOnly && <ArchivedBanner itemId={item.id} archivedAt={item.archived_at} projectArchived={projectArchived} />}
         <TitleField item={item} save={patch.save} error={patch.errors.title} disabled={resyncing} readOnly={readOnly} />
         {fase2 && item.parent_id && (
           <ParentRow

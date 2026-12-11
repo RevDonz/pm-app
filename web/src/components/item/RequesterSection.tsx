@@ -125,7 +125,7 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
         </h3>
       )}
       {readOnly ? (
-        <dl className="grid gap-3 sm:grid-cols-2">
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
           {(
             [
               ["Nama pemohon", r?.name],

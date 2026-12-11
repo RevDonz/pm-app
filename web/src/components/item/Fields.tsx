@@ -333,7 +333,7 @@ function ReadOnlyFields({ item, members, labels, fase2 = false }: FieldsProps) {
   const start = item.start_date ? formatDueDate(item.start_date) : "";
   const estimate = item.estimate_points ?? null;
   return (
-    <dl data-readonly-fields className="grid grid-cols-1 gap-3 md:grid-cols-2">
+    <dl data-readonly-fields className="grid grid-cols-2 gap-x-4 gap-y-3">
       <TextField label="Tipe">{TYPE_LABEL[item.type]}</TextField>
       <TextField label="Prioritas">{PRIORITY_LABEL[item.priority]}</TextField>
       <TextField label="Penerima tugas">

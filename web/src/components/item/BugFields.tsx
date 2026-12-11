@@ -51,14 +51,14 @@ function BugText({ item }: { item: Item }) {
   return (
     <section aria-label="Detail bug" className="flex flex-col gap-3 rounded-card border border-border p-3">
       <h3 className="px-1 text-sm font-semibold text-text">🐞 Detail bug</h3>
-      <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
         {rows.map(([k, v]) => (
           <div key={k} className="flex min-w-0 flex-col gap-1">
             <dt className="text-sm font-semibold text-text">{k}</dt>
             <dd className="break-words text-base text-text">{v}</dd>
           </div>
         ))}
-        <div className="flex min-w-0 flex-col gap-1 sm:col-span-2">
+        <div className="col-span-2 flex min-w-0 flex-col gap-1">
           <dt className="text-sm font-semibold text-text">Langkah mereproduksi</dt>
           <dd className="whitespace-pre-wrap break-words text-base text-text">{bug.steps || none}</dd>
         </div>
