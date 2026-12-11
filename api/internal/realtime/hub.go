@@ -432,7 +432,7 @@ func (h *Hub) markSubscribed(c *conn, projectID uuid.UUID, s *subscription, seq 
 		return false
 	}
 	s.lastSeq = seq
-	c.send(encode(subscribedMsg{Type: "subscribed", ProjectID: projectID, Seq: seq}))
+	c.send(encode(subscribedMsg{Type: "subscribed", ProjectID: projectID, Seq: seq, Protocol: events.ProtocolVersion}))
 	return true
 }
 

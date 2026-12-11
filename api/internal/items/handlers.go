@@ -247,7 +247,7 @@ func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var resp struct {
-		Item     DTO        `json:"item"`
+		Item     FullDTO    `json:"item"`
 		Comments []any      `json:"comments"`
 		Activity []Activity `json:"activity"`
 	}
@@ -256,7 +256,7 @@ func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
 		if e := projects.Require(ctx, q, user, pid); e != nil {
 			return hidden(e)
 		}
-		item, err := Load(ctx, q, itemID)
+		item, err := LoadFull(ctx, q, itemID)
 		if errors.Is(err, ErrNotFound) {
 			return itemNotFound()
 		}
@@ -315,13 +315,23 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, unprocessable("use_move", "Ubah status lewat pemindahan kartu (move)"))
 		return
 	}
-	var out DTO
+	// A PATCH that carried description answers with the full DTO (the
+	// client's editor needs the stored doc and its new rev); any other PATCH
+	// answers lean.
+	var out any
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		cur, err := lockedItem(ctx, tx, user, pid, itemID)
 		if err != nil {
 			return err
 		}
-		out, err = applyPatch(ctx, tx, h, user, cur, req, cmid)
+		item, err := applyPatch(ctx, tx, h, user, cur, req, cmid)
+		if err != nil {
+			return err
+		}
+		out = item
+		if req.Description.Set {
+			out, err = withDescription(ctx, dbq.New(tx), item)
+		}
 		return err
 	}) {
 		return

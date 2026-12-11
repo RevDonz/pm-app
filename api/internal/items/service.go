@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"reflect"
 	"time"
 
@@ -193,22 +194,33 @@ func (o *Opt[T]) UnmarshalJSON(b []byte) error {
 // patchReq is the PATCH /api/items/{id} body. Status changes are rejected
 // (use_move) by the handler before any DB work.
 type patchReq struct {
-	Title           *string              `json:"title"`
-	Type            *string              `json:"type"`
-	Priority        *string              `json:"priority"`
-	DueDate         Opt[string]          `json:"due_date"`
-	AssigneeIDs     *[]uuid.UUID         `json:"assignee_ids"`
-	LabelIDs        *[]uuid.UUID         `json:"label_ids"`
-	Description     Opt[json.RawMessage] `json:"description"`
-	ExpectedVersion *int64               `json:"expected_version"`
-	RequesterName   Opt[string]          `json:"requester_name"`
-	RequesterEmail  Opt[string]          `json:"requester_email"`
-	Bug             Opt[bugInput]        `json:"bug"`
-	StatusID        json.RawMessage      `json:"status_id"`
+	Title       *string              `json:"title"`
+	Type        *string              `json:"type"`
+	Priority    *string              `json:"priority"`
+	DueDate     Opt[string]          `json:"due_date"`
+	AssigneeIDs *[]uuid.UUID         `json:"assignee_ids"`
+	LabelIDs    *[]uuid.UUID         `json:"label_ids"`
+	Description Opt[json.RawMessage] `json:"description"`
+	// ExpectedDescriptionRev is required whenever description is present: it
+	// is the description_rev the client edited. Fase-1 bundles never send it,
+	// so they cannot overwrite a description (reload_required).
+	ExpectedDescriptionRev *int32 `json:"expected_description_rev"`
+	// ExpectedVersion is still accepted (Fase-1 bundles send it) but no
+	// longer checked: the description conflict key is description_rev.
+	ExpectedVersion *int64          `json:"expected_version"`
+	RequesterName   Opt[string]     `json:"requester_name"`
+	RequesterEmail  Opt[string]     `json:"requester_email"`
+	Bug             Opt[bugInput]   `json:"bug"`
+	StatusID        json.RawMessage `json:"status_id"`
 }
 
-// versionConflict carries the current DTO for the 409 body.
-type versionConflict struct{ item DTO }
+// MsgReloadRequired answers a description write from a client that does not
+// know description_rev (a bundle from before the update).
+const MsgReloadRequired = "Aplikasi sudah diperbarui. Muat ulang halaman untuk menyunting deskripsi."
+
+// versionConflict carries the current full DTO for the 409 body: the client's
+// conflict flow compares the descriptions.
+type versionConflict struct{ item FullDTO }
 
 func (versionConflict) Error() string { return "items: version conflict" }
 
@@ -242,12 +254,14 @@ func strOr(p *string) string {
 // unchanged (no version bump, no event) when nothing differs.
 func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur dbq.WorkItem, req patchReq, cmid string) (DTO, error) {
 	q := dbq.New(tx)
+	// The description write gate runs before any other work: nothing is
+	// written and no event is emitted when it refuses.
 	if req.Description.Set {
-		if req.ExpectedVersion == nil {
-			return DTO{}, unprocessable("expected_version_required", "expected_version wajib saat mengubah deskripsi")
+		if req.ExpectedDescriptionRev == nil {
+			return DTO{}, &httpx.Error{Status: http.StatusConflict, Code: "reload_required", Message: MsgReloadRequired}
 		}
-		if *req.ExpectedVersion != cur.Version {
-			current, err := Load(ctx, q, cur.ID)
+		if *req.ExpectedDescriptionRev != cur.DescriptionRev {
+			current, err := LoadFull(ctx, q, cur.ID)
 			if err != nil {
 				return DTO{}, err
 			}

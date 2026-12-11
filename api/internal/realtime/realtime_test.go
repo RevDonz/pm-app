@@ -416,6 +416,22 @@ func TestSubscribeReceivesLiveEventsInOrder(t *testing.T) {
 	c.expectNothing()
 }
 
+func TestSubscribedFrameCarriesProtocol(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, admin := e.user("admin")
+	p := e.project(admin, false)
+	c := e.dial(admin)
+	c.subscribe(p, nil)
+	m := c.next("subscribed")
+	var f struct {
+		Protocol *int `json:"protocol"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(m.Raw), &f))
+	require.NotNil(t, f.Protocol, m.Raw)
+	assert.Equal(t, 2, *f.Protocol)
+}
+
 func TestSubscribeSinceReplaysBacklogThenLive(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

@@ -11,6 +11,7 @@ import (
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
+	"pmapp/internal/events"
 	"pmapp/internal/httpx"
 )
 
@@ -27,6 +28,7 @@ type Snapshot struct {
 	Members  []Member `json:"members"`
 	Items    []any    `json:"items"`
 	Seq      int64    `json:"seq"`
+	Protocol int      `json:"protocol"` // events.ProtocolVersion
 }
 
 // LoadSnapshot reads the whole snapshot in one REPEATABLE READ transaction, so
@@ -64,7 +66,7 @@ func LoadSnapshot(ctx context.Context, pool *pgxpool.Pool, user auth.User, proje
 				return err
 			}
 		}
-		s := &Snapshot{Project: toProject(p), Members: members, Items: items, Seq: seq,
+		s := &Snapshot{Project: toProject(p), Members: members, Items: items, Seq: seq, Protocol: events.ProtocolVersion,
 			Statuses: make([]Status, len(sts)), Labels: make([]Label, len(lbs))}
 		for i, st := range sts {
 			s.Statuses[i] = Status{ID: st.ID, Name: st.Name, Category: st.Category, Position: st.Position, Color: st.Color}
