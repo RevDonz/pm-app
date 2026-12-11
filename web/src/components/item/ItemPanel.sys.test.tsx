@@ -4,6 +4,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { SocketStatus } from "@/lib/sync/socket";
 import type { useProject } from "@/lib/sync/useProject";
 import { SYS_TEXT } from "@/lib/sysbar";
+import { UserProvider } from "@/lib/user-context";
+import type { User } from "@/lib/types";
 import { ItemPanel, SysFailingRow } from "./ItemPanel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -44,7 +46,14 @@ afterEach(() => {
 test("ItemPanel repeats the system notice in a hidden live region inside the sheet", () => {
   // No such item: the sheet shows "Task tidak ditemukan", the announcer is there regardless.
   const project = { items: new Map() } as unknown as ReturnType<typeof useProject>;
-  act(() => root.render(<ItemPanel itemKey="BIL-404" project={project} onClose={() => {}} onOpenKey={() => {}} />));
+  const me = { id: "u-me", email: "m@x.test", name: "Me", handle: "me", role: "member", avatar_color: "#000", theme: "system", email_notifications: true } as User;
+  act(() =>
+    root.render(
+      <UserProvider value={me}>
+        <ItemPanel itemKey="BIL-404" project={project} onClose={() => {}} onOpenKey={() => {}} />
+      </UserProvider>,
+    ),
+  );
   const dialog = document.querySelector('[role="dialog"]')!;
   const region = [...dialog.querySelectorAll('[role="status"].sr-only')][0] as HTMLElement;
   expect(region).toBeDefined();

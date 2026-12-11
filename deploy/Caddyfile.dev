@@ -1,15 +1,21 @@
+# Dev/e2e reverse proxy. Runs with network_mode: host (see compose.dev.yml), so
+# it reaches the api (:8781) and Next (:8782) on 127.0.0.1. Loopback only: the
+# dev/e2e admin password is public. Changes need a container restart (admin off).
 {
 	auto_https off
+	admin off
 }
 
-:80 {
+http://127.0.0.1:8780, http://localhost:8780 {
+	bind 127.0.0.1
+
 	handle /api/* {
-		reverse_proxy host.docker.internal:8781
+		reverse_proxy 127.0.0.1:8781
 	}
 	handle /ws {
-		reverse_proxy host.docker.internal:8781
+		reverse_proxy 127.0.0.1:8781
 	}
 	handle {
-		reverse_proxy host.docker.internal:8782
+		reverse_proxy 127.0.0.1:8782
 	}
 }

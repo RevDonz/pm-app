@@ -735,6 +735,7 @@ function loadSnapshot(e: Entry, projectId: string) {
   deps.fetchSnapshot(projectId).then(
     (s) => {
       if (token !== e.loadToken || entries.get(projectId) !== e) return;
+      setServerProtocol(s.protocol); // absent on an api older than protocol 2
       e.sync.setSnapshot(s);
       e.retryAttempt = 0;
       e.fetchFailures = 0;

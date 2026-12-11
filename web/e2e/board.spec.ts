@@ -1,5 +1,5 @@
 import { expect, test as base, type Page } from "@playwright/test";
-import { ADMIN_STATE_FILE, cardIn, column, createItem, dragCard, moveViaApi, dragWithAutoscroll, expectNoPageOverflow, snapshot, statusNamed, WIDE } from "./helpers";
+import { ADMIN_STATE_FILE, cardIn, column, createItem, dragCard, moveViaApi, dragWithAutoscroll, expectNoPageOverflow, live, snapshot, statusNamed, sysbar, WIDE } from "./helpers";
 
 const ORIGIN = "http://localhost:8780";
 
@@ -374,7 +374,9 @@ test("a failed first load offers a retry card", async ({ page }) => {
   await expect(page.getByRole("combobox", { name: "Tambah task di To Do" })).toBeVisible({ timeout: 10_000 });
 });
 
-test("1440px: Backlog to Menunggu Konfirmasi are fully visible with cards in all five, and cards stay readable", async ({ page }) => {
+// 6815512 (owner's call): every desktop column is w-72 and the board scrolls sideways inside its row,
+// so at 1440 only the first columns fit; the page itself never scrolls.
+test("1440px: the board fills the viewport, scrolls sideways and per column, the system bar moves nothing, cards stay readable", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const { key, id: pid } = await newProjectWithId(page);
   const snap = await snapshot(page.request, pid);
@@ -388,19 +390,23 @@ test("1440px: Backlog to Menunggu Konfirmasi are fully visible with cards in all
     return res.json();
   };
   await post(long, "Backlog", { type: "bug", priority: "urgent" });
-  await post("Satu", "To Do");
+  for (let i = 1; i <= 20; i++) await post(`Satu ${String(i).padStart(2, "0")}`, "To Do"); // more than a column holds
   await post("Dua", "In Progress");
   await post("Tiga", "In Review");
   const waiting = await post("Empat", "To Do", { requester_email: "pemohon@e2e.test" });
   await moveViaApi(page.request, waiting.id, statusNamed(snap, "Menunggu Konfirmasi").id);
   await page.goto(`/p/${key}`);
-  await expect(cardIn(page, "Menunggu Konfirmasi", "Empat")).toBeVisible();
+  await expect(cardIn(page, "To Do", "Satu 20")).toBeAttached();
+  await live(page);
 
-  const row = page.locator('[data-testid^="column:"]').first().locator("..");
-  const area = (await row.boundingBox())!;
-  const col = (await column(page, "Menunggu Konfirmasi").boundingBox())!;
-  expect(col.x).toBeGreaterThanOrEqual(area.x);
-  expect(col.x + col.width, "Menunggu Konfirmasi ends inside the board area").toBeLessThanOrEqual(area.x + area.width);
+  const pageSize = () => page.evaluate(() => ({ h: document.documentElement.scrollHeight, ih: innerHeight, sx: scrollX, sy: scrollY }));
+  const noWindowScroll = async (when: string) => {
+    const m = await pageSize();
+    expect(m.h, `no window scrollbar ${when}`).toBeLessThanOrEqual(m.ih + 1);
+    expect([m.sx, m.sy], `the window did not scroll ${when}`).toEqual([0, 0]);
+    await expectNoPageOverflow(page);
+  };
+  await noWindowScroll("on load");
 
   // Readable: the long title wraps, chips stay inside the card, the urgent chip has text and no emoji.
   const card = cardIn(page, "Backlog", /Judul yang sangat panjang/);
@@ -408,7 +414,43 @@ test("1440px: Backlog to Menunggu Konfirmasi are fully visible with cards in all
   await expect(card).not.toContainText("🔥");
   const overflow = await card.evaluate((el) => [el, ...el.querySelectorAll("*")].filter((n) => n.scrollWidth > (el as HTMLElement).clientWidth + 1).length);
   expect(overflow).toBe(0);
-  await expectNoPageOverflow(page);
+
+  // A column scrolls its own cards; the window stays put.
+  const scroller = column(page, "To Do").locator("[data-card-scroller]");
+  expect(await scroller.evaluate((el) => el.scrollHeight > el.clientHeight), "To Do overflows its column").toBe(true);
+  const sb = (await scroller.boundingBox())!;
+  await page.mouse.move(sb.x + sb.width / 2, sb.y + sb.height / 2);
+  await page.mouse.wheel(0, 5000);
+  await expect(cardIn(page, "To Do", "Satu 20")).toBeInViewport();
+  await noWindowScroll("after scrolling a column");
+
+  // The row scrolls sideways inside its container to the last column.
+  const row = page.locator('[data-testid^="column:"]').first().locator("..");
+  const area = (await row.boundingBox())!;
+  expect(await row.evaluate((el) => el.scrollWidth > el.clientWidth), "the row is wider than the board area").toBe(true);
+  const last = page.locator('[data-testid^="column:"]').last();
+  await row.evaluate((el) => el.scrollTo({ left: el.scrollWidth }));
+  await expect.poll(async () => { const b = (await last.boundingBox())!; return b.x + b.width <= area.x + area.width + 1 && b.x >= area.x; }, { message: "the last column is fully inside the board area" }).toBe(true);
+  const waitingCol = column(page, "Menunggu Konfirmasi");
+  await waitingCol.scrollIntoViewIfNeeded();
+  const col = (await waitingCol.boundingBox())!;
+  expect(col.x).toBeGreaterThanOrEqual(area.x - 1);
+  expect(col.x + col.width, "Menunggu Konfirmasi can be brought fully into the board area").toBeLessThanOrEqual(area.x + area.width + 1);
+  await expect(cardIn(page, "Menunggu Konfirmasi", "Empat")).toBeInViewport();
+  await noWindowScroll("after scrolling the row");
+
+  // The desktop system bar (offline shows at once) sits in main's top padding: nothing on the board moves.
+  const boxes = async () => ({ row: await row.boundingBox(), col: await waitingCol.boundingBox(), heading: await page.getByRole("heading", { level: 1 }).boundingBox() });
+  const before = await boxes();
+  await page.context().setOffline(true);
+  await expect(sysbar(page)).toBeVisible({ timeout: 1000 });
+  const bar = (await sysbar(page).boundingBox())!;
+  expect(bar.y + bar.height).toBeLessThanOrEqual(before.heading!.y);
+  expect(await boxes()).toEqual(before);
+  await noWindowScroll("with the system bar shown");
+  await page.context().setOffline(false);
+  await expect(sysbar(page)).toBeHidden({ timeout: 2000 });
+  await live(page);
 });
 
 test.describe("phone extras", () => {

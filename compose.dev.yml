@@ -25,13 +25,16 @@ services:
 
   caddy:
     image: caddy:2-alpine
-    ports:
-      # Loopback only: the dev/e2e admin password is public in the Makefile.
-      - "127.0.0.1:8780:80"
+    # Host networking: on Linux hosts with a firewall, container -> host-port
+    # traffic (host.docker.internal) is dropped, so Caddy runs in the host
+    # network namespace and proxies to 127.0.0.1:8781 (api) / :8782 (web).
+    # It listens on 127.0.0.1:8780 ONLY (see deploy/Caddyfile.dev): the dev/e2e
+    # admin password is public, so never bind it to a non-loopback address.
+    # Docker Desktop (macOS/Windows) supports host networking only in recent
+    # versions with "Enable host networking" turned on in Settings.
+    network_mode: host
     volumes:
       - ./deploy/Caddyfile.dev:/etc/caddy/Caddyfile:ro
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
 
 volumes:
   pgdata:

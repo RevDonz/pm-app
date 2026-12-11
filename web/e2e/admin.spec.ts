@@ -5,6 +5,7 @@ import {
   createItem,
   createMember,
   createProject,
+  live,
   MAILPIT,
   ORIGIN,
   snapshot,
@@ -42,8 +43,6 @@ test.beforeAll(async ({ browser }) => {
   adminState = JSON.parse(readFileSync(ADMIN_STATE_FILE, "utf8"));
   member = await createMember(browser, adminState, "Budi");
 });
-
-const live = (p: Page) => expect(p.getByText("Menyambung ulang…", { exact: true })).toHaveCount(0);
 
 /** The invite token from the mail sent to `to`, read from Mailpit (filtered by recipient). */
 async function inviteToken(to: string): Promise<string> {
@@ -124,7 +123,7 @@ test("deactivated member socket is kicked to login", async ({ a, browser, projec
   await expect(b.getByRole("heading", { name: new RegExp(project.name) })).toBeVisible();
   // Positive readiness: the socket is open and the board subscription was confirmed.
   await expect.poll(() => frames.some((f) => f.includes('"type":"subscribed"')), { message: "B socket subscribed" }).toBe(true);
-  await expect(b.getByText("Menyambung ulang…", { exact: true })).toHaveCount(0);
+  await live(b);
   await expect(b).toHaveURL(new RegExp(`/p/${project.key}$`));
 
   await a.goto("/admin/members");

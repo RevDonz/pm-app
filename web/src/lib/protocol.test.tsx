@@ -19,6 +19,15 @@ describe("protocol", () => {
     expect(PROTOCOL_VERSION).toBe(2);
   });
 
+  test("protocol: server 3 marks the app outdated; 2, 1 and undefined do not", () => {
+    for (const v of [2, 1, undefined]) {
+      setServerProtocol(v);
+      expect(isAppOutdated()).toBe(false);
+    }
+    setServerProtocol(3);
+    expect(isAppOutdated()).toBe(true);
+  });
+
   test("absent, lower or equal server protocol is not outdated", () => {
     setServerProtocol(undefined);
     expect(isAppOutdated()).toBe(false);
