@@ -1,0 +1,1031 @@
+[
+  {
+    "name": "v1: empty spec matches a board item",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: empty filters object matches",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: type bug matches a bug",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "bug", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": {"severity": null, "app_version": null, "environment": null, "steps": null}, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": ["bug"], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: type OR inside the field",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "bug", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": {"severity": null, "app_version": null, "environment": null, "steps": null}, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": ["feature", "bug"], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: type task does not match a bug",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "bug", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": {"severity": null, "app_version": null, "environment": null, "steps": null}, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": ["task"], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "v1: priority high or urgent matches high",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "high", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": ["high", "urgent"], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: priority low does not match high",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "high", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": ["low"], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "v1: label any-of",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": ["0190a000-0000-7000-8000-0000000000a1"], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": ["0190a000-0000-7000-8000-0000000000b1", "0190a000-0000-7000-8000-0000000000a1"], "type": [], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: label not on the item",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": ["0190a000-0000-7000-8000-0000000000a1"], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": ["0190a000-0000-7000-8000-0000000000b1"], "type": [], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "v1: deleted label id matches nothing",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": ["0190a000-0000-7000-8000-0000000000a1"], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": ["0190a000-0000-7000-8000-0000000000d1"], "type": [], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "v1: label filter on an item without labels",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": ["0190a000-0000-7000-8000-0000000000a1"], "type": [], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "v1: assignee me among several",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": ["0190a000-0000-7000-8000-00000000000b", "0190a000-0000-7000-8000-00000000000a"], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": ["me"], "label_ids": [], "type": [], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: assignee me on someone else's item",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": ["0190a000-0000-7000-8000-00000000000b"], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": ["me"], "label_ids": [], "type": [], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "v1: assignee me on an unassigned item",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": ["me"], "label_ids": [], "type": [], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "v1: assignee none on an unassigned item",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": ["none"], "label_ids": [], "type": [], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: assignee none on an assigned item",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": ["0190a000-0000-7000-8000-00000000000b"], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": ["none"], "label_ids": [], "type": [], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "v1: assignee me or a member id",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": ["0190a000-0000-7000-8000-00000000000b"], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": ["me", "0190a000-0000-7000-8000-00000000000b"], "label_ids": [], "type": [], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: assignee me or none on an unassigned item",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": ["me", "none"], "label_ids": [], "type": [], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: assignee by the user's own id",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": ["0190a000-0000-7000-8000-00000000000a"], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": ["0190a000-0000-7000-8000-00000000000a"], "label_ids": [], "type": [], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: me is the ctx user, not the item creator",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": ["0190a000-0000-7000-8000-00000000000a"], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": ["me"], "label_ids": [], "type": [], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000b", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "v1: deleted assignee id matches nothing",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": ["0190a000-0000-7000-8000-00000000000b"], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": ["0190a000-0000-7000-8000-00000000000c"], "label_ids": [], "type": [], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "v1: q 142 finds BIL-142",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "142"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: q lower-case key",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "bil-142"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: q trimmed partial key",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": " Bil-14 "}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: q upper-case title word",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "LOGIN"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: q inner title text with spaces",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "  baiki LOG  "}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: q key and title are matched separately",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "142 perbaiki"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "v1: q other number",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "143"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "v1: q not in title",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "logout"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "v1: q blank does not filter",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "   "}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: q 142 also finds BIL-1420",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 1420, "key": "BIL-1420", "type": "task", "title": "Laporan bulanan", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "142"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: q 142 also finds a title containing 142",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 7, "key": "BIL-7", "type": "task", "title": "Tiket 142 dari klien", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "142"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: q trims no-break spaces like JS trim",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "\u00a0login\u00a0"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: q trims a BOM like JS trim",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "\ufefflogin"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: q folds non-ASCII case",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Ekspor \u00fcber data", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "\u00dcBER"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: AND across fields fails on one",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "bug", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "high", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": {"severity": null, "app_version": null, "environment": null, "steps": null}, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": ["bug"], "priority": ["urgent"], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "v1: AND across every v1 field",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "bug", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "high", "sort_key": "a0", "due_date": null, "assignee_ids": ["0190a000-0000-7000-8000-00000000000a"], "label_ids": ["0190a000-0000-7000-8000-0000000000a1"], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": {"severity": null, "app_version": null, "environment": null, "steps": null}, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": ["me"], "label_ids": ["0190a000-0000-7000-8000-0000000000a1"], "type": ["bug"], "priority": ["high", "urgent"], "q": "login"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "v1: unknown type value matches nothing",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": ["epic"], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "status: id in the list",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "status_ids": ["0190a000-0000-7000-8000-000000000102"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "status: other id",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "status_ids": ["0190a000-0000-7000-8000-000000000101"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "status: deleted status id matches nothing",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "status_ids": ["0190a000-0000-7000-8000-0000000001ff"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "category: started",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "categories": ["started"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "category: done or cancelled matches cancelled",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000106", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "categories": ["done", "cancelled"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "category: other category",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "categories": ["backlog"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "category: status missing from ctx has no category",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-0000000001ff", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "categories": ["started"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "category: an empty category value never matches a status missing from ctx",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-0000000001ff", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "categories": [""]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "category: unknown category value matches nothing",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "categories": ["finished"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "cycle: current matches the running cycle",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "cycle_id": "0190a000-0000-7000-8000-000000000201"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "cycle_ids": ["current"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "cycle: current never matches without a running cycle",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "cycle_id": "0190a000-0000-7000-8000-000000000201"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "cycle_ids": ["current"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": null, "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "cycle: current with no running cycle and an item without cycle",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "cycle_ids": ["current"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": null, "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "cycle: current is another cycle",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "cycle_id": "0190a000-0000-7000-8000-000000000201"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "cycle_ids": ["current"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000202", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "cycle: none matches an item without cycle",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "cycle_ids": ["none"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "cycle: none does not match an item in a cycle",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "cycle_id": "0190a000-0000-7000-8000-000000000201"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "cycle_ids": ["none"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "cycle: by id",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "cycle_id": "0190a000-0000-7000-8000-000000000202"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "cycle_ids": ["0190a000-0000-7000-8000-000000000202"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "cycle: current or none without a running cycle",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "cycle_ids": ["current", "none"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": null, "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "cycle: id filter on an item without cycle",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "cycle_ids": ["0190a000-0000-7000-8000-000000000202"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "cycle: deleted cycle id matches nothing",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "cycle_id": "0190a000-0000-7000-8000-000000000201"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "cycle_ids": ["0190a000-0000-7000-8000-0000000002ff"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "module: any of the item's modules",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "module_ids": ["0190a000-0000-7000-8000-000000000301", "0190a000-0000-7000-8000-000000000302"]},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "module_ids": ["0190a000-0000-7000-8000-000000000302"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "module: not one of the item's modules",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "module_ids": ["0190a000-0000-7000-8000-000000000301"]},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "module_ids": ["0190a000-0000-7000-8000-000000000302"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "module: none matches an item without modules (key absent)",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "module_ids": ["none"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "module: none does not match an item with a module",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "module_ids": ["0190a000-0000-7000-8000-000000000301"]},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "module_ids": ["none"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "module: id or none on an item without modules",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "module_ids": ["0190a000-0000-7000-8000-000000000301", "none"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "module: id or none on an item in that module",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "module_ids": ["0190a000-0000-7000-8000-000000000301"]},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "module_ids": ["0190a000-0000-7000-8000-000000000301", "none"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "module: id filter on an item without modules",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "module_ids": ["0190a000-0000-7000-8000-000000000301"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "module: deleted module id matches nothing",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "module_ids": ["0190a000-0000-7000-8000-000000000301"]},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "module_ids": ["0190a000-0000-7000-8000-0000000003ff"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "due: overdue when before today and open",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-15", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "overdue"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "due: due today is not overdue",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-16", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "overdue"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "due: done is never overdue",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000105", "priority": "none", "sort_key": "a0", "due_date": "2026-12-15", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "overdue"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "due: cancelled is never overdue",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000106", "priority": "none", "sort_key": "a0", "due_date": "2026-12-15", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "overdue"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "due: awaiting confirmation can be overdue",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000104", "priority": "none", "sort_key": "a0", "due_date": "2026-12-01", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "overdue"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "due: backlog can be overdue",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000100", "priority": "none", "sort_key": "a0", "due_date": "2026-11-30", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "overdue"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "due: status missing from ctx counts as not closed for overdue",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-0000000001ff", "priority": "none", "sort_key": "a0", "due_date": "2026-12-15", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "overdue"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "due: no due date is not overdue",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "overdue"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "due: today",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-16", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "today"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "due: tomorrow is not today",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-17", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "today"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "due: this_week includes Monday",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-14", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "this_week"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "due: this_week includes Sunday",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-20", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "this_week"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "due: this_week excludes next Monday",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-21", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "this_week"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "due: this_week excludes last Sunday",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-13", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "this_week"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "due: this_week without a due date",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "this_week"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "due: none matches no due date",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "none"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "due: none does not match a due date",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-16", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "none"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "due: range includes from",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-01", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"from": "2026-12-01", "to": "2026-12-31"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "due: range includes to",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-31", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"from": "2026-12-01", "to": "2026-12-31"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "due: range excludes the day after",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2027-01-01", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"from": "2026-12-01", "to": "2026-12-31"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "due: range from only",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2027-03-01", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"from": "2026-12-01"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "due: range from only excludes earlier",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-11-30", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"from": "2026-12-01"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "due: range to only",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-01-01", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"to": "2026-12-31"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "due: range to only excludes later",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2027-01-01", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"to": "2026-12-31"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "due: range never matches an item without due date",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"from": "2026-12-01", "to": "2026-12-31"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "due: range with both sides empty does not filter",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"from": "", "to": ""}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "due: empty object does not filter",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "due: single-day range",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-16", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"from": "2026-12-16", "to": "2026-12-16"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "wib: Sunday due today on Sunday",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-20", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "today"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-20", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "wib: Sunday due is not today on Monday",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-20", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "today"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-21", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "wib: Sunday due not overdue on Sunday",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-20", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "overdue"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-20", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "wib: Sunday due overdue on Monday",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-20", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "overdue"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-21", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "wib: Sunday due is this week on Sunday",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-20", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "this_week"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-20", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "wib: Sunday due is last week on Monday",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-20", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "this_week"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-21", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "wib: Monday 14 is this week on Sunday 20",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-14", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "this_week"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-20", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "wib: Monday 21 is next week on Sunday 20",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-21", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "this_week"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-20", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "wib: Monday 21 is this week on Monday 21",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-21", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "this_week"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-21", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "wib: Sunday 27 is this week on Monday 21",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-27", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "this_week"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-21", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "wib: start Sunday is today on Sunday",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "start_date": "2026-12-20"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "start": {"preset": "today"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-20", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "wib: start Sunday is not this week on Monday",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "start_date": "2026-12-20"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "start": {"preset": "this_week"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-21", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "start: today",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "start_date": "2026-12-16"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "start": {"preset": "today"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "start: no start date is not today (key absent)",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "start": {"preset": "today"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "start: this_week",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "start_date": "2026-12-18"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "start": {"preset": "this_week"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "start: none matches no start date",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "start": {"preset": "none"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "start: none does not match a start date",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "start_date": "2026-12-01"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "start": {"preset": "none"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "start: range",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "start_date": "2026-12-10"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "start": {"from": "2026-12-01", "to": "2026-12-15"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "start: range never matches no start date",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "start": {"from": "2026-12-01", "to": "2026-12-15"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "start: due filter reads due_date, not start_date",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "start_date": "2026-12-16"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "today"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "requester: with matches an email",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": {"name": "Bu Sari", "email": "sari@klien.test", "confirmation": null, "last_email": null}, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "requester": "with"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "requester: with needs an email, not a name",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": {"name": "Bu Sari", "email": "", "confirmation": null, "last_email": null}, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "requester": "with"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "requester: with on no requester",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "requester": "with"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "requester: without on no requester",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "requester": "without"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "requester: without on a name-only requester",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": {"name": "Bu Sari", "email": "", "confirmation": null, "last_email": null}, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "requester": "without"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "requester: without on an email",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": {"name": "Bu Sari", "email": "sari@klien.test", "confirmation": null, "last_email": null}, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "requester": "without"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "board: archived item is not on the board",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000105", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "archived_at": "2026-12-10T03:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "board: archived item with matching fields",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "bug", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": {"severity": null, "app_version": null, "environment": null, "steps": null}, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "archived_at": "2026-12-10T03:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": ["bug"], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "board: pending request is not on the board",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "intake_state": "pending"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "board: declined request is not on the board",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "intake_state": "declined"},
+    "spec": {"v": 1, "filters": {}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "board: accepted request is on the board",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "intake_state": "accepted"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": ""}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "intake: pending tab",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "intake_state": "pending"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "intake_states": ["pending"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "intake: snoozed among states",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "intake_state": "snoozed", "intake_snoozed_until": "2026-12-23"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "intake_states": ["pending", "snoozed"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "intake: declined is not in the pending tab",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "intake_state": "declined"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "intake_states": ["pending"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "intake: board item is not in the pending tab",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "intake_states": ["pending"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "intake: v1 fields still apply in a tab",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "bug", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": {"name": "Bu Sari", "email": "sari@klien.test", "confirmation": null, "last_email": null}, "bug": {"severity": null, "app_version": null, "environment": null, "steps": null}, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "intake_state": "declined"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": ["bug"], "priority": [], "q": "login", "intake_states": ["declined"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "intake: v1 fields can exclude in a tab",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "intake_state": "pending"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": ["bug"], "priority": [], "q": "", "intake_states": ["pending"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "lenient: unknown filter field is ignored",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "bug", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": {"severity": null, "app_version": null, "environment": null, "steps": null}, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": ["bug"], "priority": [], "q": "", "colour": ["red"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "lenient: unknown top-level fields are ignored",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": ""}, "sort": {"key": "due", "dir": "asc"}, "layout": "list"},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "lenient: unknown due preset does not filter",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "yesterday"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "lenient: overdue is not a start preset and does not filter",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "start": {"preset": "overdue"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "lenient: unknown key inside a date filter is ignored",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-16", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "today", "when": "now"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "lenient: unknown requester value does not filter",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "requester": "maybe"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "lenient: malformed range side is open",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": "2026-12-15", "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"from": "2026-13-01", "to": "2026-12-31"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "lenient: malformed range on both sides does not filter",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"from": "kemarin", "to": "besok"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "lenient: preset wins over a range",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "", "due": {"preset": "none", "from": "2026-12-01"}}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "lenient: v1 keys may be absent",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "cycle_id": "0190a000-0000-7000-8000-000000000201"},
+    "spec": {"v": 1, "filters": {"cycle_ids": ["current"]}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "lenient: null fields do not filter",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1, "filters": {"type": null, "due": null, "q": null, "module_ids": null}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "lenient: filters may be absent",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"},
+    "spec": {"v": 1},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "all: every field set and every field matches",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "feature", "title": "Perbaiki login", "has_description": true, "description_rev": 3, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "urgent", "sort_key": "a0", "due_date": "2026-12-18", "assignee_ids": ["0190a000-0000-7000-8000-00000000000a", "0190a000-0000-7000-8000-00000000000b"], "label_ids": ["0190a000-0000-7000-8000-0000000000a1", "0190a000-0000-7000-8000-0000000000b1"], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": {"name": "Bu Sari", "email": "sari@klien.test", "confirmation": null, "last_email": null}, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "start_date": "2026-12-14", "estimate_points": 5, "parent_id": "0190a000-0000-7000-8000-000000000902", "module_ids": ["0190a000-0000-7000-8000-000000000301"], "attachment_count": 2, "cycle_id": "0190a000-0000-7000-8000-000000000201"},
+    "spec": {"v": 1, "filters": {"assignee_ids": ["me"], "label_ids": ["0190a000-0000-7000-8000-0000000000b1"], "type": ["feature"], "priority": ["urgent"], "q": "LOGIN", "status_ids": ["0190a000-0000-7000-8000-000000000102", "0190a000-0000-7000-8000-000000000103"], "categories": ["started"], "cycle_ids": ["current"], "module_ids": ["0190a000-0000-7000-8000-000000000301"], "due": {"preset": "this_week"}, "start": {"from": "2026-12-01", "to": "2026-12-14"}, "requester": "with"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  },
+  {
+    "name": "all: every field set, start one day late",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "feature", "title": "Perbaiki login", "has_description": true, "description_rev": 3, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "urgent", "sort_key": "a0", "due_date": "2026-12-18", "assignee_ids": ["0190a000-0000-7000-8000-00000000000a", "0190a000-0000-7000-8000-00000000000b"], "label_ids": ["0190a000-0000-7000-8000-0000000000a1", "0190a000-0000-7000-8000-0000000000b1"], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": {"name": "Bu Sari", "email": "sari@klien.test", "confirmation": null, "last_email": null}, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "start_date": "2026-12-15", "estimate_points": 5, "parent_id": "0190a000-0000-7000-8000-000000000902", "module_ids": ["0190a000-0000-7000-8000-000000000301"], "attachment_count": 2, "cycle_id": "0190a000-0000-7000-8000-000000000201"},
+    "spec": {"v": 1, "filters": {"assignee_ids": ["me"], "label_ids": ["0190a000-0000-7000-8000-0000000000b1"], "type": ["feature"], "priority": ["urgent"], "q": "LOGIN", "status_ids": ["0190a000-0000-7000-8000-000000000102", "0190a000-0000-7000-8000-000000000103"], "categories": ["started"], "cycle_ids": ["current"], "module_ids": ["0190a000-0000-7000-8000-000000000301"], "due": {"preset": "this_week"}, "start": {"from": "2026-12-01", "to": "2026-12-14"}, "requester": "with"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "all: every field set, no running cycle",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "feature", "title": "Perbaiki login", "has_description": true, "description_rev": 3, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "urgent", "sort_key": "a0", "due_date": "2026-12-18", "assignee_ids": ["0190a000-0000-7000-8000-00000000000a", "0190a000-0000-7000-8000-00000000000b"], "label_ids": ["0190a000-0000-7000-8000-0000000000a1", "0190a000-0000-7000-8000-0000000000b1"], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": {"name": "Bu Sari", "email": "sari@klien.test", "confirmation": null, "last_email": null}, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "start_date": "2026-12-14", "estimate_points": 5, "parent_id": "0190a000-0000-7000-8000-000000000902", "module_ids": ["0190a000-0000-7000-8000-000000000301"], "attachment_count": 2, "cycle_id": "0190a000-0000-7000-8000-000000000201"},
+    "spec": {"v": 1, "filters": {"assignee_ids": ["me"], "label_ids": ["0190a000-0000-7000-8000-0000000000b1"], "type": ["feature"], "priority": ["urgent"], "q": "LOGIN", "status_ids": ["0190a000-0000-7000-8000-000000000102", "0190a000-0000-7000-8000-000000000103"], "categories": ["started"], "cycle_ids": ["current"], "module_ids": ["0190a000-0000-7000-8000-000000000301"], "due": {"preset": "this_week"}, "start": {"from": "2026-12-01", "to": "2026-12-14"}, "requester": "with"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": null, "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "all: every field set, another user",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "feature", "title": "Perbaiki login", "has_description": true, "description_rev": 3, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "urgent", "sort_key": "a0", "due_date": "2026-12-18", "assignee_ids": ["0190a000-0000-7000-8000-00000000000b"], "label_ids": ["0190a000-0000-7000-8000-0000000000a1", "0190a000-0000-7000-8000-0000000000b1"], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": {"name": "Bu Sari", "email": "sari@klien.test", "confirmation": null, "last_email": null}, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "start_date": "2026-12-14", "estimate_points": 5, "parent_id": "0190a000-0000-7000-8000-000000000902", "module_ids": ["0190a000-0000-7000-8000-000000000301"], "attachment_count": 2, "cycle_id": "0190a000-0000-7000-8000-000000000201"},
+    "spec": {"v": 1, "filters": {"assignee_ids": ["me"], "label_ids": ["0190a000-0000-7000-8000-0000000000b1"], "type": ["feature"], "priority": ["urgent"], "q": "LOGIN", "status_ids": ["0190a000-0000-7000-8000-000000000102", "0190a000-0000-7000-8000-000000000103"], "categories": ["started"], "cycle_ids": ["current"], "module_ids": ["0190a000-0000-7000-8000-000000000301"], "due": {"preset": "this_week"}, "start": {"from": "2026-12-01", "to": "2026-12-14"}, "requester": "with"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": false
+  },
+  {
+    "name": "all: estimate 0 is sent and does not matter",
+    "item": {"id": "0190a000-0000-7000-8000-000000000901", "project_id": "0190a000-0000-7000-8000-000000000900", "number": 142, "key": "BIL-142", "type": "task", "title": "Perbaiki login", "has_description": false, "description_rev": 0, "status_id": "0190a000-0000-7000-8000-000000000102", "priority": "none", "sort_key": "a0", "due_date": null, "assignee_ids": [], "label_ids": [], "created_by": "0190a000-0000-7000-8000-00000000000a", "requester": null, "bug": null, "version": 1, "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z", "estimate_points": 0},
+    "spec": {"v": 1, "filters": {"assignee_ids": [], "label_ids": [], "type": [], "priority": [], "q": "login"}},
+    "ctx": {"me_id": "0190a000-0000-7000-8000-00000000000a", "today": "2026-12-16", "current_cycle_id": "0190a000-0000-7000-8000-000000000201", "category": {"0190a000-0000-7000-8000-000000000100": "backlog", "0190a000-0000-7000-8000-000000000101": "unstarted", "0190a000-0000-7000-8000-000000000102": "started", "0190a000-0000-7000-8000-000000000103": "review", "0190a000-0000-7000-8000-000000000104": "awaiting_confirmation", "0190a000-0000-7000-8000-000000000105": "done", "0190a000-0000-7000-8000-000000000106": "cancelled"}},
+    "want": true
+  }
+]
