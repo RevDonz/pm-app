@@ -1,0 +1,284 @@
+// Package cycles serves the cycles (sprints) of a project (spec §5.7): a
+// named date range of 1-60 WIB days that never overlaps another cycle of the
+// project. A task joins at most one cycle through work_items.cycle_id (set by
+// package items, which records every change in item_scope_history for the
+// burndown). A cycle has no status column: its state comes from the dates
+// (State).
+package cycles
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"pmapp/internal/db/dbq"
+	"pmapp/internal/events"
+	"pmapp/internal/httpx"
+	"pmapp/internal/items"
+)
+
+const (
+	maxName = 80
+	maxGoal = 500
+	maxDays = 60
+)
+
+// Cycle is a cycle as sent in the snapshot, in cycle.created/updated and in
+// the POST/PATCH answers: exactly {id, project_id, name, goal, start_date,
+// end_date, version, created_at}. Dates are WIB calendar dates (YYYY-MM-DD);
+// goal is null when empty.
+type Cycle struct {
+	ID        uuid.UUID `json:"id"`
+	ProjectID uuid.UUID `json:"project_id"`
+	Name      string    `json:"name"`
+	Goal      *string   `json:"goal"`
+	StartDate string    `json:"start_date"`
+	EndDate   string    `json:"end_date"`
+	Version   int64     `json:"version"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// ErrNotFound is returned by Update for an unknown cycle.
+var ErrNotFound = errors.New("cycles: not found")
+
+func unprocessable(code, msg string) *httpx.Error {
+	return &httpx.Error{Status: http.StatusUnprocessableEntity, Code: code, Message: msg}
+}
+
+func errName() *httpx.Error {
+	return unprocessable("invalid_cycle_name", "Nama siklus 1–80 karakter.")
+}
+
+func errGoal() *httpx.Error {
+	return unprocessable("invalid_cycle_goal", "Tujuan siklus maksimal 500 karakter.")
+}
+
+func errDate() *httpx.Error {
+	return unprocessable("invalid_cycle_date", "Tanggal harus berformat YYYY-MM-DD.")
+}
+
+func errLength() *httpx.Error { return unprocessable("invalid_cycle", "Siklus harus 1–60 hari.") }
+
+func errOverlap(name string) *httpx.Error {
+	return &httpx.Error{Status: http.StatusConflict, Code: "cycle_overlap",
+		Message: fmt.Sprintf("Tanggal siklus bertumpuk dengan %s.", name)}
+}
+
+func dateStr(d pgtype.Date) string { return d.Time.Format(time.DateOnly) }
+
+func toDTO(id, projectID uuid.UUID, name string, goal *string, start, end pgtype.Date, version int64, created pgtype.Timestamptz) Cycle {
+	return Cycle{ID: id, ProjectID: projectID, Name: name, Goal: goal,
+		StartDate: dateStr(start), EndDate: dateStr(end), Version: version, CreatedAt: created.Time}
+}
+
+// Input is the writable part of a cycle, already parsed.
+type Input struct {
+	Name      string
+	Goal      *string // nil when empty
+	StartDate pgtype.Date
+	EndDate   pgtype.Date
+}
+
+func normalizeName(s string) (string, *httpx.Error) {
+	n := strings.TrimSpace(s)
+	if c := utf8.RuneCountInString(n); c < 1 || c > maxName {
+		return "", errName()
+	}
+	return n, nil
+}
+
+// normalizeGoal trims the text; empty becomes nil.
+func normalizeGoal(s string) (*string, *httpx.Error) {
+	g := strings.TrimSpace(s)
+	if utf8.RuneCountInString(g) > maxGoal {
+		return nil, errGoal()
+	}
+	if g == "" {
+		return nil, nil
+	}
+	return &g, nil
+}
+
+// parseDate reads a WIB calendar date; the value is stored as the date
+// column, so it is kept at UTC midnight like every other date column.
+func parseDate(s *string) (pgtype.Date, *httpx.Error) {
+	if s == nil {
+		return pgtype.Date{}, errDate()
+	}
+	t, err := time.Parse(time.DateOnly, *s)
+	if err != nil {
+		return pgtype.Date{}, errDate()
+	}
+	return pgtype.Date{Time: t, Valid: true}, nil
+}
+
+// checkLength requires 1-60 days, both ends included (end >= start).
+func checkLength(start, end pgtype.Date) *httpx.Error {
+	if end.Time.Before(start.Time) {
+		return errLength()
+	}
+	if days := int(end.Time.Sub(start.Time).Hours()/24) + 1; days > maxDays {
+		return errLength()
+	}
+	return nil
+}
+
+// checkOverlap refuses dates that intersect another cycle of the project
+// (except, the cycle being edited). The caller holds the project lock, which
+// every cycle writer takes, so two writes cannot both pass.
+func checkOverlap(ctx context.Context, q *dbq.Queries, projectID, except uuid.UUID, start, end pgtype.Date) error {
+	rows, err := q.OverlappingCycle(ctx, dbq.OverlappingCycleParams{
+		ProjectID: projectID, ExceptID: except, StartDate: start, EndDate: end})
+	if err != nil {
+		return fmt.Errorf("cycles: overlap: %w", err)
+	}
+	if len(rows) > 0 {
+		return errOverlap(rows[0].Name)
+	}
+	return nil
+}
+
+func emit(ctx context.Context, tx pgx.Tx, c Cycle, typ string, actor *uuid.UUID, cmid string) error {
+	b, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	_, err = events.Emit(ctx, tx, events.Event{
+		ProjectID: c.ProjectID, Type: typ, EntityID: c.ID, Version: c.Version,
+		ClientMutationID: cmid, ActorUserID: actor, Payload: b,
+	})
+	return err
+}
+
+// Create stores a cycle and emits cycle.created. in was parsed and its
+// length checked by the caller; the caller's tx took the project lock with
+// RequireWrite, which serialises the overlap check.
+func Create(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in Input, actor uuid.UUID, cmid string) (Cycle, error) {
+	q := dbq.New(tx)
+	if e := checkLength(in.StartDate, in.EndDate); e != nil {
+		return Cycle{}, e
+	}
+	if err := checkOverlap(ctx, q, projectID, uuid.Nil, in.StartDate, in.EndDate); err != nil {
+		return Cycle{}, err
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return Cycle{}, err
+	}
+	r, err := q.InsertCycle(ctx, dbq.InsertCycleParams{
+		ID: id, ProjectID: projectID, Name: in.Name, Goal: in.Goal,
+		StartDate: in.StartDate, EndDate: in.EndDate, CreatedBy: actor,
+	})
+	if err != nil {
+		return Cycle{}, fmt.Errorf("cycles: insert: %w", err)
+	}
+	c := toDTO(r.ID, r.ProjectID, r.Name, r.Goal, r.StartDate, r.EndDate, r.Version, r.CreatedAt)
+	return c, emit(ctx, tx, c, events.CycleCreated, &actor, cmid)
+}
+
+// Patch is a partial update; a nil (or unset) field is left alone. The goal
+// may be cleared with null; the dates may not (null is 422
+// invalid_cycle_date).
+type Patch struct {
+	Name      *string
+	Goal      items.Opt[string]
+	StartDate items.Opt[string]
+	EndDate   items.Opt[string]
+}
+
+// Update applies p under the project lock. A date sent alone is checked
+// against the stored other one. Nothing changed: the current cycle, no
+// version bump and no event. Unknown cycle: ErrNotFound.
+func Update(ctx context.Context, tx pgx.Tx, id uuid.UUID, p Patch, actor uuid.UUID, cmid string) (Cycle, error) {
+	q := dbq.New(tx)
+	cur, err := q.GetCycle(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Cycle{}, ErrNotFound
+	}
+	if err != nil {
+		return Cycle{}, err
+	}
+	next := Input{Name: cur.Name, Goal: cur.Goal, StartDate: cur.StartDate, EndDate: cur.EndDate}
+	if p.Name != nil {
+		n, e := normalizeName(*p.Name)
+		if e != nil {
+			return Cycle{}, e
+		}
+		next.Name = n
+	}
+	if p.Goal.Set {
+		next.Goal = nil
+		if p.Goal.Val != nil {
+			g, e := normalizeGoal(*p.Goal.Val)
+			if e != nil {
+				return Cycle{}, e
+			}
+			next.Goal = g
+		}
+	}
+	for _, d := range []struct {
+		in  items.Opt[string]
+		dst *pgtype.Date
+	}{{p.StartDate, &next.StartDate}, {p.EndDate, &next.EndDate}} {
+		if !d.in.Set {
+			continue
+		}
+		v, e := parseDate(d.in.Val)
+		if e != nil {
+			return Cycle{}, e
+		}
+		*d.dst = v
+	}
+	datesChanged := !next.StartDate.Time.Equal(cur.StartDate.Time) || !next.EndDate.Time.Equal(cur.EndDate.Time)
+	if datesChanged {
+		if e := checkLength(next.StartDate, next.EndDate); e != nil {
+			return Cycle{}, e
+		}
+	}
+	if next.Name == cur.Name && strPtrEq(next.Goal, cur.Goal) && !datesChanged {
+		return toDTO(cur.ID, cur.ProjectID, cur.Name, cur.Goal, cur.StartDate, cur.EndDate, cur.Version, cur.CreatedAt), nil
+	}
+	if datesChanged {
+		if err := checkOverlap(ctx, q, cur.ProjectID, id, next.StartDate, next.EndDate); err != nil {
+			return Cycle{}, err
+		}
+	}
+	r, err := q.UpdateCycle(ctx, dbq.UpdateCycleParams{
+		ID: id, Name: next.Name, Goal: next.Goal, StartDate: next.StartDate, EndDate: next.EndDate,
+	})
+	if err != nil {
+		return Cycle{}, fmt.Errorf("cycles: update: %w", err)
+	}
+	c := toDTO(r.ID, r.ProjectID, r.Name, r.Goal, r.StartDate, r.EndDate, r.Version, r.CreatedAt)
+	return c, emit(ctx, tx, c, events.CycleUpdated, &actor, cmid)
+}
+
+// LoadProjectAny returns every cycle of a project, oldest start first: the
+// snapshot's cycles array.
+func LoadProjectAny(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([]any, error) {
+	rows, err := q.ListProjectCycles(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("cycles: list: %w", err)
+	}
+	out := make([]any, len(rows))
+	for i, r := range rows {
+		out[i] = toDTO(r.ID, r.ProjectID, r.Name, r.Goal, r.StartDate, r.EndDate, r.Version, r.CreatedAt)
+	}
+	return out, nil
+}
+
+func strPtrEq(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}

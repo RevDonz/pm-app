@@ -17,7 +17,7 @@ SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
        archived_at, unarchived_at, intake_state, intake_snoozed_until,
-       start_date, estimate_points, parent_id
+       start_date, estimate_points, parent_id, cycle_id
 FROM work_items
 WHERE project_id = $1 AND deleted_at IS NULL AND intake_state = 'declined'
   AND ($2::timestamptz IS NULL
@@ -63,6 +63,7 @@ type ListDeclinedIntakeRow struct {
 	StartDate          pgtype.Date        `json:"start_date"`
 	EstimatePoints     *int16             `json:"estimate_points"`
 	ParentID           *uuid.UUID         `json:"parent_id"`
+	CycleID            *uuid.UUID         `json:"cycle_id"`
 }
 
 // One page of the "Ditolak" tab, keyset on (updated_at, id) descending. The
@@ -111,6 +112,7 @@ func (q *Queries) ListDeclinedIntake(ctx context.Context, arg ListDeclinedIntake
 			&i.StartDate,
 			&i.EstimatePoints,
 			&i.ParentID,
+			&i.CycleID,
 		); err != nil {
 			return nil, err
 		}
@@ -162,7 +164,7 @@ SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
        archived_at, unarchived_at, intake_state, intake_snoozed_until,
-       start_date, estimate_points, parent_id
+       start_date, estimate_points, parent_id, cycle_id
 FROM work_items
 WHERE project_id = $1 AND deleted_at IS NULL AND intake_state IN ('pending', 'snoozed')
 ORDER BY created_at DESC, id
@@ -198,6 +200,7 @@ type ListProjectIntakeRow struct {
 	StartDate          pgtype.Date        `json:"start_date"`
 	EstimatePoints     *int16             `json:"estimate_points"`
 	ParentID           *uuid.UUID         `json:"parent_id"`
+	CycleID            *uuid.UUID         `json:"cycle_id"`
 }
 
 // Intake (spec §5.5). Requests waiting to be screened are work_items with
@@ -246,6 +249,7 @@ func (q *Queries) ListProjectIntake(ctx context.Context, projectID uuid.UUID) ([
 			&i.StartDate,
 			&i.EstimatePoints,
 			&i.ParentID,
+			&i.CycleID,
 		); err != nil {
 			return nil, err
 		}
@@ -258,16 +262,24 @@ func (q *Queries) ListProjectIntake(ctx context.Context, projectID uuid.UUID) ([
 }
 
 const setIntakeAccepted = `-- name: SetIntakeAccepted :execrows
-UPDATE work_items SET intake_state = 'accepted', intake_snoozed_until = NULL, updated_at = now()
-WHERE id = $1 AND deleted_at IS NULL AND intake_state IN ('pending', 'snoozed')
+UPDATE work_items SET intake_state = 'accepted', intake_snoozed_until = NULL,
+    cycle_id = $1::uuid, updated_at = now()
+WHERE id = $2 AND deleted_at IS NULL AND intake_state IN ('pending', 'snoozed')
 `
+
+type SetIntakeAcceptedParams struct {
+	CycleID *uuid.UUID `json:"cycle_id"`
+	ID      uuid.UUID  `json:"id"`
+}
 
 // Accept puts the request on the board. The version is not bumped here:
 // workflow.AcceptIntake bumps it exactly once (through the status move, or
 // BumpItemVersion when the status stays). The guard makes a misuse change
-// nothing (0 rows) instead of accepting twice.
-func (q *Queries) SetIntakeAccepted(ctx context.Context, id uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, setIntakeAccepted, id)
+// nothing (0 rows) instead of accepting twice. cycle_id is the cycle chosen
+// in the accept dialog (validated by the caller) or NULL: a request is never
+// in a cycle before it is accepted.
+func (q *Queries) SetIntakeAccepted(ctx context.Context, arg SetIntakeAcceptedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setIntakeAccepted, arg.CycleID, arg.ID)
 	if err != nil {
 		return 0, err
 	}

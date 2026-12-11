@@ -15,6 +15,7 @@ import (
 	"pmapp/internal/archive"
 	"pmapp/internal/auth"
 	"pmapp/internal/comments"
+	"pmapp/internal/cycles"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
@@ -68,7 +69,8 @@ func New(deps Deps) http.Handler {
 	}
 	membersH := members.NewHandlers(deps.Pool, sessions, renderer, deps.Disconnector, deps.BaseURL, deps.TrustedProxies)
 	projectsH := projects.NewHandlers(deps.Pool, sessions, deps.Dispatcher, deps.Broadcaster).
-		WithLoaders(projects.Loaders{Items: items.LoadProjectAny, Intake: items.LoadProjectIntakeAny, Relations: relations.LoadProjectAny, Modules: modules.LoadProjectAny})
+		WithLoaders(projects.Loaders{Items: items.LoadProjectAny, Intake: items.LoadProjectIntakeAny, Relations: relations.LoadProjectAny,
+			Cycles: cycles.LoadProjectAny, Modules: modules.LoadProjectAny})
 	notifySvc := deps.Notify
 	if notifySvc == nil {
 		var pub notify.UserPublisher // stays a nil interface without a hub
@@ -131,6 +133,7 @@ func New(deps Deps) http.Handler {
 		intakeH.Mount(r)
 		statuses.NewHandlers(deps.Pool, sessions, wf, deps.Dispatcher).Mount(r)
 		relations.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
+		cycles.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		modules.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		requesterH.Mount(r) // public: no session

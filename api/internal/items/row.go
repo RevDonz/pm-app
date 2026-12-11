@@ -16,8 +16,9 @@ import (
 // need, without the description doc (HasDescription and DescriptionRev stand
 // in for it). Later tasks append their columns here AND to every lean query
 // (GetItem, ListProjectItems, LockItemLean, ListChildrenForUpdate,
-// ListProjectIntake, ListDeclinedIntake, and archive's ListArchivedItems and
-// LockArchivableInStatus), which must select exactly
+// ListProjectIntake, ListDeclinedIntake, archive's ListArchivedItems and
+// LockArchivableInStatus, and workflow's ListItemsInStatusForUpdate), which
+// must select exactly
 // these columns in this order; the converters below are struct conversions, so a
 // mismatch is a compile error.
 type Row struct {
@@ -53,6 +54,9 @@ type Row struct {
 	EstimatePoints     *int16      // 0-100
 	// ParentID is set on a sub-task: one level, same project (subtasks.go).
 	ParentID *uuid.UUID
+	// CycleID is the item's cycle (spec §5.7), always NULL for an intake
+	// request; every change of it writes a scope row (scope.go).
+	CycleID *uuid.UUID
 }
 
 // The converters use Go struct conversion (tags ignored): a column added to

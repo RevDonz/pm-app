@@ -7,10 +7,11 @@ SELECT project_id FROM work_items WHERE id = $1 AND deleted_at IS NULL;
 -- column list: never SELECT * from work_items (generated/search columns).
 -- archived_at: applyPatch refuses archived items (items.GateArchived);
 -- intake_state: the gate helpers read the same form as on items.Row.
+-- cycle_id: compared to write a scope row only when it changes.
 SELECT id, project_id, number, type, title, description, description_text, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
-       archived_at, intake_state, start_date, estimate_points, parent_id
+       archived_at, intake_state, start_date, estimate_points, parent_id, cycle_id
 FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
 
 -- name: LockItemLean :one
@@ -19,7 +20,7 @@ SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
        archived_at, unarchived_at, intake_state, intake_snoozed_until,
-       start_date, estimate_points, parent_id
+       start_date, estimate_points, parent_id, cycle_id
 FROM work_items WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
 
 -- name: GetItem :one
@@ -29,7 +30,7 @@ SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
        archived_at, unarchived_at, intake_state, intake_snoozed_until,
-       start_date, estimate_points, parent_id
+       start_date, estimate_points, parent_id, cycle_id
 FROM work_items WHERE id = $1 AND deleted_at IS NULL;
 
 -- name: ListProjectItems :many
@@ -40,7 +41,7 @@ SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
        archived_at, unarchived_at, intake_state, intake_snoozed_until,
-       start_date, estimate_points, parent_id
+       start_date, estimate_points, parent_id, cycle_id
 FROM work_items
 WHERE project_id = $1 AND deleted_at IS NULL AND archived_at IS NULL AND (intake_state IS NULL OR intake_state = 'accepted')
 ORDER BY sort_key, id;
@@ -59,13 +60,15 @@ SELECT COALESCE(max(sort_key), '')::text AS sort_key FROM work_items WHERE proje
 
 -- name: InsertItem :exec
 -- intake_state is NULL for a board item, 'pending' for an intake request.
--- start_date, estimate_points and parent_id were validated by the caller
--- under the project lock (parent: same project, active, not a sub-task).
+-- start_date, estimate_points, parent_id and cycle_id were validated by the
+-- caller under the project lock (parent: same project, active, not a
+-- sub-task; cycle: of the same project, and none for an intake request).
 INSERT INTO work_items (id, project_id, number, type, title, description, description_text, status_id,
                         priority, sort_key, due_date, created_by, requester_name, requester_email,
-                        create_mutation_id, intake_state, start_date, estimate_points, parent_id)
+                        create_mutation_id, intake_state, start_date, estimate_points, parent_id, cycle_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, sqlc.narg(create_mutation_id),
-        sqlc.narg(intake_state), sqlc.narg(start_date), sqlc.narg(estimate_points), sqlc.narg(parent_id));
+        sqlc.narg(intake_state), sqlc.narg(start_date), sqlc.narg(estimate_points), sqlc.narg(parent_id),
+        sqlc.narg(cycle_id));
 
 -- name: GetItemByCreateMutationID :one
 -- Deleted rows included: the caller answers 404 for them. Needs the project lock.
@@ -75,14 +78,16 @@ WHERE project_id = $1 AND created_by = $2 AND create_mutation_id = $3;
 -- name: UpdateItemFields :exec
 -- The only description writer after insert. description_rev is bumped here,
 -- in SQL, whenever the stored doc changes (the right-hand description is the
--- old value), so no caller can forget it.
+-- old value), so no caller can forget it. A changed cycle_id or
+-- estimate_points also needs an item_scope_history row (items.RecordScope,
+-- written by applyPatch).
 UPDATE work_items SET
     title = $2, type = $3, priority = $4, due_date = $5,
     description_rev = description_rev + (description IS DISTINCT FROM $6)::int,
     description = $6, description_text = $7,
     requester_name = $8, requester_email = $9,
     bug_severity = $10, bug_app_version = $11, bug_environment = $12, bug_steps = $13,
-    start_date = $14, estimate_points = $15, parent_id = $16,
+    start_date = $14, estimate_points = $15, parent_id = $16, cycle_id = $17,
     version = version + 1, updated_at = now()
 WHERE id = $1;
 
@@ -112,7 +117,7 @@ SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
        archived_at, unarchived_at, intake_state, intake_snoozed_until,
-       start_date, estimate_points, parent_id
+       start_date, estimate_points, parent_id, cycle_id
 FROM work_items
 WHERE parent_id = $1 AND deleted_at IS NULL
 ORDER BY id

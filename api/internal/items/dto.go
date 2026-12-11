@@ -89,6 +89,9 @@ type DTO struct {
 	// id; omitted when empty (snapshot size, ruling F3): clients read a
 	// missing key as [].
 	ModuleIDs []uuid.UUID `json:"module_ids,omitempty"`
+	// CycleID is the item's cycle (spec §5.7); omitted when null (snapshot
+	// size, ruling F3): clients read a missing key as null.
+	CycleID *uuid.UUID `json:"cycle_id,omitempty"`
 
 	removed bool `json:"-"` // set by Removed: the after of a soft delete (PlaceOf)
 }
@@ -353,6 +356,7 @@ func assemble(ctx context.Context, q *dbq.Queries, key string, rows []Row) ([]DT
 		}
 		d.EstimatePoints = r.EstimatePoints
 		d.ModuleIDs = modules[r.ID] // nil when none: omitted from the JSON
+		d.CycleID = r.CycleID
 		if r.ParentID != nil && parents[*r.ParentID] {
 			d.ParentID = r.ParentID
 		}

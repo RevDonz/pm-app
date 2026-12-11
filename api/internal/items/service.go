@@ -35,6 +35,7 @@ type InsertInput struct {
 	StartDate        *time.Time // <= DueDate when both are set (checked by the caller)
 	EstimatePoints   *int16     // 0-100
 	ParentID         *uuid.UUID // validated by the caller under the project lock (checkParent)
+	CycleID          *uuid.UUID // validated by the caller under the project lock (CheckCycle); never with Intake
 	Description      json.RawMessage
 	RequesterName    string
 	RequesterEmail   string
@@ -49,8 +50,9 @@ type InsertInput struct {
 // Insert creates an item. The caller's tx must have started with
 // projects.RequireWrite (the project row lock serialises number allocation and
 // sort keys). It allocates the number, applies defaults, records the initial
-// status in item_status_history (source create, or import), adds the creator
-// and assignees as followers, logs activity and emits item.created, or
+// status in item_status_history (source create, or import), records the
+// scope (source create) when the item is created in a cycle, adds the
+// creator and assignees as followers, logs activity and emits item.created, or
 // intake.created for an Intake request. Input values are assumed validated by
 // the caller, except that the requester email is normalized and a default
 // status, priority, type and sort key are filled in.
@@ -71,6 +73,9 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 	if in.Intake {
 		if statusID != nil {
 			return DTO{}, errors.New("items: an intake request takes no status_id")
+		}
+		if in.CycleID != nil {
+			return DTO{}, ErrItemInIntake()
 		}
 		st, err := intakeStatus(ctx, q, in.ProjectID)
 		if err != nil {
@@ -136,6 +141,7 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 		DueDate: dateOf(in.DueDate), CreatedBy: in.CreatedBy, RequesterName: name, RequesterEmail: emailPtr,
 		CreateMutationID: createMutationID, IntakeState: intakeState,
 		StartDate: dateOf(in.StartDate), EstimatePoints: in.EstimatePoints, ParentID: in.ParentID,
+		CycleID: in.CycleID,
 	}); err != nil {
 		return DTO{}, fmt.Errorf("items: insert: %w", err)
 	}
@@ -147,6 +153,14 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 		ProjectID: in.ProjectID, ItemID: id, To: *statusID, ActorUserID: &in.CreatedBy, Source: source,
 	}); err != nil {
 		return DTO{}, err
+	}
+	if in.CycleID != nil {
+		if err := RecordScope(ctx, tx, ScopeChange{
+			ProjectID: in.ProjectID, ItemID: id, CycleID: in.CycleID, EstimatePoints: in.EstimatePoints,
+			ActorUserID: &in.CreatedBy, Source: ScopeCreate,
+		}); err != nil {
+			return DTO{}, err
+		}
 	}
 	assignees := uniqueIDs(in.AssigneeIDs)
 	for _, uid := range assignees {
@@ -266,6 +280,9 @@ type patchReq struct {
 	StartDate      Opt[string]    `json:"start_date"`
 	EstimatePoints Opt[int]       `json:"estimate_points"`
 	ParentID       Opt[uuid.UUID] `json:"parent_id"`
+	// CycleID (spec §5.7): a cycle of the item's project, or null; an
+	// intake request cannot join one (409 item_in_intake).
+	CycleID Opt[uuid.UUID] `json:"cycle_id"`
 }
 
 // MsgReloadRequired answers a description write from a client that does not
@@ -438,6 +455,18 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 		}
 		next.ParentID = req.ParentID.Val
 		log(KindParentChanged, map[string]any{"from": from, "to": to})
+	}
+	// Re-sending the current cycle is no change and is not re-validated.
+	if req.CycleID.Set && !uuidPtrEq(req.CycleID.Val, cur.CycleID) {
+		if InIntake(cur.IntakeState) {
+			return DTO{}, ErrItemInIntake()
+		}
+		if req.CycleID.Val != nil {
+			if err := CheckCycle(ctx, q, cur.ProjectID, *req.CycleID.Val); err != nil {
+				return DTO{}, err
+			}
+		}
+		next.CycleID = req.CycleID.Val
 	}
 	if req.Description.Set {
 		if req.Description.Val == nil {
@@ -616,7 +645,8 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 		!ptrEq(next.BugSeverity, cur.BugSeverity) || !ptrEq(next.BugAppVersion, cur.BugAppVersion) ||
 		!ptrEq(next.BugEnvironment, cur.BugEnvironment) || !ptrEq(next.BugSteps, cur.BugSteps) ||
 		next.StartDate.Valid != cur.StartDate.Valid || !next.StartDate.Time.Equal(cur.StartDate.Time) ||
-		!int16PtrEq(next.EstimatePoints, cur.EstimatePoints) || !uuidPtrEq(next.ParentID, cur.ParentID)
+		!int16PtrEq(next.EstimatePoints, cur.EstimatePoints) || !uuidPtrEq(next.ParentID, cur.ParentID) ||
+		!uuidPtrEq(next.CycleID, cur.CycleID)
 	if !rowChanged && len(addedAssignees)+len(removedAssignees)+len(addedLabels)+len(removedLabels)+len(addedModules)+len(removedModules) == 0 {
 		return Load(ctx, q, cur.ID)
 	}
@@ -627,8 +657,19 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 		RequesterName: next.RequesterName, RequesterEmail: next.RequesterEmail,
 		BugSeverity: next.BugSeverity, BugAppVersion: next.BugAppVersion, BugEnvironment: next.BugEnvironment, BugSteps: next.BugSteps,
 		StartDate: next.StartDate, EstimatePoints: next.EstimatePoints, ParentID: next.ParentID,
+		CycleID: next.CycleID,
 	}); err != nil {
 		return DTO{}, err
+	}
+	// The scope state after this PATCH, whenever the cycle or the estimate
+	// changed (in a cycle or not: the row is the item's full state).
+	if !uuidPtrEq(next.CycleID, cur.CycleID) || !int16PtrEq(next.EstimatePoints, cur.EstimatePoints) {
+		if err := RecordScope(ctx, tx, ScopeChange{
+			ProjectID: cur.ProjectID, ItemID: cur.ID, CycleID: next.CycleID, EstimatePoints: next.EstimatePoints,
+			ActorUserID: &user.ID, Source: ScopePatch,
+		}); err != nil {
+			return DTO{}, err
+		}
 	}
 	if len(removedAssignees) > 0 {
 		if err := q.DeleteItemAssignees(ctx, dbq.DeleteItemAssigneesParams{ItemID: cur.ID, UserIds: removedAssignees}); err != nil {

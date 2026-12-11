@@ -115,6 +115,10 @@ type createReq struct {
 	StartDate      *string    `json:"start_date"`
 	EstimatePoints *int       `json:"estimate_points"`
 	ParentID       *uuid.UUID `json:"parent_id"`
+	// CycleID (spec §5.7): absent means "inherit the parent's cycle" when
+	// parent_id is set (Ruling B3) and none otherwise; an explicit null
+	// means none. Refused for an intake request (409 item_in_intake).
+	CycleID Opt[uuid.UUID] `json:"cycle_id"`
 }
 
 func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
@@ -278,15 +282,29 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 				return unprocessable("invalid_module", MsgInvalidModule)
 			}
 		}
-		if in.ParentID != nil {
-			if _, err := checkParent(ctx, q, uuid.Nil, pid, in.Intake, *in.ParentID); err != nil {
+		if req.CycleID.Val != nil {
+			if in.Intake {
+				return ErrItemInIntake()
+			}
+			if err := CheckCycle(ctx, q, pid, *req.CycleID.Val); err != nil {
 				return err
 			}
-			// Ruling B3 seam (T16, cycles): a sub-task inherits its parent's
-			// cycle_id here, at creation only, when the request names no
-			// cycle (the sub-task quick-add). checkParent returns the
-			// parent's lean row; T16 adds CycleID to items.Row and copies it
-			// into InsertInput. Modules are never inherited.
+			in.CycleID = req.CycleID.Val
+		}
+		if in.ParentID != nil {
+			parent, err := checkParent(ctx, q, uuid.Nil, pid, in.Intake, *in.ParentID)
+			if err != nil {
+				return err
+			}
+			// Ruling B3: a sub-task inherits its parent's cycle at creation
+			// only, when the request has no cycle_id key (the sub-task
+			// quick-add); an explicit null keeps it out of any cycle. Later
+			// the two are independent. Modules are never inherited. The
+			// parent is never an intake request (checkParent), and its
+			// cycle is of this project.
+			if !req.CycleID.Set {
+				in.CycleID = parent.CycleID
+			}
 		}
 		// The event is emitted after the hooks so it carries what they changed.
 		in.SkipEvent = true
@@ -445,6 +463,16 @@ func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
 		ver, err := q.SoftDeleteItem(ctx, itemID)
 		if err != nil {
 			return err
+		}
+		// The burndown counts it out of its cycle from now on (removed).
+		// cycle_id stays on the row: the history keeps where it was.
+		if before.CycleID != nil {
+			if err := RecordScope(ctx, tx, ScopeChange{
+				ProjectID: before.ProjectID, ItemID: itemID, CycleID: before.CycleID, EstimatePoints: before.EstimatePoints,
+				Removed: true, ActorUserID: &user.ID, Source: ScopeItemDelete,
+			}); err != nil {
+				return err
+			}
 		}
 		// A deleted item must not be confirmable, auto-closed or emailed.
 		if err := q.RevokeRequesterLinks(ctx, itemID); err != nil {

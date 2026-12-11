@@ -17,7 +17,7 @@ SELECT w.id, w.project_id, w.number, w.type, w.title, (w.description_text <> '')
        w.status_id, w.priority, w.sort_key, w.due_date, w.created_by, w.requester_name, w.requester_email, w.completion_note,
        w.bug_severity, w.bug_app_version, w.bug_environment, w.bug_steps, w.version, w.created_at, w.updated_at,
        w.archived_at, w.unarchived_at, w.intake_state, w.intake_snoozed_until,
-       w.start_date, w.estimate_points, w.parent_id
+       w.start_date, w.estimate_points, w.parent_id, w.cycle_id
 FROM work_items w JOIN projects p ON p.id = w.project_id
 WHERE w.project_id = $1 AND w.deleted_at IS NULL AND w.archived_at IS NOT NULL
   AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
@@ -68,6 +68,7 @@ type ListArchivedItemsRow struct {
 	StartDate          pgtype.Date        `json:"start_date"`
 	EstimatePoints     *int16             `json:"estimate_points"`
 	ParentID           *uuid.UUID         `json:"parent_id"`
+	CycleID            *uuid.UUID         `json:"cycle_id"`
 }
 
 // One page of the archive page, newest archive first, keyset on
@@ -120,6 +121,7 @@ func (q *Queries) ListArchivedItems(ctx context.Context, arg ListArchivedItemsPa
 			&i.StartDate,
 			&i.EstimatePoints,
 			&i.ParentID,
+			&i.CycleID,
 		); err != nil {
 			return nil, err
 		}
@@ -171,7 +173,7 @@ SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
        bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
        archived_at, unarchived_at, intake_state, intake_snoozed_until,
-       start_date, estimate_points, parent_id
+       start_date, estimate_points, parent_id, cycle_id
 FROM work_items
 WHERE project_id = $1 AND status_id = $2
   AND deleted_at IS NULL AND archived_at IS NULL AND (intake_state IS NULL OR intake_state = 'accepted')
@@ -214,6 +216,7 @@ type LockArchivableInStatusRow struct {
 	StartDate          pgtype.Date        `json:"start_date"`
 	EstimatePoints     *int16             `json:"estimate_points"`
 	ParentID           *uuid.UUID         `json:"parent_id"`
+	CycleID            *uuid.UUID         `json:"cycle_id"`
 }
 
 // "Arsipkan semua di kolom": the ON_BOARD items of one status (intake
@@ -259,6 +262,7 @@ func (q *Queries) LockArchivableInStatus(ctx context.Context, arg LockArchivable
 			&i.StartDate,
 			&i.EstimatePoints,
 			&i.ParentID,
+			&i.CycleID,
 		); err != nil {
 			return nil, err
 		}

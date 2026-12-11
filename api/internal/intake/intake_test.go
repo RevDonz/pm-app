@@ -860,3 +860,101 @@ func TestIntakeDuplicate(t *testing.T) {
 	assert.Equal(t, 0, e.count(`SELECT count(*) FROM item_relations`))
 	assert.Empty(t, ofType(e.events(), events.RelationDeleted))
 }
+
+// --- Task 16: cycles ---
+
+// cycleIn creates a cycle of projectID through the API.
+func (e *env) cycleIn(projectID uuid.UUID, name, start, end string) uuid.UUID {
+	e.t.Helper()
+	b, _ := json.Marshal(map[string]any{"name": name, "start_date": start, "end_date": end})
+	rec := e.do("POST", "/api/projects/"+projectID.String()+"/cycles", string(b), e.c)
+	require.Equal(e.t, 201, rec.Code, rec.Body.String())
+	var out struct{ ID uuid.UUID }
+	require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &out))
+	return out.ID
+}
+
+func TestIntakeAcceptWithCycleWritesScope(t *testing.T) {
+	e := newEnv(t, "BIL")
+	cyc := e.cycleIn(e.p.ID, "Sprint 1", "2026-12-14", "2026-12-27")
+	d := e.createIn(e.p, `{"title":"Minta laporan","intake":true,"estimate_points":2}`)
+	assert.Zero(t, e.count(`SELECT count(*) FROM item_scope_history WHERE item_id=$1`, d.ID), "an estimate on a request records nothing")
+
+	// A foreign or unknown cycle: 422, nothing changes.
+	foreign := e.cycleIn(e.project(e.c, "OTH", false).ID, "Lain", "2026-12-14", "2026-12-27")
+	for _, id := range []uuid.UUID{foreign, uuid.Must(uuid.NewV7())} {
+		rec := e.accept(d.ID, map[string]any{"status_id": e.status("unstarted"), "cycle_id": id}, "cm-bad")
+		require.Equal(t, 422, rec.Code, rec.Body.String())
+		assert.Equal(t, apiErr{"invalid_cycle", "Siklus tidak valid."}, errOf(t, rec))
+	}
+	assert.Equal(t, d.Version, e.load(d.ID).Version)
+	assert.Equal(t, "pending", *e.intakeState(d.ID))
+
+	n := len(itemEvents(e.events(), d.ID))
+	rec := e.accept(d.ID, map[string]any{"status_id": e.status("unstarted"), "cycle_id": cyc}, "cm-accept")
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	v := decodeAccept(t, rec)
+	assert.Equal(t, d.Version+1, v.Version, "still exactly one bump")
+
+	after := e.load(d.ID)
+	require.NotNil(t, after.CycleID)
+	assert.Equal(t, cyc, *after.CycleID)
+	evs := itemEvents(e.events(), d.ID)
+	require.Len(t, evs, n+1)
+	var payload items.DTO
+	require.NoError(t, json.Unmarshal(evs[n].Payload, &payload))
+	assert.Equal(t, events.ItemCreated, evs[n].Type)
+	assert.Equal(t, cyc, *payload.CycleID)
+
+	var (
+		cycleID *uuid.UUID
+		points  *int16
+		removed bool
+		actor   *uuid.UUID
+		source  string
+		at      time.Time
+	)
+	require.Equal(t, 1, e.count(`SELECT count(*) FROM item_scope_history WHERE item_id=$1`, d.ID))
+	require.NoError(t, e.pool.QueryRow(context.Background(),
+		`SELECT cycle_id, estimate_points, removed, actor_user_id, source, at FROM item_scope_history WHERE item_id=$1`, d.ID).
+		Scan(&cycleID, &points, &removed, &actor, &source, &at))
+	assert.Equal(t, cyc, *cycleID)
+	assert.Equal(t, int16(2), *points)
+	assert.False(t, removed)
+	assert.Equal(t, e.uid, *actor)
+	assert.Equal(t, items.ScopeIntakeAccept, source)
+	var updated time.Time
+	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT updated_at FROM work_items WHERE id=$1`, d.ID).Scan(&updated))
+	assert.True(t, at.Equal(updated), "at is the accept transaction's now()")
+
+	// Accepting without a cycle leaves cycle_id null and writes no row.
+	d2 := e.intakeItem("Tanpa siklus")
+	require.Equal(t, 200, e.accept(d2.ID, map[string]any{"status_id": e.status("unstarted")}, "cm-2").Code)
+	assert.Nil(t, e.load(d2.ID).CycleID)
+	assert.Zero(t, e.count(`SELECT count(*) FROM item_scope_history WHERE item_id=$1`, d2.ID))
+}
+
+func TestIntakeCannotJoinCycle(t *testing.T) {
+	e := newEnv(t, "BIL")
+	cyc := e.cycleIn(e.p.ID, "Sprint 1", "2026-12-14", "2026-12-27")
+	d := e.intakeItem("Minta laporan")
+	n := len(e.events())
+
+	rec := e.do("PATCH", "/api/items/"+d.ID.String(), `{"cycle_id":"`+cyc.String()+`"}`, e.c)
+	require.Equal(t, 409, rec.Code, rec.Body.String())
+	assert.Equal(t, apiErr{"item_in_intake", msgInIntake}, errOf(t, rec))
+	// Clearing it is no change and is allowed.
+	rec = e.do("PATCH", "/api/items/"+d.ID.String(), `{"cycle_id":null}`, e.c)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+
+	// Creating a request in a cycle is refused too.
+	b, _ := json.Marshal(map[string]any{"title": "x", "intake": true, "cycle_id": cyc})
+	rec = e.do("POST", "/api/projects/"+e.p.ID.String()+"/items", string(b), e.c)
+	require.Equal(t, 409, rec.Code, rec.Body.String())
+	assert.Equal(t, apiErr{"item_in_intake", msgInIntake}, errOf(t, rec))
+
+	assert.Len(t, e.events(), n, "refused writes emit nothing")
+	assert.Equal(t, d.Version, e.load(d.ID).Version)
+	assert.Nil(t, e.load(d.ID).CycleID)
+	assert.Zero(t, e.count(`SELECT count(*) FROM item_scope_history`))
+}

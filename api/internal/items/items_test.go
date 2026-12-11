@@ -2000,3 +2000,180 @@ func TestDeletedParentReadsAsNoParent(t *testing.T) {
 	require.Len(t, acts, 1)
 	assert.JSONEq(t, `{"from":null,"to":{"id":"`+newParent.ID.String()+`","key":"`+newParent.Key+`"}}`, acts[0].Data)
 }
+
+// --- Task 16: cycles and scope history ---
+
+// cycle creates a cycle of p through the API and returns its id.
+func (e *env) cycle(c *http.Cookie, p project, name, start, end string) uuid.UUID {
+	e.t.Helper()
+	b, _ := json.Marshal(map[string]any{"name": name, "start_date": start, "end_date": end})
+	rec := e.do("POST", "/api/projects/"+p.ID.String()+"/cycles", string(b), c)
+	require.Equal(e.t, 201, rec.Code, rec.Body.String())
+	var out struct{ ID uuid.UUID }
+	require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &out))
+	return out.ID
+}
+
+type scopeRow struct {
+	CycleID *uuid.UUID
+	Points  *int16
+	Removed bool
+	Actor   *uuid.UUID
+	Source  string
+	At      time.Time
+}
+
+// scopeRows returns the item's item_scope_history rows in (at, id) order.
+func (e *env) scopeRows(itemID uuid.UUID) []scopeRow {
+	e.t.Helper()
+	rows, err := e.pool.Query(context.Background(),
+		`SELECT cycle_id, estimate_points, removed, actor_user_id, source, at FROM item_scope_history WHERE item_id = $1 ORDER BY at, id`, itemID)
+	require.NoError(e.t, err)
+	defer rows.Close()
+	var out []scopeRow
+	for rows.Next() {
+		var r scopeRow
+		require.NoError(e.t, rows.Scan(&r.CycleID, &r.Points, &r.Removed, &r.Actor, &r.Source, &r.At))
+		out = append(out, r)
+	}
+	require.NoError(e.t, rows.Err())
+	return out
+}
+
+// itemTime reads one timestamp column of the item (written with now() by the
+// same transaction as the scope row).
+func (e *env) itemTime(id uuid.UUID, col string) time.Time {
+	e.t.Helper()
+	var at time.Time
+	require.NoError(e.t, e.pool.QueryRow(context.Background(), `SELECT `+col+` FROM work_items WHERE id = $1`, id).Scan(&at))
+	return at
+}
+
+func i16(v int16) *int16 { return &v }
+
+func TestScopeHistoryWriters(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	admin := e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	cyc := e.cycle(c, p, "Sprint 1", "2026-12-14", "2026-12-27")
+	cyc2 := e.cycle(c, p, "Sprint 2", "2026-12-28", "2027-01-10")
+
+	// Create in a cycle: one row, source create, the full state.
+	rec := e.do("POST", "/api/projects/"+p.ID.String()+"/items", `{"title":"a","estimate_points":3,"cycle_id":"`+cyc.String()+`"}`, c)
+	require.Equal(t, 201, rec.Code, rec.Body.String())
+	requireKeyTypes(t, rec.Body.Bytes(), with(itemKeyTypes, "estimate_points", "number", "cycle_id", "string"), "create in a cycle")
+	var it items.DTO
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &it))
+	require.NotNil(t, it.CycleID)
+	assert.Equal(t, cyc, *it.CycleID)
+	rows := e.scopeRows(it.ID)
+	require.Len(t, rows, 1)
+	assert.Equal(t, scopeRow{CycleID: &cyc, Points: i16(3), Actor: &admin, Source: items.ScopeCreate, At: rows[0].At}, rows[0])
+	assert.True(t, rows[0].At.Equal(e.itemTime(it.ID, "created_at")), "at is the transaction's now()")
+
+	// PATCH estimate: a patch row with the full state (cycle kept).
+	rec, d := e.patch(c, it.ID, `{"estimate_points":5}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, cyc, *d.CycleID)
+	rows = e.scopeRows(it.ID)
+	require.Len(t, rows, 2)
+	assert.Equal(t, scopeRow{CycleID: &cyc, Points: i16(5), Actor: &admin, Source: items.ScopePatch, At: rows[1].At}, rows[1])
+	assert.True(t, rows[1].At.Equal(e.itemTime(it.ID, "updated_at")))
+
+	// Neither cycle nor estimate changes: no row (re-sending both included).
+	rec, _ = e.patch(c, it.ID, `{"title":"b","estimate_points":5,"cycle_id":"`+cyc.String()+`"}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Len(t, e.scopeRows(it.ID), 2)
+
+	// PATCH cycle_id null: a row with cycle null; the DTO omits cycle_id.
+	rec, d = e.patch(c, it.ID, `{"cycle_id":null}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Nil(t, d.CycleID)
+	assert.NotContains(t, rec.Body.String(), `"cycle_id"`)
+	rows = e.scopeRows(it.ID)
+	require.Len(t, rows, 3)
+	assert.Equal(t, scopeRow{Points: i16(5), Actor: &admin, Source: items.ScopePatch, At: rows[2].At}, rows[2])
+	assert.True(t, rows[2].At.Equal(e.itemTime(it.ID, "updated_at")))
+
+	// Into another cycle and the estimate cleared in one PATCH: one row.
+	rec, d = e.patch(c, it.ID, `{"cycle_id":"`+cyc2.String()+`","estimate_points":null}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, cyc2, *d.CycleID)
+	rows = e.scopeRows(it.ID)
+	require.Len(t, rows, 4)
+	assert.Equal(t, scopeRow{CycleID: &cyc2, Actor: &admin, Source: items.ScopePatch, At: rows[3].At}, rows[3])
+	evs := eventsOfType(e.events(p), events.ItemUpdated)
+	var last items.DTO
+	require.NoError(t, json.Unmarshal(evs[len(evs)-1].Payload, &last))
+	assert.Equal(t, cyc2, *last.CycleID, "item.updated carries cycle_id")
+
+	// Delete: removed true, source item_delete, the state it was deleted in.
+	rec = e.do("DELETE", "/api/items/"+it.ID.String(), "", c)
+	require.Equal(t, 204, rec.Code, rec.Body.String())
+	rows = e.scopeRows(it.ID)
+	require.Len(t, rows, 5)
+	assert.Equal(t, scopeRow{CycleID: &cyc2, Removed: true, Actor: &admin, Source: items.ScopeItemDelete, At: rows[4].At}, rows[4])
+	assert.True(t, rows[4].At.Equal(e.itemTime(it.ID, "deleted_at")))
+
+	// An item never in a cycle: an estimate change still records the state
+	// (cycle null); a delete outside a cycle records nothing.
+	plain := e.mustCreate(c, p, `{"title":"tanpa siklus"}`)
+	assert.Empty(t, e.scopeRows(plain.ID))
+	rec, _ = e.patch(c, plain.ID, `{"estimate_points":2}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	rows = e.scopeRows(plain.ID)
+	require.Len(t, rows, 1)
+	assert.Equal(t, scopeRow{Points: i16(2), Actor: &admin, Source: items.ScopePatch, At: rows[0].At}, rows[0])
+	require.Equal(t, 204, e.do("DELETE", "/api/items/"+plain.ID.String(), "", c).Code)
+	assert.Len(t, e.scopeRows(plain.ID), 1)
+
+	// A cycle of another project, or no cycle at all: 422 invalid_cycle.
+	q := e.project(c, "OTH", false)
+	foreign := e.cycle(c, q, "Lain", "2026-12-14", "2026-12-27")
+	other := e.mustCreate(c, p, `{"title":"lain"}`)
+	for _, id := range []uuid.UUID{foreign, uuid.Must(uuid.NewV7())} {
+		rec, _ = e.create(c, p, `{"title":"x","cycle_id":"`+id.String()+`"}`)
+		require.Equal(t, 422, rec.Code, rec.Body.String())
+		assert.Equal(t, apiErr{"invalid_cycle", "Siklus tidak valid."}, errOf(t, rec))
+		rec, _ = e.patch(c, other.ID, `{"cycle_id":"`+id.String()+`"}`)
+		require.Equal(t, 422, rec.Code, rec.Body.String())
+		assert.Equal(t, apiErr{"invalid_cycle", "Siklus tidak valid."}, errOf(t, rec))
+	}
+	assert.Empty(t, e.scopeRows(other.ID))
+}
+
+// A sub-task created under a parent inherits the parent's cycle at creation
+// only, and only when the request names no cycle (Ruling B3).
+func TestSubtaskInheritsParentCycleOnCreate(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	a := e.cycle(c, p, "Sprint 1", "2026-12-14", "2026-12-27")
+	b := e.cycle(c, p, "Sprint 2", "2026-12-28", "2027-01-10")
+	parent := e.mustCreate(c, p, `{"title":"induk","cycle_id":"`+a.String()+`"}`)
+
+	kid := e.mustCreate(c, p, `{"title":"anak","estimate_points":1,"parent_id":"`+parent.ID.String()+`"}`)
+	require.NotNil(t, kid.CycleID)
+	assert.Equal(t, a, *kid.CycleID)
+	rows := e.scopeRows(kid.ID)
+	require.Len(t, rows, 1, "the inherited cycle is recorded like any create in a cycle")
+	assert.Equal(t, a, *rows[0].CycleID)
+	assert.Equal(t, items.ScopeCreate, rows[0].Source)
+
+	rec, _ := e.patch(c, parent.ID, `{"cycle_id":"`+b.String()+`"}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, a, *e.load(kid.ID).CycleID, "the child does not follow its parent later")
+
+	none := e.mustCreate(c, p, `{"title":"anak tanpa siklus","parent_id":"`+parent.ID.String()+`","cycle_id":null}`)
+	assert.Nil(t, none.CycleID, "an explicit null is not inherited")
+	assert.Empty(t, e.scopeRows(none.ID))
+	own := e.mustCreate(c, p, `{"title":"anak sendiri","parent_id":"`+parent.ID.String()+`","cycle_id":"`+a.String()+`"}`)
+	assert.Equal(t, a, *own.CycleID, "an explicit cycle wins")
+
+	// A parent without a cycle passes nothing on.
+	bare := e.mustCreate(c, p, `{"title":"induk polos"}`)
+	kid2 := e.mustCreate(c, p, `{"title":"anak polos","parent_id":"`+bare.ID.String()+`"}`)
+	assert.Nil(t, kid2.CycleID)
+}
