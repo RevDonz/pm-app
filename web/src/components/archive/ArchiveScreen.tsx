@@ -11,6 +11,7 @@ import { deletedReason, type ProjectSync, type SyncEvent } from "@/lib/sync/Proj
 import type { Item, Status } from "@/lib/types";
 import { formatDayMonth } from "@/lib/wib";
 import { Button } from "@/components/ui/Button";
+import { LoadFailed } from "@/components/ui/LoadFailed";
 import { Chip } from "@/components/ui/Chip";
 
 /** The ids of every archived task in this project's cached lists. */
@@ -144,21 +145,17 @@ export function ArchiveScreen({ projectId, sync, statuses, projectArchived, href
           <span className="sr-only">Memuat arsip…</span>
           {[72, 56, 64, 48, 60].map((w, i) => (
             <div key={i} aria-hidden data-skeleton-row className="flex items-center gap-3 border-b border-border px-4 py-3 last:border-b-0">
-              <span className="h-4 w-14 rounded bg-border motion-safe:animate-pulse" />
-              <span className="h-4 rounded bg-border motion-safe:animate-pulse" style={{ width: `${w}%` }} />
-              <span className="ml-auto hidden h-8 w-20 rounded-control bg-border motion-safe:animate-pulse md:block" />
+              <span className="h-4 w-14 rounded bg-muted/20 motion-safe:animate-pulse" />
+              <span className="h-4 rounded bg-muted/20 motion-safe:animate-pulse" style={{ width: `${w}%` }} />
+              <span className="ml-auto hidden h-8 w-20 rounded-control bg-muted/20 motion-safe:animate-pulse md:block" />
             </div>
           ))}
         </div>
       ) : failed ? (
-        <div role="alert" className="flex flex-col items-center gap-3 rounded-card border border-border bg-surface px-6 py-8 text-center">
-          <p className="text-base font-semibold text-text">{ARCHIVE_LOAD_FAILED}</p>
-          <Button variant="secondary" onClick={() => void list.refetch()} loading={list.isFetching}>
-            Coba lagi
-          </Button>
-        </div>
+        <LoadFailed text={ARCHIVE_LOAD_FAILED} onRetry={() => void list.refetch()} busy={list.isFetching} />
       ) : empty ? (
-        <p role="status" className="rounded-card border border-dashed border-border px-6 py-10 text-center text-base text-muted">
+        <p role="status" className="flex flex-col items-center gap-2 rounded-card border border-dashed border-border px-6 py-10 text-center text-base text-muted">
+          <Archive aria-hidden className="size-6 text-muted" />
           {empty}
         </p>
       ) : (

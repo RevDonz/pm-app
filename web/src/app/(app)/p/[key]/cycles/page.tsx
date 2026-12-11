@@ -1,12 +1,13 @@
 "use client";
 
-import { ChevronDown, Plus } from "lucide-react";
+import { CalendarRange, ChevronDown, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { CycleCard, CycleCardSkeleton, CycleNotice, type ProgressState } from "@/components/cycles/CycleCard";
 import { CycleDialog } from "@/components/cycles/CycleDialog";
 import { useCycleInvalidation, useCycleProgress } from "@/components/cycles/useCycleData";
 import { useRouteArchived, useRouteProject } from "@/components/project/routeProject";
 import { Button } from "@/components/ui/Button";
+import { LoadFailed } from "@/components/ui/LoadFailed";
 import { cn } from "@/components/ui/cn";
 import { defaultCycleDraft, ENDED_SHOWN, groupCycles, STATE_LABEL, type CycleState } from "@/lib/cycles";
 import { retryProject } from "@/lib/sync/socket";
@@ -15,6 +16,14 @@ import type { Cycle } from "@/lib/types";
 import { useTodayWIB } from "@/lib/useNow";
 
 const GRID = "grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3";
+
+/** The page title, the same form as Arsip and Intake (icon + text-lg). */
+const TITLE = (
+  <h2 className="flex items-center gap-2 text-lg font-bold">
+    <CalendarRange aria-hidden className="size-5 text-muted" />
+    Siklus
+  </h2>
+);
 
 /**
  * /p/[key]/cycles (spec §5.7): Berjalan · Akan datang · Berakhir (folded, the
@@ -45,9 +54,10 @@ export default function CyclesPage() {
   if (!loaded) {
     if (state.status === "error") {
       return (
-        <CycleNotice title="Siklus tidak bisa dimuat.">
-          <Button onClick={() => retryProject(project.id)}>Coba lagi</Button>
-        </CycleNotice>
+        <div className="flex flex-col gap-6">
+          {TITLE}
+          <LoadFailed text="Siklus tidak bisa dimuat." onRetry={() => retryProject(project.id)} />
+        </div>
       );
     }
     return (
@@ -99,14 +109,17 @@ export default function CyclesPage() {
   return (
     <div className={cn("flex flex-col gap-6", state.resyncing && "opacity-60")} aria-busy={state.resyncing || undefined}>
       {cycles.length === 0 ? (
-        <section className="mx-auto flex w-full max-w-lg flex-col items-center gap-4 rounded-card border border-border bg-surface px-6 py-10 text-center shadow-card">
-          <p className="text-base text-text">Belum ada siklus. Siklus (sprint) membantu tim fokus pada pekerjaan 1–2 minggu ke depan.</p>
-          {createButton}
-        </section>
+        <>
+          {TITLE}
+          <section className="mx-auto flex w-full max-w-lg flex-col items-center gap-4 rounded-card border border-border bg-surface px-6 py-10 text-center shadow-card">
+            <p className="text-base text-text">Belum ada siklus. Siklus (sprint) membantu tim fokus pada pekerjaan 1–2 minggu ke depan.</p>
+            {createButton}
+          </section>
+        </>
       ) : (
         <>
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-xl font-bold">Siklus</h2>
+            {TITLE}
             {createButton}
           </div>
           {group("current")}

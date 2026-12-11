@@ -32,7 +32,7 @@ export function CarryOverBanner({
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <section aria-label="Task belum selesai" className="flex flex-wrap items-center gap-3 rounded-card border border-border bg-warning-bg px-4 py-3 text-warning-fg">
+    <section aria-label="Task belum selesai" className="flex flex-wrap items-center gap-3 rounded-card border border-warning-fg/30 bg-warning-bg px-4 py-3 text-warning-fg">
       <p className="min-w-0 flex-1 text-base font-semibold">
         Siklus ini sudah berakhir. {openCount} task belum selesai.
       </p>

@@ -42,6 +42,7 @@ import {
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Status, StatusCategory } from "@/lib/types";
 import { Button } from "@/components/ui/Button";
+import { LoadFailed } from "@/components/ui/LoadFailed";
 import { ColorPicker } from "@/components/ui/ColorPicker";
 import { cn } from "@/components/ui/cn";
 import { FormError } from "@/components/ui/FormError";
@@ -263,14 +264,7 @@ export function StatusSettings({ projectId, statuses, ready, sync, mode, resynci
           ))}
         </ul>
       ) : usage.isError && !counts ? (
-        <div className="flex flex-col items-start gap-2 rounded-card border border-border bg-surface p-4">
-          <p role="alert" className="font-semibold text-danger">
-            Status tidak bisa dimuat.
-          </p>
-          <Button variant="secondary" onClick={() => void usage.refetch()} loading={usage.isFetching}>
-            Coba lagi
-          </Button>
-        </div>
+        <LoadFailed text="Status tidak bisa dimuat." onRetry={() => void usage.refetch()} busy={usage.isFetching} />
       ) : editable ? (
         <fieldset disabled={resyncing} className={cn("flex min-w-0 flex-col gap-3", resyncing && "opacity-60")}>
           <legend className="sr-only">Ubah status</legend>
@@ -310,7 +304,7 @@ export function StatusSettings({ projectId, statuses, ready, sync, mode, resynci
       ) : (
         <ul aria-label="Daftar status" className="divide-y divide-border rounded-card border border-border bg-surface">
           {list.map((st) => (
-            <li key={st.id} data-status-row={st.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
+            <li key={st.id} data-status-row={st.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 first:rounded-t-card last:rounded-b-card">
               <span aria-hidden style={{ backgroundColor: st.color }} className="size-4 shrink-0 rounded-full" />
               <span className="min-w-0 flex-1 truncate font-semibold">{st.name}</span>
               <span className="text-sm text-muted max-md:order-last max-md:basis-full max-md:pl-7">{CATEGORY_LABEL[st.category]}</span>
@@ -411,7 +405,7 @@ function StatusRow({ status: st, usage, first, last, error, onPatch, onError, on
       ref={setNodeRef}
       data-status-row={st.id}
       style={{ transform: CSS.Translate.toString(transform), transition }}
-      className={cn("relative flex flex-col gap-2 bg-surface px-3 py-3 md:px-4", isDragging && "z-10 rounded-card shadow-lg ring-2 ring-accent/40")}
+      className={cn("relative flex flex-col gap-2 bg-surface px-3 py-3 first:rounded-t-card last:rounded-b-card md:px-4", isDragging && "z-10 rounded-card shadow-lg ring-2 ring-accent/40")}
     >
       <div className="flex flex-wrap items-center gap-2 md:flex-nowrap">
         <button

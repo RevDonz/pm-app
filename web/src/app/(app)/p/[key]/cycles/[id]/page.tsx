@@ -19,6 +19,7 @@ import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
 import { ListView, type ListSort } from "@/components/list/ListView";
 import { useRouteArchived, useRouteProject } from "@/components/project/routeProject";
 import { Button } from "@/components/ui/Button";
+import { LoadFailed } from "@/components/ui/LoadFailed";
 import { Chip } from "@/components/ui/Chip";
 import { cn } from "@/components/ui/cn";
 import { summaryText, todayIndex } from "@/lib/burndownGeometry";
@@ -115,9 +116,7 @@ function CycleScreen() {
   }
   if (!loaded) {
     return state.status === "error" ? (
-      <CycleNotice title="Siklus tidak bisa dimuat.">
-        <Button onClick={() => retryProject(project.id)}>Coba lagi</Button>
-      </CycleNotice>
+      <LoadFailed text="Siklus tidak bisa dimuat." onRetry={() => retryProject(project.id)} />
     ) : (
       <p role="status" className="mx-auto mt-16 text-center text-lg font-semibold">
         Memuat…
@@ -340,7 +339,7 @@ function BurndownSection({ cycle, today, phone, hasTasks }: { cycle: Cycle; toda
                 aria-pressed={shown === m}
                 onClick={() => setMetric(m)}
                 className={cn(
-                  "min-h-10 rounded-[6px] px-3 text-sm font-semibold transition-colors duration-150 ease-out md:min-h-8",
+                  "min-h-11 rounded-[6px] px-3 text-sm font-semibold transition-colors duration-150 ease-out md:min-h-8",
                   shown === m ? "bg-surface text-text shadow-card" : "text-muted hover:text-text",
                 )}
               >
