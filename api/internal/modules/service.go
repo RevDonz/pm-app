@@ -259,7 +259,7 @@ func Update(ctx context.Context, tx pgx.Tx, id uuid.UUID, p Patch, actor uuid.UU
 		}
 	}
 	same := next.Name == cur.Name && strPtrEq(next.Description, cur.Description) && uuidPtrEq(next.LeadUserID, cur.LeadUserID) &&
-		next.StartDate == cur.StartDate && next.TargetDate == cur.TargetDate
+		dateEq(next.StartDate, cur.StartDate) && dateEq(next.TargetDate, cur.TargetDate)
 	if same {
 		return toDTO(cur.ID, cur.ProjectID, cur.Name, cur.Description, cur.LeadUserID, cur.StartDate, cur.TargetDate, cur.Version, cur.CreatedAt), nil
 	}
@@ -315,6 +315,16 @@ func LoadProjectAny(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([
 		out[i] = toDTO(r.ID, r.ProjectID, r.Name, r.Description, r.LeadUserID, r.StartDate, r.TargetDate, r.Version, r.CreatedAt)
 	}
 	return out, nil
+}
+
+// dateEq compares two date column values by validity and calendar day, not
+// with == (a pgtype.Date holds a time.Time, whose == also compares the
+// location pointer and monotonic reading).
+func dateEq(a, b pgtype.Date) bool {
+	if !a.Valid || !b.Valid {
+		return a.Valid == b.Valid
+	}
+	return a.Time.Equal(b.Time)
 }
 
 func uuidPtrEq(a, b *uuid.UUID) bool {
