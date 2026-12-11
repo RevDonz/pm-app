@@ -93,8 +93,12 @@ test("edit title and description persists", async ({ a, project }) => {
   await a.keyboard.press("Enter");
   await expect(a.getByRole("listbox", { name: "Sebut anggota" })).toBeHidden();
   await a.keyboard.type("tolong cek");
+  // Simpan is disabled while the save is in flight too (Button `loading`): wait for the answer, then for the clean state.
+  const saved = a.waitForResponse((r) => r.url().endsWith(`/api/items/${item.id}`) && r.request().method() === "PATCH");
   await panel(a).getByRole("button", { name: "Simpan" }).click();
-  await expect(panel(a).getByRole("button", { name: "Simpan" })).toBeDisabled(); // saved: nothing left to save
+  expect((await saved).status()).toBeLessThan(300);
+  await expect(panel(a).getByText("Ketik @ untuk menyebut anggota", { exact: true })).toBeVisible(); // saved: nothing left to save
+  await expect(panel(a).getByRole("button", { name: "Simpan" })).toBeDisabled();
 
   // The server stored a mention node carrying the user id.
   const stored = await (await a.request.get(`/api/items/${item.id}`)).json();
