@@ -146,6 +146,18 @@ export function lookupItem(qc: QueryClient, id: string): Item | undefined {
   return undefined;
 }
 
+/** The lookup cache's entries (by key and by id) that hold the item `id`. */
+const entriesOf = (id: string) => (q: { queryKey: readonly unknown[]; state: { data: unknown } }) =>
+  q.queryKey[0] === "lookup" && (q.state.data as LookupResult | undefined)?.item.id === id;
+
+/**
+ * Stops a lookup of the item `id` in flight, so its older answer cannot land over an optimistic write.
+ * null when none runs (the caller then writes at once, in the same tick).
+ */
+export function cancelLookups(qc: QueryClient, id: string): Promise<void> | null {
+  return qc.isFetching({ predicate: entriesOf(id) }) > 0 ? qc.cancelQueries({ predicate: entriesOf(id) }) : null;
+}
+
 /**
  * Rewrites every lookup entry of the item `id` (by key and by id): a save on a
  * task that only the lookup cache holds (a declined request) shows at once,

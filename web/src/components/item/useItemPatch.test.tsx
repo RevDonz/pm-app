@@ -154,3 +154,77 @@ describe("useItemPatch on a task the store does not hold (a declined request, lo
     expect(hook.errors.priority).toBe("Task ini diarsipkan.");
   });
 });
+
+// --- Fix wave round 2: the lookup copy of an off-store task.
+describe("useItemPatch lookup copy: races and the server's answer", () => {
+  const declined: Item = { ...base, id: "i9", key: "BIL-9", title: "Ditolak", intake_state: "declined", priority: "none", start_date: "2026-12-20" };
+  const ref = { id: "p1", key: "BIL", name: "Billing", emoji: "💳" };
+  function mountLookup() {
+    const sync = setup();
+    const qc = new QueryClient();
+    qc.setQueryData(lookupQueryKey("BIL-9"), { item: declined, project: ref });
+    function Probe() {
+      hook = useItemPatch(sync, "i9");
+      return null;
+    }
+    act(() => root.render(<QueryClientProvider client={qc}><Probe /></QueryClientProvider>));
+    const shown = () => (qc.getQueryData(lookupQueryKey("BIL-9")) as { item: Item }).item;
+    return { qc, shown };
+  }
+
+  test("the answer replaces the copy: a field the server cleared (absent key, F3) is gone", async () => {
+    const { shown } = mountLookup();
+    const answer: Item = { ...declined, priority: "high", version: 2 };
+    delete (answer as Partial<Item>).start_date;
+    mocks.apiFetch.mockResolvedValue(answer);
+    await act(async () => {
+      expect(await hook.save("priority", { priority: "high" }, { priority: "high" })).toBe(true);
+    });
+    expect(shown().priority).toBe("high");
+    expect("start_date" in shown()).toBe(false);
+  });
+
+  test("an older save that fails does not undo a newer one that succeeded", async () => {
+    const { shown } = mountLookup();
+    let failFirst!: (e: unknown) => void;
+    let okSecond!: (it: Item) => void;
+    mocks.apiFetch
+      .mockReturnValueOnce(new Promise((_, rej) => (failFirst = rej)))
+      .mockReturnValueOnce(new Promise((res) => (okSecond = res)));
+    let first!: Promise<boolean>;
+    let second!: Promise<boolean>;
+    await act(async () => {
+      first = hook.save("priority", { priority: "high" }, { priority: "high" });
+      await Promise.resolve();
+      second = hook.save("priority", { priority: "urgent" }, { priority: "urgent" });
+      await Promise.resolve();
+    });
+    expect(shown().priority).toBe("urgent");
+    await act(async () => {
+      okSecond({ ...declined, priority: "urgent", version: 3 });
+      expect(await second).toBe(true);
+    });
+    await act(async () => {
+      failFirst(new ApiError(500, "internal", "Terjadi kesalahan pada server"));
+      expect(await first).toBe(false);
+    });
+    expect(shown().priority).toBe("urgent");
+  });
+
+  test("a lookup refetch in flight is cancelled before the optimistic write, so it cannot bring the old value back", async () => {
+    const { qc, shown } = mountLookup();
+    let answerOld!: (v: unknown) => void;
+    // The panel's lookup asks again (an echo made it stale) and its answer, from before the save, is slow.
+    void qc.fetchQuery({ queryKey: lookupQueryKey("BIL-9"), queryFn: () => new Promise((r) => (answerOld = r)), staleTime: 0 }).catch(() => {});
+    mocks.apiFetch.mockReturnValue(new Promise(() => {}));
+    await act(async () => {
+      void hook.save("priority", { priority: "high" }, { priority: "high" });
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    });
+    await act(async () => {
+      answerOld({ item: declined, project: ref });
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+    });
+    expect(shown().priority).toBe("high");
+  });
+});
