@@ -149,6 +149,25 @@ describe("DescriptionEditor", () => {
     expect(simpan()!.disabled).toBe(true);
   });
 
+  test("emptying the description sends null with expected_description_rev; reload_required writes nothing locally", async () => {
+    setCachedDescription("i1", 3, doc("Isi"));
+    const it = item({ has_description: true, description_rev: 3 });
+    const sync = render(it);
+    await flush();
+    const ed = (textbox() as unknown as { editor: { commands: { clearContent: (emit?: boolean) => boolean } } }).editor;
+    await act(async () => void ed.commands.clearContent(true));
+    expect(simpan()!.disabled).toBe(false);
+    mocks.apiFetch.mockRejectedValueOnce(new ApiError(409, "reload_required", "Aplikasi sudah diperbarui. Muat ulang halaman untuk menyunting deskripsi."));
+    await act(async () => simpan()!.click());
+    await flush();
+    const [, init] = mocks.apiFetch.mock.calls[0];
+    // The "save empty" shape always carries the rev: never the old bundle's bare {"description": null}.
+    expect(init.json).toEqual({ description: null, expected_description_rev: 3 });
+    expect(host.textContent).toContain(RELOAD_NOTE);
+    expect(sync.getState().items.get("i1")).toEqual(it);
+    expect(getCachedDescription("i1", 3)).toEqual(doc("Isi"));
+  });
+
   test("a reload_required answer locks the editor with the same note", async () => {
     render(item());
     await flush();
