@@ -77,6 +77,19 @@ type Invite struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
+type ItemStatusHistory struct {
+	ID           uuid.UUID          `json:"id"`
+	ProjectID    uuid.UUID          `json:"project_id"`
+	ItemID       uuid.UUID          `json:"item_id"`
+	FromStatusID *uuid.UUID         `json:"from_status_id"`
+	ToStatusID   uuid.UUID          `json:"to_status_id"`
+	ToStatusName string             `json:"to_status_name"`
+	ToCategory   string             `json:"to_category"`
+	ActorUserID  *uuid.UUID         `json:"actor_user_id"`
+	Source       string             `json:"source"`
+	At           pgtype.Timestamptz `json:"at"`
+}
+
 type Label struct {
 	ID        uuid.UUID `json:"id"`
 	ProjectID uuid.UUID `json:"project_id"`

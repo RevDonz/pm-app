@@ -86,6 +86,23 @@ func Migrate(url string) error {
 	return closeMigrator(m, err)
 }
 
+// MigrateTo migrates up or down to exactly version. Used by tests that seed
+// data in an older shape before applying a later migration.
+func MigrateTo(url string, version uint) error {
+	m, err := newMigrator(url)
+	if err != nil {
+		return fmt.Errorf("migrate init: %w", err)
+	}
+	err = m.Migrate(version)
+	if errors.Is(err, migrate.ErrNoChange) {
+		err = nil
+	}
+	if err != nil {
+		err = fmt.Errorf("migrate to %d: %w", version, err)
+	}
+	return closeMigrator(m, err)
+}
+
 // MigrateDownAll reverts every migration. Used by tests and local resets only.
 func MigrateDownAll(url string) error {
 	m, err := newMigrator(url)
