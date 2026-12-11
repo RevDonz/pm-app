@@ -17,6 +17,7 @@ import (
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
+	"pmapp/internal/mutation"
 )
 
 // Broadcaster tells connected clients their project list changed (wired to the hub later).
@@ -28,10 +29,12 @@ type Handlers struct {
 	dispatcher  *events.Dispatcher // may be nil
 	broadcaster Broadcaster        // may be nil
 	loadItems   ItemLoader         // may be nil: snapshots carry no items
+	mut         *mutation.Runner
 }
 
 func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, d *events.Dispatcher, b Broadcaster) *Handlers {
-	return &Handlers{pool: pool, sessions: sessions, dispatcher: d, broadcaster: b}
+	return &Handlers{pool: pool, sessions: sessions, dispatcher: d, broadcaster: b,
+		mut: mutation.NewRunner(pool, nil, "projects")}
 }
 
 // WithItemLoader sets the loader that fills the snapshot's items.
@@ -58,29 +61,6 @@ func (h *Handlers) Mount(r chi.Router) {
 			r.Delete("/projects/{id}/members/{userId}", h.removeMember)
 		})
 	})
-}
-
-// run executes fn in a transaction and writes the *httpx.Error it returns, or 500.
-// maxMutationIDLen caps X-Client-Mutation-Id (echoed into events), as items do.
-const maxMutationIDLen = 64
-
-func (h *Handlers) run(w http.ResponseWriter, r *http.Request, fn func(ctx context.Context, tx pgx.Tx) error) bool {
-	if len(r.Header.Get("X-Client-Mutation-Id")) > maxMutationIDLen {
-		httpx.WriteError(w, apiErr(http.StatusUnprocessableEntity, "invalid_mutation_id", "X-Client-Mutation-Id maksimal 64 karakter"))
-		return false
-	}
-	err := db.WithTx(r.Context(), h.pool, fn)
-	if err == nil {
-		return true
-	}
-	var he *httpx.Error
-	if errors.As(err, &he) {
-		httpx.WriteError(w, he)
-	} else {
-		slog.Error("projects: tx failed", "path", r.URL.Path, "err", err)
-		httpx.WriteError(w, internalErr())
-	}
-	return false
 }
 
 func (h *Handlers) broadcastOnCommit(ctx context.Context) {
@@ -155,7 +135,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var p Project
-	ok := h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+	ok := h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		p, err = createProject(ctx, tx, user.ID, key, name, req.Emoji, req.IsPrivate)
 		if isUnique(err, "key") {
@@ -202,7 +182,7 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out Project
-	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
 		if e := RequireWrite(ctx, tx, user, id); e != nil {
 			return e
@@ -253,7 +233,7 @@ func (h *Handlers) listMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out []Member
-	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
 		if e := Require(ctx, q, user, id); e != nil {
 			return e
@@ -299,7 +279,7 @@ func (h *Handlers) addMember(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, e)
 		return
 	}
-	if h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+	if h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
 		if e := RequireWrite(ctx, tx, user, id); e != nil {
 			return e
@@ -331,7 +311,7 @@ func (h *Handlers) removeMember(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		uid = uuid.Nil // matches no member: still goes through Require, then a no-op 204
 	}
-	if h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+	if h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
 		if e := RequireWrite(ctx, tx, user, id); e != nil {
 			return e
@@ -389,7 +369,7 @@ func (h *Handlers) createLabel(w http.ResponseWriter, r *http.Request) {
 		e = validColor(color)
 	}
 	var out Label
-	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
 		if e := RequireWrite(ctx, tx, user, id); e != nil { // 404 before validation errors, so hidden projects stay hidden
 			return e
@@ -463,7 +443,7 @@ func (h *Handlers) patchLabel(w http.ResponseWriter, r *http.Request) {
 		verr = validColor(*req.Color)
 	}
 	var out Label
-	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
 		l, e := loadLabel(ctx, tx, user, r)
 		if e != nil {
@@ -492,7 +472,7 @@ func (h *Handlers) patchLabel(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handlers) deleteLabel(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
-	if h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+	if h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
 		l, e := loadLabel(ctx, tx, user, r)
 		if e != nil {

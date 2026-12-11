@@ -4,7 +4,6 @@ package projects
 
 import (
 	"context"
-	"errors"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -13,6 +12,7 @@ import (
 	"pmapp/internal/auth"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
+	"pmapp/internal/mutation"
 )
 
 func notFoundErr() *httpx.Error {
@@ -43,21 +43,10 @@ func Require(ctx context.Context, q *dbq.Queries, user auth.User, projectID uuid
 	return nil
 }
 
-// RequireWrite is Require for mutating transactions. It MUST be the first
-// statement of the tx: it locks the project row (FOR NO KEY UPDATE) and only
-// then checks visibility, so a concurrent privacy flip or member removal
-// cannot land between the check and the write, and mutations of one project
-// serialise. Lock order for all callers: the project row first, then any item
-// rows. Emit's later UPDATE of the same row reuses the lock.
+// RequireWrite forwards to mutation.RequireWrite (kept for the importer and
+// the callers in this package).
 func RequireWrite(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) *httpx.Error {
-	q := dbq.New(tx)
-	if _, err := q.LockProject(ctx, projectID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return notFoundErr()
-		}
-		return internalErr()
-	}
-	return Require(ctx, q, user, projectID)
+	return mutation.RequireWrite(ctx, tx, user, projectID)
 }
 
 // ViewersAmong returns the subset of userIDs that may view the project, by the

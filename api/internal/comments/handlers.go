@@ -13,23 +13,27 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"pmapp/internal/auth"
-	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
+	"pmapp/internal/mutation"
 	"pmapp/internal/projects"
 )
 
 // Handlers serves the comment endpoints.
 type Handlers struct {
-	pool       *pgxpool.Pool
-	sessions   *auth.Sessions
-	svc        *Service
-	dispatcher *events.Dispatcher // may be nil
+	pool     *pgxpool.Pool
+	sessions *auth.Sessions
+	svc      *Service
+	mut      *mutation.Runner
 }
 
 func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, svc *Service, d *events.Dispatcher) *Handlers {
-	return &Handlers{pool: pool, sessions: sessions, svc: svc, dispatcher: d}
+	var notify func()
+	if d != nil {
+		notify = d.Notify
+	}
+	return &Handlers{pool: pool, sessions: sessions, svc: svc, mut: mutation.NewRunner(pool, notify, "comments")}
 }
 
 // Mount registers the routes on r (the /api router).
@@ -63,32 +67,6 @@ func hide(e *httpx.Error, notFound func() *httpx.Error) error {
 	return e
 }
 
-func (h *Handlers) run(w http.ResponseWriter, r *http.Request, fn func(ctx context.Context, tx pgx.Tx) error) bool {
-	err := db.WithTx(r.Context(), h.pool, func(ctx context.Context, tx pgx.Tx) error {
-		db.OnCommit(ctx, h.dispatcher.Notify) // nil-safe; items/workflow emit helpers do not wake it
-		return fn(ctx, tx)
-	})
-	if err == nil {
-		return true
-	}
-	var he *httpx.Error
-	if errors.As(err, &he) {
-		httpx.WriteError(w, he)
-		return false
-	}
-	slog.Error("comments: request failed", "method", r.Method, "path", r.URL.Path, "err", err)
-	httpx.WriteError(w, &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan pada server"})
-	return false
-}
-
-func mutationID(r *http.Request) (string, *httpx.Error) {
-	id := r.Header.Get("X-Client-Mutation-Id")
-	if len(id) > 64 {
-		return "", unprocessable("invalid_mutation_id", "X-Client-Mutation-Id maksimal 64 karakter")
-	}
-	return id, nil
-}
-
 type createReq struct {
 	Body        json.RawMessage `json:"body"`
 	ToRequester bool            `json:"to_requester"`
@@ -111,7 +89,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan pada server"})
 		return
 	}
-	cmid, e := mutationID(r)
+	cmid, e := mutation.ID(r)
 	if e != nil {
 		httpx.WriteError(w, e)
 		return
@@ -122,7 +100,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out Comment
-	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		if e := projects.RequireWrite(ctx, tx, user, pid); e != nil {
 			return hide(e, itemNotFound)
 		}
@@ -185,7 +163,7 @@ func (h *Handlers) edit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cmid, e := mutationID(r)
+	cmid, e := mutation.ID(r)
 	if e != nil {
 		httpx.WriteError(w, e)
 		return
@@ -198,7 +176,7 @@ func (h *Handlers) edit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var out Comment
-	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		cur, err := h.lockOwn(ctx, tx, user, pid, id)
 		if err != nil {
 			return err
@@ -217,12 +195,12 @@ func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cmid, e := mutationID(r)
+	cmid, e := mutation.ID(r)
 	if e != nil {
 		httpx.WriteError(w, e)
 		return
 	}
-	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		cur, err := h.lockOwn(ctx, tx, user, pid, id)
 		if err != nil {
 			return err
