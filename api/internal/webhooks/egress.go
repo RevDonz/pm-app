@@ -329,11 +329,16 @@ type Guard struct {
 	// Control re-checks the connected address; tests swap it.
 	dialFunc func(ctx context.Context, d *net.Dialer, network, addr string) (net.Conn, error)
 
-	// test hooks (export_test.go)
-	testTLS     *tls.Config
-	testConnect time.Duration
-	testTotal   time.Duration
-	onBodyRead  func(n int64)
+	refusals *refusalLog
+	test     testOptions // zero in production; set by export_test.go
+}
+
+// testOptions are the test-only knobs, kept in one place.
+type testOptions struct {
+	tls        *tls.Config
+	connect    time.Duration
+	total      time.Duration
+	onBodyRead func(n int64)
 }
 
 // NewGuard returns a guard on the system resolver (no DNS cache of its own).
@@ -355,15 +360,15 @@ func dialWith(ctx context.Context, d *net.Dialer, network, addr string) (net.Con
 }
 
 func (g *Guard) connectTimeout() time.Duration {
-	if g.testConnect > 0 {
-		return g.testConnect
+	if g.test.connect > 0 {
+		return g.test.connect
 	}
 	return connectTimeout
 }
 
 func (g *Guard) totalTimeout() time.Duration {
-	if g.testTotal > 0 {
-		return g.testTotal
+	if g.test.total > 0 {
+		return g.test.total
 	}
 	return totalTimeout
 }
@@ -371,9 +376,10 @@ func (g *Guard) totalTimeout() time.Duration {
 func (g *Guard) init() {
 	g.once.Do(func() {
 		tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
-		if g.testTLS != nil {
-			tlsCfg = g.testTLS
+		if g.test.tls != nil {
+			tlsCfg = g.test.tls
 		}
+		g.refusals = newRefusalLog(refusalLogEvery, refusalLogKeys)
 		g.transport = &http.Transport{
 			// Explicitly nil: HTTPS_PROXY from the environment would make the
 			// guard check the proxy's address instead of the receiver's.
@@ -568,9 +574,12 @@ func (g *Guard) dialContext(ctx context.Context, network, addr string) (net.Conn
 	}
 	ips, err := g.resolve(ctx, strings.TrimSuffix(host, "."))
 	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, cerr // the request's deadline or a shutdown, not the host
+		}
 		// The owner sees "blocked" for both, so delivery results are no
 		// oracle for internal names; the log keeps the difference.
-		slog.Info("webhooks: egress refused", "reason", "resolve", "host", host, "err", err)
+		g.logRefused("resolve", host, err)
 		return nil, errBlocked
 	}
 	ctx, cancel := context.WithTimeout(ctx, g.connectTimeout())
@@ -595,7 +604,7 @@ func (g *Guard) dialContext(ctx context.Context, network, addr string) (net.Conn
 		}
 	}
 	if errors.Is(lastErr, errBlocked) {
-		slog.Info("webhooks: egress refused", "reason", "blocked_address", "host", host)
+		g.logRefused("blocked_address", host, nil)
 	}
 	return nil, lastErr
 }
@@ -634,8 +643,8 @@ func (g *Guard) Post(ctx context.Context, rawURL string, body []byte, hdr http.H
 	}
 	n, _ := io.CopyN(io.Discard, resp.Body, maxBodyRead)
 	_ = resp.Body.Close()
-	if g.onBodyRead != nil {
-		g.onBodyRead(n)
+	if g.test.onBodyRead != nil {
+		g.test.onBodyRead(n)
 	}
 	r := Result{Status: resp.StatusCode}
 	switch {
@@ -646,6 +655,77 @@ func (g *Guard) Post(ctx context.Context, rawURL string, body []byte, hdr http.H
 		r.ErrKind, r.Err = KindHTTP, fmt.Sprintf("HTTP %d", resp.StatusCode)
 	}
 	return done(r)
+}
+
+const (
+	refusalLogEvery = time.Minute
+	refusalLogKeys  = 1024
+)
+
+// logRefused logs a refused egress at most once per host and reason per
+// minute, so a misconfigured webhook retried in a loop cannot flood the
+// log; the next line carries the number suppressed. Never logs an IP.
+func (g *Guard) logRefused(reason, host string, err error) {
+	if g.refusals == nil {
+		return
+	}
+	ok, suppressed := g.refusals.allow(reason+" "+host, time.Now())
+	if !ok {
+		return
+	}
+	args := []any{"reason", reason, "host", host}
+	if suppressed > 0 {
+		args = append(args, "suppressed", suppressed)
+	}
+	if err != nil {
+		args = append(args, "err", err)
+	}
+	slog.Info("webhooks: egress refused", args...)
+}
+
+// refusalLog is a per-key "once per interval" gate with bounded memory.
+type refusalLog struct {
+	mu    sync.Mutex
+	every time.Duration
+	max   int
+	seen  map[string]*refusalEntry
+}
+
+type refusalEntry struct {
+	last       time.Time
+	suppressed int
+}
+
+func newRefusalLog(every time.Duration, max int) *refusalLog {
+	return &refusalLog{every: every, max: max, seen: map[string]*refusalEntry{}}
+}
+
+// allow reports whether key may be logged at now, and how many lines for
+// key were suppressed since the last one.
+func (l *refusalLog) allow(key string, now time.Time) (bool, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if e, ok := l.seen[key]; ok {
+		if now.Sub(e.last) < l.every {
+			e.suppressed++
+			return false, 0
+		}
+		sup := e.suppressed
+		e.last, e.suppressed = now, 0
+		return true, sup
+	}
+	if len(l.seen) >= l.max {
+		for k, e := range l.seen {
+			if now.Sub(e.last) >= l.every {
+				delete(l.seen, k)
+			}
+		}
+		if len(l.seen) >= l.max { // all fresh: start over rather than grow
+			clear(l.seen)
+		}
+	}
+	l.seen[key] = &refusalEntry{last: now}
+	return true, 0
 }
 
 func classify(err error) Result {

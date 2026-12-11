@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -700,4 +701,144 @@ func TestConnectTimeout(t *testing.T) {
 	assert.Equal(t, webhooks.KindTimeout, r.ErrKind, "%+v", r)
 	assert.Equal(t, "Waktu habis", r.Err)
 	assert.Less(t, time.Since(start), 1500*time.Millisecond, "the connect timeout, not the total one, ended the dial")
+}
+
+// A lookup cut short by the request's own context is a timeout or a
+// cancellation, not a refused address; a lookup that fails on its own
+// (NXDOMAIN, its 5 s budget) still reads blocked_address.
+func TestResolveContextErrorsKeepTheirKind(t *testing.T) {
+	blockingLookup := func(ctx context.Context, _ string) ([]netip.Addr, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	noDial := func(context.Context, *net.Dialer, string, string) (net.Conn, error) {
+		t.Errorf("nothing may be dialled")
+		return nil, errors.New("dialled")
+	}
+
+	g := webhooks.NewGuard(nil, false)
+	g.Lookup = blockingLookup
+	webhooks.SetDialFunc(g, noDial)
+	webhooks.SetTimeouts(g, 5*time.Second, 200*time.Millisecond) // total deadline hits during the lookup
+	r := g.Post(context.Background(), "https://slow-dns.example.com/hook", nil, nil)
+	assert.Equal(t, webhooks.KindTimeout, r.ErrKind, "deadline: %+v", r)
+	assert.Equal(t, "Waktu habis", r.Err)
+
+	g = webhooks.NewGuard(nil, false)
+	g.Lookup = blockingLookup
+	webhooks.SetDialFunc(g, noDial)
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel) // shutdown
+	r = g.Post(ctx, "https://slow-dns.example.com/hook", nil, nil)
+	assert.Equal(t, webhooks.KindConnect, r.ErrKind, "cancel: %+v", r)
+	assert.Equal(t, "Gagal tersambung", r.Err)
+
+	g = webhooks.NewGuard(nil, false)
+	g.Lookup = blockingLookup
+	webhooks.SetDialFunc(g, noDial)
+	webhooks.SetTimeouts(g, 100*time.Millisecond, 5*time.Second) // only the lookup's own budget runs out
+	r = g.Post(context.Background(), "https://slow-dns.example.com/hook", nil, nil)
+	assert.Equal(t, webhooks.KindBlocked, r.ErrKind, "lookup budget: %+v", r)
+
+	g = webhooks.NewGuard(nil, false)
+	g.Lookup = lookupMap(nil)
+	webhooks.SetDialFunc(g, noDial)
+	r = g.Post(context.Background(), "https://nx.example.com/hook", nil, nil)
+	assert.Equal(t, webhooks.KindBlocked, r.ErrKind, "nxdomain: %+v", r)
+}
+
+// countingHandler counts slog records whose message is msg.
+type countingHandler struct {
+	msg string
+	n   *atomic.Int32
+}
+
+func (h countingHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h countingHandler) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == h.msg {
+		h.n.Add(1)
+	}
+	return nil
+}
+func (h countingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h countingHandler) WithGroup(string) slog.Handler      { return h }
+
+// A misconfigured webhook retried in a loop must not flood the log: one
+// line per host and reason per minute.
+func TestRefusalLogIsRateLimited(t *testing.T) {
+	var n atomic.Int32
+	prev := slog.Default()
+	slog.SetDefault(slog.New(countingHandler{msg: "webhooks: egress refused", n: &n}))
+	defer slog.SetDefault(prev)
+
+	g := webhooks.NewGuard(nil, false)
+	g.Lookup = lookupMap(map[string][]string{"db.example.com": {"172.30.80.2"}})
+	for range 50 {
+		g.Post(context.Background(), "https://db.example.com/hook", nil, nil)
+		g.Post(context.Background(), "https://nx.example.com/hook", nil, nil)
+	}
+	assert.Equal(t, int32(2), n.Load(), "one line per host+reason")
+
+	l := webhooks.NewRefusalLog(time.Minute, 3)
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	ok, sup := l.Allow("a", t0)
+	assert.True(t, ok)
+	assert.Zero(t, sup)
+	for range 5 {
+		ok, _ = l.Allow("a", t0.Add(30*time.Second))
+		assert.False(t, ok)
+	}
+	ok, sup = l.Allow("a", t0.Add(61*time.Second))
+	assert.True(t, ok)
+	assert.Equal(t, 5, sup, "the next line reports what was suppressed")
+	// Bounded memory: more keys than the cap evicts stale ones.
+	for i := range 10 {
+		l.Allow(fmt.Sprintf("k%d", i), t0.Add(time.Duration(i)*2*time.Minute))
+	}
+	assert.LessOrEqual(t, l.Len(), 3)
+}
+
+// Keep-alives stay off: every POST dials (and is checked) afresh.
+func TestEveryPostOpensItsOwnConnection(t *testing.T) {
+	var conns atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+	g := webhooks.NewGuard(nil, true)
+	for range 3 {
+		r := g.Post(context.Background(), srv.URL+"/hook", nil, nil)
+		require.Equal(t, http.StatusNoContent, r.Status, "%+v", r)
+	}
+	assert.Equal(t, int32(3), conns.Load())
+}
+
+// Deterministic form of the above at the dialer: the resolver fails with
+// its own error (not ctx.Err()) after the request context ended.
+func TestDialResolveFailureAfterContextEnd(t *testing.T) {
+	g := webhooks.NewGuard(nil, false)
+	g.Lookup = func(context.Context, string) ([]netip.Addr, error) {
+		return nil, &net.DNSError{Err: "i/o timeout", Name: "x", IsTimeout: true}
+	}
+	past, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	_, err := g.DialForTest(past, "https://x.example.com/", "x.example.com:443")
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Equal(t, webhooks.KindTimeout, webhooks.Classify(err).ErrKind)
+
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	_, err = g.DialForTest(stopped, "https://x.example.com/", "x.example.com:443")
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, webhooks.KindConnect, webhooks.Classify(err).ErrKind)
+
+	_, err = g.DialForTest(context.Background(), "https://x.example.com/", "x.example.com:443")
+	assert.ErrorIs(t, err, webhooks.ErrBlocked)
+	assert.Equal(t, webhooks.KindBlocked, webhooks.Classify(err).ErrKind)
 }

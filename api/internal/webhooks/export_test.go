@@ -52,10 +52,10 @@ func SetDialFunc(g *Guard, f func(ctx context.Context, d *net.Dialer, network, a
 
 // SetTestTLS replaces the TLS client config. Must be called before the
 // first Post.
-func SetTestTLS(g *Guard, c *tls.Config) { g.testTLS = c }
+func SetTestTLS(g *Guard, c *tls.Config) { g.test.tls = c }
 
 // SetBodyReadHook reports how many response bytes Post read.
-func SetBodyReadHook(g *Guard, f func(n int64)) { g.onBodyRead = f }
+func SetBodyReadHook(g *Guard, f func(n int64)) { g.test.onBodyRead = f }
 
 // TransportProxyIsNil reports whether the client transport has no proxy.
 func TransportProxyIsNil(g *Guard) bool {
@@ -75,5 +75,34 @@ const (
 // SetTimeouts shortens the connect and total timeouts. Must be called
 // before the first Post.
 func SetTimeouts(g *Guard, connect, total time.Duration) {
-	g.testConnect, g.testTotal = connect, total
+	g.test.connect, g.test.total = connect, total
 }
+
+// RefusalLog exposes the refused-egress log limiter.
+type RefusalLog = refusalLog
+
+// NewRefusalLog returns a limiter: one line per key per every, at most max keys.
+func NewRefusalLog(every time.Duration, max int) *RefusalLog { return newRefusalLog(every, max) }
+
+// Allow reports whether to log key now and how many lines were suppressed.
+func (l *refusalLog) Allow(key string, now time.Time) (bool, int) { return l.allow(key, now) }
+
+// Len is the number of tracked keys.
+func (l *refusalLog) Len() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.seen)
+}
+
+// DialForTest runs the guard's DialContext for a request to rawURL.
+func (g *Guard) DialForTest(ctx context.Context, rawURL, addr string) (net.Conn, error) {
+	t, err := g.parse(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	g.init()
+	return g.dialContext(context.WithValue(ctx, policyKey{}, t.pol), "tcp", addr)
+}
+
+// Classify maps a client error to a Result.
+func Classify(err error) Result { return classify(err) }
