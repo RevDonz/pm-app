@@ -1,6 +1,6 @@
 "use client";
 
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   createContext,
@@ -36,7 +36,7 @@ import { useProjects } from "@/lib/queries";
 import { pushRecent, recentKeys, resolveRecent, type RecentEntry } from "@/lib/recentItems";
 import { afterTaskPanelCloses, pageQuickAdd, useSingleKeyShortcuts } from "@/lib/shortcuts";
 import { fetchLookup, lookupQueryKey, type LookupResult, type ProjectRef } from "@/lib/search";
-import { lookupItem, useItemLookup } from "@/lib/lookup";
+import { lookupItem } from "@/lib/lookup";
 import { useProject } from "@/lib/sync/useProject";
 import type { Item, Priority, Project, SavedView, ThemePref } from "@/lib/types";
 import { useUpdateMe } from "@/lib/useUpdateMe";
@@ -251,6 +251,29 @@ export function PaletteNotice({ text, onDone }: { text: string; onDone: () => vo
   );
 }
 
+/**
+ * The task the palette's commands act on: the store's copy of `itemKey` (board or intake), else a declined
+ * request of this project that the open panel read through the lookup cache. Read from that cache only, never
+ * fetched here: a task that leaves the store optimistically (archive, delete, accept) asks the api nothing more.
+ */
+export function usePaletteTask(items: Map<string, Item>, intake: Map<string, Item>, itemKey: string | null, projectId: string): Item | null {
+  const stored = useMemo(() => {
+    if (!itemKey) return null;
+    for (const it of items.values()) if (it.key === itemKey) return it;
+    // An intake request open on the Intake page (its split view or sheet).
+    for (const it of intake.values()) if (it.key === itemKey) return it;
+    return null;
+  }, [items, intake, itemKey]);
+  // An observer that never fetches (enabled: false): it shows what the panel's own lookup put in the cache.
+  const cached = useQuery<LookupResult>({
+    queryKey: lookupQueryKey(itemKey ?? ""),
+    queryFn: ({ signal }) => fetchLookup(itemKey!, signal),
+    enabled: false,
+  }).data;
+  const declined = !stored && cached && cached.project.id === projectId && cached.item.intake_state === "declined" ? cached.item : null;
+  return stored ?? declined;
+}
+
 /** The palette on a project route: local search, views and the open task's commands, run with the board's own hooks. */
 function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; itemKey: string | null }) {
   const { project, itemKey } = props;
@@ -260,18 +283,7 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
   const { sync } = st;
   const workflow = useWorkflowDialogs(sync, st.statuses);
   const mover = useMoveItem(project, sync, workflow.interceptor);
-  const stored = useMemo(() => {
-    if (!itemKey) return null;
-    for (const it of st.items.values()) if (it.key === itemKey) return it;
-    // An intake request open on the Intake page (its split view or sheet).
-    for (const it of st.intake.values()) if (it.key === itemKey) return it;
-    return null;
-  }, [st.items, st.intake, itemKey]);
-  // A declined request (Intake › Ditolak) is not in the store: the panel reads it through the lookup cache, and
-  // so does the palette (same entry, no second request). The api still takes PATCH and delete on it.
-  const looked = useItemLookup(stored ? null : itemKey);
-  const declined = looked.status === "found" && looked.data.project.id === project.id && looked.data.item.intake_state === "declined" ? looked.data.item : null;
-  const item: Item | null = stored ?? declined;
+  const item = usePaletteTask(st.items, st.intake, itemKey, project.id);
   const patch = useItemPatch(sync, item?.id ?? "");
   const [notice, setNotice] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<DeleteTaskState | null>(null);
