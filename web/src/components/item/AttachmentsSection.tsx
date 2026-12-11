@@ -102,7 +102,7 @@ export function AttachmentsSection({ item, members, sync, open, onToggle, onReve
   const menu = (a: Attachment) => <AttachmentMenu a={a} writable={writable} disabled={disabled} onDelete={() => setConfirm({ a, busy: false, error: null })} />;
 
   return (
-    <PanelSection title="Lampiran" count={count} open={open} onToggle={onToggle}>
+    <PanelSection title="Lampiran" count={count || null} open={open} onToggle={onToggle}>
       {uploads.length > 0 && (
         <ul aria-label="Unggahan" className="flex flex-col gap-2">
           {uploads.map((u) => (
