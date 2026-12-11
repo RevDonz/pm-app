@@ -1804,6 +1804,36 @@ func TestParentRules(t *testing.T) {
 	assert.Equal(t, v, e.load(parent.ID).Version)
 }
 
+// Two concurrent PATCHes that would make A the parent of B and B the parent
+// of A (T9 review): the project lock serialises them, so the second sees the
+// first's parent and is refused; the tree never gets a two-level chain.
+func TestConcurrentParentSwapKeepsOneLevel(t *testing.T) {
+	e := newEnv(t, items.Hooks{})
+	e.user("a@x.test", "Admin", "admin")
+	c := e.login("a@x.test")
+	p := e.project(c, "BIL", false)
+	for round := range 10 {
+		a := e.mustCreate(c, p, fmt.Sprintf(`{"title":"a%d"}`, round))
+		b := e.mustCreate(c, p, fmt.Sprintf(`{"title":"b%d"}`, round))
+		codes := make(chan int, 2)
+		start := make(chan struct{})
+		for _, pair := range [][2]uuid.UUID{{a.ID, b.ID}, {b.ID, a.ID}} {
+			go func() {
+				<-start
+				rec, _ := e.patch(c, pair[0], `{"parent_id":"`+pair[1].String()+`"}`)
+				codes <- rec.Code
+			}()
+		}
+		close(start)
+		got := []int{<-codes, <-codes}
+		assert.ElementsMatch(t, []int{200, 422}, got, "round %d", round)
+		var withParent int
+		require.NoError(t, e.pool.QueryRow(context.Background(),
+			`SELECT count(*) FROM work_items WHERE id = ANY($1) AND parent_id IS NOT NULL`, []uuid.UUID{a.ID, b.ID}).Scan(&withParent))
+		assert.Equal(t, 1, withParent, "round %d", round)
+	}
+}
+
 func TestParentChangedActivity(t *testing.T) {
 	e := newEnv(t, items.Hooks{})
 	e.user("a@x.test", "Admin", "admin")
