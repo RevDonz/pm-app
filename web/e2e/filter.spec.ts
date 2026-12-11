@@ -149,7 +149,7 @@ test("assignee Saya, a label and text narrow the board and survive a reload", as
   await expect(search(a).getByRole("button", { name: "Penerima tugas, 1 dipilih" })).toBeVisible();
 
   // Papan → Daftar keeps the filter.
-  await a.getByRole("navigation", { name: "Tampilan" }).getByRole("link", { name: "Daftar" }).click();
+  await a.getByRole("navigation", { name: "Papan atau daftar" }).getByRole("link", { name: "Daftar" }).click();
   const table = a.getByRole("table", { name: "Daftar task" });
   await expect(table.getByRole("link")).toHaveCount(2);
   await expect(count(a)).toHaveText("Menampilkan 2 dari 5 task");
@@ -160,7 +160,7 @@ test("assignee Saya, a label and text narrow the board and survive a reload", as
   expect(url.searchParams.get("q")).toBe("alpha");
 
   // Typing right after switching back keeps the view (the switch writes the URL at once).
-  await a.getByRole("navigation", { name: "Tampilan" }).getByRole("link", { name: "Papan" }).click();
+  await a.getByRole("navigation", { name: "Papan atau daftar" }).getByRole("link", { name: "Papan" }).click();
   await search(a).getByRole("searchbox", { name: "Cari task" }).fill("alpha s");
   await expect(count(a)).toHaveText("Menampilkan 1 dari 5 task");
   await expect(cardIn(a, "To Do", "Alpha satu")).toBeVisible();
@@ -298,7 +298,7 @@ test.describe("phone", () => {
       await expect(list.getByRole("link", { name: "Punya saya" })).toBeVisible();
 
       // The board's column tabs count what is shown.
-      await p.getByRole("navigation", { name: "Tampilan" }).getByRole("link", { name: "Papan" }).click();
+      await p.getByRole("navigation", { name: "Papan atau daftar" }).getByRole("link", { name: "Papan" }).click();
       const tabs = p.getByRole("tablist", { name: "Kolom papan" });
       await expect(tabs.getByRole("tab", { name: /To Do/ }).getByRole("img", { name: "1 task" })).toBeVisible();
       await expect(tabs.getByRole("tab", { name: /In Progress/ }).getByRole("img", { name: "0 task" })).toBeVisible();

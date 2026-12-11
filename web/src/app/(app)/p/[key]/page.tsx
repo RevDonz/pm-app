@@ -1,8 +1,6 @@
 "use client";
 
-import { Settings } from "lucide-react";
-import Link from "next/link";
-import { useParams, usePathname, useSearchParams } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Board } from "@/components/board/Board";
 import { BoardSkeleton } from "@/components/board/BoardSkeleton";
@@ -14,65 +12,30 @@ import { HiddenCreatedNotice, hiddenCreatedText } from "@/components/board/Hidde
 import { FilterBar, NoFilterMatches } from "@/components/filter/FilterBar";
 import { PhoneFilterBar } from "@/components/filter/FilterSheet";
 import { ListSortControl, ListView, type ListSort } from "@/components/list/ListView";
-import { Presence } from "@/components/shell/Presence";
+import { useRouteProject } from "@/components/project/routeProject";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
 import { EMPTY_FILTER, filterFromSearch, filterItems, isFilterActive, matches, nextFilterSearch, sameEntries, searchString, type FilterUpdate } from "@/lib/filter";
 import { flashRemote } from "@/lib/remoteFlash";
 import { remoteToastText } from "@/lib/remoteToast";
-import { useProjects } from "@/lib/queries";
 import type { SyncEvent } from "@/lib/sync/ProjectSync";
 import { retryProject } from "@/lib/sync/socket";
 import { useProject } from "@/lib/sync/useProject";
 import { toastQueue } from "@/lib/toasts";
-import type { Item, Project } from "@/lib/types";
+import type { Item } from "@/lib/types";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import { useUser } from "@/lib/user-context";
 
 export default function ProjectPage() {
   return (
     <Suspense fallback={<BoardSkeleton />}>
-      <ProjectRoute />
+      <ProjectScreen />
     </Suspense>
   );
 }
 
-function Message({ children, tone = "plain" }: { children: React.ReactNode; tone?: "plain" | "danger" }) {
-  return (
-    <p role={tone === "danger" ? "alert" : "status"} className={cn("mx-auto mt-16 max-w-md text-center text-lg font-semibold", tone === "danger" && "text-danger")}>
-      {children}
-    </p>
-  );
-}
-
-function ProjectRoute() {
-  const params = useParams<{ key: string }>();
-  let key: string | null;
-  try {
-    key = decodeURIComponent(params.key).toUpperCase();
-  } catch {
-    key = null; // malformed escape such as %E0%A4
-  }
-  const projects = useProjects();
-
-  if (key === null) return <Message>Proyek tidak ditemukan</Message>;
-  if (projects.isPending) return <BoardSkeleton />;
-  if (projects.isError) {
-    return (
-      <div className="mt-16 flex flex-col items-center gap-3">
-        <Message tone="danger">Gagal memuat proyek.</Message>
-        <Button onClick={() => projects.refetch()} loading={projects.isFetching}>
-          Coba lagi
-        </Button>
-      </div>
-    );
-  }
-  const project = projects.data.find((p) => p.key === key);
-  if (!project) return <Message>Proyek tidak ditemukan</Message>;
-  return <ProjectScreen key={project.id} project={project} />;
-}
-
-function ProjectScreen({ project }: { project: Project }) {
+function ProjectScreen() {
+  const project = useRouteProject();
   const state = useProject(project.id);
   const { sync } = state;
   const search = useSearchParams();
@@ -236,36 +199,22 @@ function ProjectScreen({ project }: { project: Project }) {
   );
 
   if (state.status === "forbidden") {
-    return <Message tone="danger">Anda tidak lagi punya akses ke proyek ini</Message>;
+    return (
+      <p role="alert" className="mx-auto mt-16 max-w-md text-center text-lg font-semibold text-danger">
+        Anda tidak lagi punya akses ke proyek ini
+      </p>
+    );
   }
-  // Board view: from md up the page is one viewport tall so the row scrolls sideways at the window bottom and columns scroll inside.
-  // 3rem = 2 x main's md:p-6 (AppShell.tsx). Below md the board is the single-column tab view and scrolls normally.
+  // Board view: from md up the page takes the rest of one viewport (the layout sizes itself to it when a child
+  // is data-fills), so the row scrolls sideways at the window bottom and columns scroll inside. Below md the
+  // board is the single-column tab view and scrolls normally.
   const boardFills = view === "board";
-  const p = state.project ?? project;
   const loaded = state.project !== null;
+  // Row 3 of the header (spec §5.4): the Papan | Daftar switch is the toolbar's last control.
+  const viewToggle = <ViewToggle view={view} hrefFor={(v) => hrefWith({ view: v })} onPick={pickView} />;
 
   return (
-    <div className={cn("flex flex-col gap-4", boardFills && "md:h-[calc(100dvh-3rem)]")}>
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="flex items-center gap-2 text-2xl font-bold">
-          <span aria-hidden>{p.emoji}</span>
-          <span>{p.name}</span>
-          <span className="rounded-chip bg-bg px-2 text-xs font-semibold leading-5 text-muted">{p.key}</span>
-        </h1>
-        <div className="flex items-center gap-3">
-          <Presence projectId={project.id} members={state.members} />
-          <Link
-            href={`/p/${encodeURIComponent(project.key)}/settings`}
-            aria-label="Pengaturan proyek"
-            title="Pengaturan proyek"
-            className="inline-flex size-11 items-center justify-center rounded-control text-muted hover:bg-bg hover:text-text md:size-9"
-          >
-            <Settings aria-hidden className="size-5" />
-          </Link>
-          <ViewToggle view={view} hrefFor={(v) => hrefWith({ view: v })} onPick={pickView} />
-        </div>
-      </header>
-
+    <div data-fills={boardFills || undefined} className={cn("flex flex-col gap-4", boardFills && "md:min-h-0 md:flex-1")}>
       {loaded && !narrow && (
         <FilterBar
           spec={spec}
@@ -275,12 +224,13 @@ function ProjectScreen({ project }: { project: Project }) {
           meId={me.id}
           shown={visible.size}
           total={state.items.size}
+          trailing={viewToggle}
         >
           {view === "list" && <ListSortControl sort={sort} onSortChange={setSort} compact />}
         </FilterBar>
       )}
       {loaded && narrow && (
-        <PhoneFilterBar spec={spec} onChange={setFilter} members={state.members} labels={state.labels} meId={me.id} shown={visible.size} />
+        <PhoneFilterBar spec={spec} onChange={setFilter} members={state.members} labels={state.labels} meId={me.id} shown={visible.size} trailing={viewToggle} />
       )}
 
       {state.status === "error" && loaded && (

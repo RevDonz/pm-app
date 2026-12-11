@@ -1,7 +1,7 @@
 "use client";
 
 import { Search, SlidersHorizontal } from "lucide-react";
-import { Fragment, useRef, useState, type RefObject } from "react";
+import { Fragment, useRef, useState, type ReactNode, type RefObject } from "react";
 import { activeFilterCount, isFilterActive, sameFilter, toggleField, type FilterSpecV1, type FilterUpdate, type ListField } from "@/lib/filter";
 import type { Label, Member } from "@/lib/types";
 import { Button } from "@/components/ui/Button";
@@ -160,10 +160,12 @@ export interface PhoneFilterBarProps {
   labels: Label[];
   meId: string;
   shown: number;
+  /** The row's last control (the Papan | Daftar switch, spec §5.4). */
+  trailing?: ReactNode;
 }
 
 /** Phones (< 768 px): one row above the column tabs, the search box and "Filter · N", which opens FilterSheet. */
-export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown }: PhoneFilterBarProps) {
+export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown, trailing }: PhoneFilterBarProps) {
   const { draft, typed, update, clear } = useSearchDraft(spec, onChange);
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -214,6 +216,7 @@ export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown }:
         shown={shown}
         returnFocus={button}
       />
+      {trailing}
     </div>
   );
 }

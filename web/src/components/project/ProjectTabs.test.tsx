@@ -1,0 +1,80 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { ProjectTabs } from "./ProjectTabs";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const nav = vi.hoisted(() => ({ pathname: "/p/BIL" }));
+vi.mock("next/navigation", () => ({ usePathname: () => nav.pathname }));
+// A plain anchor: the app router context next/link needs does not exist in jsdom.
+vi.mock("next/link", () => ({
+  default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
+    <a href={href} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+
+let host: HTMLDivElement;
+let root: Root;
+beforeEach(() => {
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+function render(pathname: string, props: Partial<React.ComponentProps<typeof ProjectTabs>> = {}) {
+  nav.pathname = pathname;
+  act(() => root.render(<ProjectTabs projectKey="BIL" fase2 intakePending={0} {...props} />));
+  return [...host.querySelectorAll("a")];
+}
+const names = (links: HTMLAnchorElement[]) => links.map((a) => a.getAttribute("aria-label") ?? a.textContent);
+const current = (links: HTMLAnchorElement[]) => links.filter((a) => a.getAttribute("aria-current") === "page").map((a) => a.textContent);
+
+describe("ProjectTabs", () => {
+  test("tabs link to /p/KEY, /cycles, /modules, /intake, /archive with aria-current on the active one", () => {
+    let links = render("/p/BIL");
+    expect(names(links)).toEqual(["Task", "Siklus", "Modul", "Intake", "Arsip"]);
+    expect(links.map((a) => a.getAttribute("href"))).toEqual(["/p/BIL", "/p/BIL/cycles", "/p/BIL/modules", "/p/BIL/intake", "/p/BIL/archive"]);
+    expect(current(links)).toEqual(["Task"]);
+    expect(host.querySelector("nav")?.getAttribute("aria-label")).toBe("Bagian proyek");
+
+    expect(current(render("/p/BIL/cycles"))).toEqual(["Siklus"]);
+    expect(current(render("/p/BIL/cycles/0192-abc"))).toEqual(["Siklus"]); // a cycle's own page keeps the tab
+    expect(current(render("/p/BIL/modules"))).toEqual(["Modul"]);
+    expect(current(render("/p/BIL/intake"))).toEqual(["Intake"]);
+    expect(current(render("/p/BIL/archive"))).toEqual(["Arsip"]);
+    // Settings and import are not a tab: none is current (the ⚙ link is).
+    expect(current(render("/p/BIL/settings"))).toEqual([]);
+    expect(current(render("/p/BIL/import"))).toEqual([]);
+    // The route may carry the key in lower case or escaped.
+    links = render("/p/bil/archive");
+    expect(current(links)).toEqual(["Arsip"]);
+  });
+
+  test("intake badge reads 'Intake, 5 menunggu' and is hidden at 0", () => {
+    let links = render("/p/BIL", { intakePending: 5 });
+    const intake = links[3];
+    expect(intake.getAttribute("aria-label")).toBe("Intake, 5 menunggu");
+    expect(intake.textContent).toBe("Intake5");
+
+    links = render("/p/BIL", { intakePending: 0 });
+    expect(links[3].getAttribute("aria-label")).toBeNull();
+    expect(links[3].textContent).toBe("Intake");
+
+    links = render("/p/BIL", { intakePending: 120 });
+    expect(links[3].getAttribute("aria-label")).toBe("Intake, 120 menunggu");
+    expect(links[3].textContent).toBe("Intake99+");
+  });
+
+  test("protocol-2 snapshot: only the Task tab", () => {
+    const links = render("/p/BIL", { fase2: false, intakePending: 3 });
+    expect(names(links)).toEqual(["Task"]);
+    expect(current(links)).toEqual(["Task"]);
+  });
+});

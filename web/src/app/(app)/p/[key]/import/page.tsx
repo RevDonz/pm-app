@@ -2,10 +2,9 @@
 
 import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
-import { useProjects } from "@/lib/queries";
+import { useRouteProject } from "@/components/project/routeProject";
 import { useProject } from "@/lib/sync/useProject";
 import {
   MAX_EXPORT_BYTES,
@@ -37,22 +36,10 @@ function Message({ children }: { children: React.ReactNode }) {
 }
 
 export default function TrelloImportPage() {
-  const params = useParams<{ key: string }>();
   const me = useUser();
-  let key: string | null;
-  try {
-    key = decodeURIComponent(params.key).toUpperCase();
-  } catch {
-    key = null;
-  }
-  const projects = useProjects();
+  const project = useRouteProject();
   if (me.role !== "admin") return <Message>Anda tidak punya akses</Message>;
-  if (key === null) return <Message>Proyek tidak ditemukan</Message>;
-  if (projects.isPending) return <Message>Memuat…</Message>;
-  if (projects.isError) return <Message>Gagal memuat proyek.</Message>;
-  const project = projects.data.find((p) => p.key === key);
-  if (!project) return <Message>Proyek tidak ditemukan</Message>;
-  return <Wizard key={project.id} project={project} />;
+  return <Wizard project={project} />;
 }
 
 /** What a Trello import cannot bring over; stated on the review step. */
@@ -143,9 +130,9 @@ function Wizard({ project }: { project: Project }) {
         <ArrowLeft aria-hidden className="size-4" />
         Kembali ke pengaturan
       </Link>
-      <h1 className="text-2xl font-bold">
+      <h2 className="text-xl font-bold">
         Impor dari Trello ke <span aria-hidden>{project.emoji}</span> {project.name}
-      </h1>
+      </h2>
     </header>
   );
 

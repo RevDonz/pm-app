@@ -217,6 +217,8 @@ export interface FilterBarProps {
   total: number;
   /** Extra controls after the filters (the List's sort). */
   children?: ReactNode;
+  /** The toolbar's last control, after the count (the Papan | Daftar switch, spec §5.4). */
+  trailing?: ReactNode;
 }
 
 /**
@@ -224,7 +226,7 @@ export interface FilterBarProps {
  * search, one dropdown per field, "Hapus filter", the List's sort, and the
  * match count at the right. It may wrap to two rows on narrow desktops.
  */
-export function FilterBar({ spec, onChange, members, labels, meId, shown, total, children }: FilterBarProps) {
+export function FilterBar({ spec, onChange, members, labels, meId, shown, total, children, trailing }: FilterBarProps) {
   const f = spec.filters;
 
   const { draft, typed, toggle, clear } = useSearchDraft(spec, onChange);
@@ -280,9 +282,13 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
         </button>
       )}
       {children}
-      <p className="order-last ml-auto whitespace-nowrap text-sm tabular-nums text-muted" data-testid="filter-count">
-        {countText}
-      </p>
+      {/* The count and the last control wrap together and stay at the right edge. */}
+      <div className="ml-auto flex items-center gap-3">
+        <p className="whitespace-nowrap text-sm tabular-nums text-muted" data-testid="filter-count">
+          {countText}
+        </p>
+        {trailing}
+      </div>
       <span role="status" className="sr-only">
         {said}
       </span>

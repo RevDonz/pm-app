@@ -1,16 +1,17 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
 import { useState } from "react";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
 import { DEFAULT_LABEL_COLOR } from "@/lib/labelPalette";
-import { projectsKey, useProjects, useUsers } from "@/lib/queries";
+import { archivedProjectsKey, projectsKey, useUsers } from "@/lib/queries";
 import { useProject } from "@/lib/sync/useProject";
 import type { Label, Member, Project } from "@/lib/types";
 import { useUser } from "@/lib/user-context";
+import { useRouteProject } from "@/components/project/routeProject";
+import { AutoArchiveSetting } from "@/components/settings/AutoArchiveSetting";
+import { DangerZone } from "@/components/settings/DangerZone";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { ColorPicker } from "@/components/ui/ColorPicker";
@@ -20,40 +21,8 @@ import { Input } from "@/components/ui/Input";
 
 const msg = (e: unknown) => (e instanceof ApiError ? e.message : "Terjadi kesalahan. Coba lagi.");
 
-function Message({ children }: { children: React.ReactNode }) {
-  return (
-    <p role="status" className="mx-auto mt-16 max-w-md text-center text-lg font-semibold">
-      {children}
-    </p>
-  );
-}
-
 export default function ProjectSettingsPage() {
-  const params = useParams<{ key: string }>();
-  let key: string | null;
-  try {
-    key = decodeURIComponent(params.key).toUpperCase();
-  } catch {
-    key = null;
-  }
-  const projects = useProjects();
-  if (key === null) return <Message>Proyek tidak ditemukan</Message>;
-  if (projects.isPending) return <Message>Memuat…</Message>;
-  if (projects.isError) {
-    return (
-      <div className="mt-16 flex flex-col items-center gap-3">
-        <p role="alert" className="text-lg font-semibold text-danger">
-          Gagal memuat proyek.
-        </p>
-        <Button onClick={() => projects.refetch()} loading={projects.isFetching}>
-          Coba lagi
-        </Button>
-      </div>
-    );
-  }
-  const project = projects.data.find((p) => p.key === key);
-  if (!project) return <Message>Proyek tidak ditemukan</Message>;
-  return <Settings key={project.id} project={project} />;
+  return <Settings project={useRouteProject()} />;
 }
 
 function Settings({ project }: { project: Project }) {
@@ -63,16 +32,9 @@ function Settings({ project }: { project: Project }) {
   const p = state.project ?? project;
 
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-8">
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-8">
       <header className="flex flex-col gap-2">
-        <Link href={`/p/${encodeURIComponent(project.key)}`} className="inline-flex min-h-11 items-center gap-1 text-sm font-semibold text-accent-text hover:underline md:min-h-9">
-          <ArrowLeft aria-hidden className="size-4" />
-          Kembali ke papan
-        </Link>
-        <h1 className="flex items-center gap-2 text-2xl font-bold">
-          <span aria-hidden>{p.emoji}</span>
-          <span>Pengaturan {p.name}</span>
-        </h1>
+        <h2 className="text-xl font-bold">Pengaturan {p.name}</h2>
         {!admin && <p className="text-sm text-muted">Hanya admin yang bisa mengubah pengaturan proyek. Label bisa diubah siapa saja.</p>}
       </header>
 
@@ -80,9 +42,9 @@ function Settings({ project }: { project: Project }) {
       <Members project={p} admin={admin} />
       {admin && (
         <section aria-labelledby="impor" className="flex flex-col gap-3">
-          <h2 id="impor" className="text-lg font-semibold">
+          <h3 id="impor" className="text-lg font-semibold">
             Impor
-          </h2>
+          </h3>
           <p className="text-sm text-muted">Pindahkan kartu, label, dan komentar dari export papan Trello ke proyek ini.</p>
           <div>
             <Link
@@ -101,6 +63,9 @@ function Settings({ project }: { project: Project }) {
       ) : (
         <Labels project={p} labels={state.labels} loading={state.project === null} />
       )}
+      {/* Fase 2 settings need a protocol 3 api (hidden after a rollback). */}
+      {state.fase2 && <AutoArchiveSetting project={p} admin={admin} />}
+      {state.fase2 && admin && <DangerZone project={p} />}
     </div>
   );
 }
@@ -127,7 +92,7 @@ function General({ project, admin }: { project: Project; admin: boolean }) {
         json: { name: name.trim(), emoji: emoji.trim(), is_private: isPrivate },
         mutationId: newMutationId(),
       });
-      qc.setQueryData<Project[]>(projectsKey, (cur) => cur?.map((x) => (x.id === out.id ? out : x)));
+      for (const k of [projectsKey, archivedProjectsKey]) qc.setQueryData<Project[]>(k, (cur) => cur?.map((x) => (x.id === out.id ? out : x)));
       void qc.invalidateQueries({ queryKey: ["project-members", project.id] });
       setName(out.name);
       setSaved(true);
@@ -140,9 +105,9 @@ function General({ project, admin }: { project: Project; admin: boolean }) {
 
   return (
     <section aria-labelledby="umum" className="flex flex-col gap-3">
-      <h2 id="umum" className="text-lg font-semibold">
+      <h3 id="umum" className="text-lg font-semibold">
         Umum
-      </h2>
+      </h3>
       {admin ? (
         <form onSubmit={save} noValidate className="flex flex-col gap-3 rounded-card border border-border bg-surface p-4">
           <Input label="Nama proyek" value={name} onChange={(e) => setName(e.target.value)} maxLength={100} />
@@ -235,9 +200,9 @@ function Members({ project, admin }: { project: Project; admin: boolean }) {
 
   return (
     <section aria-labelledby="anggota" className="flex flex-col gap-3">
-      <h2 id="anggota" className="text-lg font-semibold">
+      <h3 id="anggota" className="text-lg font-semibold">
         Anggota proyek
-      </h2>
+      </h3>
       <p className="text-sm text-muted">
         {project.is_private
           ? "Hanya anggota proyek yang bisa melihat proyek ini."
@@ -308,9 +273,9 @@ function Labels({ project, labels, loading }: { project: Project; labels: Label[
 
   return (
     <section aria-labelledby="label" className="flex flex-col gap-3">
-      <h2 id="label" className="text-lg font-semibold">
+      <h3 id="label" className="text-lg font-semibold">
         Label
-      </h2>
+      </h3>
       {loading && (
         <p role="status" className="text-muted">
           Memuat label…
@@ -342,7 +307,7 @@ function Labels({ project, labels, loading }: { project: Project; labels: Label[
         </ul>
       )}
       <div className="rounded-card border border-border bg-surface p-4">
-        <h3 className="mb-2 font-semibold">Label baru</h3>
+        <h4 className="mb-2 font-semibold">Label baru</h4>
         <LabelForm projectId={project.id} />
       </div>
       {deleting && <DeleteLabelDialog label={deleting} onClose={() => setDeleting(null)} />}

@@ -1,0 +1,214 @@
+import { expect, test as base, type BrowserContext, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { ADMIN_STATE_FILE, createMember, createProject, expectNoPageOverflow, live, ORIGIN, type E2EUser, type StorageState, type TestProject } from "./helpers";
+
+// Project header (spec §5.4), archived projects and the two new settings sections (spec §5.3).
+// A is the admin (cookies from global-setup), B a member invited through Mailpit.
+let adminState: StorageState;
+let member: E2EUser;
+
+const ARCHIVED_TEXT = "Proyek ini diarsipkan. Admin bisa memulihkannya.";
+
+const test = base.extend<{ a: Page; b: Page; project: TestProject }>({
+  project: async ({ browser }, provide) => {
+    const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: adminState });
+    const project = await createProject(ctx.request, "H");
+    await provide(project);
+    // Never leave an archived project behind: other specs read the sidebar.
+    await ctx.request.post(`/api/projects/${project.id}/unarchive`, { headers: { Origin: ORIGIN } });
+    await ctx.close();
+  },
+  a: async ({ browser }, provide) => {
+    const ctx: BrowserContext = await browser.newContext({ baseURL: ORIGIN, storageState: adminState, viewport: { width: 1280, height: 800 } });
+    await provide(await ctx.newPage());
+    await ctx.close();
+  },
+  b: async ({ browser }, provide) => {
+    const ctx: BrowserContext = await browser.newContext({ baseURL: ORIGIN, storageState: member.state, viewport: { width: 1280, height: 800 } });
+    await provide(await ctx.newPage());
+    await ctx.close();
+  },
+});
+
+test.beforeAll(async ({ browser }) => {
+  adminState = JSON.parse(readFileSync(ADMIN_STATE_FILE, "utf8"));
+  member = await createMember(browser, adminState, "Hana");
+});
+
+const tabs = (p: Page) => p.getByRole("navigation", { name: "Bagian proyek" });
+const banner = (p: Page) => p.getByTestId("project-archived-banner");
+const sidebar = (p: Page) => p.getByRole("navigation", { name: "Navigasi utama" });
+
+test("one settings icon; the view toggle is the last toolbar control", async ({ a, project }) => {
+  for (const width of [1440, 1024]) {
+    await a.setViewportSize({ width, height: 800 });
+    await a.goto(`/p/${project.key}`);
+    await expect(a.getByRole("heading", { level: 1 })).toContainText(project.name);
+    await expect(a.getByRole("link", { name: "Pengaturan proyek" })).toHaveCount(1);
+
+    // Row 2: the five tabs, underlined, 40 px high; Task is current.
+    await expect(tabs(a).getByRole("link")).toHaveText(["Task", "Siklus", "Modul", "Intake", "Arsip"]);
+    await expect(tabs(a).getByRole("link", { name: "Task" })).toHaveAttribute("aria-current", "page");
+    expect((await tabs(a).getByRole("list").boundingBox())!.height).toBe(40);
+
+    // Row 3: the toolbar; its last control is the Papan | Daftar switch, at the right edge.
+    const toolbar = a.getByRole("search", { name: "Filter task" });
+    const toggle = a.getByRole("navigation", { name: "Papan atau daftar" });
+    await expect(toolbar.getByRole("navigation", { name: "Papan atau daftar" })).toBeVisible();
+    const last = await toolbar.evaluate((el) => {
+      const controls = [...el.querySelectorAll<HTMLElement>("a, button, input, select")].filter((c) => c.offsetParent !== null);
+      return controls.at(-1)?.textContent;
+    });
+    expect(last).toBe("Daftar");
+    const bar = (await toolbar.boundingBox())!;
+    const box = (await toggle.boundingBox())!;
+    expect(Math.abs(box.x + box.width - (bar.x + bar.width)), `${width}px: the toggle ends at the toolbar's right edge`).toBeLessThanOrEqual(1);
+    const rights = await toolbar.evaluate((el) =>
+      [...el.querySelectorAll<HTMLElement>("a, button, input, select")].filter((c) => c.offsetParent !== null).map((c) => c.getBoundingClientRect().right),
+    );
+    expect(Math.max(...rights)).toBeLessThanOrEqual(box.x + box.width + 0.5);
+    await expectNoPageOverflow(a);
+  }
+
+  // The view switch still works from the toolbar.
+  await a.getByRole("navigation", { name: "Papan atau daftar" }).getByRole("link", { name: "Daftar" }).click();
+  await expect(a).toHaveURL(/view=list/);
+  // ⚙ opens the settings, under the same header; no tab is current there, the ⚙ link is.
+  await a.getByRole("link", { name: "Pengaturan proyek" }).click();
+  await expect(a.getByRole("heading", { name: `Pengaturan ${project.name}` })).toBeVisible();
+  await expect(a.getByRole("link", { name: "Pengaturan proyek" })).toHaveAttribute("aria-current", "page");
+  await expect(tabs(a).locator("[aria-current=page]")).toHaveCount(0);
+  await tabs(a).getByRole("link", { name: "Task" }).click();
+  await expect(a.getByRole("search", { name: "Filter task" })).toBeVisible();
+});
+
+test.describe("phone", () => {
+  test("390px: tabs scroll sideways and are 44 px high", async ({ browser, project }) => {
+    const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: adminState, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    const p = await ctx.newPage();
+    try {
+      await p.goto(`/p/${project.key}`);
+      const list = tabs(p).getByRole("list");
+      await expect(tabs(p).getByRole("link")).toHaveCount(5);
+      expect((await list.boundingBox())!.height).toBe(44);
+      for (const link of await tabs(p).getByRole("link").all()) expect((await link.boundingBox())!.height).toBe(44);
+
+      // One line that scrolls sideways (not wrapping), inside the page: the page itself never scrolls sideways.
+      const m = await list.evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth, overflow: getComputedStyle(el).overflowX }));
+      expect(m.overflow).toBe("auto");
+      expect(m.sw, "the chips are wider than the screen").toBeGreaterThan(m.cw);
+      const tops = await tabs(p).getByRole("link").evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
+      expect(new Set(tops).size).toBe(1);
+      await expectNoPageOverflow(p);
+      const arsip = tabs(p).getByRole("link", { name: "Arsip" });
+      await expect(arsip).not.toBeInViewport({ ratio: 1 });
+      await list.evaluate((el) => el.scrollTo({ left: el.scrollWidth }));
+      await expect(arsip).toBeInViewport({ ratio: 1 });
+
+      // The view switch is the last control of the phone toolbar too.
+      const toolbar = p.getByRole("search", { name: "Filter task" });
+      await expect(toolbar.getByRole("navigation", { name: "Papan atau daftar" })).toBeVisible();
+      const toggle = (await toolbar.getByRole("navigation", { name: "Papan atau daftar" }).boundingBox())!;
+      const bar = (await toolbar.boundingBox())!;
+      expect(Math.abs(toggle.x + toggle.width - (bar.x + bar.width))).toBeLessThanOrEqual(1);
+      await expectNoPageOverflow(p);
+    } finally {
+      await ctx.close();
+    }
+  });
+});
+
+test("archive a project: banner, sidebar group 'Diarsipkan (1)', restore", async ({ a, b, project }) => {
+  await b.goto(`/p/${project.key}`);
+  await expect(b.getByRole("combobox", { name: "Tambah task di To Do" })).toBeVisible();
+  await live(b);
+
+  await a.goto(`/p/${project.key}/settings`);
+  await live(a);
+  const zone = a.getByRole("region", { name: "Zona berbahaya" });
+  await zone.getByRole("button", { name: "Arsipkan proyek" }).click();
+  const dialog = a.getByRole("dialog", { name: `Arsipkan proyek ${project.name}?` });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText(
+    "Proyek disembunyikan dari sidebar dan tidak bisa diubah. Pemohon tetap bisa membalas lewat tautannya. Admin bisa memulihkannya kapan saja.",
+  );
+  await dialog.getByRole("button", { name: "Batal" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(banner(a)).toHaveCount(0);
+
+  await zone.getByRole("button", { name: "Arsipkan proyek" }).click();
+  const answered = a.waitForResponse((r) => r.url().endsWith(`/api/projects/${project.id}/archive`) && r.request().method() === "POST");
+  await dialog.getByRole("button", { name: "Arsipkan proyek" }).click();
+  expect((await answered).status()).toBe(200);
+  // The second browser sees it within 1 s.
+  await expect(banner(b)).toContainText("Proyek ini diarsipkan.", { timeout: 1000 });
+  await expect(banner(b).getByRole("button", { name: "Pulihkan" })).toHaveCount(0); // members cannot restore
+
+  await expect(dialog).toBeHidden();
+  await expect(banner(a)).toContainText("Proyek ini diarsipkan.");
+  // Gone from the projects list; in the closed "Diarsipkan (1)" group at the bottom instead.
+  await expect(sidebar(a).getByRole("region", { name: "Proyek", exact: true }).getByRole("link", { name: new RegExp(project.name) })).toHaveCount(0);
+  const group = sidebar(a).getByRole("button", { name: "Diarsipkan (1)" });
+  await expect(group).toBeVisible();
+  // Open: the page is that project; it collapses and opens again on demand.
+  await expect(group).toHaveAttribute("aria-expanded", "true");
+  await group.click();
+  await expect(group).toHaveAttribute("aria-expanded", "false");
+  await expect(sidebar(a).getByRole("link", { name: new RegExp(project.name) })).toBeHidden();
+  await group.click();
+  await expect(sidebar(a).getByRole("link", { name: new RegExp(project.name) })).toBeVisible();
+
+  // A member's write is refused with the server's own message.
+  const input = b.getByRole("combobox", { name: "Tambah task di To Do" });
+  await input.fill("Tidak boleh");
+  await input.press("Enter");
+  await expect(b.getByText(ARCHIVED_TEXT)).toBeVisible();
+  await expect(input).toHaveValue("Tidak boleh");
+
+  // The archived project still opens from a fresh load (found through ?archived=1), with its banner.
+  await b.reload();
+  await expect(banner(b)).toBeVisible();
+  await expect(b.getByRole("heading", { level: 1 })).toContainText(project.name);
+
+  // Restore from the banner: the banner leaves both browsers, the project returns to the list, the group goes.
+  await a.goto(`/p/${project.key}`);
+  await banner(a).getByRole("button", { name: "Pulihkan" }).click();
+  await expect(banner(a)).toHaveCount(0);
+  await expect(banner(b)).toHaveCount(0, { timeout: 1000 });
+  await expect(sidebar(a).getByRole("button", { name: /^Diarsipkan/ })).toHaveCount(0);
+  await expect(sidebar(a).getByRole("link", { name: new RegExp(project.name) })).toBeVisible();
+  await expect(b.getByRole("button", { name: /^Diarsipkan/ })).toHaveCount(0);
+  // Writable again (the reload above emptied the input).
+  await input.fill("Boleh lagi");
+  await input.press("Enter");
+  await expect(b.getByRole("link", { name: /Boleh lagi/ })).toBeVisible();
+});
+
+test("auto-archive select saves and survives reload", async ({ a, b, project }) => {
+  await a.goto(`/p/${project.key}/settings`);
+  const select = a.getByRole("combobox", { name: "Arsip otomatis" });
+  await expect(select).toHaveValue("");
+  await expect(select.locator("option")).toHaveText(["Mati (bawaan)", "Setelah 7 hari", "14 hari", "30 hari", "60 hari", "90 hari"]);
+  await expect(a.getByText("Task berkategori Selesai dan Dibatalkan diarsipkan otomatis setelah sekian hari tanpa perubahan status. Task yang dipulihkan dihitung ulang dari saat dipulihkan.")).toBeVisible();
+
+  await select.selectOption({ label: "30 hari" });
+  const section = a.getByRole("region", { name: "Arsip otomatis" });
+  await section.getByRole("button", { name: "Simpan" }).click();
+  await expect(section.getByRole("status")).toHaveText("Tersimpan");
+  await a.reload();
+  await expect(a.getByRole("combobox", { name: "Arsip otomatis" })).toHaveValue("30");
+
+  // A member reads it, without a control.
+  await b.goto(`/p/${project.key}/settings`);
+  const read = b.getByRole("region", { name: "Arsip otomatis" });
+  await expect(read).toContainText("30 hari");
+  await expect(read.getByRole("combobox")).toHaveCount(0);
+  await expect(b.getByRole("region", { name: "Zona berbahaya" })).toHaveCount(0);
+
+  // Back to off.
+  await a.getByRole("combobox", { name: "Arsip otomatis" }).selectOption({ label: "Mati (bawaan)" });
+  await section.getByRole("button", { name: "Simpan" }).click();
+  await expect(section.getByRole("status")).toHaveText("Tersimpan");
+  await a.reload();
+  await expect(a.getByRole("combobox", { name: "Arsip otomatis" })).toHaveValue("");
+});

@@ -1,10 +1,10 @@
 "use client";
 
-import { Inbox, Plus, Settings, Shield, X } from "lucide-react";
+import { Archive, ChevronRight, Inbox, Plus, Settings, Shield, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState, type ComponentType, type ReactNode } from "react";
-import { useProjects } from "@/lib/queries";
+import { useArchivedProjects, useProjects } from "@/lib/queries";
 import { useNotifications } from "@/lib/sync/notifications";
 import { useUser } from "@/lib/user-context";
 import { cn } from "@/components/ui/cn";
@@ -44,6 +44,48 @@ function IconLabel({ Icon, children }: { Icon: ComponentType<{ className?: strin
       <Icon aria-hidden className="size-4 shrink-0 text-muted" />
       <span className="min-w-0 flex-1 truncate">{children}</span>
     </>
+  );
+}
+
+/**
+ * "Diarsipkan (n)" at the bottom of the sidebar (spec §5.3), only when there is
+ * one: closed, unless the open page is one of them.
+ */
+function ArchivedProjects({ onNavigate }: { onNavigate?: () => void }) {
+  const archived = useArchivedProjects();
+  const pathname = usePathname();
+  const [open, setOpen] = useState<boolean | null>(null); // null: not toggled yet
+  const list = archived.data ?? [];
+  if (list.length === 0) return null;
+  const here = list.some((p) => pathname === `/p/${p.key}` || pathname.startsWith(`/p/${p.key}/`));
+  const expanded = open ?? here;
+
+  return (
+    <section aria-label="Proyek diarsipkan" className="mt-auto border-t border-border pt-2">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        aria-controls="sidebar-archived"
+        onClick={() => setOpen(!expanded)}
+        className="flex min-h-11 w-full items-center gap-2 rounded-control px-3 text-sm font-semibold text-muted hover:bg-bg hover:text-text md:min-h-9"
+      >
+        <Archive aria-hidden className="size-4 shrink-0" />
+        <span className="min-w-0 flex-1 truncate text-left">Diarsipkan ({list.length})</span>
+        <ChevronRight aria-hidden className={cn("size-4 shrink-0 transition-transform duration-150 ease-out motion-reduce:transition-none", expanded && "rotate-90")} />
+      </button>
+      <ul id="sidebar-archived" hidden={!expanded} className="mt-0.5 flex flex-col gap-0.5">
+        {list.map((p) => (
+          <li key={p.id}>
+            <NavLink href={`/p/${p.key}`} onNavigate={onNavigate}>
+              <span aria-hidden className="w-5 shrink-0 text-center opacity-60">
+                {p.emoji}
+              </span>
+              <span className="min-w-0 flex-1 truncate">{p.name}</span>
+            </NavLink>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -155,6 +197,8 @@ export function Sidebar({ onNavigate, onClose }: { onNavigate?: () => void; onCl
             </li>
           )}
         </ul>
+
+        <ArchivedProjects onNavigate={onNavigate} />
       </nav>
 
       <div className="flex flex-col gap-2 border-t border-border p-2">
