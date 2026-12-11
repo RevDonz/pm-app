@@ -14,7 +14,10 @@ ALTER TABLE work_items
     ADD COLUMN import_source text NULL
         CONSTRAINT work_items_import_source_check CHECK (import_source IN ('jira', 'linear', 'trello')),
     ADD COLUMN import_ref text NULL,
-    ADD CONSTRAINT work_items_import_ref_pair_check CHECK ((import_source IS NULL) = (import_ref IS NULL));
+    ADD CONSTRAINT work_items_import_ref_pair_check CHECK ((import_source IS NULL) = (import_ref IS NULL)),
+    -- Bounds the index key; the importers normalise first
+    -- (items.NormalizeImportRef: trimmed, no control characters, <= 200).
+    ADD CONSTRAINT work_items_import_ref_len_check CHECK (import_ref IS NULL OR char_length(import_ref) BETWEEN 1 AND 200);
 
 -- Also serves items.ImportedRefs (project_id, import_source, import_ref = ANY).
 CREATE UNIQUE INDEX work_items_import_ref_uq ON work_items (project_id, import_source, import_ref)

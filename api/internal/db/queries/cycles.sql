@@ -37,10 +37,11 @@ FROM cycles WHERE project_id = $1 ORDER BY start_date, id;
 
 -- name: InsertScopeHistory :exec
 -- One item_scope_history row: the item's full scope state after the change,
--- at now() (start of the transaction). Only items.RecordScope calls it.
+-- at now() (start of the transaction) unless given: only an import with an
+-- original creation time writes one (G46). Only items.RecordScope calls it.
 INSERT INTO item_scope_history (id, project_id, item_id, cycle_id, estimate_points, removed, actor_user_id, source, at)
 VALUES (sqlc.arg(id), sqlc.arg(project_id), sqlc.arg(item_id), sqlc.narg(cycle_id), sqlc.narg(estimate_points),
-        sqlc.arg(removed), sqlc.narg(actor_user_id), sqlc.arg(source), now());
+        sqlc.arg(removed), sqlc.narg(actor_user_id), sqlc.arg(source), COALESCE(sqlc.narg(at)::timestamptz, now()));
 
 -- name: DeleteCycle :exec
 -- The caller detached every item first (work_items.cycle_id has no ON DELETE).

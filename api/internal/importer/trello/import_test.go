@@ -317,6 +317,24 @@ func TestTrelloRepeatedCardIdInOneFileImportsOnce(t *testing.T) {
 	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_items WHERE project_id=$1 AND import_ref='c1'`, e.pid))
 }
 
+func TestTrelloInvalidCardId422(t *testing.T) {
+	for name, id := range map[string]string{"nul": "c\x00x", "3 KB": strings.Repeat("c", 3<<10)} {
+		e := newEnv(t)
+		ani := e.user("ani@x.test", "Ani", "member")
+		p := e.std(t, ani)
+		var b map[string]any
+		require.NoError(t, json.Unmarshal(p.Board, &b))
+		b["cards"].([]any)[4].(map[string]any)["id"] = id
+		raw, err := json.Marshal(b)
+		require.NoError(t, err)
+		p.Board = raw
+		rec := e.post(p, e.adm)
+		require.Equal(t, 422, rec.Code, "%s: %s", name, rec.Body.String())
+		assert.Equal(t, "not_trello", errCode(t, rec))
+		assert.Equal(t, 0, e.count(`SELECT count(*) FROM work_items WHERE project_id=$1`, e.pid), name)
+	}
+}
+
 func TestImportSkipsArchivedUnlessRequested(t *testing.T) {
 	e := newEnv(t)
 	ani := e.user("ani@x.test", "Ani", "member")

@@ -2,7 +2,10 @@ package items_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +18,7 @@ import (
 	"pmapp/internal/archive"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
+	"pmapp/internal/httpx"
 	"pmapp/internal/items"
 )
 
@@ -22,6 +26,7 @@ import (
 type importEnv struct {
 	*env
 	admin uuid.UUID
+	c     *http.Cookie
 	p     project
 }
 
@@ -30,7 +35,7 @@ func newImportEnv(t *testing.T) importEnv {
 	e := newEnv(t, items.Hooks{})
 	adminID := e.user("a@x.test", "Admin", "admin")
 	c := e.login("a@x.test")
-	return importEnv{env: e, admin: adminID, p: e.project(c, "IMP", false)}
+	return importEnv{env: e, admin: adminID, c: c, p: e.project(c, "IMP", false)}
 }
 
 // insert runs items.Insert for an import in its own tx; in's project, actor
@@ -283,4 +288,178 @@ func TestArchiveImportedKeepsTime(t *testing.T) {
 	})
 	require.Error(t, err, "Reconcile would restore an archived open item")
 	assert.Equal(t, 0, e.count(`SELECT count(*) FROM work_items WHERE id = $1 AND archived_at IS NOT NULL`, open.ID))
+}
+
+func TestImportedDoneHistoryWithoutUnstartedOrBacklogUsesStarted(t *testing.T) {
+	// Fix round 1: "the project's first open status" falls back further, to
+	// started then review, so the task is open (remaining, F27) from its
+	// creation until its resolution.
+	e := newImportEnv(t)
+	created := time.Date(2026, 1, 5, 2, 0, 0, 0, time.UTC)
+	resolved := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	_, err := e.pool.Exec(context.Background(),
+		`UPDATE statuses SET category = 'started' WHERE project_id = $1 AND category IN ('unstarted', 'backlog')`, e.p.ID)
+	require.NoError(t, err)
+	done := e.statusID(e.p, "done")
+	started := e.statusID(e.p, "started")
+	it, err := e.insert(items.InsertInput{StatusID: &done, CreatedAt: &created, ResolvedAt: &resolved})
+	require.NoError(t, err)
+	h := e.statusHistory(it.ID)
+	require.Len(t, h, 2)
+	assert.True(t, created.Equal(h[0].At))
+	assert.Equal(t, started, h[0].To)
+	assert.Equal(t, "started", h[0].ToCategory)
+	assert.True(t, resolved.Equal(h[1].At))
+	assert.Equal(t, done, h[1].To)
+}
+
+func TestImportedDoneHistoryWithoutOpenStatusUsesResolvedAt(t *testing.T) {
+	// No backlog, unstarted, started or review status at all: one row, at
+	// the resolution (G11 counts it on that day), never at the creation.
+	e := newImportEnv(t)
+	created := time.Date(2026, 1, 5, 2, 0, 0, 0, time.UTC)
+	resolved := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	_, err := e.pool.Exec(context.Background(),
+		`UPDATE statuses SET category = 'awaiting_confirmation' WHERE project_id = $1 AND category NOT IN ('done', 'cancelled')`, e.p.ID)
+	require.NoError(t, err)
+	done := e.statusID(e.p, "done")
+	it, err := e.insert(items.InsertInput{StatusID: &done, CreatedAt: &created, ResolvedAt: &resolved})
+	require.NoError(t, err)
+	h := e.statusHistory(it.ID)
+	require.Len(t, h, 1)
+	assert.True(t, resolved.Equal(h[0].At), "at %s", h[0].At)
+	assert.Equal(t, done, h[0].To)
+
+	// Without a resolution time: now.
+	it, err = e.insert(items.InsertInput{StatusID: &done, CreatedAt: &created})
+	require.NoError(t, err)
+	h = e.statusHistory(it.ID)
+	require.Len(t, h, 1)
+	assert.WithinDuration(t, time.Now(), h[0].At, time.Minute)
+	var createdAt time.Time
+	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT created_at FROM work_items WHERE id = $1`, it.ID).Scan(&createdAt))
+	assert.True(t, created.Equal(createdAt), "created_at stays the original")
+}
+
+func TestNormalizeImportRef(t *testing.T) {
+	ok := []struct{ source, in, want string }{
+		{"jira", "ABC-123", "ABC-123"},
+		{"jira", "  abc-123\t", "ABC-123"},
+		{"linear", "eng-7", "ENG-7"},
+		{"trello", " 5f1a2bC3d4 ", "5f1a2bC3d4"},
+		{"jira", strings.Repeat("A", 200), strings.Repeat("A", 200)},
+		{"jira", strings.Repeat("é", 200), strings.Repeat("É", 200)},
+	}
+	for _, c := range ok {
+		got, err := items.NormalizeImportRef(c.source, c.in)
+		require.NoError(t, err, "%q", c.in)
+		assert.Equal(t, c.want, got)
+	}
+	bad := map[string]string{
+		"empty":        "",
+		"blank":        " \t\n ",
+		"nul":          "ABC\x00-1",
+		"control":      "ABC\x07-1",
+		"newline":      "ABC\n-1",
+		"invalid utf8": "ABC-\xff",
+		"201 runes":    strings.Repeat("A", 201),
+		"3 KB":         strings.Repeat("x", 3<<10),
+	}
+	for name, in := range bad {
+		_, err := items.NormalizeImportRef("jira", in)
+		assert.ErrorIs(t, err, items.ErrInvalidImportRef, name)
+	}
+}
+
+func TestInsertInvalidImportRef422(t *testing.T) {
+	e := newImportEnv(t)
+	for _, ref := range []string{"ABC\x00-1", strings.Repeat("x", 3<<10), "   "} {
+		_, err := e.insert(items.InsertInput{ImportSource: "jira", ImportRef: ref})
+		var he *httpx.Error
+		require.ErrorAs(t, err, &he, "an invalid ref is a client error, never a 500")
+		assert.Equal(t, http.StatusUnprocessableEntity, he.Status)
+		assert.Equal(t, "invalid_import_ref", he.Code)
+	}
+	assert.Equal(t, 0, e.count(`SELECT count(*) FROM work_items WHERE project_id = $1`, e.p.ID))
+
+	// Insert stores the normalised ref.
+	it, err := e.insert(items.InsertInput{ImportSource: "jira", ImportRef: " abc-9 "})
+	require.NoError(t, err)
+	var ref string
+	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT import_ref FROM work_items WHERE id = $1`, it.ID).Scan(&ref))
+	assert.Equal(t, "ABC-9", ref)
+	// ImportedRefs normalises its input the same way and skips invalid refs.
+	refs, err := items.ImportedRefs(context.Background(), dbq.New(e.pool), e.p.ID, "jira", []string{"abc-9", "ABC\x00"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"ABC-9": false}, refs)
+}
+
+func TestImportRefLengthCheck(t *testing.T) {
+	e := newImportEnv(t)
+	it, err := e.insert(items.InsertInput{})
+	require.NoError(t, err)
+	for _, ref := range []string{"", strings.Repeat("A", 201)} {
+		_, err = e.pool.Exec(context.Background(), `UPDATE work_items SET import_source = 'jira', import_ref = $2 WHERE id = $1`, it.ID, ref)
+		require.Error(t, err, "%d chars", len(ref))
+		assert.Equal(t, "23514", pgCode(err))
+	}
+	_, err = e.pool.Exec(context.Background(), `UPDATE work_items SET import_source = 'jira', import_ref = $2 WHERE id = $1`, it.ID, strings.Repeat("É", 200))
+	require.NoError(t, err, "200 characters (not bytes) fit")
+}
+
+func TestArchiveImportedClampsTime(t *testing.T) {
+	e := newImportEnv(t)
+	created := time.Date(2026, 1, 5, 2, 0, 0, 0, time.UTC)
+	done := e.statusID(e.p, "done")
+	archive1 := func(at time.Time) time.Time {
+		it, err := e.insert(items.InsertInput{StatusID: &done, CreatedAt: &created})
+		require.NoError(t, err)
+		require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return archive.ArchiveImported(ctx, tx, it.ID, at)
+		}))
+		var got time.Time
+		require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT archived_at FROM work_items WHERE id = $1`, it.ID).Scan(&got))
+		return got
+	}
+	assert.True(t, created.Equal(archive1(created.Add(-24*time.Hour))), "never before created_at")
+	assert.WithinDuration(t, time.Now(), archive1(time.Now().Add(365*24*time.Hour)), time.Minute, "never after now")
+}
+
+func TestImportedCycleScopeAtCreatedAt(t *testing.T) {
+	// An imported task in an imported (past) cycle enters the scope at its
+	// original creation, like its status rows, so the burndown of that cycle
+	// shows the work and its completion instead of an empty chart (F27).
+	e := newImportEnv(t)
+	created := time.Date(2026, 1, 5, 2, 0, 0, 0, time.UTC)  // 09:00 WIB, 5 Jan
+	resolved := time.Date(2026, 1, 7, 3, 0, 0, 0, time.UTC) // 10:00 WIB, 7 Jan
+	cycleID := uuid.Must(uuid.NewV7())
+	_, err := e.pool.Exec(context.Background(),
+		`INSERT INTO cycles (id, project_id, name, start_date, end_date, created_by) VALUES ($1, $2, 'Sprint 1', '2026-01-05', '2026-01-09', $3)`,
+		cycleID, e.p.ID, e.admin)
+	require.NoError(t, err)
+	done := e.statusID(e.p, "done")
+	it, err := e.insert(items.InsertInput{StatusID: &done, CreatedAt: &created, ResolvedAt: &resolved, CycleID: &cycleID})
+	require.NoError(t, err)
+	sc := e.scopeRows(it.ID)
+	require.Len(t, sc, 1)
+	assert.True(t, created.Equal(sc[0].At), "scope at %s", sc[0].At)
+	assert.Equal(t, "create", sc[0].Source)
+
+	rec := e.do("GET", "/api/cycles/"+cycleID.String()+"/burndown?metric=count", "", e.c)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var bd struct {
+		Days []struct {
+			Date             string
+			Scope, Remaining *int
+		}
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &bd))
+	got := map[string][2]int{}
+	for _, d := range bd.Days {
+		require.NotNil(t, d.Scope, d.Date)
+		got[d.Date] = [2]int{*d.Scope, *d.Remaining}
+	}
+	assert.Equal(t, map[string][2]int{
+		"2026-01-05": {1, 1}, "2026-01-06": {1, 1}, "2026-01-07": {1, 0}, "2026-01-08": {1, 0}, "2026-01-09": {1, 0},
+	}, got)
 }

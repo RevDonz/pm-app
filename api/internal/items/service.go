@@ -57,9 +57,11 @@ type InsertInput struct {
 	CreatedAt  *time.Time
 	ResolvedAt *time.Time
 	// ImportSource ("jira", "linear" or "trello") and ImportRef (the source's
-	// own key) are both set or both empty (G51, G65). The pair is unique per
-	// project, soft-deleted tasks included: the caller skips refs that
-	// ImportedRefs reports, or the insert fails with a unique violation.
+	// own key) are both set or both empty (G51, G65). ImportRef is stored as
+	// NormalizeImportRef makes it; a ref it refuses is 422
+	// invalid_import_ref. The pair is unique per project, soft-deleted tasks
+	// included: the caller skips refs that ImportedRefs reports, or the
+	// insert fails with a unique violation.
 	ImportSource string
 	ImportRef    string
 }
@@ -94,14 +96,22 @@ func pastOrNil(t *time.Time, now time.Time) *time.Time {
 
 // ImportedRefs reports which of refs were already imported into the project
 // from source, as ref -> soft-deleted (G51: a deleted import counts as a
-// duplicate too, "sudah pernah diimpor (dihapus)"). Refs not in the map are
-// new. One query on work_items_import_ref_uq.
+// duplicate too, "sudah pernah diimpor (dihapus)"). The keys are the
+// normalised refs (NormalizeImportRef); a ref it refuses cannot be stored
+// and is left out. Refs not in the map are new. One query on
+// work_items_import_ref_uq.
 func ImportedRefs(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, source string, refs []string) (map[string]bool, error) {
 	out := map[string]bool{}
-	if len(refs) == 0 {
+	norm := make([]string, 0, len(refs))
+	for _, r := range refs {
+		if n, err := NormalizeImportRef(source, r); err == nil {
+			norm = append(norm, n)
+		}
+	}
+	if len(norm) == 0 {
 		return out, nil
 	}
-	rows, err := q.ImportedRefs(ctx, dbq.ImportedRefsParams{ProjectID: projectID, ImportSource: source, Refs: refs})
+	rows, err := q.ImportedRefs(ctx, dbq.ImportedRefsParams{ProjectID: projectID, ImportSource: source, Refs: norm})
 	if err != nil {
 		return nil, fmt.Errorf("items: imported refs: %w", err)
 	}
@@ -124,6 +134,13 @@ func ImportedRefs(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, sour
 func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 	if err := checkImport(in); err != nil {
 		return DTO{}, err
+	}
+	if in.ImportRef != "" {
+		ref, err := NormalizeImportRef(in.ImportSource, in.ImportRef)
+		if err != nil {
+			return DTO{}, ErrImportRef()
+		}
+		in.ImportRef = ref
 	}
 	now := time.Now()
 	createdAt, resolvedAt := pastOrNil(in.CreatedAt, now), pastOrNil(in.ResolvedAt, now)
@@ -231,7 +248,7 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 	if in.CycleID != nil {
 		if err := RecordScope(ctx, tx, ScopeChange{
 			ProjectID: in.ProjectID, ItemID: id, CycleID: in.CycleID, EstimatePoints: in.EstimatePoints,
-			ActorUserID: &in.CreatedBy, Source: ScopeCreate,
+			ActorUserID: &in.CreatedBy, Source: ScopeCreate, At: createdAt,
 		}); err != nil {
 			return DTO{}, err
 		}
@@ -289,13 +306,23 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 	return item, nil
 }
 
+// importOpenCategories are where an imported closed task starts (G46): the
+// project's first unstarted status, else backlog (the spec's two), then, for
+// a project whose custom statuses have neither, started and review. Never
+// awaiting_confirmation: imports keep out of the requester flow (§5.10.1).
+var importOpenCategories = []string{"unstarted", "backlog", "started", "review"}
+
 // recordInitialStatus writes the status history of a new item: one row at
 // c.At (nil: now()). An import with an original creation time (c.At set,
 // G46) whose target is done or cancelled gets two rows instead: the
-// project's first open status (unstarted, else backlog) at c.At, then the
-// target at resolvedAt (nil: now()), so "Selesai" and "status at T" are
-// defined before the resolution. A project with neither open category keeps
-// the single row.
+// project's first open status (importOpenCategories) at c.At, then the
+// target at resolvedAt (nil: now()). The burndown reads the category as a
+// state per day (F27), so the task is open, i.e. remaining, from its
+// creation until its resolution, and "Selesai" (G11) counts it on the
+// resolution day. A project with no such open status gets the target alone
+// at resolvedAt: before it the task has no state, and it is still counted
+// on the right day; writing the closed target at c.At instead would finish
+// the task on its creation day.
 func recordInitialStatus(ctx context.Context, tx pgx.Tx, q *dbq.Queries, c StatusChange, resolvedAt *time.Time) error {
 	if c.At == nil {
 		return RecordStatus(ctx, tx, c)
@@ -307,11 +334,15 @@ func recordInitialStatus(ctx context.Context, tx pgx.Tx, q *dbq.Queries, c Statu
 	if !projects.IsClosedCategory(target.Category) {
 		return RecordStatus(ctx, tx, c)
 	}
-	open, err := projects.StatusByCategory(ctx, q, c.ProjectID, "unstarted")
-	if errors.Is(err, pgx.ErrNoRows) {
-		open, err = projects.StatusByCategory(ctx, q, c.ProjectID, "backlog")
+	var open dbq.Status
+	err = pgx.ErrNoRows
+	for _, cat := range importOpenCategories {
+		if open, err = projects.StatusByCategory(ctx, q, c.ProjectID, cat); !errors.Is(err, pgx.ErrNoRows) {
+			break
+		}
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
+		c.At = resolvedAt
 		return RecordStatus(ctx, tx, c)
 	}
 	if err != nil {

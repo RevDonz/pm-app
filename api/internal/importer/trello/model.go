@@ -68,6 +68,10 @@ type Card struct {
 	Due       *string  `json:"due"`
 	IDMembers []string `json:"idMembers"`
 	IDLabels  []string `json:"idLabels"`
+
+	// ref is ID as items.NormalizeImportRef stores it (set by Import), or ""
+	// for a card without an id.
+	ref string
 }
 
 type Label struct {

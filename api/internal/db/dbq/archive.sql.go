@@ -690,7 +690,9 @@ WITH target AS (
       AND s.category = ANY($3::text[])
     FOR UPDATE OF w
 )
-UPDATE work_items SET archived_at = $1, version = version + 1, updated_at = now()
+UPDATE work_items
+SET archived_at = LEAST(GREATEST($1::timestamptz, created_at), now()),
+    version = version + 1, updated_at = now()
 WHERE id = (SELECT id FROM target)
 `
 
@@ -703,7 +705,8 @@ type SetItemArchivedAtParams struct {
 // An imported task that was archived at its source (archive.ArchiveImported):
 // archived_at is the original time. The guards keep the archive invariant
 // (live, not archived, a board item or accepted request, closed category:
-// Reconcile restores an archived open item); 0 rows when one fails. The
+// Reconcile restores an archived open item); 0 rows when one fails.
+// archived_at is clamped to [created_at, now()]. The
 // status check sits in the CTE: only MoveItemStatus may name status_id in
 // an UPDATE of work_items (TestOnlyMoveItemStatusWritesStatusID).
 func (q *Queries) SetItemArchivedAt(ctx context.Context, arg SetItemArchivedAtParams) (int64, error) {

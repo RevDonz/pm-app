@@ -171,22 +171,24 @@ func (q *Queries) InsertCycle(ctx context.Context, arg InsertCycleParams) (Inser
 const insertScopeHistory = `-- name: InsertScopeHistory :exec
 INSERT INTO item_scope_history (id, project_id, item_id, cycle_id, estimate_points, removed, actor_user_id, source, at)
 VALUES ($1, $2, $3, $4, $5,
-        $6, $7, $8, now())
+        $6, $7, $8, COALESCE($9::timestamptz, now()))
 `
 
 type InsertScopeHistoryParams struct {
-	ID             uuid.UUID  `json:"id"`
-	ProjectID      uuid.UUID  `json:"project_id"`
-	ItemID         uuid.UUID  `json:"item_id"`
-	CycleID        *uuid.UUID `json:"cycle_id"`
-	EstimatePoints *int16     `json:"estimate_points"`
-	Removed        bool       `json:"removed"`
-	ActorUserID    *uuid.UUID `json:"actor_user_id"`
-	Source         string     `json:"source"`
+	ID             uuid.UUID          `json:"id"`
+	ProjectID      uuid.UUID          `json:"project_id"`
+	ItemID         uuid.UUID          `json:"item_id"`
+	CycleID        *uuid.UUID         `json:"cycle_id"`
+	EstimatePoints *int16             `json:"estimate_points"`
+	Removed        bool               `json:"removed"`
+	ActorUserID    *uuid.UUID         `json:"actor_user_id"`
+	Source         string             `json:"source"`
+	At             pgtype.Timestamptz `json:"at"`
 }
 
 // One item_scope_history row: the item's full scope state after the change,
-// at now() (start of the transaction). Only items.RecordScope calls it.
+// at now() (start of the transaction) unless given: only an import with an
+// original creation time writes one (G46). Only items.RecordScope calls it.
 func (q *Queries) InsertScopeHistory(ctx context.Context, arg InsertScopeHistoryParams) error {
 	_, err := q.db.Exec(ctx, insertScopeHistory,
 		arg.ID,
@@ -197,6 +199,7 @@ func (q *Queries) InsertScopeHistory(ctx context.Context, arg InsertScopeHistory
 		arg.Removed,
 		arg.ActorUserID,
 		arg.Source,
+		arg.At,
 	)
 	return err
 }
