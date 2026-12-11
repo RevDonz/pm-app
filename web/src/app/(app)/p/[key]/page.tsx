@@ -10,12 +10,14 @@ import { useCreateItem } from "@/components/board/useCreateItem";
 import { ItemPanel } from "@/components/item/ItemPanel";
 import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
 import { ViewToggle, type View } from "@/components/board/ViewToggle";
+import { HiddenCreatedNotice } from "@/components/board/HiddenCreatedNotice";
 import { FilterBar, NoFilterMatches } from "@/components/filter/FilterBar";
+import { PhoneFilterBar } from "@/components/filter/FilterSheet";
 import { ListSortControl, ListView, type ListSort } from "@/components/list/ListView";
 import { Presence } from "@/components/shell/Presence";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
-import { EMPTY_FILTER, filterFromSearch, filterItems, filterToSearch, isFilterActive, sameEntries, searchString, type FilterSpecV1 } from "@/lib/filter";
+import { EMPTY_FILTER, filterFromSearch, filterItems, filterToSearch, isFilterActive, matches, sameEntries, searchString, type FilterSpecV1 } from "@/lib/filter";
 import { flashRemote } from "@/lib/remoteFlash";
 import { useProjects } from "@/lib/queries";
 import type { SyncEvent } from "@/lib/sync/ProjectSync";
@@ -78,7 +80,6 @@ function ProjectScreen({ project }: { project: Project }) {
   const narrow = useMediaQuery("(max-width: 767px)");
   const asked = search.get("view");
   const view: View = asked === "list" || asked === "board" ? asked : narrow ? "list" : "board";
-  const createItem = useCreateItem(project, sync);
   const workflow = useWorkflowDialogs(sync, state.statuses);
   const content = useRef<HTMLDivElement>(null);
   const me = useUser();
@@ -88,6 +89,28 @@ function ProjectScreen({ project }: { project: Project }) {
   const searchKey = search.toString();
   const spec = useMemo(() => filterFromSearch(new URLSearchParams(searchKey)), [searchKey]);
   const filterActive = isFilterActive(spec);
+
+  // A quick add that the filter hides says so under its input until the next quick add (spec §5.7).
+  const [hiddenCreated, setHiddenCreated] = useState<{ statusId: string; key: string; itemId: string } | null>(null);
+  const specNow = useRef(spec);
+  useEffect(() => {
+    specNow.current = spec;
+  }, [spec]);
+  const onCreated = useCallback(
+    (it: Item) => {
+      const now = specNow.current;
+      if (isFilterActive(now) && !matches(it, now, { meId: me.id })) setHiddenCreated({ statusId: it.status_id, key: it.key, itemId: it.id });
+    },
+    [me.id],
+  );
+  const create = useCreateItem(project, sync, onCreated);
+  const createItem = useCallback(
+    (text: string, statusId: string | null) => {
+      setHiddenCreated(null);
+      return create(text, statusId);
+    },
+    [create],
+  );
   const fresh = useMemo(() => filterItems(state.items, spec, { meId: me.id }), [state.items, spec, me.id]);
   // A keystroke that leaves the result as it was keeps the previous Map, so the columns and cards do not re-render.
   const [kept, setKept] = useState(fresh);
@@ -103,6 +126,15 @@ function ProjectScreen({ project }: { project: Project }) {
     [pathname],
   );
   const clearFilter = useCallback(() => setFilter(EMPTY_FILTER), [setFilter]);
+  // The view switch writes the URL at once (like the filter), so a filter typed right after the click keeps it.
+  const pickView = useCallback(
+    (v: View) => {
+      const q = new URLSearchParams(window.location.search);
+      q.set("view", v);
+      window.history.replaceState(null, "", `${pathname}?${searchString(q)}`);
+    },
+    [pathname],
+  );
   const noMatches = <NoFilterMatches onClear={clearFilter} />;
   // A filter that leaves nothing out of a project that has tasks: "no match", not "no task yet".
   const filtered = filterActive && state.items.size > 0;
@@ -154,6 +186,27 @@ function ProjectScreen({ project }: { project: Project }) {
     },
     [router, pathname],
   );
+
+  // Still hidden: the task exists and the current filter leaves it out (a remote change or a cleared filter ends the notice).
+  const hiddenItem = hiddenCreated ? state.items.get(hiddenCreated.itemId) : undefined;
+  const stillHidden = !!hiddenItem && filterActive && !matches(hiddenItem, spec, { meId: me.id });
+  const createdNotice = useMemo(() => {
+    if (!hiddenCreated || !stillHidden) return null;
+    const node = (
+      <HiddenCreatedNotice
+        itemKey={hiddenCreated.key}
+        onClearFilter={() => {
+          setHiddenCreated(null);
+          clearFilter();
+        }}
+        onOpen={() => {
+          const it = sync.getState().items.get(hiddenCreated.itemId);
+          if (it) openItem(it);
+        }}
+      />
+    );
+    return { statusId: hiddenCreated.statusId, node };
+  }, [hiddenCreated, stillHidden, clearFilter, openItem, sync]);
 
   // Someone else's change: flash the card if it is on screen, otherwise a toast.
   useEffect(
@@ -211,7 +264,7 @@ function ProjectScreen({ project }: { project: Project }) {
           >
             <Settings aria-hidden className="size-5" />
           </Link>
-          <ViewToggle view={view} hrefFor={(v) => hrefWith({ view: v })} />
+          <ViewToggle view={view} hrefFor={(v) => hrefWith({ view: v })} onPick={pickView} />
         </div>
       </header>
 
@@ -227,6 +280,9 @@ function ProjectScreen({ project }: { project: Project }) {
         >
           {view === "list" && <ListSortControl sort={sort} onSortChange={setSort} compact />}
         </FilterBar>
+      )}
+      {loaded && narrow && (
+        <PhoneFilterBar spec={spec} onChange={setFilter} members={state.members} labels={state.labels} meId={me.id} shown={visible.size} />
       )}
 
       {state.status === "error" && loaded && (
@@ -271,6 +327,7 @@ function ProjectScreen({ project }: { project: Project }) {
               onSortChange={setSort}
               filtered={filtered}
               noMatches={noMatches}
+              createdNotice={createdNotice?.node}
             />
           ) : (
             <Board
@@ -287,6 +344,7 @@ function ProjectScreen({ project }: { project: Project }) {
               dropInterceptor={workflow.interceptor}
               filtered={filtered}
               noMatches={noMatches}
+              createdNotice={createdNotice}
             />
           )}
         </div>

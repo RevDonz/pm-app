@@ -1,0 +1,190 @@
+"use client";
+
+import { Search, SlidersHorizontal } from "lucide-react";
+import { Fragment, useState } from "react";
+import { activeFilterCount, sameFilter, type FilterSpecV1 } from "@/lib/filter";
+import type { Label, Member } from "@/lib/types";
+import { Button } from "@/components/ui/Button";
+import { Dialog } from "@/components/ui/Dialog";
+import { cn } from "@/components/ui/cn";
+import { useFilterOptions, useSearchDraft, type FilterOption } from "./FilterBar";
+
+type Filters = FilterSpecV1["filters"];
+
+/** One field as ticked boxes; groups are separated by a line. Changes apply at once. */
+function Field({
+  legend,
+  options,
+  selected,
+  onChange,
+  empty,
+  grid = false,
+}: {
+  legend: string;
+  options: FilterOption[][];
+  selected: string[];
+  onChange: (values: string[]) => void;
+  empty?: string;
+  /** Short options (Tipe, Prioritas) sit two per row. */
+  grid?: boolean;
+}) {
+  const all = options.flat();
+  return (
+    <fieldset className="flex flex-col gap-1">
+      <legend className="mb-1 text-sm font-semibold text-muted">{legend}</legend>
+      {all.length === 0 && empty && <p className="py-2 text-sm text-muted">{empty}</p>}
+      {options.map((group, gi) =>
+        group.length === 0 ? null : (
+          <Fragment key={gi}>
+            {gi > 0 && <hr className="my-1 border-border" />}
+            <div className={cn(grid ? "grid grid-cols-2 gap-x-3" : "flex flex-col")}>
+              {group.map((o) => {
+                const on = selected.includes(o.value);
+                return (
+                  <label key={o.value} className="flex min-h-11 cursor-pointer items-center gap-3 rounded-control px-1 text-base hover:bg-bg">
+                    <input
+                      type="checkbox"
+                      checked={on}
+                      onChange={(e) => onChange(e.target.checked ? [...selected, o.value] : selected.filter((x) => x !== o.value))}
+                      className="size-5 shrink-0 accent-[var(--accent)]"
+                    />
+                    <span className="flex min-w-0 items-center gap-2">{o.label}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </Fragment>
+        ),
+      )}
+    </fieldset>
+  );
+}
+
+export interface FilterSheetProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** The filter in the URL. */
+  filters: Filters;
+  /** Writes the whole filter (the caller puts its search text in). */
+  write: (filters: Filters) => void;
+  /** Hapus filter: every field, the search text included. */
+  clear: () => void;
+  members: Member[];
+  labels: Label[];
+  meId: string;
+  /** Tasks that match, for "Lihat N task". */
+  shown: number;
+}
+
+/**
+ * The phone's filter fields in the Dialog's `sheet` variant (spec §5.7; the
+ * `drawer` belongs to navigation). Every tick applies at once, so the board
+ * behind it is already filtered; the footer stays at the bottom of the sheet,
+ * above the system bar (--sysbar-h) when that is up.
+ */
+export function FilterSheet({ open, onOpenChange, filters, write, clear, members, labels, meId, shown }: FilterSheetProps) {
+  const { assigneeOptions, labelOptions, typeOptions, priorityOptions } = useFilterOptions(members, labels, meId);
+  // The URL answers a write a moment later (a transition): until it shows what
+  // was ticked, the boxes show the ticks, so a box never flips back for a frame
+  // and a second quick tick builds on the first.
+  const [ticked, setTicked] = useState<Filters | null>(null);
+  if (ticked && sameFilter({ v: 1, filters: ticked }, { v: 1, filters: { ...filters, q: ticked.q } })) setTicked(null);
+  const f = ticked ?? filters;
+  const set = (patch: Partial<Filters>) => {
+    const next = { ...f, ...patch };
+    setTicked(next);
+    write(next);
+  };
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => {
+        if (!o) setTicked(null);
+        onOpenChange(o);
+      }} title="Filter" variant="sheet" className="px-4 pt-5 max-md:pb-[var(--sysbar-h,0px)]">
+      <div className="-mx-4 mt-4 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain border-t border-border px-4 py-4">
+        <Field legend="Penerima tugas" options={assigneeOptions} selected={f.assignee_ids} onChange={(v) => set({ assignee_ids: v })} />
+        <Field legend="Label" options={labelOptions} selected={f.label_ids} onChange={(v) => set({ label_ids: v })} empty="Proyek ini belum punya label" />
+        <Field legend="Tipe" options={typeOptions} selected={f.type} onChange={(v) => set({ type: v as Filters["type"] })} grid />
+        <Field legend="Prioritas" options={priorityOptions} selected={f.priority} onChange={(v) => set({ priority: v as Filters["priority"] })} grid />
+      </div>
+      <div data-testid="filter-sheet-footer" className="-mx-4 flex shrink-0 gap-2 border-t border-border bg-surface px-4 py-3">
+        <Button
+          variant="secondary"
+          size="lg"
+          onClick={() => {
+            setTicked(null);
+            clear();
+          }}
+        >
+          Hapus filter
+        </Button>
+        <Button
+          size="lg"
+          onClick={() => {
+            setTicked(null);
+            onOpenChange(false);
+          }}
+          className="min-w-0 flex-1"
+        >
+          Lihat {shown} task
+        </Button>
+      </div>
+    </Dialog>
+  );
+}
+
+export interface PhoneFilterBarProps {
+  spec: FilterSpecV1;
+  onChange: (spec: FilterSpecV1) => void;
+  members: Member[];
+  labels: Label[];
+  meId: string;
+  shown: number;
+}
+
+/** Phones (< 768 px): one row above the column tabs, the search box and "Filter · N", which opens FilterSheet. */
+export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown }: PhoneFilterBarProps) {
+  const { draft, typed, clear } = useSearchDraft(spec, onChange);
+  const [open, setOpen] = useState(false);
+  const count = activeFilterCount(spec);
+  return (
+    <div role="search" aria-label="Filter task" className="flex shrink-0 items-center gap-2">
+      <div className="relative min-w-0 flex-1">
+        <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
+        <input
+          type="search"
+          aria-label="Cari task"
+          placeholder="Cari kode atau judul"
+          value={draft}
+          onChange={(e) => typed(e.target.value)}
+          className="min-h-11 w-full rounded-control border border-border-strong bg-surface pl-9 pr-2 text-base text-text placeholder:text-muted"
+        />
+      </div>
+      <button
+        type="button"
+        aria-haspopup="dialog"
+        onClick={() => setOpen(true)}
+        className={cn(
+          "inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-control border px-3 text-base font-semibold",
+          count ? "border-accent bg-accent/10 text-accent-text" : "border-border bg-surface text-text",
+        )}
+      >
+        <SlidersHorizontal aria-hidden className="size-4" />
+        Filter
+        {count > 0 && (
+          <>
+            {" · "}
+            <span className="rounded-chip bg-accent-text px-1.5 text-xs leading-5 text-on-accent">{count}</span>
+          </>
+        )}
+      </button>
+      <FilterSheet
+        open={open}
+        onOpenChange={setOpen}
+        filters={spec.filters}
+        write={(filters) => onChange({ v: 1, filters: { ...filters, q: draft } })}
+        clear={clear} members={members} labels={labels} meId={meId} shown={shown} />
+    </div>
+  );
+}

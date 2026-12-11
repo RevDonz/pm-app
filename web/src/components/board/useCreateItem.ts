@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
 import { compareItems } from "@/lib/board";
 import { parseQuickAdd } from "@/lib/quickadd";
@@ -25,10 +25,15 @@ const isLost = (err: unknown) => err instanceof ApiError && (err.code === "timeo
  * with the same id, and if that fails too the identical text in the same column
  * reuses the id for 2 minutes, so the api never creates the task twice.
  * Resolves to an error message to show under the input, or null on success;
- * on failure the temporary card is rolled back.
+ * on failure the temporary card is rolled back. `onCreated` gets the confirmed
+ * DTO once per created task (the page uses it to say when a filter hides it).
  */
-export function useCreateItem(project: Project, sync: ProjectSync) {
+export function useCreateItem(project: Project, sync: ProjectSync, onCreated?: (item: Item) => void) {
   const me = useUser();
+  const created = useRef(onCreated);
+  useEffect(() => {
+    created.current = onCreated;
+  });
   // The mutation id of a submission whose outcome is unknown, per column + text: resubmitting the identical text reuses it.
   const unsure = useRef(new Map<string, { cmid: string; at: number }>());
   return useCallback(
@@ -97,8 +102,8 @@ export function useCreateItem(project: Project, sync: ProjectSync) {
             sort_key: sortKey,
           },
         });
+      let dto: Item;
       try {
-        let dto: Item;
         try {
           dto = await post();
         } catch (err) {
@@ -107,13 +112,14 @@ export function useCreateItem(project: Project, sync: ProjectSync) {
         }
         unsure.current.delete(retryKey);
         sync.confirm(cmid, { item: dto });
-        return null;
       } catch (err) {
         if (isLost(err)) unsure.current.set(retryKey, { cmid, at: Date.now() });
         else unsure.current.delete(retryKey);
         sync.rollback(cmid);
         return err instanceof ApiError ? err.message : "Gagal menambah task";
       }
+      created.current?.(dto);
+      return null;
     },
     [me.id, project.id, project.key, sync],
   );

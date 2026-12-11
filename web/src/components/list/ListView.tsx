@@ -65,6 +65,8 @@ export interface ListViewProps {
   filtered?: boolean;
   /** Shown instead of the rows when a filter leaves nothing. */
   noMatches?: ReactNode;
+  /** Shown under the quick add (a task just created that the filter hides). */
+  createdNotice?: ReactNode;
 }
 
 /** "Urutkan" select plus the direction toggle: on the phone above the cards, on desktop in the filter toolbar. */
@@ -120,6 +122,7 @@ export function ListView({
   onSortChange,
   filtered = false,
   noMatches,
+  createdNotice,
 }: ListViewProps) {
   const { move, pending, error, clearError } = useMoveItem(project, sync, dropInterceptor);
   const narrow = useMediaQuery("(max-width: 767px)");
@@ -200,6 +203,7 @@ export function ListView({
           onSubmit={(text) => onQuickAdd(text, target?.id ?? null)}
         />
         {target && <p className="mt-1 text-xs text-muted">Masuk ke {target.name}. Token: !bug !fitur @nama #tinggi req:email</p>}
+        {createdNotice && <div className="mt-2">{createdNotice}</div>}
       </div>
 
       {error && (

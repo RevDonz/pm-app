@@ -3,7 +3,7 @@
 import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, type SortingStrategy } from "@dnd-kit/sortable";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import { CAPPED_COLUMN_PAGE, canQuickAdd, categoryEmoji } from "@/lib/board";
 import { columnDropId } from "@/lib/dnd";
 import type { Item, Member, Status } from "@/lib/types";
@@ -57,6 +57,8 @@ export interface ColumnProps {
   ghostHeight: number;
   /** Mobile: fill the width instead of the fixed column width. */
   fullWidth?: boolean;
+  /** Shown under the quick add (a task just created here that the filter hides). */
+  notice?: ReactNode;
 }
 
 /** Memoised: during a drag only the columns whose drop position changes re-render (Board passes stable props). */
@@ -84,6 +86,7 @@ export const Column = memo(function Column({
   dropIndex,
   ghostHeight,
   fullWidth,
+  notice,
 }: ColumnProps) {
   const headingId = `col-${status.id}`;
   const { setNodeRef } = useDroppable({ id: columnDropId(status.id) });
@@ -157,6 +160,7 @@ export const Column = memo(function Column({
               onSubmit={(text) => onQuickAdd(text, status.id)}
             />
           )}
+          {notice}
           <div data-card-scroller className="-mx-1 flex min-h-0 flex-col gap-2 overflow-y-auto overscroll-y-contain px-1 pb-1 [scrollbar-color:var(--border-strong)_transparent] [scrollbar-width:thin]">
             {items.length === 0 ? (
               <ul className="mt-1 flex flex-col gap-2">

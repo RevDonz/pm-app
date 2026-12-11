@@ -29,14 +29,42 @@ export const defaultInterceptor: DropInterceptor = async () => ({});
 export interface MoveItem {
   /**
    * Moves a card to `toStatusId`. `index` is its place in the target column
-   * without the card itself (null = the end).
+   * without the card itself (null = the end). With `among` (the visible card ids
+   * of the target column without the dragged card, while a filter hides some),
+   * `index` counts in that list and the sort key falls between those visible
+   * neighbours, wherever the hidden cards are.
    */
-  move(itemId: string, toStatusId: string, index: number | null): Promise<void>;
+  move(itemId: string, toStatusId: string, index: number | null, among?: string[]): Promise<void>;
   /** Cards with a move in flight (or waiting on the interceptor). */
   pending: ReadonlySet<string>;
   /** Message of the last failed move, for an inline alert. */
   error: string | null;
   clearError(): void;
+}
+
+/** A key at `index` of the whole column (without the moved card). */
+function keyAt(col: Item[], index: number | null): string {
+  const at = index === null ? col.length : Math.max(0, Math.min(index, col.length));
+  return between(col[at - 1]?.sort_key, col[at]?.sort_key);
+}
+
+/**
+ * A key between the visible neighbours `among[index - 1]` and `among[index]`
+ * (spec §5.7: a drop while filtered is placed relative to the cards the user
+ * sees). The midpoint can equal a hidden card's key (a0 … a2 gives a1); then the
+ * key goes right after the previous visible card (before the next card of the
+ * whole column), which is still between the visible neighbours.
+ */
+function keyAmong(col: Item[], among: string[], index: number | null): string {
+  const byId = new Map(col.map((i) => [i.id, i]));
+  const visible = among.map((id) => byId.get(id)).filter((i): i is Item => i !== undefined);
+  const at = index === null ? visible.length : Math.max(0, Math.min(index, visible.length));
+  const prev = visible[at - 1];
+  const next = visible[at];
+  const key = between(prev?.sort_key, next?.sort_key);
+  if (!col.some((i) => i.sort_key === key)) return key;
+  const after = prev ? col[col.indexOf(prev) + 1] : col[0];
+  return between(prev?.sort_key, after?.sort_key);
 }
 
 /**
@@ -57,7 +85,7 @@ export function useMoveItem(project: Project, sync: ProjectSync, interceptor: Dr
   }, []);
 
   const move = useCallback(
-    async (itemId: string, toStatusId: string, index: number | null) => {
+    async (itemId: string, toStatusId: string, index: number | null, among?: string[]) => {
       const first = sync.getState();
       const item = first.items.get(itemId);
       const to = first.statuses.find((s) => s.id === toStatusId);
@@ -92,10 +120,9 @@ export function useMoveItem(project: Project, sync: ProjectSync, interceptor: Dr
         const col = [...st.items.values()]
           .filter((i) => i.status_id === toStatusId && i.id !== itemId && !isTempItem(i))
           .sort(compareItems);
-        const at = index === null ? col.length : Math.max(0, Math.min(index, col.length));
         let sortKey: string | undefined;
         try {
-          sortKey = between(col[at - 1]?.sort_key, col[at]?.sort_key);
+          sortKey = among ? keyAmong(col, among.filter((id) => id !== itemId), index) : keyAt(col, index);
         } catch {
           sortKey = undefined; // malformed neighbour key: let the server place the card
         }

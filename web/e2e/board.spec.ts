@@ -139,6 +139,35 @@ test("drag card to In Progress persists after reload", async ({ page }) => {
   await expect(cardIn(page, "To Do", "Pindah lewat drag")).toHaveCount(0);
 });
 
+test("a drop in the gap between two cards lands in that gap, not at the end", async ({ page }) => {
+  const { key, id } = await newProjectWithId(page);
+  const todo = statusNamed(await snapshot(page.request, id), "To Do");
+  for (const t of ["Celah A", "Celah B", "Celah C"]) await createItem(page.request, id, t, todo.id);
+  await page.goto(`/p/${key}`);
+  await live(page);
+  const titles = async () => (await column(page, "To Do").getByRole("link").allTextContents()).map((t) => /Celah [ABC]/.exec(t)?.[0]);
+  await expect.poll(titles).toEqual(["Celah A", "Celah B", "Celah C"]);
+
+  // Drag A and release with the pointer in the 8 px gap between B and C (on no card).
+  const a = (await cardIn(page, "To Do", "Celah A").boundingBox())!;
+  const b = (await cardIn(page, "To Do", "Celah B").boundingBox())!;
+  const c = (await cardIn(page, "To Do", "Celah C").boundingBox())!;
+  const gapY = (b.y + b.height + c.y) / 2;
+  expect(c.y - (b.y + b.height)).toBeGreaterThan(2);
+  const x = a.x + a.width / 2;
+  const moved = page.waitForResponse((r) => /\/api\/items\/[^/]+\/move$/.test(r.url()) && r.request().method() === "POST");
+  await page.mouse.move(x, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + 12, a.y + a.height / 2 + 12, { steps: 3 });
+  await page.mouse.move(x, gapY, { steps: 10 });
+  await page.mouse.move(x, gapY + 0.5);
+  await page.mouse.up();
+  expect((await moved).status()).toBe(200);
+  await expect.poll(titles).toEqual(["Celah B", "Celah A", "Celah C"]);
+  await page.reload();
+  await expect.poll(titles).toEqual(["Celah B", "Celah A", "Celah C"]);
+});
+
 test("a click on a card still opens it (no accidental drag)", async ({ page }) => {
   const key = await newProject(page);
   await page.goto(`/p/${key}`);

@@ -27,10 +27,11 @@ const TYPE_NAME: Record<ItemType, string> = { task: "Task", bug: "Bug", feature:
 /** How long the count waits for the filter to settle before it is read out. */
 export const COUNT_ANNOUNCE_MS = 500;
 
-interface Option {
+export interface FilterOption {
   value: string;
   label: ReactNode;
 }
+type Option = FilterOption;
 
 /** One field's dropdown: several values can be ticked; the menu stays open while ticking. */
 function FilterMenu({
@@ -107,33 +108,16 @@ function FilterMenu({
   );
 }
 
-export interface FilterBarProps {
-  spec: FilterSpecV1;
-  onChange: (spec: FilterSpecV1) => void;
-  members: Member[];
-  labels: Label[];
-  meId: string;
-  /** Tasks that match. */
-  shown: number;
-  /** Tasks in the project. */
-  total: number;
-  /** Extra controls after the filters (the List's sort). */
-  children?: ReactNode;
-}
-
 /**
- * The desktop filter toolbar above the board and the list (spec §5.7): text
- * search, one dropdown per field, "Hapus filter", the List's sort, and the
- * match count at the right. It may wrap to two rows on narrow desktops.
+ * The search box's text. It keeps its own draft so typing never waits for the
+ * URL. `sent` holds what the box wrote that the URL has not echoed yet: an echo
+ * of one of those (even a late one, "a" after "abc" was typed) leaves the draft
+ * alone, and anything else is an outside change (Hapus filter, back/forward)
+ * that replaces the draft. `set` changes other fields and carries the draft,
+ * not the (possibly lagging) URL text.
  */
-export function FilterBar({ spec, onChange, members, labels, meId, shown, total, children }: FilterBarProps) {
+export function useSearchDraft(spec: FilterSpecV1, onChange: (spec: FilterSpecV1) => void) {
   const f = spec.filters;
-
-  // The text box keeps its own draft so typing never waits for the URL. `sent`
-  // holds what the box wrote that the URL has not echoed yet: an echo of one of
-  // those (even a late one, "a" after "abc" was typed) leaves the draft alone,
-  // and anything else is an outside change (Hapus filter, back/forward) that
-  // replaces the draft.
   const [draft, setDraft] = useState(f.q);
   const [sent, setSent] = useState<string[]>([]);
   const [seenQ, setSeenQ] = useState(f.q);
@@ -146,35 +130,22 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
       setSent([]);
     }
   }
-  // Other fields carry the draft, not the (possibly lagging) URL text.
   const set = (patch: Partial<Filters>) => onChange({ v: 1, filters: { ...f, q: draft, ...patch } });
   const typed = (q: string) => {
     setDraft(q);
     setSent((s) => [...s.slice(-49), q.trim()]);
     set({ q });
   };
+  const clear = () => {
+    setDraft("");
+    setSent([]);
+    onChange(EMPTY_FILTER);
+  };
+  return { draft, typed, set, clear };
+}
 
-  const active = isFilterActive(spec);
-  const countText = `Menampilkan ${shown} dari ${total} task`;
-
-  // Read the count out once the filter has settled, not on every keystroke or on load.
-  const [said, setSaid] = useState("");
-  const latest = useRef(countText);
-  useEffect(() => {
-    latest.current = countText;
-  }, [countText]);
-  const filterKey = JSON.stringify(f);
-  const firstKey = useRef(filterKey);
-  useEffect(() => {
-    if (filterKey === firstKey.current) return;
-    firstKey.current = "";
-    const t = setTimeout(() => {
-      // The same sentence twice would not be read again: nudge it.
-      setSaid((prev) => (prev === latest.current ? `${latest.current} ` : latest.current));
-    }, COUNT_ANNOUNCE_MS);
-    return () => clearTimeout(t);
-  }, [filterKey]);
-
+/** The options of the four fields, shared by the desktop menus and the phone sheet. */
+export function useFilterOptions(members: Member[], labels: Label[], meId: string) {
   const others = members.filter((m) => m.id !== meId).sort((a, b) => a.name.localeCompare(b.name, "id"));
   const assigneeOptions: Option[][] = [
     [
@@ -218,6 +189,55 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
     })),
   ];
   const priorityOptions: Option[][] = [FILTER_PRIORITIES.map((p) => ({ value: p, label: PRIORITY_LABEL[p] }))];
+  return { assigneeOptions, labelOptions, typeOptions, priorityOptions };
+}
+
+export interface FilterBarProps {
+  spec: FilterSpecV1;
+  onChange: (spec: FilterSpecV1) => void;
+  members: Member[];
+  labels: Label[];
+  meId: string;
+  /** Tasks that match. */
+  shown: number;
+  /** Tasks in the project. */
+  total: number;
+  /** Extra controls after the filters (the List's sort). */
+  children?: ReactNode;
+}
+
+/**
+ * The desktop filter toolbar above the board and the list (spec §5.7): text
+ * search, one dropdown per field, "Hapus filter", the List's sort, and the
+ * match count at the right. It may wrap to two rows on narrow desktops.
+ */
+export function FilterBar({ spec, onChange, members, labels, meId, shown, total, children }: FilterBarProps) {
+  const f = spec.filters;
+
+  const { draft, typed, set, clear } = useSearchDraft(spec, onChange);
+
+  const active = isFilterActive(spec);
+  const countText = `Menampilkan ${shown} dari ${total} task`;
+
+  // Read the count out once the filter has settled, not on every keystroke or on load.
+  const [said, setSaid] = useState("");
+  const latest = useRef(countText);
+  useEffect(() => {
+    latest.current = countText;
+  }, [countText]);
+  const filterKey = JSON.stringify(f);
+  const firstKey = useRef(filterKey);
+  useEffect(() => {
+    if (filterKey === firstKey.current) return;
+    firstKey.current = "";
+    const t = setTimeout(() => {
+      // The same sentence twice would not be read again: nudge it.
+      setSaid((prev) => (prev === latest.current ? `${latest.current} ` : latest.current));
+    }, COUNT_ANNOUNCE_MS);
+    return () => clearTimeout(t);
+  }, [filterKey]);
+
+  const { assigneeOptions, labelOptions, typeOptions, priorityOptions } = useFilterOptions(members, labels, meId);
 
   return (
     <div role="search" aria-label="Filter task" className="flex shrink-0 flex-wrap items-center gap-2">
@@ -239,11 +259,7 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
       {active && (
         <button
           type="button"
-          onClick={() => {
-            setDraft("");
-            setSent([]);
-            onChange(EMPTY_FILTER);
-          }}
+          onClick={clear}
           className="inline-flex min-h-9 items-center gap-1 rounded-control px-2 text-sm font-semibold text-muted hover:bg-bg hover:text-text"
         >
           <X aria-hidden className="size-4" />

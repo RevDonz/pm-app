@@ -83,6 +83,38 @@ describe("useMoveItem", () => {
     expect(sync.getState().items.get("a")!.version).toBe(2);
   });
 
+  test("move with among: the key falls between the visible neighbours, even with hidden cards between them", async () => {
+    // To Do (full): h0 a0, v1 a1, h1 a2, v2 a3, v3 a4. Visible: v1, v2, v3. Drag v3 between v1 and v2.
+    const sync = setup([
+      item("h0", "s-todo", "a0"), item("v1", "s-todo", "a1"), item("h1", "s-todo", "a2"),
+      item("v2", "s-todo", "a3"), item("v3", "s-todo", "a4"),
+    ]);
+    mount(sync);
+    mocks.apiFetch.mockImplementation(async (_p: string, init: { json: { sort_key: string } }) => item("v3", "s-todo", init.json.sort_key, { version: 2 }));
+    await act(() => hook.move("v3", "s-todo", 1, ["v1", "v2"]));
+
+    const key = mocks.apiFetch.mock.calls[0][1].json.sort_key as string;
+    expect(key > "a1" && key < "a3").toBe(true);
+    expect(key).not.toBe("a2"); // never the hidden card's own key (the midpoint of a1 and a3)
+    expect(column(sync, "s-todo").filter((id) => id.startsWith("v"))).toEqual(["v1", "v3", "v2"]);
+  });
+
+  test("move with among: the ends of the visible list and a drop at the end (null)", async () => {
+    const sync = setup([item("h0", "s-todo", "a0"), item("v1", "s-todo", "a1"), item("v2", "s-todo", "a2"), item("h3", "s-todo", "a3"), item("x", "s-doing", "a0")]);
+    mount(sync);
+    mocks.apiFetch.mockImplementation(async (_p: string, init: { json: { sort_key: string } }) => item("x", "s-todo", init.json.sort_key, { version: 2 }));
+    await act(() => hook.move("x", "s-todo", 0, ["v1", "v2"]));
+    const first = mocks.apiFetch.mock.calls[0][1].json.sort_key as string;
+    expect(first < "a1").toBe(true);
+    expect(first).not.toBe("a0");
+
+    mocks.apiFetch.mockClear();
+    await act(() => hook.move("x", "s-todo", null, ["v1", "v2"]));
+    const end = mocks.apiFetch.mock.calls[0][1].json.sort_key as string;
+    expect(end > "a2").toBe(true);
+    expect(end).not.toBe("a3");
+  });
+
   test("the response is the truth: a redirect to awaiting stays in awaiting and does not celebrate", async () => {
     const sync = setup([item("a", "s-doing", "a0")]);
     mount(sync);

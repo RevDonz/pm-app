@@ -22,7 +22,7 @@ import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CAPPED_COLUMN_PAGE, categoryEmoji, compareItems, fullIndex, sortedStatuses, visibleCards } from "@/lib/board";
-import { COLUMN_DROP_PREFIX, dropTarget, type DropTarget } from "@/lib/dnd";
+import { COLUMN_DROP_PREFIX, dropTarget, gapIndex, type DropTarget } from "@/lib/dnd";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Member, Project, Status } from "@/lib/types";
 import { useMediaQuery } from "@/lib/useMediaQuery";
@@ -56,6 +56,8 @@ export interface BoardProps {
   filtered?: boolean;
   /** Shown above the columns when a filter leaves nothing. */
   noMatches?: ReactNode;
+  /** Shown under one column's quick add (a task created there that the filter hides). */
+  createdNotice?: { statusId: string; node: ReactNode } | null;
 }
 
 const SCREEN_READER_INSTRUCTIONS: ScreenReaderInstructions = {
@@ -81,8 +83,29 @@ const collide: CollisionDetection = (args) => {
   const cards = hits.filter((c) => !String(c.id).startsWith(COLUMN_DROP_PREFIX) && visible(c.id));
   if (cards.length) return cards;
   const columns = hits.filter((c) => String(c.id).startsWith(COLUMN_DROP_PREFIX));
-  return columns.length ? columns : closestCorners(args);
+  if (!columns.length) return closestCorners(args);
+  // In the gap between two cards: the drop goes into that gap, not to the end (spec §5.8).
+  const gap = gapUnderPointer(args, columns[0].id);
+  return gap === null ? columns : [{ ...columns[0], data: { ...columns[0].data, gap } }, ...columns.slice(1)];
 };
+
+/** The pointer is over a column's cards but on none of them: the index of that gap (see gapIndex), else null. */
+function gapUnderPointer(args: Parameters<CollisionDetection>[0], columnId: string | number): number | null {
+  const p = args.pointerCoordinates;
+  const col = args.droppableContainers.find((d) => d.id === columnId)?.node.current;
+  if (!p || !col) return null;
+  // Only inside the card list: the header and the quick add keep appending.
+  const scroller = col.querySelector(CARD_SCROLLER)?.getBoundingClientRect();
+  if (!scroller || p.x < scroller.left || p.x > scroller.right || p.y < scroller.top || p.y > scroller.bottom) return null;
+  const rects: { top: number; height: number }[] = [];
+  for (const d of args.droppableContainers) {
+    if (d.id === args.active.id || String(d.id).startsWith(COLUMN_DROP_PREFIX)) continue;
+    const node = d.node.current;
+    const r = args.droppableRects.get(d.id);
+    if (node && r && col.contains(node)) rects.push(r);
+  }
+  return gapIndex(rects, p.y);
+}
 
 const SWIPE_MIN_PX = 60;
 
@@ -110,6 +133,7 @@ export function Board({
   dropInterceptor = defaultInterceptor,
   filtered = false,
   noMatches,
+  createdNotice,
 }: BoardProps) {
   const now = useNow();
   const narrow = useMediaQuery("(max-width: 767px)");
@@ -187,12 +211,21 @@ export function Board({
   }, [ordered, shownByStatus]);
   const statusOf = useCallback((id: string) => items.get(id)?.status_id, [items]);
 
+  // The announcements get no collisions: they reuse the gap the last drag move saw over the same column.
+  const lastGap = useRef<{ overId: string; gap: number | undefined } | null>(null);
   const targetFrom = useCallback(
-    (e: Pick<DragMoveEvent, "active" | "over">): DropTarget | null => {
+    (e: Pick<DragMoveEvent, "active" | "over"> & { collisions?: DragMoveEvent["collisions"] }): DropTarget | null => {
       if (!e.over) return null;
+      const overId = String(e.over.id);
       const a = e.active.rect.current.translated;
       const below = a ? a.top + a.height / 2 > e.over.rect.top + e.over.rect.height / 2 : false;
-      return dropTarget({ activeId: String(e.active.id), overId: String(e.over.id), below, columns, statusOf });
+      let gap: number | undefined;
+      if (e.collisions !== undefined) {
+        const g = e.collisions?.find((c) => c.id === e.over?.id)?.data?.gap;
+        gap = typeof g === "number" ? g : undefined;
+        lastGap.current = { overId, gap };
+      } else if (lastGap.current?.overId === overId) gap = lastGap.current.gap;
+      return dropTarget({ activeId: String(e.active.id), overId, below, columns, statusOf, gap });
     },
     [columns, statusOf],
   );
@@ -242,6 +275,7 @@ export function Board({
 
   function onDragStart(e: DragStartEvent) {
     dragging.current = true;
+    lastGap.current = null;
     setGhostHeight(Math.round(e.active.rect.current.initial?.height ?? 88));
     setActiveId(String(e.active.id));
   }
@@ -266,13 +300,12 @@ export function Board({
       return;
     }
     // A capped column: turn the index among the shown cards into one in the whole column.
+    const without = (ids: string[]) => ids.filter((x) => x !== id);
+    const whole = without((byStatus.get(t.statusId) ?? []).filter((i) => !isTempItem(i)).map((i) => i.id));
     let index: number | null = t.index;
-    if ((shownByStatus.get(t.statusId)?.hidden ?? 0) > 0) {
-      const without = (ids: string[]) => ids.filter((x) => x !== id);
-      const whole = (byStatus.get(t.statusId) ?? []).filter((i) => !isTempItem(i)).map((i) => i.id);
-      index = fullIndex(without(columns.get(t.statusId) ?? []), without(whole), t.index);
-    }
-    void move(id, t.statusId, index).then(() => focusCard(id));
+    if ((shownByStatus.get(t.statusId)?.hidden ?? 0) > 0) index = fullIndex(without(columns.get(t.statusId) ?? []), whole, t.index);
+    // While a filter hides cards, `whole` is the visible column: the key goes between the visible neighbours.
+    void move(id, t.statusId, index, filtered ? whole : undefined).then(() => focusCard(id));
   }
 
   const activeItem = activeId ? items.get(activeId) : undefined;
@@ -352,6 +385,7 @@ export function Board({
         dropIndex={target?.statusId === s.id ? target.index : null}
         ghostHeight={ghostHeight}
         fullWidth={mobile}
+        notice={createdNotice?.statusId === s.id ? createdNotice.node : undefined}
       />
     );
   };
