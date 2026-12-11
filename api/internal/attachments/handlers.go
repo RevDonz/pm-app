@@ -62,10 +62,11 @@ func (h *Handlers) Mount(r chi.Router) {
 
 // upload is POST /api/items/{id}/attachments: the raw body is one file, its
 // name is the percent-encoded X-File-Name header. Steps (spec §5.6): the
-// session and Origin (middleware) and the mutation id; the user's upload
-// bounds (quota.go: at most MaxConcurrentUploads in flight, then
-// MaxUploadsPerWindow per UploadWindow); a read-only pre-check without locks
-// (including the byte quotas for the declared size); the body streamed into
+// session and Origin (middleware) and the mutation id; at most
+// MaxConcurrentUploads in flight per user (quota.go); a read-only pre-check
+// without locks (including the byte quotas for the declared size); then
+// MaxUploadsPerWindow per UploadWindow, counting only accepted pre-checks;
+// the body streamed into
 // the store outside any transaction; the sniffed type and an image preview;
 // the recording transaction (the byte quotas again, for the stored size,
 // under the locks). 201 {"attachment":DTO}.
@@ -97,16 +98,18 @@ func (h *Handlers) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	if ok, wait := h.limiter.Reserve(user.ID.String()); !ok {
-		writeRateLimited(w, wait)
-		return
-	}
 	declared := max(r.ContentLength, 0)
 	if err := h.readOnly(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		_, err := precheck(ctx, tx, user, itemID, declared)
 		return err
 	}); err != nil {
 		h.mut.WriteError(w, r, err)
+		return
+	}
+	// Only an upload the pre-check accepted uses the rate budget: a refused
+	// one (404, 409, 413) costs one short read and nothing on disk.
+	if ok, wait := h.limiter.Reserve(user.ID.String()); !ok {
+		writeRateLimited(w, wait)
 		return
 	}
 	if sr, ok := h.store.(storage.SpaceReporter); ok {

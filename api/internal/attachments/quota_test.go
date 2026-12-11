@@ -184,3 +184,19 @@ func TestDeletedTaskAttachmentsKeepUploader(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 	assert.Equal(t, 1, e.count(`SELECT count(*) FROM deleted_attachments WHERE uploader_user_id=$1 AND size_bytes=3 AND uploaded_at IS NOT NULL`, e.uid))
 }
+
+// Final review round 2: only uploads that pass the pre-check use the
+// 30-per-10-minutes budget; refusals (404 item_not_found, 409
+// too_many_attachments) do not.
+func TestUploadRateLimitCountsOnlyAcceptedPrechecks(t *testing.T) {
+	e := newEnv(t, nil)
+	full := e.item("Penuh")
+	e.seedAttachments(full.ID, attachments.MaxPerItem)
+	missing := uuid.Must(uuid.NewV7())
+	for i := range attachments.MaxUploadsPerWindow {
+		require.Equal(t, http.StatusNotFound, e.upload(missing, "x.txt", strings.NewReader("isi")).Code, "404 %d", i)
+		require.Equal(t, http.StatusConflict, e.upload(full.ID, "x.txt", strings.NewReader("isi")).Code, "409 %d", i)
+	}
+	it := e.item("Bebas")
+	assert.Equal(t, http.StatusCreated, e.upload(it.ID, "ok.txt", strings.NewReader("isi")).Code)
+}
