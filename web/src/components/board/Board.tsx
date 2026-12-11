@@ -20,7 +20,7 @@ import {
 } from "@dnd-kit/core";
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CAPPED_COLUMN_PAGE, categoryEmoji, compareItems, fullIndex, sortedStatuses, visibleCards } from "@/lib/board";
 import { COLUMN_DROP_PREFIX, dropTarget, type DropTarget } from "@/lib/dnd";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
@@ -50,6 +50,10 @@ export interface BoardProps {
   resyncing?: boolean;
   /** Runs before a move is sent; `null` cancels it. Default: no extras (server defaults apply). */
   dropInterceptor?: DropInterceptor;
+  /** `items` is a filtered subset of a project that has tasks: an empty result is "no match", not "no task yet". */
+  filtered?: boolean;
+  /** Shown above the columns when a filter leaves nothing. */
+  noMatches?: ReactNode;
 }
 
 const SCREEN_READER_INSTRUCTIONS: ScreenReaderInstructions = {
@@ -101,6 +105,8 @@ export function Board({
   quickAddDisabled,
   resyncing = false,
   dropInterceptor = defaultInterceptor,
+  filtered = false,
+  noMatches,
 }: BoardProps) {
   const now = useNow();
   const narrow = useMediaQuery("(max-width: 767px)");
@@ -142,7 +148,7 @@ export function Board({
   const firstUnstarted = ordered.find((s) => s.category === "unstarted");
   useNewTaskHotkey(() => (firstUnstarted ? (inputs.current.get(firstUnstarted.id) ?? null) : null));
 
-  const projectEmpty = items.size === 0;
+  const projectEmpty = items.size === 0 && !filtered;
   // On a phone only the picked column is mounted: show To Do first, then focus its input.
   const [pendingFocus, setPendingFocus] = useState(false);
   const addFirst = () => {
@@ -351,6 +357,7 @@ export function Board({
       {projectEmpty && (
         <EmptyProject onAdd={addFirst} />
       )}
+      {filtered && items.size === 0 && noMatches}
       {error && (
         <p role="alert" className="flex items-start gap-2 rounded-control bg-danger-bg py-1 pl-3 pr-1 text-sm font-semibold text-danger">
           <span className="min-w-0 flex-1 py-2">{error}</span>

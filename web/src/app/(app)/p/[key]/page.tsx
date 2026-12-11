@@ -3,17 +3,19 @@
 import { Settings } from "lucide-react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useCallback, useEffect, useRef } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Board } from "@/components/board/Board";
 import { BoardSkeleton } from "@/components/board/BoardSkeleton";
 import { useCreateItem } from "@/components/board/useCreateItem";
 import { ItemPanel } from "@/components/item/ItemPanel";
 import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
 import { ViewToggle, type View } from "@/components/board/ViewToggle";
-import { ListView } from "@/components/list/ListView";
+import { FilterBar, NoFilterMatches } from "@/components/filter/FilterBar";
+import { ListSortControl, ListView, type ListSort } from "@/components/list/ListView";
 import { Presence } from "@/components/shell/Presence";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
+import { EMPTY_FILTER, filterFromSearch, filterItems, filterToSearch, isFilterActive, searchString, type FilterSpecV1 } from "@/lib/filter";
 import { flashRemote } from "@/lib/remoteFlash";
 import { useProjects } from "@/lib/queries";
 import type { SyncEvent } from "@/lib/sync/ProjectSync";
@@ -22,6 +24,7 @@ import { useProject } from "@/lib/sync/useProject";
 import { toastQueue } from "@/lib/toasts";
 import type { Item, Project } from "@/lib/types";
 import { useMediaQuery } from "@/lib/useMediaQuery";
+import { useUser } from "@/lib/user-context";
 
 export default function ProjectPage() {
   return (
@@ -78,12 +81,32 @@ function ProjectScreen({ project }: { project: Project }) {
   const createItem = useCreateItem(project, sync);
   const workflow = useWorkflowDialogs(sync, state.statuses);
   const content = useRef<HTMLDivElement>(null);
+  const me = useUser();
+  const [sort, setSort] = useState<ListSort>(null);
+
+  // The filter lives in the URL (readable params, kept across Papan and Daftar); the store keeps every item.
+  const searchKey = search.toString();
+  const spec = useMemo(() => filterFromSearch(new URLSearchParams(searchKey)), [searchKey]);
+  const filterActive = isFilterActive(spec);
+  const visible = useMemo(() => filterItems(state.items, spec, { meId: me.id }), [state.items, spec, me.id]);
+  const setFilter = useCallback(
+    (next: FilterSpecV1) => {
+      const qs = searchString(filterToSearch(next, new URLSearchParams(window.location.search)));
+      // history.replaceState updates useSearchParams without a server round trip (one per keystroke in the search box).
+      window.history.replaceState(null, "", qs ? `${pathname}?${qs}` : pathname);
+    },
+    [pathname],
+  );
+  const clearFilter = useCallback(() => setFilter(EMPTY_FILTER), [setFilter]);
+  const noMatches = <NoFilterMatches onClear={clearFilter} />;
+  // A filter that leaves nothing out of a project that has tasks: "no match", not "no task yet".
+  const filtered = filterActive && state.items.size > 0;
 
   const hrefWith = useCallback(
     (set: Record<string, string>) => {
       const q = new URLSearchParams(search.toString());
       for (const [k, v] of Object.entries(set)) q.set(k, v);
-      return `?${q.toString()}`;
+      return `?${searchString(q)}`;
     },
     [search],
   );
@@ -91,14 +114,14 @@ function ProjectScreen({ project }: { project: Project }) {
   const closePanel = useCallback(() => {
     const q = new URLSearchParams(search.toString());
     q.delete("item");
-    const qs = q.toString();
+    const qs = searchString(q);
     router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
   }, [router, search, pathname]);
   const openKey = useCallback(
     (key: string) => {
       const q = new URLSearchParams(search.toString());
       q.set("item", key);
-      router.replace(`${pathname}?${q.toString()}`, { scroll: false });
+      router.replace(`${pathname}?${searchString(q)}`, { scroll: false });
     },
     [router, search, pathname],
   );
@@ -164,6 +187,20 @@ function ProjectScreen({ project }: { project: Project }) {
         </div>
       </header>
 
+      {loaded && !narrow && (
+        <FilterBar
+          spec={spec}
+          onChange={setFilter}
+          members={state.members}
+          labels={state.labels}
+          meId={me.id}
+          shown={visible.size}
+          total={state.items.size}
+        >
+          {view === "list" && <ListSortControl sort={sort} onSortChange={setSort} compact />}
+        </FilterBar>
+      )}
+
       {state.status === "error" && loaded && (
         <p role="status" className="rounded-control bg-danger-bg px-3 py-2 text-sm font-semibold text-danger">
           Gagal memuat ulang papan. Mencoba lagi…
@@ -195,12 +232,16 @@ function ProjectScreen({ project }: { project: Project }) {
               sync={sync}
               resyncing={state.resyncing}
               statuses={state.statuses}
-              items={state.items}
+              items={visible}
               members={state.members}
               hrefFor={itemHref}
               onQuickAdd={createItem}
               quickAddDisabled={state.resyncing}
               dropInterceptor={workflow.interceptor}
+              sort={sort}
+              onSortChange={setSort}
+              filtered={filtered}
+              noMatches={noMatches}
             />
           ) : (
             <Board
@@ -208,12 +249,14 @@ function ProjectScreen({ project }: { project: Project }) {
               sync={sync}
               resyncing={state.resyncing}
               statuses={state.statuses}
-              items={state.items}
+              items={visible}
               members={state.members}
               hrefFor={itemHref}
               onQuickAdd={createItem}
               quickAddDisabled={state.resyncing}
               dropInterceptor={workflow.interceptor}
+              filtered={filtered}
+              noMatches={noMatches}
             />
           )}
         </div>

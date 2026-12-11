@@ -2,7 +2,7 @@
 
 import { ArrowDown, ArrowUp, X } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { compareItems, formatDueDate, PRIORITY_LABEL, PRIORITY_RANK, sortedStatuses, TYPE_LABEL } from "@/lib/board";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Member, Project, Status } from "@/lib/types";
@@ -17,11 +17,15 @@ import { useMediaQuery } from "@/lib/useMediaQuery";
 import { Chip } from "@/components/ui/Chip";
 import { cn } from "@/components/ui/cn";
 
-type SortKey = "key" | "title" | "status" | "priority" | "assignees" | "due";
+export type ListSortKey = "key" | "title" | "status" | "priority" | "assignees" | "due";
+type SortKey = ListSortKey;
 
 /** Rows rendered at first and per "Tampilkan lebih banyak": a long-lived project has thousands. */
 export const LIST_PAGE = 100;
 type Dir = "asc" | "desc";
+
+/** The List's sort; null is the board's own order. Owned by the page so the desktop toolbar can show it. */
+export type ListSort = { key: ListSortKey; dir: Dir } | null;
 
 const COLUMNS: { key: SortKey; label: string }[] = [
   { key: "key", label: "Kode" },
@@ -32,7 +36,7 @@ const COLUMNS: { key: SortKey; label: string }[] = [
   { key: "due", label: "Tenggat" },
 ];
 
-/** The phone's sort select: the table's headers minus the ones that are not worth sorting by. */
+/** The sort select: the table's headers minus the ones that are not worth sorting by. */
 const SORT_OPTIONS: { key: SortKey; label: string }[] = [
   { key: "key", label: "Kode" },
   { key: "title", label: "Judul" },
@@ -53,6 +57,49 @@ export interface ListViewProps {
   /** A reload is in flight: nothing can be moved. */
   resyncing?: boolean;
   dropInterceptor?: DropInterceptor;
+  sort: ListSort;
+  onSortChange: (sort: ListSort) => void;
+  /** `items` is a filtered subset of a project that has tasks: an empty result is "no match", not "no task yet". */
+  filtered?: boolean;
+  /** Shown instead of the rows when a filter leaves nothing. */
+  noMatches?: ReactNode;
+}
+
+/** "Urutkan" select plus the direction toggle: on the phone above the cards, on desktop in the filter toolbar. */
+export function ListSortControl({ sort, onSortChange, compact = false }: { sort: ListSort; onSortChange: (sort: ListSort) => void; compact?: boolean }) {
+  const id = useId();
+  // The desktop table can also sort by assignee (its header), so the toolbar select offers every column.
+  const options = compact || sort?.key === "assignees" ? COLUMNS : SORT_OPTIONS;
+  return (
+    <div className="flex items-center gap-2">
+      <label htmlFor={id} className="text-sm font-semibold text-muted">
+        Urutkan
+      </label>
+      <select
+        id={id}
+        value={sort?.key ?? ""}
+        onChange={(e) => onSortChange(e.target.value ? { key: e.target.value as SortKey, dir: "asc" } : null)}
+        className={cn("rounded-control border border-border bg-surface px-3", compact ? "min-h-9 text-sm" : "min-h-11 text-base")}
+      >
+        <option value="">Urutan papan</option>
+        {options.map((o) => (
+          <option key={o.key} value={o.key}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+      {sort && (
+        <button
+          type="button"
+          onClick={() => onSortChange({ key: sort.key, dir: sort.dir === "asc" ? "desc" : "asc" })}
+          aria-label={sort.dir === "asc" ? "Urutan naik, ketuk untuk membalik" : "Urutan turun, ketuk untuk membalik"}
+          className={cn("inline-flex items-center justify-center rounded-control border border-border bg-surface", compact ? "size-9" : "size-11")}
+        >
+          {sort.dir === "asc" ? <ArrowUp aria-hidden className="size-4" /> : <ArrowDown aria-hidden className="size-4" />}
+        </button>
+      )}
+    </div>
+  );
 }
 
 export function ListView({
@@ -66,10 +113,13 @@ export function ListView({
   quickAddDisabled,
   resyncing = false,
   dropInterceptor = defaultInterceptor,
+  sort,
+  onSortChange,
+  filtered = false,
+  noMatches,
 }: ListViewProps) {
   const { move, pending, error, clearError } = useMoveItem(project, sync, dropInterceptor);
   const narrow = useMediaQuery("(max-width: 767px)");
-  const [sort, setSort] = useState<{ key: SortKey; dir: Dir } | null>(null);
   const [limit, setLimit] = useState(LIST_PAGE);
   const ordered = useMemo(() => sortedStatuses(statuses), [statuses]);
   const statusOf = useMemo(() => new Map(ordered.map((s, i) => [s.id, { s, i }])), [ordered]);
@@ -126,7 +176,7 @@ export function ListView({
     ) : null;
 
   function toggle(key: SortKey) {
-    setSort((cur) => (cur?.key === key ? (cur.dir === "asc" ? { key, dir: "desc" } : null) : { key, dir: "asc" }));
+    onSortChange(sort?.key === key ? (sort.dir === "asc" ? { key, dir: "desc" } : null) : { key, dir: "asc" });
   }
 
   return (
@@ -157,37 +207,10 @@ export function ListView({
       )}
 
       {items.size === 0 ? (
-        <EmptyProject onAdd={() => input.current?.focus()} />
+        filtered ? noMatches : <EmptyProject onAdd={() => input.current?.focus()} />
       ) : narrow ? (
         <>
-        <div className="flex items-center gap-2">
-          <label htmlFor="list-sort" className="text-sm font-semibold text-muted">
-            Urutkan
-          </label>
-          <select
-            id="list-sort"
-            value={sort?.key ?? ""}
-            onChange={(e) => setSort(e.target.value ? { key: e.target.value as SortKey, dir: "asc" } : null)}
-            className="min-h-11 rounded-control border border-border bg-surface px-3 text-base"
-          >
-            <option value="">Urutan papan</option>
-            {SORT_OPTIONS.map((o) => (
-              <option key={o.key} value={o.key}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-          {sort && (
-            <button
-              type="button"
-              onClick={() => setSort({ key: sort.key, dir: sort.dir === "asc" ? "desc" : "asc" })}
-              aria-label={sort.dir === "asc" ? "Urutan naik, ketuk untuk membalik" : "Urutan turun, ketuk untuk membalik"}
-              className="inline-flex size-11 items-center justify-center rounded-control border border-border bg-surface"
-            >
-              {sort.dir === "asc" ? <ArrowUp aria-hidden className="size-4" /> : <ArrowDown aria-hidden className="size-4" />}
-            </button>
-          )}
-        </div>
+        <ListSortControl sort={sort} onSortChange={onSortChange} />
         <ul aria-label="Daftar task" className="flex flex-col gap-2">
           {shown.map((it) => {
             const temp = isTempItem(it);
