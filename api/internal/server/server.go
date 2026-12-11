@@ -35,6 +35,7 @@ import (
 	"pmapp/internal/search"
 	"pmapp/internal/statuses"
 	"pmapp/internal/storage"
+	"pmapp/internal/views"
 	"pmapp/internal/workflow"
 )
 
@@ -58,6 +59,9 @@ type Deps struct {
 	// Store keeps attachment blobs (UPLOAD_DIR). nil (a nil interface, not a
 	// typed nil) disables attachments: uploads answer 503 uploads_disabled.
 	Store storage.Store
+	// ViewsPublisher receives the personal saved-view frames
+	// (views_changed); nil uses Hub (none without a hub). Tests set a fake.
+	ViewsPublisher views.UserPublisher
 }
 
 func New(deps Deps) http.Handler {
@@ -77,7 +81,7 @@ func New(deps Deps) http.Handler {
 	membersH := members.NewHandlers(deps.Pool, sessions, renderer, deps.Disconnector, deps.BaseURL, deps.TrustedProxies)
 	projectsH := projects.NewHandlers(deps.Pool, sessions, deps.Dispatcher, deps.Broadcaster).
 		WithLoaders(projects.Loaders{Items: items.LoadProjectAny, Intake: items.LoadProjectIntakeAny, Relations: relations.LoadProjectAny,
-			Cycles: cycles.LoadProjectAny, Modules: modules.LoadProjectAny})
+			Cycles: cycles.LoadProjectAny, Modules: modules.LoadProjectAny, Views: views.LoadProjectAny})
 	notifySvc := deps.Notify
 	if notifySvc == nil {
 		var pub notify.UserPublisher // stays a nil interface without a hub
@@ -120,6 +124,10 @@ func New(deps Deps) http.Handler {
 		itemsH.WithClock(deps.Now)
 		cyclesH.WithClock(deps.Now)
 	}
+	viewsPub := deps.ViewsPublisher
+	if viewsPub == nil && deps.Hub != nil {
+		viewsPub = deps.Hub
+	}
 	attachmentsH := attachments.NewHandlers(deps.Pool, sessions, deps.Store, deps.Dispatcher)
 	requesterH := requester.NewHandlers(deps.Pool, requester.NewService(wf, notifySvc, renderer.AppName()), deps.Dispatcher, deps.TrustedProxies)
 	if deps.Hub != nil {
@@ -148,6 +156,7 @@ func New(deps Deps) http.Handler {
 		relations.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		cyclesH.Mount(r)
 		modules.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
+		views.NewHandlers(deps.Pool, sessions, deps.Dispatcher, viewsPub).Mount(r)
 		attachmentsH.Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		requesterH.Mount(r) // public: no session

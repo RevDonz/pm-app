@@ -230,6 +230,21 @@ type RequesterLink struct {
 	RevokedAt pgtype.Timestamptz `json:"revoked_at"`
 }
 
+type SavedView struct {
+	ID          uuid.UUID          `json:"id"`
+	ProjectID   uuid.UUID          `json:"project_id"`
+	Scope       string             `json:"scope"`
+	OwnerUserID uuid.UUID          `json:"owner_user_id"`
+	Name        string             `json:"name"`
+	Filter      []byte             `json:"filter"`
+	Layout      string             `json:"layout"`
+	Sort        []byte             `json:"sort"`
+	Version     int64              `json:"version"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	UpdatedBy   *uuid.UUID         `json:"updated_by"`
+}
+
 type Session struct {
 	ID         uuid.UUID          `json:"id"`
 	UserID     uuid.UUID          `json:"user_id"`

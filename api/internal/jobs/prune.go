@@ -36,7 +36,8 @@ type PruneFunc func(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time
 //	0x706d_0004 unsnooze-intake, every 10 min (below; Fase 2)
 //	0x706d_0005 attachment-sweep, every 6 h (below; Fase 2)
 //	0x706d_0010 admin set (members.lockAdminSet, api/internal/members/users.go)
-//	0x706d_0011 personal saved views (views, two-key form: this is the int4
+//	0x706d_0011 personal saved views (views.lockPersonalViews,
+//	            api/internal/views/service.go; two-key form: this is the int4
 //	            class id of pg_advisory_xact_lock(class, key))
 //
 // Pick a new key here before adding one elsewhere.
