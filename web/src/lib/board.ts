@@ -32,19 +32,34 @@ export function compareItems(a: Pick<Item, "id" | "sort_key">, b: Pick<Item, "id
 /** Cards a Done or Dibatalkan column renders at first, and per "Tampilkan N lainnya". */
 export const CAPPED_COLUMN_PAGE = 50;
 
+/**
+ * Cards an open column (every other category) renders at first, and per page
+ * as it is scrolled or "Tampilkan N lainnya" is pressed. A board with hundreds
+ * of open cards mounted every one of them, and each filter change mounted or
+ * unmounted hundreds (Fase 1.1 Reality Checker: 720 open cards, 0.5–0.6 s to
+ * clear a filter); a page keeps that work bounded by the page, not the board.
+ */
+export const OPEN_COLUMN_PAGE = 15;
+
 /** Columns that grow without bound (finished work); only their latest cards are rendered. */
 export const isCappedCategory = (c: StatusCategory) => c === "done" || c === "cancelled";
 
+/** The page size of a column: its first render and each "Tampilkan N lainnya". */
+export const columnPage = (c: StatusCategory) => (isCappedCategory(c) ? CAPPED_COLUMN_PAGE : OPEN_COLUMN_PAGE);
+
 /**
- * The cards a column renders. A Done or Dibatalkan column longer than `limit`
- * shows its `limit` most recently updated cards (updated_at as an instant, then
- * id, newest first; the api and the optimistic stamp may write different zones), still in column (sort_key) order; the rest stay hidden behind
- * "Tampilkan N lainnya". A long-lived board keeps hundreds of finished cards,
- * and rendering them all made drags and quick-add janky. Other columns are
- * never capped.
+ * The cards a column renders, at most `limit`, the rest behind "Tampilkan N
+ * lainnya":
+ * - a Done or Dibatalkan column shows its `limit` most recently updated cards
+ *   (updated_at as an instant, then id, newest first; the api and the
+ *   optimistic stamp may write different zones), still in column (sort_key)
+ *   order: a long-lived board keeps hundreds of finished cards;
+ * - an open column shows its first `limit` cards (the top of the column, a
+ *   prefix: a drop index among them is the same index in the whole column).
  */
 export function visibleCards<T extends Pick<Item, "id" | "updated_at">>(column: T[], category: StatusCategory, limit: number): { shown: T[]; hidden: number } {
-  if (!isCappedCategory(category) || column.length <= limit) return { shown: column, hidden: 0 };
+  if (column.length <= limit) return { shown: column, hidden: 0 };
+  if (!isCappedCategory(category)) return { shown: column.slice(0, limit), hidden: column.length - limit };
   const latest = [...column]
     .sort((a, b) => compareInstant(b.updated_at, a.updated_at) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
     .slice(0, limit);

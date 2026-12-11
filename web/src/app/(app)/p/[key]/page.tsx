@@ -114,6 +114,8 @@ function ProjectScreen({ project }: { project: Project }) {
   const cycleList = useMemo(() => [...state.cycles.values()], [state.cycles]);
   const moduleList = useMemo(() => [...state.modules.values()], [state.modules]);
   const filterSources = { fase2: state.fase2, statuses: state.statuses, cycles: cycleList, modules: moduleList, today };
+  // The board starts every column over at its first page when the filter changes (bounded work per change).
+  const filterKey = useMemo(() => JSON.stringify(spec.filters), [spec]);
   // --- end filter context
 
   // A quick add that the filter hides says so under its input until the next quick add (spec §5.7).
@@ -378,6 +380,7 @@ function ProjectScreen({ project }: { project: Project }) {
               filtered={filtered}
               noMatches={noMatches}
               createdNotice={createdNotice}
+              filterKey={filterKey}
             />
           )}
         </div>

@@ -173,6 +173,9 @@ const CardFace = memo(function CardFace({
         ref={activatorRef as ComponentProps<typeof Link>["ref"]}
         href={href}
         scroll={false}
+        // Same page, another ?item=: nothing to prefetch, and a prefetch observer per card made mounting a
+        // column of cards (a filter change) slower.
+        prefetch={false}
         onNavigate={
           onOpen &&
           ((e) => {

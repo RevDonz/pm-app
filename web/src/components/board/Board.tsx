@@ -21,7 +21,7 @@ import {
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CAPPED_COLUMN_PAGE, categoryEmoji, compareItems, fullIndex, sortedStatuses, visibleCards } from "@/lib/board";
+import { categoryEmoji, columnPage, compareItems, fullIndex, isCappedCategory, sortedStatuses, visibleCards } from "@/lib/board";
 import { COLUMN_DROP_PREFIX, dropTarget, gapIndex, type DropTarget } from "@/lib/dnd";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Member, Project, Status } from "@/lib/types";
@@ -58,6 +58,8 @@ export interface BoardProps {
   noMatches?: ReactNode;
   /** Shown under one column's quick add (a task created there that the filter hides). */
   createdNotice?: { statusId: string; node: ReactNode } | null;
+  /** Changes with the filter: every column goes back to its first page (the work a filter change does stays bounded). */
+  filterKey?: string;
 }
 
 const SCREEN_READER_INSTRUCTIONS: ScreenReaderInstructions = {
@@ -117,7 +119,7 @@ const KEYBOARD_OPTIONS = {
   coordinateGetter: sortableKeyboardCoordinates,
   keyboardCodes: { start: ["Space"], cancel: ["Escape"], end: ["Space", "Enter"] },
 };
-const MEASURING = { droppable: { strategy: MeasuringStrategy.Always } };
+const MEASURING = { droppable: { strategy: MeasuringStrategy.WhileDragging } };
 
 export function Board({
   project,
@@ -134,6 +136,7 @@ export function Board({
   filtered = false,
   noMatches,
   createdNotice,
+  filterKey = "",
 }: BoardProps) {
   const now = useNow();
   const narrow = useMediaQuery("(max-width: 767px)");
@@ -150,16 +153,50 @@ export function Board({
     return m;
   }, [items]);
 
-  // Long Done/Dibatalkan columns render their latest cards only (see visibleCards);
-  // "Tampilkan N lainnya" raises a column's limit by a page.
+  // A column renders a page of cards (see visibleCards): Done/Dibatalkan their latest 50, open columns their
+  // first 25; "Tampilkan N lainnya" (or scrolling an open column to its end) adds a page. A filter change
+  // starts every column over at its first page, so ticking or clearing a filter mounts at most a page per column.
   const [limits, setLimits] = useState<Record<string, number>>({});
+  const [limitsKey, setLimitsKey] = useState(filterKey);
+  let pageLimits = limits;
+  if (limitsKey !== filterKey) {
+    setLimitsKey(filterKey);
+    pageLimits = {};
+    setLimits(pageLimits);
+  }
+  const categoryOf = useMemo(() => new Map(ordered.map((s) => [s.id, s.category])), [ordered]);
+  const pageOf = useCallback((statusId: string) => columnPage(categoryOf.get(statusId) ?? "done"), [categoryOf]);
   const showMore = useCallback(
-    (statusId: string) => setLimits((l) => ({ ...l, [statusId]: (l[statusId] ?? CAPPED_COLUMN_PAGE) + CAPPED_COLUMN_PAGE })),
-    [],
+    (statusId: string) => setLimits((l) => ({ ...l, [statusId]: (l[statusId] ?? pageOf(statusId)) + pageOf(statusId) })),
+    [pageOf],
   );
+  /** Keeps the card at `index` of an open column rendered (a card the user just put there). */
+  const reveal = useCallback(
+    (statusId: string, index: number) => {
+      const c = categoryOf.get(statusId);
+      if (!c || isCappedCategory(c)) return; // Done shows its latest cards, which a moved card is
+      setLimits((l) => (index < (l[statusId] ?? columnPage(c)) ? l : { ...l, [statusId]: index + 1 }));
+    },
+    [categoryOf],
+  );
+  // A quick add appends its card to the end of the column: keep it rendered, before and after the server answers.
+  const lastTemp = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const [statusId, list] of byStatus) {
+      const i = list.findLastIndex((it) => isTempItem(it));
+      if (i >= 0) m.set(statusId, i);
+    }
+    return m;
+  }, [byStatus]);
+  let raised: Record<string, number> | null = null;
+  for (const [statusId, i] of lastTemp) {
+    const c = categoryOf.get(statusId);
+    if (c && !isCappedCategory(c) && i >= (pageLimits[statusId] ?? columnPage(c))) (raised ??= { ...pageLimits })[statusId] = i + 1;
+  }
+  if (raised) setLimits(raised); // kept after the server answers and the card is no longer a temp one
   const shownByStatus = useMemo(() => {
     const m = new Map<string, { shown: Item[]; hidden: number }>();
-    for (const s of ordered) m.set(s.id, visibleCards(byStatus.get(s.id) ?? [], s.category, limits[s.id] ?? CAPPED_COLUMN_PAGE));
+    for (const s of ordered) m.set(s.id, visibleCards(byStatus.get(s.id) ?? [], s.category, limits[s.id] ?? columnPage(s.category)));
     return m;
   }, [ordered, byStatus, limits]);
 
@@ -235,7 +272,18 @@ export function Board({
     setTimeout(() => document.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"] a`)?.focus({ preventScroll: false }), 60);
   }, []);
 
-  const moveTo = useCallback((item: Item, status: Status) => void move(item.id, status.id, null), [move]);
+  // "Pindahkan ke…" appends to the end of the column: keep the card rendered there.
+  const lengths = useRef(new Map<string, number>());
+  useEffect(() => {
+    lengths.current = new Map([...byStatus].map(([id, list]) => [id, list.length]));
+  }, [byStatus]);
+  const moveTo = useCallback(
+    (item: Item, status: Status) => {
+      if (item.status_id !== status.id) reveal(status.id, lengths.current.get(status.id) ?? 0);
+      void move(item.id, status.id, null);
+    },
+    [move, reveal],
+  );
   const locked = resyncing;
   const resyncingRef = useRef(resyncing);
   useEffect(() => {
@@ -299,11 +347,17 @@ export function Board({
       focusCard(id);
       return;
     }
-    // A capped column: turn the index among the shown cards into one in the whole column.
+    // A capped column: turn the index among the shown cards into one in the whole column. An open column
+    // shows its first cards, so the index is the same there; past the last shown card is right after it
+    // (not the far end of the column), and that card stays rendered.
     const without = (ids: string[]) => ids.filter((x) => x !== id);
     const whole = without((byStatus.get(t.statusId) ?? []).filter((i) => !isTempItem(i)).map((i) => i.id));
     let index: number | null = t.index;
-    if ((shownByStatus.get(t.statusId)?.hidden ?? 0) > 0) index = fullIndex(without(columns.get(t.statusId) ?? []), whole, t.index);
+    const target = ordered.find((s) => s.id === t.statusId);
+    if ((shownByStatus.get(t.statusId)?.hidden ?? 0) > 0) {
+      if (target && !isCappedCategory(target.category)) reveal(t.statusId, t.index);
+      else index = fullIndex(without(columns.get(t.statusId) ?? []), whole, t.index);
+    }
     // While a filter hides cards, `whole` is the visible column: the key goes between the visible neighbours.
     void move(id, t.statusId, index, filtered ? whole : undefined).then(() => focusCard(id));
   }
@@ -321,15 +375,17 @@ export function Board({
     const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
     setEdges((e) => (e.left === left && e.right === right ? e : { left, right }));
   }, []);
+  // The observer reports each element once on observe and on every resize (a column growing or shrinking
+  // with its cards), after layout. Reading the row's size from an effect instead forced a layout of the whole
+  // board inside the commit, which made every filter change one long task.
   useEffect(() => {
     const el = row.current;
     if (!el) return;
-    measureEdges();
     const ro = new ResizeObserver(measureEdges);
     ro.observe(el);
     for (const c of el.children) ro.observe(c);
     return () => ro.disconnect();
-  }, [measureEdges, narrow, ordered, items.size]);
+  }, [measureEdges, narrow, ordered]);
 
   // --- mobile: one column at a time -----------------------------------------
   const [picked, setPicked] = useState<string | null>(null);
