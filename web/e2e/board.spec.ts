@@ -253,9 +253,13 @@ test("keyboard: Escape cancels a lifted card", async ({ page }) => {
   await input.fill("Batal angkat");
   await input.press("Enter");
   const card = cardIn(page, "To Do", "Batal angkat");
+  await expect(card).toBeVisible(); // the saved card, not the optimistic one (which cannot be lifted)
   await card.focus();
   await page.keyboard.press("Space");
+  // dnd-kit's keyboard sensor listens for arrows and Escape only from the task after the lift: wait for it.
+  await expect(page.getByText(/Batal angkat di kolom To Do, posisi 1 dari 1/)).toBeAttached();
   await page.keyboard.press("ArrowRight");
+  await expect(page.getByText(/Batal angkat di kolom In Progress, posisi 1 dari 1/)).toBeAttached();
   await page.keyboard.press("Escape");
   await expect(page.getByText(/Pemindahan .*Batal angkat dibatalkan/)).toBeAttached();
   await expect(card).toBeVisible();
