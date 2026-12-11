@@ -1878,8 +1878,8 @@ func TestConcurrentParentSwapKeepsOneLevel(t *testing.T) {
 		for _, pair := range [][2]uuid.UUID{{a.ID, b.ID}, {b.ID, a.ID}} {
 			go func() {
 				<-start
-				rec, _ := e.patch(c, pair[0], `{"parent_id":"`+pair[1].String()+`"}`)
-				codes <- rec.Code
+				// e.do, not e.patch: no require off the test goroutine.
+				codes <- e.do("PATCH", "/api/items/"+pair[0].String(), `{"parent_id":"`+pair[1].String()+`"}`, c).Code
 			}()
 		}
 		close(start)

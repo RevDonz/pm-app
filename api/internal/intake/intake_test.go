@@ -690,8 +690,9 @@ func TestUnsnoozeRespectsReSnoozeAndRaces(t *testing.T) {
 	assert.Equal(t, 1, counts[0]+counts[1])
 	assert.Equal(t, 1, e.count(`SELECT count(*) FROM activities WHERE item_id=$1 AND kind='intake_reopened'`, d.ID))
 
-	// Re-snoozed to a later date after the job picked it (the recheck under
-	// the item lock): UnsnoozeDue changes nothing.
+	// A request re-snoozed to a later date after the job read its due list
+	// (simulated by calling UnsnoozeDue directly: the due-list query would no
+	// longer return it): the recheck under the item lock changes nothing.
 	r := e.intakeItem("Tunda lagi")
 	mustVersion(t, e.post(r.ID, "snooze", `{"until":"2026-12-15"}`, ""))
 	rv := mustVersion(t, e.post(r.ID, "snooze", `{"until":"2026-12-20"}`, ""))

@@ -374,8 +374,12 @@ func TestFase11BundleRequestsOnFase2Api(t *testing.T) {
 		require.NotNil(t, it.CycleID)
 		require.Len(t, it.ModuleIDs, 1)
 
+		// BugFields sends the whole bug object; RequesterSection and
+		// AwaitingDialog send requester_name and/or requester_email.
 		for _, body := range []string{`{"title":"Anak (ubah)"}`, `{"priority":"high"}`, `{"due_date":"` + e.date(3) + `"}`,
-			`{"assignee_ids":[]}`, `{"label_ids":[]}`, `{"type":"bug"}`} {
+			`{"assignee_ids":[]}`, `{"label_ids":[]}`, `{"type":"bug"}`,
+			`{"bug":{"severity":"major","app_version":"1.2.3","environment":"production","steps":"Buka laporan"}}`,
+			`{"requester_name":"Sari"}`, `{"requester_name":"Sari","requester_email":"sari@kantor.id"}`} {
 			rec := e.do("PATCH", "/api/items/"+it.ID.String(), body)
 			require.Equal(t, 200, rec.Code, "%s: %s", body, rec.Body.String())
 			got := decode[item](t, rec)
@@ -415,10 +419,23 @@ func TestFase11BundleRequestsOnFase2Api(t *testing.T) {
 		rec := e.do("PATCH", "/api/items/"+it.ID.String(), `{"description":`+doc+`,"expected_description_rev":0}`)
 		require.Equal(t, 200, rec.Code, rec.Body.String())
 		assert.Equal(t, int32(1), decode[item](t, rec).DescriptionRev)
-		// A stale rev is still the 1.1 conflict flow.
+		// A stale rev is still the 1.1 conflict flow: description.ts's
+		// conflictItem reads body.item, comparing its description and taking
+		// its description_rev.
 		rec = e.do("PATCH", "/api/items/"+it.ID.String(), `{"description":`+doc+`,"expected_description_rev":0}`)
 		require.Equal(t, 409, rec.Code, rec.Body.String())
 		assert.Equal(t, "version_conflict", errCode(t, rec))
+		conflict := decode[struct {
+			Item struct {
+				Version        int64           `json:"version"`
+				DescriptionRev *int32          `json:"description_rev"`
+				Description    json.RawMessage `json:"description"`
+			} `json:"item"`
+		}](t, rec).Item
+		require.NotNil(t, conflict.DescriptionRev, rec.Body.String())
+		assert.Equal(t, int32(1), *conflict.DescriptionRev)
+		assert.JSONEq(t, doc, string(conflict.Description))
+		assert.Positive(t, conflict.Version)
 	})
 }
 

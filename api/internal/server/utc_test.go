@@ -16,6 +16,9 @@ import (
 var offsetStamp = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?[+-]\d\d:\d\d`)
 var utcStamp = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z`)
 
+// TestAPITimestampsAreUTC only discriminates on a host whose zone is not
+// UTC (a time.Local of UTC also marshals as "Z"); the guard that holds
+// everywhere is db.TestTimestamptzScansAsUTC (assert.Same time.UTC).
 func TestAPITimestampsAreUTC(t *testing.T) {
 	e := newEnv(t)
 	it := e.create(map[string]any{"title": "Waktu", "requester_email": "sari@kantor.id"})
