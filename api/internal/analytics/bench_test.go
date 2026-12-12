@@ -77,8 +77,9 @@ func benchCall(t *testing.T, h http.Handler, c *http.Cookie, path string) time.D
 
 // measure runs the overview benchCalls times warm (one pool, after a
 // warm-up) and benchCalls times cold (R24: each call on a fresh pgx pool,
-// so a new connection with an empty statement cache; Postgres' shared
-// buffers are not flushed).
+// so a new connection with an empty statement cache; db.Open connects
+// before the timer starts, so connection setup is not timed, and Postgres'
+// shared buffers are not flushed).
 func measure(t *testing.T, url string, pool *pgxpool.Pool, c *http.Cookie, path string) (warm, cold benchStats) {
 	t.Helper()
 	h := benchRouter(pool)
@@ -120,7 +121,8 @@ func explainAnalyze(t *testing.T, pool *pgxpool.Pool, args ...any) string {
 // 10 000 items, 60 000 history rows over 12 months) and Heavy (one more
 // project of 10 000 items / 60 000 rows) into a fresh test database, and
 // times GET /api/analytics/overview over the last 12 months for a user who
-// sees all 11 projects: p95 of 50 calls, warm and cold (R24), must stay
+// sees all 11 projects (the bulk seed sets no due dates, so overdue is 0 and
+// its predicate is not exercised here): p95 of 50 calls, warm and cold (R24), must stay
 // within 800 ms. Logs EXPLAIN (ANALYZE, BUFFERS) of the overview statement.
 // Skipped unless PM_ANALYTICS_BENCH=1 (make bench-analytics).
 //

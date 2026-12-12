@@ -32,6 +32,15 @@ const PerMinute = 30
 // defaultStatementTimeout bounds every statement of an analytics transaction (G55).
 const defaultStatementTimeout = 5 * time.Second
 
+// MaxConcurrent is how many analytics queries one process runs at once, over
+// every user: with 30 requests a minute per user and up to 5 s each, many
+// users could otherwise hold most of the shared pool's connections.
+const MaxConcurrent = 4
+
+// slotWait is how long a request waits for a free slot before it is answered
+// 503 analytics_timeout (no longer queue: the client retries).
+const slotWait = 250 * time.Millisecond
+
 // Handlers serves the analytics endpoints.
 type Handlers struct {
 	pool     *pgxpool.Pool
@@ -39,13 +48,15 @@ type Handlers struct {
 	now      func() time.Time
 	limiter  *httpx.RateLimiter // keyed by user id, shared by every endpoint
 	timeout  time.Duration
+	slots    chan struct{} // MaxConcurrent running queries, shared by every endpoint
 }
 
 // NewHandlers returns the analytics handlers. sessions must be the instance
 // server.New builds (3c's token policy is set on it, pre-flight F-8).
 func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions) *Handlers {
 	return &Handlers{pool: pool, sessions: sessions, now: time.Now,
-		limiter: httpx.NewRateLimiter(PerMinute), timeout: defaultStatementTimeout}
+		limiter: httpx.NewRateLimiter(PerMinute), timeout: defaultStatementTimeout,
+		slots: make(chan struct{}, MaxConcurrent)}
 }
 
 // WithClock replaces the clock ("today", the default range, generated_at). It returns h.
@@ -60,9 +71,10 @@ func (h *Handlers) WithLimiter(l *httpx.RateLimiter) *Handlers {
 	return h
 }
 
-// WithStatementTimeout replaces the 5 s statement_timeout (tests). It returns h.
+// WithStatementTimeout replaces the 5 s statement_timeout (tests). Durations
+// under 1 ms are raised to 1 ms: Postgres reads 0 as "no timeout". It returns h.
 func (h *Handlers) WithStatementTimeout(d time.Duration) *Handlers {
-	h.timeout = d
+	h.timeout = max(d, time.Millisecond)
 	return h
 }
 
@@ -95,9 +107,37 @@ func setTimeoutSQL(d time.Duration) string {
 	return "SET LOCAL statement_timeout = '" + v + "'"
 }
 
+// errNoSlot is acquire's answer when every slot stayed busy for slotWait.
+var errNoSlot = errors.New("analytics: no free query slot")
+
+// acquire takes one of the MaxConcurrent query slots, waiting at most
+// slotWait; release with <-h.slots.
+func (h *Handlers) acquire(ctx context.Context) error {
+	select {
+	case h.slots <- struct{}{}:
+		return nil
+	default:
+	}
+	t := time.NewTimer(slotWait)
+	defer t.Stop()
+	select {
+	case h.slots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return errNoSlot
+	}
+}
+
 // readTx runs fn in a REPEATABLE READ transaction (one snapshot for every
-// number of a response) whose statements are cancelled after h.timeout.
+// number of a response) whose statements are cancelled after h.timeout. It
+// holds one of the MaxConcurrent slots meanwhile.
 func (h *Handlers) readTx(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
+	if err := h.acquire(ctx); err != nil {
+		return err
+	}
+	defer func() { <-h.slots }()
 	return db.WithTxIso(ctx, h.pool, pgx.RepeatableRead, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, setTimeoutSQL(h.timeout)); err != nil {
 			return err
@@ -116,9 +156,20 @@ func (h *Handlers) allow(w http.ResponseWriter, user auth.User) bool {
 }
 
 // fail answers an *httpx.Error as itself, a statement timeout (SQLSTATE
-// 57014) as 503 analytics_timeout, and anything else as 500, logging the
-// path only (no SQL or parameters in the log or the response).
+// 57014) or no free query slot as 503 analytics_timeout, and anything else as
+// 500, logging the path only (no SQL or parameters in the log or the
+// response). A request whose client has gone away is only logged at debug.
 func (h *Handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() != nil {
+		slog.Debug("analytics: client went away", "method", r.Method, "path", r.URL.Path)
+		return
+	}
+	if errors.Is(err, errNoSlot) {
+		slog.Warn("analytics: every query slot busy", "method", r.Method, "path", r.URL.Path)
+		w.Header().Set("Retry-After", "1")
+		httpx.WriteError(w, ErrTimeout())
+		return
+	}
 	var he *httpx.Error
 	if errors.As(err, &he) {
 		httpx.WriteError(w, he)

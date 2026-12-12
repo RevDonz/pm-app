@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
@@ -218,6 +220,12 @@ func TestOverviewDefinitions(t *testing.T) {
 	e.hist(p, c, "done", "reassign", d(1)) // not counted
 	e.hist(p, c, "done", "move", d(2))     // predecessor is "started", not the reassign: counted
 	e.hist(p, c, "done2", "reassign", d(3))
+	// done -> cancelled -> done: counts 2 (a cancelled predecessor is not done).
+	k := e.item(p, "done", d(-30), "")
+	e.hist(p, k, "started", "create", d(-30))
+	e.hist(p, k, "done", "move", d(1))
+	e.hist(p, k, "cancelled", "move", d(2))
+	e.hist(p, k, "done", "move", d(3))
 	// Only a reassign row into done in the range: nothing counted.
 	r1 := e.item(p, "done", d(-30), "")
 	e.hist(p, r1, "started", "create", d(-30))
@@ -275,12 +283,12 @@ func TestOverviewDefinitions(t *testing.T) {
 	assert.Equal(t, "2026-12-12T03:00:00Z", out.GeneratedAt)
 	require.Len(t, out.Projects, 2)
 	got := out.Projects[0]
-	assert.Equal(t, row{ID: p, Key: "DEF", Name: "Definisi", Emoji: "📦", Open: 6, Overdue: 2, Created: 6, Done: 7}, got)
+	assert.Equal(t, row{ID: p, Key: "DEF", Name: "Definisi", Emoji: "📦", Open: 6, Overdue: 2, Created: 6, Done: 9}, got)
 	assert.Equal(t, row{ID: empty, Key: "KSG", Name: "Kosong", Emoji: "📦"}, out.Projects[1], "a project with no items has a zero row")
 	assert.Equal(t, 6, out.Totals.Open)
 	assert.Equal(t, 2, out.Totals.Overdue)
 	assert.Equal(t, 6, out.Totals.Created)
-	assert.Equal(t, 7, out.Totals.Done)
+	assert.Equal(t, 9, out.Totals.Done)
 
 	// The default range (R9) is the 90 days up to today.
 	def := overview(t, e.h, e.c, "")
@@ -289,8 +297,8 @@ func TestOverviewDefinitions(t *testing.T) {
 	assert.Equal(t, "week", def.Range.Bucket)
 	// The range moves the "created" and "done" columns only.
 	narrow := overview(t, e.h, e.c, "?from=2026-12-02&to=2026-12-02")
-	assert.Equal(t, row{ID: p, Key: "DEF", Name: "Definisi", Emoji: "📦", Open: 6, Overdue: 2, Created: 3, Done: 1}, narrow.Projects[0],
-		"2 Dec WIB: created a, arc and the cancelled item (pending, snoozed, deleted excluded); done only b's first")
+	assert.Equal(t, row{ID: p, Key: "DEF", Name: "Definisi", Emoji: "📦", Open: 6, Overdue: 2, Created: 3, Done: 2}, narrow.Projects[0],
+		"2 Dec WIB: created a, arc and the cancelled item (pending, snoozed, deleted excluded); done b's and k's first")
 
 	rec := get(e.h, e.c, "/api/analytics/overview?from=2026-12-10&to=2026-12-01")
 	require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
@@ -419,4 +427,111 @@ func TestAnalyticsStatementTimeoutIs5s(t *testing.T) {
 	assert.Equal(t, "SET LOCAL statement_timeout = '5s'", analytics.StatementTimeoutSQL(h))
 	assert.Equal(t, "SET LOCAL statement_timeout = '100ms'", analytics.SetTimeoutSQL(100*time.Millisecond))
 	assert.Equal(t, "SET LOCAL statement_timeout = '100ms'", analytics.StatementTimeoutSQL(h.WithStatementTimeout(100*time.Millisecond)))
+	// 0 would disable the timeout: anything under 1 ms becomes 1 ms.
+	for _, d := range []time.Duration{0, 500 * time.Microsecond, -time.Second} {
+		assert.Equal(t, "SET LOCAL statement_timeout = '1ms'", analytics.StatementTimeoutSQL(h.WithStatementTimeout(d)), "%s", d)
+	}
+}
+
+// blockHistory holds an ACCESS EXCLUSIVE lock on item_status_history on its
+// own connection (not from the pool) until the returned release is called.
+func blockHistory(t *testing.T, pool *pgxpool.Pool) (release func()) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, pool.Config().ConnString())
+	require.NoError(t, err)
+	tx, err := conn.Begin(ctx)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `LOCK TABLE item_status_history IN ACCESS EXCLUSIVE MODE`)
+	require.NoError(t, err)
+	done := false
+	release = func() {
+		if !done {
+			done = true
+			_ = tx.Rollback(ctx)
+			_ = conn.Close(ctx)
+		}
+	}
+	t.Cleanup(release)
+	return release
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		require.True(t, time.Now().Before(deadline), "timed out waiting for %s", what)
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestAnalyticsConcurrencyCap: at most MaxConcurrent (4) analytics queries run
+// at once over every user; one more gets 503 analytics_timeout after a short
+// wait instead of queueing for a pool connection.
+func TestAnalyticsConcurrencyCap(t *testing.T) {
+	e := newEnv(t)
+	e.project("CC", "Konkurensi", false)
+	h := analytics.NewHandlers(e.pool, e.sess).WithClock(func() time.Time { return now }).
+		WithLimiter(httpx.NewRateLimiter(1000)).WithStatementTimeout(20 * time.Second)
+	require.Equal(t, 4, analytics.MaxConcurrent)
+	require.Equal(t, analytics.MaxConcurrent, analytics.Slots(h))
+	r := chi.NewRouter()
+	r.Route("/api", h.Mount)
+
+	release := blockHistory(t, e.pool)
+	codes := make(chan int, analytics.MaxConcurrent)
+	for i := range analytics.MaxConcurrent {
+		c := e.cookie(e.user(fmt.Sprintf("cc%d", i), "member")) // different users: the cap is global
+		go func() { codes <- get(r, c, "/api/analytics/overview").Code }()
+	}
+	waitFor(t, "every slot taken", func() bool { return analytics.InFlight(h) == analytics.MaxConcurrent })
+
+	start := time.Now()
+	rec := get(r, e.c, "/api/analytics/overview")
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	assert.Less(t, time.Since(start), 2*time.Second, "a short wait, no queue")
+	assert.Equal(t, apiErr{"analytics_timeout", "Analitik terlalu lama dihitung. Persempit rentang atau filter."}, errOf(t, rec))
+	assert.Equal(t, "1", rec.Header().Get("Retry-After"))
+
+	release()
+	for range analytics.MaxConcurrent {
+		assert.Equal(t, http.StatusOK, <-codes)
+	}
+	assert.Zero(t, analytics.InFlight(h), "slots are given back")
+	assert.Equal(t, http.StatusOK, get(r, e.c, "/api/analytics/overview").Code)
+}
+
+// TestAnalyticsClientGoneIsNotLogged: a request cancelled by its client while
+// the query runs (pgx cancels it: SQLSTATE 57014 or a context error) is
+// neither reported as a statement timeout nor as a 500, and is logged only
+// at debug level.
+func TestAnalyticsClientGoneIsNotLogged(t *testing.T) {
+	e := newEnv(t)
+	e.project("CG", "Pergi", false)
+	h := analytics.NewHandlers(e.pool, e.sess).WithClock(func() time.Time { return now })
+	r := chi.NewRouter()
+	r.Route("/api", h.Mount)
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	blockHistory(t, e.pool)
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodGet, "/api/analytics/overview", nil).WithContext(ctx)
+	req.AddCookie(e.c)
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { r.ServeHTTP(rec, req); close(done) }()
+	waitFor(t, "the query to start", func() bool { return analytics.InFlight(h) == 1 })
+	time.Sleep(50 * time.Millisecond) // into the blocked statement
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler did not return after the client went away")
+	}
+	assert.Empty(t, rec.Body.String(), "nothing written for a client that is gone")
+	assert.Empty(t, logs.String(), "no warn/error log for a client that is gone")
+	assert.Zero(t, analytics.InFlight(h))
 }
