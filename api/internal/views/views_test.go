@@ -643,3 +643,30 @@ func TestScopeIsImmutable(t *testing.T) {
 	require.Len(t, mine, 1)
 	assert.Equal(t, "personal", mine[0].Scope)
 }
+
+// TestViewLayoutsAcceptFive: Fase 3 adds Tabel, Kalender and Gantt to the
+// saved-view layouts (0025); anything else is still 422 invalid_view_layout.
+func TestViewLayoutsAcceptFive(t *testing.T) {
+	e := newEnv(t)
+	_, bobC := e.member("bob@x.test", e.pid)
+	for _, layout := range []string{"spreadsheet", "calendar", "gantt"} {
+		rec := e.createView(e.pid, bobC, `{"name":"T `+layout+`","scope":"personal","filter":`+emptyFilter+`,"layout":"`+layout+`"}`)
+		require.Equal(t, 201, rec.Code, "%s: %s", layout, rec.Body.String())
+		var out struct{ View viewDTO }
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+		assert.Equal(t, layout, out.View.Layout)
+	}
+	v := e.mustCreate(e.pid, bobC, "Ubah", "personal")
+	rec := e.do("PATCH", "/api/views/"+v.ID.String(), `{"layout":"gantt"}`, bobC)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var out struct{ View viewDTO }
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	assert.Equal(t, "gantt", out.View.Layout)
+
+	rec = e.createView(e.pid, bobC, `{"name":"Garis","scope":"personal","filter":`+emptyFilter+`,"layout":"timeline"}`)
+	require.Equal(t, 422, rec.Code, rec.Body.String())
+	assert.Equal(t, apiErr{"invalid_view_layout", "Tata letak tampilan tidak valid."}, errOf(t, rec))
+	rec = e.do("PATCH", "/api/views/"+v.ID.String(), `{"layout":"timeline"}`, bobC)
+	require.Equal(t, 422, rec.Code, rec.Body.String())
+	assert.Equal(t, apiErr{"invalid_view_layout", "Tata letak tampilan tidak valid."}, errOf(t, rec))
+}
