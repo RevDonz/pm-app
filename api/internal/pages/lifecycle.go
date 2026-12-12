@@ -93,7 +93,9 @@ func Delete(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID, cmid s
 // trash, purged, or itself a sub-page by now: one level, G16) goes to the
 // top level after the last page; movedToTop reports that for the requested
 // page. A kept key that a live sibling took meanwhile is moved just after
-// it. Restoring past MaxPagesPerProject live pages is 409 too_many_pages.
+// it. A page deleted more than TrashRetention ago is 404 page_not_found,
+// like a purged one. Restoring past MaxPagesPerProject live pages is 409
+// too_many_pages.
 // The caller took the lock of the page's project, projectID.
 func Restore(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, actor uuid.UUID, cmid string) (Meta, bool, error) {
 	q := dbq.New(tx)
@@ -105,6 +107,10 @@ func Restore(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, actor uuid
 		return Meta{}, false, fmt.Errorf("pages: lock: %w", err)
 	}
 	pid := projectID
+	// Past the trash window (not purged yet): gone, like the trash list.
+	if cur.DeletedAt.Valid && cur.DeletedAt.Time.Before(time.Now().Add(-TrashRetention)) {
+		return Meta{}, false, ErrPageNotFound()
+	}
 	if !cur.DeletedAt.Valid {
 		live, err := q.GetPageMeta(ctx, id)
 		if err != nil {

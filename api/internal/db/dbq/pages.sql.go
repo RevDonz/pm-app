@@ -796,10 +796,14 @@ func (q *Queries) PruneOldPageRevisions(ctx context.Context, cutoff pgtype.Times
 
 const purgeDeletedPages = `-- name: PurgeDeletedPages :execrows
 DELETE FROM pages
-WHERE id IN (
-    SELECT id FROM pages WHERE deleted_at < $1::timestamptz
-    ORDER BY deleted_at LIMIT $2::int
-)
+WHERE deleted_at IS NOT NULL AND deleted_at < $1::timestamptz
+  AND id IN (
+      SELECT id FROM pages
+      WHERE deleted_at IS NOT NULL AND deleted_at < $1::timestamptz
+      ORDER BY deleted_at
+      LIMIT $2::int
+      FOR UPDATE SKIP LOCKED
+  )
 `
 
 type PurgeDeletedPagesParams struct {
@@ -807,8 +811,11 @@ type PurgeDeletedPagesParams struct {
 	BatchSize int32              `json:"batch_size"`
 }
 
-// One batch of the 30-day trash purge; revisions, grants, notifications and
-// the mention log cascade, sub-pages in other batches get parent_id NULL.
+// One batch of the 30-day trash purge, oldest first; revisions, grants,
+// notifications and the mention log cascade, sub-pages in other batches get
+// parent_id NULL. Rows another transaction holds (a restore) are skipped,
+// not waited for, and the outer DELETE re-checks the trash condition, so a
+// page restored meanwhile is never purged.
 func (q *Queries) PurgeDeletedPages(ctx context.Context, arg PurgeDeletedPagesParams) (int64, error) {
 	result, err := q.db.Exec(ctx, purgeDeletedPages, arg.Cutoff, arg.BatchSize)
 	if err != nil {

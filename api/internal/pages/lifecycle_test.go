@@ -329,3 +329,92 @@ func TestRevisionsListAndPreview(t *testing.T) {
 		assert.JSONEq(t, notFound, rec.Body.String(), path)
 	}
 }
+
+// Deleted more than 30 days ago (not purged yet): gone from the trash, so
+// not restorable either.
+func TestRestoreRefusesPastTrashWindow(t *testing.T) {
+	e := newEnv(t)
+	p := e.create(`{"title":"Lama"}`)
+	require.Equal(t, 204, e.del(p.ID).Code)
+	e.exec(`UPDATE pages SET deleted_at = now() - interval '31 days' WHERE id = $1`, p.ID)
+	rec, _ := e.restore(p.ID)
+	require.Equal(t, 404, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{"error":{"code":"page_not_found","message":"Halaman tidak ditemukan."}}`, rec.Body.String())
+	assert.True(t, e.deletedState(p.ID).deleted)
+}
+
+// The page's old key went to a page created meanwhile (rank.After of the same
+// last sibling): the restored page goes right after it, never on it.
+func TestRestoreKeyTakenMeanwhile(t *testing.T) {
+	e := newEnv(t)
+	a := e.create(`{"title":"A"}`)
+	b := e.create(`{"title":"B"}`)
+	require.Equal(t, 204, e.del(b.ID).Code)
+	c := e.create(`{"title":"C"}`)
+	require.Equal(t, b.SortKey, c.SortKey, "precondition: c took b's key")
+	rec, r := e.restore(b.ID)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.False(t, r.MovedToTop)
+	assert.Less(t, a.SortKey, r.Page.SortKey)
+	assert.Less(t, c.SortKey, r.Page.SortKey, "right after the page holding its old key")
+}
+
+// A trashed sub-page never outlives its parent: a parent is deleted after
+// its trashed children (its live ones go in its own batch), the purge goes
+// in deleted_at order with the same cutoff as the restore window, so the
+// "parent purged, child still restorable" state cannot arise.
+func TestPurgeNeverOrphansRestorableChild(t *testing.T) {
+	e := newEnv(t)
+	parent := e.create(`{"title":"Induk"}`)
+	child := e.create(`{"parent_id":"` + parent.ID.String() + `"}`)
+	require.Equal(t, 204, e.del(child.ID).Code)
+	require.Equal(t, 204, e.del(parent.ID).Code)
+	e.exec(`UPDATE pages SET deleted_at = now() - interval '32 days' WHERE id = $1`, child.ID)
+	e.exec(`UPDATE pages SET deleted_at = now() - interval '31 days' WHERE id = $1`, parent.ID)
+	res, err := pages.Housekeep(context.Background(), e.pool)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, res.Purged, "the child goes no later than its parent")
+	rec, _ := e.restore(child.ID)
+	assert.Equal(t, 404, rec.Code)
+}
+
+func TestDeleteRestoreHiddenOrArchived(t *testing.T) {
+	e := newEnv(t)
+	e.user("b@x.test", "Bob", "member")
+	bob := e.login("b@x.test")
+	priv := e.project(e.c, "PRV", true)
+	rec := e.createRaw(priv, e.c, `{"title":"Rahasia"}`)
+	require.Equal(t, 201, rec.Code)
+	var hp struct{ Page meta }
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &hp))
+	trashed := e.createRaw(priv, e.c, `{"title":"Rahasia dihapus"}`)
+	var tp struct{ Page meta }
+	require.NoError(t, json.Unmarshal(trashed.Body.Bytes(), &tp))
+	require.Equal(t, 204, e.del(tp.Page.ID).Code)
+
+	strip := func(rec *httptest.ResponseRecorder) []any {
+		h := rec.Header().Clone()
+		h.Del("Date")
+		return []any{rec.Code, rec.Body.String(), h}
+	}
+	random := uuid.Must(uuid.NewV7()).String()
+	for _, c := range []struct{ method, suffix string }{{"DELETE", ""}, {"POST", "/restore"}} {
+		want := strip(e.do(c.method, "/api/pages/"+random+c.suffix, "", bob))
+		assert.Equal(t, 404, want[0])
+		for _, id := range []uuid.UUID{hp.Page.ID, tp.Page.ID} {
+			assert.Equal(t, want, strip(e.do(c.method, "/api/pages/"+id.String()+c.suffix, "", bob)), "%s %s", c.method, id)
+		}
+	}
+	assert.False(t, e.deletedState(hp.Page.ID).deleted)
+	assert.True(t, e.deletedState(tp.Page.ID).deleted)
+
+	// Archived project: both are 409 project_archived.
+	live := e.create(`{"title":"Hidup"}`)
+	gone := e.create(`{"title":"Sampah"}`)
+	require.Equal(t, 204, e.del(gone.ID).Code)
+	e.exec(`UPDATE projects SET archived_at = now() WHERE id = $1`, e.pid)
+	for _, rec := range []*httptest.ResponseRecorder{e.del(live.ID), e.do("POST", "/api/pages/"+gone.ID.String()+"/restore", "", e.c)} {
+		require.Equal(t, 409, rec.Code, rec.Body.String())
+		assert.Equal(t, "project_archived", errOf(t, rec).Code)
+	}
+}

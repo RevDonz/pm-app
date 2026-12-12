@@ -25,8 +25,9 @@ import (
 // self is the page being moved (nil on create): it is never its own
 // neighbour, and when it already sits under parentID inside the requested
 // bounds (for both anchors: anywhere between them) its current key is kept,
-// so re-sending the same position changes nothing. Anything else is 422 invalid_position. The caller holds the
-// project lock, so the siblings cannot move meanwhile.
+// so re-sending the same position changes nothing. Anything else is 422
+// invalid_position. The caller holds the project lock, so the siblings
+// cannot move meanwhile.
 func resolvePosition(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, parentID, afterID, beforeID, self *uuid.UUID) (string, error) {
 	except := uuid.Nil
 	if self != nil {

@@ -50,6 +50,7 @@ func TestPageListQueriesAreLean(t *testing.T) {
 		"restorePage":      restorePage,
 		"listTrashPages":   listProjectTrashPages,
 		"listTrashDeleted": listProjectTrashDeletions,
+		"listRevisions":    listPageRevisions,
 	} {
 		t.Run(name, func(t *testing.T) {
 			sel := strings.ReplaceAll(q, "(ydoc_state IS NOT NULL)::boolean AS has_content", "has_content")
@@ -65,7 +66,7 @@ func TestPageListQueriesAreLean(t *testing.T) {
 				assert.NotEqual(t, "content", tok, name)
 				assert.NotEqual(t, "content_text", tok, name)
 			}
-			if name != "listTrashDeleted" {
+			if name != "listTrashDeleted" && name != "listRevisions" {
 				assert.Contains(t, list, "has_content", name)
 			}
 		})

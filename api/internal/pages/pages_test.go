@@ -520,6 +520,11 @@ func TestPageTitleDropsFormatAndSeparators(t *testing.T) {
 	family := "👩\u200D👩\u200D👧"
 	assert.Equal(t, family, e.create(j(map[string]string{"title": family})).Title)
 	assert.Equal(t, "", e.create(j(map[string]string{"title": "\u200B\u202E"})).Title)
+	// Controller ruling: ZWNJ (Persian and other scripts) and the LRM/RLM
+	// marks are kept too; embeddings, overrides and isolates still go.
+	kept := "می\u200Cخواهم \u200Eabc\u200F"
+	assert.Equal(t, kept, e.create(j(map[string]string{"title": kept})).Title)
+	assert.Equal(t, "ab", e.create(j(map[string]string{"title": "\u202Aa\u202B\u202Db\u2067\u2068"})).Title)
 }
 
 func TestPatchDeletedPageInArchivedProject(t *testing.T) {

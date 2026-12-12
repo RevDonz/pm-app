@@ -188,13 +188,20 @@ SELECT id, page_id, created_at, content FROM page_revisions WHERE id = $1;
 SELECT id, name FROM users WHERE id = ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: PurgeDeletedPages :execrows
--- One batch of the 30-day trash purge; revisions, grants, notifications and
--- the mention log cascade, sub-pages in other batches get parent_id NULL.
+-- One batch of the 30-day trash purge, oldest first; revisions, grants,
+-- notifications and the mention log cascade, sub-pages in other batches get
+-- parent_id NULL. Rows another transaction holds (a restore) are skipped,
+-- not waited for, and the outer DELETE re-checks the trash condition, so a
+-- page restored meanwhile is never purged.
 DELETE FROM pages
-WHERE id IN (
-    SELECT id FROM pages WHERE deleted_at < sqlc.arg(cutoff)::timestamptz
-    ORDER BY deleted_at LIMIT sqlc.arg(batch_size)::int
-);
+WHERE deleted_at IS NOT NULL AND deleted_at < sqlc.arg(cutoff)::timestamptz
+  AND id IN (
+      SELECT id FROM pages
+      WHERE deleted_at IS NOT NULL AND deleted_at < sqlc.arg(cutoff)::timestamptz
+      ORDER BY deleted_at
+      LIMIT sqlc.arg(batch_size)::int
+      FOR UPDATE SKIP LOCKED
+  );
 
 -- name: PruneOldPageRevisions :execrows
 -- Revisions older than cutoff, except each page's newest.

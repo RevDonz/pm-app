@@ -94,22 +94,30 @@ func LoadProjectAny(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([
 	return out, nil
 }
 
-// zwj is the zero-width joiner, the one format character a title keeps:
-// emoji sequences (family, profession, flag) need it.
-const zwj = '\u200D'
+// keptFormat are the format characters (Cf) a title keeps (controller
+// ruling): the zero-width joiner (emoji sequences), the zero-width
+// non-joiner (Persian and other scripts) and the left-to-right and
+// right-to-left marks. Embeddings, overrides and isolates are dropped.
+func keptFormat(r rune) bool {
+	switch r {
+	case '\u200D', '\u200C', '\u200E', '\u200F':
+		return true
+	}
+	return false
+}
 
 // NormalizeTitle makes a title one plain line: control characters (NUL, tab,
 // line breaks) and the Unicode line and paragraph separators (U+2028,
-// U+2029) become spaces; format characters (Cf: bidi overrides and
-// isolates, zero-width space, BOM, soft hyphen, tags) are dropped, except
-// the zero-width joiner. Then it trims and checks MaxTitleChars runes. The
-// empty title is allowed (shown as "Tanpa judul").
+// U+2029) become spaces; format characters (Cf: bidi embeddings, overrides
+// and isolates, zero-width space, BOM, soft hyphen, tags) are dropped,
+// except keptFormat. Then it trims and checks MaxTitleChars runes. The empty
+// title is allowed (shown as "Tanpa judul").
 func NormalizeTitle(s string) (string, *httpx.Error) {
 	t := strings.TrimSpace(strings.Map(func(r rune) rune {
 		switch {
 		case unicode.IsControl(r), unicode.In(r, unicode.Zl, unicode.Zp):
 			return ' '
-		case r != zwj && unicode.Is(unicode.Cf, r):
+		case unicode.Is(unicode.Cf, r) && !keptFormat(r):
 			return -1
 		}
 		return r

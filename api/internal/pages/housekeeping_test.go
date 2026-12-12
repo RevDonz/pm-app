@@ -79,3 +79,33 @@ func TestHousekeepingPurgesAndPrunes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, pages.HousekeepResult{}, res)
 }
+
+// A restore holding the page's row lock while the purge runs: the purge skips
+// the locked row instead of waiting (SKIP LOCKED, so no lock-order deadlock
+// with LockDeleteBatch), and the restored page survives.
+func TestHousekeepingSkipsPageBeingRestored(t *testing.T) {
+	e := newEnv(t)
+	p := e.create(`{"title":"Dipulihkan"}`)
+	require.Equal(t, 204, e.del(p.ID).Code)
+	e.exec(`UPDATE pages SET deleted_at = now() - interval '31 days' WHERE id = $1`, p.ID)
+
+	ctx := context.Background()
+	tx, err := e.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback(ctx) //nolint:errcheck
+	_, err = tx.Exec(ctx, `SELECT id FROM pages WHERE id = $1 FOR NO KEY UPDATE`, p.ID)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `UPDATE pages SET deleted_at = NULL, deleted_by = NULL, delete_batch = NULL WHERE id = $1`, p.ID)
+	require.NoError(t, err)
+
+	hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	res, err := pages.Housekeep(hctx, e.pool)
+	require.NoError(t, err, "the purge must not wait for the restore")
+	assert.Zero(t, res.Purged)
+	require.NoError(t, tx.Commit(ctx))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM pages WHERE id = $1 AND deleted_at IS NULL`, p.ID))
+	res, err = pages.Housekeep(ctx, e.pool)
+	require.NoError(t, err)
+	assert.Zero(t, res.Purged, "a live row never matches the purge")
+}

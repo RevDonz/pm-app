@@ -35,8 +35,13 @@ func ts(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Val
 // RevisionRetention, always keeping each page's newest, prune mention-log
 // rows whose notified_at and emailed_at (when set) are older than
 // MentionLogRetention, and delete expired collab grants. Each statement
-// commits on its own; a purge racing a restore loses to it (the restored row
-// no longer matches the DELETE).
+// commits on its own. The purge skips rows another transaction holds (FOR
+// UPDATE SKIP LOCKED), so it never waits for a restore (nor deadlocks with
+// LockDeleteBatch's order), and re-checks deleted_at in the DELETE itself,
+// so a restored page is never purged; a skipped row is purged by a later
+// run. A trashed sub-page never outlives its parent: a parent is deleted
+// after its trashed sub-pages (its live ones join its batch), and the purge
+// goes in deleted_at order with the cutoff Restore also enforces.
 func Housekeep(ctx context.Context, pool *pgxpool.Pool) (HousekeepResult, error) {
 	q := dbq.New(pool)
 	now := time.Now()
