@@ -24,10 +24,13 @@ E2E_UPLOAD_DIR := $(CURDIR)/.e2e-uploads
 COLLAB_API_ENV := INTERNAL_HTTP_ADDR=127.0.0.1:8790 COLLAB_INTERNAL_URL=http://127.0.0.1:8784
 LOAD_DEV_SECRETS := set -a && . '$(CURDIR)/.dev-secrets' && set +a
 
+# Dev and E2E servers listen on loopback only: the VM has a public address and the dev admin
+# password is in git. The browser reaches them through Caddy on 127.0.0.1:8780.
 api:
 	mkdir -p '$(DEV_UPLOAD_DIR)'
 	./scripts/dev-secrets.sh
 	cd api && $(LOAD_DEV_SECRETS) && DATABASE_URL='$(DEV_DATABASE_URL)' BASE_URL=http://localhost:8780 \
+		HTTP_ADDR=127.0.0.1:8781 \
 		SMTP_HOST=localhost SMTP_PORT=1785 SMTP_FROM=pm-app@localhost \
 		UPLOAD_DIR='$(DEV_UPLOAD_DIR)' $(COLLAB_API_ENV) \
 		go run ./cmd/api serve
@@ -94,6 +97,7 @@ test-web:
 
 E2E_DATABASE_URL := postgres://pm:pm@localhost:55432/pm_e2e?sslmode=disable
 E2E_API_ENV := DATABASE_URL='$(E2E_DATABASE_URL)' BASE_URL=http://localhost:8780 \
+	HTTP_ADDR=127.0.0.1:8781 \
 	SMTP_HOST=localhost SMTP_PORT=1785 SMTP_FROM=pm-app@localhost \
 	UPLOAD_DIR='$(E2E_UPLOAD_DIR)'
 
@@ -122,6 +126,7 @@ e2e-webkit:
 	$(MAKE) e2e E2E_WEBKIT=1 PW_ARGS=--project=webkit
 
 # Starts with e2e-reset, then runs the api, collab and the web with Playwright, and stops
-# them again: see scripts/e2e.sh. Refuses when port 8781, 8783, 8784 or 8790 is in use.
+# them again: see scripts/e2e.sh. Refuses while another one runs on this account (any
+# worktree: they share the ports and pm_e2e) and when port 8781-8784 or 8790 is in use.
 e2e:
 	@$(E2E_API_ENV) ./scripts/e2e.sh $(PW_ARGS)

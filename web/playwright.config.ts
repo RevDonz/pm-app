@@ -22,7 +22,7 @@ export default defineConfig({
   ],
   webServer: {
     command: "npm run dev",
-    url: "http://localhost:8782",
+    url: "http://127.0.0.1:8782",
     reuseExistingServer: true,
     timeout: 120_000,
   },

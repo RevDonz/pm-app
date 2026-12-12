@@ -42,12 +42,12 @@ cp -r "$ROOT/web/.next/static" "$STANDALONE/.next/static"
 
 "${COMPOSE[@]}" exec -T postgres psql -U pm -d postgres -v ON_ERROR_STOP=1 -qc "DROP DATABASE IF EXISTS $DB WITH (FORCE)" -c "CREATE DATABASE $DB" >/dev/null
 export DATABASE_URL="postgres://pm:pm@localhost:55432/$DB?sslmode=disable" BASE_URL=http://localhost:8780 \
-  SMTP_HOST=localhost SMTP_PORT=1785 SMTP_FROM=pm-app@localhost HTTP_ADDR=:8781
+  SMTP_HOST=localhost SMTP_PORT=1785 SMTP_FROM=pm-app@localhost HTTP_ADDR=127.0.0.1:8781
 "$TMP/api" migrate >/dev/null
 "$TMP/api" admin create --email admin@e2e.test --name "Admin E2E" --password rahasia123 >/dev/null
 "$TMP/api" serve >"$TMP/api.log" 2>&1 &
 API_PID=$!
-(cd "$STANDALONE" && PORT=8782 HOSTNAME=0.0.0.0 exec node server.js) >"$TMP/web.log" 2>&1 &
+(cd "$STANDALONE" && PORT=8782 HOSTNAME=127.0.0.1 exec node server.js) >"$TMP/web.log" 2>&1 &
 WEB_PID=$!
 for _ in $(seq 1 60); do
   curl -fsS http://localhost:8780/api/healthz >/dev/null 2>&1 && curl -fsS -o /dev/null http://localhost:8780/login 2>/dev/null && break

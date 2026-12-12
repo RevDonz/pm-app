@@ -62,6 +62,10 @@ const savedRevs = (c: YClient): number[] =>
     .filter((m) => m.type === "saved")
     .map((m) => m.content_rev!);
 
+/** The text just typed must reach the api by the way under test, not by the save 2 s after the last change. */
+const expectNotSavedYet = (c: YClient) =>
+  expect(savedRevs(c), "the debounced save (2 s) came first, so this run proves nothing: is the machine overloaded?").toEqual([]);
+
 /** A member, with the cookies of their own session. */
 async function memberRequest(browser: Browser): Promise<{ request: APIRequestContext; id: string; dispose(): Promise<void> }> {
   const user = await createMember(browser, JSON.parse(readFileSync(ADMIN_STATE_FILE, "utf8")) as StorageState, "Kolaborator");
@@ -128,7 +132,7 @@ test("text typed just before the project is archived is stored, and the client c
   const res = await request.post(`/api/projects/${project}/archive`, { headers: H });
   expect(res.status(), await res.text()).toBe(200);
   // Nothing was stored yet, so what follows is the save after the archive (G24).
-  expect(savedRevs(a), "the debounced save (2 s) came before the archive").toEqual([]);
+  expectNotSavedYet(a);
 
   await expect.poll(() => a.closes[0]?.code, { message: "the re-check closes the writer", timeout: 5_000 }).toBe(4403);
   await expect.poll(async () => (await getPage(request, page)).content, { timeout: 15_000 }).toEqual(doc("kalimat terakhir"));
@@ -195,7 +199,7 @@ test("a collab restart (SIGTERM) loses nothing: the unsaved text is stored, the 
   typeParagraph(a.doc, "belum tersimpan");
   // It has left the client (the server acknowledged it), but no save was due yet.
   await expect.poll(() => a.provider.hasUnsyncedChanges, { timeout: 2_000, intervals: [20] }).toBe(false);
-  expect(savedRevs(a)).toEqual([]);
+  expectNotSavedYet(a);
   const old = killCollab("SIGTERM");
   // Typed while there is no collab server.
   await expect.poll(() => a.closes.length, { timeout: 10_000, intervals: [20] }).toBeGreaterThan(0);
@@ -215,7 +219,7 @@ test("a collab restart (SIGTERM) stores the unsaved text even when the client ne
   const a = await open(request, page);
   typeParagraph(a.doc, "tab lalu ditutup");
   await expect.poll(() => a.provider.hasUnsyncedChanges, { timeout: 2_000, intervals: [20] }).toBe(false);
-  expect(savedRevs(a)).toEqual([]);
+  expectNotSavedYet(a);
   const old = killCollab("SIGTERM");
   a.close();
   await waitForNewCollab(old);

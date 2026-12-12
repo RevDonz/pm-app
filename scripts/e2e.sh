@@ -9,21 +9,38 @@
 # collab is added here, for the two servers only; their secrets come from
 # .dev-secrets and reach neither Playwright, nor a command line, nor a log.
 set -euo pipefail
+# The admin's session cookie (web/e2e/.auth), traces and logs: for this account only.
+umask 077
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
 API_PORT=8781
+WEB_PORT=8782
 COLLAB_PORT=8783
 COLLAB_INTERNAL_PORT=8784
 API_INTERNAL_PORT=8790
 COLLAB_HEALTHZ="http://127.0.0.1:$COLLAB_INTERNAL_PORT/healthz"
 API_HEALTHZ=http://localhost:8780/api/healthz # through Caddy, like the browser
 
+# One run at a time on this account, whatever the worktree: the ports and the
+# database pm_e2e are shared. A port check alone cannot see a run that is still
+# resetting or building. (Not the lock some callers hold around `make`.)
+LOCK=$HOME/.cache/pm-app-e2e.lock
+take_lock() {
+  mkdir -p "$(dirname "$LOCK")"
+  exec 9>>"$LOCK"
+  if ! flock -n 9; then
+    echo "ERROR: another 'make e2e' is running: $(cat "$LOCK"). Wait for it or stop it, then retry." >&2
+    exit 1
+  fi
+  echo "pid $$ in $ROOT since $(date '+%F %T')" >"$LOCK"
+}
+
 check_ports() {
   local p busy=0
-  for p in "$API_PORT" "$COLLAB_PORT" "$COLLAB_INTERNAL_PORT" "$API_INTERNAL_PORT"; do
+  for p in "$API_PORT" "$WEB_PORT" "$COLLAB_PORT" "$COLLAB_INTERNAL_PORT" "$API_INTERNAL_PORT"; do
     if ss -Hltn "sport = :$p" | grep -q .; then
-      echo "ERROR: port $p is already in use (is 'make api', 'make collab' or another 'make e2e' running?). Stop it and retry." >&2
+      echo "ERROR: port $p is already in use (is 'make api', 'make web' or 'make collab' running?). Stop it and retry." >&2
       busy=1
     fi
   done
@@ -55,7 +72,7 @@ cleanup() {
   trap '' INT TERM # a second Ctrl-C does not leave servers behind
   cd "$ROOT"
   # First of all: what Ctrl-C has stopped already is not started again.
-  touch .e2e-api.stop .e2e-collab.stop
+  touch .e2e-api.stop .e2e-collab.stop || true # e.g. a full disk: still stop the servers
   # SIGINT is the signal on which Playwright also stops the web it started.
   [ -z "$PLAYWRIGHT" ] || stop "$PLAYWRIGHT" INT 30
   # Collab before the api: it stores unsaved pages through it.
@@ -80,6 +97,8 @@ wait_healthy() {
   return 1
 }
 
+# Before the trap: a run that is refused here has created nothing and cleans up nothing.
+take_lock
 check_ports
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -89,15 +108,17 @@ make --no-print-directory e2e-reset
 (cd api && go build -o ../.e2e-api ./cmd/api)
 ./scripts/collab-build.sh
 check_ports # again: a build takes a while
-rm -f .e2e-api.pid .e2e-api.stop .e2e-collab.pid .e2e-collab.stop
+# The logs and the cookie too: written anew, they get the umask's mode.
+rm -f .e2e-api.pid .e2e-api.stop .e2e-collab.pid .e2e-collab.stop .e2e-api.log .e2e-collab.log web/e2e/.auth/admin.json
 
+# 9>&-: a server that outlives this script does not keep the lock.
 (
   set -a
   . ./.dev-secrets
   INTERNAL_HTTP_ADDR=127.0.0.1:$API_INTERNAL_PORT
   COLLAB_INTERNAL_URL=http://127.0.0.1:$COLLAB_INTERNAL_PORT
   exec ./scripts/e2e-api.sh ./.e2e-api .e2e-api.pid .e2e-api.stop
-) >.e2e-api.log 2>&1 &
+) >.e2e-api.log 2>&1 9>&- &
 API_SUP=$!
 (
   set -a
@@ -105,7 +126,7 @@ API_SUP=$!
   PORT=$COLLAB_PORT INTERNAL_PORT=$COLLAB_INTERNAL_PORT INTERNAL_BIND=127.0.0.1
   API_INTERNAL_URL=http://127.0.0.1:$API_INTERNAL_PORT
   exec ./scripts/e2e-collab.sh collab/dist/index.js .e2e-collab.pid .e2e-collab.stop
-) >.e2e-collab.log 2>&1 &
+) >.e2e-collab.log 2>&1 9>&- &
 COLLAB_SUP=$!
 wait_healthy api "$API_HEALTHZ" "$API_SUP" .e2e-api.log
 wait_healthy collab "$COLLAB_HEALTHZ" "$COLLAB_SUP" .e2e-collab.log
@@ -114,7 +135,7 @@ wait_healthy collab "$COLLAB_HEALTHZ" "$COLLAB_SUP" .e2e-collab.log
 # `timeout`) reaches it only through cleanup: SIGTERM would kill Playwright and
 # leave the web server it started behind.
 cd web
-setsid node_modules/.bin/playwright test "$@" &
+setsid node_modules/.bin/playwright test "$@" 9>&- &
 PLAYWRIGHT=$!
 cd ..
 status=0

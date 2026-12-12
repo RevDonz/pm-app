@@ -9,7 +9,16 @@ import { ORIGIN } from "./helpers";
  * default. COLLAB_WS_URL=ws://127.0.0.1:8783/collab skips Caddy: for a dev
  * Caddy whose running configuration has no /collab route yet.
  */
-export const COLLAB_WS_URL = process.env.COLLAB_WS_URL || "ws://localhost:8780/collab";
+export const COLLAB_WS_URL = loopback(process.env.COLLAB_WS_URL || "ws://localhost:8780/collab");
+
+/** The clients send collab tokens over plain ws, so the server must be on this machine. */
+function loopback(url: string): string {
+  const { hostname } = new URL(url);
+  if (hostname !== "localhost" && hostname !== "[::1]" && !/^127\.\d+\.\d+\.\d+$/.test(hostname)) {
+    throw new Error(`COLLAB_WS_URL must be on this machine (localhost, 127.x.x.x or [::1]), not ${hostname}`);
+  }
+  return url;
+}
 
 export interface CollabToken {
   token: string;
