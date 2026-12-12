@@ -202,8 +202,10 @@ export function usePageActions({ sync, projectId, base, openId, onShow }: { sync
         await moves.current; // a move still on its way must not reach the api after the delete
         await deletePage(page.id, cmid);
         sync.confirm(cmid, { removedPage: page.id });
-        if (isOpen()) latest.current.router.push(base);
-        if (waits) focusNext();
+        if (latest.current.alive) {
+          if (isOpen()) latest.current.router.push(base);
+          if (waits) focusNext();
+        }
         showSnackbar({
           text: `"${pageTitle(page)}" dipindah ke Sampah.`,
           action: { label: "Urungkan", run: () => void restore(page) },

@@ -545,6 +545,25 @@ describe("writes", () => {
     expect(document.activeElement).toBe(menuOf("b"));
   });
 
+  test("someone who left the tab while the open page was being deleted is not pulled back", async () => {
+    let free!: () => void;
+    const gate = new Promise<void>((r) => (free = r));
+    answer = async (_, init) => {
+      if (init.method !== "DELETE") return json({ pages: [] });
+      await gate;
+      return new Response(null, { status: 204 });
+    };
+    h.segment = "a";
+    render();
+    load(three());
+    await choose("a", "Hapus");
+    act(() => root.render(null));
+    free();
+    await settle();
+    expect(calls).toHaveLength(1);
+    expect(h.push).not.toHaveBeenCalled();
+  });
+
   test("a refused delete of the open page leaves the user on it", async () => {
     answer = (_, init) => (init.method === "DELETE" ? refused(403, "forbidden", "Hanya pembuat halaman atau admin yang bisa menghapusnya.") : json({ pages: [] }));
     h.segment = "a";
