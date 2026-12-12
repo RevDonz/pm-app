@@ -1,0 +1,363 @@
+// The one schema of a page (spec §5.6.8, G74, P11), for the editor, read mode and the revision preview.
+//
+// This is the gate against script injection: a colleague's raw Yjs update reaches this browser without passing
+// the Go normaliser, and the stored Yjs state is replayed on load. So every document value is hostile here:
+// ProseMirror does not check attribute *values* when it builds nodes from Yjs, and TipTap's own extensions put
+// them in the DOM. Rules of this file:
+//   - SHAPES is an allow-list: a node or mark that is not in it does not exist, nor does an attribute.
+//   - `html` gets the node and returns fixed markup; a document value goes in only through one of the
+//     functions below it (headingLevel, listStart, codeLanguage, mentionId, isAllowedPageHref).
+//   - never use TipTap's HTMLAttributes argument, and never put an unchecked value where an array could
+//     become markup (the third element of a DOM spec).
+// The node, mark and value rules are those of api/internal/richtext/pagedoc.go; pageSchema.test.tsx compares them.
+
+import type { HocuspocusProvider } from "@hocuspocus/provider";
+import type { AnyExtension, Attributes } from "@tiptap/core";
+import Collaboration, { isChangeOrigin } from "@tiptap/extension-collaboration";
+import CollaborationCaret from "@tiptap/extension-collaboration-caret";
+import Link from "@tiptap/extension-link";
+import { TaskItem, TaskList } from "@tiptap/extension-list";
+import Mention from "@tiptap/extension-mention";
+import { Placeholder } from "@tiptap/extensions";
+import type { DOMOutputSpec, Mark, Node as PMNode } from "@tiptap/pm/model";
+import { Plugin } from "@tiptap/pm/state";
+import { DecorationSet } from "@tiptap/pm/view";
+import StarterKit from "@tiptap/starter-kit";
+import { yCursorPlugin, yCursorPluginKey } from "@tiptap/y-tiptap";
+import type * as Y from "yjs";
+import type { Member } from "@/lib/types";
+
+export const UNKNOWN_MEMBER = "Anggota tidak dikenal";
+
+// --- values
+
+const MAX_HREF = 2048;
+/** White space, C0/C1 controls, DEL, backslash and the characters that end an attribute. */
+const HREF_FORBIDDEN = /[\u0000- \u007f-\u009f\\"'<>`]|\p{Surrogate}/u;
+const BAD_ESCAPE = /%(?![0-9a-f]{2})/i;
+/** scheme://authority, then path, query and fragment. */
+const WEB_HREF = /^https?:\/\/([^/?#]+)([^?#]*)(?:\?[^#]*)?(?:#(.*))?$/i;
+const MAIL_HREF = /^mailto:[^/?#][^?#]*(?:\?[^#]*)?(?:#(.*))?$/i;
+
+/**
+ * May `href` be a link in a page? http(s) with a host, or mailto with an address, at most 2,048 characters.
+ * The same answers as SafePageHref in api/internal/richtext/pagedoc.go, or stricter.
+ */
+export function isAllowedPageHref(href: string): boolean {
+  if (typeof href !== "string" || href.length > 2 * MAX_HREF || HREF_FORBIDDEN.test(href) || [...href].length > MAX_HREF) return false;
+  const web = WEB_HREF.exec(href);
+  if (!web) {
+    const mail = MAIL_HREF.exec(href);
+    return mail !== null && !BAD_ESCAPE.test(mail[1] ?? "");
+  }
+  const [, authority, path, fragment = ""] = web;
+  if (/[%{}]/.test(authority) || BAD_ESCAPE.test(path) || BAD_ESCAPE.test(fragment)) return false;
+  try {
+    return new URL(href).hostname !== ""; // host and port
+  } catch {
+    return false;
+  }
+}
+
+/** 1–3: a number is clamped, anything else is 1. */
+function headingLevel(v: unknown): 1 | 2 | 3 {
+  if (typeof v !== "number" || !(v >= 2)) return 1;
+  return v >= 3 ? 3 : 2;
+}
+
+/** A whole number from 1 to 100,000, else 1. */
+function listStart(v: unknown): number {
+  return typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 100_000 ? v : 1;
+}
+
+function codeLanguage(v: unknown): string | null {
+  return typeof v === "string" && /^[a-z0-9+#-]{1,20}$/.test(v) ? v : null;
+}
+
+/** A member id in its canonical form, else null. */
+function mentionId(v: unknown): string | null {
+  return typeof v === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v) ? v.toLowerCase() : null;
+}
+
+/** A colour that may go into a style attribute: #rrggbb, else a neutral one. */
+function safeColor(v: unknown): string {
+  return typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v : "#334155";
+}
+
+// --- the allow-list
+
+/** What one node or mark may hold and how it looks. `html` is absent where ProseMirror draws it (doc, text). */
+interface Shape {
+  attributes?: Attributes;
+  html?: (n: PMNode | Mark) => DOMOutputSpec;
+  /** Other fields of the extension to replace. */
+  more?: object;
+}
+
+/** There is no table node: each cell of a pasted table is a paragraph, unless it already holds blocks. */
+const CELL_BLOCKS = "p, div, ul, ol, pre, blockquote, table, h1, h2, h3, h4, h5, h6";
+const PARAGRAPH_TAGS = [{ tag: "p" }, { tag: "td, th", getAttrs: (e: HTMLElement) => (e.querySelector(CELL_BLOCKS) ? false : null) }];
+
+const taskLabel = (n: PMNode) => (n.textContent.trim() ? `Tugas: ${n.textContent.trim().slice(0, 100)}` : "Tugas kosong");
+const TASK_ITEM = { "data-type": "taskItem", class: "flex items-start gap-2 [&>div]:min-w-0 [&>div]:flex-1 [&>label]:mt-1" };
+
+function shapes(nameOf: (id: string | null) => string): Record<string, Shape> {
+  return {
+    doc: {},
+    text: {},
+    paragraph: { html: () => ["p", { class: "my-1" }, 0], more: { parseHTML: () => PARAGRAPH_TAGS } },
+    heading: {
+      attributes: { level: { default: 1, rendered: false, parseHTML: (e) => headingLevel(Number(e.tagName.slice(1))) } },
+      html: (n) => {
+        const level = headingLevel(n.attrs.level);
+        return [`h${level}`, { class: ["mt-4 mb-1 text-xl font-bold", "mt-3 mb-1 text-lg font-bold", "mt-2 mb-1 text-base font-bold"][level - 1] }, 0];
+      },
+    },
+    bulletList: { html: () => ["ul", { class: "my-1 list-disc pl-5" }, 0] },
+    orderedList: {
+      attributes: { start: { default: 1, rendered: false, parseHTML: (e) => listStart(Number(e.getAttribute("start") ?? 1)) } },
+      html: (n) => {
+        const start = listStart(n.attrs.start);
+        return ["ol", { class: "my-1 list-decimal pl-5", ...(start === 1 ? {} : { start }) }, 0];
+      },
+    },
+    listItem: { html: () => ["li", 0] },
+    taskList: { html: () => ["ul", { class: "my-1", "data-type": "taskList" }, 0] },
+    taskItem: {
+      attributes: {
+        checked: {
+          default: false,
+          keepOnSplit: false,
+          parseHTML: (e) => e.getAttribute("data-checked") === "true",
+          renderHTML: (a) => ({ "data-checked": String(a.checked === true) }), // read by the editor's node view
+        },
+      },
+      html: (n) => {
+        const checked = n.attrs.checked === true;
+        return [
+          "li",
+          { ...TASK_ITEM, "data-checked": String(checked) },
+          ["label", { contenteditable: "false" }, ["input", { type: "checkbox", disabled: "", ...(checked ? { checked: "" } : {}), "aria-label": taskLabel(n as PMNode) }]],
+          ["div", 0],
+        ];
+      },
+    },
+    blockquote: { html: () => ["blockquote", { class: "my-1 border-l-4 border-border pl-3" }, 0] },
+    codeBlock: {
+      attributes: {
+        language: {
+          default: null,
+          rendered: false,
+          parseHTML: (e) => codeLanguage([...(e.firstElementChild ?? e).classList].find((c) => c.startsWith("language-"))?.slice("language-".length)),
+        },
+      },
+      html: (n) => {
+        const language = codeLanguage(n.attrs.language);
+        return ["pre", { class: "my-1 overflow-x-auto rounded-control bg-bg p-2" }, ["code", language ? { class: `language-${language}` } : {}, 0]];
+      },
+    },
+    horizontalRule: { html: () => ["hr", { class: "my-2 border-border" }] },
+    hardBreak: { html: () => ["br"] },
+    mention: {
+      attributes: { id: { default: null, rendered: false, parseHTML: (e) => mentionId(e.getAttribute("data-id")) } },
+      html: (n) => {
+        const id = mentionId(n.attrs.id);
+        return ["span", { class: "rounded-chip bg-accent/15 px-1 font-semibold text-accent-text", "data-type": "mention", ...(id ? { "data-id": id } : {}) }, `@${nameOf(id)}`];
+      },
+    },
+    bold: { html: () => ["strong", 0] },
+    italic: { html: () => ["em", 0] },
+    strike: { html: () => ["s", 0] },
+    // TipTap's code mark excludes the others, but two people formatting the same text at once can still combine
+    // them in Yjs, and Go keeps that: such a page must fit the schema.
+    code: { html: () => ["code", { class: "rounded bg-bg px-1" }, 0], more: { excludes: "code" } },
+    link: {
+      attributes: { href: { default: null, rendered: false, parseHTML: (e) => e.getAttribute("href") } },
+      html: (m) =>
+        isAllowedPageHref(m.attrs.href)
+          ? ["a", { href: m.attrs.href as string, target: "_blank", rel: "noopener noreferrer nofollow", class: "text-accent-text underline" }, 0]
+          : ["span", 0],
+    },
+  };
+}
+
+/** The extension with only its SHAPES entry as attributes and markup; a node or mark without one is left out. */
+function strict(ext: AnyExtension, allowed: Record<string, Shape>): AnyExtension[] {
+  if (ext.type === "extension") return [ext];
+  if (!Object.hasOwn(allowed, ext.name)) return [];
+  const { attributes = {}, html, more } = allowed[ext.name];
+  return [
+    (ext as typeof Mention).extend({
+      addAttributes: () => attributes,
+      ...(html ? { renderHTML: (p: { node?: PMNode; mark?: Mark }) => html((p.node ?? p.mark)!) } : {}),
+      ...more,
+    }) as AnyExtension,
+  ];
+}
+
+// --- the extensions
+
+export interface PageExtensionOptions {
+  /** The project's members now; names are never taken from the document or from awareness. */
+  members: () => Map<string, Member>;
+  placeholder?: string;
+  collaboration?: { document: Y.Doc; provider: HocuspocusProvider; user: { id: string; name: string; color: string } };
+}
+
+/**
+ * The extensions of a page. With `collaboration` the text lives in the Yjs document: give the editor no
+ * `content`, it would be written into the document of everyone.
+ */
+export function pageExtensions({ members, placeholder, collaboration }: PageExtensionOptions): AnyExtension[] {
+  const memberOf = (id: unknown) => members().get(mentionId(id) ?? "");
+  const nameOf = (id: unknown) => String(memberOf(id)?.name ?? UNKNOWN_MEMBER);
+  const allowed = shapes(nameOf);
+
+  const kit = StarterKit.extend({
+    addExtensions() {
+      return (this.parent?.() ?? []).flatMap((e) => strict(e, allowed));
+    },
+  }).configure({
+    underline: false,
+    link: false,
+    heading: { levels: [1, 2, 3] },
+    undoRedo: false, // Collaboration has its own, which undoes only this person's changes
+    trailingNode: false, // it would write a paragraph into the page of whoever opens it
+  });
+
+  return [
+    kit,
+    ...strict(PageLink, allowed),
+    ...strict(
+      Mention.configure({ renderText: ({ node }) => `@${nameOf(node.attrs.id)}`, deleteTriggerWithBackspace: true }).extend({
+        parseHTML: () => [{ tag: 'span[data-type="mention"]', getAttrs: (e) => (mentionId(e.getAttribute("data-id")) ? null : false) }],
+      }),
+      allowed,
+    ),
+    ...strict(TaskList, allowed),
+    ...strict(PageTaskItem, allowed),
+    ...(placeholder ? [Placeholder.configure({ placeholder })] : []),
+    ...(collaboration
+      ? [
+          Collaboration.configure({ document: collaboration.document, field: "default", provider: collaboration.provider }),
+          pageCaret(nameOf, (id) => safeColor(memberOf(id)?.avatar_color)).configure({ provider: collaboration.provider, user: collaboration.user }),
+        ]
+      : []),
+  ];
+}
+
+const PageLink = Link.extend({
+  addProseMirrorPlugins() {
+    // A URL becomes a link for whoever types it. Without this every open editor would add it to a colleague's
+    // text again, and opening a page would bring back links that someone took out.
+    const plugins = (this.parent?.() ?? []).map((p) => {
+      const append = p.spec.appendTransaction;
+      if (!append) return p;
+      return new Plugin({ ...p.spec, appendTransaction: (trs, before, after) => (trs.some((tr) => isChangeOrigin(tr)) ? null : append.call(p, trs, before, after)) });
+    });
+    // TipTap's own click handler calls window.open without noopener.
+    plugins.push(
+      new Plugin({
+        props: {
+          handleClick: (view, _pos, event) => {
+            const href = view.editable && event.button === 0 && event.target instanceof Element ? event.target.closest("a")?.getAttribute("href") : null;
+            if (!href || !isAllowedPageHref(href)) return false;
+            window.open(href, "_blank", "noopener,noreferrer");
+            return true;
+          },
+        },
+      }),
+    );
+    return plugins;
+  },
+}).configure({
+  protocols: ["http", "https", "mailto"],
+  defaultProtocol: "https",
+  isAllowedUri: isAllowedPageHref,
+  openOnClick: false,
+  HTMLAttributes: { rel: "noopener noreferrer nofollow", target: "_blank" },
+});
+
+const PageTaskItem = TaskItem.configure({ nested: true, HTMLAttributes: TASK_ITEM, a11y: { checkboxLabel: taskLabel } }).extend({
+  addNodeView() {
+    const make = this.parent?.();
+    if (!make) return null;
+    return (props) => {
+      const view = make(props);
+      // TipTap ticks the box for any truthy value.
+      const sync = (n: PMNode) => {
+        const input = (view.dom as HTMLElement).querySelector("input");
+        if (input) input.checked = n.attrs.checked === true;
+      };
+      sync(props.node);
+      return {
+        ...view,
+        update: (node, ...rest) => {
+          const kept = view.update?.(node, ...rest) ?? false;
+          if (kept) sync(node);
+          return kept;
+        },
+      };
+    };
+  },
+});
+
+// --- carets of other people (G81)
+
+const isYId = (v: unknown) => {
+  const id = v as { client?: unknown; clock?: unknown } | null;
+  return typeof id === "object" && id !== null && Number.isSafeInteger(id.client) && Number.isSafeInteger(id.clock) && (id.client as number) >= 0 && (id.clock as number) >= 0;
+};
+
+/** A position as Yjs writes it. Any other root name would create that type in the document. */
+function isCursorPosition(v: unknown): boolean {
+  if (typeof v !== "object" || v === null) return false;
+  const { type = null, item = null, tname = null } = v as Record<string, unknown>;
+  return (type === null || isYId(type)) && (item === null || isYId(item)) && (tname === null || tname === "default") && (type !== null || item !== null || tname !== null);
+}
+
+function pageCaret(nameOf: (id: unknown) => string, colorOf: (id: unknown) => string) {
+  return CollaborationCaret.extend({
+    addProseMirrorPlugins() {
+      const carets = yCursorPlugin(this.options.provider.awareness, {
+        awarenessStateFilter: (mine, theirs, state) => {
+          const cursor = (state as { cursor?: { anchor?: unknown; head?: unknown } | null } | null)?.cursor;
+          return mine !== theirs && typeof cursor === "object" && cursor !== null && isCursorPosition(cursor.anchor) && isCursorPosition(cursor.head);
+        },
+        // Of the awareness user only the id counts: collab checks it against the connection, name and colour not.
+        cursorBuilder: (user) => {
+          const id = (user as { id?: unknown }).id;
+          const caret = document.createElement("span");
+          caret.className = "collaboration-carets__caret pointer-events-none relative -mx-px border-x";
+          caret.style.borderColor = colorOf(id);
+          const label = document.createElement("span");
+          label.className = "collaboration-carets__label absolute bottom-full -left-px rounded-sm px-1 text-xs font-semibold whitespace-nowrap text-white select-none";
+          label.style.backgroundColor = colorOf(id);
+          label.textContent = nameOf(id);
+          caret.append(label);
+          return caret;
+        },
+        selectionBuilder: (user) => ({ class: "collaboration-carets__selection", style: `background-color: ${colorOf((user as { id?: unknown }).id)}33` }),
+      });
+      // An exception here would abort the transaction that brings a colleague's text, and the editor's next
+      // change would then overwrite it. Better no carets.
+      const { state } = carets.spec;
+      const guarded = new Plugin<DecorationSet>({
+        ...carets.spec,
+        state: {
+          init: (config, s) => orNone(() => state!.init.call(carets, config, s)),
+          apply: (tr, prev, before, after) => orNone(() => state!.apply.call(carets, tr, prev, before, after)),
+        },
+      });
+      return [...(this.parent?.() ?? []).filter((p) => p.spec.key !== yCursorPluginKey), guarded];
+    },
+  });
+}
+
+function orNone(draw: () => DecorationSet): DecorationSet {
+  try {
+    return draw();
+  } catch {
+    return DecorationSet.empty;
+  }
+}
