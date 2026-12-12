@@ -9,10 +9,12 @@ const palette = vi.hoisted(() => ({
   registerShortcutsHelp: vi.fn(() => () => {}),
   run: vi.fn(() => false),
   offers: vi.fn(() => false),
+  isOpen: vi.fn(() => false),
 }));
 vi.mock("@/components/palette/PaletteProvider", () => ({ usePalette: () => palette }));
 vi.mock("next/navigation", () => ({ usePathname: () => "/p/BIL" }));
 
+import { ENABLED_LAYOUTS, LAYOUT_META } from "@/lib/layouts";
 import { ShortcutsProvider } from "./ShortcutsProvider";
 
 let host: HTMLDivElement;
@@ -83,4 +85,51 @@ test("N with nothing to create (an archived project: no quick add, no 'Buat task
   palette.offers.mockReturnValue(true);
   pressN();
   expect(closed).toHaveBeenCalledTimes(1);
+});
+
+/** A trusted-looking key through the provider's capture listener; whether the provider took it from everyone else. */
+function capture(key: string, init: { isComposing?: boolean } = {}): boolean {
+  let stopped = false;
+  const e = {
+    type: "keydown", key, code: "", isTrusted: true, target: document.body, defaultPrevented: false,
+    ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, repeat: false, isComposing: false, keyCode: 0, ...init,
+    preventDefault() { this.defaultPrevented = true; },
+    stopPropagation() { stopped = true; },
+  };
+  for (const [l] of listeners.filter(([, c]) => c)) l(e as unknown as KeyboardEvent);
+  return e.defaultPrevented && stopped;
+}
+const help = () => document.querySelector("[data-shortcuts-help]");
+
+test("Esc right after ? closes the overlay and never reaches the task panel under it", () => {
+  act(() => root.render(<ShortcutsProvider>{null}</ShortcutsProvider>));
+  // Nothing open: Esc is not the provider's.
+  act(() => void expect(capture("Escape")).toBe(false));
+
+  act(() => {
+    expect(capture("?")).toBe(true);
+    expect(capture("Escape")).toBe(true); // same tick: Radix has not made the overlay the top layer yet
+  });
+  expect(help()).toBeNull();
+
+  act(() => void capture("?"));
+  expect(help()).not.toBeNull();
+  // An IME's Esc, and Esc while the palette is open over the overlay, are not the overlay's.
+  act(() => void expect(capture("Escape", { isComposing: true })).toBe(false));
+  palette.isOpen.mockReturnValue(true);
+  act(() => void expect(capture("Escape")).toBe(false));
+  expect(help()).not.toBeNull();
+  palette.isOpen.mockReturnValue(false);
+  act(() => void expect(capture("Escape")).toBe(true));
+  expect(help()).toBeNull();
+  act(() => void expect(capture("Escape")).toBe(false));
+});
+
+test("the overlay's Navigasi group lists the enabled layouts first, then the project pages and the Inbox (§5.1)", () => {
+  act(() => root.render(<ShortcutsProvider>{null}</ShortcutsProvider>));
+  act(() => void capture("?"));
+  const nav = [...help()!.querySelectorAll("section")].find((s) => s.querySelector("h3")?.textContent === "Navigasi (G lalu …)")!;
+  const rows = [...nav.querySelectorAll("dl > div")].map((r) => `${r.querySelector("dt")!.textContent}=${r.querySelector("dd")!.textContent}`);
+  expect(rows.slice(0, ENABLED_LAYOUTS.length)).toEqual(ENABLED_LAYOUTS.map((l) => `Ke ${LAYOUT_META[l].label}=Glalu${LAYOUT_META[l].chordKey.toUpperCase()}`));
+  expect(rows.at(-1)).toBe("Buka Inbox=GlaluI");
 });

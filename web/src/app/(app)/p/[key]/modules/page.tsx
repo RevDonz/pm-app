@@ -55,7 +55,7 @@ export default function ModulesPage() {
       return (
         <div className="flex flex-col gap-6">
           {TITLE}
-          <LoadFailed text="Modul tidak bisa dimuat." onRetry={() => retryProject(project.id)} />
+          <LoadFailed title="Modul tidak bisa dimuat." onRetry={() => retryProject(project.id)} />
         </div>
       );
     }

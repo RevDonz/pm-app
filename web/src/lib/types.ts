@@ -2,6 +2,7 @@
 // ids are UUIDv7 strings, timestamps RFC 3339 strings, `Json` is an opaque
 // TipTap/ProseMirror document.
 
+import type { Layout } from "./layouts";
 import type { EmailKind } from "@/lib/emailPrefs";
 
 export type Json = unknown;
@@ -261,7 +262,7 @@ export interface SavedView {
   name: string;
   /** A filter spec (v: 1); typed by the filter module. */
   filter: Json;
-  layout: "board" | "list";
+  layout: Layout;
   sort?: ViewSort | null;
   version: number;
   created_at: string;

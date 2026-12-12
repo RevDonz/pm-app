@@ -92,7 +92,7 @@ describe("StatusSettings", () => {
     expect(legend.querySelector("summary")?.textContent).toBe("Arti kategori");
     expect([...legend.querySelectorAll("dt")].map((d) => d.textContent)).toEqual([
       "Backlog",
-      "Belum mulai",
+      "Belum dimulai",
       "Sedang dikerjakan",
       "Review",
       "Menunggu Konfirmasi",
