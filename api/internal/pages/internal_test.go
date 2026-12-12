@@ -269,8 +269,8 @@ func TestCheckModes(t *testing.T) {
 	assert.Equal(t, "write", mode)
 	assert.WithinDuration(t, time.Now().Add(12*time.Hour), exp, 5*time.Second)
 	require.NoError(t, e.pool.QueryRow(ctx, `SELECT mode, expires_at FROM collab_grants WHERE page_id = $1`, ap.Page.ID).Scan(&mode, &exp))
-	assert.Equal(t, "read", mode)
-	assert.WithinDuration(t, time.Now().Add(12*time.Hour), exp, 5*time.Second)
+	assert.Equal(t, "write", mode, "archived: answered read, but the write grant stays for the last save (G24)")
+	assert.WithinDuration(t, hour, exp, time.Millisecond, "and is not extended")
 	assert.Equal(t, 2, e.count(`SELECT count(*) FROM collab_grants`), "every none pair's grant is gone")
 }
 

@@ -779,7 +779,7 @@ func (q *Queries) ListUserNames(ctx context.Context, ids []uuid.UUID) ([]ListUse
 }
 
 const lockCollabGrants = `-- name: LockCollabGrants :many
-SELECT g.id, g.page_id, g.user_id, g.session_id
+SELECT g.id, g.page_id, g.user_id, g.session_id, g.mode
 FROM collab_grants g
 JOIN (
     SELECT a.page_id, b.user_id, c.session_id
@@ -802,6 +802,7 @@ type LockCollabGrantsRow struct {
 	PageID    uuid.UUID `json:"page_id"`
 	UserID    uuid.UUID `json:"user_id"`
 	SessionID uuid.UUID `json:"session_id"`
+	Mode      string    `json:"mode"`
 }
 
 // The existing grants of a check's triples, locked in id order before the
@@ -820,6 +821,7 @@ func (q *Queries) LockCollabGrants(ctx context.Context, arg LockCollabGrantsPara
 			&i.PageID,
 			&i.UserID,
 			&i.SessionID,
+			&i.Mode,
 		); err != nil {
 			return nil, err
 		}
@@ -1475,6 +1477,7 @@ INSERT INTO collab_grants (id, page_id, project_id, user_id, session_id, mode, e
 VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (page_id, user_id, session_id)
 DO UPDATE SET project_id = EXCLUDED.project_id, mode = EXCLUDED.mode, issued_at = now(), expires_at = EXCLUDED.expires_at
+WHERE NOT (EXCLUDED.mode = 'read' AND collab_grants.mode = 'write' AND collab_grants.expires_at > now())
 `
 
 type UpsertCollabGrantParams struct {
@@ -1488,7 +1491,9 @@ type UpsertCollabGrantParams struct {
 }
 
 // One grant per (page, user, session) (P4): a new token refreshes its mode
-// and expiry.
+// and expiry. Except a read token (the project was archived) over a live
+// write grant: that grant stays as it is until it expires, so text typed
+// before the archive can still be saved (G24).
 func (q *Queries) UpsertCollabGrant(ctx context.Context, arg UpsertCollabGrantParams) error {
 	_, err := q.db.Exec(ctx, upsertCollabGrant,
 		arg.ID,

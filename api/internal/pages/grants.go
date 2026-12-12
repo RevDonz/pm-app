@@ -95,7 +95,11 @@ type triple struct{ page, user, session uuid.UUID }
 // checkModes returns each pair's mode (G76, P4). In one transaction it
 // locks the pairs' existing grants (in id order), evaluates every pair after
 // that, extends the locked grants of write/read pairs to now + GrantTTL with
-// that mode, and deletes the locked grants of none pairs. A grant re-issued
+// that mode, and deletes the locked grants of none pairs. One exception: a
+// live write grant answered read (the project was archived) is left as it
+// is, mode and expiry. Collab closes the writers on that answer and then
+// saves what they had typed, which needs the write grant (G24); it runs out
+// at its old expiry. A grant re-issued
 // meanwhile is therefore either waited for and seen, or left alone. A pair
 // whose ids are not UUIDs is none. check never creates a grant.
 func checkModes(ctx context.Context, tx pgx.Tx, pairs []CheckPair, now time.Time) ([]string, error) {
@@ -121,9 +125,9 @@ func checkModes(ctx context.Context, tx pgx.Tx, pairs []CheckPair, now time.Time
 	if err != nil {
 		return nil, fmt.Errorf("pages: lock grants: %w", err)
 	}
-	grant := make(map[triple]uuid.UUID, len(locked))
+	grant := make(map[triple]dbq.LockCollabGrantsRow, len(locked))
 	for _, g := range locked {
-		grant[triple{g.PageID, g.UserID, g.SessionID}] = g.ID
+		grant[triple{g.PageID, g.UserID, g.SessionID}] = g
 	}
 	rows, err := q.CheckCollabPairs(ctx, dbq.CheckCollabPairsParams{PageIds: pageIDs, UserIds: userIDs, SessionIds: sessionIDs})
 	if err != nil {
@@ -138,15 +142,18 @@ func checkModes(ctx context.Context, tx pgx.Tx, pairs []CheckPair, now time.Time
 			continue
 		}
 		modes[idx[k]] = r.Mode
-		id, ok := grant[triple{pageIDs[k], userIDs[k], sessionIDs[k]}]
-		if !ok || seen[id] {
+		g, ok := grant[triple{pageIDs[k], userIDs[k], sessionIDs[k]}]
+		if !ok || seen[g.ID] {
 			continue
 		}
-		seen[id] = true
-		if r.Mode == GrantNone {
-			drop = append(drop, id)
-		} else {
-			keep, keepModes = append(keep, id), append(keepModes, r.Mode)
+		seen[g.ID] = true
+		switch {
+		case r.Mode == GrantNone:
+			drop = append(drop, g.ID)
+		case r.Mode == GrantRead && g.Mode == GrantWrite:
+			// archived: the last saves still need the write grant
+		default:
+			keep, keepModes = append(keep, g.ID), append(keepModes, r.Mode)
 		}
 	}
 	if len(keep) > 0 {
