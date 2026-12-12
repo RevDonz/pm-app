@@ -564,6 +564,49 @@ describe("writes", () => {
     expect(h.push).not.toHaveBeenCalled();
   });
 
+  test("someone who opened another page while the open one was being deleted keeps it, and the focus", async () => {
+    let free!: () => void;
+    const gate = new Promise<void>((r) => (free = r));
+    answer = async (_, init) => {
+      if (init.method !== "DELETE") return json({ pages: [] });
+      await gate;
+      return new Response(null, { status: 204 });
+    };
+    h.segment = "a";
+    render();
+    load(three());
+    await choose("a", "Hapus");
+    await settle();
+    h.segment = "c";
+    render();
+    const search = host.querySelector<HTMLInputElement>("input[type=search]")!;
+    search.focus(); // stands in for the other page's title
+    free();
+    await settle();
+    expect(titles()).toEqual(["Halaman b", "Halaman c"]);
+    expect(h.push).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(search);
+  });
+
+  test("a late answer to Hapus does not take out a page someone restored meanwhile", async () => {
+    let free!: () => void;
+    const gate = new Promise<void>((r) => (free = r));
+    answer = async (_, init) => {
+      if (init.method !== "DELETE") return json({ pages: [] });
+      await gate;
+      return new Response(null, { status: 204 });
+    };
+    render();
+    load(three());
+    await choose("a", "Hapus");
+    await settle();
+    event("page.deleted", { id: "a", version: 2 }, calls[0].cmid, "u-me");
+    event("page.restored", page("a", { version: 3 }));
+    free();
+    await settle();
+    expect(titles()).toEqual(["Halaman a", "Halaman b", "Halaman c"]);
+  });
+
   test("a refused delete of the open page leaves the user on it", async () => {
     answer = (_, init) => (init.method === "DELETE" ? refused(403, "forbidden", "Hanya pembuat halaman atau admin yang bisa menghapusnya.") : json({ pages: [] }));
     h.segment = "a";

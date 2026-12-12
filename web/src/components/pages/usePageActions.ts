@@ -200,11 +200,13 @@ export function usePageActions({ sync, projectId, base, openId, onShow }: { sync
       }
       try {
         await moves.current; // a move still on its way must not reach the api after the delete
+        const version = sync.pageVersion(page.id);
         await deletePage(page.id, cmid);
-        sync.confirm(cmid, { removedPage: page.id });
-        if (latest.current.alive) {
-          if (isOpen()) latest.current.router.push(base);
-          if (waits) focusNext();
+        const leave = latest.current.alive && isOpen(); // not when they opened another page or left the tab meanwhile
+        sync.confirm(cmid, { removedPage: { id: page.id, version } });
+        if (leave) {
+          latest.current.router.push(base);
+          focusNext();
         }
         showSnackbar({
           text: `"${pageTitle(page)}" dipindah ke Sampah.`,

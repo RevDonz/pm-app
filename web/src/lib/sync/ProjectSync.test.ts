@@ -1153,7 +1153,7 @@ describe("protocol 4: pages", () => {
     try {
       const s = ready4([page("pg1", { version: 3 }), page("pg2", { parent_id: "pg1" }), page("pg3")]);
       s.applyOptimistic("m1", removePage("pg1"));
-      s.confirm("m1", { removedPage: "pg1" });
+      s.confirm("m1", { removedPage: { id: "pg1", version: s.pageVersion("pg1") } });
       vi.advanceTimersByTime(60_000); // no echo: the socket is down
       expect([...s.getState().pages.keys()]).toEqual(["pg3"]);
       expect(s.pendingCount).toBe(0);
@@ -1165,11 +1165,47 @@ describe("protocol 4: pages", () => {
       expect([...s.getState().pages.keys()]).toEqual(["pg3"]);
       s.confirm("m2", { page: page("pg1", { version: 5 }) });
       expect(s.getState().pages.get("pg1")?.version).toBe(5);
-      s.confirm("m3", { removedPage: "unknown" });
+      s.confirm("m3", { removedPage: { id: "unknown", version: 0 } });
       expect(s.getState().pages.size).toBe(2);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  test("confirm removedPage leaves no tombstone on sub-pages: one moved out just before the delete shows with its event", () => {
+    const s = ready4([page("pg1"), page("pg2", { parent_id: "pg1" })]);
+    s.applyOptimistic("m1", removePage("pg1"));
+    s.confirm("m1", { removedPage: { id: "pg1", version: s.pageVersion("pg1") } });
+    expect(s.getState().pages.size).toBe(0);
+    s.onEvent(pageEv(11, "page.updated", page("pg2", { version: 2 }), ["parent"])); // the move, before the delete's echo
+    s.onEvent(pageGone(12, "pg1", 2, { client_mutation_id: "m1" }));
+    expect([...s.getState().pages.keys()]).toEqual(["pg2"]);
+  });
+
+  test("a late removedPage does not take out a page that was restored meanwhile", () => {
+    const s = ready4([page("pg1", { version: 3 }), page("pg2", { parent_id: "pg1" })]);
+    s.applyOptimistic("m1", removePage("pg1"));
+    const version = s.pageVersion("pg1"); // the hidden page is still held
+    expect(version).toBe(3);
+    s.onEvent(pageGone(11, "pg1", 4, { client_mutation_id: "m1" }));
+    s.onEvent(pageEv(12, "page.restored", page("pg1", { version: 5 })));
+    s.onEvent(pageEv(13, "page.restored", page("pg2", { parent_id: "pg1", version: 3 })));
+    s.confirm("m1", { removedPage: { id: "pg1", version } });
+    expect([...s.getState().pages.keys()]).toEqual(["pg1", "pg2"]);
+    s.onEvent(pageEv(14, "page.updated", page("pg1", { title: "Baru", version: 6 }), ["title"]));
+    expect(s.getState().pages.get("pg1")?.title).toBe("Baru");
+  });
+
+  test("removedPage while a newer save of the page came in: it stays hidden until the echo", () => {
+    const s = ready4([page("pg1", { version: 3 })]);
+    s.applyOptimistic("m1", removePage("pg1"));
+    const version = s.pageVersion("pg1");
+    s.onEvent(pageEv(11, "page.updated", page("pg1", { version: 4 }), ["content"]));
+    s.confirm("m1", { removedPage: { id: "pg1", version } });
+    expect(s.getState().pages.size).toBe(0);
+    s.onEvent(pageGone(12, "pg1", 5, { client_mutation_id: "m1" }));
+    expect(s.getState().pages.size).toBe(0);
+    expect(s.pendingCount).toBe(0);
   });
 
   test("removePage hides a page with its sub-pages until the echoes land", () => {

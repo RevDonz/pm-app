@@ -110,9 +110,10 @@ function inIntakeList(it: Item): boolean {
  * The server's answer to a successful mutation, for confirm(). `removed`: an
  * action that took an item off this store's lists and answered {id, version}
  * (archive, intake decline); never a DTO, which would put it back on the board.
- * `removedPage`: a page deleted with its sub-pages (204, no version).
+ * `removedPage`: a page deleted with its sub-pages (a 204 without a version);
+ * `version` is pageVersion(id) just before the request.
  */
-export type ConfirmedDTO = { item: Item } | { comment: Comment } | { page: PageMeta } | { removed: { id: string; version: number } } | { removedPage: string };
+export type ConfirmedDTO = { item: Item } | { comment: Comment } | { page: PageMeta } | { removed: { id: string; version: number } } | { removedPage: { id: string; version: number } };
 
 /** A pure state transformer. Must not mutate entities it did not create. */
 export type Patch = (st: SyncState) => SyncState;
@@ -526,6 +527,11 @@ export class ProjectSync {
     this.publish();
   }
 
+  /** The version of the page as the server last sent it, whatever the pending patches show; 0 when not held. */
+  pageVersion(id: string): number {
+    return this.base.pages.get(id)?.version ?? 0;
+  }
+
   applyOptimistic(cmid: string, patch: Patch): void {
     this.pending.push({ cmid, patch, graceTimer: null });
     this.publish();
@@ -537,11 +543,14 @@ export class ProjectSync {
    * the patch stays until the echo replaces it, bounded by ECHO_GRACE_MS.
    */
   confirm(cmid: string, dto?: ConfirmedDTO): void {
+    // Newer than when the delete was sent: restored since (its echo dropped the patch), or saved just before the
+    // delete (the patch waits for the echo). Either way the events decide.
+    if (dto && "removedPage" in dto && this.pageVersion(dto.removedPage.id) > dto.removedPage.version) dto = undefined;
     if (dto) {
       if ("item" in dto) this.putByPlace(dto.item);
       else if ("removed" in dto) this.dropItem(dto.removed.id, dto.removed.version);
       else if ("page" in dto) this.putPage(dto.page);
-      else if ("removedPage" in dto) this.dropDeletedPage(dto.removedPage);
+      else if ("removedPage" in dto) this.dropDeletedPage(dto.removedPage.id);
       else this.putComment(dto.comment);
       if (!this.removePending(cmid)) this.publish();
       return;
@@ -656,13 +665,15 @@ export class ProjectSync {
   /**
    * Our own delete was answered. It made a version of its own, so the tombstone
    * sits one above what we held: an older answer stays out, a restore passes.
+   * Its sub-pages go without one, as for page.deleted: one that was moved out
+   * just before shows again with the event of that move.
    */
   private dropDeletedPage(id: string): void {
-    for (const [pid, p] of this.base.pages) {
-      if (pid !== id && p.parent_id !== id) continue;
-      this.base.pages.delete(pid);
-      this.deletedPages.set(pid, Math.max(p.version + 1, this.deletedPages.get(pid) ?? 0));
-    }
+    const held = this.base.pages.get(id);
+    if (!held) return; // its echo came first
+    this.base.pages.delete(id);
+    for (const [pid, p] of this.base.pages) if (p.parent_id === id) this.base.pages.delete(pid);
+    this.deletedPages.set(id, Math.max(held.version + 1, this.deletedPages.get(id) ?? 0));
   }
 
   private putPage(p: PageMeta): boolean {
