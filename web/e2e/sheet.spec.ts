@@ -433,3 +433,213 @@ test("768 px: a cell reached with the arrows is never left under the frozen colu
     expect(r.violations.map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.target) })), theme).toEqual([]);
   }
 });
+
+// --- editing cells (plan 3a T10)
+
+const editor = (p: Page) => p.locator("[data-sheet-editor]");
+
+test("edit a title in Tabel; the other browser shows it within 1 s", async ({ browser, a, project }) => {
+  await seed(a, project, [{ title: "Judul lama" }, { title: "Di bawahnya" }]);
+  const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: budi.state, viewport: { width: 1440, height: 900 } });
+  const b = await ctx.newPage();
+  try {
+    await open(a, project);
+    await b.goto(`/p/${project.key}`);
+    await live(b);
+    await expect(b.getByRole("link", { name: /Judul lama/ })).toBeVisible();
+
+    // The first click selects the cell, the second edits it.
+    await cell(a, "Judul lama", "title").click();
+    await expect(editor(a)).toHaveCount(0);
+    await cell(a, "Judul lama", "title").click();
+    const input = editor(a).getByRole("textbox", { name: "Judul" });
+    await expect(input).toBeFocused();
+    await input.fill("Judul baru dari Tabel");
+    await input.press("Enter");
+    await expect(b.getByRole("link", { name: /Judul baru dari Tabel/ })).toBeVisible({ timeout: 1000 });
+    await expect(cell(a, "Di bawahnya", "title")).toBeFocused();
+    await expect(a.locator("[data-sheet-live]")).toHaveText(/^Judul .* disimpan\.$/);
+
+    // Someone else changes the cell being edited: what was typed stays, and the note is not cut off by the row below.
+    await cell(a, "Di bawahnya", "title").press("F2");
+    await input.fill("Draf saya");
+    const snap = await snapshot(a.request, project.id);
+    const id = snap.items.find((i) => i.title === "Di bawahnya")!.id;
+    expect((await ctx.request.patch(`/api/items/${id}`, { headers: H, data: { title: "Versi Budi" } })).status()).toBe(200);
+    const note = editor(a).getByText(/^Budi .* baru saja mengubah isian ini\. Simpan untuk menimpanya/);
+    await expect(note).toBeVisible();
+    const box = (await note.boundingBox())!;
+    expect(await a.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest("[data-sheet-editor]"), [box.x + 20, box.y + box.height / 2])).toBe(true);
+    await expect(input).toHaveValue("Draf saya");
+    await a.keyboard.press("Escape");
+    await expect(cell(a, "Versi Budi", "title")).toBeFocused();
+  } finally {
+    await ctx.close();
+  }
+});
+
+test("status → Menunggu Konfirmasi from Tabel opens the confirmation dialog", async ({ a, project }) => {
+  await seed(a, project, [{ title: "Kirim invoice" }]);
+  const writes: string[] = [];
+  a.on("request", (r) => {
+    if (r.method() === "PATCH" || /\/move$/.test(r.url())) writes.push(`${r.method()} ${r.postData() ?? ""}`);
+  });
+  await open(a, project);
+  const status = cell(a, "Kirim invoice", "status");
+  await status.focus();
+  await a.keyboard.press("Enter");
+  await editor(a).getByRole("option", { name: "Menunggu Konfirmasi" }).click();
+  const dialog = a.getByRole("dialog", { name: "Kirim konfirmasi ke pemohon" });
+  await expect(dialog).toBeVisible();
+  expect(writes).toEqual([]);
+  await a.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(status).toHaveText("To Do");
+  await expect(status).toBeFocused();
+
+  // A status without a dialog goes through the same door: POST …/move, never a PATCH of status_id.
+  await a.keyboard.press("Enter");
+  await a.keyboard.press("i"); // In Progress: the list's own type-ahead, not the "I" shortcut
+  await a.keyboard.press("Enter");
+  await expect(status).toHaveText("In Progress");
+  await expect.poll(() => writes.length).toBe(1);
+  expect(writes[0]).toMatch(/^POST .*status_id/);
+});
+
+test("a due date edited in Tabel shows on the Papan card", async ({ a, project }) => {
+  await seed(a, project, [{ title: "Siapkan demo", patch: { start_date: "2026-12-20" } }]);
+  await open(a, project);
+  await cell(a, "Siapkan demo", "due").focus();
+  await a.keyboard.press("Enter");
+  const input = editor(a).getByLabel("Tenggat", { exact: true });
+  await input.fill("2026-12-19");
+  await input.press("Enter");
+  await expect(editor(a).getByRole("alert")).toHaveText("Tanggal mulai harus sebelum atau sama dengan tenggat.");
+  await input.fill("2026-12-22");
+  // Tab saves and opens the next cell.
+  await input.press("Tab");
+  await expect(editor(a).getByRole("textbox", { name: "Estimasi" })).toBeFocused();
+  await a.keyboard.type("5");
+  await a.keyboard.press("Enter");
+  await expect(cell(a, "Siapkan demo", "estimate")).toHaveText("5");
+  await a.getByRole("navigation", { name: "Tata letak" }).getByRole("link", { name: "Papan" }).click();
+  const card = a.locator("main [data-item-id]").filter({ hasText: "Siapkan demo" });
+  await expect(card.getByRole("img", { name: "Tenggat 22 Des 2026" })).toBeVisible();
+  await expect(card.getByRole("img", { name: "Estimasi 5 poin" })).toBeVisible();
+});
+
+test("390px: tapping Tenggat opens the sheet 'Ubah Tenggat · KEY'", async ({ browser, a, project }) => {
+  const [it] = await seed(a, project, [{ title: "Dari HP" }]);
+  const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: adminState, viewport: PHONE, isMobile: true, hasTouch: true });
+  const p = await ctx.newPage();
+  try {
+    await open(p, project);
+    const due = cell(p, "Dari HP", "due");
+    await due.tap();
+    const sheet = p.getByRole("dialog", { name: `Ubah Tenggat · ${it.key}` });
+    await expect(sheet).toBeVisible();
+    await sheet.getByLabel("Tenggat", { exact: true }).fill("2026-12-22");
+    await sheet.getByRole("button", { name: "Simpan" }).tap();
+    await expect(sheet).toHaveCount(0);
+    await expect(due).toHaveText("22 Des");
+    await expect(due).toBeFocused();
+
+    // A single choice saves at the tap; several are saved with Simpan.
+    await cell(p, "Dari HP", "priority").tap();
+    await p.getByRole("dialog", { name: `Ubah Prioritas · ${it.key}` }).getByRole("option", { name: "Tinggi" }).tap();
+    await expect(cell(p, "Dari HP", "priority")).toHaveText("Tinggi");
+    await cell(p, "Dari HP", "assignees").tap();
+    const people = p.getByRole("dialog", { name: `Ubah Penerima tugas · ${it.key}` });
+    await people.getByRole("option", { name: /Admin E2E/ }).tap();
+    const r = await new AxeBuilder({ page: p }).include("[role=dialog]").analyze();
+    expect(r.violations.map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.target) }))).toEqual([]);
+    await people.getByRole("button", { name: "Simpan" }).tap();
+    await expect(cell(p, "Dari HP", "assignees").getByRole("img", { name: "Admin E2E" })).toBeVisible();
+
+    // A status with a workflow dialog: the sheet makes room for it.
+    await cell(p, "Dari HP", "status").tap();
+    await p.getByRole("option", { name: "Menunggu Konfirmasi" }).tap();
+    await expect(p.getByRole("dialog", { name: "Kirim konfirmasi ke pemohon" })).toBeVisible();
+    await expect(p.getByRole("dialog")).toHaveCount(1);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test("archived project: cells are plain text", async ({ browser, a, project }) => {
+  await seed(a, project, [{ title: "Arsip", patch: { due_date: "2026-12-22" } }]);
+  expect((await a.request.post(`/api/projects/${project.id}/archive`, { headers: H })).status()).toBe(200);
+  await open(a, project);
+  await expect(a.getByRole("combobox", { name: "Tambah task" })).toHaveCount(0);
+  await expect(grid(a)).toHaveAttribute("aria-readonly", "true");
+  await cell(a, "Arsip", "title").dblclick();
+  await a.keyboard.press("Enter");
+  await a.keyboard.press("F2");
+  await expect(editor(a)).toHaveCount(0);
+  await expect(cell(a, "Arsip", "title")).toBeFocused();
+  const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: adminState, viewport: PHONE, isMobile: true, hasTouch: true });
+  const p = await ctx.newPage();
+  try {
+    await open(p, project);
+    await cell(p, "Arsip", "status").tap();
+    await expect(p.getByRole("dialog")).toHaveCount(0);
+    expect(await grid(p).locator('[role="gridcell"] button').count()).toBe(0);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test("an open editor stays on screen: the last row's list opens upwards, and a draft survives scrolling its row away", async ({ a, project }) => {
+  const snap = await snapshot(a.request, project.id);
+  const status = statusNamed(snap, "To Do").id;
+  for (let i = 0; i < 80; i += 10) await Promise.all(Array.from({ length: 10 }, (_, j) => createItem(a.request, project.id, `Baris ${i + j + 1}`, status)));
+  await a.setViewportSize({ width: 1280, height: 700 });
+  await open(a, project, "&sort=key");
+  const row = (n: number) => grid(a).locator(`[aria-rowindex="${n}"]`);
+  await row(2).locator('[data-sheet-cell="assignees"]').focus();
+  await a.keyboard.press("Control+End");
+  await a.keyboard.press("ArrowLeft");
+  await a.keyboard.press("ArrowLeft");
+  await a.keyboard.press("Enter");
+  await expect(editor(a).getByRole("combobox", { name: "Penerima tugas" })).toBeFocused();
+  const list = (await editor(a).boundingBox())!;
+  expect(list.y).toBeGreaterThanOrEqual(0);
+  expect(list.y + list.height).toBeLessThanOrEqual(700);
+  expect(list.y + list.height).toBeLessThanOrEqual((await row(81).boundingBox())!.y + 1);
+  await a.keyboard.press("Escape");
+  await expect(row(81).locator('[data-sheet-cell="assignees"]')).toBeFocused();
+
+  const title = (await row(81).locator('[data-sheet-cell="title"]').textContent())!;
+  await row(81).locator('[data-sheet-cell="title"]').focus();
+  await a.keyboard.press("Enter");
+  await a.keyboard.type(" diubah");
+  await a.locator("[data-sheet-scroller]").evaluate((el) => (el.scrollTop = 0));
+  await expect(row(2)).toBeInViewport();
+  const key = (await row(81).locator('[data-sheet-cell="key"]').textContent())!;
+  await expect(editor(a)).toContainText(`${key} · Judul`);
+  await expect(editor(a)).toBeInViewport({ ratio: 1 });
+  await a.keyboard.press("Enter");
+  await expect(row(81).locator('[data-sheet-cell="title"]')).toHaveText(`${title} diubah`);
+  await expect(row(81).locator('[data-sheet-cell="title"]')).toBeFocused();
+});
+
+test("axe: each kind of editor, light and dark", async ({ a, project }) => {
+  await seed(a, project, [{ title: "Satu", patch: { start_date: "2026-12-20" } }]);
+  await open(a, project);
+  for (const theme of ["light", "dark"] as const) {
+    await a.evaluate((t) => (document.documentElement.dataset.theme = t), theme);
+    for (const col of ["title", "status", "assignees", "due", "estimate"]) {
+      await cell(a, "Satu", col).focus();
+      await a.keyboard.press("Enter");
+      await expect(editor(a)).toBeVisible();
+      if (col === "estimate") {
+        await a.keyboard.type("500");
+        await a.keyboard.press("Enter");
+        await expect(editor(a).getByRole("alert")).toHaveText("Estimasi harus angka 0–100.");
+      }
+      const r = await new AxeBuilder({ page: a }).include("[data-sheet-editor]").analyze();
+      expect(r.violations.map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.target) })), `${theme} ${col}`).toEqual([]);
+      await a.keyboard.press("Escape");
+    }
+  }
+});

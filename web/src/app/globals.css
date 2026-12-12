@@ -68,9 +68,15 @@ body {
 }
 
 /* Tabel (components/sheet): cells touch, so the ring sits inside the focused one, after a click too (the arrows start there). */
-[data-sheet-cell]:focus {
+[data-sheet-cell]:focus,
+[data-editing] [data-sheet-cell][tabindex="0"] {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
+}
+
+/* An editor laid over its cell is outlined as a whole, its message included: no second ring inside. */
+[data-sheet-editor="cell"] input:focus {
+  outline: none;
 }
 
 /* A row's own outline would lie under its neighbours and its frozen cells: the flash is drawn on top of the row. */

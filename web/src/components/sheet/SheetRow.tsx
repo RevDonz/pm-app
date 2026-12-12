@@ -15,7 +15,7 @@ import { CATEGORY_TINT_CLASS, CATEGORY_TOKEN } from "@/lib/categoryColor";
 import type { CardMeta } from "@/lib/subtasks";
 import type { Cycle, Item, Label, Member, Module, Status } from "@/lib/types";
 import { formatDayMonth, formatDayMonthYear } from "@/lib/wib";
-import type { SheetColumnId } from "./columns";
+import { SHEET_COLUMN, type SheetColumnId } from "./columns";
 
 /** What the cells need to name the ids of a task; one stable object, so unchanged rows do not render again. */
 export interface SheetLookup {
@@ -150,15 +150,18 @@ export interface SheetRowProps {
   onOpen?: (item: Item) => void;
   /** The clock of the relative dates; constant while none of them is shown. */
   now: number;
+  /** How an editable cell is opened: from the keyboard or a click on the selected cell ("cell"), a tap on a button (phones), or not at all (an archived project). */
+  editing: "cell" | "button" | "none";
 }
 
 const focusable = "flex size-full min-w-0 items-center px-2 md:px-3";
 
 /**
- * One task. Each cell has one focusable element, marked data-sheet-cell: the cell itself, or in Kode the link
- * to the task. The row's class never changes with its content: flashRemote adds its own on the element.
+ * One task. Each cell has one focusable element, marked data-sheet-cell: the cell itself, in Kode the link
+ * to the task, on phones the button that opens the editor. It knows nothing of the open editor (CellEditor
+ * sits outside the grid), so typing renders no row. The row's class never changes with its content: flashRemote adds its own on the element.
  */
-export const SheetRow = memo(function SheetRow({ item, index, height, columns, activeCol, meta, lookup, href, onOpen, now }: SheetRowProps) {
+export const SheetRow = memo(function SheetRow({ item, index, height, columns, activeCol, meta, lookup, href, onOpen, now, editing }: SheetRowProps) {
   const temp = isTempItem(item);
   return (
     <div
@@ -173,20 +176,38 @@ export const SheetRow = memo(function SheetRow({ item, index, height, columns, a
       {columns.map((id) => {
         const tabIndex = activeCol === id ? 0 : -1;
         const box = cn("min-w-0 border-b border-border", frozenClass(id));
-        if (id !== "key")
+        if (id !== "key") {
+          const editable = SHEET_COLUMN[id].editable && editing !== "none" && !temp;
+          const inner = cn(focusable, "overflow-hidden whitespace-nowrap");
+          if (editable && editing === "button")
+            return (
+              <div key={id} role="gridcell" className={box}>
+                <button type="button" aria-haspopup="dialog" data-sheet-cell={id} tabIndex={tabIndex} className={cn(inner, "text-left")}>
+                  {cellContent(id, item, meta, lookup, now)}
+                </button>
+              </div>
+            );
           return (
-            <div key={id} role="gridcell" data-sheet-cell={id} tabIndex={tabIndex} className={cn(box, focusable, "overflow-hidden whitespace-nowrap")}>
+            <div
+              key={id}
+              role="gridcell"
+              aria-readonly={!editable || undefined}
+              data-sheet-cell={id}
+              tabIndex={tabIndex}
+              className={cn(box, inner, editable && "cursor-default hover:ring-1 hover:ring-inset hover:ring-border-strong/60")}
+            >
               {cellContent(id, item, meta, lookup, now)}
             </div>
           );
+        }
         // A long code wraps ("PRODUKSI-" / "1204") rather than losing its number.
         const code = cn(focusable, "text-xs font-semibold leading-4 [overflow-wrap:anywhere]");
         return temp ? (
-          <div key={id} role="gridcell" data-sheet-cell={id} tabIndex={tabIndex} className={cn(box, code, "text-muted")}>
+          <div key={id} role="gridcell" aria-readonly data-sheet-cell={id} tabIndex={tabIndex} className={cn(box, code, "text-muted")}>
             {item.key}
           </div>
         ) : (
-          <div key={id} role="gridcell" className={box}>
+          <div key={id} role="gridcell" aria-readonly className={box}>
             <Link
               href={href}
               scroll={false}

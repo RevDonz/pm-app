@@ -2,9 +2,11 @@
 
 import { useVirtualizer, type Range } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type MouseEvent } from "react";
+import { defaultInterceptor, useMoveItem } from "@/components/board/useMoveItem";
 import { EmptyProject } from "@/components/board/EmptyProject";
 import { QuickAdd, useNewTaskHotkey } from "@/components/board/QuickAdd";
+import { useItemPatcher } from "@/components/item/useItemPatch";
 import { sortListRows, type ListViewProps } from "@/components/list/ListView";
 import { cn } from "@/components/ui/cn";
 import { compareItems, sortedStatuses } from "@/lib/board";
@@ -15,10 +17,13 @@ import { useSameMap } from "@/lib/useSameMap";
 import { nextHeaderSort, SHEET_COLUMN, sheetTemplate, type SheetColumnId } from "./columns";
 import { gridMove, isGridKey, sheetRange } from "./gridNav";
 import { frozenClass, SheetRow, type SheetLookup } from "./SheetRow";
+import { CellEditor, type Bounds } from "./CellEditor";
+import { useCellEdit, type CommitThen, type EditedCell } from "./useCellEdit";
 import { useSheetColumns } from "./useSheetColumns";
 
 const OVERSCAN = 10;
 const HEADER = "header";
+const TAB_STOP = '[data-sheet-cell][tabindex="0"]';
 const NO_CYCLES: ReadonlyMap<string, Cycle> = new Map();
 const NO_MODULES: NonNullable<ListViewProps["modules"]> = new Map();
 
@@ -27,7 +32,7 @@ export const SHEET_VARS = "[--sheet-key:72px] [--sheet-title:200px] md:[--sheet-
 /** Row height: 40 px, 44 px on phones (touch). */
 export const sheetRowHeight = (narrow: boolean) => (narrow ? 44 : 40);
 
-/** ListView's props (`sync`, `resyncing` and `dropInterceptor` are for the cell editors, T10) plus what the extra columns name. */
+/** ListView's props plus what the extra columns name. */
 export interface SheetViewProps extends Omit<ListViewProps, "cycle" | "module"> {
   labels: Label[];
   cycles?: ReadonlyMap<string, Cycle>;
@@ -74,9 +79,12 @@ function settle(a: Active, rows: readonly Item[], indexOf: ReadonlyMap<string, n
  * Tabel (spec §5.2): the board's tasks as a spreadsheet-like ARIA grid. Rows are virtualised (fixed height,
  * at most 60 in the DOM), columns are the user's own choice (Kolom) and the header sorts through `sort=`.
  * The grid is one tab stop; arrows, Home/End and Ctrl+Home/End move inside it, header included.
+ * Enter, F2 or a click on the selected cell edits it (useCellEdit, CellEditor); on phones and touch a tap.
  */
 export function SheetView({
   project,
+  sync,
+  dropInterceptor = defaultInterceptor,
   userId,
   statuses,
   items,
@@ -158,22 +166,73 @@ export function SheetView({
   const focusInside = useRef(false);
   /** A key moved the tab stop: focus it once it is on the page. */
   const moveFocus = useRef(false);
+  /** An editor opened on the tab stop's cell: bring the cell into view, the focus is the editor's. */
+  const showCell = useRef(false);
   const lastIndex = useRef(stopIndex);
+
+  // --- editing
+  const focusStop = () => grid.current?.querySelector<HTMLElement>(TAB_STOP)?.focus({ preventScroll: true });
+  /** Once the click or the closing dialog is done with the focus: nowhere means back to the cell. */
+  const focusIfLost = () =>
+    void requestAnimationFrame(() =>
+      setTimeout(() => {
+        if (document.activeElement === document.body) focusStop();
+      }, 0),
+    );
+  const onEditorClose = (cell: EditedCell, then: CommitThen) => {
+    // A click elsewhere has the focus; on empty space nothing has, and it comes back to the cell.
+    if (then === "none") return focusIfLost();
+    const at = indexOf.get(cell.itemId);
+    if (then === "next" || then === "prev") {
+      const step = then === "next" ? 1 : -1;
+      for (let c = columns.indexOf(cell.col) + step; c >= 0 && c < columns.length; c += step)
+        if (SHEET_COLUMN[columns[c]].editable) return openCell(cell.itemId, columns[c]);
+    }
+    moveFocus.current = true;
+    const colAt = Math.max(0, columns.indexOf(cell.col));
+    if (then === "down" && at !== undefined) {
+      const below = Math.min(at + 1, rows.length - 1);
+      setActive({ row: rows[below].id, at: below, col: cell.col, colAt });
+    } else if (at !== undefined) setActive({ row: cell.itemId, at, col: cell.col, colAt });
+    // Its row is filtered away or gone: the tab stop already moved on to the neighbour.
+  };
+  const edit = useCellEdit({ sync, patch: useItemPatcher(sync), move: useMoveItem(project, sync, dropInterceptor), readOnly, onClose: onEditorClose, onMoved: focusIfLost });
+  const editing = edit.editing !== null;
+  function openCell(itemId: string, col: SheetColumnId) {
+    if (!edit.open(itemId, col)) {
+      // The open editor has something to fix first: back to it.
+      if (edit.editing) document.querySelector<HTMLElement>("[data-sheet-editor] input")?.focus();
+      return;
+    }
+    showCell.current = true;
+    setActive({ row: itemId, at: indexOf.get(itemId) ?? stop.at, col, colAt: columns.indexOf(col) });
+  }
+  const anchor = () => (edit.editing ? (grid.current?.querySelector<HTMLElement>(`[data-sheet-row="${edit.editing.itemId}"] [data-sheet-cell="${edit.editing.col}"]`) ?? null) : null);
+  const bounds = (): Bounds | null => {
+    const box = scroller.current;
+    const col = edit.editing?.col;
+    if (!box || !col) return null;
+    const r = box.getBoundingClientRect();
+    const frozen = grid.current?.querySelectorAll('[role="columnheader"]')[col === "title" ? 0 : 1]?.getBoundingClientRect().right ?? r.left;
+    return { left: frozen, top: r.top + 1 + top, right: r.left + 1 + box.clientWidth, bottom: r.top + 1 + box.clientHeight };
+  };
+
   useLayoutEffect(() => {
     const before = lastIndex.current;
     lastIndex.current = stopIndex;
     const move = moveFocus.current;
-    moveFocus.current = false;
-    if (!move && !focusInside.current) return;
-    const el = grid.current?.querySelector<HTMLElement>('[data-sheet-cell][tabindex="0"]');
+    const show = showCell.current;
+    moveFocus.current = showCell.current = false;
+    if (!move && !focusInside.current && !editing) return;
+    const el = grid.current?.querySelector<HTMLElement>(TAB_STOP);
     const box = scroller.current;
     if (!el || !box) return;
     // Its row or column went away (the browser leaves the focus on <body>): the neighbour settle() chose.
-    const lost = document.activeElement === null || document.activeElement === document.body;
+    const lost = !editing && (document.activeElement === null || document.activeElement === document.body);
     if (move || lost) el.focus({ preventScroll: true });
     // A change by someone else or a new sort took the focused row elsewhere: follow it, unless it was out of sight already.
     const wasVisible = before < 0 || (before * rowHeight >= box.scrollTop - rowHeight && before * rowHeight < box.scrollTop + box.clientHeight - top);
-    if (move || ((lost || before !== stopIndex) && wasVisible)) reveal(el);
+    if (move || show || ((lost || before !== stopIndex) && wasVisible)) reveal(el);
   });
 
   function onFocus(e: FocusEvent<HTMLDivElement>) {
@@ -189,10 +248,24 @@ export function SheetView({
     if (!e.currentTarget.contains(e.relatedTarget) && document.hasFocus()) focusInside.current = false;
   }
 
+  /** The cell was already selected when the pointer went down on it: this click edits it. */
+  const again = useRef(false);
+  function onClick(e: MouseEvent<HTMLDivElement>) {
+    const cell = (e.target as HTMLElement).closest<HTMLElement>("[data-sheet-cell]");
+    const row = cell?.closest<HTMLElement>("[data-sheet-row]")?.dataset.sheetRow;
+    if (!cell || !row || row === HEADER) return;
+    if (narrow || again.current || window.matchMedia("(hover: none)").matches) openCell(row, cell.dataset.sheetCell as SheetColumnId);
+  }
+
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     const cell = e.target as HTMLElement;
     // Only keys on a cell itself: what is typed in a control inside one is that control's.
     if (cell.dataset.sheetCell === undefined || e.altKey || e.metaKey || e.shiftKey || e.nativeEvent.isComposing) return;
+    if ((e.key === "Enter" || e.key === "F2") && stop.row !== null && stop.row !== HEADER && SHEET_COLUMN[stop.col].editable) {
+      e.preventDefault();
+      if (!e.repeat) openCell(stop.row, stop.col);
+      return;
+    }
     if (e.key === " " && !(cell instanceof HTMLButtonElement)) {
       e.preventDefault(); // Space would scroll the table away from the cell
       if (cell instanceof HTMLAnchorElement && !e.repeat) cell.click();
@@ -264,6 +337,13 @@ export function SheetView({
               aria-colcount={columns.length}
               // Letters typed on a cell are not shortcuts (spec §5.2).
               data-shortcut-block=""
+              aria-readonly={readOnly || undefined}
+              // The edited cell keeps its ring while the editor has the focus (globals.css).
+              data-editing={editing || undefined}
+              onPointerDown={(e) => {
+                again.current = (e.target as HTMLElement).closest("[data-sheet-cell]") === document.activeElement;
+              }}
+              onClick={onClick}
               onFocus={onFocus}
               onBlur={onBlur}
               onKeyDown={onKeyDown}
@@ -322,6 +402,7 @@ export function SheetView({
                         href={hrefFor(it)}
                         onOpen={onOpen}
                         now={clock}
+                        editing={readOnly ? "none" : narrow ? "button" : "cell"}
                       />
                     );
                   })}
@@ -343,6 +424,10 @@ export function SheetView({
           className="pointer-events-none absolute bottom-[calc(1px+var(--sheet-bar-y,0px))] right-[calc(1px+var(--sheet-bar-x,0px))] top-px hidden w-6 rounded-r-card bg-linear-to-l from-overlay/40 to-transparent peer-data-[more-x]:block md:max-lg:peer-has-[[data-sheet-cell]:focus]:hidden"
         />
       </div>
+      <CellEditor edit={edit} lookup={lookup} phone={narrow} anchor={anchor} bounds={bounds} returnFocus={focusStop} />
+      <p role="status" data-sheet-live="" className="sr-only">
+        {edit.announcement}
+      </p>
     </div>
   );
 }
