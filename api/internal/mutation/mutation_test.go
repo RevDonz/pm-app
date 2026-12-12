@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -329,4 +331,62 @@ func TestRequireWriteLogsDBError(t *testing.T) {
 	require.NotNil(t, e)
 	assert.Equal(t, http.StatusInternalServerError, e.Status)
 	assert.Contains(t, buf.String(), "require write")
+}
+
+// A write waiting for a project another transaction holds (an import) is
+// 503 project_busy with Retry-After, whether the wait was RequireWrite's or
+// a plain statement's; nothing is written and fn's mapper never sees it.
+func TestRunLockTimeoutIsProjectBusy(t *testing.T) {
+	assert.Equal(t, 15*time.Second, mutation.LockTimeoutForTest())
+	defer mutation.SetLockTimeoutForTest(200 * time.Millisecond)()
+	pool := testutil.NewTestDB(t)
+	owner := seedUser(t, pool, "owner")
+	pid := seedProject(t, pool, owner, "AAA", false)
+	ctx := context.Background()
+	holder, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = holder.Rollback(ctx) }()
+	_, err = dbq.New(holder).LockProject(ctx, pid)
+	require.NoError(t, err)
+
+	user := auth.User{ID: owner, Role: "member"}
+	mapped := false
+	m := mutation.NewRunner(pool, nil, "t").WithErrorMapper(func(error) (int, any, bool) { mapped = true; return 0, nil, false })
+	for name, fn := range map[string]func(context.Context, pgx.Tx) error{
+		"RequireWrite": func(ctx context.Context, tx pgx.Tx) error {
+			if e := mutation.RequireWrite(ctx, tx, user, pid); e != nil {
+				return e
+			}
+			return nil
+		},
+		"statement": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `UPDATE projects SET name = 'x' WHERE id = $1`, pid)
+			return fmt.Errorf("rename: %w", err)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			assert.False(t, m.Run(rec, req(0), fn))
+			assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+			assert.JSONEq(t, `{"error":{"code":"project_busy","message":"Proyek sedang sibuk. Coba lagi sebentar."}}`, rec.Body.String())
+			assert.Equal(t, "5", rec.Header().Get("Retry-After"))
+			assert.False(t, mapped)
+		})
+	}
+
+	// The limit is the transaction's only: the pooled connection keeps the
+	// server's setting, so jobs and imports wait as before.
+	require.NoError(t, holder.Rollback(ctx))
+	rec := httptest.NewRecorder()
+	assert.True(t, m.Run(rec, req(0), func(ctx context.Context, tx pgx.Tx) error {
+		var v string
+		require.NoError(t, tx.QueryRow(ctx, `SHOW lock_timeout`).Scan(&v))
+		assert.Equal(t, "200ms", v)
+		return nil
+	}))
+	for range 4 {
+		var v string
+		require.NoError(t, pool.QueryRow(ctx, `SHOW lock_timeout`).Scan(&v))
+		assert.Equal(t, "0", v)
+	}
 }

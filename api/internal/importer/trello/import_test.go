@@ -149,9 +149,11 @@ func (e *env) post(p payload, c *http.Cookie) *httptest.ResponseRecorder {
 }
 
 type result struct {
-	ImportedItems    int `json:"imported_items"`
-	ImportedComments int `json:"imported_comments"`
-	Skipped          int `json:"skipped"`
+	ImportedItems     int `json:"imported_items"`
+	ImportedComments  int `json:"imported_comments"`
+	Skipped           int `json:"skipped"`
+	Duplicates        int `json:"duplicates"`
+	DuplicatesDeleted int `json:"duplicates_deleted"`
 }
 
 func (e *env) mustImport(p payload) result {
@@ -263,6 +265,74 @@ func TestImportMapsListsLabelsMembersComments(t *testing.T) {
 	// Activity "imported", no created events or notifications.
 	assert.Equal(t, 5, e.count(`SELECT count(*) FROM activities WHERE project_id=$1 AND kind='imported'`, e.pid))
 	assert.Equal(t, 0, e.count(`SELECT count(*) FROM notifications`))
+}
+
+func TestTrelloReimportSkipsDuplicates(t *testing.T) {
+	e := newEnv(t)
+	ani := e.user("ani@x.test", "Ani", "member")
+	p := e.std(t, ani)
+	first := e.mustImport(p)
+	assert.Equal(t, result{ImportedItems: 5, ImportedComments: 3, Skipped: 1}, first)
+	// Every imported task carries ('trello', card id) (G65).
+	assert.Equal(t, 5, e.count(`SELECT count(*) FROM work_items WHERE project_id=$1 AND import_source='trello' AND import_ref IS NOT NULL`, e.pid))
+	var ref string
+	require.NoError(t, e.pool.QueryRow(context.Background(),
+		`SELECT import_ref FROM work_items WHERE id=$1`, e.itemID("Deploy")).Scan(&ref))
+	assert.Equal(t, "c3", ref)
+
+	second := e.mustImport(p)
+	assert.Equal(t, result{ImportedItems: 0, ImportedComments: 0, Skipped: 1, Duplicates: 5}, second)
+	assert.Equal(t, 5, e.count(`SELECT count(*) FROM work_items WHERE project_id=$1`, e.pid))
+
+	// A deleted task is still a duplicate, counted apart, and never recreated.
+	deploy := e.itemID("Deploy")
+	rec := e.do("DELETE", "/api/items/"+deploy.String(), nil, e.adm)
+	require.Less(t, rec.Code, 300, rec.Body.String())
+	require.Equal(t, 1, e.count(`SELECT count(*) FROM work_items WHERE id=$1 AND deleted_at IS NOT NULL`, deploy))
+	third := e.mustImport(p)
+	assert.Equal(t, result{ImportedItems: 0, ImportedComments: 0, Skipped: 1, Duplicates: 5, DuplicatesDeleted: 1}, third)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_items WHERE project_id=$1 AND title='Deploy'`, e.pid), "the deleted task is not recreated")
+
+	// A card that was skipped before is imported once its list is mapped.
+	p.IncludeArchived = true
+	fourth := e.mustImport(p)
+	assert.Equal(t, result{ImportedItems: 1, Duplicates: 5, DuplicatesDeleted: 1}, fourth)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_items WHERE project_id=$1 AND import_ref='c6'`, e.pid))
+}
+
+func TestTrelloRepeatedCardIdInOneFileImportsOnce(t *testing.T) {
+	e := newEnv(t)
+	ani := e.user("ani@x.test", "Ani", "member")
+	p := e.std(t, ani)
+	var b map[string]any
+	require.NoError(t, json.Unmarshal(p.Board, &b))
+	cards := b["cards"].([]any)
+	b["cards"] = append(cards, cards[0])
+	raw, err := json.Marshal(b)
+	require.NoError(t, err)
+	p.Board = raw
+	r := e.mustImport(p)
+	assert.Equal(t, 5, r.ImportedItems)
+	assert.Equal(t, 1, r.Duplicates)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_items WHERE project_id=$1 AND import_ref='c1'`, e.pid))
+}
+
+func TestTrelloInvalidCardId422(t *testing.T) {
+	for name, id := range map[string]string{"nul": "c\x00x", "3 KB": strings.Repeat("c", 3<<10)} {
+		e := newEnv(t)
+		ani := e.user("ani@x.test", "Ani", "member")
+		p := e.std(t, ani)
+		var b map[string]any
+		require.NoError(t, json.Unmarshal(p.Board, &b))
+		b["cards"].([]any)[4].(map[string]any)["id"] = id
+		raw, err := json.Marshal(b)
+		require.NoError(t, err)
+		p.Board = raw
+		rec := e.post(p, e.adm)
+		require.Equal(t, 422, rec.Code, "%s: %s", name, rec.Body.String())
+		assert.Equal(t, "not_trello", errCode(t, rec))
+		assert.Equal(t, 0, e.count(`SELECT count(*) FROM work_items WHERE project_id=$1`, e.pid), name)
+	}
 }
 
 func TestImportSkipsArchivedUnlessRequested(t *testing.T) {

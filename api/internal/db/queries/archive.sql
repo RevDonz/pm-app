@@ -10,6 +10,31 @@ UPDATE work_items SET archived_at = now(), version = version + 1, updated_at = n
 WHERE id = $1 AND deleted_at IS NULL AND archived_at IS NULL
 RETURNING version, archived_at;
 
+-- name: SetItemsArchivedAt :execrows
+-- Imported tasks that were archived at their source (archive.ArchiveImported):
+-- archived_at is the original time (the arrays run in parallel). The guards
+-- keep the archive invariant (live, not archived, a board item or accepted
+-- request, closed category: Reconcile restores an archived open item); an
+-- item failing one is not updated, so fewer rows than ids come back.
+-- archived_at is clamped to [created_at, now()]. The
+-- status check sits in the CTE: only MoveItemStatus may name status_id in
+-- an UPDATE of work_items (TestOnlyMoveItemStatusWritesStatusID).
+WITH target AS (
+    SELECT w.id, a.at
+    FROM (SELECT unnest(sqlc.arg(ids)::uuid[]) AS id, unnest(sqlc.arg(ats)::timestamptz[]) AS at) a
+    JOIN work_items w ON w.id = a.id
+    JOIN statuses s ON s.id = w.status_id
+    WHERE w.deleted_at IS NULL AND w.archived_at IS NULL
+      AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
+      AND s.category = ANY(sqlc.arg(categories)::text[])
+    ORDER BY w.id
+    FOR UPDATE OF w
+)
+UPDATE work_items w
+SET archived_at = LEAST(GREATEST(t.at, w.created_at), now()), version = w.version + 1, updated_at = now()
+FROM target t
+WHERE w.id = t.id;
+
 -- name: SetItemUnarchived :one
 -- unarchived_at restarts the auto-archive clock (Ruling B2). updated_at is
 -- returned so a bulk caller (Reconcile) can build the after DTO without a

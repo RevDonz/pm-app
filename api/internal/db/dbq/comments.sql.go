@@ -99,33 +99,41 @@ func (q *Queries) InsertComment(ctx context.Context, arg InsertCommentParams) (I
 	return i, err
 }
 
-const insertImportedComment = `-- name: InsertImportedComment :exec
+const insertImportedComments = `-- name: InsertImportedComments :exec
 INSERT INTO comments (id, item_id, kind, author_user_id, author_label, body, body_text, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+SELECT c.id, c.item_id, c.kind, NULLIF(c.author_user_id, '00000000-0000-0000-0000-000000000000'::uuid),
+       NULLIF(c.author_label, ''), c.body, c.body_text, LEAST(c.created_at, now())
+FROM (SELECT unnest($1::uuid[]) AS id, unnest($2::uuid[]) AS item_id,
+             unnest($3::text[]) AS kind, unnest($4::uuid[]) AS author_user_id,
+             unnest($5::text[]) AS author_label, unnest($6::jsonb[]) AS body,
+             unnest($7::text[]) AS body_text,
+             unnest($8::timestamptz[]) AS created_at) c
 `
 
-type InsertImportedCommentParams struct {
-	ID           uuid.UUID          `json:"id"`
-	ItemID       uuid.UUID          `json:"item_id"`
-	Kind         string             `json:"kind"`
-	AuthorUserID *uuid.UUID         `json:"author_user_id"`
-	AuthorLabel  *string            `json:"author_label"`
-	Body         []byte             `json:"body"`
-	BodyText     string             `json:"body_text"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+type InsertImportedCommentsParams struct {
+	Ids           []uuid.UUID          `json:"ids"`
+	ItemIds       []uuid.UUID          `json:"item_ids"`
+	Kinds         []string             `json:"kinds"`
+	AuthorUserIds []uuid.UUID          `json:"author_user_ids"`
+	AuthorLabels  []string             `json:"author_labels"`
+	Bodies        [][]byte             `json:"bodies"`
+	BodyTexts     []string             `json:"body_texts"`
+	CreatedAts    []pgtype.Timestamptz `json:"created_ats"`
 }
 
-// Used by the Trello importer: created_at is the original comment time.
-func (q *Queries) InsertImportedComment(ctx context.Context, arg InsertImportedCommentParams) error {
-	_, err := q.db.Exec(ctx, insertImportedComment,
-		arg.ID,
-		arg.ItemID,
-		arg.Kind,
-		arg.AuthorUserID,
-		arg.AuthorLabel,
-		arg.Body,
-		arg.BodyText,
-		arg.CreatedAt,
+// Comments of an import (Trello, Jira, Linear), one statement for many.
+// created_at is the original time, never after the import (now()). The
+// arrays run in parallel; the nil uuid and an empty label stand for NULL.
+func (q *Queries) InsertImportedComments(ctx context.Context, arg InsertImportedCommentsParams) error {
+	_, err := q.db.Exec(ctx, insertImportedComments,
+		arg.Ids,
+		arg.ItemIds,
+		arg.Kinds,
+		arg.AuthorUserIds,
+		arg.AuthorLabels,
+		arg.Bodies,
+		arg.BodyTexts,
+		arg.CreatedAts,
 	)
 	return err
 }

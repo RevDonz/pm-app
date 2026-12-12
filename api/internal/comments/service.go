@@ -417,34 +417,84 @@ type ImportedInput struct {
 	CreatedAt    time.Time
 }
 
-// InsertImported stores a comment with its original timestamp. It emits no
+// InsertImported stores a comment with its original timestamp (a time after
+// the import counts as the import's). It emits no
 // event and sends no notification: importers end with one project.resync. The
 // caller's tx must have started with projects.RequireWrite. It reports false
 // when the text is empty and nothing was stored.
 func InsertImported(ctx context.Context, tx pgx.Tx, in ImportedInput) (bool, error) {
+	n, err := InsertImportedBatch(ctx, tx, []ImportedInput{in})
+	return n == 1, err
+}
+
+// Bounds of one InsertImportedBatch statement: rows, and bytes of bodies
+// (a body is at most richtext.MaxDocBytes, and one over the bound ends the
+// statement), so an import's memory stays small.
+const (
+	importedBatchRows  = 1000
+	importedBatchBytes = 4 << 20
+)
+
+// InsertImportedBatch is InsertImported for many comments (the CSV import,
+// up to 20,000), in a few statements. It returns how many were stored;
+// comments with empty text are skipped.
+func InsertImportedBatch(ctx context.Context, tx pgx.Tx, ins []ImportedInput) (int, error) {
+	q := dbq.New(tx)
+	stored, size := 0, 0
+	var p dbq.InsertImportedCommentsParams
+	flush := func() error {
+		if len(p.Ids) == 0 {
+			return nil
+		}
+		if err := q.InsertImportedComments(ctx, p); err != nil {
+			return fmt.Errorf("comments: insert imported: %w", err)
+		}
+		stored += len(p.Ids)
+		p, size = dbq.InsertImportedCommentsParams{}, 0
+		return nil
+	}
+	for _, in := range ins {
+		n, err := addImported(&p, in)
+		if err != nil {
+			return 0, err
+		}
+		if size += n; size >= importedBatchBytes || len(p.Ids) >= importedBatchRows {
+			if err := flush(); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if err := flush(); err != nil {
+		return 0, err
+	}
+	return stored, nil
+}
+
+// addImported appends the row of an imported comment to p and returns the
+// size of its body; nothing is added when the text is empty.
+func addImported(p *dbq.InsertImportedCommentsParams, in ImportedInput) (int, error) {
 	body := richtext.DocFromText(in.Text)
 	if body == nil {
-		return false, nil
+		return 0, nil
 	}
 	if err := richtext.ValidateDoc(body); err != nil {
-		return false, fmt.Errorf("comments: imported body: %w", err)
+		return 0, fmt.Errorf("comments: imported body: %w", err)
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
-		return false, err
+		return 0, err
 	}
-	kind := "system"
-	var label *string
+	kind, author, label := "system", uuid.Nil, in.AuthorLabel
 	if in.AuthorUserID != nil {
-		kind = "member"
-	} else {
-		label = &in.AuthorLabel
+		kind, author, label = "member", *in.AuthorUserID, ""
 	}
-	if err := dbq.New(tx).InsertImportedComment(ctx, dbq.InsertImportedCommentParams{
-		ID: id, ItemID: in.ItemID, Kind: kind, AuthorUserID: in.AuthorUserID, AuthorLabel: label,
-		Body: body, BodyText: strings.TrimSpace(richtext.PlainText(body)), CreatedAt: pgtype.Timestamptz{Time: in.CreatedAt, Valid: true},
-	}); err != nil {
-		return false, fmt.Errorf("comments: insert imported: %w", err)
-	}
-	return true, nil
+	p.Ids = append(p.Ids, id)
+	p.ItemIds = append(p.ItemIds, in.ItemID)
+	p.Kinds = append(p.Kinds, kind)
+	p.AuthorUserIds = append(p.AuthorUserIds, author)
+	p.AuthorLabels = append(p.AuthorLabels, label)
+	p.Bodies = append(p.Bodies, body)
+	p.BodyTexts = append(p.BodyTexts, strings.TrimSpace(richtext.PlainText(body)))
+	p.CreatedAts = append(p.CreatedAts, pgtype.Timestamptz{Time: in.CreatedAt, Valid: true})
+	return len(body), nil
 }

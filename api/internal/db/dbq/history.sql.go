@@ -9,30 +9,79 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const insertImportedStatusHistory = `-- name: InsertImportedStatusHistory :execrows
+INSERT INTO item_status_history
+    (id, project_id, item_id, from_status_id, to_status_id, to_status_name, to_category, actor_user_id, source, at)
+SELECT h.id, $1::uuid, h.item_id, NULLIF(h.from_status_id, '00000000-0000-0000-0000-000000000000'::uuid),
+       s.id, s.name, s.category, $2::uuid, $3::text, COALESCE(h.at, now())
+FROM (SELECT unnest($4::uuid[]) AS id, unnest($5::uuid[]) AS item_id,
+             unnest($6::uuid[]) AS from_status_id,
+             unnest($7::uuid[]) AS to_status_id,
+             unnest($8::timestamptz[]) AS at) h
+JOIN statuses s ON s.id = h.to_status_id
+`
+
+type InsertImportedStatusHistoryParams struct {
+	ProjectID     uuid.UUID            `json:"project_id"`
+	ActorUserID   uuid.UUID            `json:"actor_user_id"`
+	Source        string               `json:"source"`
+	Ids           []uuid.UUID          `json:"ids"`
+	ItemIds       []uuid.UUID          `json:"item_ids"`
+	FromStatusIds []uuid.UUID          `json:"from_status_ids"`
+	ToStatusIds   []uuid.UUID          `json:"to_status_ids"`
+	Ats           []pgtype.Timestamptz `json:"ats"`
+}
+
+// InsertStatusHistory for many items of an import in one statement
+// (items.ImportBatch): the same columns and the same copy of the target
+// status's name and category; fewer rows than ids when a to_status_id does
+// not exist. The arrays run in parallel; a nil uuid in from_status_ids is
+// NULL, a NULL in ats is now().
+func (q *Queries) InsertImportedStatusHistory(ctx context.Context, arg InsertImportedStatusHistoryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertImportedStatusHistory,
+		arg.ProjectID,
+		arg.ActorUserID,
+		arg.Source,
+		arg.Ids,
+		arg.ItemIds,
+		arg.FromStatusIds,
+		arg.ToStatusIds,
+		arg.Ats,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
 
 const insertStatusHistory = `-- name: InsertStatusHistory :execrows
 INSERT INTO item_status_history
     (id, project_id, item_id, from_status_id, to_status_id, to_status_name, to_category, actor_user_id, source, at)
 SELECT $1::uuid, $2::uuid, $3::uuid, $4::uuid,
-       s.id, s.name, s.category, $5::uuid, $6::text, now()
+       s.id, s.name, s.category, $5::uuid, $6::text,
+       COALESCE($7::timestamptz, now())
 FROM statuses s
-WHERE s.id = $7::uuid
+WHERE s.id = $8::uuid
 `
 
 type InsertStatusHistoryParams struct {
-	ID           uuid.UUID  `json:"id"`
-	ProjectID    uuid.UUID  `json:"project_id"`
-	ItemID       uuid.UUID  `json:"item_id"`
-	FromStatusID *uuid.UUID `json:"from_status_id"`
-	ActorUserID  *uuid.UUID `json:"actor_user_id"`
-	Source       string     `json:"source"`
-	ToStatusID   uuid.UUID  `json:"to_status_id"`
+	ID           uuid.UUID          `json:"id"`
+	ProjectID    uuid.UUID          `json:"project_id"`
+	ItemID       uuid.UUID          `json:"item_id"`
+	FromStatusID *uuid.UUID         `json:"from_status_id"`
+	ActorUserID  *uuid.UUID         `json:"actor_user_id"`
+	Source       string             `json:"source"`
+	At           pgtype.Timestamptz `json:"at"`
+	ToStatusID   uuid.UUID          `json:"to_status_id"`
 }
 
 // One item_status_history row; name and category are copied from the target
 // status so the row stays readable after that status is gone. Returns 0 rows
 // when to_status_id does not exist (RecordStatus treats that as an error).
+// at is now() unless given: only an import writes an original time (G46).
 func (q *Queries) InsertStatusHistory(ctx context.Context, arg InsertStatusHistoryParams) (int64, error) {
 	result, err := q.db.Exec(ctx, insertStatusHistory,
 		arg.ID,
@@ -41,6 +90,7 @@ func (q *Queries) InsertStatusHistory(ctx context.Context, arg InsertStatusHisto
 		arg.FromStatusID,
 		arg.ActorUserID,
 		arg.Source,
+		arg.At,
 		arg.ToStatusID,
 	)
 	if err != nil {

@@ -702,3 +702,43 @@ func (q *Queries) SetItemUnarchived(ctx context.Context, id uuid.UUID) (SetItemU
 	err := row.Scan(&i.Version, &i.UpdatedAt)
 	return i, err
 }
+
+const setItemsArchivedAt = `-- name: SetItemsArchivedAt :execrows
+WITH target AS (
+    SELECT w.id, a.at
+    FROM (SELECT unnest($1::uuid[]) AS id, unnest($2::timestamptz[]) AS at) a
+    JOIN work_items w ON w.id = a.id
+    JOIN statuses s ON s.id = w.status_id
+    WHERE w.deleted_at IS NULL AND w.archived_at IS NULL
+      AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
+      AND s.category = ANY($3::text[])
+    ORDER BY w.id
+    FOR UPDATE OF w
+)
+UPDATE work_items w
+SET archived_at = LEAST(GREATEST(t.at, w.created_at), now()), version = w.version + 1, updated_at = now()
+FROM target t
+WHERE w.id = t.id
+`
+
+type SetItemsArchivedAtParams struct {
+	Ids        []uuid.UUID          `json:"ids"`
+	Ats        []pgtype.Timestamptz `json:"ats"`
+	Categories []string             `json:"categories"`
+}
+
+// Imported tasks that were archived at their source (archive.ArchiveImported):
+// archived_at is the original time (the arrays run in parallel). The guards
+// keep the archive invariant (live, not archived, a board item or accepted
+// request, closed category: Reconcile restores an archived open item); an
+// item failing one is not updated, so fewer rows than ids come back.
+// archived_at is clamped to [created_at, now()]. The
+// status check sits in the CTE: only MoveItemStatus may name status_id in
+// an UPDATE of work_items (TestOnlyMoveItemStatusWritesStatusID).
+func (q *Queries) SetItemsArchivedAt(ctx context.Context, arg SetItemsArchivedAtParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setItemsArchivedAt, arg.Ids, arg.Ats, arg.Categories)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}

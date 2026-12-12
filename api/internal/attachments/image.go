@@ -13,7 +13,9 @@ import (
 	_ "image/png"
 	"io"
 	"log/slog"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
@@ -250,6 +252,20 @@ func pngInterlaced(r io.Reader) bool {
 		return true // unknown: the conservative answer
 	}
 	return hdr[28] != 0
+}
+
+// ReserveMemory takes n bytes of the decode budget (DecodeBudget, shared
+// with image previews) for another memory-heavy job, the CSV import (spec
+// §5.10.1), waiting at most wait. ok is false when there was no room in
+// time; otherwise release returns the bytes and must be called once.
+func ReserveMemory(ctx context.Context, n int64, wait time.Duration) (release func(), ok bool) {
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	if n > DecodeBudget || decodeSem.Acquire(ctx, n) != nil {
+		return func() {}, false
+	}
+	var once sync.Once
+	return func() { once.Do(func() { decodeSem.Release(n) }) }, true
 }
 
 // acquireDecode takes n bytes of the decode budget, waiting at most

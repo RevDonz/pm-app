@@ -392,6 +392,8 @@ type WorkItem struct {
 	CycleID            *uuid.UUID         `json:"cycle_id"`
 	SearchVec          interface{}        `json:"search_vec"`
 	IntakeDeclinedAt   pgtype.Timestamptz `json:"intake_declined_at"`
+	ImportSource       *string            `json:"import_source"`
+	ImportRef          *string            `json:"import_ref"`
 }
 
 type WorkItemAssignee struct {

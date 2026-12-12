@@ -1,0 +1,15 @@
+Summary,Issue key,Issue id,Issue Type,Status,Status Category,Resolution,Priority,Assignee,Assignee Id,Reporter,Reporter Id,Creator,Creator Id,Created,Updated,Resolved,Due Date,Labels,Labels,Labels,Component/s,Component/s,Description,Environment,Custom field (Start date),Custom field (Story Points),Sprint,Parent,Parent summary,Outward issue link (Blocks),Inward issue link (Blocks),Outward issue link (Relates),Comment,Comment,Comment,Watchers,Attachment
+Pembayaran,ABC-1,10001,Epic,To Do,To Do,,Medium,,,Rina Contoh,fake-acc-rina,,,01/Jan/26 9:00 AM,,,,,,,,,,,,,,,,,,,,,,,
+Checkout baru,ABC-2,10002,Story,In Progress,In Progress,,High,Rina Contoh,fake-acc-rina,Budi Contoh,fake-acc-budi,,,02/Jan/26 3:04 PM,,,20/Jan/26,frontend,ux,Frontend,Web,API,Alur checkout satu halaman.,,05/Jan/26,3.5,Sprint 1,10001,Pembayaran,ABC-4,,,03/Jan/26 10:00 AM;fake-acc-budi;Mulai dikerjakan,"04/Jan/26 11:30 AM;fake-acc-rina;Baris satu
+baris dua",05/Jan/26 1:00 PM;fake-acc-zed;Sip,,
+Integrasi bank,ABC-3,10003,Task,To Do,To Do,,Medium,,,,,,,03/Jan/26 8:00 AM,,,,,,,,,,,,150,,10001,Pembayaran,,,,,,,,
+Tombol bayar mati,ABC-4,10004,Bug,Done,Done,Won't Fix,Highest,Budi Contoh,fake-acc-budi,,,,,01/Des/26 10:00 AM,,12/Des/26 9:15 AM,,,,,,,,,,,,,,ABC-99,ABC-2,,,,,,
+Validasi form,ABC-5,10005,Sub-task,To Do,To Do,,Low,,,,,,,06/Jan/26 9:00 AM,,,,,,,,,,,,,,10002,Checkout baru,,,,,,,,
+Perbaiki tampilan,ABC-6,10006,Bug,Done,Done,Done,Medium,,,,,,,2026-01-07 10:00,,2026-01-08T16:30:00.000+0700,,,,,,,,,,,,,,,,,,,,,
+Percepat halaman,ABC-7,10007,Improvement,To Do,To Do,,Lowest,,,,,,,,,,01/Feb/26,,,,,,,,10/Feb/26,,,,,,,,,,,,
+Ekspor laporan,ABC-8,10008,New Feature,To Do,To Do,,Critical,,,,,,,,,,,,,,,,,,,,,,,,,ABC-9,,,,,
+Bersihkan log,ABC-9,10009,Task,To Do,To Do,,Trivial,,,,,,,,,,,backend,,,,,,,,,,,,,,,,,,,
+Login SSO,ABC-10,10010,Story,Selected for Development,To Do,,Blocker,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+Review kode,ABC-11,10011,Task,Code Review,In Progress,,Minor,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+Cek browser,ABC-12,10012,Task,To Do,To Do,,,,,,,,,,,,,,,,,,Langkah 1,Chrome 120,,,,,,,,,,,,,
+Tulis dokumentasi,ABC-13,10013,Story,Backlog,To Do,,Medium,,,,,,,,,,,,,,,,,,,,,,,,,,,,,fake-acc-budi,file.png

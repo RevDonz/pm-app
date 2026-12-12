@@ -30,11 +30,15 @@ type Request struct {
 	IncludeArchived bool                  `json:"include_archived"`
 }
 
-// Result is the response body.
+// Result is the response body. Duplicates counts cards already imported
+// into the project (same card id, G65), soft-deleted tasks included;
+// DuplicatesDeleted is the deleted part of them. Neither is in Skipped.
 type Result struct {
-	ImportedItems    int `json:"imported_items"`
-	ImportedComments int `json:"imported_comments"`
-	Skipped          int `json:"skipped"`
+	ImportedItems     int `json:"imported_items"`
+	ImportedComments  int `json:"imported_comments"`
+	Skipped           int `json:"skipped"`
+	Duplicates        int `json:"duplicates"`
+	DuplicatesDeleted int `json:"duplicates_deleted"`
 }
 
 var errNotTrello = errors.New("trello: not a board export")
@@ -64,6 +68,10 @@ type Card struct {
 	Due       *string  `json:"due"`
 	IDMembers []string `json:"idMembers"`
 	IDLabels  []string `json:"idLabels"`
+
+	// ref is ID as items.NormalizeImportRef stores it (set by Import), or ""
+	// for a card without an id.
+	ref string
 }
 
 type Label struct {

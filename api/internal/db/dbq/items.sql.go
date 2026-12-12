@@ -306,6 +306,47 @@ func (q *Queries) HasLiveChildren(ctx context.Context, parentID *uuid.UUID) (boo
 	return has_children, err
 }
 
+const importedRefs = `-- name: ImportedRefs :many
+SELECT import_ref::text AS import_ref, (deleted_at IS NOT NULL)::boolean AS deleted
+FROM work_items
+WHERE project_id = $1 AND import_source = $2::text
+  AND import_ref = ANY($3::text[])
+`
+
+type ImportedRefsParams struct {
+	ProjectID    uuid.UUID `json:"project_id"`
+	ImportSource string    `json:"import_source"`
+	Refs         []string  `json:"refs"`
+}
+
+type ImportedRefsRow struct {
+	ImportRef string `json:"import_ref"`
+	Deleted   bool   `json:"deleted"`
+}
+
+// Which of refs were already imported into the project from source,
+// soft-deleted tasks included (G51: a deleted import is not recreated).
+// Served by work_items_import_ref_uq.
+func (q *Queries) ImportedRefs(ctx context.Context, arg ImportedRefsParams) ([]ImportedRefsRow, error) {
+	rows, err := q.db.Query(ctx, importedRefs, arg.ProjectID, arg.ImportSource, arg.Refs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ImportedRefsRow
+	for rows.Next() {
+		var i ImportedRefsRow
+		if err := rows.Scan(&i.ImportRef, &i.Deleted); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const insertActivity = `-- name: InsertActivity :one
 INSERT INTO activities (id, project_id, item_id, actor_user_id, actor_label, kind, data)
 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING created_at
@@ -336,42 +377,219 @@ func (q *Queries) InsertActivity(ctx context.Context, arg InsertActivityParams) 
 	return created_at, err
 }
 
+const insertImportedActivities = `-- name: InsertImportedActivities :exec
+INSERT INTO activities (id, project_id, item_id, actor_user_id, actor_label, kind)
+SELECT unnest($1::uuid[]), $2::uuid, unnest($3::uuid[]),
+       $4::uuid, $5::text, $6::text
+`
+
+type InsertImportedActivitiesParams struct {
+	Ids         []uuid.UUID `json:"ids"`
+	ProjectID   uuid.UUID   `json:"project_id"`
+	ItemIds     []uuid.UUID `json:"item_ids"`
+	ActorUserID uuid.UUID   `json:"actor_user_id"`
+	ActorLabel  string      `json:"actor_label"`
+	Kind        string      `json:"kind"`
+}
+
+// InsertActivity, without data, for many items of an import: one activity
+// of the same kind and actor per item.
+func (q *Queries) InsertImportedActivities(ctx context.Context, arg InsertImportedActivitiesParams) error {
+	_, err := q.db.Exec(ctx, insertImportedActivities,
+		arg.Ids,
+		arg.ProjectID,
+		arg.ItemIds,
+		arg.ActorUserID,
+		arg.ActorLabel,
+		arg.Kind,
+	)
+	return err
+}
+
+const insertImportedAssignees = `-- name: InsertImportedAssignees :exec
+INSERT INTO work_item_assignees (item_id, user_id)
+SELECT unnest($1::uuid[]), unnest($2::uuid[]) ON CONFLICT DO NOTHING
+`
+
+type InsertImportedAssigneesParams struct {
+	ItemIds []uuid.UUID `json:"item_ids"`
+	UserIds []uuid.UUID `json:"user_ids"`
+}
+
+// InsertItemAssignee for many items of an import (items.ImportBatch), as the
+// three below for labels, modules and followers: the arrays run in parallel.
+func (q *Queries) InsertImportedAssignees(ctx context.Context, arg InsertImportedAssigneesParams) error {
+	_, err := q.db.Exec(ctx, insertImportedAssignees, arg.ItemIds, arg.UserIds)
+	return err
+}
+
+const insertImportedFollowers = `-- name: InsertImportedFollowers :exec
+INSERT INTO work_item_followers (item_id, user_id)
+SELECT unnest($1::uuid[]), unnest($2::uuid[]) ON CONFLICT DO NOTHING
+`
+
+type InsertImportedFollowersParams struct {
+	ItemIds []uuid.UUID `json:"item_ids"`
+	UserIds []uuid.UUID `json:"user_ids"`
+}
+
+func (q *Queries) InsertImportedFollowers(ctx context.Context, arg InsertImportedFollowersParams) error {
+	_, err := q.db.Exec(ctx, insertImportedFollowers, arg.ItemIds, arg.UserIds)
+	return err
+}
+
+const insertImportedItems = `-- name: InsertImportedItems :exec
+INSERT INTO work_items (id, project_id, number, type, title, description, description_text, status_id,
+                        priority, sort_key, due_date, created_by, intake_state, start_date, estimate_points,
+                        parent_id, cycle_id, import_source, import_ref, created_at)
+SELECT i.id, $1::uuid, i.number, i.type, i.title, i.description, i.description_text, i.status_id,
+       i.priority, i.sort_key, i.due_date, $2::uuid, NULLIF(i.intake_state, ''), i.start_date,
+       NULLIF(i.estimate_points, -1), NULLIF(i.parent_id, '00000000-0000-0000-0000-000000000000'::uuid),
+       NULLIF(i.cycle_id, '00000000-0000-0000-0000-000000000000'::uuid), NULLIF(i.import_source, ''),
+       NULLIF(i.import_ref, ''), COALESCE(i.created_at, now())
+FROM (SELECT unnest($3::uuid[]) AS id, unnest($4::int[]) AS number,
+             unnest($5::text[]) AS type, unnest($6::text[]) AS title,
+             unnest($7::jsonb[]) AS description,
+             unnest($8::text[]) AS description_text,
+             unnest($9::uuid[]) AS status_id, unnest($10::text[]) AS priority,
+             unnest($11::text[]) AS sort_key, unnest($12::date[]) AS due_date,
+             unnest($13::text[]) AS intake_state,
+             unnest($14::date[]) AS start_date,
+             unnest($15::smallint[]) AS estimate_points,
+             unnest($16::uuid[]) AS parent_id, unnest($17::uuid[]) AS cycle_id,
+             unnest($18::text[]) AS import_source,
+             unnest($19::text[]) AS import_ref,
+             unnest($20::timestamptz[]) AS created_at) i
+`
+
+type InsertImportedItemsParams struct {
+	ProjectID        uuid.UUID            `json:"project_id"`
+	CreatedBy        uuid.UUID            `json:"created_by"`
+	Ids              []uuid.UUID          `json:"ids"`
+	Numbers          []int32              `json:"numbers"`
+	Types            []string             `json:"types"`
+	Titles           []string             `json:"titles"`
+	Descriptions     [][]byte             `json:"descriptions"`
+	DescriptionTexts []string             `json:"description_texts"`
+	StatusIds        []uuid.UUID          `json:"status_ids"`
+	Priorities       []string             `json:"priorities"`
+	SortKeys         []string             `json:"sort_keys"`
+	DueDates         []pgtype.Date        `json:"due_dates"`
+	IntakeStates     []string             `json:"intake_states"`
+	StartDates       []pgtype.Date        `json:"start_dates"`
+	EstimatePoints   []int16              `json:"estimate_points"`
+	ParentIds        []uuid.UUID          `json:"parent_ids"`
+	CycleIds         []uuid.UUID          `json:"cycle_ids"`
+	ImportSources    []string             `json:"import_sources"`
+	ImportRefs       []string             `json:"import_refs"`
+	CreatedAts       []pgtype.Timestamptz `json:"created_ats"`
+}
+
+// InsertItem for many items of an import in one statement (items.ImportBatch,
+// which builds the rows the same way as Insert). The arrays run in
+// parallel; an empty text (intake state, source, ref), the nil uuid, -1
+// (estimate) and NULL stand for NULL.
+// An import has no requester and no create_mutation_id.
+func (q *Queries) InsertImportedItems(ctx context.Context, arg InsertImportedItemsParams) error {
+	_, err := q.db.Exec(ctx, insertImportedItems,
+		arg.ProjectID,
+		arg.CreatedBy,
+		arg.Ids,
+		arg.Numbers,
+		arg.Types,
+		arg.Titles,
+		arg.Descriptions,
+		arg.DescriptionTexts,
+		arg.StatusIds,
+		arg.Priorities,
+		arg.SortKeys,
+		arg.DueDates,
+		arg.IntakeStates,
+		arg.StartDates,
+		arg.EstimatePoints,
+		arg.ParentIds,
+		arg.CycleIds,
+		arg.ImportSources,
+		arg.ImportRefs,
+		arg.CreatedAts,
+	)
+	return err
+}
+
+const insertImportedLabels = `-- name: InsertImportedLabels :exec
+INSERT INTO work_item_labels (item_id, label_id)
+SELECT unnest($1::uuid[]), unnest($2::uuid[]) ON CONFLICT DO NOTHING
+`
+
+type InsertImportedLabelsParams struct {
+	ItemIds  []uuid.UUID `json:"item_ids"`
+	LabelIds []uuid.UUID `json:"label_ids"`
+}
+
+func (q *Queries) InsertImportedLabels(ctx context.Context, arg InsertImportedLabelsParams) error {
+	_, err := q.db.Exec(ctx, insertImportedLabels, arg.ItemIds, arg.LabelIds)
+	return err
+}
+
+const insertImportedModules = `-- name: InsertImportedModules :exec
+INSERT INTO work_item_modules (item_id, module_id)
+SELECT unnest($1::uuid[]), unnest($2::uuid[]) ON CONFLICT DO NOTHING
+`
+
+type InsertImportedModulesParams struct {
+	ItemIds   []uuid.UUID `json:"item_ids"`
+	ModuleIds []uuid.UUID `json:"module_ids"`
+}
+
+func (q *Queries) InsertImportedModules(ctx context.Context, arg InsertImportedModulesParams) error {
+	_, err := q.db.Exec(ctx, insertImportedModules, arg.ItemIds, arg.ModuleIds)
+	return err
+}
+
 const insertItem = `-- name: InsertItem :exec
 INSERT INTO work_items (id, project_id, number, type, title, description, description_text, status_id,
                         priority, sort_key, due_date, created_by, requester_name, requester_email,
-                        create_mutation_id, intake_state, start_date, estimate_points, parent_id, cycle_id)
+                        create_mutation_id, intake_state, start_date, estimate_points, parent_id, cycle_id,
+                        import_source, import_ref, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
         $16, $17, $18, $19,
-        $20)
+        $20, $21, $22,
+        COALESCE($23::timestamptz, now()))
 `
 
 type InsertItemParams struct {
-	ID               uuid.UUID   `json:"id"`
-	ProjectID        uuid.UUID   `json:"project_id"`
-	Number           int32       `json:"number"`
-	Type             string      `json:"type"`
-	Title            string      `json:"title"`
-	Description      []byte      `json:"description"`
-	DescriptionText  string      `json:"description_text"`
-	StatusID         uuid.UUID   `json:"status_id"`
-	Priority         string      `json:"priority"`
-	SortKey          string      `json:"sort_key"`
-	DueDate          pgtype.Date `json:"due_date"`
-	CreatedBy        uuid.UUID   `json:"created_by"`
-	RequesterName    *string     `json:"requester_name"`
-	RequesterEmail   *string     `json:"requester_email"`
-	CreateMutationID *string     `json:"create_mutation_id"`
-	IntakeState      *string     `json:"intake_state"`
-	StartDate        pgtype.Date `json:"start_date"`
-	EstimatePoints   *int16      `json:"estimate_points"`
-	ParentID         *uuid.UUID  `json:"parent_id"`
-	CycleID          *uuid.UUID  `json:"cycle_id"`
+	ID               uuid.UUID          `json:"id"`
+	ProjectID        uuid.UUID          `json:"project_id"`
+	Number           int32              `json:"number"`
+	Type             string             `json:"type"`
+	Title            string             `json:"title"`
+	Description      []byte             `json:"description"`
+	DescriptionText  string             `json:"description_text"`
+	StatusID         uuid.UUID          `json:"status_id"`
+	Priority         string             `json:"priority"`
+	SortKey          string             `json:"sort_key"`
+	DueDate          pgtype.Date        `json:"due_date"`
+	CreatedBy        uuid.UUID          `json:"created_by"`
+	RequesterName    *string            `json:"requester_name"`
+	RequesterEmail   *string            `json:"requester_email"`
+	CreateMutationID *string            `json:"create_mutation_id"`
+	IntakeState      *string            `json:"intake_state"`
+	StartDate        pgtype.Date        `json:"start_date"`
+	EstimatePoints   *int16             `json:"estimate_points"`
+	ParentID         *uuid.UUID         `json:"parent_id"`
+	CycleID          *uuid.UUID         `json:"cycle_id"`
+	ImportSource     *string            `json:"import_source"`
+	ImportRef        *string            `json:"import_ref"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 }
 
 // intake_state is NULL for a board item, 'pending' for an intake request.
 // start_date, estimate_points, parent_id and cycle_id were validated by the
 // caller under the project lock (parent: same project, active, not a
 // sub-task; cycle: of the same project, and none for an intake request).
+// import_source/import_ref are both NULL or both set (importers only, G51);
+// created_at is the original creation time of an imported task (G46), else
+// now(); updated_at is always the insert time.
 func (q *Queries) InsertItem(ctx context.Context, arg InsertItemParams) error {
 	_, err := q.db.Exec(ctx, insertItem,
 		arg.ID,
@@ -394,6 +612,9 @@ func (q *Queries) InsertItem(ctx context.Context, arg InsertItemParams) error {
 		arg.EstimatePoints,
 		arg.ParentID,
 		arg.CycleID,
+		arg.ImportSource,
+		arg.ImportRef,
+		arg.CreatedAt,
 	)
 	return err
 }
@@ -1084,6 +1305,23 @@ func (q *Queries) NextItemNumber(ctx context.Context, id uuid.UUID) (NextItemNum
 	var i NextItemNumberRow
 	err := row.Scan(&i.ItemSeq, &i.Key)
 	return i, err
+}
+
+const reserveItemNumbers = `-- name: ReserveItemNumbers :one
+UPDATE projects SET item_seq = item_seq + $1::int WHERE id = $2 RETURNING item_seq
+`
+
+type ReserveItemNumbersParams struct {
+	N  int32     `json:"n"`
+	ID uuid.UUID `json:"id"`
+}
+
+// NextItemNumber for n items at once (an import): the last of the n numbers.
+func (q *Queries) ReserveItemNumbers(ctx context.Context, arg ReserveItemNumbersParams) (int64, error) {
+	row := q.db.QueryRow(ctx, reserveItemNumbers, arg.N, arg.ID)
+	var item_seq int64
+	err := row.Scan(&item_seq)
+	return item_seq, err
 }
 
 const revokeRequesterLinks = `-- name: RevokeRequesterLinks :exec
