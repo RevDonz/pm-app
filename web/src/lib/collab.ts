@@ -11,8 +11,10 @@ export interface EditorFlags {
   full: boolean;
   /** Close 1009: one message was over 1 MiB (a huge paste). The page need not be full; nothing reconnects. */
   tooLarge: boolean;
+  /** Close reason `schema`: this tab's document has nodes that the server does not know. Nothing reconnects. */
+  schema: boolean;
 }
-export const NO_FLAGS: EditorFlags = { failing: false, rejected: false, full: false, tooLarge: false };
+export const NO_FLAGS: EditorFlags = { failing: false, rejected: false, full: false, tooLarge: false, schema: false };
 
 export interface CollabInput {
   /** The editor has started: it asks for a token or is connected. Before that there is nothing to say. */
@@ -80,7 +82,7 @@ export function chipFor(i: CollabInput): EditorChip | null {
   if (i.collabDisabled) return chip("collab-off", "Mode baca: edit bersama sedang tidak tersedia.");
   const opening = !i.syncedOnce && i.msSinceOpen <= CONNECT_GRACE_MS;
   if (i.mode === "read") return opening ? null : chip("read", "Hanya baca");
-  if (i.flags.full || i.flags.tooLarge || i.flags.rejected) return i.inSync && i.online && !i.unsynced ? SAVED : null;
+  if (i.flags.full || i.flags.tooLarge || i.flags.schema || i.flags.rejected) return i.inSync && i.online && !i.unsynced ? SAVED : null;
   if (!i.online) return chip("offline", "Anda sedang offline. Jangan tutup tab ini sampai tersimpan.");
   if (i.syncedOnce && !i.inSync && i.msOutOfSync > DISCONNECTED_WARN_MS) {
     return chip("disconnected", "Belum tersambung. Perubahan Anda belum tersimpan; jangan tutup tab ini.", "warning");
@@ -93,7 +95,7 @@ export function chipFor(i: CollabInput): EditorChip | null {
 }
 
 export interface EditorBanner {
-  kind: "full" | "too-large" | "rejected" | "failing";
+  kind: "full" | "too-large" | "schema" | "rejected" | "failing";
   text: string;
   tone: "warning" | "danger";
 }
@@ -107,6 +109,7 @@ export function bannerFor(i: Pick<CollabInput, "flags" | "mode" | "collabDisable
   const stranded = i.unsynced && (i.mode === "read" || i.collabDisabled);
   if (i.flags.full) return { kind: "full", text: "Halaman mencapai batas 2 MB. Pecah isinya ke halaman lain.", tone: "warning" };
   if (i.flags.tooLarge) return { kind: "too-large", text: "Perubahan terakhir terlalu besar untuk disimpan. Salin isi Anda, lalu muat ulang.", tone: "danger" };
+  if (i.flags.schema) return { kind: "schema", text: "Halaman ini dibuka dengan versi aplikasi yang berbeda. Salin isi Anda, lalu muat ulang.", tone: "danger" };
   if (i.flags.rejected || stranded) return { kind: "rejected", text: "Perubahan terakhir tidak bisa disimpan.", tone: "danger" };
   if (i.flags.failing) return { kind: "failing", text: "Halaman ini belum bisa disimpan. Salin isi Anda untuk berjaga-jaga.", tone: "warning" };
   return null;
@@ -117,30 +120,31 @@ export function bannerFor(i: Pick<CollabInput, "flags" | "mode" | "collabDisable
  * - check-access: ask GET /api/pages/{id} first, then afterAccessCheck;
  * - deleted: the page went to the trash (by actorUserId, when known);
  * - too-large: no automatic reconnect, the sync would send the same message and be refused again;
+ * - schema: the same, for a document that the server's version does not know (a newer tab after a rollback);
  * - busy: reconnect, with the busy chip.
  */
 export interface CloseAction {
-  kind: "reconnect" | "check-access" | "deleted" | "too-large" | "busy";
+  kind: "reconnect" | "check-access" | "deleted" | "too-large" | "schema" | "busy";
   actorUserId?: string;
 }
 
+/** What each close of the collab server means (P12, collab/src/limits.ts). Any other code is a lost connection. */
+const CLOSE_CODES: Record<number, CloseAction["kind"]> = {
+  1009: "too-large",
+  4403: "check-access",
+  4404: "check-access",
+  4410: "deleted",
+  4503: "busy",
+};
+/** Reasons that count more than the code. */
+const CLOSE_REASONS: Record<string, CloseAction["kind"]> = { schema: "schema" };
+
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-/** What to do after the collab server closed the socket. Anything unknown is a lost connection. */
+/** What to do after the collab server closed the socket. */
 export function closeAction(code: number, reason: string): CloseAction {
-  switch (code) {
-    case 4403:
-    case 4404:
-      return { kind: "check-access" };
-    case 4410:
-      return UUID.test(reason) ? { kind: "deleted", actorUserId: reason } : { kind: "deleted" };
-    case 1009:
-      return { kind: "too-large" };
-    case 4503:
-      return { kind: "busy" };
-    default:
-      return { kind: "reconnect" };
-  }
+  const kind = (Object.hasOwn(CLOSE_REASONS, reason) && CLOSE_REASONS[reason]) || CLOSE_CODES[code] || "reconnect";
+  return kind === "deleted" && UUID.test(reason) ? { kind, actorUserId: reason } : { kind };
 }
 
 /** The close code in an authentication failure's reason ("4403"); null when it has none. */
@@ -150,7 +154,7 @@ export function authFailureCode(reason: string): number | null {
 
 /** The same for a refusal that Hocuspocus reports as an authentication failure, before any close. */
 export function authFailureAction(reason: string): CloseAction {
-  return closeAction(authFailureCode(reason) ?? 4401, "");
+  return closeAction(authFailureCode(reason) ?? 4401, reason);
 }
 
 /**

@@ -373,6 +373,45 @@ describe("content that does not fit the schema (an old tab during a deploy)", ()
   });
 });
 
+describe("a page without a single block fits: ordinary people make one, and collab fills it a moment later", () => {
+  const settled = () => new Promise((done) => setTimeout(done, 5));
+
+  test("Ctrl+Z of everything on a new page: goes on in the same editor, and redo brings the text back", async () => {
+    const doc = new Y.Doc();
+    const { editor, onMisfit, host } = mount(doc);
+    editor.commands.insertContent("catatan");
+    expect(editor.commands.undo()).toBe(true);
+    expect(doc.getXmlFragment("default").length).toBe(0);
+    await settled();
+    expect(onMisfit).not.toHaveBeenCalled();
+    expect(editor.isEditable).toBe(true);
+    expect(editor.view.editable).toBe(true);
+    expect(host.querySelectorAll(".ProseMirror > p")).toHaveLength(1);
+    expect(doc.getXmlFragment("default").length).toBe(0); // the paragraph to fill it is collab's to write
+    expect(editor.commands.redo()).toBe(true);
+    expect(host.textContent).toBe("catatan");
+  });
+
+  test("two people delete each other's last paragraph: typing goes on, with and without collab's new paragraph", async () => {
+    for (const filled of [true, false]) {
+      const doc = new Y.Doc();
+      receive(doc, el("paragraph", {}, txt("a")));
+      const { editor, onMisfit, host } = mount(doc);
+      doc.transact(() => doc.getXmlFragment("default").delete(0, 1), "remote");
+      if (filled) receive(doc, el("paragraph")); // at once, in the same turn
+      await settled();
+      if (filled) receive(doc, el("paragraph", {}, txt("dari Budi")));
+      expect(onMisfit).not.toHaveBeenCalled();
+      editor.commands.insertContentAt(1, "lanjut");
+      expect(host.textContent).toContain("lanjut");
+      expect(doc.getXmlFragment("default").toString()).toContain("lanjut");
+      receive(doc, el("paragraph", {}, txt("lagi")));
+      expect(host.textContent).toContain("lagi");
+      expect(pageFits(doc, "remote")).toBe(true);
+    }
+  });
+});
+
 test("pageFits takes the impossible shapes out first: a tab that locked over one unlocks once the rest fits", () => {
   const doc = new Y.Doc();
   receive(doc, el("paragraph", {}, txt("awal")));
@@ -437,6 +476,18 @@ describe("this person cannot nest deeper than a few levels above the limit", () 
     expect(text()).toBe(before);
     paste(editor, "<blockquote><p>boleh</p></blockquote>");
     expect(text()).toContain("boleh");
+  });
+
+  test("nor content that is dropped or dragged there", () => {
+    const { editor, text } = opened(40);
+    const before = text();
+    const { schema, tr, selection } = editor.state;
+    let deep = schema.node("paragraph", null, schema.text("x"));
+    for (let i = 0; i < 25; i++) deep = schema.node("blockquote", null, deep);
+    const at = selection.$from.after(selection.$from.depth);
+    // What ProseMirror dispatches for a drop: the old place deleted and the slice put in, in one transaction.
+    editor.view.dispatch(tr.delete(selection.from, selection.from + 1).insert(tr.mapping.map(at), deep).setMeta("uiEvent", "drop"));
+    expect(text()).toBe(before);
   });
 });
 

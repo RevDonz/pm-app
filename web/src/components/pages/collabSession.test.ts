@@ -429,6 +429,17 @@ describe("refusals", () => {
     expect(server.sockets).toHaveLength(1);
   });
 
+  test("close reason schema (a newer tab after a rollback): stops, keeps the text", async () => {
+    const s = await connected();
+    type(s.doc, "baru");
+    server.closeAll(4400, "schema");
+    await later(120_000);
+    expect(banner(s)).toBe("schema");
+    expect(lines(s.doc)).toEqual(["baru"]);
+    expect(asksOnClose()).toBe(true);
+    expect(server.sockets).toHaveLength(1);
+  });
+
   test("4403 then GET 404: access revoked; the reason and the close of one refusal are one question", async () => {
     const s = await connected();
     answers.page = () => refused(404, "page_not_found");

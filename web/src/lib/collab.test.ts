@@ -194,3 +194,13 @@ describe.skipIf(!existsSync(COLLAB))(`the collab server's own lists (skipped wit
     for (const type of names) expect(statelessAction(JSON.stringify({ type, content_rev: 1 })), type).not.toBeNull();
   });
 });
+
+test("close reason `schema`: the server does not know what is in this tab's document; no reconnect, its own banner, the text to copy", () => {
+  for (const code of [4400, 4409, 4422]) expect(closeAction(code, "schema")).toEqual({ kind: "schema" });
+  expect(authFailureAction("schema")).toEqual({ kind: "schema" });
+  expect(closeAction(4400, "")).toEqual({ kind: "reconnect" });
+  expect(closeAction(4499, "resync")).toEqual({ kind: "reconnect" }); // whatever number it gets
+  const flags = { ...NO_FLAGS, schema: true };
+  expect(bannerFor({ ...ok, flags })).toEqual({ kind: "schema", text: "Halaman ini dibuka dengan versi aplikasi yang berbeda. Salin isi Anda, lalu muat ulang.", tone: "danger" });
+  expect(chipFor({ ...dropped, unsynced: true, flags })).toBeNull();
+});

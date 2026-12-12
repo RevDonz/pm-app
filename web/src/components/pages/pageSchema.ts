@@ -13,7 +13,7 @@
 // The node, mark and value rules are those of api/internal/richtext/pagedoc.go; pageSchema.test.tsx compares them.
 
 import type { HocuspocusProvider } from "@hocuspocus/provider";
-import { Extension, getSchema, type AnyExtension, type Attributes } from "@tiptap/core";
+import { Extension, getSchema, type AnyExtension, type Attributes, type Editor } from "@tiptap/core";
 import Collaboration, { isChangeOrigin } from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import Link from "@tiptap/extension-link";
@@ -297,7 +297,10 @@ const PageGuard = Extension.create<GuardOptions>({
     this.editor.options.onContentError = ({ editor, error }) => {
       // The same event reports a bad insertContent() call, which is no misfit of the page.
       const locked = ySyncPluginKey.getState(editor.state)?.binding?.invalidContentError || editor.storage.collaboration.isDisabled;
-      if (locked) this.options.onMisfit(error);
+      if (!locked) return;
+      if (this.options.document.getXmlFragment(PAGE_FIELD).length > 0) return this.options.onMisfit(error);
+      editor.storage.collaboration.isDisabled = false;
+      queueMicrotask(() => !editor.isDestroyed && goOnEmpty(editor)); // not inside the Yjs transaction
     };
   },
   addProseMirrorPlugins() {
@@ -312,6 +315,19 @@ const PageGuard = Extension.create<GuardOptions>({
     ];
   },
 });
+
+/**
+ * A page without any block is no misfit: two people who delete each other's last paragraph make one, and so does
+ * Ctrl+Z on a new page. collab puts a paragraph in, but maybe not now (offline). y-tiptap accepts an empty page
+ * only until it has held something, so it is told that this one has not. A new editor would do as well, but it
+ * would forget what Ctrl+Y can bring back.
+ */
+function goOnEmpty(editor: Editor): void {
+  const binding = ySyncPluginKey.getState(editor.state)?.binding as unknown as { type: Y.XmlFragment; hasSharedContent: boolean; _forceRerender(): void } | undefined;
+  if (!binding || binding.type.length > 0) return; // filled meanwhile
+  binding.hasSharedContent = false;
+  binding._forceRerender();
+}
 
 /**
  * After onMisfit: would a new editor show and edit the whole page now? Costs a walk of the page (~80 ms at 2 MB).
