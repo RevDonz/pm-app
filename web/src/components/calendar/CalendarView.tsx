@@ -1,11 +1,14 @@
 "use client";
 
-import { useCallback, useMemo, useRef, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { EmptyProject } from "@/components/board/EmptyProject";
 import { QuickAdd, useNewTaskHotkey } from "@/components/board/QuickAdd";
 import type { CreateExtra } from "@/components/board/useCreateItem";
+import { cn } from "@/components/ui/cn";
 import { sortedStatuses } from "@/lib/board";
 import { monthOf } from "@/lib/calendar";
+import { parseQuickAdd } from "@/lib/quickadd";
+import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Member, Project, Status, StatusCategory } from "@/lib/types";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import { useSameMap } from "@/lib/useSameMap";
@@ -15,6 +18,9 @@ import type { MonthChange } from "./MonthNav";
 
 export interface CalendarViewProps {
   project: Project;
+  sync: ProjectSync;
+  /** A reload is running: nothing can be moved. */
+  resyncing?: boolean;
   statuses: Status[];
   /** The filtered tasks; `sort=` does not apply here (spec §5.1). */
   items: Map<string, Item>;
@@ -38,6 +44,8 @@ export interface CalendarViewProps {
 
 /** Kalender (spec §5.3): tasks on their due date, a month grid from 768 px up and an agenda on phones. */
 export function CalendarView({
+  sync,
+  resyncing = false,
   statuses,
   items,
   members,
@@ -61,6 +69,19 @@ export function CalendarView({
   const input = useRef<HTMLInputElement | null>(null);
   useNewTaskHotkey(() => input.current);
 
+  // The tray "Tanpa tenggat": always beside the grid where there is room, else opened from the month header.
+  const trayFixed = useMediaQuery("(min-width: 1280px)");
+  const [trayOpen, setTrayOpen] = useState(false);
+  /** The last task the quick add above made: without a due date it is not in the grid, so say where it went. */
+  const [created, setCreated] = useState<string | null>(null);
+  async function quickAdd(text: string) {
+    setCreated(null);
+    const error = await onQuickAdd(text, target?.id ?? null);
+    if (!error) setCreated(parseQuickAdd(text, { members }).title);
+    return error;
+  }
+  const whereTo = created !== null && !createdNotice && !trayFixed && !trayOpen;
+
   const monthHasTask = useMemo(() => [...items.values()].some((it) => it.due_date && monthOf(it.due_date) === month), [items, month]);
   const nothing = items.size > 0 ? null : filtered ? noMatches : <EmptyProject onAdd={() => input.current?.focus()} readOnly={readOnly} />;
   const shared = { month, today, onMonthChange, items, categoryOf, hrefFor, onOpen };
@@ -75,7 +96,7 @@ export function CalendarView({
             members={members}
             disabled={quickAddDisabled}
             inputRef={input}
-            onSubmit={(text) => onQuickAdd(text, target?.id ?? null)}
+            onSubmit={quickAdd}
             className="min-w-0 max-w-xl md:flex-1"
           />
           {target && (
@@ -87,6 +108,31 @@ export function CalendarView({
         </div>
       )}
       {createdNotice}
+      {!readOnly && (
+        <div className={cn("flex min-w-0 items-center gap-1 text-sm", !whereTo && "sr-only")}>
+          {/* Always there, so it is read out when its text appears. */}
+          <p role="status" className="min-w-0 truncate">
+            {whereTo && (
+              <>
+                <span className="font-semibold">{created}</span> masuk ke Tanpa tenggat.
+              </>
+            )}
+          </p>
+          {whereTo && !narrow && (
+            <button
+              type="button"
+              onClick={() => {
+                setCreated(null);
+                setTrayOpen(true);
+                document.querySelector<HTMLElement>("[data-tray-button]")?.focus();
+              }}
+              className="min-h-8 shrink-0 rounded-control px-2 font-semibold text-accent-text hover:bg-accent/10"
+            >
+              Lihat
+            </button>
+          )}
+        </div>
+      )}
       {narrow ? (
         <AgendaView {...shared} filtered={filtered} notice={nothing ?? undefined} />
       ) : (
@@ -96,6 +142,15 @@ export function CalendarView({
           onAdd={(text, due_date) => onQuickAdd(text, target?.id ?? null, { due_date })}
           addDisabled={quickAddDisabled}
           targetName={target?.name}
+          sync={sync}
+          resyncing={resyncing}
+          filtered={filtered}
+          trayFixed={trayFixed}
+          trayOpen={trayOpen}
+          onTrayOpen={(open) => {
+            setCreated(null);
+            setTrayOpen(open);
+          }}
           readOnly={readOnly}
           notice={
             nothing ??

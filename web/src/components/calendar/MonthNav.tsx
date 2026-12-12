@@ -36,14 +36,14 @@ export function MonthNav({ month, onMonthChange, onToday, large = false, trailin
     </button>
   );
   return (
-    <div data-month-nav="" className="flex items-center gap-1">
+    <div data-month-nav="" className="flex items-center gap-1 md:max-lg:gap-0.5">
       {step(-1, "Bulan sebelumnya", ChevronLeft)}
       {/* Read out when the month changes (also by the arrows in the grid). Wide enough for every month, so › stays under the pointer. */}
-      <h2 aria-live="polite" className={cn("whitespace-nowrap text-center text-lg font-bold", large ? "min-w-0 flex-1" : "min-w-38")}>
+      <h2 aria-live="polite" className={cn("whitespace-nowrap text-center text-lg font-bold", large ? "min-w-0 flex-1" : "min-w-36")}>
         {monthTitle(month)}
       </h2>
       {step(1, "Bulan berikutnya", ChevronRight)}
-      <Button variant="secondary" onClick={onToday} className="ml-1 shrink-0">
+      <Button variant="secondary" onClick={onToday} className="ml-1 shrink-0 md:max-lg:px-3!">
         Hari ini
       </Button>
       {trailing && <div className="ml-auto">{trailing}</div>}

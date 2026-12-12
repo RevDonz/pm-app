@@ -176,6 +176,7 @@ export function AgendaView({ month, today, onMonthChange, items, categoryOf, hre
         <div className="-mx-4 mt-4 min-h-0 flex-1 overflow-y-auto overscroll-contain border-t border-border px-4 py-3">
           <NoDueList
             items={noDue}
+            filtered={filtered}
             categoryOf={categoryOf}
             hrefFor={hrefFor}
             onOpen={(it) => {

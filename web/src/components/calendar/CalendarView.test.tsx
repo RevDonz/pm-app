@@ -9,6 +9,8 @@ import { CalendarView, type CalendarViewProps } from "./CalendarView";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 /** One entry per rendered chip (its link) and per rendered day cell (it builds its label). */
 const rendered = vi.hoisted(() => ({ chips: [] as string[], days: [] as string[] }));
+const mocks = vi.hoisted(() => ({ apiFetch: vi.fn() }));
+vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: mocks.apiFetch }));
 vi.mock("next/link", () => ({
   default: ({ onNavigate, href, className, tabIndex, title, children }: ComponentProps<"a"> & { onNavigate?: (e: { preventDefault: () => void }) => void }) => {
     rendered.chips.push(href ?? "");
@@ -59,6 +61,8 @@ let root: Root;
 let narrow = false;
 /** 768–1023 px. */
 let tablet = false;
+/** 1280 px and up: the tray is fixed beside the grid. */
+let wide = false;
 let props: CalendarViewProps;
 let month = "2026-12";
 /** The month the URL was last given; null: `cal=` removed. */
@@ -69,14 +73,15 @@ const onOpen = vi.fn();
 const onQuickAdd = vi.fn<CalendarViewProps["onQuickAdd"]>(async () => null);
 
 beforeEach(() => {
-  narrow = tablet = false;
+  narrow = tablet = wide = false;
+  mocks.apiFetch.mockReset();
   dismissSnackbar();
   late = false;
   month = "2026-12";
   written = undefined;
   onOpen.mockClear();
   onQuickAdd.mockClear();
-  window.matchMedia = ((q: string) => ({ matches: /max-width: 767px/.test(q) ? narrow : /max-width: 1023px/.test(q) ? narrow || tablet : false, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
+  window.matchMedia = ((q: string) => ({ matches: /max-width: 767px/.test(q) ? narrow : /max-width: 1023px/.test(q) ? narrow || tablet : /min-width: 1280px/.test(q) ? wide : false, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -104,7 +109,7 @@ function Page(p: CalendarViewProps) {
 
 function render(items: Item[], over: Partial<CalendarViewProps> = {}) {
   props = {
-    project, statuses, members, items: mapOf(items), month, today: TODAY, onMonthChange, hrefFor: (it) => `?item=${it.key}`, onOpen, onQuickAdd,
+    project, sync: new ProjectSync("p1", "u1"), statuses, members, items: mapOf(items), month, today: TODAY, onMonthChange, hrefFor: (it) => `?item=${it.key}`, onOpen, onQuickAdd,
     quickAddDisabled: false, noMatches: <p>Tidak ada task yang cocok dengan filter.</p>, ...over,
   };
   act(() => root.render(<Page {...props} />));
@@ -229,7 +234,7 @@ test("one tab stop: arrows, Home and End move between days; the controls of that
   focus(day(TODAY));
   expect(press("ArrowRight").defaultPrevented).toBe(true);
   expect(focusedDay()).toBe("2026-12-13");
-  expect(stops()).toEqual([day("2026-12-13"), button("Tambah task bertenggat Min, 13 Des", grid()), chips("2026-12-13")[0].querySelector("a")]);
+  expect(stops()).toEqual([day("2026-12-13"), button("Tambah task bertenggat Min, 13 Des", grid()), chips("2026-12-13")[0].querySelector("a"), button("Menu BIL-1", grid())]);
   press("ArrowDown");
   expect(focusedDay()).toBe("2026-12-20");
   press("Home");
@@ -382,7 +387,7 @@ test("an event about no shown task renders no day and no chip; one changed task 
   sync.setSnapshot({ project, statuses, labels: [], members, items: list, seq: 10, protocol: 3 });
   function Live() {
     const st = useSyncExternalStore(sync.subscribe, sync.getState);
-    return <CalendarView {...props} items={st.items} statuses={st.statuses} members={st.members} />;
+    return <CalendarView {...props} sync={sync} items={st.items} statuses={st.statuses} members={st.members} />;
   }
   render(list);
   act(() => root.render(<Live />));
@@ -532,6 +537,157 @@ test("Hari ini scrolls to today every time, and nothing else ever does", async (
   } finally {
     delete (Element.prototype as Partial<Element>).scrollIntoView;
   }
+});
+
+// --- moving due dates (T12); dragging itself: useCalendarDnd.test.tsx and calendar.spec.ts
+
+/** The view on a live store whose api applies every PATCH. */
+function liveView(list: Item[], over: Partial<CalendarViewProps> = {}) {
+  const sync = new ProjectSync("p1", "u1");
+  sync.setSnapshot({ project, statuses, labels: [], members, items: list, seq: 10, protocol: 3 });
+  mocks.apiFetch.mockImplementation(async (url: string, opts: { json: Partial<Item> }) => {
+    const it = sync.getState().items.get(url.split("/").at(-1)!)!;
+    return { ...it, ...opts.json, version: it.version + 1 };
+  });
+  function Live() {
+    const st = useSyncExternalStore(sync.subscribe, sync.getState);
+    return <CalendarView {...props} sync={sync} items={st.items} />;
+  }
+  render(list, over);
+  act(() => root.render(<Live />));
+  return sync;
+}
+const bodies = () => mocks.apiFetch.mock.calls.map((c) => c[1].json);
+const settle = () => act(async () => await new Promise((r) => setTimeout(r, 80)));
+/** Opens a chip's ⋯ with the keyboard and picks `name`. */
+async function choose(menu: HTMLElement | undefined, name: string) {
+  act(() => menu!.focus());
+  press("Enter");
+  await settle();
+  const entry = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((m) => m.textContent === name)!;
+  act(() => entry.focus());
+  press("Enter");
+  await settle();
+}
+function pick(value: string) {
+  const input = dialog()!.querySelector<HTMLInputElement>('input[type="date"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+const submit = () => act(async () => void dialog()!.querySelector("form")!.requestSubmit());
+
+test("⋯ Pindah ke tanggal… moves the task, its start along, and the focus goes with it", async () => {
+  const sync = liveView([item(1, "2026-12-22", { start_date: "2026-12-20" })]);
+  await choose(button("Menu BIL-1", grid()), "Pindah ke tanggal…");
+  expect(dialog()!.textContent).toContain("Pindah BIL-1 ke tanggal");
+  expect(dialog()!.querySelector<HTMLInputElement>("input")!.value).toBe("2026-12-22");
+  pick("");
+  await submit();
+  expect(dialog()!.textContent).toContain("Tanggal belum lengkap.");
+  pick("2026-12-18");
+  expect(dialog()!.textContent).toContain("Tanggal mulai ikut dipindah ke 16 Des.");
+  await submit();
+  await settle();
+  expect(dialog()).toBeNull();
+  expect(bodies()).toEqual([{ due_date: "2026-12-18", start_date: "2026-12-16" }]);
+  expect(sync.getState().items.get("i1")!.due_date).toBe("2026-12-18");
+  expect(document.activeElement).toBe(chips("2026-12-18")[0].querySelector("a"));
+  expect(getSnackbar()!.action!.label).toBe("Urungkan");
+});
+
+test("⋯ Hapus tenggat: the task leaves the grid, the focus stays on its day and the counter knows", async () => {
+  liveView([item(1, "2026-12-22"), item(2, null)]);
+  expect(button("Tanpa tenggat (1)")).toBeDefined();
+  await choose(button("Menu BIL-1", grid()), "Hapus tenggat");
+  expect(bodies()).toEqual([{ due_date: null }]);
+  expect(chips("2026-12-22")).toEqual([]);
+  expect(focusedDay()).toBe("2026-12-22");
+  expect(button("Tanpa tenggat (2)")).toBeDefined();
+});
+
+test("the date dialog closes by itself when its task is deleted", async () => {
+  const sync = liveView([item(1, "2026-12-22")]);
+  await choose(button("Menu BIL-1", grid()), "Pindah ke tanggal…");
+  act(() => sync.onEvent({ seq: 11, type: "item.deleted", entity_id: "i1", version: 2, actor_user_id: "u2", client_mutation_id: null, payload: { id: "i1", version: 2 } } as never));
+  await settle();
+  expect(dialog()).toBeNull();
+  expect(document.activeElement).not.toBe(document.body);
+});
+
+test("below 1280 px the tray opens from the month header, not as a modal; Esc inside closes it", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(260);
+  liveView([item(1, "2026-12-22"), item(2, null), item(3, null, { priority: "urgent", title: "Ide kasir" }), item(4, "2026-12-22"), item(5, "2026-12-22")]);
+  const trigger = button("Tanpa tenggat (2)")!;
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(host.querySelector("[data-tray]")).toBeNull();
+  expect(chips("2026-12-22")).toHaveLength(3);
+  await click(trigger);
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  const tray = host.querySelector<HTMLElement>("[data-tray]")!;
+  expect(trigger.getAttribute("aria-controls")).toBe(tray.id);
+  expect(tray.closest('[role="dialog"]')).toBeNull();
+  const rows = () => [...tray.querySelectorAll<HTMLElement>("[data-item-id]")].map((r) => r.dataset.itemId);
+  expect(rows()).toEqual(["i3", "i2"]);
+  // The grid beside it is narrower: two-line chips.
+  expect(chips("2026-12-22")).toHaveLength(2);
+  const search = tray.querySelector("input")!;
+  type(search, "bil-2");
+  expect(rows()).toEqual(["i2"]);
+  type(search, "zzz");
+  expect(tray.textContent).toContain("Tidak ada task yang cocok.");
+  type(search, "");
+  await choose(button("Menu BIL-3", tray), "Atur tenggat…");
+  pick("2026-12-24");
+  await submit();
+  await settle();
+  expect(bodies()).toEqual([{ due_date: "2026-12-24" }]);
+  expect(document.activeElement).toBe(chips("2026-12-24")[0].querySelector("a"));
+  expect(rows()).toEqual(["i2"]);
+  act(() => search.focus());
+  press("Escape");
+  expect(host.querySelector("[data-tray]")).toBeNull();
+  expect(document.activeElement).toBe(button("Tanpa tenggat (1)"));
+  vi.restoreAllMocks();
+});
+
+test("from 1280 px the tray is always there; its empty texts", () => {
+  wide = true;
+  render([item(1, "2026-12-22")]);
+  const tray = () => host.querySelector<HTMLElement>("[data-tray]")!;
+  expect(tray().textContent).toContain("Tanpa tenggat (0)");
+  expect(tray().textContent).toContain("Semua task sudah punya tenggat.");
+  expect(host.querySelector("[data-tray-button]")).toBeNull();
+  rerender({ filtered: true });
+  expect(tray().textContent).not.toContain("Semua task sudah punya tenggat.");
+  rerender({ readOnly: true });
+  expect(tray()).toBeNull();
+  expect(button(/^Menu /)).toBeUndefined();
+});
+
+test("the quick add above says where a task without a due date went while the tray is closed", async () => {
+  render([item(1, "2026-12-22")]);
+  const input = host.querySelector<HTMLInputElement>("[data-quick-add]")!;
+  type(input, "Biasa !bug");
+  await act(async () => void enter(input));
+  expect(host.textContent).toContain("Biasa masuk ke Tanpa tenggat.");
+  await click(button("Lihat"));
+  expect(host.querySelector("[data-tray]")).not.toBeNull();
+  expect(document.activeElement).toBe(button(/^Tanpa tenggat/));
+  expect(host.textContent).not.toContain("masuk ke Tanpa tenggat.");
+});
+
+test("768 px with the tray open: a day shows how many tasks it has, and opens them", async () => {
+  tablet = true;
+  render([1, 2].map((n) => item(n, "2026-12-22")));
+  await click(button("Tanpa tenggat (0)"));
+  expect(chips("2026-12-22")).toEqual([]);
+  const count = button("2 task pada Sel, 22 Des", day("2026-12-22"))!;
+  expect(count.textContent).toBe("2");
+  await click(count);
+  expect(dialog()!.querySelectorAll("[data-item-id]")).toHaveLength(2);
 });
 
 // --- phones

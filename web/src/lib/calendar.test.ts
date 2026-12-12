@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { agendaDays, calMonthOf, chipsByDay, dayCellLabel, isOverdue, monthGrid, monthOf, monthTitle, sameDayIn, shiftMonth } from "./calendar";
+import { agendaDays, calMonthOf, chipsByDay, dayCellLabel, isOverdue, monthGrid, monthOf, monthTitle, moveDuePatch, sameDayIn, shiftMonth } from "./calendar";
 import type { Item, StatusCategory } from "./types";
 import { todayWIB } from "./wib";
 
@@ -104,4 +104,23 @@ test("agendaDays: the month's days that have tasks, in order", () => {
     ["2026-12-03", [2]],
     ["2026-12-22", [4, 1]],
   ]);
+});
+
+test("moveDuePatch: due 22→18 with start 20 → start 16 (delta kept), shiftedStart '2026-12-16'", () => {
+  const it = item(1, { start_date: "2026-12-20", due_date: "2026-12-22" });
+  expect(moveDuePatch(it, "2026-12-18")).toEqual({ body: { due_date: "2026-12-18", start_date: "2026-12-16" }, shiftedStart: "2026-12-16" });
+  // Across a year, and a task of one day.
+  expect(moveDuePatch(item(1, { start_date: "2027-01-01", due_date: "2027-01-01" }), "2026-12-30").shiftedStart).toBe("2026-12-30");
+});
+
+test("moveDuePatch: due moved later → start untouched; cleared due → start kept", () => {
+  const it = item(1, { start_date: "2026-12-20", due_date: "2026-12-22" });
+  expect(moveDuePatch(it, "2026-12-28")).toEqual({ body: { due_date: "2026-12-28" }, shiftedStart: null });
+  expect(moveDuePatch(it, "2026-12-20")).toEqual({ body: { due_date: "2026-12-20" }, shiftedStart: null }); // earlier, not before the start
+  expect(moveDuePatch(it, null)).toEqual({ body: { due_date: null }, shiftedStart: null });
+  expect(moveDuePatch(item(2, { due_date: "2026-12-22" }), "2026-12-01")).toEqual({ body: { due_date: "2026-12-01" }, shiftedStart: null });
+});
+
+test("moveDuePatch: no old due, start 20, new due 18 → start 18 (R19)", () => {
+  expect(moveDuePatch(item(1, { start_date: "2026-12-20" }), "2026-12-18")).toEqual({ body: { due_date: "2026-12-18", start_date: "2026-12-18" }, shiftedStart: "2026-12-18" });
 });

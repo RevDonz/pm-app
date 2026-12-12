@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { QuickAdd } from "@/components/board/QuickAdd";
+import { cn } from "@/components/ui/cn";
 import { Popover } from "@/components/ui/Popover";
 import { isOverdue } from "@/lib/calendar";
 import type { Item, Member, StatusCategory } from "@/lib/types";
@@ -28,8 +29,10 @@ export interface DayPopoverProps {
   onLateFailure: (date: string, text: string, message: string) => void;
   /** The status a new task gets, for the hint. */
   targetName?: string;
-  /** The day or button it was opened from: pressing it again closes the popover. */
+  /** The button it was opened from, or the day itself (Enter, a tap): pressing it again closes the popover. */
   opener: RefObject<HTMLElement | null>;
+  /** A chip was picked up here: out of the way of the days, but mounted, since the drag began in it. */
+  hidden: boolean;
   onClose: () => void;
   /** Gives the focus back to the opener, or to the grid's tab stop. */
   returnFocus: () => void;
@@ -40,7 +43,7 @@ export interface DayPopoverProps {
  * whose tasks are due that day ("+"). It belongs to a date, not to a cell: a remote change, another month or
  * a new WIB day under it changes neither the date nor what is typed. Render it with `key` date + mode.
  */
-export function DayPopover({ day: { date, mode }, items, today, categoryOf, hrefFor, onOpen, members, onAdd, addDisabled, draft, onDraft, onLateFailure, targetName, opener, onClose, returnFocus }: DayPopoverProps) {
+export function DayPopover({ day: { date, mode }, items, today, categoryOf, hrefFor, onOpen, members, onAdd, addDisabled, draft, onDraft, onLateFailure, targetName, opener, hidden, onClose, returnFocus }: DayPopoverProps) {
   const name = formatWeekdayDayMonth(date);
   const anchorTo = useCallback(() => document.querySelector(`[role="grid"] [data-cal-day="${date}"]`), [date]);
   /** A task chosen here opens once the popover has given the focus back: the task panel returns to the day. */
@@ -80,7 +83,7 @@ export function DayPopover({ day: { date, mode }, items, today, categoryOf, href
       onOpenChange={(o) => !o && onClose()}
       title={mode === "add" ? `Tambah task bertenggat ${name}` : `Task bertenggat ${name}`}
       anchorTo={anchorTo}
-      className="w-80 p-3!"
+      className={cn("p-3!", mode === "list" ? "w-96" : "w-80", hidden && "pointer-events-none opacity-0")}
       onOpenAutoFocus={(e) => {
         const first = box.current?.querySelector<HTMLElement>("a");
         if (!first) return;
@@ -92,7 +95,7 @@ export function DayPopover({ day: { date, mode }, items, today, categoryOf, href
         if (e.target instanceof Element && e.target.getAttribute("aria-expanded") === "true") e.preventDefault();
       }}
       onInteractOutside={(e) => {
-        if (e.target instanceof Node && opener.current?.contains(e.target) && opener.current instanceof HTMLButtonElement) e.preventDefault();
+        if (e.target instanceof Node && opener.current?.contains(e.target) && (opener.current instanceof HTMLButtonElement || window.matchMedia("(hover: none)").matches)) e.preventDefault();
       }}
       onCloseAutoFocus={(e) => {
         e.preventDefault();

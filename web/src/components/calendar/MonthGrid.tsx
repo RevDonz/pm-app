@@ -1,19 +1,29 @@
 "use client";
 
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
+import { DndContext, DragOverlay, MeasuringStrategy } from "@dnd-kit/core";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { cn } from "@/components/ui/cn";
-import { chipsByDay, monthGrid, monthOf, monthTitle, sameDayIn, shiftMonth, WEEKDAYS } from "@/lib/calendar";
+import { chipsByDay, isOverdue, monthGrid, monthOf, monthTitle, sameDayIn, shiftMonth, WEEKDAYS } from "@/lib/calendar";
 import { parseQuickAdd } from "@/lib/quickadd";
 import { showSnackbar } from "@/lib/snackbar";
+import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Member, StatusCategory } from "@/lib/types";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import { addDays } from "@/lib/wib";
-import { DayCell, type DayMode } from "./DayCell";
+import { ChipPreview } from "./CalendarChip";
+import { ChipActionsContext, type ChipActions } from "./chipActions";
+import { DateMoveDialog } from "./DateMoveDialog";
+import { DayCell, type DayMode, type Density } from "./DayCell";
 import { DayPopover } from "./DayPopover";
 import { MonthNav, type MonthChange } from "./MonthNav";
+import { NoDueTray, TrayButton } from "./NoDueTray";
+import { collide, useCalendarDnd, useDueMover } from "./useCalendarDnd";
 import { useStableDays } from "./useStableDays";
 
 const NO_ITEMS: readonly Item[] = [];
+const MEASURING = { droppable: { strategy: MeasuringStrategy.WhileDragging } };
+/** The page scrolls up and down under a drag; sideways there is nothing to reach. */
+const AUTO_SCROLL = { threshold: { x: 0, y: 0.15 } };
 
 /** The day a key moves to from `date`, or null for a key that is not the grid's. */
 function dayMove(date: string, key: string): string | null {
@@ -62,6 +72,15 @@ export interface MonthGridProps {
   addDisabled: boolean;
   targetName?: string;
   readOnly: boolean;
+  sync: ProjectSync;
+  /** A reload is running: nothing can be moved. */
+  resyncing: boolean;
+  /** `items` is a filtered subset of the project. */
+  filtered: boolean;
+  /** From 1280 px up the tray is always beside the grid; below, the button in the month header opens it. */
+  trayFixed: boolean;
+  trayOpen: boolean;
+  onTrayOpen: (open: boolean) => void;
   /** Between the month header and the grid: the empty-month bar, NoFilterMatches, EmptyProject. */
   notice?: ReactNode;
 }
@@ -71,12 +90,17 @@ export interface MonthGridProps {
  * not a cell: the arrows, Home/End and PageUp/PageDown move it, also into another month, and it stays on that
  * date whatever changes in the cells.
  */
-export function MonthGrid({ month, today, onMonthChange, items, categoryOf, hrefFor, onOpen, members, onAdd, addDisabled, targetName, readOnly, notice }: MonthGridProps) {
-  const narrow = useMediaQuery("(max-width: 1023px)");
+export function MonthGrid({ month, today, onMonthChange, items, categoryOf, hrefFor, onOpen, members, onAdd, addDisabled, targetName, readOnly, notice, sync, resyncing, filtered, trayFixed, trayOpen, onTrayOpen }: MonthGridProps) {
+  // How wide a day is: the window, less the tray beside the grid.
+  const small = useMediaQuery("(max-width: 1023px)");
+  const trayShown = !readOnly && (trayFixed || trayOpen);
+  const beside = trayShown && !trayFixed;
+  const density: Density = small ? (beside ? "tiny" : "narrow") : beside ? "narrow" : "cell";
   const dates = useMemo(() => monthGrid(month), [month]);
   const days = useStableDays(useMemo(() => chipsByDay(items.values(), dates, categoryOf), [items, dates, categoryOf]));
 
   // --- focus
+  const root = useRef<HTMLElement>(null);
   const grid = useRef<HTMLDivElement>(null);
   /** The date last focused or chosen; null: none yet. May be in a month that is not on screen yet. */
   const [active, setActive] = useState<string | null>(null);
@@ -144,6 +168,13 @@ export function MonthGrid({ month, today, onMonthChange, items, categoryOf, href
     onMonthChange(null);
   }
 
+  // A finger has no Enter and no hover: a tap beside a day's chips opens its list.
+  function onClick(e: MouseEvent<HTMLDivElement>) {
+    const el = e.target as HTMLElement;
+    const cell = el.closest<HTMLElement>("[data-cal-day]");
+    if (cell && !el.closest("a, button") && window.matchMedia("(hover: none)").matches) onDay(cell.dataset.calDay!, "list", cell);
+  }
+
   // --- the popover of one day: its tasks, or its quick add
   const [open, setOpen] = useState<OpenDay | null>(null);
   /** What each day's quick add was left with, and what is on its way to the server. */
@@ -188,78 +219,191 @@ export function MonthGrid({ month, today, onMonthChange, items, categoryOf, href
     return days.get(open.date) ?? (dates.includes(open.date) ? NO_ITEMS : (chipsByDay(items.values(), [open.date], categoryOf).get(open.date) ?? NO_ITEMS));
   }, [open, days, dates, items, categoryOf]);
 
+  // --- moving due dates: by dragging, or from the ⋯ menu and its date dialog
+  const { moveDue, pending } = useDueMover(sync, readOnly);
+  /** To the task on its new day (or that day, when it is behind "+n lainnya"); without one, the grid's tab stop. */
+  const focusMoved = useCallback(
+    (itemId: string, due: string | null) => {
+      // The chip mounts in its new day with the next render.
+      setTimeout(() => {
+        const cell = due && grid.current?.querySelector<HTMLElement>(`[data-cal-day="${due}"]`);
+        if (cell) (cell.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(itemId)}"] a`) ?? cell).focus({ preventScroll: true });
+        else focusStop();
+      }, 50);
+    },
+    [focusStop],
+  );
+  const dnd = useCalendarDnd({ items, locked: resyncing || readOnly, moveDue, onMoved: focusMoved });
+  const { dragged } = dnd;
+  const [dating, setDating] = useState<Item | null>(null);
+  /** Set by the date dialog's "Simpan": where the focus goes once it has closed. */
+  const dated = useRef<{ itemId: string; due: string } | null>(null);
+  const move = useCallback(
+    (it: Item, due: string | null) => {
+      void moveDue(it.id, due);
+      focusMoved(it.id, due);
+    },
+    [moveDue, focusMoved],
+  );
+  const closeDating = useCallback(() => setDating(null), [setDating]);
+  const actions = useMemo<ChipActions | null>(
+    () =>
+      readOnly
+        ? null
+        : {
+            locked: resyncing,
+            pending,
+            onPickDate: (it) => {
+              close(); // the dialog may come from the day's popover
+              setDating(it);
+            },
+            onClear: (it) => move(it, null),
+          },
+    [readOnly, resyncing, pending, close, move, setDating],
+  );
+  const noDue = useMemo(() => [...items.values()].filter((it) => !it.due_date), [items]);
+  const preview = dragged && (items.get(dragged.item.id) ?? dragged.item);
+  const previewCategory = preview && categoryOf(preview);
+
   return (
-    <section aria-label="Kalender" className="flex flex-col gap-3">
-      <MonthNav
-        month={month}
-        onMonthChange={(update) => {
-          showToday.current = false; // "Hari ini" was not answered yet, and is no longer wanted
-          onMonthChange(update);
+    <ChipActionsContext value={actions}>
+      <DndContext
+        sensors={dnd.sensors}
+        collisionDetection={collide}
+        measuring={MEASURING}
+        autoScroll={AUTO_SCROLL}
+        accessibility={{ announcements: dnd.announcements, screenReaderInstructions: dnd.screenReaderInstructions }}
+        onDragStart={dnd.onDragStart}
+        onDragEnd={(e) => {
+          dnd.onDragEnd(e);
+          if (dragged?.place === "list") close();
         }}
-        onToday={goToday}
-      />
-      {notice}
-      <div
-        ref={grid}
-        role="grid"
-        aria-label={`Kalender ${monthTitle(month)}`}
-        onFocus={onFocus}
-        onBlur={onBlur}
-        onKeyDown={onKeyDown}
-        // clip, not hidden: the weekday row sticks to the window, under the system bar.
-        className="isolate overflow-clip rounded-card border border-border bg-surface"
+        onDragCancel={() => {
+          dnd.onDragCancel();
+          if (dragged?.place === "list") close();
+        }}
       >
-        <div role="row" className="sticky top-[var(--sysbar-h,0px)] z-10 grid grid-cols-7 border-b border-border bg-surface">
-          {WEEKDAYS.map(([short, full]) => (
-            <div key={short} role="columnheader" aria-label={full} className="px-2 py-1.5 text-xs font-semibold text-muted">
-              {short}
+        <section ref={root} aria-label="Kalender" className="flex flex-col gap-3">
+          <MonthNav
+            month={month}
+            onMonthChange={(update) => {
+              showToday.current = false; // "Hari ini" was not answered yet, and is no longer wanted
+              onMonthChange(update);
+            }}
+            onToday={goToday}
+            trailing={!readOnly && !trayFixed && <TrayButton count={noDue.length} open={trayOpen} onToggle={() => onTrayOpen(!trayOpen)} />}
+          />
+          {notice}
+          <div className="flex items-start gap-3">
+            <div
+              ref={grid}
+              role="grid"
+              aria-label={`Kalender ${monthTitle(month)}`}
+              onFocus={onFocus}
+              onBlur={onBlur}
+              onKeyDown={onKeyDown}
+              onClick={onClick}
+              // clip, not hidden: the weekday row sticks to the window, under the system bar.
+              className="isolate min-w-0 flex-1 overflow-clip rounded-card border border-border bg-surface"
+            >
+              <div role="row" className="sticky top-[var(--sysbar-h,0px)] z-10 grid grid-cols-7 border-b border-border bg-surface">
+                {WEEKDAYS.map(([short, full]) => (
+                  <div key={short} role="columnheader" aria-label={full} className={cn("py-1.5 font-semibold text-muted", density === "tiny" ? "overflow-hidden text-center text-[10px]" : "px-2 text-xs")}>
+                    {short}
+                  </div>
+                ))}
+              </div>
+              {Array.from({ length: 6 }, (_, w) => (
+                <div key={w} role="row" className={cn("grid grid-cols-7", w === 5 && "[&>*]:border-b-0")}>
+                  {dates.slice(w * 7, w * 7 + 7).map((date, i) => (
+                    <DayCell
+                      key={date}
+                      date={date}
+                      items={days.get(date) ?? NO_ITEMS}
+                      today={today}
+                      inMonth={monthOf(date) === month}
+                      weekend={i > 4}
+                      density={density}
+                      stop={date === stop}
+                      open={open?.date === date ? open.mode : null}
+                      readOnly={readOnly}
+                      categoryOf={categoryOf}
+                      hrefFor={hrefFor}
+                      onOpen={onOpen}
+                      onDay={onDay}
+                    />
+                  ))}
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-        {Array.from({ length: 6 }, (_, w) => (
-          <div key={w} role="row" className={cn("grid grid-cols-7", w === 5 && "[&>*]:border-b-0")}>
-            {dates.slice(w * 7, w * 7 + 7).map((date, i) => (
-              <DayCell
-                key={date}
-                date={date}
-                items={days.get(date) ?? NO_ITEMS}
-                today={today}
-                inMonth={monthOf(date) === month}
-                weekend={i > 4}
-                narrow={narrow}
-                stop={date === stop}
-                open={open?.date === date ? open.mode : null}
-                readOnly={readOnly}
+            {trayShown && (
+              <NoDueTray
+                items={noDue}
                 categoryOf={categoryOf}
                 hrefFor={hrefFor}
                 onOpen={onOpen}
-                onDay={onDay}
+                filtered={filtered}
+                draggedId={dragged?.item.id ?? null}
+                onClose={
+                  trayFixed
+                    ? undefined
+                    : () => {
+                        onTrayOpen(false);
+                        document.querySelector<HTMLElement>("[data-tray-button]")?.focus();
+                      }
+                }
               />
-            ))}
+            )}
           </div>
-        ))}
-      </div>
-      {open && !open.wait && (
-        <DayPopover
-          key={`${open.date} ${open.mode}`}
-          day={open}
-          items={openItems}
-          today={today}
-          categoryOf={categoryOf}
-          hrefFor={hrefFor}
-          onOpen={onOpen}
-          members={members}
-          onAdd={add}
-          draft={open.draft}
-          onDraft={onDraft}
-          onLateFailure={onLateFailure}
-          addDisabled={addDisabled}
-          targetName={targetName}
-          opener={opener}
-          onClose={close}
-          returnFocus={() => (opener.current?.isConnected ? opener.current.focus({ preventScroll: true }) : focusStop())}
-        />
-      )}
-    </section>
+          {open && !open.wait && (
+            <DayPopover
+              key={`${open.date} ${open.mode}`}
+              day={open}
+              items={openItems}
+              today={today}
+              categoryOf={categoryOf}
+              hrefFor={hrefFor}
+              onOpen={onOpen}
+              members={members}
+              onAdd={add}
+              draft={open.draft}
+              onDraft={onDraft}
+              onLateFailure={onLateFailure}
+              addDisabled={addDisabled}
+              targetName={targetName}
+              opener={opener}
+              onClose={close}
+              hidden={dragged?.place === "list"}
+              returnFocus={() => (opener.current?.isConnected ? opener.current.focus({ preventScroll: true }) : focusStop())}
+            />
+          )}
+          {dating && (
+            <DateMoveDialog
+              item={dating}
+              sync={sync}
+              onMove={(it, due) => {
+                dated.current = { itemId: it.id, due };
+                void moveDue(it.id, due);
+                closeDating();
+              }}
+              onClose={closeDating}
+              returnFocus={() => {
+                const to = dated.current;
+                dated.current = null;
+                if (to) return focusMoved(to.itemId, to.due);
+                const chip = root.current?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(dating.id)}"] a`);
+                if (chip) chip.focus({ preventScroll: true });
+                else focusStop();
+              }}
+            />
+          )}
+        </section>
+        <DragOverlay dropAnimation={null}>
+          {preview && previewCategory && (
+            <ChipPreview item={preview} category={previewCategory} overdue={isOverdue(preview, today, previewCategory)} size={dragged.place === "cell" ? (density === "cell" ? "cell" : "narrow") : dragged.place} />
+          )}
+        </DragOverlay>
+      </DndContext>
+    </ChipActionsContext>
   );
 }

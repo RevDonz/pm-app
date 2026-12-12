@@ -97,3 +97,16 @@ export function agendaDays(items: Iterable<Item>, month: string, categoryOf: Cat
     return list ? [{ date, items: list }] : [];
   });
 }
+
+const daysBetween = (from: string, to: string): number => (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000;
+
+/**
+ * The PATCH that moves the due date of `it` to `newDue` (null clears it). A start date after the new due date
+ * moves along by the same number of days, so the task keeps its length (G6); without an old due date there is
+ * no length to keep and the start becomes the new due date (plan R19).
+ */
+export function moveDuePatch(it: Item, newDue: string | null): { body: { due_date: string | null; start_date?: string }; shiftedStart: string | null } {
+  if (newDue === null || !it.start_date || it.start_date <= newDue) return { body: { due_date: newDue }, shiftedStart: null };
+  const start = it.due_date ? addDays(it.start_date, daysBetween(it.due_date, newDue)) : newDue;
+  return { body: { due_date: newDue, start_date: start }, shiftedStart: start };
+}

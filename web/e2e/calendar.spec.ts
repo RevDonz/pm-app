@@ -3,7 +3,7 @@ import { expect, test as base, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { addDays, formatWeekdayDayMonth, todayWIB } from "../src/lib/wib";
 import { monthGrid, monthTitle, shiftMonth } from "../src/lib/calendar";
-import { ADMIN_STATE_FILE, createItem, createMember, createProject, expectNoPageOverflow, live, moveViaApi, ORIGIN, snapshot, statusNamed, type E2EUser, type StorageState, type TestProject } from "./helpers";
+import { ADMIN_STATE_FILE, createItem, createMember, createProject, expectNoPageOverflow, lift, live, moveViaApi, ORIGIN, snapshot, statusNamed, type E2EUser, type StorageState, type TestProject } from "./helpers";
 
 // Kalender (spec §5.3, plan 3a T11): the month grid, the phone agenda and the quick add per day.
 
@@ -292,11 +292,15 @@ test("768, 1024 and 1280 px: the month header is one line and the grid fits; axe
   }
 });
 
-test("archived project: no +, no quick add, tasks still open", async ({ a, project }) => {
+test("archived project: no drag, no tray, no +, no quick add; tasks still open", async ({ a, project }) => {
   await seed(a, project, [{ title: "Arsip kasir", due: d(10) }]);
   expect((await a.request.post(`/api/projects/${project.id}/archive`, { headers: H })).status()).toBeLessThan(300);
   await open(a, project);
   await expect(a.getByRole("button", { name: /^Tambah task/ })).toHaveCount(0);
+  // Nothing to move it with either.
+  await expect(a.getByRole("button", { name: /^Menu / })).toHaveCount(0);
+  await expect(a.locator("[data-tray], [data-tray-button]")).toHaveCount(0);
+  await expect(a.getByRole("link", { name: /Arsip kasir/ })).not.toHaveAttribute("aria-roledescription");
   await expect(a.locator("[data-quick-add]")).toHaveCount(0);
   await day(a, d(10)).getByRole("link", { name: /Arsip kasir/ }).click();
   await expect(a.getByRole("dialog", { name: /Arsip kasir/ })).toBeVisible();
@@ -353,5 +357,260 @@ test("390px agenda with sticky day headers", async ({ browser, project }) => {
     await p.evaluate((t) => (document.documentElement.dataset.theme = t), theme);
     expect(await axe(p, "main"), theme).toEqual([]);
   }
+  await ctx.close();
+});
+
+// --- T12: moving due dates
+
+const TALL = { width: 1440, height: 1300 };
+const chipOn = (p: Page, date: string, title: string) => day(p, date).getByRole("link", { name: new RegExp(title) });
+const tray = (p: Page) => p.locator("[data-tray]");
+const snack = (p: Page) => p.locator("[data-snackbar]");
+const dates = async (p: Page, id: string) => {
+  const body = await (await p.request.get(`/api/items/${id}`)).json();
+  const it = body.item ?? body;
+  return [it.start_date ?? null, it.due_date ?? null];
+};
+/** The bodies of the PATCHes the page sends from now on. */
+function patches(p: Page): unknown[] {
+  const out: unknown[] = [];
+  p.on("request", (r) => {
+    if (r.method() === "PATCH" && /\/api\/items\//.test(r.url())) out.push(r.postDataJSON());
+  });
+  return out;
+}
+
+test("drag a chip to another day; the other browser shows it within 1 s", async ({ a, browser, project }) => {
+  await a.setViewportSize(TALL);
+  const [it] = await seed(a, project, [{ title: "Rilis kasir", due: d(10) }]);
+  const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: budi.state, viewport: TALL });
+  const b = await ctx.newPage();
+  await open(a, project);
+  await open(b, project);
+  const sent = patches(a);
+  // The same day, outside the grid, and Esc: nothing is sent.
+  await (await lift(a, chipOn(a, d(10), "Rilis"), day(a, d(10)))).drop();
+  await (await lift(a, chipOn(a, d(10), "Rilis"), a.getByRole("heading", { name: monthTitle(MONTH) }))).drop();
+  await lift(a, chipOn(a, d(10), "Rilis"), day(a, d(17)));
+  await a.keyboard.press("Escape");
+  await a.mouse.up();
+  await expect(chipOn(a, d(10), "Rilis")).toBeVisible();
+  expect(sent).toEqual([]);
+
+  const { drop } = await lift(a, chipOn(a, d(10), "Rilis"), day(a, d(17)));
+  await expect(a.getByRole("status").filter({ hasText: `${it.key} di ${formatWeekdayDayMonth(d(17))}.` })).toHaveCount(1);
+  await drop();
+  await expect(chipOn(b, d(17), "Rilis")).toBeVisible({ timeout: 1000 });
+  await expect(chipOn(a, d(17), "Rilis")).toBeFocused();
+  await expect(a.getByRole("status").filter({ hasText: `Tenggat ${it.key} dipindah ke ${formatWeekdayDayMonth(d(17))}.` })).toHaveCount(1);
+  expect(sent).toEqual([{ due_date: d(17) }]);
+  // A drag is not a click: the task panel stayed closed.
+  expect(param(a, "item")).toBeNull();
+  await ctx.close();
+});
+
+test("drag before the start date shifts it; snackbar Urungkan restores both", async ({ a, project }) => {
+  await a.setViewportSize(TALL);
+  const [it] = await seed(a, project, [{ title: "Migrasi", due: d(22), patch: { start_date: d(20) } }]);
+  await open(a, project);
+  const sent = patches(a);
+  await (await lift(a, chipOn(a, d(22), "Migrasi"), day(a, d(18)))).drop();
+  await expect(snack(a)).toContainText(`Tanggal mulai ${it.key} ikut dipindah ke ${formatWeekdayDayMonth(d(16)).split(", ")[1]} supaya durasinya tetap.`);
+  expect(await dates(a, it.id)).toEqual([d(16), d(18)]);
+  await snack(a).getByRole("button", { name: "Urungkan" }).click();
+  await expect(chipOn(a, d(22), "Migrasi")).toBeVisible();
+  await expect.poll(() => dates(a, it.id)).toEqual([d(20), d(22)]);
+  expect(sent).toEqual([{ due_date: d(18), start_date: d(16) }, { due_date: d(22), start_date: d(20) }]);
+});
+
+test("drag a chip to the tray clears its due date; drag from the tray sets one", async ({ a, project }) => {
+  await a.setViewportSize(TALL);
+  const [one, two] = await seed(a, project, [{ title: "Satu", due: d(10), patch: { start_date: d(8) } }, { title: "Dua" }]);
+  await open(a, project);
+  await expect(tray(a).getByRole("heading")).toHaveText("Tanpa tenggat (1)");
+  await (await lift(a, chipOn(a, d(10), "Satu"), tray(a))).drop();
+  await expect(tray(a).getByRole("link", { name: /Satu/ })).toBeVisible();
+  await expect(tray(a).getByRole("heading")).toHaveText("Tanpa tenggat (2)");
+  await expect.poll(() => dates(a, one.id)).toEqual([d(8), null]); // the start stays
+  await (await lift(a, tray(a).getByRole("link", { name: /Dua/ }), day(a, d(12)))).drop();
+  await expect(chipOn(a, d(12), "Dua")).toBeFocused();
+  await expect(tray(a).getByRole("heading")).toHaveText("Tanpa tenggat (1)");
+  await expect.poll(() => dates(a, two.id)).toEqual([null, d(12)]);
+});
+
+test("keyboard: ⋯ Pindah ke tanggal… moves the task; Space and the arrows drag it, also to the tray", async ({ a, project }) => {
+  await a.setViewportSize(TALL);
+  const [it] = await seed(a, project, [{ title: "Papan ketik", due: d(10) }]);
+  await open(a, project);
+  await day(a, d(10)).focus();
+  for (let i = 0; i < 3; i++) await a.keyboard.press("Tab"); // +, the chip, its ⋯
+  await expect(a.getByRole("button", { name: `Menu ${it.key}` })).toBeFocused();
+  await a.keyboard.press("Enter");
+  await expect(a.getByRole("menuitem", { name: "Hapus tenggat" })).toBeVisible();
+  await a.keyboard.press("ArrowDown");
+  await expect(a.getByRole("menuitem", { name: "Pindah ke tanggal…" })).toBeFocused();
+  await a.keyboard.press("Enter");
+  const dialog = a.getByRole("dialog", { name: `Pindah ${it.key} ke tanggal` });
+  await dialog.getByLabel("Tenggat").fill(d(16));
+  await a.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(chipOn(a, d(16), "Papan")).toBeFocused();
+  await expect.poll(() => dates(a, it.id)).toEqual([null, d(16)]);
+
+  const says = (text: string) => expect(a.getByRole("status").filter({ hasText: text })).toHaveCount(1);
+  await a.keyboard.press("Space");
+  await says(`${it.key} di ${formatWeekdayDayMonth(d(16))}.`);
+  await a.keyboard.press("ArrowDown");
+  await says(`${it.key} di ${formatWeekdayDayMonth(d(23))}.`);
+  await a.keyboard.press("ArrowLeft");
+  const to = addDays(d(16), 6);
+  await says(`${it.key} di ${formatWeekdayDayMonth(to)}.`);
+  await a.keyboard.press("Space");
+  await expect(chipOn(a, to, "Papan")).toBeFocused();
+  await expect.poll(() => dates(a, it.id)).toEqual([null, to]);
+  // Right of Sunday is the tray.
+  await a.keyboard.press("Space");
+  await says(`${it.key} di ${formatWeekdayDayMonth(to)}.`);
+  for (let i = 0; i < 7; i++) {
+    if ((await a.getByRole("status").filter({ hasText: "di baki Tanpa tenggat." }).count()) > 0) break;
+    await a.keyboard.press("ArrowRight");
+    await a.waitForTimeout(50);
+  }
+  await says(`${it.key} di baki Tanpa tenggat.`);
+  await a.keyboard.press("Space");
+  await expect(tray(a).getByRole("link", { name: /Papan ketik/ })).toBeVisible();
+  await expect.poll(() => dates(a, it.id)).toEqual([null, null]);
+  // And from the tray's own menu back to a day.
+  await tray(a).getByRole("button", { name: `Menu ${it.key}` }).press("Enter");
+  await a.getByRole("menuitem", { name: "Atur tenggat…" }).press("Enter");
+  await a.getByRole("dialog", { name: `Atur tenggat ${it.key}` }).getByLabel("Tenggat").fill(d(5));
+  await a.keyboard.press("Enter");
+  await expect(chipOn(a, d(5), "Papan")).toBeFocused();
+});
+
+test("1024px: the tray is a non-modal side panel and its rows drag onto the grid", async ({ a, project }) => {
+  await a.setViewportSize({ width: 1024, height: 1300 });
+  const [one, two] = await seed(a, project, [{ title: "Tanpa tanggal" }, { title: "Bertanggal", due: d(10) }]);
+  await open(a, project);
+  const trigger = a.getByRole("button", { name: /^Tanpa tenggat/ });
+  await expect(trigger).toHaveText("Tanpa tenggat (1)");
+  await expect(tray(a)).toHaveCount(0);
+  // Closed: the button itself takes a chip.
+  await (await lift(a, chipOn(a, d(10), "Bertanggal"), trigger)).drop();
+  await expect(trigger).toHaveText("Tanpa tenggat (2)");
+  await expect.poll(() => dates(a, two.id)).toEqual([null, null]);
+
+  await trigger.click();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  const box = (await tray(a).boundingBox())!;
+  const g = (await grid(a).boundingBox())!;
+  expect(Math.round(box.width)).toBe(280);
+  expect(g.x + g.width, "beside the grid, not over it").toBeLessThanOrEqual(box.x);
+  await expectNoPageOverflow(a);
+  await (await lift(a, tray(a).getByRole("link", { name: /Tanpa tanggal/ }), day(a, d(17)))).drop();
+  await expect(chipOn(a, d(17), "Tanpa tanggal")).toBeVisible();
+  await expect.poll(() => dates(a, one.id)).toEqual([null, d(17)]);
+  // Not a modal: the grid stays in use, and Esc in the panel closes it.
+  await day(a, d(3)).focus();
+  expect(await focusedDay(a)).toBe(d(3));
+  await tray(a).getByRole("textbox", { name: "Cari task tanpa tenggat" }).press("Escape");
+  await expect(tray(a)).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+
+  // A task without a due date is announced while the tray is closed.
+  const input = a.getByRole("main").getByRole("combobox", { name: "Tambah task", exact: true });
+  await input.fill("Baru saja");
+  await input.press("Enter");
+  await expect(a.getByText("Baru saja masuk ke Tanpa tenggat.")).toBeVisible();
+  await expect(trigger).toHaveText("Tanpa tenggat (2)");
+});
+
+test("768px with the tray open: days still take a drop; nothing overflows; axe", async ({ a, project }) => {
+  await a.setViewportSize({ width: 768, height: 1300 });
+  await seed(a, project, [{ title: "Sempit" }, { title: "Ada", due: d(10) }]);
+  await open(a, project);
+  // The two-line chip is a handle, and its ⋯ is at least 24 px.
+  const menu = day(a, d(10)).getByRole("button", { name: /^Menu / });
+  await chipOn(a, d(10), "Ada").hover();
+  await expect(menu).toHaveCSS("opacity", "1");
+  const m = (await menu.boundingBox())!;
+  expect(Math.min(m.width, m.height)).toBeGreaterThanOrEqual(24);
+  await (await lift(a, chipOn(a, d(10), "Ada"), day(a, d(11)))).drop();
+  await expect(chipOn(a, d(11), "Ada")).toBeVisible();
+
+  await a.getByRole("button", { name: /^Tanpa tenggat/ }).click();
+  await expectNoPageOverflow(a);
+  expect((await day(a, d(17)).boundingBox())!.width).toBeGreaterThanOrEqual(24);
+  await (await lift(a, tray(a).getByRole("link", { name: /Sempit/ }), day(a, d(17)))).drop();
+  await expect(day(a, d(17))).toHaveAccessibleName(`${formatWeekdayDayMonth(d(17))}, 1 task`);
+  for (const theme of ["light", "dark"]) {
+    await a.evaluate((t) => (document.documentElement.dataset.theme = t), theme);
+    expect(await axe(a, 'section[aria-label="Kalender"]'), theme).toEqual([]);
+  }
+});
+
+test("dropping on a trailing day of the next month sets that date and keeps cal=", async ({ a, project }) => {
+  await a.setViewportSize(TALL);
+  const next = shiftMonth(MONTH, 1);
+  // A month whose grid always ends in the next one, written in the URL.
+  const last = monthGrid(next)[41];
+  const [it] = await seed(a, project, [{ title: "Ke bulan depan", due: `${next}-20` }]);
+  await open(a, project, `&cal=${next}`);
+  await (await lift(a, chipOn(a, `${next}-20`, "Ke bulan depan"), day(a, last))).drop();
+  await expect(chipOn(a, last, "Ke bulan depan")).toBeVisible();
+  await expect.poll(() => dates(a, it.id)).toEqual([null, last]);
+  expect(last.slice(0, 7)).not.toBe(next);
+  expect(param(a, "cal")).toBe(next);
+  await expect(title(a)).toHaveText(monthTitle(next));
+});
+
+test("a chip drags out of the day's popover; a task deleted under the pointer ends the drag", async ({ a, project }) => {
+  await a.setViewportSize(TALL);
+  const items = await seed(a, project, [1, 2, 3, 4].map((n) => ({ title: `Tugas ${n}`, due: d(10) })));
+  await open(a, project);
+  await a.getByRole("button", { name: /^\+1 lainnya pada/ }).click();
+  const list = a.getByRole("dialog", { name: /^Task bertenggat/ });
+  await (await lift(a, list.getByRole("link", { name: /Tugas 4/ }), day(a, d(17)))).drop();
+  await expect(list).toHaveCount(0);
+  await expect(chipOn(a, d(17), "Tugas 4")).toBeFocused();
+
+  const sent = patches(a);
+  const { drop } = await lift(a, chipOn(a, d(17), "Tugas 4"), day(a, d(24)));
+  expect((await a.request.delete(`/api/items/${items[3].id}`, { headers: H })).status()).toBeLessThan(300);
+  await expect(snack(a)).toContainText(`Pemindahan ${items[3].key} dibatalkan karena task ini baru saja berubah.`);
+  await expect(a.locator(".cursor-grabbing.ring-accent")).toHaveCount(0);
+  await drop();
+  await a.waitForTimeout(200);
+  expect(sent).toEqual([]);
+});
+
+test("touch at 1024 px: a tap lists the day with 44 px menus, a long press drags", async ({ browser, project }) => {
+  const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: adminState, viewport: { width: 1024, height: 1300 }, hasTouch: true, isMobile: true });
+  const p = await ctx.newPage();
+  const [it] = await seed(p, project, [{ title: "Sentuh", due: d(10) }]);
+  await open(p, project);
+  const box = (await day(p, d(10)).boundingBox())!;
+  await p.touchscreen.tap(box.x + box.width / 2, box.y + box.height - 12);
+  const list = p.getByRole("dialog", { name: /^Task bertenggat/ });
+  const menu = list.getByRole("button", { name: `Menu ${it.key}` });
+  const m = (await menu.boundingBox())!;
+  expect(Math.min(m.width, m.height)).toBeGreaterThanOrEqual(44);
+  await p.keyboard.press("Escape");
+  await expect(list).toHaveCount(0);
+
+  const cdp = await ctx.newCDPSession(p);
+  const at = async (l: ReturnType<typeof day>) => {
+    const b = (await l.boundingBox())!;
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+  const from = await at(chipOn(p, d(10), "Sentuh"));
+  const to = await at(day(p, d(17)));
+  const touch = (type: "touchStart" | "touchMove" | "touchEnd", point?: { x: number; y: number }) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: point ? [point] : [] });
+  await touch("touchStart", from);
+  await p.waitForTimeout(400);
+  for (let i = 1; i <= 8; i++) await touch("touchMove", { x: from.x + ((to.x - from.x) * i) / 8, y: from.y + ((to.y - from.y) * i) / 8 });
+  await touch("touchEnd");
+  await expect(chipOn(p, d(17), "Sentuh")).toBeVisible();
+  await expect.poll(() => dates(p, it.id)).toEqual([null, d(17)]);
   await ctx.close();
 });

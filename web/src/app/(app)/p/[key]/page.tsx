@@ -389,6 +389,8 @@ function ProjectScreen() {
     calendar: () => (
       <CalendarView
         project={project}
+        sync={sync}
+        resyncing={state.resyncing}
         statuses={state.statuses}
         items={visible}
         members={state.members}
