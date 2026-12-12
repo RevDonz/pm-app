@@ -1,6 +1,7 @@
 "use client";
 
-import { bucketText, formatNumber, type AnalyticsBucket, type AnalyticsRange, type SeriesPoint } from "@/lib/analytics";
+import { bucketText, type AnalyticsBucket, type AnalyticsRange, type SeriesPoint } from "@/lib/analytics";
+import { formatNumber } from "@/lib/number";
 import { formatDayMonth } from "@/lib/wib";
 import { ChartCard, NO_DATA } from "./ChartCard";
 import { ColumnPlot } from "./ColumnPlot";

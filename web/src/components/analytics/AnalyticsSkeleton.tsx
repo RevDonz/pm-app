@@ -3,7 +3,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { CHART_CARD } from "./ChartCard";
 
 /** The charts' grid: two columns from 1024 px, Dibuat vs selesai across both. */
-export const CHART_GRID = "grid grid-cols-1 items-start gap-4 lg:grid-cols-2";
+export const CHART_GRID = "grid grid-cols-1 gap-4 lg:grid-cols-2";
 
 function Cards({ n }: { n: 4 | 5 }) {
   return (

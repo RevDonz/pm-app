@@ -1,6 +1,6 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { AnalyticsRange, SeriesPoint } from "@/lib/analytics";
 import { CreatedDoneChart } from "./CreatedDoneChart";
 import { HBarChart } from "./HBarChart";
@@ -14,10 +14,15 @@ beforeEach(() => {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
+  // jsdom has no layout: a name of more than 20 letters does not fit beside its bar.
+  vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
+    return this.textContent!.length > 20 ? 200 : 0;
+  });
 });
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  vi.restoreAllMocks();
 });
 const draw = (el: React.ReactElement) => act(() => root.render(el));
 const button = (name: string) => [...host.querySelectorAll("button")].find((b) => b.textContent!.split(":")[0] === name)!;
@@ -39,7 +44,7 @@ const createdDone = (points = series, today = "2026-12-12") => (
 
 const people = [
   { key: "u1", label: "Budi Santoso yang namanya panjang sekali sampai terpotong", value: 1204 },
-  { key: "u2", label: "Ani", value: 3, dot: "#ff0000" },
+  { key: "u2", label: "Ani", value: 3, dot: "#ff0000", detail: "8 poin" },
   { key: "none", label: "Tanpa penerima", value: 0 },
 ];
 const hbar = (
@@ -76,10 +81,12 @@ test("chart tooltip moves with ArrowRight after focus", () => {
   act(() => chart().focus());
   expect(tip()).toContain(people[0].label); // the whole name, cut off beside the bar
   key("ArrowRight");
-  expect(tip()).toContain("Ani");
-  expect(said()).toBe("Ani: 3 task terbuka");
+  expect(tip()).toBe("Ani3task terbuka8 poin");
+  expect(said()).toBe("Ani: 3 task terbuka, 8 poin");
   key("End");
   key("ArrowRight");
+  // Name and value already stand beside the bar: nothing to add, so no box over the other rows.
+  expect(tip()).toBeNull();
   expect(said()).toBe("Tanpa penerima: 0 task terbuka");
   key("Escape");
   expect(tip()).toBeNull();
@@ -121,6 +128,31 @@ test("CreatedDoneChart: nothing in the range → its text; one bucket; 366 days 
   draw(<CreatedDoneChart points={days} range={{ from: "2025-12-12", to: "2026-12-12", preset: "custom" }} bucket="day" today="2026-12-12" caption="x" height={200} />);
   expect(Number(host.querySelector("svg[data-plot]")!.getAttribute("width"))).toBeGreaterThanOrEqual(366 * 8);
   expect(host.textContent).toContain("Geser untuk melihat seluruh rentang.");
+});
+
+/** Height of a column drawn by ColumnPlot's column(): from its first y (the baseline) to the top, after the Q. */
+const columnHeight = (el: Element) => {
+  const [, bottom, top] = /^M[\d.]+,([\d.]+)V[\d.]+Q[\d.]+,([\d.]+)/.exec(el.getAttribute("d")!)!;
+  return Number(bottom) - Number(top);
+};
+
+test("CreatedDoneChart: a small number still shows, and the Dibatalkan line is drawn only where something was cancelled", () => {
+  const at = (start: string, created: number, cancelled: number) => ({ start, created, done: 0, cancelled });
+  const svg = () => host.querySelector("svg[data-plot]")!;
+  draw(createdDone([at("2026-11-30", 1204, 0), at("2026-12-07", 1, 0)]));
+  expect([...svg().querySelectorAll('[data-series="0"]')].map(columnHeight)).toEqual([expect.any(Number), 2]);
+  // Nothing cancelled: no line, whose halo would cut the feet of the columns.
+  expect(svg().querySelector('[data-series="2"]')).toBeNull();
+  expect(svg().querySelector('[stroke="var(--surface)"]')).toBeNull();
+
+  const days = [0, 0, 3, 0, 0, 2].map((c, i) => at(`2026-12-0${i + 2}`, 5, c));
+  draw(<CreatedDoneChart points={days} range={RANGE} bucket="day" today="2026-12-12" caption="x" height={200} />);
+  const d = svg().querySelector('path[data-series="2"]')!.getAttribute("d")!;
+  expect(d.replace(/[\d.,]+/g, "")).toBe("MLLML"); // the 3rd to the 5th, then the 6th to the 7th
+  // Six columns with room for their numbers still go without: the line would run through them.
+  expect(svg().querySelectorAll("text[paint-order]")).toHaveLength(0);
+  draw(createdDone([at("2026-12-07", 5, 0)]));
+  expect(svg().querySelector("circle")).toBeNull();
 });
 
 test("VelocityChart: columns per cycle, the dashed average with its number, the notes", () => {

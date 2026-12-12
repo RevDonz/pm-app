@@ -1,7 +1,8 @@
 "use client";
 
-import { datesText, formatNumber, type Velocity } from "@/lib/analytics";
+import { datesText, type Velocity } from "@/lib/analytics";
 import { metricUnit } from "@/lib/cycles";
+import { formatNumber } from "@/lib/number";
 import { ChartCard } from "./ChartCard";
 import { ColumnPlot } from "./ColumnPlot";
 
@@ -11,7 +12,7 @@ export function VelocityChart({ velocity, filtered, height, className }: { veloc
   const unit = metricUnit(velocity.metric);
   const last = cycles.at(-1);
   const averageText = average === null ? "" : `Rata-rata ${Math.min(3, cycles.length)} siklus terakhir: ${formatNumber(average)} ${unit}`;
-  const summary = last ? `${last.name}: ${formatNumber(last.completed)} dari ${formatNumber(last.committed)} ${unit} selesai. ${averageText && `${averageText}.`}` : "";
+  const summary = last ? `${last.name}: direncanakan ${formatNumber(last.committed)} ${unit}, selesai ${formatNumber(last.completed)} ${unit}. ${averageText && `${averageText}.`}` : "";
   const groups = cycles.map((c) => ({ key: c.id, tick: c.name, title: `${c.name} (${datesText(c.start_date, c.end_date)})`, values: [c.committed, c.completed] }));
   return (
     <ChartCard

@@ -62,10 +62,13 @@ export interface OverviewAnalytics {
   projects: OverviewProject[];
 }
 
-/** Nothing to analyse: no task on the board and nothing created, finished or cancelled in the range. */
-export function isEmptyReport(r: ProjectAnalytics): boolean {
+/**
+ * Nothing to analyse: no task on the board, nothing created, finished or cancelled in the range, and no ended
+ * cycle. Velocity ignores the filter (R10): under one it cannot say that something matched.
+ */
+export function isEmptyReport(r: ProjectAnalytics, filtered: boolean): boolean {
   const t = r.totals;
-  return t.open + t.created + t.done + t.cancelled === 0 && r.by_category.every((c) => c.count === 0);
+  return t.open + t.created + t.done + t.cancelled === 0 && r.by_category.every((c) => c.count === 0) && (filtered || r.velocity.cycles.length === 0);
 }
 
 // --- range and bucket in the URL
@@ -147,12 +150,6 @@ export function bucketText(start: string, bucket: AnalyticsBucket, range: { from
   if (bucket === "day") return formatDayMonthYear(start);
   const end = addDays(start, 6);
   return datesText(start < range.from ? range.from : start, end > range.to ? range.to : end);
-}
-
-/** 1204 → "1.204", 20.3 → "20,3" (one decimal at most). Fixed, like the dates: ICU versions differ. */
-export function formatNumber(n: number): string {
-  const [whole, part] = String(Math.round(n * 10) / 10).split(".");
-  return whole.replace(/\B(?=(\d{3})+(?!\d))/g, ".") + (part ? `,${part}` : "");
 }
 
 const clock = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Jakarta", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -264,8 +261,9 @@ function useReport<T>(req: Request): AnalyticsQuery<T> {
     }),
     staleTime: STALE_MS,
     refetchOnWindowFocus: true,
-    // One more try for what passes by itself (503: more than four people at once); a 4xx is final.
-    retry: (n, err) => !(err instanceof ApiError && err.status >= 400 && err.status < 500) && n < 1,
+    // One more try for what passes by itself (503: more than four people at once); a 4xx is final, and after
+    // our own timeout the reader has waited long enough.
+    retry: (n, err) => !(err instanceof ApiError && ((err.status >= 400 && err.status < 500) || err.code === "timeout")) && n < 1,
     retryDelay: 1_000,
   });
   const [last, setLast] = useState<Loaded<T> | null>(null);
@@ -281,7 +279,9 @@ function useReport<T>(req: Request): AnalyticsQuery<T> {
 }
 
 /** The project's numbers for a range, a bucket and the board's filter. Mount it once per project (its last numbers are the project's). */
-export function useProjectAnalytics(projectId: string, range: AnalyticsRange, bucket: AnalyticsBucket | null, spec: FilterSpecV1): AnalyticsQuery<ProjectAnalytics> {
+export function useProjectAnalytics(projectId: string, range: AnalyticsRange, asked: AnalyticsBucket | null, spec: FilterSpecV1): AnalyticsQuery<ProjectAnalytics> {
+  // Asking for the default bucket by name is the same request as not asking.
+  const bucket = asked === defaultBucket(range) ? null : asked;
   return useReport<ProjectAnalytics>({
     path: analyticsPath(projectId, range, bucket, spec),
     key: ["analytics", projectId, range.from, range.to, bucket, filterParam(spec)],

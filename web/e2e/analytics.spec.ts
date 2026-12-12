@@ -36,15 +36,23 @@ const card = (p: Page, title: string) => p.getByRole("region", { name: title, ex
 const chart = (c: Locator) => c.getByRole("group", { name: /^Grafik / });
 const patch = async (p: Page, id: string, data: object) => expect((await p.request.patch(`/api/items/${id}`, { headers: H, data })).status()).toBe(200);
 
-/** Four tasks: two finished (one a bug), one cancelled, one open bug. */
-async function handBuilt(p: Page, project: TestProject) {
+/**
+ * Four tasks: two finished (one a bug), one cancelled, one open bug that is overdue, labelled "backend", worth 5
+ * points and, like the finished bug, the admin's. Returns the admin's name.
+ */
+async function handBuilt(p: Page, project: TestProject): Promise<string> {
+  const body = await (await p.request.get("/api/me")).json();
+  const me: { id: string; name: string } = body.user ?? body;
+  const label = await p.request.post(`/api/projects/${project.id}/labels`, { headers: H, data: { name: "backend", color: "#3b82f6" } });
+  expect(label.status(), await label.text()).toBeLessThan(300);
   const snap = await snapshot(p.request, project.id);
   const items = [];
   for (const t of ["Satu", "Dua", "Tiga", "Empat"]) items.push(await createItem(p.request, project.id, t, statusNamed(snap, "To Do").id));
-  await patch(p, items[0].id, { type: "bug" });
-  await patch(p, items[3].id, { type: "bug" });
+  await patch(p, items[0].id, { type: "bug", assignee_ids: [me.id] });
+  await patch(p, items[3].id, { type: "bug", assignee_ids: [me.id], label_ids: [(await label.json()).id], estimate_points: 5, due_date: "2025-01-06" });
   for (const i of [0, 1]) await moveViaApi(p.request, items[i].id, statusNamed(snap, "Done").id);
   await moveViaApi(p.request, items[2].id, statusNamed(snap, "Dibatalkan").id);
+  return me.name;
 }
 
 async function expectStats(p: Page, want: Record<string, string>) {
@@ -52,22 +60,32 @@ async function expectStats(p: Page, want: Record<string, string>) {
 }
 
 test("numbers match a hand-built project", async ({ a, project }) => {
-  await handBuilt(a, project);
+  const admin = await handBuilt(a, project);
   await a.goto(url(project));
   await expect(a.getByRole("navigation", { name: "Bagian proyek" }).getByRole("link", { name: "Analitik" })).toHaveAttribute("aria-current", "page");
   await expect(a.getByRole("heading", { name: "Analitik", level: 2 })).toBeVisible();
-  await expectStats(a, { Terbuka: "1", "Lewat tenggat": "0", Dibuat: "4", Selesai: "2", Dibatalkan: "1" });
-  await expect(a.locator("main").getByText("90 hari terakhir", { exact: true }).first()).toBeVisible();
+  await expectStats(a, { Terbuka: "1", "Lewat tenggat": "1", Dibuat: "4", Selesai: "2", Dibatalkan: "1" });
+  await expect(a.locator("main").getByText("90 hari terakhir, termasuk arsip", { exact: true })).toBeVisible();
   await expect(a.getByText(/^Diperbarui \d\d\.\d\d$/)).toBeVisible();
 
   const categories = card(a, "Task per kategori");
-  await expect(categories).toContainText("4 task di papan. Terbanyak: Selesai (2).");
+  await expect(categories).toContainText("Saat ini: 4 task di papan. Terbanyak: Selesai (2).");
   await categories.getByRole("button", { name: /^Lihat sebagai tabel/ }).click();
   const table = categories.getByRole("table", { name: "Task per kategori saat ini" });
   await expect(table.getByRole("row").filter({ hasText: "Selesai" })).toHaveText("Selesai2");
   await expect(table.getByRole("row").filter({ hasText: "Review" })).toHaveText("Review0");
   await expect(card(a, "Velocity siklus")).toContainText("Velocity muncul setelah siklus pertama berakhir.");
-  await expect(card(a, "Task terbuka per label")).toContainText("Belum ada data untuk rentang ini.");
+
+  const people = card(a, "Task terbuka per penerima tugas");
+  await expect(people).toContainText(`Saat ini: 1 task terbuka. Terbanyak: ${admin} (1).`);
+  await people.getByRole("button", { name: /^Lihat sebagai tabel/ }).click();
+  await expect(people.getByRole("columnheader")).toHaveText(["Penerima tugas", "Terbuka", "Poin terbuka", "Selesai"]);
+  const cells = (name: string) => people.getByRole("row").filter({ has: a.getByRole("rowheader", { name, exact: true }) }).getByRole("cell");
+  await expect(cells(admin)).toHaveText(["1", "5", "1"]);
+  await expect(cells("Tanpa penerima")).toHaveText(["0", "0", "1"]);
+  const labels = card(a, "Task terbuka per label");
+  await labels.getByRole("button", { name: /^Lihat sebagai tabel/ }).click();
+  await expect(labels.getByRole("row").last()).toHaveText("backend1");
 
   // The arrows walk the weeks; the current one is read first.
   const trend = card(a, "Dibuat vs selesai");
@@ -154,7 +172,7 @@ test("/analytics rows are links to the project's Analitik; the headers sort", as
   await a.goto("/analytics");
   await expect(a.getByRole("navigation", { name: "Navigasi utama" }).getByRole("link", { name: "Analitik" })).toHaveAttribute("aria-current", "page");
   const row = a.locator(`[data-project="${project.key}"]`);
-  await expect(row).toHaveText(/1042$/); // terbuka, lewat tenggat, dibuat, selesai
+  await expect(row).toHaveText(/1142$/); // terbuka, lewat tenggat, dibuat, selesai
   const header = (name: string) => a.getByRole("columnheader", { name });
   await expect(header("Terbuka")).toHaveAttribute("aria-sort", "descending");
   await header("Proyek").getByRole("button").click();
@@ -166,9 +184,13 @@ test("/analytics rows are links to the project's Analitik; the headers sort", as
   expect(r.violations.map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.target) }))).toEqual([]);
 
   await expect(row.getByRole("link")).toHaveAttribute("href", url(project));
+  // It carries a range other than the default one.
+  await a.getByRole("button", { name: "30 hari terakhir" }).click();
+  await expect(row.getByRole("link")).toHaveAttribute("href", url(project, "?range=30"));
   // The whole row is the link, its last number too.
   await row.getByRole("cell").last().click({ force: true });
-  await a.waitForURL(`**${url(project)}`);
+  await a.waitForURL(`**${url(project, "?range=30")}`);
+  await expect(a.getByRole("button", { name: "30 hari terakhir" })).toHaveAttribute("aria-pressed", "true");
   await expectStats(a, { Dibuat: "4" });
 });
 

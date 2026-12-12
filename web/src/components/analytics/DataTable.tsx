@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode } from "react";
-import { formatNumber } from "@/lib/analytics";
 import { cn } from "@/components/ui/cn";
+import { formatNumber } from "@/lib/number";
 
 export interface TableData {
   caption: string;
@@ -25,7 +25,7 @@ export function DataTable({ caption, columns, rows }: TableData) {
     <div tabIndex={0} role="region" aria-label={`Tabel ${caption}`} className="max-h-96 overflow-auto rounded-control border border-border bg-surface focus-visible:outline-2 focus-visible:outline-accent">
       <table className="w-full border-separate border-spacing-0 text-left text-sm">
         <caption className="px-2 sm:px-3 pb-1 pt-3 text-left text-sm font-semibold text-text">{caption}</caption>
-        <thead className="text-xs font-semibold uppercase tracking-wide text-muted">
+        <thead className="text-xs font-semibold uppercase tracking-wide text-muted max-sm:tracking-normal">
           <tr>
             {columns.map((c, i) => (
               <th key={c} scope="col" className={cn("sticky top-0 border-b border-border bg-surface px-2 py-2 sm:px-3", i > 0 && "text-right")}>

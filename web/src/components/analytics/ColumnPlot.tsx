@@ -2,8 +2,8 @@
 
 import { useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { cn } from "@/components/ui/cn";
-import { formatNumber } from "@/lib/analytics";
 import { niceMax } from "@/lib/burndownGeometry";
+import { formatNumber } from "@/lib/number";
 import { CHART_FOCUS, ChartTooltip, ReadoutLive, SeriesKey, useReadout } from "./readout";
 
 export interface PlotSeries {
@@ -40,6 +40,8 @@ const TOP = 18;
 const MIN_BAND = 8;
 const MAX_BAR = 24;
 const TICK_GAP = 56;
+/** The least a number that is not 0 shows of itself. */
+const MIN_COLUMN = 2;
 /** Velocity's six cycles. */
 const MAX_CAPPED = 6;
 const FALLBACK_WIDTH = 560;
@@ -80,11 +82,22 @@ export function ColumnPlot({ label, groups, series, reference, names = false, he
   const mid = (i: number) => Math.round((i + 0.5) * band * 10) / 10;
   const gap = band < 14 ? 1 : 2;
   const bar = Math.max(2, Math.min(MAX_BAR, Math.floor((band * 0.72 - gap) / 2)));
-  // Values stand on the columns only where they are few and every one of them fits: more is noise, and the readout and the table have them.
+  // Values stand on the columns only where they are few, every one of them fits and no line runs through them
+  // (Velocity): more is noise, and the readout and the table have them.
   const widest = Math.max(...groups.flatMap((g) => g.values.slice(0, 2).map((v) => formatNumber(v ?? 0).length)));
-  const capped = n <= MAX_CAPPED && bar >= 12 && widest * 6.5 <= bar + gap;
+  const capped = names && n <= MAX_CAPPED && bar >= 12 && widest * 6.5 <= bar + gap;
 
   const line = series[2] ? groups.flatMap((g, i) => (g.values[2] === null ? [] : [{ x: mid(i), v: g.values[2]! }])) : [];
+  // Drawn only where there is something: along the axis its halo would hide the feet of the columns.
+  const linePath = line
+    .slice(1)
+    .map((p, i) => {
+      const from = line[i];
+      if (!from.v && !p.v) return "";
+      const joined = i > 0 && (line[i - 1].v || from.v);
+      return `${joined ? "" : `M${from.x},${y(from.v)}`}L${p.x},${y(p.v)}`;
+    })
+    .join("");
   const tickEvery = Math.max(1, Math.ceil(TICK_GAP / band));
   const lastKnown = groups.reduce((acc, g, i) => (g.values.some((v) => v !== null) ? i : acc), 0);
   const { at, pick, leave, focusProps } = useReadout(n, lastKnown);
@@ -166,19 +179,20 @@ export function ColumnPlot({ label, groups, series, reference, names = false, he
                 const v = g.values[s];
                 if (!v) return null;
                 const x = s === 0 ? mid(i) - gap / 2 - bar : mid(i) + gap / 2;
-                return <path key={`${g.key}-${s}`} data-series={s} d={column(x, y(v), bar, y(0) - y(v))} fill={series[s]!.token} />;
+                const h = Math.max(MIN_COLUMN, y(0) - y(v));
+                return <path key={`${g.key}-${s}`} data-series={s} d={column(x, y(0) - h, bar, h)} fill={series[s]!.token} />;
               }),
             )}
             {reference && (
               <line data-reference="" x1={0} x2={plotW} y1={y(reference.value)} y2={y(reference.value)} stroke="var(--muted)" strokeWidth={1.5} strokeDasharray="6 4" />
             )}
-            {line.length > 1 && (
+            {linePath && (
               <>
-                <path d={line.map((p, i) => `${i ? "L" : "M"}${p.x},${y(p.v)}`).join("")} fill="none" stroke="var(--surface)" strokeWidth={4} strokeLinejoin="round" />
-                <path data-series={2} d={line.map((p, i) => `${i ? "L" : "M"}${p.x},${y(p.v)}`).join("")} fill="none" stroke={series[2]!.token} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+                <path d={linePath} fill="none" stroke="var(--surface)" strokeWidth={4} strokeLinejoin="round" />
+                <path data-series={2} d={linePath} fill="none" stroke={series[2]!.token} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
               </>
             )}
-            {line.length === 1 && <circle data-series={2} cx={line[0].x} cy={y(line[0].v)} r={4} fill={series[2]!.token} stroke="var(--surface)" strokeWidth={2} />}
+            {line.length === 1 && line[0].v > 0 && <circle data-series={2} cx={line[0].x} cy={y(line[0].v)} r={4} fill={series[2]!.token} stroke="var(--surface)" strokeWidth={2} />}
             {capped &&
               groups.map((g, i) =>
                 [0, 1].map((s) =>
@@ -216,8 +230,9 @@ export function ColumnPlot({ label, groups, series, reference, names = false, he
           </svg>
           {names && (
             <div aria-hidden className="pointer-events-none absolute left-0 flex text-center text-[11px] leading-4 text-muted" style={{ top: height - bottom + 4, width: plotW }}>
+              {/* A word that does not fit ends in "…" on its own line; it is never broken in two. */}
               {groups.map((g) => (
-                <span key={g.key} className="line-clamp-2 px-0.5 [overflow-wrap:anywhere]" style={{ width: band }}>
+                <span key={g.key} className="line-clamp-2 text-ellipsis px-0.5" style={{ width: band }}>
                   {g.tick}
                 </span>
               ))}

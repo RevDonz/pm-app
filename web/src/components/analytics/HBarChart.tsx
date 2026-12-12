@@ -3,7 +3,8 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { cn } from "@/components/ui/cn";
 import { MUTED_CATEGORY_OPACITY } from "@/lib/categoryColor";
-import { formatNumber, type BarRow } from "@/lib/analytics";
+import type { BarRow } from "@/lib/analytics";
+import { formatNumber } from "@/lib/number";
 import { ChartCard, type ChartCardProps } from "./ChartCard";
 import { CHART_FOCUS, ChartTooltip, ReadoutLive, useReadout } from "./readout";
 
@@ -11,8 +12,9 @@ const ROW = 28;
 
 /**
  * A value per name, as horizontal bars from a common zero: the name (cut off when long; whole in the readout
- * and the table), the bar, its value at the tip. Colour carries nothing the name does not say. HTML rather
- * than SVG: the names are text of any length.
+ * and the table), the bar, its value at the tip. Colour carries nothing the name does not say. The box of the
+ * readout shows only when it adds something to that: the points, or a name that is cut off. HTML rather than
+ * SVG: the names are text of any length.
  */
 export function HBarChart({ rows, unit, ...card }: Omit<ChartCardProps, "children"> & { rows: BarRow[]; /** "task terbuka": what a value counts. */ unit: string }) {
   return (
@@ -26,8 +28,12 @@ function Bars({ rows, unit, title, summary }: { rows: BarRow[]; unit: string; ti
   const { at, pick, leave, focusProps } = useReadout(rows.length, 0);
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
+  const [cut, setCut] = useState(false);
   useLayoutEffect(() => {
-    if (at !== null && box.current) setWidth(box.current.clientWidth);
+    if (at === null || !box.current) return;
+    setWidth(box.current.clientWidth);
+    const name = box.current.querySelectorAll("[data-bar-name]")[at];
+    setCut(!!name && name.scrollWidth > name.clientWidth);
   }, [at]);
   const max = Math.max(1, ...rows.map((r) => r.value));
   const name = (r: BarRow) => (r.rest ? `${r.label} (${formatNumber(r.rest)})` : r.label);
@@ -53,7 +59,9 @@ function Bars({ rows, unit, title, summary }: { rows: BarRow[]; unit: string; ti
           >
             <span className="flex min-w-0 items-center gap-1.5">
               {r.dot && <span aria-hidden className="size-2.5 shrink-0 rounded-full ring-1 ring-inset ring-black/10 [[data-theme=dark]_&]:ring-white/20" style={{ backgroundColor: r.dot }} />}
-              <span className="truncate">{name(r)}</span>
+              <span data-bar-name="" className="truncate">
+                {name(r)}
+              </span>
             </span>
             <span className="flex min-w-0 items-center gap-1.5">
               {/* 3.5rem: the longest bar leaves room for its value. Zero draws nothing. */}
@@ -76,7 +84,7 @@ function Bars({ rows, unit, title, summary }: { rows: BarRow[]; unit: string; ti
           </li>
         ))}
       </ul>
-      {row && at !== null && (
+      {row && at !== null && (cut || row.detail) && (
         <ChartTooltip x={width * 0.6} y={at * ROW} width={width} title={name(row)} lines={[{ value: formatNumber(row.value), label: unit }, ...(row.detail ? [{ value: "", label: row.detail }] : [])]} />
       )}
       <ReadoutLive text={text} />

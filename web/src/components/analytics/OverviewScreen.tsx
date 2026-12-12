@@ -6,13 +6,14 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
 import { cn } from "@/components/ui/cn";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { formatNumber, rangeCaption, rangeFromSearch, rangeToSearch, useOverviewAnalytics, type OverviewProject } from "@/lib/analytics";
+import { rangeCaption, rangeFromSearch, rangeToSearch, useOverviewAnalytics, type OverviewProject } from "@/lib/analytics";
 import { searchString } from "@/lib/filter";
+import { formatNumber } from "@/lib/number";
 import { useTodayWIB } from "@/lib/useNow";
 import { OverviewSkeleton } from "./AnalyticsSkeleton";
 import { RangeControl } from "./RangeControl";
 import { AnalyticsHeading, ReportFrame, Updated } from "./states";
-import { StatCards } from "./StatCards";
+import { NOW_CAPTION, StatCards, withArchive } from "./StatCards";
 
 type SortKey = "name" | "open" | "overdue" | "created" | "done";
 const COLUMNS: { key: SortKey; label: string }[] = [
@@ -31,6 +32,8 @@ export function OverviewScreen() {
   const searchKey = params.toString();
   const range = useMemo(() => rangeFromSearch(new URLSearchParams(searchKey), today), [searchKey, today]);
   const query = useOverviewAnalytics(range);
+  // A project opens with the range the toolbar shows here.
+  const rangeQuery = rangeToSearch(new URLSearchParams(), range.preset === "custom" ? { from: range.from, to: range.to } : { preset: range.preset }).toString();
   return (
     <div className="flex flex-col gap-4">
       <AnalyticsHeading level={1} title="Analitik semua proyek" subtitle="Hanya proyek yang bisa Anda lihat.">
@@ -51,11 +54,14 @@ export function OverviewScreen() {
             <>
               <StatCards
                 groups={[
-                  { caption: "saat ini", stats: [{ label: "Terbuka", value: report.totals.open }, { label: "Lewat tenggat", value: report.totals.overdue }] },
-                  { caption: rangeCaption(shown), stats: [{ label: "Dibuat", value: report.totals.created }, { label: "Selesai", value: report.totals.done }] },
+                  { caption: NOW_CAPTION, stats: [{ label: "Terbuka", value: report.totals.open }, { label: "Lewat tenggat", value: report.totals.overdue }] },
+                  { caption: withArchive(rangeCaption(shown)), stats: [{ label: "Dibuat", value: report.totals.created }, { label: "Selesai", value: report.totals.done }] },
                 ]}
               />
-              <ProjectTable projects={report.projects} caption={`Proyek: terbuka dan lewat tenggat saat ini, dibuat dan selesai ${rangeCaption(shown)}`} />
+              <div className="flex flex-col gap-1.5">
+                <p className="text-sm text-muted">{`Terbuka dan Lewat tenggat: saat ini. Dibuat dan Selesai: ${rangeCaption(shown)}.`}</p>
+                <ProjectTable projects={report.projects} rangeQuery={rangeQuery} />
+              </div>
             </>
           )
         }
@@ -64,7 +70,7 @@ export function OverviewScreen() {
   );
 }
 
-function ProjectTable({ projects, caption }: { projects: OverviewProject[]; caption: string }) {
+function ProjectTable({ projects, rangeQuery }: { projects: OverviewProject[]; rangeQuery: string }) {
   // The api's own order is most open first.
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "open", desc: true });
   const rows = useMemo(() => {
@@ -77,7 +83,7 @@ function ProjectTable({ projects, caption }: { projects: OverviewProject[]; capt
   return (
     <div className="overflow-x-auto rounded-card border border-border bg-surface [container-type:inline-size]">
       <table className="w-full min-w-[34rem] border-separate border-spacing-0 text-left text-sm">
-        <caption className="sr-only">{caption}</caption>
+        <caption className="sr-only">Angka per proyek</caption>
         <thead>
           <tr className="bg-surface">
             {COLUMNS.map(({ key, label }) => {
@@ -109,8 +115,8 @@ function ProjectTable({ projects, caption }: { projects: OverviewProject[]; capt
               <th scope="row" className={cn("p-0 font-normal", frozen)}>
                 {/* Its ::after reaches over the visible width of the row (100cqw): the whole row is the link, and stays a table row. */}
                 <Link
-                  href={`/p/${encodeURIComponent(p.key)}/analytics`}
-                  className="flex min-h-11 items-center gap-2 px-3 py-2 font-semibold text-text after:absolute after:left-0 after:top-0 after:h-full after:w-[100cqw] hover:underline max-md:w-44"
+                  href={`/p/${encodeURIComponent(p.key)}/analytics${rangeQuery && `?${rangeQuery}`}`}
+                  className="flex min-h-11 items-center gap-2 px-3 py-2 font-semibold text-text after:absolute after:left-0 after:top-0 after:h-full after:w-[100cqw] hover:underline max-md:w-36"
                 >
                   <span aria-hidden className="w-5 shrink-0 text-center">
                     {p.emoji}

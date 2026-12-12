@@ -21,8 +21,9 @@ let setQ: (q: string) => void;
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: false });
   calls = [];
-  vi.stubGlobal("fetch", (path: string) =>
-    new Promise<Response>((resolve) => {
+  vi.stubGlobal("fetch", (path: string, init?: RequestInit) =>
+    new Promise<Response>((resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
       calls.push({
         url: new URL(path, "http://x"),
         answer: (r) => act(async () => {
@@ -121,6 +122,23 @@ test("a failed update keeps the numbers under a ribbon; 429 and 503 speak with t
   await wait(1_000);
   await calls[6].answer(fail(500, "internal", "Terjadi kesalahan pada server"));
   expect(alert()).toBe("Gagal memperbarui. Data dari 10.42.Coba lagi");
+});
+
+test("422 speaks with the api's words; an answer that never comes is not asked for again by itself", async () => {
+  await mount();
+  await calls[0].answer(report(10));
+  filterTo("a");
+  await wait(REQUEST_DEBOUNCE_MS);
+  await calls[1].answer(fail(422, "invalid_filter", "Filter tidak valid."));
+  expect(alert()).toBe("Filter tidak valid. Data dari 10.42.Coba lagi");
+
+  filterTo("ab");
+  await wait(REQUEST_DEBOUNCE_MS);
+  expect(calls).toHaveLength(3);
+  await wait(20_001);
+  expect(alert()).toBe("Gagal memperbarui. Data dari 10.42.Coba lagi");
+  await wait(5_000);
+  expect(calls).toHaveLength(3);
 });
 
 test("nothing loaded yet: LoadFailed with a retry; an api without the endpoint says so and offers none", async () => {

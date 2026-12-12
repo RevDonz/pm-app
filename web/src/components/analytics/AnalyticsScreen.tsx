@@ -13,7 +13,6 @@ import { ViewsMenu } from "@/components/views/ViewsMenu";
 import {
   bucketFromSearch,
   defaultBucket,
-  formatNumber,
   isEmptyReport,
   rangeCaption,
   rangeFromSearch,
@@ -26,7 +25,8 @@ import {
   type ProjectAnalytics,
 } from "@/lib/analytics";
 import { CATEGORY_TOKEN, isHatchedCategory, isMutedCategory } from "@/lib/categoryColor";
-import { EMPTY_FILTER, FILTER_CATEGORIES, filterFromSearch, filterItems, isFilterActive, nextFilterSearch, runningCycleId, searchString, type FilterUpdate, type MatchCtx } from "@/lib/filter";
+import { EMPTY_FILTER, FILTER_CATEGORIES, filterFromSearch, filterItems, nextFilterSearch, runningCycleId, searchString, type FilterUpdate, type MatchCtx } from "@/lib/filter";
+import { formatNumber } from "@/lib/number";
 import { CATEGORY_LABEL } from "@/lib/statuses";
 import { useProject } from "@/lib/sync/useProject";
 import type { Status } from "@/lib/types";
@@ -34,12 +34,11 @@ import { useMediaQuery } from "@/lib/useMediaQuery";
 import { useTodayWIB } from "@/lib/useNow";
 import { useUser } from "@/lib/user-context";
 import { AnalyticsSkeleton, CHART_GRID } from "./AnalyticsSkeleton";
-import { NO_DATA } from "./ChartCard";
 import { CreatedDoneChart } from "./CreatedDoneChart";
 import { HBarChart } from "./HBarChart";
 import { RangeControl } from "./RangeControl";
 import { AnalyticsHeading, ReportFrame, Updated } from "./states";
-import { StatCards } from "./StatCards";
+import { NOW_CAPTION, StatCards, withArchive } from "./StatCards";
 import { VelocityChart } from "./VelocityChart";
 
 const TOP = 15;
@@ -135,7 +134,7 @@ export function AnalyticsScreen() {
         ) : narrow ? (
           <PhoneFilterBar {...filter} views={state.fase2 ? <ViewsMenu views={views} variant="sheet" canSave={false} /> : undefined} />
         ) : (
-          <FilterBar {...filter} total={state.items.size} leading={state.fase2 ? <ViewsMenu views={views} canSave={false} /> : undefined} />
+          <FilterBar {...filter} total={state.items.size} countNoun="task di papan" leading={state.fase2 ? <ViewsMenu views={views} canSave={false} /> : undefined} />
         )}
       </div>
       {views.notice && (
@@ -153,9 +152,10 @@ export function AnalyticsScreen() {
       )}
       <ReportFrame query={query} skeleton={<AnalyticsSkeleton />}>
         {({ report, range: shown, filtered }) =>
-          !isEmptyReport(report) ? (
+          // `filtered`: what the numbers on screen were asked with, not what the toolbar says by now.
+          !isEmptyReport(report, filtered) ? (
             <Report report={report} range={shown} filtered={filtered} today={today} statuses={state.statuses} height={narrow ? 200 : 240} />
-          ) : filtered && isFilterActive(spec) ? (
+          ) : filtered ? (
             <NoFilterMatches onClear={() => setFilter(EMPTY_FILTER)} />
           ) : (
             <EmptyState role="status" icon={BarChart3} text="Belum ada task untuk dianalisis." />
@@ -172,6 +172,7 @@ const most = (rows: BarRow[]) => `Terbanyak: ${rows[0].label} (${formatNumber(ro
 function Report({ report, range, filtered, today, statuses, height }: { report: ProjectAnalytics; range: AnalyticsRange; filtered: boolean; today: string; statuses: Status[]; height: number }) {
   const { totals } = report;
   const caption = rangeCaption(range);
+  const open = `Saat ini: ${formatNumber(totals.open)} task terbuka.`;
 
   // The categories this project uses, in the order of the work; one without tasks is a true 0.
   const count = new Map(report.by_category.map((c) => [c.category, c.count]));
@@ -187,45 +188,48 @@ function Report({ report, range, filtered, today, statuses, height }: { report: 
   const onBoard = categories.reduce((n, c) => n + c.value, 0);
   const largest = [...categories].sort((a, b) => b.value - a.value);
 
-  const people: BarRow[] = report.by_assignee
-    .filter((a) => a.open > 0)
-    .map((a) => ({ key: a.user_id ?? "none", label: a.name, value: a.open, detail: a.open_points > 0 ? `${formatNumber(a.open_points)} poin` : undefined }));
+  const personRow = (a: ProjectAnalytics["by_assignee"][number]): BarRow => ({ key: a.user_id ?? "none", label: a.name, value: a.open, detail: a.open_points > 0 ? `${formatNumber(a.open_points)} poin` : undefined });
+  // "Tanpa penerima" is not a person: never the most, never among the 15, always last.
+  const assignees = [...report.by_assignee.filter((a) => a.user_id !== null), ...report.by_assignee.filter((a) => a.user_id === null)];
+  const people = assignees.filter((a) => a.user_id !== null && a.open > 0).map(personRow);
+  const unassigned = assignees.filter((a) => a.user_id === null && a.open > 0).map((a) => ({ ...personRow(a), token: "var(--cat-backlog)" }));
   const labels: BarRow[] = report.by_label.filter((l) => l.open > 0).map((l) => ({ key: l.label_id, label: l.name, value: l.open, dot: l.color }));
 
   return (
     <>
       <StatCards
         groups={[
-          { caption: "saat ini", stats: [{ label: "Terbuka", value: totals.open }, { label: "Lewat tenggat", value: totals.overdue }] },
-          { caption, stats: [{ label: "Dibuat", value: totals.created }, { label: "Selesai", value: totals.done }, { label: "Dibatalkan", value: totals.cancelled }] },
+          { caption: NOW_CAPTION, stats: [{ label: "Terbuka", value: totals.open }, { label: "Lewat tenggat", value: totals.overdue }] },
+          { caption: withArchive(caption), stats: [{ label: "Dibuat", value: totals.created }, { label: "Selesai", value: totals.done }, { label: "Dibatalkan", value: totals.cancelled }] },
         ]}
       />
       <div className={CHART_GRID}>
         <HBarChart
           title="Task per kategori"
-          summary={onBoard ? `${formatNumber(onBoard)} task di papan. ${most(largest)}` : ""}
-          empty={onBoard === 0 ? NO_DATA : null}
+          summary={onBoard ? `Saat ini: ${formatNumber(onBoard)} task di papan. ${most(largest)}` : ""}
+          empty={onBoard === 0 ? "Belum ada task di papan." : null}
           rows={categories}
           unit="task"
           table={{ caption: "Task per kategori saat ini", columns: ["Kategori", "Task"], rows: categories.map((c) => ({ key: c.key, cells: [c.label, c.value] })) }}
         />
         <HBarChart
           title="Task terbuka per penerima tugas"
-          summary={people.length ? most(people) : ""}
-          empty={people.length === 0 ? NO_DATA : null}
-          rows={topN(people, TOP, OTHER)}
+          summary={[open, ...(people.length ? [most(people)] : []), ...unassigned.map((u) => `${u.label}: ${formatNumber(u.value)}.`)].join(" ")}
+          empty={people.length + unassigned.length === 0 ? "Tidak ada task terbuka." : null}
+          keepTable={assignees.length > 0}
+          rows={[...topN(people, TOP, OTHER), ...unassigned]}
           unit="task terbuka"
           notes={["Task dengan beberapa penerima dihitung untuk setiap orang."]}
           table={{
             caption: `Task per penerima tugas sekarang; selesai: ${caption}`,
             columns: ["Penerima tugas", "Terbuka", "Poin terbuka", "Selesai"],
-            rows: report.by_assignee.map((a) => ({ key: a.user_id ?? "none", cells: [a.name, a.open, a.open_points, a.done] })),
+            rows: assignees.map((a) => ({ key: a.user_id ?? "none", cells: [a.name, a.open, a.open_points, a.done] })),
           }}
         />
         <HBarChart
           title="Task terbuka per label"
-          summary={labels.length ? most(labels) : ""}
-          empty={labels.length === 0 ? NO_DATA : null}
+          summary={labels.length ? `${open} ${most(labels)}` : ""}
+          empty={labels.length === 0 ? "Tidak ada task terbuka yang berlabel." : null}
           rows={topN(labels, TOP, OTHER)}
           unit="task terbuka"
           notes={["Task dengan beberapa label dihitung untuk setiap label."]}

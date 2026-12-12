@@ -13,8 +13,8 @@ const isApi = (err: unknown, ...statuses: number[]) => err instanceof ApiError &
 
 /**
  * What an Analitik page shows around its numbers (spec §5.5): skeleton, failure, "not on this server" (an api
- * from before Fase 3), and over older numbers the ribbon that says how old they are. Too many requests (429)
- * and "took too long" (503) speak with the api's own words.
+ * from before Fase 3), and over older numbers the ribbon that says how old they are. A filter or range the api
+ * refuses (422), too many requests (429) and "took too long" (503) speak with the api's own words.
  */
 export function ReportFrame<T extends { generated_at: string }>({ query, skeleton, children }: { query: AnalyticsQuery<T>; skeleton: ReactNode; children: (data: NonNullable<AnalyticsQuery<T>["data"]>) => ReactNode }) {
   const { data, error, updating, fetching, reload } = query;
@@ -28,7 +28,7 @@ export function ReportFrame<T extends { generated_at: string }>({ query, skeleto
       {!!error && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-control bg-danger-bg px-3 py-2 text-sm font-semibold text-danger">
           <p>
-            {isApi(error, 429, 503) ? (error as ApiError).message : "Gagal memperbarui."} Data dari {clockText(data.report.generated_at)}.
+            {isApi(error, 422, 429, 503) ? (error as ApiError).message : "Gagal memperbarui."} Data dari {clockText(data.report.generated_at)}.
           </p>
           <Button variant="secondary" onClick={reload} loading={fetching}>
             Coba lagi

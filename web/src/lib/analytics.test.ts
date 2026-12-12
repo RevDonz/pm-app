@@ -3,7 +3,6 @@ import {
   analyticsPath,
   bucketFromSearch,
   customRangeError,
-  formatNumber,
   overviewPath,
   rangeCaption,
   rangeFromSearch,
@@ -12,6 +11,7 @@ import {
   updatedText,
 } from "./analytics";
 import { EMPTY_FILTER, type FilterSpecV1 } from "./filter";
+import { formatNumber } from "./number";
 
 const TODAY = "2026-12-12";
 const range = (qs: string) => rangeFromSearch(new URLSearchParams(qs), TODAY);
