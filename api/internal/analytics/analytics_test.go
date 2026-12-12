@@ -471,7 +471,16 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 func TestAnalyticsConcurrencyCap(t *testing.T) {
 	e := newEnv(t)
 	e.project("CC", "Konkurensi", false)
-	h := analytics.NewHandlers(e.pool, e.sess).WithClock(func() time.Time { return now }).
+	// Its own pool, sized explicitly: the MaxConcurrent blocked queries plus
+	// the extra request's session lookup need more connections than pgx's
+	// default pool (max(4, NumCPU)) has on a host with <= 4 CPUs, where the
+	// test would otherwise deadlock on the pool instead of reaching the cap.
+	cfg := e.pool.Config()
+	cfg.MaxConns = int32(analytics.MaxConcurrent) + 4
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	h := analytics.NewHandlers(pool, auth.NewSessions(pool)).WithClock(func() time.Time { return now }).
 		WithLimiter(httpx.NewRateLimiter(1000)).WithStatementTimeout(20 * time.Second)
 	require.Equal(t, 4, analytics.MaxConcurrent)
 	require.Equal(t, analytics.MaxConcurrent, analytics.Slots(h))
