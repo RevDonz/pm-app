@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"pmapp/internal/analytics"
 	"pmapp/internal/archive"
 	"pmapp/internal/auth"
 	"pmapp/internal/cycles"
@@ -349,7 +350,7 @@ func TestRunManyItemsInChunks(t *testing.T) {
 // An import into an ended cycle changes its past: the progress cached per
 // (cycle, version) must not survive it. Cycles that get no item keep their
 // version.
-func TestRunIntoEndedCycleRefreshesCachedProgress(t *testing.T) {
+func TestRunIntoEndedCycleRefreshesCachedProgressAndVelocity(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	ended, other := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
@@ -369,6 +370,23 @@ func TestRunIntoEndedCycleRefreshesCachedProgress(t *testing.T) {
 		return out
 	}
 	assert.Zero(t, progress()[ended].Scope)
+	// The analytics keep the velocity of ended cycles the same way, per
+	// (id, version), in a cache of their own.
+	velocity := func() map[uuid.UUID]cycles.VelocityCycle {
+		rec := e.Do("GET", "/api/projects/"+e.P.ID.String()+"/analytics", "", e.C)
+		require.Equal(t, 200, rec.Code, rec.Body.String())
+		var rep analytics.Report
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rep))
+		out := map[uuid.UUID]cycles.VelocityCycle{}
+		for _, c := range rep.Velocity.Cycles {
+			out[c.ID] = c
+		}
+		return out
+	}
+	before := velocity()
+	require.Len(t, before, 2, "both cycles have ended")
+	assert.Zero(t, before[ended].Committed)
+	assert.Zero(t, before[ended].Completed)
 
 	at := func(day int) *time.Time { x := time.Date(2026, 1, day, 3, 0, 0, 0, time.UTC); return &x }
 	res, err := e.run(csvimport.File{Source: "linear",
@@ -377,7 +395,7 @@ func TestRunIntoEndedCycleRefreshesCachedProgress(t *testing.T) {
 			{Key: "2", Name: "Sprint 2", Start: time.Date(2026, 1, 19, 0, 0, 0, 0, time.UTC), End: time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)}},
 		Issues: []csvimport.Issue{
 			{Ref: "E-1", Title: "a", Status: "Done", CycleKey: "1", CreatedAt: at(6), ResolvedAt: at(9)},
-			{Ref: "E-2", Title: "b", Status: "Todo", CycleKey: "1", CreatedAt: at(6)},
+			{Ref: "E-2", Title: "b", Status: "Todo", CycleKey: "1", CreatedAt: at(5)},
 		}}, csvimport.Mapping{StatusMap: map[string]uuid.UUID{"Done": e.Status("done"), "Todo": e.Status("unstarted")}, LabelMode: "skip"})
 	require.NoError(t, err)
 	assert.Zero(t, res.CreatedCycles)
@@ -385,6 +403,10 @@ func TestRunIntoEndedCycleRefreshesCachedProgress(t *testing.T) {
 	assert.Equal(t, 2, got.Scope)
 	assert.Equal(t, 1, got.Done)
 	assert.Equal(t, 1, got.Remaining)
+	after := velocity()
+	assert.Equal(t, 1, after[ended].Committed, "E-2 was there on the first day")
+	assert.Equal(t, 1, after[ended].Completed)
+	assert.Equal(t, before[other], after[other])
 	assert.Equal(t, 1, e.count(`SELECT count(*) FROM cycles WHERE id=$1 AND version=2`, ended))
 	assert.Equal(t, 1, e.count(`SELECT count(*) FROM cycles WHERE id=$1 AND version=1`, other))
 }
