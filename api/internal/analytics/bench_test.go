@@ -33,7 +33,10 @@ import (
 const (
 	benchCalls    = 50
 	benchBudget   = 800 * time.Millisecond // spec §5.5: overview p95 on 10 projects / 10 000 items
-	projectBudget = 300 * time.Millisecond // spec §5.5: per-project p95 on 10 000 items / 60 000 history rows, 12 months
+	projectBudget = 300 * time.Millisecond // spec §5.5: per-project warm p95 on 10 000 items / 60 000 history rows
+	// The gate of the one case over 12 months without a filter (controller
+	// ruling, 3a T7): projectBudget stays its logged target.
+	projectYearGate = 400 * time.Millisecond
 	// The 0026 candidate (spec §5.0.2, 3a R3).
 	candidateIndex = "work_items_project_created_idx"
 	candidateDDL   = `CREATE INDEX work_items_project_created_idx ON work_items (project_id, created_at) WHERE deleted_at IS NULL`
@@ -132,8 +135,9 @@ func explainSQL(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) strin
 // its predicate is not exercised here): p95 of 50 calls, warm and cold (R24), must stay
 // within 800 ms. GET /api/projects/{id}/analytics of the Heavy project (with
 // labels and assignees) over the same 12 months and over the default 90
-// days, with and without a filter, must stay within 300 ms warm (cold is
-// reported). Logs EXPLAIN (ANALYZE, BUFFERS) of the overview
+// days, with and without a filter, must stay within 300 ms warm, except 12
+// months without a filter: 400 ms, with the 300 ms target logged as met or
+// missed (cold is reported). Logs EXPLAIN (ANALYZE, BUFFERS) of the overview
 // and of the per-project history statement.
 // Skipped unless PM_ANALYTICS_BENCH=1 (make bench-analytics).
 //
@@ -219,9 +223,12 @@ func TestAnalyticsLatencyP95(t *testing.T) {
 	for _, c := range []struct {
 		label string
 		q     url.Values
+		gate  time.Duration
 	}{
-		{"project, 12 months, no filter", year}, {"project, 12 months, filter type+priority", yearFiltered},
-		{"project, 90 days (default), no filter", url.Values{}}, {"project, 90 days (default), filter type+priority", url.Values{"filter": {typePriority}}},
+		{"project, 12 months, no filter", year, projectYearGate},
+		{"project, 12 months, filter type+priority", yearFiltered, projectBudget},
+		{"project, 90 days (default), no filter", url.Values{}, projectBudget},
+		{"project, 90 days (default), filter type+priority", url.Values{"filter": {typePriority}}, projectBudget},
 	} {
 		p := "/api/projects/" + res.Heavy.String() + "/analytics?" + c.q.Encode()
 		rec := httptest.NewRecorder()
@@ -237,13 +244,17 @@ func TestAnalyticsLatencyP95(t *testing.T) {
 		assert.Len(t, rep.ByAssignee, 9, "%s: 8 members and Tanpa penerima", c.label)
 		assert.NotEmpty(t, rep.ByLabel, c.label)
 		warm, cold := measure(t, dbURL, pool, cookie, p)
-		logf("\n== %s (%s)\ntotals %+v, velocity %s %d cycles\nwarm n=%d %s\ncold n=%d %s", c.label, res.HeavyKey,
-			rep.Totals, rep.Velocity.Metric, len(rep.Velocity.Cycles), benchCalls, warm, benchCalls, cold)
-		// The 300 ms budget (spec §5.5) is the warm p95; the spec asks for the
-		// cold one to be reported too. Cold here is a brand-new connection
+		target := "met"
+		if warm.p95 > projectBudget {
+			target = "MISSED"
+		}
+		logf("\n== %s (%s)\ntotals %+v, velocity %s %d cycles\nwarm n=%d %s\ncold n=%d %s\nwarm p95: target %s %s, gate %s", c.label, res.HeavyKey,
+			rep.Totals, rep.Velocity.Metric, len(rep.Velocity.Cycles), benchCalls, warm, benchCalls, cold, projectBudget, target, c.gate)
+		// The budget (spec §5.5) is the warm p95; the spec asks for the cold
+		// one to be reported too. Cold here is a brand-new connection
 		// (every statement planned for the first time, empty catalog caches)
 		// with an empty velocity cache: the first request after a deploy.
-		assert.LessOrEqual(t, warm.p95, projectBudget, "%s: warm p95", c.label)
+		assert.LessOrEqual(t, warm.p95, c.gate, "%s: warm p95", c.label)
 	}
 	toTs := pgtype.Timestamptz{Time: today.AddDate(0, 0, 1), Valid: true}
 	for _, r := range []struct {

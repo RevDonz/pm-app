@@ -34,8 +34,9 @@ bench-search:
 
 # Analytics latency benchmark (spec §5.5) on the fase3 seed: p95 of
 # /api/analytics/overview within 800 ms, warm and cold, and warm p95 of
-# /api/projects/{id}/analytics within 300 ms over 12 months and the default 90 days
-# (its cold p95 is only reported). Seeds a throwaway test_* database; never touches pm
+# /api/projects/{id}/analytics within 300 ms over the default 90 days and over 12 months
+# with a filter, 400 ms over 12 months without one (controller ruling, 3a T7: target still
+# 300, logged as met or missed). Its cold p95 is only reported. Seeds a throwaway test_* database; never touches pm
 # or pm_e2e. PM_ANALYTICS_BENCH_CANDIDATE=1 also measures with the 0026 candidate index
 # toggled (3a R3); PM_ANALYTICS_BENCH_OUT=<file> saves the report.
 bench-analytics:
