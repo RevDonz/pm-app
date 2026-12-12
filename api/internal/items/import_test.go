@@ -342,13 +342,17 @@ func TestImportedDoneHistoryWithoutOpenStatusUsesResolvedAt(t *testing.T) {
 }
 
 func TestNormalizeImportRef(t *testing.T) {
+	// Jira and Linear keys are ASCII [A-Z0-9_-] only, upper-cased byte-wise
+	// (strings.ToUpper would fold U+017F "ſ" to "S" and U+0131 "ı" to "I",
+	// making two different keys one). Trello ids keep the general rule.
 	ok := []struct{ source, in, want string }{
 		{"jira", "ABC-123", "ABC-123"},
 		{"jira", "  abc-123\t", "ABC-123"},
 		{"linear", "eng-7", "ENG-7"},
 		{"trello", " 5f1a2bC3d4 ", "5f1a2bC3d4"},
 		{"jira", strings.Repeat("A", 200), strings.Repeat("A", 200)},
-		{"jira", strings.Repeat("é", 200), strings.Repeat("É", 200)},
+		{"trello", strings.Repeat("é", 200), strings.Repeat("é", 200)},
+		{"jira", "eng_core-12", "ENG_CORE-12"},
 	}
 	for _, c := range ok {
 		got, err := items.NormalizeImportRef(c.source, c.in)
@@ -370,10 +374,20 @@ func TestNormalizeImportRef(t *testing.T) {
 		"bom":          "\ufeffABC-1",
 		"line sep":     "ABC\u2028-1",
 		"para sep":     "ABC\u2029-1",
+		"long s":       "\u017f-1",
+		"dotless i":    "\u0131-1",
+		"accent":       "\u00e9-1",
+		"inner space":  "ABC 1",
+		"dot":          "ABC.1",
+		"fullwidth":    "\uff21-1",
 	}
 	for name, in := range bad {
 		_, err := items.NormalizeImportRef("jira", in)
 		assert.ErrorIs(t, err, items.ErrInvalidImportRef, name)
+	}
+	for _, in := range []string{"", "c\x00", "c\u200b", "c\u2028d", strings.Repeat("c", 201)} {
+		_, err := items.NormalizeImportRef("trello", in)
+		assert.ErrorIs(t, err, items.ErrInvalidImportRef, "trello %q", in)
 	}
 }
 
@@ -485,7 +499,7 @@ func TestInsertSourceWithEmptyOrInvalidRef422(t *testing.T) {
 
 func TestImportedResolvedWithoutCreatedKeepsResolution(t *testing.T) {
 	// A ResolvedAt without CreatedAt is never dropped: the resolution time
-	// stands in for the creation (csvimport.File.FillMissingCreated warns).
+	// stands in for the creation (csvimport.File.NormalizeDates warns).
 	e := newImportEnv(t)
 	resolved := time.Date(2026, 2, 1, 9, 0, 0, 0, time.UTC)
 	done := e.statusID(e.p, "done")

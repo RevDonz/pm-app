@@ -50,7 +50,7 @@ type Issue struct {
 	Comments                                                         []Comment
 	Links                                                            []Link
 	// CreatedAt is the original creation; ResolvedAt the done/cancel time.
-	// A ResolvedAt without CreatedAt is never dropped: FillMissingCreated
+	// A ResolvedAt without CreatedAt is never dropped: NormalizeDates
 	// (with a warning) and items.Insert (without) use it as the creation.
 	// ArchivedAt is Linear's "Archived".
 	CreatedAt, ResolvedAt, ArchivedAt *time.Time
@@ -86,28 +86,41 @@ type Cycle struct {
 	Count      int
 }
 
-// MsgCreatedFromResolved is the warning of an issue that has a resolution
-// time but no creation time. (plan)
-const MsgCreatedFromResolved = "Tanggal dibuat kosong; dipakai tanggal selesai."
+// Warnings of NormalizeDates. (plan)
+const (
+	MsgCreatedFromResolved   = "Tanggal dibuat kosong; dipakai tanggal selesai."
+	MsgResolvedBeforeCreated = "Tanggal selesai lebih awal dari tanggal dibuat; dipakai tanggal dibuat."
+)
 
-// FillMissingCreated gives every issue that has a ResolvedAt but no
-// CreatedAt the resolution time as its creation time, with the warning
-// created_from_resolved. items.Insert reads ResolvedAt only together with
-// CreatedAt (G46), so without this an issue resolved on its original date
-// would be finished on the import day instead. The parsers call it last;
-// the runner calls it again (it is idempotent). items.Insert applies the
-// same default on its own, without the warning, so no caller can drop a
-// ResolvedAt silently.
-func (f *File) FillMissingCreated() {
+// NormalizeDates makes every issue's dates usable by items.Insert, with a
+// warning on the issue's line for each change:
+//   - a ResolvedAt without CreatedAt gives its time to CreatedAt
+//     (created_from_resolved): items.Insert reads ResolvedAt with CreatedAt
+//     (G46), so the original resolution is never dropped;
+//   - a ResolvedAt before CreatedAt becomes CreatedAt
+//     (resolved_before_created), so the history stays in order.
+//
+// The parsers call it last; the runner calls it again (it is idempotent).
+// items.Insert applies the same rules on its own, without warnings, so no
+// caller can drop a ResolvedAt silently.
+func (f *File) NormalizeDates() {
 	if f.Warnings == nil {
 		f.Warnings = &csvx.Warnings{}
 	}
 	for i := range f.Issues {
 		is := &f.Issues[i]
-		if is.CreatedAt == nil && is.ResolvedAt != nil {
+		if is.ResolvedAt == nil {
+			continue
+		}
+		if is.CreatedAt == nil {
 			t := *is.ResolvedAt
 			is.CreatedAt = &t
 			f.Warnings.Add(is.Line, "created_from_resolved", MsgCreatedFromResolved)
+		}
+		if is.ResolvedAt.Before(*is.CreatedAt) {
+			t := *is.CreatedAt
+			is.ResolvedAt = &t
+			f.Warnings.Add(is.Line, "resolved_before_created", MsgResolvedBeforeCreated)
 		}
 	}
 }

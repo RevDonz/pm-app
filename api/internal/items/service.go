@@ -153,7 +153,7 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 	createdAt, resolvedAt := pastOrNil(in.CreatedAt, now), pastOrNil(in.ResolvedAt, now)
 	if createdAt == nil && resolvedAt != nil {
 		// Never drop an original resolution: it stands in for the missing
-		// creation (csvimport.File.FillMissingCreated warns about it).
+		// creation (csvimport.File.NormalizeDates warns about it).
 		createdAt = resolvedAt
 	}
 	if createdAt != nil && resolvedAt != nil && resolvedAt.Before(*createdAt) {
