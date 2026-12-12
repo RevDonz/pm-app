@@ -525,9 +525,10 @@ func TestParsePeakAllocation(t *testing.T) {
 	for name, in := range map[string]string{
 		"links": build("Outward issue link (Blocks)", func(i, j int) string { return fmt.Sprintf("A-%d", (i+j+1)%rows) }),
 		// Keys that miss the canonical fast path go through
-		// NormalizeImportRef: lower-case and padded keys of the file, and
-		// keys outside it.
-		"links lower-case": build("Outward issue link (Blocks)", func(i, j int) string { return fmt.Sprintf(" a-%d", (i+j+1)%rows) }),
+		// NormalizeImportRef: lower-case keys of the file, and keys outside
+		// it. (Space padding cannot reach the parser: csvx trims every cell,
+		// so a padded key arrives as the plain key.)
+		"links lower-case": build("Outward issue link (Blocks)", func(i, j int) string { return fmt.Sprintf("a-%d", (i+j+1)%rows) }),
 		"links outside":    build("Outward issue link (Blocks)", func(i, j int) string { return fmt.Sprintf("z-%d", (i+j)%rows) }),
 		"labels":           build("Labels", func(_, j int) string { return fmt.Sprintf("L%d", j) }),
 		"components":       build("Component/s", func(_, j int) string { return fmt.Sprintf("M%d", j) }),
@@ -588,4 +589,13 @@ func TestJiraSingleDigitDayDate(t *testing.T) {
 	f := parse(t, "Summary,Issue key,Due Date\na,A-1,3/Mei/26\n")
 	assert.Equal(t, date(2026, 5, 3), f.Issues[0].DueDate)
 	assert.Empty(t, codes(f))
+}
+
+func TestJiraDuplicateStatusSuggestsCancelled(t *testing.T) {
+	// The shared heuristic maps a status named "Duplicate" (no Status
+	// Category) to cancelled: a small, accepted change from T9.
+	f := parse(t, "Summary,Issue key,Status\na,A-1,Duplicate\nb,A-2,Closed (duplicate)\n")
+	is := byRef(f)
+	assert.Equal(t, "cancelled", is["A-1"].SuggestCategory)
+	assert.Equal(t, "cancelled", is["A-2"].SuggestCategory)
 }

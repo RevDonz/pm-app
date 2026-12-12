@@ -8,13 +8,12 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"math"
 	"net/mail"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"pmapp/internal/importer/csvimport"
 	"pmapp/internal/importer/csvx"
@@ -239,35 +238,19 @@ func Parse(t *csvx.Table) (csvimport.File, error) {
 		}
 	}
 
-	parents(&f)
-	for _, p := range people {
-		f.People = append(f.People, *p)
-	}
-	sort.Slice(f.People, func(i, j int) bool {
-		if f.People[i].Count != f.People[j].Count {
-			return f.People[i].Count > f.People[j].Count
-		}
-		return f.People[i].Key < f.People[j].Key
-	})
-	counted := map[string]bool{}
-	for _, h := range t.Header {
-		k := strings.ToLower(h)
-		if h == "" || used[k] || counted[k] {
-			continue
-		}
-		counted[k] = true
-		if n := t.Count(h); n > 0 {
-			f.Ignored[csvx.CleanName(h, csvimport.MaxNameRunes)] += n
-		}
-	}
+	f.Parents()
+	f.SetPeople(people)
+	f.CountIgnored(t, used)
 	f.NormalizeDates()
 	return f, nil
 }
 
-// readCycle reads a cycle from its first row. Start is the start date and
-// End the last day: the day before the (exclusive) end instant, both as
-// calendar dates in the zone the file writes (WIB when it writes none), so
-// back-to-back cycles never share a day.
+// readCycle reads a cycle from its first row. Both instants are taken in
+// WIB and snapped to the nearest WIB midnight (right for teams within ±12 h
+// of WIB, where a cycle boundary is local midnight); Start is the snapped
+// start's date and End the day before the snapped (exclusive) end, so
+// back-to-back cycles never share a day. Dates are midnight UTC, the form of
+// a date column.
 func readCycle(r csvx.Row, key string) *cycleAcc {
 	acc := &cycleAcc{line: r.Line}
 	acc.c.Key = key
@@ -280,13 +263,28 @@ func readCycle(r csvx.Row, key string) *cycleAcc {
 	if !ok1 || !ok2 || !end.After(start) {
 		return acc
 	}
-	y, m, d := start.Date()
-	acc.c.Start = time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
-	y, m, d = end.Add(-time.Nanosecond).Date()
-	acc.c.End = time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	acc.c.Start = dateOf(snapWIB(start))
+	acc.c.End = dateOf(snapWIB(end).AddDate(0, 0, -1))
 	days := int(acc.c.End.Sub(acc.c.Start).Hours()/24) + 1
 	acc.valid = days >= 1 && days <= maxCycleDays
 	return acc
+}
+
+// snapWIB is the WIB midnight nearest to t.
+func snapWIB(t time.Time) time.Time {
+	t = t.In(wib.Loc)
+	y, m, d := t.Date()
+	day := time.Date(y, m, d, 0, 0, 0, 0, wib.Loc)
+	if t.Sub(day) >= 12*time.Hour {
+		day = day.AddDate(0, 0, 1)
+	}
+	return day
+}
+
+// dateOf is t's calendar date (in t's zone) as midnight UTC.
+func dateOf(t time.Time) time.Time {
+	y, m, d := t.Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 }
 
 // checkCycles keeps the valid cycles (dates readable, 1–maxCycleDays days)
@@ -306,14 +304,20 @@ func checkCycles(w *csvx.Warnings, cycles map[string]*cycleAcc, order []string) 
 		valid = append(valid, acc)
 		keep[k] = true
 	}
+	// Sort by start and sweep with the running maximum end: a cycle that
+	// starts on or before it overlaps the cycle holding it (both marked).
+	// Every cycle overlapping another is marked: for a pair a ≤ b by start,
+	// b is marked at its turn, and a is either marked at its own turn or
+	// holds the maximum until a cycle that overlaps it marks it. O(n log n).
 	sort.SliceStable(valid, func(i, j int) bool { return valid[i].c.Start.Before(valid[j].c.Start) })
 	overlapping := map[string]bool{}
-	for i, a := range valid {
-		for _, b := range valid[i+1:] {
-			if b.c.Start.After(a.c.End) {
-				break
-			}
-			overlapping[a.c.Key], overlapping[b.c.Key] = true, true
+	holder := -1
+	for i, c := range valid {
+		if holder >= 0 && !c.c.Start.After(valid[holder].c.End) {
+			overlapping[c.c.Key], overlapping[valid[holder].c.Key] = true, true
+		}
+		if holder < 0 || c.c.End.After(valid[holder].c.End) {
+			holder = i
 		}
 	}
 	for _, k := range order {
@@ -323,22 +327,6 @@ func checkCycles(w *csvx.Warnings, cycles map[string]*cycleAcc, order []string) 
 		}
 	}
 	return keep
-}
-
-// parents applies the one-level rule: an issue whose parent has a parent of
-// its own is detached (pm-app sub-tasks have no sub-tasks).
-func parents(f *csvimport.File) {
-	parentOf := map[string]string{}
-	for _, is := range f.Issues {
-		parentOf[is.Ref] = is.ParentRef
-	}
-	for i := range f.Issues {
-		is := &f.Issues[i]
-		if p := is.ParentRef; p != "" && parentOf[p] != "" {
-			is.ParentRef = ""
-			f.Warnings.Add(is.Line, "parent_nested", "Induk issue juga punya induk; issue diimpor tanpa induk (satu tingkat).")
-		}
-	}
 }
 
 // splitLabels splits the Labels cell on ", " into at most
@@ -414,13 +402,26 @@ func personOf(v string) csvimport.Person {
 	return csvimport.Person{Key: n, Name: n}
 }
 
-// reporter is the Creator as named in the closing paragraph: a display
-// name, else the local part of an address, never the address itself.
+// reporter is the Creator as named in the closing paragraph, which every
+// project viewer reads: never an address. A display name ("Budi <b@x.id>")
+// is used when there is one; otherwise every token holding "@" is cut to
+// its local part ("Budi budi@x.id;" → "Budi budi").
 func reporter(v string) string {
 	if v == "" {
 		return ""
 	}
-	return personOf(v).Name
+	if a, err := mail.ParseAddress(v); err == nil && strings.TrimSpace(a.Name) != "" {
+		v = a.Name
+	}
+	tokens := strings.FieldsFunc(v, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune(";,<>()\"'", r)
+	})
+	for i, tk := range tokens {
+		if at := strings.IndexByte(tk, '@'); at >= 0 {
+			tokens[i] = tk[:at]
+		}
+	}
+	return name(strings.Join(tokens, " "))
 }
 
 func suggest(status string) string {
@@ -428,24 +429,6 @@ func suggest(status string) string {
 		return c
 	}
 	return csvimport.CategoryByName(status)
-}
-
-// estimate reads Estimate, rounded; outside 0–100 or not a number → nil +
-// warning.
-func estimate(w *csvx.Warnings, r csvx.Row) *int16 {
-	v := r.Get(colEstimate)
-	if v == "" {
-		return nil
-	}
-	f, err := strconv.ParseFloat(strings.Replace(v, ",", ".", 1), 64)
-	if err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
-		if n := math.Round(f); n >= 0 && n <= 100 {
-			e := int16(n)
-			return &e
-		}
-	}
-	w.Add(r.Line, "invalid_estimate", "Estimate bukan angka 0–100; estimasi dikosongkan.")
-	return nil
 }
 
 // layouts are tried in order; a value without a zone is WIB.
@@ -468,40 +451,20 @@ func parseTime(s string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func instant(w *csvx.Warnings, r csvx.Row, col string) *time.Time {
-	v := r.Get(col)
-	if v == "" {
-		return nil
-	}
-	t, ok := parseTime(v)
-	if !ok {
-		w.Add(r.Line, "invalid_date", fmt.Sprintf("Tanggal di kolom %s tidak bisa dibaca; dikosongkan.", col))
-		return nil
-	}
-	return &t
-}
-
-// calendarDate reads a date column as its WIB calendar date (midnight UTC,
-// the form of a date column).
-func calendarDate(w *csvx.Warnings, r csvx.Row, col string) *time.Time {
-	t := instant(w, r, col)
-	if t == nil {
-		return nil
-	}
-	y, m, d := t.In(wib.Loc).Date()
-	day := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
-	return &day
-}
-
-func firstOf(r csvx.Row, cols ...string) string {
-	for _, c := range cols {
-		if v := r.Get(c); v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
 // name cleans a status, team, cycle key or person (csvx.CleanName,
 // csvimport.MaxNameRunes).
 func name(s string) string { return csvx.CleanName(s, csvimport.MaxNameRunes) }
+
+func instant(w *csvx.Warnings, r csvx.Row, col string) *time.Time {
+	return csvimport.Instant(w, r, col, parseTime)
+}
+
+func calendarDate(w *csvx.Warnings, r csvx.Row, col string) *time.Time {
+	return csvimport.CalendarDate(w, r, col, parseTime)
+}
+
+func estimate(w *csvx.Warnings, r csvx.Row) *int16 {
+	return csvimport.Estimate(w, r, "Estimate", colEstimate)
+}
+
+var firstOf = csvimport.FirstOf

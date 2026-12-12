@@ -446,3 +446,70 @@ func FuzzLinearParse(f *testing.F) {
 		checkInvariants(t, tb, file)
 	})
 }
+
+func TestLinearCycleDaysSnapToWIBMidnight(t *testing.T) {
+	// Back-to-back cycles of a team at UTC+7 (17:00Z = 00:00 WIB) and of a
+	// team at UTC (00:00Z = 07:00 WIB): both snap to WIB midnights, End is
+	// the day before the snapped end, and neither pair overlaps.
+	const head = "ID,Team,Title,Cycle Number,Cycle Start,Cycle End\n"
+	for name, rows := range map[string]string{
+		"17:00Z": "E-1,ENG,a,1,2026-01-04T17:00:00.000Z,2026-01-18T17:00:00.000Z\nE-2,ENG,b,2,2026-01-18T17:00:00.000Z,2026-02-01T17:00:00.000Z\n",
+		"00:00Z": "E-1,ENG,a,1,2026-01-05T00:00:00.000Z,2026-01-19T00:00:00.000Z\nE-2,ENG,b,2,2026-01-19T00:00:00.000Z,2026-02-02T00:00:00.000Z\n",
+	} {
+		f := parse(t, head+rows)
+		require.Len(t, f.Cycles, 2, name)
+		assert.Empty(t, codes(f), name)
+		c1, c2 := f.Cycles[0], f.Cycles[1]
+		assert.Equal(t, *date(2026, 1, 5), c1.Start, name)
+		assert.Equal(t, *date(2026, 1, 18), c1.End, name)
+		assert.Equal(t, *date(2026, 1, 19), c2.Start, name)
+		assert.True(t, c2.Start.After(c1.End), name)
+	}
+	// A cycle shorter than half a day snaps to nothing: invalid.
+	f := parse(t, head+"E-1,ENG,a,1,2026-01-05T00:00:00.000Z,2026-01-05T03:00:00.000Z\n")
+	assert.Empty(t, f.Cycles)
+	assert.Equal(t, []string{"cycle_invalid_dates"}, codes(f))
+}
+
+func TestLinearReporterNeverAnAddress(t *testing.T) {
+	long := strings.Repeat("b", csvimport.MaxNameRunes+10) + "@x.id"
+	for in, want := range map[string]string{
+		"Budi budi@x.id":        "Budi budi",
+		"budi@x.id;":            "budi",
+		"Budi <budi@x.id>":      "Budi",
+		"budi@x.id":             "budi",
+		"<budi@x.id>, ani@y.id": "budi ani",
+		long:                    "",
+		"Rina Contoh":           "Rina Contoh",
+	} {
+		f := parse(t, "ID,Title,Creator\nE-1,a,\""+in+"\"\n")
+		d := f.Issues[0].Description
+		assert.NotContains(t, d, "@", in)
+		if want != "" {
+			assert.True(t, strings.HasSuffix(d, " · dilaporkan oleh "+want), "%q: %q", in, d)
+		}
+		if !strings.Contains(d, "dilaporkan oleh") {
+			assert.Equal(t, "— Diimpor dari Linear E-1", d, in)
+		}
+	}
+}
+
+func TestLinearCycleOverlapSweep(t *testing.T) {
+	// A long cycle with a short one inside it, then a separate one; and a
+	// chain where each overlaps the next.
+	const head = "ID,Team,Title,Cycle Number,Cycle Start,Cycle End\n"
+	f := parse(t, head+
+		"E-1,ENG,a,1,2026-01-01,2026-01-11\n"+
+		"E-2,ENG,b,2,2026-01-05,2026-01-07\n"+
+		"E-3,ENG,c,3,2026-01-20,2026-01-26\n"+
+		"E-4,ENG,d,4,2026-03-01,2026-03-10\n"+
+		"E-5,ENG,e,5,2026-03-09,2026-03-20\n"+
+		"E-6,ENG,f,6,2026-03-19,2026-03-30\n"+
+		"E-7,ENG,g,7,2026-04-01,2026-04-08\n")
+	var kept []string
+	for _, c := range f.Cycles {
+		kept = append(kept, c.Key)
+	}
+	assert.Equal(t, []string{"3", "7"}, kept)
+	assert.Len(t, codes(f), 5)
+}

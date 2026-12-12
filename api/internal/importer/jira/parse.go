@@ -6,10 +6,7 @@ package jira
 import (
 	"errors"
 	"fmt"
-	"math"
 	"regexp"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -297,49 +294,12 @@ func Parse(t *csvx.Table) (csvimport.File, error) {
 		w.Add(0, "sprint_ignored", "Kolom Sprint tidak diimpor (tanggal sprint tidak ada di CSV).")
 	}
 
-	parents(&f)
+	f.Parents()
 	links(&f, rows, epics)
-	for _, p := range people {
-		f.People = append(f.People, *p)
-	}
-	sort.Slice(f.People, func(i, j int) bool {
-		if f.People[i].Count != f.People[j].Count {
-			return f.People[i].Count > f.People[j].Count
-		}
-		return f.People[i].Key < f.People[j].Key
-	})
-	// Ignored columns, one entry per distinct (case-insensitive) header; the
-	// shown name is cleaned and cut (a collision of two long names after the
-	// cut adds their counts).
-	counted := map[string]bool{}
-	for _, h := range t.Header {
-		k := strings.ToLower(h)
-		if h == "" || used[k] || counted[k] {
-			continue
-		}
-		counted[k] = true
-		if n := t.Count(h); n > 0 {
-			f.Ignored[csvx.CleanName(h, maxNameRunes)] += n
-		}
-	}
+	f.SetPeople(people)
+	f.CountIgnored(t, used)
 	f.NormalizeDates()
 	return f, nil
-}
-
-// parents applies the one-level rule: an issue whose parent has a parent of
-// its own is detached (pm-app sub-tasks have no sub-tasks).
-func parents(f *csvimport.File) {
-	parentOf := map[string]string{}
-	for _, is := range f.Issues {
-		parentOf[is.Ref] = is.ParentRef
-	}
-	for i := range f.Issues {
-		is := &f.Issues[i]
-		if p := is.ParentRef; p != "" && parentOf[p] != "" {
-			is.ParentRef = ""
-			f.Warnings.Add(is.Line, "parent_nested", "Induk issue juga punya induk; issue diimpor tanpa induk (satu tingkat).")
-		}
-	}
 }
 
 // links reads the issue-link columns into Issue.Links, from the issue that
@@ -536,59 +496,6 @@ func parseTime(s string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// instant reads a date-time column; unparsable → nil + warning.
-func instant(w *csvx.Warnings, r csvx.Row, col string) *time.Time {
-	v := r.Get(col)
-	if v == "" {
-		return nil
-	}
-	t, ok := parseTime(v)
-	if !ok {
-		w.Add(r.Line, "invalid_date", fmt.Sprintf("Tanggal di kolom %s tidak bisa dibaca; dikosongkan.", col))
-		return nil
-	}
-	return &t
-}
-
-// calendarDate reads a date column as its WIB calendar date (midnight UTC,
-// the form of a date column).
-func calendarDate(w *csvx.Warnings, r csvx.Row, col string) *time.Time {
-	t := instant(w, r, col)
-	if t == nil {
-		return nil
-	}
-	y, m, d := t.In(wib.Loc).Date()
-	day := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
-	return &day
-}
-
-// estimate reads Story Points (or the newer Story point estimate), rounded;
-// outside 0–100 or not a number → nil + warning.
-func estimate(w *csvx.Warnings, r csvx.Row) *int16 {
-	v := firstOf(r, colPoints, colPointsNew)
-	if v == "" {
-		return nil
-	}
-	f, err := strconv.ParseFloat(strings.Replace(v, ",", ".", 1), 64)
-	if err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
-		if n := math.Round(f); n >= 0 && n <= 100 {
-			e := int16(n)
-			return &e
-		}
-	}
-	w.Add(r.Line, "invalid_estimate", "Story Points bukan angka 0–100; estimasi dikosongkan.")
-	return nil
-}
-
-func firstOf(r csvx.Row, cols ...string) string {
-	for _, c := range cols {
-		if v := r.Get(c); v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
 func issueType(v string) string {
 	switch strings.ToLower(v) {
 	case "bug":
@@ -638,3 +545,17 @@ func suggest(status, category, resolution string) string {
 func title(v string) string { return csvimport.Title(v) }
 
 func cut(s string, n int) string { return csvimport.Cut(s, n) }
+
+func instant(w *csvx.Warnings, r csvx.Row, col string) *time.Time {
+	return csvimport.Instant(w, r, col, parseTime)
+}
+
+func calendarDate(w *csvx.Warnings, r csvx.Row, col string) *time.Time {
+	return csvimport.CalendarDate(w, r, col, parseTime)
+}
+
+func estimate(w *csvx.Warnings, r csvx.Row) *int16 {
+	return csvimport.Estimate(w, r, "Story Points", colPoints, colPointsNew)
+}
+
+var firstOf = csvimport.FirstOf
