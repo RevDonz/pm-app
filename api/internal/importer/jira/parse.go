@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"pmapp/internal/importer/csvimport"
 	"pmapp/internal/importer/csvx"
@@ -91,18 +90,13 @@ var used = func() map[string]bool {
 	return m
 }()
 
-// Field limits of pm-app (items, labels, modules).
+// Field limits (csvimport).
 const (
-	maxTitleRunes  = 300
-	maxLabelRunes  = 50
-	maxModuleRunes = 80
-	untitled       = "(tanpa judul)"
-	// maxNameRunes bounds a status name, person key or name. (plan)
-	maxNameRunes = 100
-	// Per-issue caps (plan): pm-app has no per-task label or module limit,
-	// but a 20 MiB file could otherwise give each of 5000 issues ~490.
-	maxLabelsPerIssue  = 50
-	maxModulesPerIssue = 50
+	maxLabelRunes      = csvimport.MaxLabelRunes
+	maxModuleRunes     = csvimport.MaxModuleRunes
+	maxNameRunes       = csvimport.MaxNameRunes
+	maxLabelsPerIssue  = csvimport.MaxLabelsPerIssue
+	maxModulesPerIssue = csvimport.MaxModulesPerIssue
 	noStatus           = "(tanpa status)" // (plan)
 )
 
@@ -447,7 +441,7 @@ func collect(w *csvx.Warnings, r csvx.Row, col string, max, runes int, code, msg
 	var out []string
 	r.Each(col, func(v []byte) bool {
 		for _, k := range out {
-			if equalFoldASCII(k, v) {
+			if csvimport.EqualFoldASCII(k, v) {
 				return true
 			}
 		}
@@ -468,27 +462,6 @@ func collect(w *csvx.Warnings, r csvx.Row, col string, max, runes int, code, msg
 		return true
 	})
 	return out
-}
-
-// equalFoldASCII reports whether s and b are equal ignoring ASCII case,
-// without allocating (non-ASCII bytes must match exactly).
-func equalFoldASCII(s string, b []byte) bool {
-	if len(s) != len(b) {
-		return false
-	}
-	for i := 0; i < len(b); i++ {
-		x, y := s[i], b[i]
-		if 'A' <= x && x <= 'Z' {
-			x += 'a' - 'A'
-		}
-		if 'A' <= y && y <= 'Z' {
-			y += 'a' - 'A'
-		}
-		if x != y {
-			return false
-		}
-	}
-	return true
 }
 
 // name cleans a status name, person key or person name (csvx.CleanName,
@@ -532,27 +505,11 @@ func description(ref string, r csvx.Row, created *time.Time) string {
 	if env := r.Get(colEnvironment); env != "" {
 		paras = append(paras, "Environment: "+env)
 	}
-	closing := []string{"— Diimpor dari Jira " + ref}
 	reporter := r.Get(colReporter)
 	if reporter == "" {
 		reporter = r.Get(colCreator)
 	}
-	if reporter != "" {
-		closing = append(closing, "dilaporkan oleh "+reporter)
-	}
-	if created != nil {
-		closing = append(closing, "dibuat "+IndonesianDate(*created))
-	}
-	return strings.Join(append(paras, strings.Join(closing, " · ")), "\n\n")
-}
-
-// idMonths are the Indonesian month abbreviations.
-var idMonths = [12]string{"Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"}
-
-// IndonesianDate writes t's WIB date as "3 Des 2026".
-func IndonesianDate(t time.Time) string {
-	t = t.In(wib.Loc)
-	return fmt.Sprintf("%d %s %d", t.Day(), idMonths[t.Month()-1], t.Year())
+	return strings.Join(append(paras, csvimport.Closing("Jira", ref, reporter, created)), "\n\n")
 }
 
 // layouts are tried in this order (spec §5.10.2, plus "2/Jan/06" for a
@@ -670,7 +627,7 @@ func suggest(status, category, resolution string) string {
 	case "done":
 		c = "done"
 	default:
-		c = byName(status)
+		c = csvimport.CategoryByName(status)
 	}
 	if c == "done" && cancelResolutions[strings.ToLower(resolution)] {
 		c = "cancelled"
@@ -678,46 +635,6 @@ func suggest(status, category, resolution string) string {
 	return c
 }
 
-// byName guesses a category from a status name (English and Indonesian);
-// "" when nothing matches.
-func byName(name string) string {
-	n := strings.ToLower(name)
-	has := func(words ...string) bool {
-		for _, w := range words {
-			if strings.Contains(n, w) {
-				return true
-			}
-		}
-		return false
-	}
-	switch {
-	case has("cancel", "batal", "won't", "reject", "tolak"):
-		return "cancelled"
-	case has("done", "closed", "resolved", "complete", "selesai"):
-		return "done"
-	case has("review", "qa", "test", "tinjau"):
-		return "review"
-	case has("progress", "doing", "develop", "dikerjakan", "proses"):
-		return "started"
-	case has("backlog"):
-		return "backlog"
-	case has("to do", "todo", "open", "new", "selected", "baru"):
-		return "unstarted"
-	}
-	return ""
-}
+func title(v string) string { return csvimport.Title(v) }
 
-func title(v string) string {
-	if t := cut(v, maxTitleRunes); t != "" {
-		return t
-	}
-	return untitled
-}
-
-func cut(s string, n int) string {
-	s = strings.TrimSpace(s)
-	if utf8.RuneCountInString(s) <= n {
-		return s
-	}
-	return strings.TrimSpace(string([]rune(s)[:n]))
-}
+func cut(s string, n int) string { return csvimport.Cut(s, n) }
