@@ -111,3 +111,9 @@ func Classify(err error) Result { return classify(err) }
 
 // HasActive reports whether the notifier's set has the project.
 func (n *Notifier) HasActive(projectID uuid.UUID) bool { return n.hasActive(projectID) }
+
+// SetRnd replaces the jitter source. Call it before Run.
+func SetRnd(w *Worker, f func() float64) { w.rnd = f }
+
+// LockLeader is the advisory key of the worker's leader.
+const LockLeader = lockLeader

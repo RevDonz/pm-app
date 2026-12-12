@@ -69,9 +69,11 @@ type Deps struct {
 	// RunUsage runs in its workers).
 	Tokens auth.TokenLookup
 	// WebhookGuard checks webhook URLs (nil: a guard without an allowlist);
-	// WebhookNotifier reloads after a webhook change (nil: none). main wires both.
+	// WebhookNotifier reloads after a webhook change (nil: none);
+	// WebhookWorker sends pings (nil: they answer 429). main wires all three.
 	WebhookGuard    *webhooks.Guard
 	WebhookNotifier *webhooks.Notifier
+	WebhookWorker   *webhooks.Worker
 }
 
 func New(deps Deps) http.Handler {
@@ -188,7 +190,7 @@ func New(deps Deps) http.Handler {
 		attachmentsH.Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		// Webhook management: session only, not in TokenRoutes.
-		webhooks.NewHandlers(deps.Pool, sessions, renderer, deps.WebhookGuard, deps.WebhookNotifier).Mount(r)
+		webhooks.NewHandlers(deps.Pool, sessions, renderer, deps.WebhookGuard, deps.WebhookNotifier, deps.WebhookWorker).Mount(r)
 		requesterH.Mount(r) // public: no session
 	})
 	return r

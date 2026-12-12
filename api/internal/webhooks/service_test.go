@@ -62,7 +62,9 @@ func newHookEnv(t *testing.T) *hookEnv {
 	require.NoError(t, err)
 	e.H = server.New(server.Deps{Pool: e.Pool, Store: store, BaseURL: apienv.BaseURL, Workflow: e.WF,
 		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
-		WebhookGuard:   guard, WebhookNotifier: e.notifier})
+		WebhookGuard:   guard, WebhookNotifier: e.notifier,
+		// Not running: it only takes pings.
+		WebhookWorker: webhooks.NewWorker(e.Pool, guard, e.notifier, apienv.BaseURL, webhooks.DefaultWorkerConfig())})
 	return e
 }
 
@@ -216,6 +218,7 @@ func (e *hookEnv) endpoints(projectID, hook uuid.UUID) (byProject, byID [][3]str
 			{"POST", path(hook, "/resume"), `{"from":"now","take_over":true}`},
 			{"POST", path(hook, "/rotate-secret"), `{}`},
 			{"GET", path(hook, "/deliveries"), ""},
+			{"POST", path(hook, "/ping"), ""},
 			{"DELETE", path(hook, ""), ""},
 		}
 }

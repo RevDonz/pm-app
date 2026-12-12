@@ -353,9 +353,23 @@ func serve() error {
 		return nil
 	})
 
-	// Webhooks: the notifier keeps the set of projects with an active webhook.
+	// Webhooks: the notifier keeps the set of projects with an active webhook
+	// and wakes the worker. The worker of one process, the leader, delivers.
+	// It keeps one pool connection for its whole life (the leader lock) and
+	// uses at most three more for moments, so at most 4 of pool_max_conns=20.
+	// A container that does not lead borrows one every 5 s.
+	//
+	// Its context ends first on shutdown: a POST under way may take 10 s more,
+	// which then runs beside the drain of the HTTP server, not after it.
 	workers.Go(func() error {
 		webhookNotifier.Run(workCtx)
+		return nil
+	})
+	deliverCtx, stopDeliver := context.WithCancel(workCtx)
+	defer stopDeliver()
+	webhookWorker := webhooks.NewWorker(pool, webhookGuard, webhookNotifier, cfg.BaseURL, webhooks.DefaultWorkerConfig())
+	workers.Go(func() error {
+		webhookWorker.Run(deliverCtx)
 		return nil
 	})
 
@@ -387,6 +401,7 @@ func serve() error {
 			Tokens:              tokens,
 			WebhookGuard:        webhookGuard,
 			WebhookNotifier:     webhookNotifier,
+			WebhookWorker:       webhookWorker,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -397,6 +412,7 @@ func serve() error {
 	case err := <-errc:
 		return err
 	case <-ctx.Done():
+		stopDeliver()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		// Stop accepting first, then close the (hijacked) WebSockets with

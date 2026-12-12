@@ -25,10 +25,11 @@ import (
 )
 
 // Each new URL resolves a name the admin chose, so checks are bounded, the
-// refused ones included: URL changes per webhook (spec §5.9.4) and per user
-// over all webhooks (each change also emails the owners), creations per user.
+// refused ones included: URL changes and pings per webhook, together (spec
+// §5.9.4), URL changes per user over all webhooks (each also emails the
+// owners), creations per user.
 const (
-	urlChangesPerMinute     = 10
+	webhookCallsPerMinute   = 10
 	userURLChangesPerMinute = 30
 	createsPerMinute        = 10
 )
@@ -42,25 +43,27 @@ const pendingTimeout = 3 * time.Second
 // webhook, and a webhook never sees its own configuration. Log lines carry
 // ids only, never the URL (it may hold a credential) or a secret.
 type Handlers struct {
-	pool       *pgxpool.Pool
-	sessions   *auth.Sessions
-	guard      *Guard
-	notifier   *Notifier // may be nil
-	mail       *mail.Renderer
-	urlChanges *httpx.RateLimiter // by webhook id
-	userURLs   *httpx.RateLimiter // URL changes by user id
-	creates    *httpx.RateLimiter // by user id
-	mut        *mutation.Runner
+	pool     *pgxpool.Pool
+	sessions *auth.Sessions
+	guard    *Guard
+	notifier *Notifier // may be nil
+	worker   *Worker   // may be nil: no pings
+	mail     *mail.Renderer
+	calls    *httpx.RateLimiter // URL changes and pings by webhook id
+	userURLs *httpx.RateLimiter // URL changes by user id
+	creates  *httpx.RateLimiter // by user id
+	mut      *mutation.Runner
 }
 
 // NewHandlers returns the handlers. guard nil is a guard without an
-// allowlist; notifier nil leaves delivery to the worker's poll.
-func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, renderer *mail.Renderer, guard *Guard, notifier *Notifier) *Handlers {
+// allowlist; notifier nil leaves delivery to the worker's poll; worker nil
+// refuses pings.
+func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, renderer *mail.Renderer, guard *Guard, notifier *Notifier, worker *Worker) *Handlers {
 	if guard == nil {
 		guard = NewGuard(nil, false)
 	}
-	return &Handlers{pool: pool, sessions: sessions, mail: renderer, guard: guard, notifier: notifier,
-		urlChanges: httpx.NewRateLimiter(urlChangesPerMinute), userURLs: httpx.NewRateLimiter(userURLChangesPerMinute), creates: httpx.NewRateLimiter(createsPerMinute),
+	return &Handlers{pool: pool, sessions: sessions, mail: renderer, guard: guard, notifier: notifier, worker: worker,
+		calls: httpx.NewRateLimiter(webhookCallsPerMinute), userURLs: httpx.NewRateLimiter(userURLChangesPerMinute), creates: httpx.NewRateLimiter(createsPerMinute),
 		mut: mutation.NewRunner(pool, nil, "webhooks")}
 }
 
@@ -72,6 +75,7 @@ func (h *Handlers) Mount(r chi.Router) {
 		r.Post("/projects/{id}/webhooks", h.create)
 		r.Patch("/webhooks/{id}", h.patch)
 		r.Delete("/webhooks/{id}", h.delete)
+		r.Post("/webhooks/{id}/ping", h.ping)
 		r.Post("/webhooks/{id}/resume", h.resume)
 		r.Post("/webhooks/{id}/rotate-secret", h.rotate)
 		r.Get("/webhooks/{id}/deliveries", h.deliveries)
@@ -116,10 +120,14 @@ func (h *Handlers) webhookID(w http.ResponseWriter, r *http.Request, c caller) (
 func allow(w http.ResponseWriter, l *httpx.RateLimiter, key string) bool {
 	ok, wait := l.Reserve(key)
 	if !ok {
-		w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
-		httpx.WriteError(w, &httpx.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "Terlalu banyak permintaan. Coba lagi sebentar lagi."})
+		tooMany(w, wait)
 	}
 	return ok
+}
+
+func tooMany(w http.ResponseWriter, wait time.Duration) {
+	w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
+	httpx.WriteError(w, &httpx.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "Terlalu banyak permintaan. Coba lagi sebentar lagi."})
 }
 
 // pathID parses {id}; a malformed one answers like an unknown one.
@@ -281,7 +289,7 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 		// The same URL again (an edit form that sends every field) is no
 		// change: it must not move the ownership.
 		if u := strings.TrimSpace(*req.URL.Val); u != cur.Url {
-			if !allow(w, h.urlChanges, id.String()) || !allow(w, h.userURLs, c.user.ID.String()) {
+			if !allow(w, h.calls, id.String()) || !allow(w, h.userURLs, c.user.ID.String()) {
 				return
 			}
 			if e := h.validateURL(r.Context(), u); e != nil {
@@ -331,6 +339,25 @@ func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
 	}
 	slog.Info("webhook deleted", "webhook_id", id, "user_id", c.user.ID)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ping queues a webhook.ping, whatever the webhook's state; its result shows
+// in the deliveries.
+func (h *Handlers) ping(w http.ResponseWriter, r *http.Request) {
+	c := callerOf(r)
+	id, _, ok := h.webhookID(w, r, c)
+	if !ok || !allow(w, h.calls, id.String()) {
+		return
+	}
+	if h.worker != nil {
+		var delivery string
+		if delivery, ok = h.worker.EnqueuePing(id); ok {
+			slog.Info("webhook ping queued", "webhook_id", id, "user_id", c.user.ID)
+			httpx.WriteJSON(w, http.StatusAccepted, map[string]string{"delivery_id": delivery})
+			return
+		}
+	}
+	tooMany(w, totalTimeout) // by then a waiting ping has ended
 }
 
 type resumeReq struct {
