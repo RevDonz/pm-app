@@ -68,7 +68,8 @@ func AdminResetPassword(ctx context.Context, pool *pgxpool.Pool, email, password
 // was already active (nothing changes then). Project memberships were kept
 // while deactivated. API tokens still active, because the Fase 2 image
 // deactivated the user without knowing about them, are revoked: they must
-// not come back to life with the account (G72).
+// not come back to life with the account (G72). Webhooks of the user still
+// active or failing are paused for the same reason.
 func Reactivate(ctx context.Context, pool *pgxpool.Pool, email string) (bool, error) {
 	var changed bool
 	err := db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -82,7 +83,10 @@ func Reactivate(ctx context.Context, pool *pgxpool.Pool, email string) (bool, er
 			return err
 		}
 		changed = true
-		return auth.NewSessions(pool).RevokeAllForUser(ctx, tx, u.ID, auth.RevokedDeactivated)
+		if err := auth.NewSessions(pool).RevokeAllForUser(ctx, tx, u.ID, auth.RevokedDeactivated); err != nil {
+			return err
+		}
+		return webhooks.PauseForReset(ctx, tx, u.ID)
 	})
 	return changed, err
 }

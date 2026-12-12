@@ -29,7 +29,7 @@ func noticeHost(raw string) string {
 // changed hands, one to its previous owner if still active. Like the notice
 // of a new API token they ignore the email preferences: a webhook set up from
 // a stolen session must not stay unnoticed. The previous owner learns the
-// project's name only while they can see the project.
+// project's name, and a new address, only while they can see the project.
 func sendNotice(ctx context.Context, q *dbq.Queries, tx pgx.Tx, r *mail.Renderer, c caller, projectID uuid.UUID, previous *uuid.UUID, action, rawURL string) error {
 	project, err := q.GetProject(ctx, projectID)
 	if err != nil {
@@ -60,13 +60,18 @@ func sendNotice(ctx context.Context, q *dbq.Queries, tx pgx.Tx, r *mail.Renderer
 	d.PreviousOwner = true
 	if !p.CanView {
 		d.Project = ""
+		if action == mail.WebhookURLChanged { // the new address is project content too
+			d.Host = ""
+		}
 	}
 	return send(p.Email, *previous, d)
 }
 
 // PauseForReset pauses a user's active and failing webhooks with reason
 // owner_reset: a password reset recovers an account, and a webhook made from
-// a stolen session must not go on exporting data. The cursor stays, so any
+// a stolen session must not go on exporting data. Reactivating a deactivated
+// account calls it too, so its webhooks do not start again by themselves. The
+// cursor stays, so any
 // project admin can resume without a loss. Call it in the reset's
 // transaction after the users row was updated, beside
 // auth.Sessions.RevokeAllForUser, and take no project lock afterwards (lock

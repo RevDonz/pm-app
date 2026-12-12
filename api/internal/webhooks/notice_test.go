@@ -99,6 +99,20 @@ func TestWebhookNoticeEmails(t *testing.T) {
 		assert.Contains(t, body, "Admin")
 	}
 
+	// A new address is no business of someone who cannot see the project.
+	e.Exec(`UPDATE webhooks SET owner_user_id = $2 WHERE id = $1`, id, bID)
+	e.ok(http.StatusOK, "PATCH", path(id, ""), `{"url":"https://internal-baru.example.com/kunci-rahasia"}`, e.C, nil)
+	got = e.notices()
+	require.Len(t, got, 2)
+	assert.Contains(t, got["a@x.test"].Text, "internal-baru.example.com")
+	prev = got["b@x.test"]
+	assert.Equal(t, "URL webhook diubah di proyek privat", prev.Subject)
+	for _, body := range []string{prev.Text, prev.HTML} {
+		assert.NotContains(t, body, "internal-baru")
+		assert.NotContains(t, body, "Penagihan")
+		assert.Contains(t, body, "alamat lain")
+	}
+
 	// A deactivated previous owner gets nothing.
 	e.Exec(`UPDATE webhooks SET owner_user_id = $2 WHERE id = $1`, id, bID)
 	e.Exec(`UPDATE users SET deactivated_at = now() WHERE id = $1`, bID)
@@ -171,6 +185,32 @@ func TestPasswordResetPausesWebhooks(t *testing.T) {
 			assert.EqualValues(t, 1, p.Webhook.Pending)
 		})
 	}
+}
+
+// Deactivating stops a user's webhooks (the worker finds the owner gone), and
+// reactivating must not start them again by itself.
+func TestReactivatePausesWebhooks(t *testing.T) {
+	e := newHookEnv(t)
+	bID, _ := e.admin("b@x.test", "Admin B")
+	active, other := e.rawHook(bID, "active"), e.rawHook(e.UID, "active")
+	require.Equal(t, http.StatusNoContent, e.Do("DELETE", "/api/users/"+bID.String(), "", e.C).Code)
+	changed, err := members.Reactivate(t.Context(), e.Pool, "b@x.test")
+	require.NoError(t, err)
+	require.True(t, changed)
+	state, reason, _ := e.pauseState(active)
+	assert.Equal(t, "paused", state)
+	require.NotNil(t, reason)
+	assert.Equal(t, "owner_reset", *reason)
+	state, _, _ = e.pauseState(other)
+	assert.Equal(t, "active", state)
+
+	// Already active: nothing to reactivate, nothing paused.
+	e.Exec(`UPDATE webhooks SET state = 'active', paused_reason = NULL WHERE id = $1`, active)
+	changed, err = members.Reactivate(t.Context(), e.Pool, "b@x.test")
+	require.NoError(t, err)
+	require.False(t, changed)
+	state, _, _ = e.pauseState(active)
+	assert.Equal(t, "active", state)
 }
 
 // The pause belongs to the reset flows, not to storing a password: a plain

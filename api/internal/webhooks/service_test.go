@@ -706,6 +706,26 @@ func TestURLChangeRateLimited(t *testing.T) {
 	assert.Equal(t, http.StatusOK, change(other, 0).Code)
 }
 
+// One session cannot flood the owners of many webhooks with notices: 30 URL
+// changes a minute per user over all webhooks.
+func TestURLChangeRateLimitedPerUser(t *testing.T) {
+	e := newHookEnv(t)
+	for range 3 {
+		id := e.rawHook(e.UID, "active")
+		for n := range 10 {
+			e.ok(http.StatusOK, "PATCH", path(id, ""), fmt.Sprintf(`{"url":"https://h%d.example.com/"}`, n), e.C, nil)
+		}
+	}
+	id := e.rawHook(e.UID, "active")
+	rec := e.Do("PATCH", path(id, ""), `{"url":"https://h.example.com/"}`, e.C)
+	e.wantErr(rec, http.StatusTooManyRequests, "rate_limited", "Terlalu banyak permintaan. Coba lagi sebentar lagi.")
+	assert.NotEmpty(t, rec.Header().Get("Retry-After"))
+	assert.Equal(t, hookURL, e.get(id).URL)
+	e.ok(http.StatusOK, "PATCH", path(id, ""), `{"description":"x"}`, e.C, nil)
+	_, b := e.admin("b@x.test", "Admin B")
+	e.ok(http.StatusOK, "PATCH", path(id, ""), `{"url":"https://h.example.com/"}`, b, nil)
+}
+
 // Ten URL checks a minute, refused ones included: each may resolve a name.
 func TestCreateRateLimitedBeforeDNS(t *testing.T) {
 	e := newHookEnv(t)
@@ -764,6 +784,10 @@ func TestPendingFailureKeepsTheAnswer(t *testing.T) {
 	assert.EqualValues(t, 3, p.Webhook.Pending, "uncounted: the distance to the project's seq, an upper bound")
 	e.ok(http.StatusOK, "POST", path(id, "/resume"), `{"from":"cursor"}`, e.C, &p)
 	assert.Equal(t, "active", p.Webhook.State)
+	// A cursor ahead of the project (a restored database) is no negative queue.
+	e.Exec(`UPDATE webhooks SET last_seq = 9999 WHERE id = $1`, id)
+	e.ok(http.StatusOK, "PATCH", path(id, ""), `{"description":"y"}`, e.C, &p)
+	assert.Zero(t, p.Webhook.Pending)
 }
 
 func TestPendingCountsForwardedTypesOnly(t *testing.T) {

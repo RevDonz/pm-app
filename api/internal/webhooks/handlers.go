@@ -25,11 +25,12 @@ import (
 )
 
 // Each new URL resolves a name the admin chose, so checks are bounded, the
-// refused ones included: URL changes per webhook (spec §5.9.4), creations per
-// user.
+// refused ones included: URL changes per webhook (spec §5.9.4) and per user
+// over all webhooks (each change also emails the owners), creations per user.
 const (
-	urlChangesPerMinute = 10
-	createsPerMinute    = 10
+	urlChangesPerMinute     = 10
+	userURLChangesPerMinute = 30
+	createsPerMinute        = 10
 )
 
 // pendingTimeout bounds the count of waiting events after a change.
@@ -47,6 +48,7 @@ type Handlers struct {
 	notifier   *Notifier // may be nil
 	mail       *mail.Renderer
 	urlChanges *httpx.RateLimiter // by webhook id
+	userURLs   *httpx.RateLimiter // URL changes by user id
 	creates    *httpx.RateLimiter // by user id
 	mut        *mutation.Runner
 }
@@ -58,7 +60,7 @@ func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, renderer *mail.Ren
 		guard = NewGuard(nil, false)
 	}
 	return &Handlers{pool: pool, sessions: sessions, mail: renderer, guard: guard, notifier: notifier,
-		urlChanges: httpx.NewRateLimiter(urlChangesPerMinute), creates: httpx.NewRateLimiter(createsPerMinute),
+		urlChanges: httpx.NewRateLimiter(urlChangesPerMinute), userURLs: httpx.NewRateLimiter(userURLChangesPerMinute), creates: httpx.NewRateLimiter(createsPerMinute),
 		mut: mutation.NewRunner(pool, nil, "webhooks")}
 }
 
@@ -279,7 +281,7 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 		// The same URL again (an edit form that sends every field) is no
 		// change: it must not move the ownership.
 		if u := strings.TrimSpace(*req.URL.Val); u != cur.Url {
-			if !allow(w, h.urlChanges, id.String()) {
+			if !allow(w, h.urlChanges, id.String()) || !allow(w, h.userURLs, c.user.ID.String()) {
 				return
 			}
 			if e := h.validateURL(r.Context(), u); e != nil {
@@ -311,7 +313,7 @@ func (h *Handlers) writeWebhook(w http.ResponseWriter, r *http.Request, dto Webh
 	pending, err := pendingOf(ctx, dbq.New(h.pool), dto.ProjectID, &dto.ID)
 	if err != nil {
 		slog.Warn("webhook pending count failed", "webhook_id", dto.ID, "err", err)
-		dto.Pending = min(dto.ProjectSeq-dto.LastSeq, maxPending)
+		dto.Pending = min(max(dto.ProjectSeq-dto.LastSeq, 0), maxPending)
 	} else {
 		dto.Pending = pending[dto.ID]
 	}

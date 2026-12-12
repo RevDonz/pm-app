@@ -8,6 +8,6 @@ import "unicode"
 // paragraph separators (Zl, Zp). The zero-width joiner stays, emoji
 // sequences need it.
 func BadLabelRune(r rune) bool {
-	const zwj = '‍'
+	const zwj = '\u200d'
 	return r != zwj && unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp)
 }
