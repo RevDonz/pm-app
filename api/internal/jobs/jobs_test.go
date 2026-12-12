@@ -317,7 +317,7 @@ func TestDefaultJobsPruneCutoffIs30Days(t *testing.T) {
 		return 0, nil
 	}
 	js := jobs.DefaultJobs(jobs.Deps{Pool: e.pool, Workflow: e.wf, Prune: prune})
-	require.Len(t, js, 4)
+	require.Len(t, js, 5)
 	require.Equal(t, time.Minute, js[0].Interval)
 	require.Equal(t, 6*time.Hour, js[1].Interval)
 	locks := map[int64]string{}
@@ -531,4 +531,34 @@ func TestDefaultJobsRegisterSweep(t *testing.T) {
 	assert.Equal(t, int64(0x706d_0005), j.LockID)
 	assert.Equal(t, 6*time.Hour, j.Interval)
 	require.NoError(t, j.Run(context.Background()), "an empty store sweeps cleanly")
+}
+
+// X-4: new jobs go after the existing ones and before the optional sweep.
+func TestDefaultJobsTokenHousekeeping(t *testing.T) {
+	e := newEnv(t)
+	ds, err := storage.NewDiskStore(t.TempDir())
+	require.NoError(t, err)
+	js := jobs.DefaultJobs(jobs.Deps{Pool: e.pool, Workflow: e.wf, Store: ds})
+	require.Len(t, js, 6)
+	assert.Equal(t, "attachment-sweep", js[5].Name)
+	j := js[4]
+	assert.Equal(t, "token-housekeeping", j.Name)
+	assert.Equal(t, 24*time.Hour, j.Interval)
+	assert.EqualValues(t, 0x706d_0009, j.LockID)
+	ids := map[int64]string{}
+	for _, j := range js {
+		assert.Empty(t, ids[j.LockID], "lock id of %s is unique", j.Name)
+		ids[j.LockID] = j.Name
+	}
+
+	owner := uuid.Must(uuid.NewV7())
+	_, err = e.pool.Exec(context.Background(), `INSERT INTO users (id, email, name, handle, password_hash, role, avatar_color)
+		VALUES ($1, 'tok@x.test', 'Tok', 'tokhk', 'h', 'member', '#000')`, owner)
+	require.NoError(t, err)
+	testutil.InsertAPIToken(t, e.pool, owner, testutil.TokenOpts{ExpiresAt: time.Now().Add(-31 * 24 * time.Hour)})
+	testutil.InsertAPIToken(t, e.pool, owner, testutil.TokenOpts{})
+	require.NoError(t, j.Run(context.Background()))
+	var n int
+	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT count(*) FROM api_tokens`).Scan(&n))
+	assert.Equal(t, 1, n)
 }

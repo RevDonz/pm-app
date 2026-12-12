@@ -135,10 +135,12 @@ func New(deps Deps) http.Handler {
 	workflowH := workflow.NewHandlers(deps.Pool, sessions, wf)
 	intakeH := intake.NewHandlers(deps.Pool, sessions, wf, commentsSvc, deps.Dispatcher)
 	cyclesH := cycles.NewHandlers(deps.Pool, sessions, deps.Dispatcher)
+	tokensH := apitokens.NewHandlers(deps.Pool, sessions, renderer, deps.TrustedProxies)
 	if deps.Now != nil {
 		intakeH.WithClock(deps.Now)
 		itemsH.WithClock(deps.Now)
 		cyclesH.WithClock(deps.Now)
+		tokensH.WithClock(deps.Now)
 	}
 	viewsPub := deps.ViewsPublisher
 	if viewsPub == nil && deps.Hub != nil {
@@ -163,6 +165,7 @@ func New(deps Deps) http.Handler {
 		})
 		authH.Mount(r)
 		membersH.Mount(r)
+		tokensH.Mount(r) // token management: session only, not in TokenRoutes
 		projectsH.Mount(r)
 		itemsH.Mount(r)
 		workflowH.Mount(r)

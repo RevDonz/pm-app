@@ -187,10 +187,24 @@ func (s *Sessions) Revoke(ctx context.Context, raw string) (uuid.UUID, error) {
 	return id, nil
 }
 
-// RevokeAllForUser deletes every session of a user inside the caller's transaction
-// (password change, deactivation).
-func (s *Sessions) RevokeAllForUser(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
-	return dbq.New(tx).DeleteSessionsForUser(ctx, userID)
+// Reasons RevokeAllForUser records on the user's API tokens
+// (api_tokens.revoke_reason).
+const (
+	RevokedPassword    = "password"
+	RevokedDeactivated = "deactivated"
+)
+
+// RevokeAllForUser ends everything that authenticates as the user, inside
+// the caller's transaction: every session is deleted and every active API
+// token is revoked with reason (RevokedPassword, RevokedDeactivated). Call
+// it after the statement that changed the users row: token creation locks
+// that row, so a token being created is either seen here or never inserted.
+func (s *Sessions) RevokeAllForUser(ctx context.Context, tx pgx.Tx, userID uuid.UUID, reason string) error {
+	q := dbq.New(tx)
+	if err := q.DeleteSessionsForUser(ctx, userID); err != nil {
+		return err
+	}
+	return q.RevokeUserTokens(ctx, dbq.RevokeUserTokensParams{UserID: userID, Reason: reason})
 }
 
 // SessionMaxAge is the cookie Max-Age (seconds) for a fresh session.

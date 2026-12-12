@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -68,7 +69,7 @@ func run(args []string) error {
 }
 
 const usage = "usage: api serve | api migrate | api healthcheck | " +
-	"api admin create | api admin reset-password | api admin reactivate | api admin after-restore"
+	"api admin create | api admin reset-password | api admin reactivate | api admin after-restore [--revoke-tokens]"
 
 // openPool loads the config and opens the database for a one-shot command.
 func openPool(ctx context.Context) (*pgxpool.Pool, error) {
@@ -100,7 +101,7 @@ func adminResetPassword(args []string) error {
 	if err := members.AdminResetPassword(ctx, pool, *email, *password); err != nil {
 		return err
 	}
-	fmt.Println("password updated; all sessions of", *email, "were revoked")
+	fmt.Println("password updated; all sessions and API tokens of", *email, "were revoked")
 	return nil
 }
 
@@ -133,12 +134,15 @@ func adminReactivate(args []string) error {
 }
 
 // adminAfterRestore must run once right after a database restore, before the
-// api serves clients: it pushes every project's event seq past anything a
-// client may hold, so stale clients get resync_required (see
-// events.RestoreSeqJump).
+// api serves clients (see runAfterRestore).
 func adminAfterRestore(args []string) error {
-	if len(args) > 0 {
-		return errors.New("usage: api admin after-restore")
+	fs := flag.NewFlagSet("admin after-restore", flag.ContinueOnError)
+	revoke := fs.Bool("revoke-tokens", false, "revoke every active API token")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return errors.New("usage: api admin after-restore [--revoke-tokens]")
 	}
 	ctx := context.Background()
 	pool, err := openPool(ctx)
@@ -146,11 +150,40 @@ func adminAfterRestore(args []string) error {
 		return err
 	}
 	defer pool.Close()
+	return runAfterRestore(ctx, pool, os.Stdout, *revoke)
+}
+
+// runAfterRestore pushes every project's event seq past anything a client may
+// hold, so stale clients get resync_required (see events.RestoreSeqJump).
+// Then it lists the active API tokens: one revoked after the backup was taken
+// is active again in the restored database. revoke ends them all.
+func runAfterRestore(ctx context.Context, pool *pgxpool.Pool, out io.Writer, revoke bool) error {
 	n, err := events.BumpSeqAfterRestore(ctx, pool)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("event seq of %d project(s) advanced by %d; clients will reload their boards\n", n, events.RestoreSeqJump)
+	fmt.Fprintf(out, "event seq of %d project(s) advanced by %d; clients will reload their boards\n", n, events.RestoreSeqJump)
+	tokens, err := apitokens.ListActive(ctx, pool)
+	if err != nil {
+		return err
+	}
+	if len(tokens) == 0 {
+		fmt.Fprintln(out, "no active API tokens")
+		return nil
+	}
+	fmt.Fprintf(out, "%d active API token(s); any revoked after the backup was taken are active again:\n", len(tokens))
+	for _, t := range tokens {
+		fmt.Fprintf(out, "%s  %s  %s  %s\n", t.Prefix, t.OwnerEmail, t.Scope, t.CreatedAt.Format(time.RFC3339))
+	}
+	if !revoke {
+		fmt.Fprintln(out, "run `api admin after-restore --revoke-tokens` to revoke them all, or revoke single ones in Admin > Token API")
+		return nil
+	}
+	revoked, err := apitokens.RevokeAll(ctx, pool, "restore")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "%d API token(s) revoked\n", revoked)
 	return nil
 }
 

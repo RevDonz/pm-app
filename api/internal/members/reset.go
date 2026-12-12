@@ -127,7 +127,7 @@ func (h *Handlers) consumeReset(w http.ResponseWriter, r *http.Request) {
 		if n == 0 { // user was deactivated after requesting the reset
 			return errResetInvalid
 		}
-		if err := h.sessions.RevokeAllForUser(ctx, tx, uid); err != nil {
+		if err := h.sessions.RevokeAllForUser(ctx, tx, uid, auth.RevokedPassword); err != nil {
 			return err
 		}
 		if h.disconnector != nil {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/apitokens"
 	"pmapp/internal/archive"
 	"pmapp/internal/attachments"
 	"pmapp/internal/events"
@@ -35,6 +36,10 @@ type PruneFunc func(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time
 //	0x706d_0003 auto-archive, hourly (below; Fase 2)
 //	0x706d_0004 unsnooze-intake, every 10 min (below; Fase 2)
 //	0x706d_0005 attachment-sweep, every 6 h (below; Fase 2)
+//	0x706d_0007 webhook-worker leader (Fase 3c; session lock on a dedicated
+//	            pool connection)
+//	0x706d_0008 webhook-housekeeping, every 10 min (Fase 3c)
+//	0x706d_0009 token-housekeeping, daily (below; Fase 3c)
 //	0x706d_0010 admin set (members.lockAdminSet, api/internal/members/users.go)
 //	0x706d_0011 personal saved views (views.lockPersonalViews,
 //	            api/internal/views/service.go; two-key form: this is the int4
@@ -46,6 +51,9 @@ type PruneFunc func(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time
 //	            two-key form)
 //	0x706d_0014 one member's throttled requester emails
 //	            (workflow.lockRequesterMailActor, same file; two-key form)
+//	0x706d_0015 one user's API token creation, for the 20-active limit
+//	            (apitokens.lockUserTokens, api/internal/apitokens/service.go;
+//	            two-key form)
 //
 // Pick a new key here before adding one elsewhere.
 const (
@@ -54,6 +62,7 @@ const (
 	lockAutoArchive     int64 = 0x706d_0003
 	lockUnsnooze        int64 = 0x706d_0004
 	lockAttachmentSweep int64 = 0x706d_0005
+	lockTokens          int64 = 0x706d_0009
 )
 
 // Deps are what the jobs need.
@@ -73,9 +82,10 @@ type Deps struct {
 
 // DefaultJobs is the production schedule: auto-close every minute, unsnooze
 // intake requests every 10 minutes, reconcile and auto-archive every hour,
-// event and sent-email pruning every 6 hours, and, when d.Store is set, the
-// attachment sweep every 6 hours (last in the list). New jobs are appended
-// (tests address the existing ones by index).
+// event and sent-email pruning every 6 hours, ended API tokens deleted every
+// day, and, when d.Store is set, the attachment sweep every 6 hours (last in
+// the list). New jobs go after the existing ones and before the sweep (tests
+// address the existing ones by index).
 func DefaultJobs(d Deps) []Job {
 	pool, wf, prune := d.Pool, d.Workflow, d.Prune
 	if prune == nil {
@@ -148,6 +158,13 @@ func DefaultJobs(d Deps) []Job {
 				err = fmt.Errorf("auto-archive: %w", err)
 			}
 			return errors.Join(rerr, err)
+		}},
+		{Name: "token-housekeeping", LockID: lockTokens, Interval: 24 * time.Hour, Run: func(ctx context.Context) error {
+			n, err := apitokens.Housekeep(ctx, pool, time.Now())
+			if n > 0 {
+				slog.Info("jobs: ended api tokens deleted", "count", n)
+			}
+			return err
 		}},
 	}
 	if d.Store != nil {

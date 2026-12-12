@@ -28,6 +28,13 @@ type (
 	DeveloperReplyData struct{ Key, Title, RequesterName, ReplyText, Link string }
 	CancelledData      struct{ Key, Title, RequesterName string }
 	NotificationData   struct{ Key, Title, Summary, Text, Link string }
+	// TokenCreatedData tells an owner that an API token was made. Scope is
+	// "read" or "write"; Projects is "Semua proyek" or the comma-joined keys.
+	// It never carries the token.
+	TokenCreatedData struct {
+		Name, Scope, Projects, IP string
+		At                        time.Time
+	}
 )
 
 type view struct {
@@ -108,6 +115,8 @@ Buka dan balas:
 Buka task:
 {{.D.Link}}
 `,
+	"api_token_created": `Token API baru dibuat untuk akun Anda: {{.D.Name}}, {{if eq .D.Scope "write"}}Baca dan tulis{{else}}Baca saja{{end}}, {{.D.Projects}}, dari IP {{.D.IP}} pada {{jakarta .D.At}}. Bila bukan Anda, cabut token di Pengaturan dan reset password.
+`,
 }
 
 // oneLine collapses CR/LF so user text cannot inject headers into a subject.
@@ -142,6 +151,9 @@ func NewRenderer(appName, baseURL string) *Renderer {
 		}),
 		"notification": subjectFn(func(_ string, d NotificationData) string {
 			return fmt.Sprintf("[%s] %s", d.Key, d.Summary)
+		}),
+		"api_token_created": subjectFn(func(app string, _ TokenCreatedData) string {
+			return "Token API baru untuk akun " + app + " Anda"
 		}),
 	}
 	r := &Renderer{appName: appName, baseURL: baseURL, kinds: map[string]kindSpec{}}

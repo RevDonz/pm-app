@@ -30,7 +30,7 @@ func userByEmail(ctx context.Context, q *dbq.Queries, email string) (dbq.GetUser
 }
 
 // AdminResetPassword sets an active user's password and revokes all their
-// sessions and pending reset links. Open WebSockets close at their next
+// sessions, API tokens and pending reset links. Open WebSockets close at their next
 // session re-check (the CLI runs outside the api process).
 func AdminResetPassword(ctx context.Context, pool *pgxpool.Pool, email, password string) error {
 	if !auth.ValidPassword(password) {
@@ -55,12 +55,15 @@ func AdminResetPassword(ctx context.Context, pool *pgxpool.Pool, email, password
 		if err := q.ExpireUnusedResets(ctx, u.ID); err != nil {
 			return err
 		}
-		return auth.NewSessions(pool).RevokeAllForUser(ctx, tx, u.ID)
+		return auth.NewSessions(pool).RevokeAllForUser(ctx, tx, u.ID, auth.RevokedPassword)
 	})
 }
 
 // Reactivate clears a user's deactivation. It reports false when the user
-// was already active. Project memberships were kept while deactivated.
+// was already active (nothing changes then). Project memberships were kept
+// while deactivated. API tokens still active, because the Fase 2 image
+// deactivated the user without knowing about them, are revoked: they must
+// not come back to life with the account (G72).
 func Reactivate(ctx context.Context, pool *pgxpool.Pool, email string) (bool, error) {
 	var changed bool
 	err := db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -70,8 +73,11 @@ func Reactivate(ctx context.Context, pool *pgxpool.Pool, email string) (bool, er
 			return err
 		}
 		n, err := q.ReactivateUser(ctx, u.ID)
-		changed = n > 0
-		return err
+		if err != nil || n == 0 {
+			return err
+		}
+		changed = true
+		return auth.NewSessions(pool).RevokeAllForUser(ctx, tx, u.ID, auth.RevokedDeactivated)
 	})
 	return changed, err
 }

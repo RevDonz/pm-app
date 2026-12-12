@@ -172,7 +172,7 @@ func TestRevokeAllForUser(t *testing.T) {
 	r2, _ := s.Create(ctx, uid)
 	r3, _ := s.Create(ctx, other)
 	require.NoError(t, db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return s.RevokeAllForUser(ctx, tx, uid)
+		return s.RevokeAllForUser(ctx, tx, uid, auth.RevokedPassword)
 	}))
 	for _, r := range []string{r1, r2} {
 		_, _, err := s.Lookup(ctx, r)

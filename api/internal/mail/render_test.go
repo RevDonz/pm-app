@@ -22,6 +22,7 @@ func TestSubjects(t *testing.T) {
 		{"awaiting_confirmation", mail.AwaitingData{Key: "BIL-1", Title: "Judul", Link: "http://x/r", ExpiresAt: time.Now()}, "[BIL-1] Mohon konfirmasi: Judul"},
 		{"developer_reply", mail.DeveloperReplyData{Key: "BIL-1", Title: "Judul", ReplyText: "hai", Link: "http://x/r"}, "[BIL-1] Balasan dari tim developer: Judul"},
 		{"cancelled", mail.CancelledData{Key: "BIL-1", Title: "Judul"}, "[BIL-1] Permintaan dibatalkan: Judul"},
+		{"api_token_created", mail.TokenCreatedData{Name: "Skrip", Scope: "read", Projects: "Semua proyek", IP: "192.0.2.1"}, "Token API baru untuk akun PM App Anda"},
 		{"notification", mail.NotificationData{Key: "BIL-1", Title: "Judul", Summary: "Budi menugaskan Anda", Link: "http://x/n"}, "[BIL-1] Budi menugaskan Anda"},
 	}
 	for _, c := range cases {
