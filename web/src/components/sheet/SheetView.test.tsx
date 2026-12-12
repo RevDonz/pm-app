@@ -1,4 +1,4 @@
-import { act, type ComponentProps } from "react";
+import { act, useSyncExternalStore, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { ListSort, ListSortUpdate } from "@/components/list/ListView";
@@ -10,22 +10,27 @@ import { SheetView, type SheetViewProps } from "./SheetView";
 import { useSheetColumns } from "./useSheetColumns";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+/** The keys whose row rendered: each row renders its link once. */
+const rendered = vi.hoisted(() => [] as string[]);
 // Outside the App Router next/link ignores onNavigate: this one calls it as the app's does.
 vi.mock("next/link", () => ({
-  default: ({ onNavigate, href, className, tabIndex, children, ...data }: ComponentProps<"a"> & { onNavigate?: (e: { preventDefault: () => void }) => void; "data-sheet-cell"?: string }) => (
-    <a
-      href={href}
-      className={className}
-      tabIndex={tabIndex}
-      data-sheet-cell={data["data-sheet-cell"]}
-      onClick={(e) => {
-        e.preventDefault();
-        onNavigate?.({ preventDefault: () => {} });
-      }}
-    >
-      {children}
-    </a>
-  ),
+  default: ({ onNavigate, href, className, tabIndex, children, ...data }: ComponentProps<"a"> & { onNavigate?: (e: { preventDefault: () => void }) => void; "data-sheet-cell"?: string }) => {
+    rendered.push(String(children));
+    return (
+      <a
+        href={href}
+        className={className}
+        tabIndex={tabIndex}
+        data-sheet-cell={data["data-sheet-cell"]}
+        onClick={(e) => {
+          e.preventDefault();
+          onNavigate?.({ preventDefault: () => {} });
+        }}
+      >
+        {children}
+      </a>
+    );
+  },
 }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: () => {}, replace: () => {} }) }));
 
@@ -376,4 +381,40 @@ test("useSheetColumns: each user and project has its own choice; reset goes back
   vi.mocked(Storage.prototype.setItem).mockRestore();
   act(() => a.reset());
   expect(a.columns.length).toBe(7);
+});
+
+/** SheetView on a live store, with the maps as the page hands them over. */
+function liveSheet(list: Item[]) {
+  const sync = new ProjectSync("p1", "u1");
+  sync.setSnapshot({
+    project, statuses, labels: [], members, items: list, seq: 10, protocol: 3,
+    cycles: [{ id: "c1", name: "Sprint 12", version: 1 } as never],
+    modules: [{ id: "m1", name: "Kasir", version: 1 } as never],
+  });
+  function Live() {
+    const st = useSyncExternalStore(sync.subscribe, sync.getState);
+    return <SheetView {...props} sync={sync} items={st.items} cycles={st.cycles} modules={st.modules} />;
+  }
+  render(list);
+  act(() => root.render(<Live />));
+  rendered.length = 0;
+  return sync;
+}
+
+test("an event that is not about a row renders no row; one changed task renders its own row only", () => {
+  const list = many(40);
+  const sync = liveSheet(list);
+  expect(bodyRows().length).toBeGreaterThan(20);
+  act(() =>
+    sync.onEvent({
+      seq: 11, type: "comment.created", entity_id: "cm1", version: 1, actor_user_id: "u2", client_mutation_id: null,
+      payload: { id: "cm1", item_id: "i3", kind: "member", version: 1, body: null, body_text: "halo", created_at: "2026-12-12T00:00:00Z" },
+    } as never),
+  );
+  expect(rendered).toEqual([]);
+  act(() =>
+    sync.onEvent({ seq: 12, type: "item.updated", entity_id: "i3", version: 2, actor_user_id: "u2", client_mutation_id: null, payload: { ...list[2], title: "Baru", version: 2 } } as never),
+  );
+  expect(rendered).toEqual(["BIL-3"]);
+  expect(rowOf(3)!.textContent).toContain("Baru");
 });

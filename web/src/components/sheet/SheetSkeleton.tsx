@@ -5,8 +5,8 @@ import { DEFAULT_SHEET_COLUMNS, SHEET_COLUMN, sheetTemplate, type SheetColumnId 
 import { frozenClass } from "./SheetRow";
 import { SHEET_VARS } from "./SheetView";
 
-/** Tabel while the project loads: the header with the user's columns and 12 grey rows (spec §5.2). */
-export function SheetSkeleton({ columns = DEFAULT_SHEET_COLUMNS }: { columns?: readonly SheetColumnId[] }) {
+/** Tabel while the project loads: the header with the user's columns, the quick add's row and 12 grey rows (spec §5.2). */
+export function SheetSkeleton({ columns = DEFAULT_SHEET_COLUMNS, readOnly = false }: { columns?: readonly SheetColumnId[]; readOnly?: boolean }) {
   const { template, minWidth } = sheetTemplate(columns);
   return (
     <div role="status" aria-label="Memuat tabel" className={cn(SHEET_VARS, "relative overflow-hidden rounded-card border border-border bg-surface")} style={{ "--sheet-columns": template } as CSSProperties}>
@@ -18,6 +18,7 @@ export function SheetSkeleton({ columns = DEFAULT_SHEET_COLUMNS }: { columns?: r
             </div>
           ))}
         </div>
+        {!readOnly && <div className="h-14 border-b border-border md:h-12" />}
         {Array.from({ length: 12 }, (_, i) => (
           <div key={i} data-skeleton-row="" className="grid h-11 bg-surface [grid-template-columns:var(--sheet-columns)] md:h-10">
             {columns.map((id) => (

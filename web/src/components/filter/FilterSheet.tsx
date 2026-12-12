@@ -194,7 +194,7 @@ export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown, n
           count ? "border-accent bg-accent/10 text-accent-text" : "border-border-strong bg-surface text-text",
         )}
       >
-        <SlidersHorizontal aria-hidden className="size-4" />
+        <SlidersHorizontal aria-hidden className={cn("size-4", !!more && "max-[430px]:size-5")} />
         {/* With the ⋯ button beside it a small phone has no room for the word: the search box keeps it. */}
         <span className={cn(!!more && "max-[430px]:sr-only")}>Filter</span>
         {count > 0 && (

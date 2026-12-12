@@ -28,11 +28,11 @@ export interface SheetLookup {
 
 /**
  * Kode is frozen at the left edge, Judul beside it from 768 px up. A frozen cell takes the row's own
- * background (bg-inherit): the other cells slide under it.
+ * background (bg-inherit): the other cells slide under it, and the last frozen edge casts a shadow while they do.
  */
 export function frozenClass(id: SheetColumnId): string {
-  if (id === "key") return "sticky left-0 z-[1] bg-inherit max-md:border-r";
-  if (id === "title") return "bg-inherit md:sticky md:left-[var(--sheet-key)] md:z-[1] md:border-r";
+  if (id === "key") return "sticky left-0 z-[1] bg-inherit max-md:border-r max-md:[[data-scrolled-x]_&]:shadow-[6px_0_8px_-6px_var(--overlay)]";
+  if (id === "title") return "bg-inherit md:sticky md:left-[var(--sheet-key)] md:z-[1] md:border-r md:[[data-scrolled-x]_&]:shadow-[6px_0_8px_-6px_var(--overlay)]";
   return "";
 }
 
@@ -104,7 +104,13 @@ function cellContent(id: Exclude<SheetColumnId, "key">, it: Item, meta: CardMeta
     case "start":
       return it.start_date ? <span title={formatDayMonthYear(it.start_date)}>{formatDayMonth(it.start_date)}</span> : <Empty />;
     case "due":
-      return it.due_date ? <DueChip due={it.due_date} /> : <Empty />;
+      return it.due_date ? (
+        <span title={formatDayMonthYear(it.due_date)}>
+          <DueChip due={it.due_date} />
+        </span>
+      ) : (
+        <Empty />
+      );
     case "estimate":
       return it.estimate_points === null || it.estimate_points === undefined ? <Empty /> : <span className="tabular-nums">{it.estimate_points}</span>;
     case "cycle": {

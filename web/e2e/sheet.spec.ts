@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test as base, type Page } from "@playwright/test";
+import { expect, test as base, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { ADMIN_STATE_FILE, createItem, createMember, createProject, expectNoPageOverflow, live, moveViaApi, ORIGIN, snapshot, statusNamed, type E2EUser, type StorageState, type TestProject } from "./helpers";
 
@@ -350,6 +350,65 @@ test("1440 px: the default columns fit without scrolling sideways; 1024 px: Kode
   expect((await x("title")).x).toBe(before.title.x);
   expect((await x("status")).x).toBe(before.status.x - 200);
   await expectNoPageOverflow(a);
+});
+
+test("focusing a frozen cell or a header never scrolls the table; the edges say when columns are hidden", async ({ a, project }) => {
+  const snap = await snapshot(a.request, project.id);
+  const status = statusNamed(snap, "To Do").id;
+  for (let i = 0; i < 40; i += 10) await Promise.all(Array.from({ length: 10 }, (_, j) => createItem(a.request, project.id, `Baris ${i + j + 1}`, status)));
+  await a.setViewportSize({ width: 1024, height: 700 });
+  await open(a, project);
+  const scroller = a.locator("[data-sheet-scroller]");
+  const at = () => scroller.evaluate((el) => [el.scrollLeft, el.scrollTop]);
+  const fade = a.locator("[data-sheet-more]");
+  const shadow = () => header(a, "Judul").evaluate((el) => getComputedStyle(el).boxShadow !== "none");
+  await expect(fade).toBeVisible();
+  expect(await shadow()).toBe(false);
+
+  // A header click while scrolled down: the same rows stay on screen.
+  await scroller.evaluate((el) => (el.scrollTop = 400));
+  // The mouse itself: Playwright's click() first scrolls its target "into view", which is what must not happen here.
+  const press = async (target: Locator) => {
+    const b = (await target.boundingBox())!;
+    await a.mouse.click(b.x + 20, b.y + b.height / 2);
+  };
+  await press(grid(a).locator('[aria-rowindex="18"] [data-sheet-cell="status"]'));
+  expect(await at()).toEqual([0, 400]);
+  await press(header(a, "Status").getByRole("button"));
+  await expect(header(a, "Status").getByRole("button")).toBeFocused();
+  await expect(header(a, "Status")).toHaveAttribute("aria-sort", "ascending");
+  expect(await at(), "after the header click").toEqual([0, 400]);
+
+  // Judul and Kode are frozen: a click there while scrolled sideways stays sideways, the arrows too.
+  await scroller.evaluate((el) => (el.scrollLeft = 200));
+  await expect.poll(shadow).toBe(true);
+  const row = grid(a).locator('[aria-rowindex="20"]');
+  await press(row.locator('[data-sheet-cell="title"]'));
+  await expect(row.locator('[data-sheet-cell="title"]')).toBeFocused();
+  await a.keyboard.press("ArrowDown");
+  await expect(grid(a).locator('[aria-rowindex="21"] [data-sheet-cell="title"]')).toBeFocused();
+  expect(await at()).toEqual([200, 400]);
+  await a.keyboard.press("ArrowLeft");
+  expect(await at()).toEqual([200, 400]);
+  // Home still shows the start of the row; at the far end there is nothing more to the right.
+  await a.keyboard.press("Home");
+  expect(await at()).toEqual([0, 400]);
+  await a.keyboard.press("End");
+  await expect(fade).toBeHidden();
+});
+
+test("archiving a task from its panel leaves the focus on the neighbouring row", async ({ a, project }) => {
+  const [, two] = await seed(a, project, [{ title: "Satu" }, { title: "Dua" }, { title: "Tiga" }]);
+  await moveViaApi(a.request, two.id, statusNamed(await snapshot(a.request, project.id), "Done").id);
+  await open(a, project, "&sort=key");
+  await cell(a, "Dua", "key").focus();
+  await a.keyboard.press("Enter");
+  await expect(a.locator("[data-panel-heading]")).toBeVisible();
+  await a.getByRole("button", { name: /^Aksi lain untuk/ }).click();
+  await a.getByRole("menuitem", { name: "Arsipkan" }).click();
+  await expect(rows(a)).toHaveCount(2);
+  await expect(a.locator("[data-panel-heading]")).toHaveCount(0);
+  await expect(cell(a, "Tiga", "key")).toBeFocused();
 });
 
 test("768 px: a cell reached with the arrows is never left under the frozen columns; axe", async ({ a, project }) => {

@@ -29,7 +29,6 @@ import {
   matches,
   nextFilterSearch,
   runningCycleId,
-  sameEntries,
   searchString,
   type FilterUpdate,
   type MatchCtx,
@@ -46,6 +45,7 @@ import { toastQueue } from "@/lib/toasts";
 import type { Item } from "@/lib/types";
 import { useCardMeta } from "@/lib/subtasks";
 import { useMediaQuery } from "@/lib/useMediaQuery";
+import { useSameMap } from "@/lib/useSameMap";
 import { useTodayWIB } from "@/lib/useNow";
 import { useSavedViews } from "@/components/views/useSavedViews";
 import { ViewsMenu } from "@/components/views/ViewsMenu";
@@ -159,10 +159,7 @@ function ProjectScreen() {
   );
   const fresh = useMemo(() => filterItems(state.items, spec, matchCtx), [state.items, spec, matchCtx]);
   // A keystroke that leaves the result as it was keeps the previous Map, so the columns and cards do not re-render.
-  const [kept, setKept] = useState(fresh);
-  const keep = fresh === kept || sameEntries(fresh, kept);
-  if (!keep) setKept(fresh);
-  const visible = keep ? kept : fresh;
+  const visible = useSameMap(fresh);
   // Every write composes on the filter last written to the URL, not on the rendered `spec`: useSearchParams
   // answers a write in a transition, and a change built on the rendered spec would drop one made in between.
   const setFilter = useCallback(
@@ -443,7 +440,7 @@ function ProjectScreen() {
         state.status === "error" ? (
           <LoadFailed className="mx-auto w-full max-w-md" title={TASKS_LOAD_FAILED} hint={TASKS_LOAD_FAILED_HINT} onRetry={() => retryProject(project.id)} />
         ) : view === "spreadsheet" ? (
-          <SheetSkeleton columns={sheetColumns.columns} />
+          <SheetSkeleton columns={sheetColumns.columns} readOnly={archived} />
         ) : (
           <BoardSkeleton />
         )

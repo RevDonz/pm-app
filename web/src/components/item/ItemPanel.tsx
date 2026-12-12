@@ -253,7 +253,9 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
           const card = itemId ? document.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(itemId)}"] a`) : null;
           // The card left the board (archived, deleted): its column's heading instead.
           const heading = statusId ? document.querySelector<HTMLElement>(`[data-column-heading="${CSS.escape(statusId)}"]`) : null;
-          const target = opener instanceof HTMLElement && opener.isConnected && opener !== document.body ? opener : (card ?? heading);
+          // In Tabel: the grid's tab stop, which moved on to the neighbouring task.
+          const cell = document.querySelector<HTMLElement>('[role="grid"] [data-sheet-cell][tabindex="0"]');
+          const target = opener instanceof HTMLElement && opener.isConnected && opener !== document.body ? opener : (card ?? heading ?? cell);
           // Nothing left to return to (archived from the List view): the main region.
           if (target) target.focus();
           else focusMain();
