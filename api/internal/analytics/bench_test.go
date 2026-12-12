@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -30,8 +31,12 @@ import (
 )
 
 const (
-	benchCalls  = 50
-	benchBudget = 800 * time.Millisecond // spec §5.5: overview p95 on 10 projects / 10 000 items
+	benchCalls    = 50
+	benchBudget   = 800 * time.Millisecond // spec §5.5: overview p95 on 10 projects / 10 000 items
+	projectBudget = 300 * time.Millisecond // spec §5.5: per-project warm p95 on 10 000 items / 60 000 history rows
+	// The gate of the one case over 12 months without a filter (controller
+	// ruling, 3a T7): projectBudget stays its logged target.
+	projectYearGate = 400 * time.Millisecond
 	// The 0026 candidate (spec §5.0.2, 3a R3).
 	candidateIndex = "work_items_project_created_idx"
 	candidateDDL   = `CREATE INDEX work_items_project_created_idx ON work_items (project_id, created_at) WHERE deleted_at IS NULL`
@@ -103,7 +108,12 @@ func measure(t *testing.T, url string, pool *pgxpool.Pool, c *http.Cookie, path 
 
 func explainAnalyze(t *testing.T, pool *pgxpool.Pool, args ...any) string {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), "EXPLAIN (ANALYZE, BUFFERS) "+dbq.AnalyticsOverviewSQL,
+	return explainSQL(t, pool, dbq.AnalyticsOverviewSQL, args...)
+}
+
+func explainSQL(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), "EXPLAIN (ANALYZE, BUFFERS) "+sql,
 		append([]any{pgx.QueryExecModeDescribeExec}, args...)...)
 	require.NoError(t, err)
 	defer rows.Close()
@@ -123,7 +133,12 @@ func explainAnalyze(t *testing.T, pool *pgxpool.Pool, args ...any) string {
 // times GET /api/analytics/overview over the last 12 months for a user who
 // sees all 11 projects (the bulk seed sets no due dates, so overdue is 0 and
 // its predicate is not exercised here): p95 of 50 calls, warm and cold (R24), must stay
-// within 800 ms. Logs EXPLAIN (ANALYZE, BUFFERS) of the overview statement.
+// within 800 ms. GET /api/projects/{id}/analytics of the Heavy project (with
+// labels and assignees) over the same 12 months and over the default 90
+// days, with and without a filter, must stay within 300 ms warm, except 12
+// months without a filter: 400 ms, with the 300 ms target logged as met or
+// missed (cold is reported). Logs EXPLAIN (ANALYZE, BUFFERS) of the overview
+// and of the per-project history statement.
 // Skipped unless PM_ANALYTICS_BENCH=1 (make bench-analytics).
 //
 // PM_ANALYTICS_BENCH_CANDIDATE=1 also toggles the 0026 candidate index
@@ -134,10 +149,10 @@ func TestAnalyticsLatencyP95(t *testing.T) {
 		t.Skip("set PM_ANALYTICS_BENCH=1 to run the analytics latency benchmark")
 	}
 	ctx := context.Background()
-	url := testutil.NewEmptyDBURL(t)
-	require.NoError(t, search.CheckSeedTargetFase3(url), "a throwaway test_* database on the dev host")
-	require.NoError(t, db.Migrate(url))
-	pool, err := db.Open(ctx, url)
+	dbURL := testutil.NewEmptyDBURL(t)
+	require.NoError(t, search.CheckSeedTargetFase3(dbURL), "a throwaway test_* database on the dev host")
+	require.NoError(t, db.Migrate(dbURL))
+	pool, err := db.Open(ctx, dbURL)
 	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 
@@ -154,7 +169,8 @@ func TestAnalyticsLatencyP95(t *testing.T) {
 	logf := func(format string, args ...any) { fmt.Fprintf(&out, format+"\n", args...) }
 	logf("seed: %s, %d items, %d history rows", time.Since(start).Round(time.Millisecond), res.Items, res.History)
 	// What autovacuum does on a live database once the bulk load settles.
-	for _, tbl := range []string{"work_items", "item_status_history", "projects", "project_members", "statuses"} {
+	for _, tbl := range []string{"work_items", "item_status_history", "projects", "project_members", "statuses",
+		"work_item_labels", "work_item_assignees", "labels", "users", "item_scope_history", "cycles"} {
 		_, err = pool.Exec(ctx, "VACUUM (ANALYZE) "+tbl)
 		require.NoError(t, err)
 	}
@@ -188,7 +204,7 @@ func TestAnalyticsLatencyP95(t *testing.T) {
 		return n == 1
 	}
 	report := func(label string) benchStats {
-		warm, cold := measure(t, url, pool, cookie, path)
+		warm, cold := measure(t, dbURL, pool, cookie, path)
 		plan := explainAnalyze(t, pool, args...)
 		logf("\n== %s (%s present: %v)\nwarm n=%d %s\ncold n=%d %s\nSeq Scan on work_items: %v\n-- EXPLAIN (ANALYZE, BUFFERS)\n%s",
 			label, candidateIndex, hasIndex(), benchCalls, warm, benchCalls, cold, strings.Contains(plan, "Seq Scan on work_items"), plan)
@@ -197,6 +213,58 @@ func TestAnalyticsLatencyP95(t *testing.T) {
 		return warm
 	}
 	base := report("schema as migrated")
+
+	// Per project (3a T7): the Heavy project over 12 months and over the
+	// default 90 days (R9: no from/to), without and with a filter, warm and
+	// cold (R24: a fresh pool and an empty velocity cache).
+	const typePriority = `{"v":1,"filters":{"type":["bug","feature"],"priority":["medium","high","urgent"]}}`
+	year := url.Values{"from": {wib.Format(from)}, "to": {wib.Format(today)}}
+	yearFiltered := url.Values{"from": {wib.Format(from)}, "to": {wib.Format(today)}, "filter": {typePriority}}
+	for _, c := range []struct {
+		label string
+		q     url.Values
+		gate  time.Duration
+	}{
+		{"project, 12 months, no filter", year, projectYearGate},
+		{"project, 12 months, filter type+priority", yearFiltered, projectBudget},
+		{"project, 90 days (default), no filter", url.Values{}, projectBudget},
+		{"project, 90 days (default), filter type+priority", url.Values{"filter": {typePriority}}, projectBudget},
+	} {
+		p := "/api/projects/" + res.Heavy.String() + "/analytics?" + c.q.Encode()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, p, nil)
+		req.AddCookie(cookie)
+		benchRouter(pool).ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var rep analytics.Report
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rep))
+		assert.Positive(t, rep.Totals.Done, c.label)
+		assert.Positive(t, rep.Totals.Created, c.label)
+		assert.Len(t, rep.Velocity.Cycles, 6, c.label)
+		assert.Len(t, rep.ByAssignee, 9, "%s: 8 members and Tanpa penerima", c.label)
+		assert.NotEmpty(t, rep.ByLabel, c.label)
+		warm, cold := measure(t, dbURL, pool, cookie, p)
+		target := "met"
+		if warm.p95 > projectBudget {
+			target = "MISSED"
+		}
+		logf("\n== %s (%s)\ntotals %+v, velocity %s %d cycles\nwarm n=%d %s\ncold n=%d %s\nwarm p95: target %s %s, gate %s", c.label, res.HeavyKey,
+			rep.Totals, rep.Velocity.Metric, len(rep.Velocity.Cycles), benchCalls, warm, benchCalls, cold, projectBudget, target, c.gate)
+		// The budget (spec §5.5) is the warm p95; the spec asks for the cold
+		// one to be reported too. Cold here is a brand-new connection
+		// (every statement planned for the first time, empty catalog caches)
+		// with an empty velocity cache: the first request after a deploy.
+		assert.LessOrEqual(t, warm.p95, c.gate, "%s: warm p95", c.label)
+	}
+	toTs := pgtype.Timestamptz{Time: today.AddDate(0, 0, 1), Valid: true}
+	for _, r := range []struct {
+		label string
+		from  time.Time
+	}{{"12 months", from}, {"90 days", today.AddDate(0, 0, -89)}} {
+		fromTs := pgtype.Timestamptz{Time: r.from, Valid: true}
+		logf("\n-- EXPLAIN (ANALYZE, BUFFERS) ListAnalyticsHistory, %s\n%s", r.label,
+			explainSQL(t, pool, dbq.ListAnalyticsHistorySQL, res.Heavy, fromTs, toTs))
+	}
 	if os.Getenv("PM_ANALYTICS_BENCH_CANDIDATE") == "1" {
 		ddl, label := candidateDDL, "with the candidate index"
 		if hasIndex() {

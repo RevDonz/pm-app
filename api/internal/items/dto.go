@@ -218,6 +218,82 @@ func LoadProject(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([]DT
 	return assemble(ctx, q, key, lean)
 }
 
+// LoadProjectForAnalytics returns the analytics item set of the project
+// (spec §5.5, G15): not deleted and not in intake, archived items included,
+// in no particular order. The DTOs are partial, for filter.Match and
+// analytics.Compute only: never send one to a client. Filled are ID,
+// ProjectID, Number, Key, Type, Title, StatusID, Priority, DueDate, StartDate,
+// CreatedAt, ArchivedAt, EstimatePoints, CycleID, AssigneeIDs, LabelIDs,
+// ModuleIDs (ids in no particular order) and Requester with its Email only
+// (nil without one); the rest is zero, IntakeState included
+// (analytics' lean_test.go pins both halves). The caller checked the project
+// is visible to the user.
+func LoadProjectForAnalytics(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([]DTO, error) {
+	rows, err := q.ListAnalyticsItems(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("items: list analytics items: %w", err)
+	}
+	if len(rows) == 0 {
+		return []DTO{}, nil
+	}
+	key, err := q.GetProjectKey(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("items: load project key: %w", err)
+	}
+	out := make([]DTO, len(rows))
+	byID := make(map[uuid.UUID]*DTO, len(rows))
+	for i, r := range rows {
+		d := DTO{ID: r.ID, ProjectID: projectID, Number: r.Number, Key: fmt.Sprintf("%s-%d", key, r.Number),
+			Type: r.Type, Title: r.Title, StatusID: r.StatusID, Priority: r.Priority,
+			AssigneeIDs: []uuid.UUID{}, LabelIDs: []uuid.UUID{}, CreatedAt: r.CreatedAt.Time,
+			EstimatePoints: r.EstimatePoints, CycleID: r.CycleID}
+		if r.DueDate.Valid {
+			s := r.DueDate.Time.Format(time.DateOnly)
+			d.DueDate = &s
+		}
+		if r.StartDate.Valid {
+			s := r.StartDate.Time.Format(time.DateOnly)
+			d.StartDate = &s
+		}
+		if r.ArchivedAt.Valid {
+			d.ArchivedAt = &r.ArchivedAt.Time
+		}
+		if email := strOr(r.RequesterEmail); email != "" {
+			d.Requester = &Requester{Email: email}
+		}
+		out[i] = d
+		byID[r.ID] = &out[i]
+	}
+	as, err := q.ListAnalyticsAssignees(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("items: load assignees: %w", err)
+	}
+	for _, a := range as {
+		if d := byID[a.ItemID]; d != nil {
+			d.AssigneeIDs = append(d.AssigneeIDs, a.UserID)
+		}
+	}
+	ls, err := q.ListAnalyticsLabels(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("items: load labels: %w", err)
+	}
+	for _, l := range ls {
+		if d := byID[l.ItemID]; d != nil {
+			d.LabelIDs = append(d.LabelIDs, l.LabelID)
+		}
+	}
+	ms, err := q.ListAnalyticsModules(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("items: load modules: %w", err)
+	}
+	for _, m := range ms {
+		if d := byID[m.ItemID]; d != nil {
+			d.ModuleIDs = append(d.ModuleIDs, m.ModuleID)
+		}
+	}
+	return out, nil
+}
+
 // LoadProjectAny is LoadProject typed for projects.ItemLoader (the snapshot's
 // Items).
 func LoadProjectAny(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([]any, error) {
