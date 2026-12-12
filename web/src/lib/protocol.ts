@@ -7,7 +7,7 @@
 import { useSyncExternalStore } from "react";
 
 /** Must match events.ProtocolVersion in the api. */
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 let outdated = false;
 const listeners = new Set<() => void>();

@@ -10,7 +10,8 @@
 //   - per open project, drive its ProjectSync: subscribe with since:null, fetch
 //     the snapshot only after "subscribed" (so snapshot.seq >= subscribed.seq),
 //     resume with since=lastSeq after a reconnect, reload on resync_required /
-//     error internal / a client-detected gap, stop on error forbidden;
+//     error internal / a client-detected gap / an api that came back with
+//     another protocol, stop on error forbidden;
 //   - presence (debounced), notifications, projects_changed, session_revoked;
 //   - personal saved views (never in the project event log): the user frame
 //     views_changed invalidates ["views", project_id] (personal views are
@@ -837,7 +838,7 @@ function handleFrame(data: unknown) {
       setServerProtocol(f.protocol); // absent on an api older than protocol 2
       const e = entries.get(f.project_id);
       if (!e?.subscribed) return;
-      e.sync.onSubscribed(f.seq);
+      e.sync.onSubscribed(f.seq, f.protocol);
       if (!e.sync.ready) loadSnapshot(e, f.project_id);
       afterSync(e, f.project_id);
       return;

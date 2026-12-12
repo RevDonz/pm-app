@@ -1,8 +1,10 @@
 import { describe, expect, test, vi } from "vitest";
-import type { Activity, Comment, Item, Relation, Snapshot } from "@/lib/types";
-import { ProjectSync, REASON_ARCHIVED, REASON_DELETED, addComment, deletedReason, patchItem, removeComment, removeItem, type SyncEvent } from "./ProjectSync";
+import type { Activity, Comment, Item, PageMeta, Relation, Snapshot } from "@/lib/types";
+import { ProjectSync, REASON_ARCHIVED, REASON_DELETED, addComment, deletedReason, patchItem, patchPage, removeComment, removeItem, removePage, type SyncEvent } from "./ProjectSync";
 import { ProjectSync as ProjectSyncV2 } from "./legacy/ProjectSyncV2";
+import { ProjectSync as ProjectSyncV3 } from "./legacy/ProjectSyncV3";
 import { fase2Events, fase2Ids, fase2Snapshot, offBoardAfter } from "./fixtures/fase2Events";
+import { fase3Events, fase3Snapshot, fxPage } from "./fixtures/fase3Events";
 
 const P = "p1";
 const ME = "u-me";
@@ -929,5 +931,224 @@ describe("protocol 3", () => {
     expect(items.has(fase2Ids.deleted)).toBe(false);
     expect(s.needsReload).toBe(false);
     expect(s.lastSeq).toBe(fase2Events.at(-1)!.seq);
+  });
+});
+
+describe("protocol 4: pages", () => {
+  const page = (id: string, over: Partial<PageMeta> = {}) => fxPage(id, { project_id: P, ...over });
+  const snap4 = (seq: number, pages: PageMeta[]): Snapshot => ({ ...snapshot(seq, [item("i1")]), protocol: 4, pages });
+  function ready4(pages: PageMeta[] = [page("pg1")], seq = 10) {
+    const s = new ProjectSync(P, ME);
+    s.setSnapshot(snap4(seq, pages));
+    return s;
+  }
+  const pageEv = (seq: number, type: "page.created" | "page.updated" | "page.restored", pg: PageMeta, fields?: string[], over: Partial<SyncEvent> = {}) =>
+    ev(seq, type, fields ? { ...pg, fields } : pg, { entity_id: pg.id, version: pg.version, ...over });
+  const pageGone = (seq: number, id: string, version: number, over: Partial<SyncEvent> = {}) =>
+    ev(seq, "page.deleted", { id }, { entity_id: id, version, ...over });
+
+  test("snapshot pages fill state.pages; protocol 3 snapshot → fase3 false, pages empty", () => {
+    const s = ready4([page("pg1"), page("pg2", { parent_id: "pg1" })]);
+    expect([...s.getState().pages.keys()]).toEqual(["pg1", "pg2"]);
+    expect(s.getState().pages.get("pg2")).toEqual(page("pg2", { parent_id: "pg1" }));
+    expect(s.getState().fase3).toBe(true);
+    expect(s.getState().fase2).toBe(true);
+    expect(new ProjectSync(P, ME).getState()).toMatchObject({ fase3: false, pages: new Map() });
+    const old = new ProjectSync(P, ME);
+    old.setSnapshot({ ...snapshot(10, [item("i1")]), protocol: 3 });
+    expect(old.getState().fase3).toBe(false);
+    expect(old.getState().pages.size).toBe(0);
+    expect(old.getState().items.has("i1")).toBe(true);
+  });
+
+  test("page.created and page.updated store the metadata only: no fields key", () => {
+    const s = ready4([]);
+    s.onEvent(pageEv(11, "page.created", page("pg1", { title: "" })));
+    s.onEvent(pageEv(12, "page.updated", page("pg1", { title: "Notulen", version: 2 }), ["title"]));
+    expect(s.getState().pages.get("pg1")).toEqual(page("pg1", { title: "Notulen", version: 2 }));
+  });
+
+  test("page.updated with a lower or equal version is ignored", () => {
+    const s = ready4([page("pg1", { title: "v3", version: 3 })]);
+    s.onEvent(pageEv(11, "page.updated", page("pg1", { title: "v2", version: 2 }), ["title"]));
+    s.onEvent(pageEv(12, "page.updated", page("pg1", { title: "v3 lain", version: 3 }), ["title"]));
+    expect(s.getState().pages.get("pg1")?.title).toBe("v3");
+    expect(s.lastSeq).toBe(12);
+    // Saves without an event raise the version: the next event may skip some.
+    s.onEvent(pageEv(13, "page.updated", page("pg1", { title: "v9", version: 9 }), ["title"]));
+    expect(s.getState().pages.get("pg1")?.title).toBe("v9");
+  });
+
+  test("page.deleted then a stale page.updated does not resurrect the page; page.restored with a higher version brings it back", () => {
+    const s = ready4([page("pg1", { version: 2 })]);
+    s.onEvent(pageGone(11, "pg1", 4));
+    expect(s.getState().pages.has("pg1")).toBe(false);
+    s.onEvent(pageEv(12, "page.updated", page("pg1", { version: 3 }), ["title"]));
+    s.onEvent(pageEv(13, "page.updated", page("pg1", { version: 4 }), ["title"]));
+    s.confirm("late", { page: page("pg1", { version: 4 }) }); // a slow PATCH response
+    expect(s.getState().pages.has("pg1")).toBe(false);
+    s.onEvent(pageEv(14, "page.restored", page("pg1", { version: 5 })));
+    expect(s.getState().pages.get("pg1")?.version).toBe(5);
+    // A delete older than the page held is stale.
+    s.onEvent(pageGone(15, "pg1", 5));
+    expect(s.getState().pages.has("pg1")).toBe(true);
+  });
+
+  test("page events during the snapshot fetch are buffered, and only those after its seq apply", () => {
+    const s = new ProjectSync(P, ME);
+    s.onSubscribed(5);
+    s.onEvent(pageEv(6, "page.updated", page("pg1", { title: "dari 6", version: 2 }), ["title"]));
+    s.onEvent(pageGone(7, "pg2", 2));
+    s.onEvent(pageEv(8, "page.created", page("pg3")));
+    s.onEvent(pageGone(9, "pg1", 4));
+    expect(s.getState().pages.size).toBe(0);
+    s.setSnapshot(snap4(7, [page("pg1", { title: "dari snapshot", version: 3 })])); // holds 6 and 7
+    expect([...s.getState().pages.keys()]).toEqual(["pg3"]);
+    expect(s.lastSeq).toBe(9);
+    expect(s.needsReload).toBe(false);
+  });
+
+  test("a page event behind a gap is not applied; the reload brings it, and duplicates after it change nothing", () => {
+    const s = ready4();
+    s.onEvent(pageEv(13, "page.created", page("pg9")));
+    expect(s.needsReload).toBe(true);
+    expect(s.getState().pages.has("pg9")).toBe(false);
+    s.beginResync();
+    expect(s.getState().pages.has("pg1")).toBe(true); // the last good list stays visible
+    s.setSnapshot(snap4(13, [page("pg1"), page("pg9")]));
+    const pages = s.getState().pages;
+    s.onEvent(pageEv(13, "page.created", page("pg9", { title: "ulang" })));
+    s.onEvent(pageGone(12, "pg1", 2));
+    expect(s.getState().pages).toBe(pages);
+    expect(s.needsReload).toBe(false);
+  });
+
+  test("a reload tombstones the pages it no longer has and clears the tombstones of those it has", () => {
+    const s = ready4([page("pg1", { version: 3 }), page("pg2", { version: 2 })]);
+    s.onEvent(pageGone(11, "pg2", 8));
+    s.beginResync();
+    s.setSnapshot(snap4(30, [page("pg2", { version: 4 })])); // pg1 deleted meanwhile; pg2 back below its tombstone (DB restored)
+    s.confirm("late", { page: page("pg1", { version: 3 }) });
+    expect([...s.getState().pages.keys()]).toEqual(["pg2"]);
+    s.onEvent(pageEv(31, "page.updated", page("pg2", { title: "v5", version: 5 }), ["title"]));
+    expect(s.getState().pages.get("pg2")?.title).toBe("v5");
+    s.onEvent(pageEv(32, "page.restored", page("pg1", { version: 5 })));
+    expect(s.getState().pages.has("pg1")).toBe(true);
+  });
+
+  test("state.pages keeps its identity until a page changes: other events, stale ones, other patches and reloads reuse the Map", () => {
+    const s = ready4([page("pg1"), page("pg2")]);
+    const before = s.getState().pages;
+    s.onEvent(itemEv(11, "item.updated", item("i1", { version: 2 })));
+    s.onEvent(pageEv(12, "page.updated", page("pg1"), ["title"])); // stale
+    s.applyOptimistic("m1", patchItem("i1", { title: "x" }));
+    s.beginResync();
+    s.setSnapshot(snap4(20, [page("pg1"), page("pg2")])); // equal content, new objects
+    expect(s.getState().pages).toBe(before);
+
+    s.onEvent(pageEv(21, "page.updated", page("pg2", { title: "baru", version: 2 }), ["title"]));
+    const after = s.getState().pages;
+    expect(after).not.toBe(before);
+    expect(after.get("pg1")).toBe(before.get("pg1")); // untouched entries keep theirs
+    expect(before.get("pg2")?.title).toBe("Halaman pg2"); // a published Map never changes
+    s.onEvent(pageGone(22, "pg1", 2));
+    expect([...after.keys()]).toEqual(["pg1", "pg2"]);
+    expect([...s.getState().pages.keys()]).toEqual(["pg2"]);
+  });
+
+  test("patchPage is confirmed by the response or the echo, rolled back on failure, and keeps one Map while pending", () => {
+    const s = ready4([page("pg1")]);
+    s.applyOptimistic("m1", patchPage("pg1", { title: "Judul saya" }));
+    const pending = s.getState().pages;
+    expect(pending.get("pg1")?.title).toBe("Judul saya");
+    s.onEvent(itemEv(11, "item.updated", item("i1", { version: 2 })));
+    expect(s.getState().pages).toBe(pending);
+    s.confirm("m1", { page: page("pg1", { title: "Judul saya", version: 2 }) });
+    expect(s.pendingCount).toBe(0);
+    s.onEvent(pageEv(12, "page.updated", page("pg1", { title: "Judul saya", version: 2 }), ["title"], { client_mutation_id: "m1", actor_user_id: ME }));
+    expect(s.getState().pages.get("pg1")).toEqual(page("pg1", { title: "Judul saya", version: 2 }));
+
+    s.applyOptimistic("m2", patchPage("pg1", { title: "gagal" }));
+    s.rollback("m2");
+    expect(s.getState().pages.get("pg1")?.title).toBe("Judul saya");
+    s.applyOptimistic("m3", patchPage("tidak-ada", { title: "x" }));
+    expect(s.getState().pages.has("tidak-ada")).toBe(false);
+  });
+
+  test("removePage hides a page with its sub-pages until the echoes land", () => {
+    const s = ready4([page("pg1"), page("pg2", { parent_id: "pg1" }), page("pg3")]);
+    s.applyOptimistic("m1", removePage("pg1"));
+    expect([...s.getState().pages.keys()]).toEqual(["pg3"]);
+    s.rollback("m1");
+    expect(s.getState().pages.size).toBe(3);
+    s.applyOptimistic("m2", removePage("pg1"));
+    s.confirm("m2");
+    s.onEvent(pageGone(11, "pg1", 2, { client_mutation_id: "m2", actor_user_id: ME }));
+    s.onEvent(pageGone(12, "pg2", 2, { client_mutation_id: "m2", actor_user_id: ME }));
+    expect([...s.getState().pages.keys()]).toEqual(["pg3"]);
+  });
+
+  test("a resume on a server with another protocol reloads: page support appears or goes without a manual refresh", () => {
+    const s = ready4();
+    s.onSubscribed(10, 4);
+    s.onSubscribed(10); // an api that sends no protocol
+    expect(s.needsReload).toBe(false);
+    s.onSubscribed(10, 3); // rolled back to Fase 2
+    expect(s.needsReload).toBe(true);
+    s.beginResync();
+    s.onSubscribed(10, 3);
+    s.setSnapshot({ ...snapshot(10, [item("i1")]), protocol: 3 });
+    expect(s.getState()).toMatchObject({ fase3: false, pages: new Map(), status: "ready" });
+    expect(s.needsReload).toBe(false);
+    s.onSubscribed(10, 4); // deployed again
+    expect(s.needsReload).toBe(true);
+    s.beginResync();
+    s.onSubscribed(10, 4);
+    s.setSnapshot(snap4(10, [page("pg1")]));
+    expect(s.getState().fase3).toBe(true);
+    expect(s.getState().pages.has("pg1")).toBe(true);
+    expect(s.needsReload).toBe(false);
+  });
+
+  test("remote listeners hear page events from others, once each, and not stale ones or their own", () => {
+    const s = ready4();
+    const seen: number[] = [];
+    s.onRemoteChange((e) => seen.push(e.seq));
+    s.onEvent(pageEv(11, "page.created", page("pg2")));
+    s.onEvent(pageEv(11, "page.created", page("pg2")));
+    s.onEvent(pageEv(12, "page.updated", page("pg2"), ["title"]));
+    s.onEvent(pageEv(13, "page.updated", page("pg2", { version: 2 }), ["title"], { actor_user_id: ME }));
+    s.onEvent(pageGone(14, "pg2", 3));
+    expect(seen).toEqual([11, 14]);
+  });
+
+  test("the Fase 3 fixture converges", () => {
+    const s = new ProjectSync(fase3Snapshot.project.id, ME);
+    s.setSnapshot(fase3Snapshot);
+    for (const e of fase3Events) s.onEvent(e);
+    const st = s.getState();
+    expect(s.needsReload).toBe(false);
+    expect(s.lastSeq).toBe(fase3Events.at(-1)!.seq);
+    expect([...st.pages.keys()].sort()).toEqual(["pg1", "pg2", "pg4"]);
+    expect(st.pages.get("pg1")).toMatchObject({ version: 9, content_rev: 6, has_content: true });
+    expect(st.pages.get("pg2")?.parent_id).toBe("pg1");
+    expect(st.pages.get("pg4")).toMatchObject({ title: "Notulen", version: 2 });
+    expect([...st.items.keys()].sort()).toEqual(["a", "e"]);
+  });
+
+  test("legacy ProjectSyncV3 replaying fase3Events: no throw, page.* ignored, lastSeq equals the last seq", () => {
+    const s = new ProjectSyncV3(fase3Snapshot.project.id, ME);
+    const remote: string[] = [];
+    s.onRemoteChange((e) => remote.push(e.type));
+    s.setSnapshot(fase3Snapshot);
+    for (const e of fase3Events) expect(() => s.onEvent(e)).not.toThrow();
+    const st = s.getState();
+    expect(st).not.toHaveProperty("pages");
+    expect(st.fase2).toBe(true);
+    expect(remote.filter((t) => t.startsWith("page."))).toEqual([]);
+    expect([...st.items.keys()].sort()).toEqual(["a", "e"]);
+    expect(st.items.get("a")).toMatchObject({ version: 3, title: "Task 1 akhir" });
+    expect(s.needsReload).toBe(false);
+    expect(s.lastSeq).toBe(fase3Events.at(-1)!.seq);
   });
 });
