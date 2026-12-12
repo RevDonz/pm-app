@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { CAPPED_COLUMN_PAGE, OPEN_COLUMN_PAGE } from "../src/lib/board";
+import { formatNumber } from "../src/lib/number";
 import { ADMIN_STATE_FILE, createProject, ORIGIN, snapshot, statusNamed, type TestProject } from "./helpers";
 
 // Board scale (Fase 1.1 Reality Checker N1; controller ruling for T34): on a
@@ -182,8 +183,8 @@ test(`720 open cards: ticking "Saya" and "Hapus filter" stay under the budget ($
     });
     const start = Date.now();
     await page.goto(`/p/${project.key}`);
-    const all = `Menampilkan ${total} dari ${total} task`;
-    const narrowed = `Menampilkan ${mine} dari ${total} task`;
+    const all = `Menampilkan ${formatNumber(total)} dari ${formatNumber(total)} task`;
+    const narrowed = `Menampilkan ${formatNumber(mine)} dari ${formatNumber(total)} task`;
     await expect(page.getByTestId("filter-count")).toHaveText(all, { timeout: 60_000 });
     await expect(page.getByRole("region", { name: /To Do/ }).getByRole("link").first()).toBeVisible();
     const loadMs = Date.now() - start;
@@ -230,7 +231,7 @@ test("768–1023 px: the open columns' auto-reveal mounts nothing by itself (no 
   const page = await ctx.newPage();
   try {
     await page.goto(`/p/${project.key}?view=board`);
-    await expect(page.getByTestId("filter-count")).toHaveText(`Menampilkan ${total} dari ${total} task`, { timeout: 60_000 });
+    await expect(page.getByTestId("filter-count")).toHaveText(`Menampilkan ${formatNumber(total)} dari ${formatNumber(total)} task`, { timeout: 60_000 });
     await expect(page.getByRole("region", { name: /To Do/ }).getByRole("link").first()).toBeVisible();
     await page.waitForTimeout(1_500); // any IntersectionObserver round has run
     expect(await page.locator("[data-item-id]").count()).toBeLessThanOrEqual(MAX_MOUNTED);

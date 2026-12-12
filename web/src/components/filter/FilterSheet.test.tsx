@@ -78,9 +78,9 @@ test("FilterSheet: a tick applies at once, stays ticked until the URL answers, a
   act(() => footerButton("Hapus filter")!.click());
   expect(url.spec).toEqual(EMPTY_FILTER);
   expect(document.activeElement?.textContent).toMatch(/^Lihat \d+ task$/); // not lost on the now disabled button
-  render(EMPTY_FILTER, onChange, 40);
+  render(EMPTY_FILTER, onChange, 1040);
   expect(box("Saya").checked).toBe(false);
-  act(() => footerButton("Lihat 40 task")!.click());
+  act(() => footerButton("Lihat 1.040 task")!.click());
   expect(document.querySelector("[role='dialog']")).toBeNull();
 });
 

@@ -24,6 +24,7 @@ import {
   type FilterUpdate,
   type ListField,
 } from "@/lib/filter";
+import { formatNumber } from "@/lib/number";
 import type { Cycle, Label, Member, Module, Status } from "@/lib/types";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import { Avatar } from "@/components/ui/Avatar";
@@ -333,6 +334,8 @@ export interface FilterBarProps extends FilterSources {
   total: number | null;
   /** What the rows are, in the count and the labels: "task" (default) or "permintaan" (Intake). */
   noun?: string;
+  /** Says more than `noun` about what is counted ("task di papan"); then the count names it below 1280 px too. */
+  countNoun?: string;
   /** The api speaks protocol 3: the Fase 2 fields (Siklus, Status, Modul, dates, Pemohon) show. */
   fase2?: boolean;
   /** The toolbar's last control, after the count (the layout switcher, spec §5.1). */
@@ -360,7 +363,7 @@ export interface FilterBarProps extends FilterSources {
  * The chips wrap in the same row as the controls, before the count and the
  * view switch, so the toolbar takes at most two lines.
  */
-export function FilterBar({ spec, onChange, members, labels, meId, shown, total, noun = "task", fase2 = false, statuses, cycles, modules, today, trailing, leading, layoutControls }: FilterBarProps) {
+export function FilterBar({ spec, onChange, members, labels, meId, shown, total, noun = "task", countNoun, fase2 = false, statuses, cycles, modules, today, trailing, leading, layoutControls }: FilterBarProps) {
   const f = spec.filters;
   const wide = useMediaQuery("(min-width: 1280px)");
 
@@ -370,7 +373,8 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
   const toggle = (field: ListField, value: string, on: boolean) => change((latest) => toggleField(latest, field, value, on));
 
   const active = isFilterActive(spec);
-  const countText = total === null ? `Menampilkan ${shown} ${noun}` : `Menampilkan ${shown} dari ${total} ${noun}`;
+  const counted = total === null ? formatNumber(shown) : `${formatNumber(shown)} dari ${formatNumber(total)}`;
+  const countText = `Menampilkan ${counted} ${countNoun ?? noun}`;
 
   // Read the count out once the filter has settled, not on every keystroke or on load.
   const [said, setSaid] = useState("");
@@ -413,8 +417,8 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
     ) : (
       <>
         <span className="sr-only">Menampilkan </span>
-        {`${shown} dari ${total}`}
-        <span className="sr-only"> {noun}</span>
+        {counted}
+        {countNoun ? ` ${countNoun}` : <span className="sr-only"> {noun}</span>}
       </>
     );
   const countNode = (
