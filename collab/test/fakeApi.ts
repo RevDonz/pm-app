@@ -188,15 +188,51 @@ export class FakeGo implements ApiClient {
 
   /** Every check call, as received. */
   readonly checks: CheckPair[][] = [];
-  /** Overrides the mode per pair (default: write when the page has a grant, else none). */
+  /** Overrides the mode per pair (default: write for a live page with a grant, else none). */
   checkMode: ((p: CheckPair) => CheckResult["mode"]) | null = null;
+  /** Only checks fail; loads and stores work. */
+  checkDown = false;
+  /** How long every check takes. */
+  checkDelayMs = 0;
+  checksInFlight = 0;
+  maxChecksInFlight = 0;
+  private checkGate: Promise<void> | null = null;
+
+  /**
+   * Holds every check arriving until release(). Like a held load, the answer is
+   * the state at arrival (what Go read), only delivered on release.
+   */
+  holdChecks(): () => void {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    this.checkGate = gate;
+    return () => {
+      if (this.checkGate === gate) this.checkGate = null;
+      release();
+    };
+  }
 
   async check(pairs: CheckPair[]): Promise<CheckResult[]> {
     this.checks.push(pairs.map((p) => ({ ...p })));
-    return pairs.map((p) => ({
-      ...p,
-      mode: this.checkMode ? this.checkMode(p) : this.pages.get(p.pageId)?.grant ? "write" : "none",
-    }));
+    this.checksInFlight += 1;
+    this.maxChecksInFlight = Math.max(this.maxChecksInFlight, this.checksInFlight);
+    try {
+      const gate = this.checkGate;
+      const down = this.down || this.checkDown;
+      const answer = pairs.map((p) => ({ ...p, mode: this.decideCheck(p) }));
+      if (gate) await gate;
+      if (this.checkDelayMs > 0) await new Promise((r) => setTimeout(r, this.checkDelayMs));
+      if (down) throw new Error("check failed: 503");
+      return answer;
+    } finally {
+      this.checksInFlight -= 1;
+    }
+  }
+
+  private decideCheck(p: CheckPair): CheckResult["mode"] {
+    if (this.checkMode) return this.checkMode(p);
+    const page = this.pages.get(p.pageId);
+    return page && page.grant && !page.deleted ? "write" : "none";
   }
 }
 

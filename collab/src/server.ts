@@ -5,6 +5,7 @@ import type { Duplex } from "node:stream";
 import { Hocuspocus, type WebSocketLike } from "@hocuspocus/server";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import * as Y from "yjs";
+import { AccessChecker } from "./access.js";
 import type { ApiClient, LoadResult } from "./api.js";
 import { filterAwareness } from "./awareness.js";
 import { clientIp, rateKey } from "./clientip.js";
@@ -59,8 +60,9 @@ const PAGE_BUSY = encodeStateless({ type: "page_busy" });
 /** A Go token's lifetime: its issue time is exp − 60 s. */
 const TOKEN_LIFETIME_MS = 60_000;
 /**
- * A token issued up to this long after a revocation is still checked: exp has
- * whole seconds and the Go and collab clocks may differ (the exp tolerance).
+ * A token issued up to this long after a revocation still counts as older than
+ * it: exp has whole seconds and the Go and collab clocks may differ (the exp
+ * tolerance).
  */
 const REVOCATION_SLACK_MS = EXP_TOLERANCE_MS;
 
@@ -106,6 +108,12 @@ export type CollabDeps = {
   heapSizeLimit?: number;
 };
 
+/** When collab heard of a revocation, and its number. */
+type Revocation = { at: number; seq: number };
+
+/** Go's answer about opening a connection; "unknown": no (current) answer in time. */
+type Verdict = "allowed" | "refused" | "unknown";
+
 /** Per-socket state: admission, budgets, identity. */
 type Sock = {
   ws: WebSocket;
@@ -114,10 +122,14 @@ type Sock = {
   socketId: string | null;
   /** At least one document authenticated on this socket. */
   authed: boolean;
+  /** It counts against the pre-auth limits (until it shows a valid token). */
+  preauthSlot: boolean;
   /** Key for per-IP limits (IPv6 grouped by /64). */
   ipKey: string;
   /** Documents authenticated on this socket (per-user document cap). */
   docs: Set<string>;
+  /** Per document: the last revocation noted before Go was asked about this connection. */
+  checkedAt: Map<string, number>;
   /** Close sent: nothing it still sends is processed, and it no longer counts. */
   closing: boolean;
   /** Its slots (pre-auth, per user, per process) have been given back. */
@@ -128,6 +140,7 @@ type Sock = {
   held: Map<string, Uint8Array[]>;
   heldMessages: number;
   heldBytes: number;
+  /** Set by the first valid token, before Go has confirmed it (`authed`). */
   userId: string | null;
   sessionId: string | null;
   preMessages: number;
@@ -169,8 +182,16 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
   // Pages the pre-apply gate closed to new updates (the saver keeps storing).
   const gateFull = new Set<string>();
   const lastMeasure = new Map<string, number>();
-  // Recent revocations (AppSec M2): a token issued before one is checked with Go first.
-  const revoked = { project: new Map<string, number>(), session: new Map<string, number>(), user: new Map<string, number>() };
+  // Recent revocations (recheck, disconnect, evict), numbered in the order they were
+  // noted: an answer Go gave before one is asked for again.
+  const revoked = {
+    project: new Map<string, Revocation>(),
+    session: new Map<string, Revocation>(),
+    user: new Map<string, Revocation>(),
+    page: new Map<string, Revocation>(),
+  };
+  let revocations = 0;
+  const access = new AccessChecker(deps.api, lim.accessCheckTimeoutMs);
   // Estimated encoded state size per loaded page, for the pre-apply size gate.
   const docBytes = new Map<string, number>();
   // Documents Hocuspocus is unloading, kept from beforeUnloadDocument to afterUnloadDocument.
@@ -198,11 +219,8 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     sock.released = true;
     socks.delete(sock);
     if (sock.preTimer) clearTimeout(sock.preTimer);
-    if (!sock.authed) {
-      releasePreauth(sock.ipKey);
-      return;
-    }
-    if (sock.userId) {
+    releasePreauth(sock);
+    if (sock.authed && sock.userId) {
       const set = socksByUser.get(sock.userId);
       set?.delete(sock);
       if (set && set.size === 0) socksByUser.delete(sock.userId);
@@ -219,24 +237,50 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
   function noteRevocation(kind: keyof typeof revoked, id: string): void {
     const t = Date.now();
     for (const map of Object.values(revoked)) {
-      for (const [k, at] of map) if (t - at > REVOCATION_WINDOW_MS) map.delete(k);
+      for (const [k, r] of map) if (t - r.at > REVOCATION_WINDOW_MS) map.delete(k);
     }
-    revoked[kind].set(id, t);
+    revocations += 1;
+    revoked[kind].set(id, { at: t, seq: revocations });
+  }
+
+  /** The revocations noted in the last 65 s that may concern this connection. */
+  function revocationsFor(c: CollabContext): Revocation[] {
+    const t = Date.now();
+    return [
+      revoked.project.get(c.projectId),
+      revoked.session.get(c.sessionId),
+      revoked.user.get(c.userId),
+      revoked.page.get(c.pageId),
+    ].filter((r): r is Revocation => r !== undefined && t - r.at <= REVOCATION_WINDOW_MS);
+  }
+
+  /** True when a revocation that may concern this connection was noted after number `seq`. */
+  function revokedAfter(c: CollabContext, seq: number): boolean {
+    return revocationsFor(c).some((r) => r.seq > seq);
   }
 
   /** True when a revocation that may concern this token happened after it was issued. */
-  function revokedSinceIssue(c: Claims): boolean {
-    const issuedAt = c.exp * 1000 - TOKEN_LIFETIME_MS;
-    const t = Date.now();
-    for (const [map, id] of [
-      [revoked.project, c.prj],
-      [revoked.session, c.sid],
-      [revoked.user, c.uid],
-    ] as const) {
-      const at = map.get(id);
-      if (at !== undefined && t - at <= REVOCATION_WINDOW_MS && issuedAt <= at + REVOCATION_SLACK_MS) return true;
+  function revokedSinceIssue(c: CollabContext, exp: number): boolean {
+    const issuedAt = exp * 1000 - TOKEN_LIFETIME_MS;
+    return revocationsFor(c).some((r) => issuedAt <= r.at + REVOCATION_SLACK_MS);
+  }
+
+  /**
+   * Asks Go whether the connection may be opened in its mode; asks again when a
+   * revocation that may concern it was noted meanwhile, because the answer may
+   * predate it. `seq` is the last revocation the answer covers. No answer in
+   * time, or none that covers every revocation: `unknown`.
+   */
+  async function confirmAccess(c: CollabContext): Promise<{ verdict: Verdict; seq: number }> {
+    const until = Date.now() + lim.accessCheckTimeoutMs;
+    for (;;) {
+      const seq = revocations;
+      const mode = await access.check({ pageId: c.pageId, userId: c.userId, sessionId: c.sessionId });
+      if (mode === null) return { verdict: "unknown", seq };
+      if (mode === "none" || (mode === "read" && c.mode === "write")) return { verdict: "refused", seq };
+      if (!revokedAfter(c, seq)) return { verdict: "allowed", seq };
+      if (Date.now() >= until) return { verdict: "unknown", seq };
     }
-    return false;
   }
 
   function unreserve(name: string): void {
@@ -317,6 +361,31 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       if ((sock.userId && sock.userId !== claims.uid) || (sock.sessionId && sock.sessionId !== claims.sid)) {
         refuse(sock, CLOSE.UNAUTHORIZED, "identity_changed");
       }
+      // Fixed before anything is awaited: a second token on this socket meets it.
+      sock.userId = claims.uid;
+      sock.sessionId = claims.sid;
+      // No longer anonymous: waiting for Go must not use up the address's pre-auth
+      // slots. The 5 s limit and the queue limits still run until `authed`.
+      releasePreauth(sock);
+      const context: CollabContext = {
+        userId: claims.uid,
+        sessionId: claims.sid,
+        projectId: claims.prj,
+        pageId: claims.pid,
+        mode: claims.m === "w" ? "write" : "read",
+      };
+      // Every connect is checked with Go: a saved token outlives a revocation
+      // whose push was lost. Without an answer, only a token older than a
+      // revocation collab knows of is refused (an api restart locks nobody out).
+      const { verdict, seq } = await confirmAccess(context);
+      if (sock.closed || sock.closing) throw { reason: AUTH_REFUSED_REASON };
+      if (verdict === "refused") refuse(sock, CLOSE.FORBIDDEN, "revoked");
+      if (verdict === "unknown") {
+        if (revokedSinceIssue(context, claims.exp)) refuse(sock, CLOSE.BUSY, "revocation_check_failed");
+        log.warn("collab connection accepted without an access check", { reason: "api_unavailable" });
+      }
+      // From here to the end nothing is awaited, so connects that waited for Go
+      // together cannot pass a limit together.
       // G77: at most 10 connections per user.
       if (!sock.authed && (socksByUser.get(claims.uid)?.size ?? 0) >= lim.maxConnPerUser) {
         refuse(sock, CLOSE.RATE_LIMITED, "per_user");
@@ -334,39 +403,18 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       if (!inMemory && registry.size + hocuspocus.loadingDocuments.size + reserved.size >= lim.maxDocs) refuse(sock, CLOSE.BUSY, "max_docs");
       if (registry.budgetBytes() > lim.maxUnsavedBytes) refuse(sock, CLOSE.BUSY, "max_unsaved");
       if (heapUsed() > lim.maxHeapUsedBytes) refuse(sock, CLOSE.BUSY, "max_heap");
-      // Reserve the document slot before anything is awaited, so concurrent
-      // authentications cannot pass the gate together (CR M6).
+      // Reserve the document slot until its load starts, so the next
+      // authentication cannot pass the gate on the same slot (CR M6).
       if (!inMemory) {
         reserved.set(
           documentName,
           setTimeout(() => reserved.delete(documentName), 10_000).unref(),
         );
       }
-      // AppSec M2: a token issued before a recent revocation (recheck, disconnect)
-      // is checked with Go first; Go may have deleted the grant it came with.
-      if (revokedSinceIssue(claims)) {
-        let mode: "write" | "read" | "none";
-        try {
-          const [res] = await deps.api.check([{ pageId: claims.pid, userId: claims.uid, sessionId: claims.sid }]);
-          mode = res?.mode ?? "none";
-        } catch {
-          if (!inMemory) unreserve(documentName);
-          refuse(sock, CLOSE.BUSY, "revocation_check_failed");
-        }
-        if (mode === "none" || (mode === "read" && claims.m === "w")) {
-          if (!inMemory) unreserve(documentName);
-          refuse(sock, CLOSE.FORBIDDEN, "revoked");
-        }
-        if (sock.closed || sock.closing) {
-          if (!inMemory) unreserve(documentName);
-          throw { reason: AUTH_REFUSED_REASON };
-        }
-      }
 
       if (!sock.authed) {
         sock.authed = true;
         if (sock.preTimer) clearTimeout(sock.preTimer);
-        releasePreauth(sock.ipKey);
         let set = socksByUser.get(claims.uid);
         if (!set) socksByUser.set(claims.uid, (set = new Set()));
         set.add(sock);
@@ -377,19 +425,11 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
         if (!docs) docsByUser.set(claims.uid, (docs = new Map()));
         docs.set(documentName, (docs.get(documentName) ?? 0) + 1);
       }
-      sock.userId = claims.uid;
-      sock.sessionId = claims.sid;
+      sock.checkedAt.set(documentName, seq);
       sock.socketId = socketId;
       sockBySocketId.set(socketId, sock);
       // Read mode: Hocuspocus answers every update with "not applied".
       if (claims.m === "r") connectionConfig.readOnly = true;
-      const context: CollabContext = {
-        userId: claims.uid,
-        sessionId: claims.sid,
-        projectId: claims.prj,
-        pageId: claims.pid,
-        mode: claims.m === "w" ? "write" : "read",
-      };
       return context;
     },
 
@@ -524,6 +564,37 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     },
   });
 
+  /**
+   * Hocuspocus attaches the connection right after this resolves. A re-check or
+   * a disconnect only sees attached connections, so one that was still loading
+   * is checked here, before it gets a byte of the document; its own updates are
+   * held until it is attached. With a revocation noted and no answer: refused.
+   */
+  const createDocument = hocuspocus.createDocument.bind(hocuspocus);
+  hocuspocus.createDocument = async (documentName, request, socketId, connectionConfig, context) => {
+    for (;;) {
+      const document = await createDocument(documentName, request, socketId, connectionConfig, context);
+      // The client has gone: Hocuspocus attaches, detaches and unloads by itself.
+      const sock = sockBySocketId.get(socketId);
+      if (!sock || !context) return document;
+      let verdict: Verdict = "allowed";
+      if (!sock.closing) {
+        if (!revokedAfter(context, sock.checkedAt.get(documentName) ?? 0)) return document;
+        const answer = await confirmAccess(context);
+        verdict = answer.verdict;
+        sock.checkedAt.set(documentName, answer.seq);
+      }
+      if (verdict === "allowed" && !sock.closing) continue; // once more: the document may have been unloaded meanwhile
+      // Not attached, so nobody may be left on the document. A colleague checked
+      // in the same call attaches first, within this turn of the event loop.
+      setImmediate(() => void hocuspocus.unloadDocument(document));
+      // Being closed (e.g. for another page on this socket) but maybe still open: send nothing.
+      if (sock.closing) throw { reason: AUTH_REFUSED_REASON };
+      if (verdict === "refused") refuse(sock, CLOSE.FORBIDDEN, "revoked");
+      refuse(sock, CLOSE.BUSY, "revocation_check_failed");
+    }
+  };
+
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: MAX_MESSAGE_BYTES,
@@ -550,7 +621,11 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     wss.handleUpgrade(req, socket, head, (ws) => attach(ws, req, ip));
   });
 
-  function releasePreauth(key: string): void {
+  /** Gives the socket's pre-auth slot back (once). */
+  function releasePreauth(sock: Sock): void {
+    if (!sock.preauthSlot) return;
+    sock.preauthSlot = false;
+    const key = sock.ipKey;
     const n = (preauthByIp.get(key) ?? 1) - 1;
     if (n <= 0) preauthByIp.delete(key);
     else preauthByIp.set(key, n);
@@ -578,8 +653,10 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       ip,
       socketId: null,
       authed: false,
+      preauthSlot: true,
       ipKey,
       docs: new Set(),
+      checkedAt: new Map(),
       closing: false,
       released: false,
       conn: null,
@@ -865,6 +942,7 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     },
     evict(pageId, actorUserId) {
       // The page is deleted: drop it without saving, then close its connections.
+      noteRevocation("page", pageId);
       registry.drop(pageId);
       docBytes.delete(pageId);
       gateFull.delete(pageId);

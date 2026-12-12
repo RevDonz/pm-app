@@ -47,6 +47,9 @@ describe("collab load and save through the api", () => {
     expect(await p1.outcome).toEqual({ failed: "4401" });
     expect(p1.doc.getText("t").toString()).toBe(""); // nothing of the page reached the client
 
+    // Go said yes to the connect check, then changed its mind before the load
+    // (otherwise the check already refuses: connect.test).
+    r.go.checkMode = () => "write";
     const noGrant = pageClaims(r.go, Date.now());
     r.go.pages.get(noGrant.pid)!.grant = false;
     expect(await open(r, noGrant).outcome).toEqual({ failed: "4404" });
@@ -63,6 +66,7 @@ describe("collab load and save through the api", () => {
     r.go.down = true;
     expect(await open(r, down).outcome).toEqual({ failed: "4503" });
     r.go.down = false;
+    r.go.checkMode = null;
 
     // None of them left a document or a saver behind.
     expect(r.collab.hocuspocus.documents.size).toBe(0);

@@ -56,7 +56,8 @@ export type CheckResult = CheckPair & { mode: "write" | "read" | "none" };
 export interface ApiClient {
   load(pageId: string): Promise<LoadResult>;
   store(req: StoreRequest): Promise<StoreOutcome>;
-  check(pairs: CheckPair[]): Promise<CheckResult[]>;
+  /** Rejects without an answer: network, timeout (`timeoutMs`, else the client's own), any status but 200. */
+  check(pairs: CheckPair[], timeoutMs?: number): Promise<CheckResult[]>;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -152,7 +153,7 @@ export class HttpApiClient implements ApiClient {
     }
   }
 
-  async check(pairs: CheckPair[]): Promise<CheckResult[]> {
+  async check(pairs: CheckPair[], timeoutMs?: number): Promise<CheckResult[]> {
     if (pairs.length > MAX_CHECK_PAIRS) throw new Error(`check takes at most ${MAX_CHECK_PAIRS} pairs`);
     const byPage = new Map<string, Array<{ user_id: string; session_id: string }>>();
     for (const p of pairs) {
@@ -162,7 +163,7 @@ export class HttpApiClient implements ApiClient {
     }
     const res = await this.post("/internal/collab/check", {
       checks: [...byPage].map(([page_id, users]) => ({ page_id, users })),
-    });
+    }, timeoutMs);
     if (!res) throw new Error("check failed: network");
     if (res.status !== 200) {
       await res.body?.cancel();
@@ -184,13 +185,13 @@ export class HttpApiClient implements ApiClient {
   }
 
   /** POST JSON; null on a network failure or timeout. */
-  private async post(path: string, body: unknown): Promise<Response | null> {
+  private async post(path: string, body: unknown, timeoutMs = this.timeoutMs): Promise<Response | null> {
     try {
       return await fetch(`${this.base}${path}`, {
         method: "POST",
         headers: { Authorization: this.auth, "Content-Type": "application/json" },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: AbortSignal.timeout(timeoutMs),
         redirect: "error",
       });
     } catch {

@@ -53,6 +53,13 @@ export const CLOSE_GRACE_MS = 1_000;
 /** Revocations (recheck / disconnect) are remembered this long: a token lives ≤ 65 s. */
 export const REVOCATION_WINDOW_MS = 65_000;
 
+/**
+ * The access check of a connect waits at most this long for Go, queueing
+ * included. A repeat (a revocation noted meanwhile) starts only within the same
+ * time, so the whole check stays below 2 × 2 s < PREAUTH_TIMEOUT_MS.
+ */
+export const ACCESS_CHECK_TIMEOUT_MS = 2_000;
+
 /** Close codes (P12 table). */
 export const CLOSE = Object.freeze({
   MALFORMED: 4400,
@@ -67,6 +74,7 @@ export const CLOSE = Object.freeze({
 
 export type Limits = {
   preauthTimeoutMs: number;
+  accessCheckTimeoutMs: number;
   preauthMaxMessages: number;
   preauthMaxBytes: number;
   preauthPerIp: number;
@@ -86,6 +94,7 @@ export type Limits = {
 
 export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
   preauthTimeoutMs: PREAUTH_TIMEOUT_MS,
+  accessCheckTimeoutMs: ACCESS_CHECK_TIMEOUT_MS,
   preauthMaxMessages: PREAUTH_MAX_MESSAGES,
   preauthMaxBytes: PREAUTH_MAX_BYTES,
   preauthPerIp: PREAUTH_PER_IP,

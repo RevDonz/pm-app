@@ -225,17 +225,16 @@ describe("hardening (T16 fix round 1)", () => {
     const downgraded = pageClaims(r.go, Date.now(), { pid: page.pid, prj: page.prj });
     mode[downgraded.uid] = "read";
     expect(await open(r, downgraded).outcome).toEqual({ failed: "4403" });
-    // Issued up to 5 s after the revocation (clock skew, whole-second exp): still checked.
+    // No answer from Go: a token issued up to 5 s after the revocation (clock
+    // skew, whole-second exp) still counts as older and is refused …
+    r.go.checkDown = true;
     const slack = pageClaims(r.go, Date.now(), { pid: page.pid, prj: page.prj, exp: Math.floor(Date.now() / 1000) + 63 });
-    const n0 = r.go.checks.length;
-    expect(await open(r, slack).outcome).toBe("synced");
-    expect(r.go.checks.length).toBe(n0 + 1);
-    // Issued more than 5 s after it: no extra check.
+    expect(await open(r, slack).outcome).toEqual({ failed: "4503" });
+    // … one issued more than 5 s after it is accepted.
     await sleep(1_500);
     const after = pageClaims(r.go, Date.now(), { pid: page.pid, prj: page.prj, exp: Math.floor(Date.now() / 1000) + 65 });
-    const n = r.go.checks.length;
     expect(await open(r, after).outcome).toBe("synced");
-    expect(r.go.checks.length).toBe(n);
+    r.go.checkDown = false;
 
     // Disconnect by session: a token of that session minted before is checked too.
     const other = pageClaims(r.go, Date.now());
@@ -246,10 +245,8 @@ describe("hardening (T16 fix round 1)", () => {
     // The check itself failing: fail closed (4503).
     const third = pageClaims(r.go, Date.now(), { pid: other.pid, prj: other.prj });
     expect((await post("/internal/disconnect", { user_id: third.uid })).status).toBe(200);
-    const check = r.go.check.bind(r.go);
-    r.go.check = () => Promise.reject(new Error("api down"));
+    r.go.checkDown = true;
     expect(await open(r, third).outcome).toEqual({ failed: "4503" });
-    r.go.check = check;
   });
 
   test("updates sent while the document is still loading are held and then pass the same guards", async () => {
@@ -321,17 +318,11 @@ describe("hardening (T16 fix round 1)", () => {
     expect(await open(r, mine()).outcome).toEqual({ failed: "4429" }); // a third document
     expect(await open(r, mine({ pid: second.pid, prj: second.prj })).outcome).toBe("synced"); // the same one again
 
-    // maxDocs 1, two new pages authenticating at once (both await a revocation check).
+    // maxDocs 1, two new pages authenticating at once (both await the access check).
     const r2 = await running(testConfig(), { limits: { maxDocs: 1 } });
-    const prj = claims(Date.now()).prj;
-    const x = pageClaims(r2.go, Date.now(), { prj });
-    const y = pageClaims(r2.go, Date.now(), { prj });
-    r2.collab.controls.recheck(prj); // a recent revocation: both tokens get checked (an await)
-    const check = r2.go.check.bind(r2.go);
-    r2.go.check = async (pairs) => {
-      await sleep(50); // a real round trip: both authentications wait at the same time
-      return check(pairs);
-    };
+    const x = pageClaims(r2.go, Date.now());
+    const y = pageClaims(r2.go, Date.now());
+    r2.go.checkDelayMs = 50; // a real round trip: both authentications wait at the same time
     const outcomes = await Promise.all([open(r2, x).outcome, open(r2, y).outcome]);
     expect(outcomes.filter((o) => o === "synced")).toHaveLength(1);
     expect(outcomes).toContainEqual({ failed: "4503" });

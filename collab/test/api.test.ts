@@ -167,6 +167,11 @@ describe("HttpApiClient", () => {
     expect(res).toContainEqual({ pageId: PROJECT, userId: USER, sessionId: SESSION, mode: "read" });
     status = 503;
     await expect(api.check(pairs)).rejects.toThrow(/503/);
+    // The caller's own, shorter timeout (the connect check).
+    const hung = new HttpApiClient((await fakeInternal(() => ({ status: 200, body: '{"results":[]}', delayMs: 2_000 }))).url, Buffer.from(randomSecret()));
+    const t0 = Date.now();
+    await expect(hung.check(pairs, 100)).rejects.toThrow(/network/);
+    expect(Date.now() - t0).toBeLessThan(1_500);
     await expect(api.check(Array.from({ length: 501 }, () => pairs[0]!))).rejects.toThrow(/500/);
   });
 });

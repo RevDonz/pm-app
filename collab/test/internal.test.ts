@@ -84,6 +84,7 @@ describe("internal endpoints", () => {
     };
     r.go.checkMode = (p) => mode[p.userId] ?? "write";
 
+    const before = r.go.checks.length; // the connects asked too
     const res = await post(r, "/internal/recheck", { project_id: page.prj }, bearer(r));
     expect(res.status).toBe(202);
     await waitFor(() => revoked.closeCodes.includes(4403) && downgraded.closeCodes.includes(4403), 5_000);
@@ -92,7 +93,7 @@ describe("internal endpoints", () => {
     expect(alreadyRead.closeCodes).toEqual([]);
     expect(other.closeCodes).toEqual([]);
     // Only that project's triples were sent.
-    const sent = r.go.checks.flat();
+    const sent = r.go.checks.slice(before).flat();
     expect(sent.every((p) => p.pageId === page.pid)).toBe(true);
     expect(sent).toHaveLength(4);
     expect(new Set(sent.map((p) => `${p.userId}/${p.sessionId}`)).size).toBe(4);
@@ -117,6 +118,7 @@ describe("internal endpoints", () => {
 
     // Go-triggered: check first (grant already gone in Go), close, then flush —
     // the store then meets no_grant and the text stays retained for a new grant.
+    r.go.checkMode = null;
     const c2 = pageClaims(r.go, Date.now());
     const p2 = open(r, c2);
     expect(await p2.outcome).toBe("synced");

@@ -45,9 +45,20 @@ Spec: `docs/superpowers/specs/2026-12-12-fase-3-design.md` §5.6.3, §5.6.4 and 
   (≤ 15 min, then given up with an error log) and are saved as soon as another
   writer opens the page (the new load takes the retained copy over). The
   periodic 60 s re-check stores first, then checks.
-- **Tokens minted before a revocation.** For 65 s after a recheck/disconnect, a
-  token issued before it (≤ 5 s slack) is checked with Go before the connection
-  is admitted.
+- **Every connect is checked with Go** (`check` of its page, user and session),
+  after the token and before any per-user, document or memory limit, so a saved
+  token does not outlive a revocation whose push was lost. `none`, or `read` for
+  a write token → 4403: the client fetches a new token (a read token when the
+  project was archived). The answer is asked for again when a
+  recheck/disconnect/evict that concerns the connection arrives meanwhile, also
+  while its document loads (before it is attached).
+- **No answer from Go within 2 s:** the connection is accepted (a short api
+  restart locks nobody out; the 60 s re-check follows), unless its token is older
+  than a revocation collab heard of in the last 65 s (≤ 5 s slack) → 4503.
+- **Load on Go:** connects share check calls, at most 2 in flight (Go has 4 slots
+  for load and check). A socket with a valid token no longer counts against the
+  pre-auth sockets per IP and in all, but the 5 s, 8 messages and 64 KiB limits
+  run until it is admitted.
 - **Limits** (`src/limits.ts`): pre-auth 5 s, 8 messages, 64 KiB, 5 sockets per IP
   (IPv6 per /64; the spec's 20 lowered by ruling), 100 in all; 10 sockets and 20
   documents per user; 500 sockets per process; 30 messages/s and 4 MiB/min per
