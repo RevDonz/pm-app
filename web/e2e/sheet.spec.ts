@@ -690,6 +690,7 @@ test("768 px: Judul gets a wide editor, the fade at the edge steps aside; Estima
     await a.keyboard.press("Enter");
     await expect(editor(a).getByRole("textbox", { name: "Estimasi" })).toBeFocused();
     const before = (await editor(a).boundingBox())!;
+    expect(Math.abs(before.width - (await cell(a, "Satu", "estimate").boundingBox())!.width)).toBeLessThanOrEqual(1);
     await a.keyboard.type("500");
     await a.keyboard.press("Enter");
     await expect(editor(a).getByRole("alert")).toBeVisible();
@@ -697,4 +698,24 @@ test("768 px: Judul gets a wide editor, the fade at the edge steps aside; Estima
     expect([after.x, after.y, after.width], String(width)).toEqual([before.x, before.y, before.width]);
     await a.keyboard.press("Escape");
   }
+});
+
+test("a half-typed date in an empty cell is not lost: Enter says so, a change by someone else does not replace it", async ({ a, project }) => {
+  const [it] = await seed(a, project, [{ title: "Satu" }]);
+  await open(a, project);
+  await cell(a, "Satu", "due").focus();
+  await a.keyboard.press("Enter");
+  const input = editor(a).getByLabel("Tenggat", { exact: true });
+  await expect(input).toBeFocused();
+  const half = () => input.evaluate((el: HTMLInputElement) => el.validity.badInput);
+  await a.keyboard.type("12");
+  expect(await half()).toBe(true);
+  expect((await a.request.patch(`/api/items/${it.id}`, { headers: H, data: { due_date: "2026-12-30" } })).status()).toBe(200);
+  await expect(cell(a, "Satu", "due")).toHaveText("30 Des");
+  await expect(editor(a).getByText(/baru saja mengubah isian ini/)).toBeVisible();
+  expect(await half()).toBe(true);
+  await a.keyboard.press("Enter");
+  await expect(editor(a).getByRole("alert")).toHaveText("Tanggal belum lengkap.");
+  await a.keyboard.press("Escape");
+  await expect(cell(a, "Satu", "due")).toHaveText("30 Des");
 });

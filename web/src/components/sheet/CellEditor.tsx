@@ -62,9 +62,9 @@ function Messages({ edit, errorId, noteId, className }: { edit: CellEdit; errorI
 }
 
 const MARGIN = 8;
-/** The narrowest an editor gets: Judul shows a whole title, Estimasi has room for its error from the start, so it does not jump. */
-const minWidth = (col: SheetColumnId) => (col === "title" ? 360 : { text: 208, date: 160, choice: 208, list: 264 }[editorKind(col)]);
-/** With someone's change under it, or a longer error than Estimasi's. */
+/** The narrowest an editor gets: Judul shows a whole title. */
+const minWidth = (col: SheetColumnId) => (col === "title" ? 360 : { text: 96, date: 160, choice: 208, list: 264 }[editorKind(col)]);
+/** With someone's change or an error under it. Estimasi's short error wraps instead, so the number box does not move. */
 const MESSAGE_WIDTH = 256;
 const MAX_LIST_HEIGHT = 320;
 

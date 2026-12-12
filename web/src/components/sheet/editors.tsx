@@ -54,6 +54,10 @@ function InputEditor({ edit, col, label, describedBy, large }: EditorProps) {
   useLayoutEffect(() => {
     if (col === "estimate" && !typed.current) ref.current!.select();
   }, [col, value]);
+  /** Chromium fires no change event while a date is half typed in an empty input: its value stays "". */
+  const readHalfTyped = (el: HTMLInputElement) => {
+    if (date && el.validity.badInput !== (edit.draft as DateDraft).bad) edit.setDraft({ text: el.value, bad: el.validity.badInput } satisfies DateDraft);
+  };
   return (
     <input
       ref={ref}
@@ -71,6 +75,9 @@ function InputEditor({ edit, col, label, describedBy, large }: EditorProps) {
         typed.current = true;
         edit.setDraft(date ? ({ text: e.target.value, bad: e.target.validity.badInput } satisfies DateDraft) : e.target.value);
       }}
+      // Before CellEditor sees Enter or Tab, and after every key.
+      onKeyDown={(e) => readHalfTyped(e.currentTarget)}
+      onKeyUp={(e) => readHalfTyped(e.currentTarget)}
       className={cn(
         "w-full rounded-control border bg-surface text-text outline-none",
         col === "title" && "font-semibold",
