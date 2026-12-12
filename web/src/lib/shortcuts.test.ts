@@ -163,6 +163,7 @@ describe("sequences", () => {
     expect(seq("c")).toEqual({ kind: "command", id: "go-cycles" });
     expect(seq("m")).toEqual({ kind: "command", id: "go-modules" });
     expect(seq("t")).toEqual({ kind: "command", id: "go-intake" });
+    expect(seq("r")).toEqual({ kind: "command", id: "go-analytics" });
     expect(seq("i")).toEqual({ kind: "command", id: "go-inbox" });
     // G N: swallowed, so the quick add does not take focus as well.
     expect(seq("n")).toEqual({ kind: "swallow" });
@@ -357,6 +358,16 @@ test("pageQuickAdd: only the page's own (in main), shown and enabled; never an i
   expect(pageQuickAdd()).toBeNull();
   const ok = shown(el("input", { "data-quick-add": "" }, main));
   expect(pageQuickAdd()).toBe(ok);
+});
+
+test("palette: Ke Analitik in a project, Ke Analitik semua proyek outside", async () => {
+  const { buildCommands, commandHref } = await import("@/components/palette/commands");
+  const go = (projectKey: string | null, fase2 = true) => buildCommands({ projectKey, fase2, task: null, shortcutsHelp: false }).filter((c) => c.id === "go-analytics");
+  const rest = { id: "go-analytics", keys: ["G", "R"], keywords: "laporan statistik grafik" };
+  expect(go("BIL")).toEqual([{ ...rest, label: "Ke Analitik" }]);
+  expect(go(null)).toEqual([{ ...rest, label: "Ke Analitik semua proyek" }]);
+  expect(go("BIL", false)).toEqual([]); // an api without the project tabs
+  expect([commandHref("go-analytics", "BIL"), commandHref("go-analytics", "")]).toEqual(["/p/BIL/analytics", "/analytics"]);
 });
 
 describe("layout navigation", () => {

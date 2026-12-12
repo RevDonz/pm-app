@@ -1,6 +1,6 @@
 "use client";
 
-import { Archive, ChevronRight, Inbox, Plus, Search, Settings, Shield, X } from "lucide-react";
+import { Archive, BarChart3, ChevronRight, Inbox, Plus, Search, Settings, Shield, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useId, useState, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
@@ -191,6 +191,11 @@ export function Sidebar({ onNavigate, onClose }: { onNavigate?: () => void; onCl
                   <span className="sr-only"> belum dibaca</span>
                 </span>
               )}
+            </NavLink>
+          </li>
+          <li>
+            <NavLink href="/analytics" onNavigate={onNavigate}>
+              <IconLabel Icon={BarChart3}>Analitik</IconLabel>
             </NavLink>
           </li>
           <li>

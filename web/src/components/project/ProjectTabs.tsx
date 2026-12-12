@@ -5,13 +5,14 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef } from "react";
 import { cn } from "@/components/ui/cn";
 
-type Tab = { seg: "" | "cycles" | "modules" | "intake" | "archive"; label: string };
+type Tab = { seg: "" | "cycles" | "modules" | "intake" | "analytics" | "archive"; label: string };
 
 const TABS: Tab[] = [
   { seg: "", label: "Task" },
   { seg: "cycles", label: "Siklus" },
   { seg: "modules", label: "Modul" },
   { seg: "intake", label: "Intake" },
+  { seg: "analytics", label: "Analitik" },
   { seg: "archive", label: "Arsip" },
 ];
 
@@ -44,7 +45,7 @@ export function ProjectTabsPlaceholder() {
   return (
     <div aria-hidden="true" className="-mx-4 md:mx-0">
       <div className={cn(ROW, "overflow-hidden")}>
-        {[56, 64, 60, 68, 56].map((w, i) => (
+        {[56, 64, 60, 68, 72, 56].map((w, i) => (
           <div key={i} className="flex shrink-0 items-center">
             <span className="h-11 animate-pulse rounded-chip bg-muted/20 motion-reduce:animate-none md:h-5 md:rounded-control" style={{ width: w + 16 }} />
           </div>

@@ -20,6 +20,7 @@ export type CommandId =
   | "go-cycles"
   | "go-modules"
   | "go-intake"
+  | "go-analytics"
   | "go-archive"
   | "go-inbox"
   | "theme"
@@ -125,10 +126,13 @@ export function buildCommands(ctx: CommandContext): CommandSpec[] {
         { id: "go-cycles", label: "Ke Siklus", keys: ["G", "C"], keywords: "sprint" },
         { id: "go-modules", label: "Ke Modul", keys: ["G", "M"] },
         { id: "go-intake", label: "Ke Intake", keys: ["G", "T"], keywords: "permintaan" },
+        { id: "go-analytics", label: "Ke Analitik", keys: ["G", "R"], keywords: "laporan statistik grafik" },
         { id: "go-archive", label: "Ke Arsip", keys: ["G", "A"] },
       );
     }
   }
+  // Outside a project the same command (and G lalu R) goes to the page of every project.
+  if (!ctx.projectKey) out.push({ id: "go-analytics", label: "Ke Analitik semua proyek", keys: ["G", "R"], keywords: "laporan statistik grafik" });
   out.push({ id: "go-inbox", label: "Buka Inbox", keys: ["G", "I"], keywords: "notifikasi" });
   out.push({ id: "theme", label: "Ganti tema", level: "theme", keywords: "terang gelap sistem mode" });
   if (ctx.shortcutsHelp) out.push({ id: "shortcuts", label: "Pintasan keyboard", keys: ["?"], keywords: "bantuan shortcut" });
@@ -148,7 +152,7 @@ export function keysText(keys: string[]): string {
   return keys.join(" lalu ");
 }
 
-/** The route a navigation command goes to, for the project `key`. */
+/** The route a navigation command goes to, for the project `key` ("" outside a project). */
 export function commandHref(id: CommandId, key: string): string | null {
   const base = `/p/${encodeURIComponent(key)}`;
   const layout = layoutOfCommand(id);
@@ -160,6 +164,8 @@ export function commandHref(id: CommandId, key: string): string | null {
       return `${base}/modules`;
     case "go-intake":
       return `${base}/intake`;
+    case "go-analytics":
+      return key ? `${base}/analytics` : "/analytics";
     case "go-archive":
       return `${base}/archive`;
     case "go-inbox":

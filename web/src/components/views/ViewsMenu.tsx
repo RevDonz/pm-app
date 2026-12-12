@@ -28,6 +28,8 @@ export interface ViewsMenuProps {
   views: SavedViews;
   /** "toolbar": the left end of the desktop toolbar. "sheet": the phone sheet's first row, "Tampilan: Semua task ▾". */
   variant?: "toolbar" | "sheet";
+  /** false: only picks a view (Analitik). Nothing here saves, renames, shares or deletes one. */
+  canSave?: boolean;
 }
 
 /**
@@ -37,7 +39,7 @@ export interface ViewsMenuProps {
  * it, "Diubah" when the URL no longer matches the view in use. The notice of
  * a view in use deleted elsewhere is the page's (under the toolbar).
  */
-export function ViewsMenu({ views, variant = "toolbar" }: ViewsMenuProps) {
+export function ViewsMenu({ views, variant = "toolbar", canSave = true }: ViewsMenuProps) {
   const [open, setOpen] = useState<Open>(null);
   const sheet = variant === "sheet";
   const name = views.active?.name ?? "Semua task";
@@ -94,7 +96,7 @@ export function ViewsMenu({ views, variant = "toolbar" }: ViewsMenuProps) {
           {v.name}
         </span>
       </Menu.Item>
-      {actions(v)}
+      {canSave && actions(v)}
     </div>
   );
 
@@ -169,15 +171,21 @@ export function ViewsMenu({ views, variant = "toolbar" }: ViewsMenuProps) {
                 </Menu.Group>
               )}
               {empty && <p className="px-3 py-2 text-sm text-muted">Belum ada tampilan tersimpan.</p>}
-              <Menu.Separator className="my-1 h-px bg-border" />
-              <Menu.Item className={cn(row, "font-semibold")} onSelect={() => later({ kind: "create" })}>
-                <Plus aria-hidden className="absolute left-2 size-4" />
-                Simpan tampilan…
-              </Menu.Item>
+              {canSave && (
+                <>
+                  <Menu.Separator className="my-1 h-px bg-border" />
+                  <Menu.Item className={cn(row, "font-semibold")} onSelect={() => later({ kind: "create" })}>
+                    <Plus aria-hidden className="absolute left-2 size-4" />
+                    Simpan tampilan…
+                  </Menu.Item>
+                </>
+              )}
             </Menu.Content>
           </Menu.Portal>
         </Menu.Root>
-        {views.active && views.modified && (
+        {/* Picked again in the menu, the view is back as saved. */}
+        {!canSave && views.active && views.modified && <span className="shrink-0 text-xs text-muted">diubah</span>}
+        {canSave && views.active && views.modified && (
           <ViewChangedChip
             view={views.active}
             canWriteShared={views.canWriteShared}
