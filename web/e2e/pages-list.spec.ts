@@ -70,7 +70,7 @@ test("create, rename, sub-page, drag, move and delete: the other browser follows
   await a.getByRole("button", { name: "Halaman baru" }).click();
   await expect(b.getByRole("link", { name: "Tanpa judul" })).toBeVisible(FAST);
   await expect(a).toHaveURL(new RegExp(`/p/${project.key}/pages/[0-9a-f-]{36}$`));
-  await expect(a.getByRole("heading", { name: "Tanpa judul" })).toBeFocused();
+  await expect(a.getByRole("textbox", { name: "Judul halaman" })).toBeFocused();
   const first = new URL(a.url()).pathname.split("/").at(-1)!;
   await rename(a.request, first, "Notulen rapat");
   await expect(a.getByRole("heading", { name: "Notulen rapat" })).toBeVisible(FAST);
@@ -84,7 +84,7 @@ test("create, rename, sub-page, drag, move and delete: the other browser follows
   await menuOf(a, "Spesifikasi").click();
   await a.getByRole("menuitem", { name: "Sub-halaman baru" }).click();
   await expect.poll(() => tree(b), FAST).toEqual(["Notulen rapat", "Spesifikasi", "  Tanpa judul", "Panduan tim"]);
-  await expect(a.getByRole("heading", { name: "Tanpa judul" })).toBeFocused();
+  await expect(a.getByRole("textbox", { name: "Judul halaman" })).toBeFocused();
   await rename(a.request, new URL(a.url()).pathname.split("/").at(-1)!, "Alur masuk");
   await expect.poll(() => tree(a), FAST).toEqual(["Notulen rapat", "Spesifikasi", "  Alur masuk", "Panduan tim"]);
 
@@ -232,7 +232,7 @@ test("1024 px: an open page has the full width and the list is a drawer", async 
     // Made from the drawer: the focus still ends in the new page's title.
     await p.getByRole("button", { name: "Daftar halaman" }).click();
     await drawer.getByRole("button", { name: "Halaman baru" }).click();
-    await expect(p.getByRole("heading", { name: "Tanpa judul" })).toBeFocused();
+    await expect(p.getByRole("textbox", { name: "Judul halaman" })).toBeFocused();
     await expectNoPageOverflow(p);
   });
 });
