@@ -1,10 +1,13 @@
 import { describe, expect, test } from "vitest";
 import * as Y from "yjs";
 import type { ApiClient, StoreOutcome } from "../src/api.js";
-import { DB_ORIGIN, DocSaver, backoffMs } from "../src/saver.js";
+import { DB_ORIGIN, DocSaver, NO_GRANT_MAX_ATTEMPTS, NO_GRANT_RETRY_MS, backoffMs } from "../src/saver.js";
 import { encodeStateless, type StatelessMsg } from "../src/stateless.js";
 import { FakeGo, containsState } from "./fakeApi.js";
-import "./helpers.js"; // quiet log sink
+import { waitFor } from "./helpers.js"; // also installs the quiet log sink
+
+/** Waits until the saver has nothing unsaved (without flush(), which caps backoff sleeps). */
+const settle = (saver: DocSaver) => waitFor(() => !saver.dirty, 10_000);
 
 const RETRY: StoreOutcome = { kind: "retry", status: 503 };
 
@@ -27,6 +30,8 @@ function setup(o: { text?: string; go?: FakeGo; pageId?: string; onSleep?: (ms: 
     sleep: async (ms) => {
       sleeps.push(ms);
       o.onSleep?.(ms);
+      // Yield a macrotask, so a saver that loops without end cannot starve timers.
+      await new Promise((r) => setImmediate(r));
     },
   });
   saver.baseRev = page.rev;
@@ -80,7 +85,7 @@ describe("DocSaver", () => {
     s.go.storeScript = [RETRY, RETRY, RETRY];
     s.edit("1");
     s.saver.markDirty();
-    await s.saver.flush();
+    await settle(s.saver);
     const sent = s.go.stores;
     // Every attempt re-encoded the state at its own start: never older than the one before.
     for (let i = 1; i < sent.length; i++) expect(containsState(sent[i]!.req.state, sent[i - 1]!.req.state)).toBe(true);
@@ -147,6 +152,7 @@ describe("DocSaver", () => {
     await s.saver.flush();
     expect(s.sent).toEqual([{ type: "save_rejected" }]);
     expect(s.saver.dirty).toBe(false); // P16
+    expect(s.saver.unsavedBytes).toBe(0); // what it carried no longer counts as unsaved
     s.saver.markDirty(); // a debounce firing without a new change
     await s.saver.flush();
     expect(s.go.stores).toHaveLength(1);
@@ -178,7 +184,7 @@ describe("DocSaver", () => {
     s.go.storeScript = Array.from({ length: 12 }, () => RETRY);
     s.edit("a");
     s.saver.markDirty();
-    await s.saver.flush();
+    await settle(s.saver);
     expect(s.sleeps).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000, 60_000, 60_000, 60_000, 60_000]);
     expect([1, 2, 6, 7, 8, 20].map(backoffMs)).toEqual([1_000, 2_000, 32_000, 60_000, 60_000, 60_000]);
     // save_failing from the 10th failure on (each later failure repeats it for new connections), then saved.
@@ -196,7 +202,7 @@ describe("DocSaver", () => {
     const saver = new DocSaver({ pageId: t.pageId, doc: t.doc, api: throwing, broadcast: () => {}, close: () => {}, sleep: async (ms) => { t.sleeps.push(ms); if (t.sleeps.length === 2) saver.stop(); } });
     t.edit("z");
     saver.markDirty();
-    await saver.flush();
+    await settle(saver);
     expect(t.sleeps).toEqual([1_000, 2_000]);
   });
 
@@ -251,6 +257,121 @@ describe("DocSaver", () => {
     await s.saver.flush();
     expect(s.go.stores.at(-1)!.req.editorIds.sort()).toEqual(["u4", "u5"]);
     expect(s.go.stores.at(-1)!.req.lastEditorId).toBe("u5");
+  });
+
+  test("403 no_grant keeps the changes, retries at the 60 s ceiling without save_rejected, gives up after ≈ 15 min", async () => {
+    const s = setup();
+    const NG: StoreOutcome = { kind: "no_grant" };
+    s.go.storeScript = [NG, NG, NG];
+    s.edit("kept", "u1");
+    s.saver.markDirty();
+    await s.go.storesReached(2);
+    expect(s.saver.dirty).toBe(true); // still unsaved while there is no grant
+    await settle(s.saver);
+    expect(s.sleeps).toEqual([NO_GRANT_RETRY_MS, NO_GRANT_RETRY_MS, NO_GRANT_RETRY_MS]);
+    expect(s.sent).toEqual([{ type: "saved", content_rev: 1 }]); // no save_rejected, no save_failing
+    expect(s.go.text(s.pageId)).toBe("kept");
+    expect(s.go.stores.at(-1)!.req.editorIds).toEqual(["u1"]);
+
+    // Never a grant again: give up after NO_GRANT_MAX_ATTEMPTS (≈ 15 min at 60 s).
+    const t = setup();
+    t.go.pages.get(t.pageId)!.grant = false;
+    t.edit("orphan");
+    t.saver.markDirty();
+    await settle(t.saver);
+    expect(NO_GRANT_MAX_ATTEMPTS * NO_GRANT_RETRY_MS).toBe(15 * 60_000);
+    expect(t.go.stores).toHaveLength(NO_GRANT_MAX_ATTEMPTS);
+    expect(t.sleeps).toEqual(Array.from({ length: NO_GRANT_MAX_ATTEMPTS - 1 }, () => NO_GRANT_RETRY_MS));
+    expect(t.sent).toEqual([]);
+    expect(t.saver.unsavedBytes).toBe(0);
+  });
+
+  test("while a flush waits, backoff sleeps are at most 1 s (SIGTERM uses the 20 s window)", async () => {
+    const s = setup();
+    s.go.storeScript = Array.from({ length: 6 }, () => RETRY);
+    s.edit("a");
+    s.saver.markDirty();
+    await s.saver.flush();
+    expect(s.sleeps).toEqual([1_000, 1_000, 1_000, 1_000, 1_000, 1_000]);
+    expect(s.go.text(s.pageId)).toBe("a");
+    // Without a flush the normal backoff applies.
+    const t = setup();
+    t.go.storeScript = Array.from({ length: 6 }, () => RETRY);
+    t.edit("b");
+    t.saver.markDirty();
+    await settle(t.saver);
+    expect(t.sleeps).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 32_000]);
+  });
+
+  test("a store that committed but whose answer was lost: 409, merge, then Go's sha256 no-op; the rev rises once", async () => {
+    const s = setup();
+    let lose = true;
+    const lossy = new DocSaver({
+      pageId: s.pageId,
+      doc: s.doc,
+      api: {
+        load: (x) => s.go.load(x),
+        check: (x) => s.go.check(x),
+        store: async (req) => {
+          const out = await s.go.store(req);
+          if (lose) {
+            lose = false;
+            return RETRY; // committed in Go, the answer never arrived
+          }
+          return out;
+        },
+      },
+      broadcast: (m) => s.sent.push(m),
+      close: () => {},
+      sleep: async () => {},
+    });
+    s.saver.stop();
+    s.edit("once");
+    lossy.markDirty();
+    await settle(lossy);
+    expect(s.go.stores.map((c) => [c.req.baseRev, c.outcome?.kind])).toEqual([
+      [0, "ok"], // committed, answer lost
+      [0, "stale"], // the retry learns rev 1 and the (identical) state
+      [1, "ok"], // identical state: no UPDATE
+    ]);
+    expect(s.go.noOps).toBe(1);
+    expect(s.go.pages.get(s.pageId)!.rev).toBe(1);
+    expect(lossy.baseRev).toBe(1);
+    expect(s.sent).toEqual([{ type: "saved", content_rev: 1 }]);
+    expect(s.go.text(s.pageId)).toBe("once");
+    expect(s.go.violations).toEqual([]);
+  });
+
+  test("an empty DB state in a 409 (rev 0, restored backup) is skipped, its content_rev still taken", async () => {
+    const s = setup();
+    const page = s.go.pages.get(s.pageId)!;
+    page.state = new Uint8Array();
+    page.rev = 3;
+    s.edit("after restore");
+    s.saver.markDirty();
+    await settle(s.saver);
+    expect(s.go.stores.map((c) => [c.req.baseRev, c.outcome?.kind])).toEqual([
+      [0, "stale"],
+      [3, "ok"],
+    ]);
+    expect(s.sleeps).toEqual([]);
+    expect(s.go.text(s.pageId)).toBe("after restore");
+  });
+
+  test("content is yDocToProsemirrorJSON of the 'default' fragment at the attempt's start", async () => {
+    const s = setup();
+    const frag = s.doc.getXmlFragment("default");
+    const p = new Y.XmlElement("paragraph");
+    const text = new Y.XmlText();
+    text.insert(0, "hello");
+    p.insert(0, [text]);
+    frag.insert(0, [p]);
+    s.saver.markDirty();
+    await settle(s.saver);
+    expect(s.go.stores[0]!.req.content).toEqual({
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: "hello" }] }],
+    });
   });
 
   test("flush during an in-flight store (SIGTERM) never starts a second store concurrently and waits for the latest state", async () => {
@@ -314,7 +435,11 @@ describe("DocSaver", () => {
             maxInFlight[i] = Math.max(maxInFlight[i]!, inFlight[i]!);
             try {
               if (rnd() < 0.3) await new Promise((r) => setTimeout(r, rnd() * 4)); // slow network
-              if (rnd() < 0.25) return RETRY; // api restarting
+              if (rnd() < 0.2) return RETRY; // api restarting
+              if (rnd() < 0.15) {
+                await go.store(req); // committed, but the answer is lost
+                return RETRY;
+              }
               return await go.store(req);
             } finally {
               inFlight[i]! -= 1;

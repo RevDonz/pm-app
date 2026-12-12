@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, test } from "vitest";
-import { SHUTDOWN_FLUSH_MS, handleSignals } from "../src/index.js";
+import { SHUTDOWN_FLUSH_MS, handleSignals } from "../src/signals.js";
 import { BASE_URL, connectProvider, makeToken, pageClaims, startCollab, waitFor, type TestProvider } from "./helpers.js";
 import WebSocket from "ws";
 

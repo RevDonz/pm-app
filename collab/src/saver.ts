@@ -16,6 +16,12 @@ export const DB_ORIGIN = Object.freeze({ source: "local" as const, skipStoreHook
 export const SAVE_FAILING_AFTER = 10;
 /** 409s in a row before backing off (two processes racing on one page). */
 const STALE_STREAK_BEFORE_BACKOFF = 3;
+/** While a flush (SIGTERM) waits, no backoff sleep is longer than this. */
+export const FLUSH_MAX_SLEEP_MS = 1_000;
+/** 403 no_grant on store: retried at the backoff ceiling … */
+export const NO_GRANT_RETRY_MS = 60_000;
+/** … this many times (≈ 15 min), then the changes are given up (logged). */
+export const NO_GRANT_MAX_ATTEMPTS = 15;
 
 /** Backoff after the n-th consecutive failure (n ≥ 1): 1, 2, 4, 8, 16, 32, 60, 60 … s. */
 export function backoffMs(n: number): number {
@@ -77,6 +83,9 @@ export class DocSaver {
   private lastEditor: { id: string; seq: number } | null = null;
   private seq = 0;
   private wake: (() => void) | null = null;
+  /** flush() calls waiting: backoff sleeps are capped at FLUSH_MAX_SLEEP_MS. */
+  private flushing = 0;
+  private noGrantStreak = 0;
 
   constructor(o: DocSaverOptions) {
     this.o = o;
@@ -132,13 +141,29 @@ export class DocSaver {
    * sleep in progress is cut short once; the store stays single-flight.
    */
   async flush(): Promise<void> {
-    for (;;) {
-      this.kick();
-      this.wakeUp();
-      const run = this.running;
-      if (!run) return;
-      await run;
+    this.flushing += 1;
+    try {
+      for (;;) {
+        this.kick();
+        this.wakeUp();
+        const run = this.running;
+        if (!run) return;
+        await run;
+      }
+    } finally {
+      this.flushing -= 1;
     }
+  }
+
+  /**
+   * Cuts a backoff sleep short and stores now if something is pending (the
+   * registry calls it when a new load takes a retained page over: a fresh grant
+   * and a fresh connection are a reason to try again at once).
+   */
+  retryNow(): void {
+    this.noGrantStreak = 0;
+    this.kick();
+    this.wakeUp();
   }
 
   /** Moves the saver onto another Y.Doc (the registry hands it to a new Hocuspocus document). */
@@ -181,7 +206,8 @@ export class DocSaver {
   }
 
   private async sleep(ms: number): Promise<void> {
-    await Promise.race([this.sleepFn(ms), new Promise<void>((r) => (this.wake = r))]);
+    const wait = this.flushing > 0 ? Math.min(ms, FLUSH_MAX_SLEEP_MS) : ms;
+    await Promise.race([this.sleepFn(wait), new Promise<void>((r) => (this.wake = r))]);
     this.wake = null;
   }
 
@@ -210,6 +236,7 @@ export class DocSaver {
           this.baseRev = outcome.contentRev;
           this.failures = 0;
           this.staleStreak = 0;
+          this.noGrantStreak = 0;
           this.pendingBytes = Math.max(0, this.pendingBytes - startBytes);
           // Editors whose last edit is covered by this store are done.
           for (const [id, s] of this.editors) if (s <= startSeq) this.editors.delete(id);
@@ -220,7 +247,8 @@ export class DocSaver {
         case "stale": {
           // Merge the DB state (another process saved), then store again at once.
           try {
-            Y.applyUpdate(this.doc, outcome.state, DB_ORIGIN);
+            // An empty state (rev 0, or a restored backup without one) has nothing to merge.
+            if (outcome.state.byteLength > 0) Y.applyUpdate(this.doc, outcome.state, DB_ORIGIN);
           } catch (err) {
             log.error("collab stale state not applicable", { pageId: this.pageId, error: err instanceof Error ? err : String(err) });
             this.pending = true;
@@ -241,8 +269,10 @@ export class DocSaver {
           log.warn("collab page full", { pageId: this.pageId });
           break;
         case "rejected":
-          // P16: not retried; a later change stores again.
+          // P16: not retried; a later change stores again. What this attempt
+          // carried no longer counts as unsaved.
           this.failures = 0;
+          this.pendingBytes = Math.max(0, this.pendingBytes - startBytes);
           this.o.broadcast({ type: "save_rejected" });
           log.warn("collab store rejected", { pageId: this.pageId });
           break;
@@ -251,6 +281,25 @@ export class DocSaver {
           this.pending = false;
           this.o.close(4410, "");
           return;
+        case "no_grant":
+          // Nobody holds a live write grant (e.g. every editor's session ended
+          // while a save was pending). Keep the changes: a new load with a fresh
+          // grant takes the page over and stores them. Retry at the ceiling; give
+          // up after ≈ 15 min so a page nobody reopens does not live forever.
+          this.noGrantStreak += 1;
+          if (this.noGrantStreak >= NO_GRANT_MAX_ATTEMPTS) {
+            log.error("collab gave up unsaved changes without a write grant", {
+              pageId: this.pageId,
+              bytes: this.pendingBytes,
+            });
+            this.noGrantStreak = 0;
+            this.pendingBytes = 0;
+            break;
+          }
+          this.pending = true;
+          log.warn("collab store has no write grant", { pageId: this.pageId, attempts: this.noGrantStreak });
+          await this.sleep(NO_GRANT_RETRY_MS);
+          break;
         case "retry":
           this.pending = true;
           log.warn("collab store will be retried", { pageId: this.pageId, status: outcome.status, failures: this.failures + 1 });

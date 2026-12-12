@@ -169,6 +169,12 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     async onLoadDocument({ documentName, document, context }) {
       const pageId = context.pageId;
       if (!pageId || documentName !== docName(pageId)) throw { reason: AUTH_REFUSED_REASON };
+      // A new document for this name: any stash of an earlier, aborted unload is stale.
+      unloading.delete(documentName);
+      // Captured before the load: the retained copy may be stored and dropped while
+      // the load is in flight, and the DB state the load returns may predate that store.
+      const retained = registry.retainedDoc(pageId);
+      const retainedProject = registry.projectOf(pageId);
       let res: LoadResult;
       try {
         res = await deps.api.load(pageId);
@@ -184,11 +190,11 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
           registry.drop(pageId);
           throw { reason: PAGE_DELETED_REASON };
         case "unavailable": {
-          if (!registry.retainedDoc(pageId)) {
+          if (!retained) {
             log.warn("collab load failed", { pageId, status: res.status });
             throw { reason: BUSY_REASON };
           }
-          if (registry.projectOf(pageId) !== context.projectId) {
+          if (retainedProject !== context.projectId) {
             log.warn("collab load project mismatch", { pageId });
             throw { reason: AUTH_REFUSED_REASON };
           }
@@ -210,11 +216,10 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
           }
           break;
       }
-      // Captured now: a retained copy may be dropped (stored) while this load ran.
-      const retained = registry.retainedDoc(pageId);
       let saver = registry.takeOver(pageId, document);
       if (!saver) {
-        // Already stored by then, so it is DB state; merging it again is harmless.
+        // Dropped during the load, i.e. stored: DB state (CRDT merge, idempotent),
+        // possibly newer than what the load returned.
         if (retained) Y.applyUpdate(document, Y.encodeStateAsUpdate(retained), DB_ORIGIN);
         saver = newSaver(pageId, document);
       }
@@ -235,6 +240,11 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
 
     async beforeUnloadDocument({ documentName, document }) {
       unloading.set(documentName, document);
+    },
+
+    /** A connection attached: if Hocuspocus aborted an unload of this document, forget its stash. */
+    async connected({ documentName }) {
+      unloading.delete(documentName);
     },
 
     /**

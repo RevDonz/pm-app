@@ -39,6 +39,13 @@ export class FakeGo implements ApiClient {
   maxInFlight = 0;
   /** Everything fails: load → unavailable, store → retry 503. */
   down = false;
+  /** Only stores fail (retry 503); loads work. */
+  storeDown = false;
+  /** Stores answered by the sha256 no-op path (identical state: 200, rev unchanged). */
+  noOps = 0;
+  /** Consecutive 409s for the same base_rev (a saver that does not advance). */
+  private staleRun = { baseRev: -1, count: 0 };
+  private loadGate: Promise<void> | null = null;
   /** Consumed one per store call before the Go semantics ("go" = use them). */
   storeScript: Array<StoreOutcome | "go"> = [];
   /** Consumed one per load call before the Go semantics. */
@@ -86,6 +93,19 @@ export class FakeGo implements ApiClient {
     };
   }
 
+  /**
+   * Holds every load until release(). The answer is computed when the load
+   * arrives (the DB state Go read), and only delivered on release.
+   */
+  holdLoads(): () => void {
+    let release!: () => void;
+    this.loadGate = new Promise<void>((r) => (release = r));
+    return () => {
+      this.loadGate = null;
+      release();
+    };
+  }
+
   /** Resolves when `n` stores have been received (counting from the start). */
   storesReached(n: number): Promise<void> {
     if (this.stores.length >= n) return Promise.resolve();
@@ -100,6 +120,13 @@ export class FakeGo implements ApiClient {
 
   async load(pageId: string): Promise<LoadResult> {
     this.loads.push(pageId);
+    const gate = this.loadGate;
+    const answer = this.decideLoad(pageId);
+    if (gate) await gate;
+    return answer;
+  }
+
+  private decideLoad(pageId: string): LoadResult {
     const scripted = this.loadScript.shift();
     if (scripted && scripted !== "go") return scripted;
     if (this.down) return { kind: "unavailable", status: 503 };
@@ -131,11 +158,26 @@ export class FakeGo implements ApiClient {
   private decide(req: StoreRequest): StoreOutcome {
     const scripted = this.storeScript.shift();
     if (scripted && scripted !== "go") return scripted;
-    if (this.down) return { kind: "retry", status: 503 };
+    if (this.down || this.storeDown) return { kind: "retry", status: 503 };
     const page = this.pages.get(req.pageId);
-    if (!page || page.deleted) return { kind: "gone" };
-    if (!page.grant) return { kind: "rejected" };
-    if (req.baseRev !== page.rev) return { kind: "stale", contentRev: page.rev, state: page.state.slice() };
+    if (!page || page.deleted) return { kind: "gone" }; // 404 and 410 alike
+    if (!page.grant) return { kind: "no_grant" };
+    if (req.baseRev !== page.rev) {
+      // Tripwire: a saver that keeps sending the same stale base_rev never
+      // converges. Fail the test cleanly instead of looping forever.
+      this.staleRun = this.staleRun.baseRev === req.baseRev ? { baseRev: req.baseRev, count: this.staleRun.count + 1 } : { baseRev: req.baseRev, count: 1 };
+      if (this.staleRun.count >= 5) {
+        this.violations.push(`409 loop: base_rev ${req.baseRev} sent ${this.staleRun.count} times`);
+        return { kind: "gone" };
+      }
+      return { kind: "stale", contentRev: page.rev, state: page.state.slice() };
+    }
+    this.staleRun = { baseRev: -1, count: 0 };
+    // Go step 4: the same state (sha256) → 200, no UPDATE, rev unchanged.
+    if (Buffer.from(req.state).equals(Buffer.from(page.state))) {
+      this.noOps += 1;
+      return { kind: "ok", contentRev: page.rev, emitted: false };
+    }
     if (!containsState(req.state, page.state)) {
       this.violations.push(`rev ${page.rev}: stored state does not contain the DB state`);
     }
@@ -151,13 +193,14 @@ export class FakeGo implements ApiClient {
 
 export function textOf(state: Uint8Array): string {
   const doc = new Y.Doc();
-  Y.applyUpdate(doc, state);
+  if (state.byteLength > 0) Y.applyUpdate(doc, state);
   return doc.getText("t").toString();
 }
 
 /** True when `outer` already contains everything in `inner` (inserts and deletes). */
 export function containsState(outer: Uint8Array, inner: Uint8Array): boolean {
+  if (inner.byteLength === 0) return true;
   const doc = new Y.Doc({ gc: false });
-  Y.applyUpdate(doc, outer);
+  if (outer.byteLength > 0) Y.applyUpdate(doc, outer);
   return Y.snapshotContainsUpdate(Y.snapshot(doc), inner);
 }

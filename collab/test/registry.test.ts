@@ -118,6 +118,70 @@ describe("collab load and save through the api", () => {
     expect(r.go.violations).toEqual([]);
   });
 
+  test("a retained copy stored and dropped while the next load is in flight still reaches the new connection, once", async () => {
+    const r = await running();
+    const c = pageClaims(r.go, Date.now());
+    const p1 = open(r, c);
+    expect(await p1.outcome).toBe("synced");
+    r.go.storeDown = true;
+    p1.doc.getText("t").insert(0, "unsaved words");
+    await waitFor(() => r.collab.hocuspocus.documents.get(`page:${c.pid}`)?.getText("t").toString() === "unsaved words");
+    p1.destroy();
+    await waitFor(() => r.collab.hocuspocus.documents.size === 0, 5_000);
+    expect(r.collab.registry.retainedDoc(c.pid)).not.toBeNull();
+
+    // The next load reads the DB *before* the retained store lands, and answers after it.
+    const release = r.go.holdLoads();
+    const p2 = open(r, again(c));
+    await waitFor(() => r.go.loads.length === 2);
+    r.go.storeDown = false;
+    await r.collab.registry.flushAll(5_000);
+    await waitFor(() => r.collab.registry.size === 0); // stored and dropped meanwhile
+    expect(r.go.text(c.pid)).toBe("unsaved words");
+    release();
+    expect(await p2.outcome).toBe("synced");
+    await waitFor(() => p2.doc.getText("t").toString() === "unsaved words");
+    await new Promise((res) => setTimeout(res, 300));
+    expect(p2.doc.getText("t").toString()).toBe("unsaved words"); // once, not duplicated
+    expect(r.go.violations).toEqual([]);
+  });
+
+  test("403 no_grant on store keeps the page retained, and a new load with a fresh grant stores it at once", async () => {
+    const r = await running();
+    const c = pageClaims(r.go, Date.now());
+    const p1 = open(r, c);
+    expect(await p1.outcome).toBe("synced");
+    r.go.pages.get(c.pid)!.grant = false; // e.g. the session ended while a save was pending
+    p1.doc.getText("t").insert(0, "written before logout");
+    await waitFor(() => r.go.stores.some((x) => x.outcome?.kind === "no_grant"), 5_000);
+    expect(p1.stateless).not.toContain('{"type":"save_rejected"}');
+    p1.destroy();
+    await waitFor(() => r.collab.hocuspocus.documents.size === 0, 5_000);
+    expect(r.collab.registry.dirtyCount()).toBe(1); // retained, sleeping 60 s before the next try
+
+    r.go.pages.get(c.pid)!.grant = true; // the user logs in again: collab-token upserts a grant
+    const started = Date.now();
+    const p2 = open(r, again(c));
+    expect(await p2.outcome).toBe("synced");
+    await waitFor(() => r.go.text(c.pid) === "written before logout", 5_000);
+    expect(Date.now() - started).toBeLessThan(5_000); // takeOver woke the saver; no 60 s wait
+    expect(r.go.stores.filter((x) => x.outcome?.kind === "ok").at(-1)!.req.editorIds).toEqual([c.uid]);
+  });
+
+  test("a load with an empty state (rev 0 or a restored backup) still takes its content_rev", async () => {
+    const r = await running();
+    const c = pageClaims(r.go, Date.now());
+    const page = r.go.pages.get(c.pid)!;
+    page.state = new Uint8Array();
+    page.rev = 5;
+    const p = open(r, c);
+    expect(await p.outcome).toBe("synced");
+    p.doc.getText("t").insert(0, "x");
+    await waitFor(() => r.go.stores.length === 1, 5_000);
+    expect(r.go.stores[0]!.req.baseRev).toBe(5);
+    expect(r.go.stores[0]!.outcome?.kind).toBe("ok");
+  });
+
   test("410 → connections closed 4410, document dropped without saving", async () => {
     const r = await running();
     const a = pageClaims(r.go, Date.now());
@@ -241,6 +305,27 @@ describe("DocRegistry", () => {
     reg.retain(pageId, fresh, saver);
     reg.dropIfClean(pageId);
     expect(reg.size).toBe(0);
+  });
+
+  test("takeOver wakes a retained saver that sleeps in backoff", async () => {
+    const go = new FakeGo();
+    const { pageId, projectId } = go.addPage();
+    const reg = new DocRegistry();
+    const doc = new Y.Doc();
+    const saver = new DocSaver({ pageId, doc, api: go, broadcast: () => {}, close: () => {}, sleep: () => new Promise<void>(() => {}) });
+    reg.track(pageId, saver, projectId);
+    go.storeDown = true;
+    doc.getText("t").insert(0, "zz");
+    saver.markDirty();
+    await go.storesReached(1);
+    await new Promise((r) => setTimeout(r, 10)); // now sleeping (forever, on its own)
+    reg.retain(pageId, doc, saver);
+    go.storeDown = false;
+    const fresh = new Y.Doc();
+    expect(reg.takeOver(pageId, fresh)).toBe(saver);
+    await go.storesReached(2);
+    await waitFor(() => !saver.dirty);
+    expect(go.text(pageId)).toBe("zz");
   });
 
   test("flushAll stores every dirty document and gives up after timeoutMs", async () => {

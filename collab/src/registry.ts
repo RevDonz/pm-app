@@ -75,6 +75,8 @@ export class DocRegistry {
     Y.applyUpdate(doc, Y.encodeStateAsUpdate(e.retained), "registry");
     e.saver.rebind(doc);
     e.retained = null;
+    // A saver sleeping in backoff (api down, no grant) tries again now.
+    e.saver.retryNow();
     return e.saver;
   }
 

@@ -82,7 +82,7 @@ describe("HttpApiClient", () => {
     for (const v of variants) expect((await api.load(PAGE)).kind, JSON.stringify(v)).toBe("unavailable");
   });
 
-  test("store: body with standard base64 state; 200/409/413/422/410/403/503/5xx mapped; 409 state decoded", async () => {
+  test("store: body with standard base64 state; 200/409/413/422/400/403/404/410/503/5xx mapped; 409 state decoded", async () => {
     let reply: Reply = { status: 200, body: '{"content_rev":4,"emitted":true}' };
     const f = await fakeInternal(() => reply);
     const api = new HttpApiClient(f.url, Buffer.from(randomSecret()));
@@ -109,7 +109,7 @@ describe("HttpApiClient", () => {
       body: JSON.stringify({ error: { code: "stale_store", message: "Isi halaman sudah berubah." }, content_rev: 9, state_b64: "AQID" }),
     };
     expect(await api.store(req)).toEqual({ kind: "stale", contentRev: 9, state: new Uint8Array([1, 2, 3]) });
-    const map: Array<[number, string]> = [[413, "too_large"], [422, "rejected"], [403, "rejected"], [410, "gone"], [503, "retry"], [502, "retry"], [500, "retry"], [401, "retry"], [400, "retry"]];
+    const map: Array<[number, string]> = [[413, "too_large"], [422, "rejected"], [400, "rejected"], [403, "no_grant"], [410, "gone"], [404, "gone"], [503, "retry"], [502, "retry"], [500, "retry"], [401, "retry"], [429, "retry"]];
     for (const [status, kind] of map) {
       reply = { status, body: "{}" };
       expect((await api.store(req)).kind, String(status)).toBe(kind);
@@ -123,6 +123,9 @@ describe("HttpApiClient", () => {
     }
     reply = { status: 409, body: '{"content_rev":9}' };
     expect((await api.store(req)).kind).toBe("retry");
+    // An empty state (rev 0, or a restored backup) is a valid 409 answer.
+    reply = { status: 409, body: '{"content_rev":0,"state_b64":""}' };
+    expect(await api.store(req)).toEqual({ kind: "stale", contentRev: 0, state: new Uint8Array() });
   });
 
   test("network failure and the 10 s timeout are retries", async () => {

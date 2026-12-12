@@ -39,12 +39,11 @@ export type StoreOutcome =
   | { kind: "stale"; contentRev: number; state: Uint8Array }
   /** 413 `page_too_large`. */
   | { kind: "too_large" }
-  /**
-   * 422 `invalid_content`: not retried until the next change (P16). A 403
-   * `no_grant` on store (nobody holds a live write grant) is treated the same.
-   */
+  /** 422 `invalid_content` (and 400): not retried until the next change (P16). */
   | { kind: "rejected" }
-  /** 410 `page_deleted`. */
+  /** 403 `no_grant`: no live write grant; kept and retried slowly (a new load takes it over). */
+  | { kind: "no_grant" }
+  /** 410 `page_deleted`, or 404 (the page is missing or purged). */
   | { kind: "gone" }
   /** 503 `page_busy`, other 5xx, network failure or timeout: retry with backoff. */
   | { kind: "retry"; status: number };
@@ -134,10 +133,14 @@ export class HttpApiClient implements ApiClient {
       case 413:
         await res.body?.cancel();
         return { kind: "too_large" };
-      case 403:
+      case 400:
       case 422:
         await res.body?.cancel();
         return { kind: "rejected" };
+      case 403:
+        await res.body?.cancel();
+        return { kind: "no_grant" };
+      case 404:
       case 410:
         await res.body?.cancel();
         return { kind: "gone" };
