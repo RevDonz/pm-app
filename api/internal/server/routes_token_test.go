@@ -364,8 +364,8 @@ func TestRevokedTokenCronDoesNotLockOutValidToken(t *testing.T) {
 	// Revoking the valid token applies at once, from the limited IP too.
 	e.Exec(`UPDATE api_tokens SET revoked_at = now(), revoke_reason = 'user' WHERE token_hash = $1`, token.Hash(valid))
 	rec = requestFrom(e.H, nat, "GET", "/api/projects", "Bearer "+valid)
-	assert.Contains(t, []int{http.StatusUnauthorized, http.StatusTooManyRequests}, rec.Code)
-	assert.NotEqual(t, http.StatusOK, rec.Code)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+	assert.Equal(t, "invalid_token", code(t, rec))
 }
 
 func TestTokenRateLimits(t *testing.T) {

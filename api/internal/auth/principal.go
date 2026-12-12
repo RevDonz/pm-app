@@ -153,14 +153,22 @@ func Principal(tokens TokenLookup, baseURL string, trusted []netip.Prefix) func(
 			ip := httpx.ClientIP(r, trusted)
 			ipKey := ipLimitKey(ip)
 			digest := sha256.Sum256([]byte(raw))
-			if limited, wait := invalidPerIP.Exceeded(ipKey); limited && !known.has(digest) {
+			wasKnown := known.has(digest)
+			if limited, wait := invalidPerIP.Exceeded(ipKey); limited && !wasKnown {
 				writeRateLimited(w, wait)
 				return
 			}
 			// refuse answers a lookup that found no live token: the token is
-			// forgotten, and the miss counts toward the IP's limit.
+			// forgotten, and the miss counts toward the IP's limit. A token
+			// that was live minutes ago (revoked or expired since) is told so
+			// with its 401, even from a limited IP, and is not counted: its
+			// client learns to stop instead of retrying a 429.
 			refuse := func(e *httpx.Error) {
 				known.drop(digest)
+				if wasKnown {
+					writeUnauthorized(w, e)
+					return
+				}
 				if ok, wait := invalidPerIP.Reserve(ipKey); !ok {
 					writeRateLimited(w, wait)
 					return

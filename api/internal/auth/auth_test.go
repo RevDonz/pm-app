@@ -829,7 +829,8 @@ func TestPrincipalLimitedIPStillServesKnownTokens(t *testing.T) {
 	delete(f.users, good)
 	f.mu.Unlock()
 	rec = serveFrom(h, nat, "GET", "/", "Authorization", "Bearer "+good)
-	assert.Contains(t, []int{http.StatusUnauthorized, http.StatusTooManyRequests}, rec.Code)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code, "a cached token that was revoked is told so, not rate limited")
+	assert.Equal(t, "invalid_token", errCode(t, rec))
 	before := f.lookups
 	assert.Equal(t, http.StatusTooManyRequests, serveFrom(h, nat, "GET", "/", "Authorization", "Bearer "+good).Code)
 	assert.Equal(t, before, f.lookups, "a forgotten token gets no lookup from a limited IP")

@@ -193,6 +193,19 @@ func goStringLiterals(src []byte) []string {
 	}
 }
 
+// inlineViolations refuses inline SQL (a Go string literal) that calls
+// pm_principal_project_ids: such a query has no dbq Params, so the TokenID
+// check could not see its token argument. Every caller goes through sqlc.
+func inlineViolations(name string, src []byte) []string {
+	var out []string
+	for _, lit := range goStringLiterals(src) {
+		if calls, _ := sqlCalls(lit); len(calls) > 0 {
+			out = append(out, name+": inline SQL calls "+principalFn+"; write it as a sqlc query")
+		}
+	}
+	return out
+}
+
 // goViolations parses one Go file and reports principal dbq params (types in
 // tokenTypes) whose TokenID does not come from access.TokenID(…) — set from
 // anything else, left out, positional, zero-valued, new()'d — and, in a file
@@ -417,6 +430,11 @@ func TestPrincipalScannerBites(t *testing.T) {
 		got = append(got, sqlViolations("x.go", lit)...)
 	}
 	assert.Len(t, got, 1)
+	// Any inline SQL that calls the function is refused: it would bypass the
+	// dbq Params check, even with a correct-looking token argument.
+	inline := []byte("package x\n// pm_principal_project_ids(a, b) in prose is fine\nconst q = `SELECT 1 FROM pm_principal_project_ids($1, $2)`\n")
+	assert.Len(t, inlineViolations("x.go", inline), 1)
+	assert.Empty(t, inlineViolations("x.go", []byte("package x\nconst q = `SELECT 1 FROM pm_visible_project_ids($1)`\n")))
 	assert.Contains(t, stripSQLComments("-- pm_principal_project_ids($1, NULL)\nSELECT '--x'"), "SELECT '--x'")
 	assert.NotContains(t, stripSQLComments("-- pm_principal_project_ids($1, NULL)\nSELECT 1"), "NULL")
 
@@ -464,7 +482,7 @@ func TestPrincipalScannerBites(t *testing.T) {
 }
 
 // TestPrincipalTokenIDOnlyFromAccess scans the api's own code: SQL query
-// files and non-test Go files. Tests may pass NULL on purpose (the session
+// files and non-test Go files (which may not call the function inline at all). Tests may pass NULL on purpose (the session
 // form); the function's definition lives in a migration; package access and
 // the generated dbq code are the source.
 func TestPrincipalTokenIDOnlyFromAccess(t *testing.T) {
@@ -511,6 +529,7 @@ func TestPrincipalTokenIDOnlyFromAccess(t *testing.T) {
 			for _, lit := range goStringLiterals(b) {
 				violations = append(violations, sqlViolations(rel, lit)...)
 			}
+			violations = append(violations, inlineViolations(rel, b)...)
 			violations = append(violations, goViolations(rel, b, tokenTypes)...)
 		}
 		return nil
