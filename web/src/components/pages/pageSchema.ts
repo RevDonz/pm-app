@@ -21,13 +21,15 @@ import { TaskItem, TaskList } from "@tiptap/extension-list";
 import Mention from "@tiptap/extension-mention";
 import { Placeholder } from "@tiptap/extensions";
 import type { DOMOutputSpec, Mark, Node as PMNode } from "@tiptap/pm/model";
-import { Plugin } from "@tiptap/pm/state";
+import { Plugin, type Transaction } from "@tiptap/pm/state";
 import { DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
+import type { SuggestionOptions } from "@tiptap/suggestion";
 import { yCursorPlugin, yCursorPluginKey, ySyncPluginKey } from "@tiptap/y-tiptap";
 import type * as Y from "yjs";
+import { openLinks } from "@/components/ui/openLinks";
 import type { Member } from "@/lib/types";
-import { fitsSchema, guardPage, PAGE_FIELD, prunePage } from "./pageGuard";
+import { fitsSchema, guardPage, MAX_PAGE_DEPTH, PAGE_FIELD, prunePage } from "./pageGuard";
 
 export { MAX_PAGE_DEPTH } from "./pageGuard";
 
@@ -209,6 +211,8 @@ export interface PageExtensionOptions {
   /** The project's members now; names are never taken from the document or from awareness. */
   members: () => Map<string, Member>;
   placeholder?: string;
+  /** The "@" list: which members, and how it shows. What is inserted is always only the member's id. */
+  mentions?: Pick<SuggestionOptions<{ id: string }>, "items" | "render">;
   collaboration?: {
     document: Y.Doc;
     provider: HocuspocusProvider;
@@ -227,9 +231,9 @@ export interface PageExtensionOptions {
  * The extensions of a page. With `collaboration` the text lives in the Yjs document: give the editor no
  * `content`, it would be written into the document of everyone.
  */
-export function pageExtensions({ members, placeholder, collaboration }: PageExtensionOptions): AnyExtension[] {
+export function pageExtensions({ members, placeholder, mentions, collaboration }: PageExtensionOptions): AnyExtension[] {
   const memberOf = (id: unknown) => members().get(mentionId(id) ?? "");
-  const nameOf = (id: unknown) => String(memberOf(id)?.name ?? UNKNOWN_MEMBER);
+  const nameOf = (id: unknown) => memberName(memberOf(id));
   const allowed = shapes(nameOf);
 
   const kit = StarterKit.extend({
@@ -248,7 +252,21 @@ export function pageExtensions({ members, placeholder, collaboration }: PageExte
     kit,
     ...strict(PageLink, allowed),
     ...strict(
-      Mention.configure({ renderText: ({ node }) => `@${nameOf(node.attrs.id)}`, deleteTriggerWithBackspace: true }).extend({
+      Mention.configure({
+        renderText: ({ node }) => `@${nameOf(node.attrs.id)}`,
+        deleteTriggerWithBackspace: true,
+        ...(mentions && {
+          suggestion: {
+            ...mentions,
+            command: ({ editor, range, props }) =>
+              void editor
+                .chain()
+                .focus()
+                .insertContentAt(range, [{ type: "mention", attrs: { id: mentionId(props.id) } }, { type: "text", text: " " }])
+                .run(),
+          },
+        }),
+      }).extend({
         parseHTML: () => [{ tag: 'span[data-type="mention"]', getAttrs: (e) => (mentionId(e.getAttribute("data-id")) ? null : false) }],
       }),
       allowed,
@@ -259,8 +277,9 @@ export function pageExtensions({ members, placeholder, collaboration }: PageExte
     ...(collaboration
       ? [
           PageGuard.configure(collaboration),
+          DepthLimit,
           Collaboration.configure({ document: collaboration.document, field: PAGE_FIELD, provider: collaboration.provider }),
-          pageCaret(nameOf, (id) => safeColor(memberOf(id)?.avatar_color)).configure({ provider: collaboration.provider, user: collaboration.user }),
+          pageCaret(memberOf).configure({ provider: collaboration.provider, user: collaboration.user }),
         ]
       : []),
   ];
@@ -294,9 +313,73 @@ const PageGuard = Extension.create<GuardOptions>({
   },
 });
 
-/** After onMisfit: would a new editor show and edit the whole page now? Only looks; costs a walk of the page. */
-export function pageFits(document: Y.Doc): boolean {
+/**
+ * After onMisfit: would a new editor show and edit the whole page now? Costs a walk of the page (~80 ms at 2 MB).
+ * First it removes, with the provider as origin, what no editor can bind to: the editor that did so has gone.
+ */
+export function pageFits(document: Y.Doc, provider: unknown): boolean {
+  prunePage(document, provider);
   return fitsSchema(document, getSchema(pageExtensions({ members: () => new Map() })));
+}
+
+/** The deepest level this person may make. A few levels are left, so that what a colleague adds inside still fits. */
+export const LOCAL_PAGE_DEPTH = MAX_PAGE_DEPTH - 4;
+
+/**
+ * Refuses an own change that nests deeper than LOCAL_PAGE_DEPTH. Beyond MAX_PAGE_DEPTH other browsers and collab
+ * cut the page, and with it what a colleague typed there. Where it is that deep already, everything that does
+ * not go deeper still works.
+ */
+const DepthLimit = Extension.create({
+  name: "depthLimit",
+  addProseMirrorPlugins: () => [
+    new Plugin({
+      filterTransaction: (tr) => {
+        if (!tr.docChanged || isChangeOrigin(tr)) return true;
+        return tr.mapping.maps.every((map, n) => {
+          // The whole span of the step: wrapping something in a quote only touches its two ends.
+          let [from, to, start, end] = [Infinity, -1, Infinity, -1];
+          map.forEach((oldFrom, oldTo, newFrom, newTo) => {
+            [from, to, start, end] = [Math.min(from, oldFrom), Math.max(to, oldTo), Math.min(start, newFrom), Math.max(end, newTo)];
+          });
+          if (end < 0) return true;
+          const depth = deepest(tr.docs[n + 1] ?? tr.doc, start, end);
+          return depth <= LOCAL_PAGE_DEPTH || depth <= deepest(tr.docs[n], from, to);
+        });
+      },
+    }),
+  ],
+});
+
+/** The deepest level between two positions, counted as in pageGuard: the document is 1, text a level of its own. */
+function deepest(doc: Transaction["doc"], from: number, to: number): number {
+  let level = doc.resolve(from).depth + 1;
+  doc.nodesBetween(from, to, (node, pos) => {
+    level = Math.max(level, doc.resolve(pos).depth + (node.isTextblock ? 3 : 2));
+  });
+  return level;
+}
+
+const memberName = (m: Member | undefined) => String(m?.name ?? UNKNOWN_MEMBER);
+
+/**
+ * Brings the names in an open editor up to date with the member list: mentions and carets are drawn once, and
+ * ProseMirror ignores a change inside them. Nothing reaches the document.
+ */
+export function redrawMembers(root: HTMLElement, members: ReadonlyMap<string, Member>): void {
+  for (const el of root.querySelectorAll<HTMLElement>('[data-type="mention"]')) {
+    const text = `@${memberName(members.get(el.dataset.id ?? ""))}`;
+    if (el.textContent !== text) el.textContent = text;
+  }
+  for (const caret of root.querySelectorAll<HTMLElement>("[data-caret]")) paintCaret(caret, members.get(caret.dataset.caret!));
+}
+
+function paintCaret(caret: HTMLElement, m: Member | undefined): void {
+  const color = safeColor(m?.avatar_color);
+  const label = caret.firstElementChild as HTMLElement;
+  caret.style.borderColor = color;
+  label.style.backgroundColor = color;
+  if (label.textContent !== memberName(m)) label.textContent = memberName(m);
 }
 
 const PageLink = Link.extend({
@@ -309,18 +392,7 @@ const PageLink = Link.extend({
       return new Plugin({ ...p.spec, appendTransaction: (trs, before, after) => (trs.some((tr) => isChangeOrigin(tr)) ? null : append.call(p, trs, before, after)) });
     });
     // TipTap's own click handler calls window.open without noopener.
-    plugins.push(
-      new Plugin({
-        props: {
-          handleClick: (view, _pos, event) => {
-            const href = view.editable && event.button === 0 && event.target instanceof Element ? event.target.closest("a")?.getAttribute("href") : null;
-            if (!href || !isAllowedPageHref(href)) return false;
-            window.open(href, "_blank", "noopener,noreferrer");
-            return true;
-          },
-        },
-      }),
-    );
+    plugins.push(openLinks(isAllowedPageHref));
     return plugins;
   },
 }).configure({
@@ -369,7 +441,7 @@ function isCursorPosition(v: unknown): boolean {
   return (type === null || isYId(type)) && (item === null || isYId(item)) && (tname === null || tname === "default") && (type !== null || item !== null || tname !== null);
 }
 
-function pageCaret(nameOf: (id: unknown) => string, colorOf: (id: unknown) => string) {
+function pageCaret(memberOf: (id: unknown) => Member | undefined) {
   return CollaborationCaret.extend({
     addProseMirrorPlugins() {
       const carets = yCursorPlugin(this.options.provider.awareness, {
@@ -381,18 +453,17 @@ function pageCaret(nameOf: (id: unknown) => string, colorOf: (id: unknown) => st
         },
         // Of the awareness user only the id counts: collab checks it against the connection, name and colour not.
         cursorBuilder: (user) => {
-          const id = (user as { id?: unknown }).id;
+          const id = mentionId((user as { id?: unknown }).id);
           const caret = document.createElement("span");
           caret.className = "collaboration-carets__caret pointer-events-none relative -mx-px border-x";
-          caret.style.borderColor = colorOf(id);
+          caret.dataset.caret = id ?? "";
           const label = document.createElement("span");
           label.className = "collaboration-carets__label absolute bottom-full -left-px rounded-sm px-1 text-xs font-semibold whitespace-nowrap text-white select-none";
-          label.style.backgroundColor = colorOf(id);
-          label.textContent = nameOf(id);
           caret.append(label);
+          paintCaret(caret, memberOf(id));
           return caret;
         },
-        selectionBuilder: (user) => ({ class: "collaboration-carets__selection", style: `background-color: ${colorOf((user as { id?: unknown }).id)}33` }),
+        selectionBuilder: (user) => ({ class: "collaboration-carets__selection", style: `background-color: ${safeColor(memberOf((user as { id?: unknown }).id)?.avatar_color)}33` }),
       });
       // An exception here would abort the transaction that brings a colleague's text, and the editor's next
       // change would then overwrite it. Better no carets.

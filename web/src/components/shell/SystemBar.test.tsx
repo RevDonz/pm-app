@@ -21,6 +21,8 @@ vi.mock("@/lib/sync/socket", () => ({
   },
   retryNow: sock.retryNow,
 }));
+const route = vi.hoisted(() => ({ path: "/p/BIL" }));
+vi.mock("next/navigation", () => ({ usePathname: () => route.path }));
 function setStatus(s: SocketStatus) {
   act(() => {
     sock.status = s;
@@ -35,6 +37,7 @@ const realRect = HTMLElement.prototype.getBoundingClientRect;
 beforeEach(() => {
   vi.useFakeTimers();
   sock.status = "open";
+  route.path = "/p/BIL";
   sock.retryNow.mockReset();
   _resetProtocolForTests();
   // jsdom has no layout: the bar reports 24 px tall when it has content.
@@ -77,7 +80,7 @@ test("SystemBar sets --sysbar-h to 0px when hidden and to its height when shown"
   act(() => vi.advanceTimersByTime(1499));
   expect(bar().textContent).toBe("");
   act(() => vi.advanceTimersByTime(1));
-  expect(bar().textContent).toContain("Menyambung ulang… Halaman akan diperbarui otomatis.");
+  expect(bar().textContent).toContain("Menyambung ulang… Data akan diperbarui otomatis.");
   expect(bar().className).toContain("bg-warning-bg");
   expect(sysbarH()).toBe("24px");
 
@@ -91,10 +94,10 @@ test("SystemBar sets --sysbar-h to 0px when hidden and to its height when shown"
 test("offline shows at once; back online but not yet open keeps a notice up until open", () => {
   act(() => root.render(<SystemBar />));
   setStatus("offline");
-  expect(bar().textContent).toContain("Anda sedang offline. Halaman diperbarui lagi saat koneksi kembali.");
+  expect(bar().textContent).toContain("Anda sedang offline. Data diperbarui lagi saat koneksi kembali.");
   // The network is back and the socket reconnects: no 1.5 s gap, no false "Tersambung kembali.".
   setStatus("reconnecting");
-  expect(bar().textContent).toContain("Menyambung ulang… Halaman akan diperbarui otomatis.");
+  expect(bar().textContent).toContain("Menyambung ulang… Data akan diperbarui otomatis.");
   expect(document.body.textContent).not.toContain("Tersambung kembali.");
   setStatus("open");
   expect(bar().textContent).toBe("");
@@ -114,7 +117,7 @@ test("failing shows Coba lagi and Muat ulang; Coba lagi calls retryNow", () => {
   act(() => root.render(<SystemBar />));
   setStatus("failing");
   act(() => vi.advanceTimersByTime(1500));
-  expect(bar().textContent).toContain("Belum bisa tersambung ke server. Halaman mungkin belum terbaru.");
+  expect(bar().textContent).toContain("Belum bisa tersambung ke server. Data mungkin belum terbaru.");
   expect(button("Muat ulang")).toBeDefined();
   act(() => button("Coba lagi")!.click());
   expect(sock.retryNow).toHaveBeenCalledTimes(1);
@@ -168,4 +171,25 @@ test("outdated on desktop shows the short copy; the full copy stays for screen r
   expect(full.className.split(/\s+/)).toContain("md:sr-only"); // visible on phones, read on desktop
   expect(brief.getAttribute("aria-hidden")).toBe("true");
   expect(brief.className.split(/\s+/)).toEqual(expect.arrayContaining(["hidden", "md:inline"]));
+});
+
+test("system bar: no reconnecting bar on the editor route, nor its 'Tersambung kembali.'; offline still shows", () => {
+  route.path = "/p/BIL/pages/01937a2c-1b2c-7d3e-8f40-000000000001";
+  act(() => root.render(<SystemBar />));
+  setStatus("reconnecting");
+  act(() => vi.advanceTimersByTime(60_000));
+  expect(bar().textContent).toBe("");
+  expect(sysbarH()).toBe("0px");
+  setStatus("failing");
+  expect(bar().textContent).toBe("");
+  // Leaving the editor while the connection is still away: the bar is back at once.
+  route.path = "/p/BIL";
+  act(() => root.render(<SystemBar />));
+  expect(bar().textContent).toContain("Belum bisa tersambung ke server. Data mungkin belum terbaru.");
+  route.path = "/p/BIL/pages/01937a2c-1b2c-7d3e-8f40-000000000001";
+  act(() => root.render(<SystemBar />));
+  expect(bar().textContent).toBe("");
+  expect(document.body.textContent).not.toContain("Tersambung kembali.");
+  setStatus("offline");
+  expect(bar().textContent).toContain("Anda sedang offline. Data diperbarui lagi saat koneksi kembali.");
 });

@@ -169,7 +169,7 @@ test("api down: the bar appears within 2 s without moving the board, and leaves 
   const { old, leftAt } = await apiDown(p, sock);
   await expectBarSoon(p, leftAt);
   // The copy itself, spelled out once (spec §5.1), not only through SYS_TEXT.
-  await expect(sysbar(p)).toContainText("Menyambung ulang… Halaman akan diperbarui otomatis.");
+  await expect(sysbar(p)).toContainText("Menyambung ulang… Data akan diperbarui otomatis.");
 
   // The 24 px strip sits in main's top padding: right of the sidebar, above the page heading, nothing moved.
   const bar = (await sysbar(p).boundingBox())!;

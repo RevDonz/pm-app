@@ -67,9 +67,12 @@ export async function fetchRevision(id: string): Promise<{ revision: { id: strin
   return apiFetch(`/api/page-revisions/${encodeURIComponent(id)}`);
 }
 
+/** collab itself gives up on a socket without a token after 5 s. */
+const TOKEN_TIMEOUT_MS = 10_000;
+
 /** A one-minute token for the collab server; never stored or logged. */
-export async function fetchCollabToken(pageId: string): Promise<{ token: string; expires_at: string; url: string; document: string; mode: "write" | "read" }> {
-  return apiFetch(`${pagePath(pageId)}/collab-token`, { method: "POST", mutationId: newMutationId() });
+export async function fetchCollabToken(pageId: string, signal?: AbortSignal): Promise<{ token: string; expires_at: string; url: string; document: string; mode: "write" | "read" }> {
+  return apiFetch(`${pagePath(pageId)}/collab-token`, { method: "POST", mutationId: newMutationId(), signal, timeoutMs: TOKEN_TIMEOUT_MS });
 }
 
 // --- the list

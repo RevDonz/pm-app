@@ -1,9 +1,10 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { isAppOutdated, subscribeAppOutdated } from "@/lib/protocol";
 import { getSocketStatus, retryNow, subscribeSocketStatus, type SocketStatus } from "@/lib/sync/socket";
-import { RECOVERED_TEXT, SYS_SHORT_TEXT, SYS_TEXT, pickSysMessage, showDelay, type SysMessage } from "@/lib/sysbar";
+import { RECOVERED_TEXT, SYS_SHORT_TEXT, SYS_TEXT, pickSysMessage, showDelay, sysMessageOn, type SysMessage } from "@/lib/sysbar";
 import { cn } from "@/components/ui/cn";
 
 // --- the current notice, shared by every reader ----------------------------------
@@ -110,8 +111,11 @@ export function useRecovered(msg: SysMessage | null): boolean {
  * sheets can keep clear of it. Stays clickable over an open dialog.
  */
 export function SystemBar() {
-  const msg = useSysMessage();
-  const recovered = useRecovered(msg);
+  const path = usePathname();
+  const notice = useSysMessage();
+  const msg = sysMessageOn(path, notice);
+  // Of the notice itself: opening the page editor hides one, which is no recovery.
+  const recovered = useRecovered(notice) && sysMessageOn(path, "reconnecting") !== null;
   const ref = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {

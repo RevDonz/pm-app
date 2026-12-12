@@ -5,7 +5,8 @@ import { Editor, getSchema } from "@tiptap/core";
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from "y-protocols/awareness";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import * as Y from "yjs";
-import { isAllowedPageHref, MAX_PAGE_DEPTH, pageExtensions, pageFits } from "./pageSchema";
+import { isAllowedPageHref, LOCAL_PAGE_DEPTH, MAX_PAGE_DEPTH, pageExtensions, pageFits, redrawMembers } from "./pageSchema";
+import type { Member } from "@/lib/types";
 import { BUDI, EVIL, evilAttrs, expectSafeDom, GO_KEPT, GO_REMOVED, goFile, member, members, SARI, STRANGER } from "./pageTestkit";
 
 const ME = SARI;
@@ -348,28 +349,116 @@ describe("content that does not fit the schema (an old tab during a deploy)", ()
       expect(before).toContain("<table><paragraph>sel</paragraph></table>");
       editor.commands.insertContentAt(1, "x");
       expect(doc.getXmlFragment("default").toString()).toBe(before);
-      expect(pageFits(doc)).toBe(false);
+      expect(pageFits(doc, "remote")).toBe(false);
     }
   });
 
   test("pageFits: true again once collab has repaired it, and only looks", () => {
     const doc = new Y.Doc();
-    expect(pageFits(doc)).toBe(true); // a new page
+    expect(pageFits(doc, "remote")).toBe(true); // a new page
     receive(doc, el("paragraph", {}, txt("awal")), table());
     const state = Y.encodeStateAsUpdate(doc);
-    expect(pageFits(doc)).toBe(false);
+    expect(pageFits(doc, "remote")).toBe(false);
     expect(Y.encodeStateAsUpdate(doc)).toEqual(state);
     const f = doc.getXmlFragment("default");
     doc.transact(() => {
       f.delete(1, 1);
       f.insert(1, [el("paragraph", {}, txt("sel"))]);
     }, "remote");
-    expect(pageFits(doc)).toBe(true);
+    expect(pageFits(doc, "remote")).toBe(true);
     const { editor, host, onMisfit } = mount(doc);
     expect(onMisfit).not.toHaveBeenCalled();
     expect(editor.isEditable).toBe(true);
     expect(host.textContent).toBe("awalsel");
   });
+});
+
+test("pageFits takes the impossible shapes out first: a tab that locked over one unlocks once the rest fits", () => {
+  const doc = new Y.Doc();
+  receive(doc, el("paragraph", {}, txt("awal")));
+  const { editor } = mount(doc);
+  editor.destroy(); // locked and taken away: nobody guards the document meanwhile
+  receive(doc, el("text"));
+  const sent: unknown[] = [];
+  doc.on("update", (_u: Uint8Array, origin: unknown) => sent.push(origin));
+  expect(pageFits(doc, "provider")).toBe(true);
+  expect(sent).toEqual(["provider"]); // with the provider's origin: not sent, and not this person's change
+});
+
+describe("this person cannot nest deeper than a few levels above the limit", () => {
+  /** `n` quotes in each other around one paragraph: its text is on level n + 3. */
+  const quotes = (n: number, text: string) => {
+    let at = el("paragraph", {}, txt(text));
+    for (let i = 0; i < n; i++) at = el("blockquote", {}, at);
+    return at;
+  };
+  const opened = (n: number) => {
+    const doc = new Y.Doc();
+    receive(doc, quotes(n, "dalam"));
+    const { editor } = mount(doc);
+    let pos = 0;
+    editor.state.doc.descendants((node, at) => {
+      if (node.isText) pos = at;
+    });
+    editor.commands.setTextSelection(pos + 1);
+    return { doc, editor, text: () => doc.getXmlFragment("default").toString() };
+  };
+  const deepest = LOCAL_PAGE_DEPTH - 3;
+
+  test("one more quote: yes up to the limit, not beyond it", () => {
+    const x = opened(deepest - 1);
+    expect(x.editor.commands.setBlockquote()).toBe(true);
+    expect(x.text().split("<blockquote>")).toHaveLength(deepest + 1);
+    const before = x.text();
+    x.editor.commands.setBlockquote();
+    expect(x.text()).toBe(before);
+    expect(x.editor.state.doc.textContent).toBe("dalam");
+  });
+
+  test("where a colleague (or an attacker) already went deeper, typing, Enter and lifting out still work", () => {
+    const { doc, editor, text } = opened(MAX_PAGE_DEPTH - 3);
+    editor.commands.insertContent("x");
+    expect(text()).toContain("dxalam");
+    editor.commands.splitBlock();
+    expect(text()).toContain("<paragraph>dx</paragraph><paragraph>alam</paragraph>");
+    const before = text();
+    editor.commands.setBlockquote();
+    expect(text()).toBe(before);
+    editor.commands.unsetBlockquote();
+    expect(text()).not.toBe(before);
+    receive(doc, el("paragraph", {}, txt("dari Budi"))); // a colleague's change is never refused
+    expect(editor.state.doc.textContent).toContain("dari Budi");
+  });
+
+  test("pasted deep content is not taken over", () => {
+    const { editor, text } = opened(2);
+    const before = text();
+    paste(editor, `<p>a</p>${"<blockquote>".repeat(70)}<p>x</p><p>y</p>${"</blockquote>".repeat(70)}<p>b</p>`);
+    expect(text()).toBe(before);
+    paste(editor, "<blockquote><p>boleh</p></blockquote>");
+    expect(text()).toContain("boleh");
+  });
+});
+
+test("redrawMembers: names and colours follow the member list in an open editor, without a change to the page", async () => {
+  const doc = new Y.Doc();
+  const live = new Map<string, Member>();
+  const { awareness, host } = mount(doc, live);
+  receive(doc, el("paragraph", {}, txt("halo"), el("mention", { id: BUDI })));
+  const at = Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex((doc.getXmlFragment("default").get(0) as Y.XmlElement).get(0) as Y.XmlText, 1));
+  receiveAwareness(awareness, { user: { id: BUDI, name: "", color: "" }, cursor: { anchor: at, head: at } });
+  await drawn();
+  const mention = host.querySelector('[data-type="mention"]')!;
+  const label = host.querySelector<HTMLElement>(".collaboration-carets__label")!;
+  expect([mention.textContent, label.textContent]).toEqual(["@Anggota tidak dikenal", "Anggota tidak dikenal"]);
+  const state = Y.encodeStateAsUpdate(doc);
+  live.set(BUDI, member(BUDI, "Budi Baru", "#a21caf"));
+  redrawMembers(host, live);
+  await drawn();
+  expect([host.querySelector('[data-type="mention"]'), host.querySelector(".collaboration-carets__label")]).toEqual([mention, label]);
+  expect([mention.textContent, label.textContent]).toEqual(["@Budi Baru", "Budi Baru"]);
+  expect(label.style.backgroundColor).toBe("rgb(162, 28, 175)");
+  expect(Y.encodeStateAsUpdate(doc)).toEqual(state);
 });
 
 test("indentation stops growing at the eighth level", () => {

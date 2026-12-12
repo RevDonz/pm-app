@@ -49,7 +49,7 @@ const ATTRS: Record<string, string[]> = {
   P: ["class"], H1: ["class"], H2: ["class"], H3: ["class"], UL: ["class", "data-type"], OL: ["class", "start"],
   LI: ["class", "data-type", "data-checked"], BLOCKQUOTE: ["class"], PRE: ["class"], CODE: ["class"], HR: ["class", "contenteditable"], BR: ["class"],
   STRONG: [], EM: [], S: [], A: ["class", "href", "rel", "target"],
-  SPAN: ["class", "data-type", "data-id", "style", "contenteditable"],
+  SPAN: ["class", "data-type", "data-id", "data-caret", "style", "contenteditable"],
   LABEL: ["contenteditable"], DIV: ["class", "style"], INPUT: ["type", "checked", "disabled", "aria-label"],
   IMG: ["class", "alt"], // ProseMirror's own cursor helper (ProseMirror-separator), never with a src
 };

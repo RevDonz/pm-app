@@ -2,9 +2,10 @@
 // (and keeps their text); this only has to keep the tab alive when one gets through: y-tiptap throws on these
 // shapes, or nests so deeply that the tab crashes, for everyone who opens the page.
 //
-// It only ever deletes, and only in this browser's copy: the deletions carry the provider's origin, so the
-// provider does not send them, they do not count as a change of this person, and collab stays the one place
-// that changes a page on its own.
+// It only ever deletes. The deletions carry the provider's origin, so the provider does not send them now and they
+// do not count as a change of this person; collab stays the one place that changes a page on its own. They do
+// go out with the next reconnect, though: Yjs' handshake carries every deletion. collab knows the ones that only
+// follow its own repair (T16c).
 
 import { yDocToProsemirrorJSON } from "@tiptap/y-tiptap";
 import type { Schema } from "@tiptap/pm/model";

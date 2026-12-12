@@ -1,5 +1,7 @@
 "use client";
 
+import { Extension } from "@tiptap/core";
+import { isAllowedUri } from "@tiptap/extension-link";
 import Mention from "@tiptap/extension-mention";
 import type { SuggestionKeyDownProps, SuggestionProps } from "@tiptap/suggestion";
 import { EditorContent, useEditor, type Editor as TipTapEditor } from "@tiptap/react";
@@ -16,6 +18,7 @@ import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, ItemFull, Json, Member } from "@/lib/types";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
+import { openLinks } from "@/components/ui/openLinks";
 import { RichText } from "./RichText";
 import type { ItemDescription } from "./useItemDescription";
 import { PATCH_TIMEOUT_MS } from "./useItemPatch";
@@ -46,7 +49,9 @@ export class MentionEnv {
 
 export function buildExtensions(env: MentionEnv) {
   return [
-    StarterKit,
+    StarterKit.configure({ link: { openOnClick: false } }),
+    // TipTap's own click handler opens links without noopener. A refused href is an empty one here.
+    Extension.create({ name: "openLinks", addProseMirrorPlugins: () => [openLinks((href) => !!isAllowedUri(href))] }),
     Mention.configure({
       HTMLAttributes: { class: "rounded-chip bg-accent/15 px-1 font-semibold text-accent-text" },
       renderText: ({ node }) => `@${node.attrs.label ?? node.attrs.id}`,

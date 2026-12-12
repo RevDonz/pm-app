@@ -1,0 +1,703 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { bannerFor, chipFor } from "@/lib/collab";
+import { unsentPages } from "@/lib/unsentPages";
+import { pageSession, type CollabSession } from "./collabSession";
+import { FakeCollab, lines, type } from "./collabTestkit";
+import { BUDI, SARI } from "./pageTestkit";
+
+const PAGE = "01937a2c-1b2c-7d3e-8f40-000000000001";
+const ME = SARI;
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+const refused = (status: number, code: string, message = "x") => json({ error: { code, message } }, status);
+
+let server: FakeCollab;
+let mode: "write" | "read";
+let content: unknown;
+/** Replaces the api's answer for a path that ends like this. */
+let answers: Record<string, () => Response | Promise<Response>>;
+let calls: string[];
+let releases: (() => void)[];
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  server = new FakeCollab();
+  mode = "write";
+  content = null;
+  answers = {};
+  calls = [];
+  releases = [];
+  let n = 0;
+  vi.stubGlobal("WebSocket", server.WebSocket);
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+    const what = url.endsWith("/collab-token") ? "token" : "page";
+    calls.push(what);
+    const aborted = new Promise<Response>((_, no) => init.signal?.addEventListener("abort", () => no(new DOMException("", "AbortError"))));
+    aborted.catch(() => {});
+    if (answers[what]) return Promise.race([answers[what](), aborted]);
+    return Promise.resolve(what === "token" ? json({ token: `t${++n}`, expires_at: "", url: "/collab", document: `page:${PAGE}`, mode }) : json({ page: { id: PAGE }, content, mode }));
+  });
+});
+afterEach(() => {
+  for (const r of releases) r();
+  unsentPages.dropAll();
+  server.stop();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+const later = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+function open(onUnsent = () => {}): CollabSession & { away: () => void } {
+  const s = pageSession(PAGE, ME);
+  const away = s.retain({ onUnsent });
+  releases.push(away);
+  return Object.assign(s, { away });
+}
+async function connected() {
+  const s = open();
+  await later(50);
+  expect(s.getSnapshot().input.inSync).toBe(true);
+  return s;
+}
+/** What the caret extension does: the name on the caret. */
+const showMe = (s: CollabSession) => s.getSnapshot().provider!.setAwarenessField("user", { id: ME, name: "Sari", color: "#047857" });
+const input = (s: CollabSession) => s.getSnapshot().input;
+const chip = (s: CollabSession) => chipFor(input(s))?.text ?? null;
+const banner = (s: CollabSession) => bannerFor(input(s))?.kind ?? null;
+/** Would the browser ask before this tab closes? */
+const asksOnClose = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+const count = (what: string) => calls.filter((c) => c === what).length;
+
+describe("opening", () => {
+  test("token, socket, sync: the page is there; nothing is written and no change is claimed", async () => {
+    type(server.doc, "halo");
+    const before = server.text();
+    const s = open();
+    expect(s.getSnapshot().provider).toBeNull();
+    expect(input(s)).toMatchObject({ opened: true, syncedOnce: false, inSync: false });
+    await later(50);
+    expect(server.sockets.map((x) => x.url)).toEqual(["ws://localhost:3000/collab"]);
+    expect(server.tokens).toEqual(["t1"]);
+    expect(calls).toEqual(["token"]);
+    expect(lines(s.doc)).toEqual(["halo"]);
+    expect(input(s)).toMatchObject({ syncedOnce: true, inSync: true, unsynced: false, mode: "write" });
+    expect(chip(s)).toBe("Tersimpan");
+    expect(asksOnClose()).toBe(false);
+    await later(30_000);
+    expect(server.text()).toBe(before);
+    expect(server.sockets).toHaveLength(1);
+  });
+
+  test("collab unreachable: 'Menyambungkan…' after 3 s, then the page as soon as the server is back", async () => {
+    server.down = true;
+    const s = open();
+    await later(2_900);
+    expect(chip(s)).toBeNull();
+    await later(200);
+    expect(chip(s)).toBe("Menyambungkan… Isi ditampilkan hanya baca sampai tersambung.");
+    type(server.doc, "halo");
+    server.down = false;
+    await later(4_100);
+    expect(lines(s.doc)).toEqual(["halo"]);
+    expect(chip(s)).toBe("Tersimpan");
+  });
+
+  test("503 collab_disabled: no provider, no socket, no second question", async () => {
+    answers.token = () => refused(503, "collab_disabled");
+    const s = open();
+    await later(60_000);
+    expect(s.getSnapshot().provider).toBeNull();
+    expect(chip(s)).toBe("Mode baca: edit bersama sedang tidak tersedia.");
+    expect(server.sockets).toEqual([]);
+    expect(calls).toEqual(["token"]);
+  });
+
+  test("a token request that fails, or never answers, is made again", async () => {
+    let n = 0;
+    answers.token = () => {
+      n++;
+      if (n === 1) return refused(500, "internal");
+      if (n === 2) return new Promise<Response>(() => {});
+      delete answers.token;
+      return json({ token: "t", expires_at: "", url: "/collab", document: `page:${PAGE}`, mode });
+    };
+    const s = open();
+    await later(1_000);
+    expect(n).toBe(2);
+    await later(12_000);
+    expect(input(s).inSync).toBe(true);
+  });
+
+  test("collab-token 404: the page is gone", async () => {
+    answers.token = () => refused(404, "page_not_found");
+    const s = open();
+    await later(10_000);
+    expect(s.getSnapshot().ended).toEqual({ kind: "gone" });
+    expect(calls).toEqual(["token"]);
+  });
+});
+
+describe("what counts as saved", () => {
+  test("typing: 'Menyimpan…' until collab says saved; closing the tab asks only in between", async () => {
+    const s = await connected();
+    type(s.doc, "satu");
+    expect(chip(s)).toBe("Menyimpan…");
+    expect(asksOnClose()).toBe(true);
+    await later(400);
+    expect(lines(server.doc)).toEqual(["satu"]);
+    expect(chip(s)).toBe("Menyimpan…"); // the server has it, but did not store it yet
+    server.save();
+    await later(10);
+    expect(chip(s)).toBe("Tersimpan");
+    expect(asksOnClose()).toBe(false);
+  });
+
+  test("a saved message for older text does not cover what was typed since", async () => {
+    const s = await connected();
+    type(s.doc, "satu");
+    await later(400);
+    type(s.doc, "dua"); // still in the 200 ms batch
+    server.save();
+    await later(10);
+    expect(chip(s)).toBe("Menyimpan…");
+    await later(400);
+    server.save();
+    await later(10);
+    expect(chip(s)).toBe("Tersimpan");
+  });
+
+  test("a colleague's text is not our change", async () => {
+    const s = await connected();
+    await connectedColleague("dari Budi");
+    expect(lines(s.doc)).toEqual(["dari Budi"]);
+    expect(input(s).unsynced).toBe(false);
+    expect(asksOnClose()).toBe(false);
+  });
+
+  test("typed while the connection is made: nothing lost, nothing called saved", async () => {
+    let free!: () => void;
+    const held = new Promise<void>((r) => (free = r));
+    const s = await connected();
+    answers.token = async () => {
+      await held;
+      return json({ token: "t9", expires_at: "", url: "/collab", document: `page:${PAGE}`, mode });
+    };
+    server.closeAll();
+    for (let i = 0; i < 60; i++) {
+      type(s.doc, `a${i}`);
+      await later(100);
+    }
+    // The socket is open and waits for the token: nothing may go out before it (collab allows 8 messages).
+    expect(server.open).toHaveLength(1);
+    expect(server.open[0].received).toEqual([]);
+    free();
+    for (let i = 0; i < 200; i++) {
+      type(s.doc, `b${i}`);
+      await later(1); // also between the steps of the handshake
+    }
+    await later(500);
+    expect(lines(server.doc)).toEqual(lines(s.doc));
+    expect(lines(server.doc)).toHaveLength(260);
+    expect(chip(s)).toBe("Menyimpan…");
+    server.save();
+    await later(10);
+    expect(chip(s)).toBe("Tersimpan");
+  });
+
+  test("stored while we were away: no 'saved' comes any more, so the stored page is compared", async () => {
+    const s = await connected();
+    type(s.doc, "satu");
+    await later(400); // collab has it …
+    server.closeAll();
+    server.save(); // … and stores it while nobody is connected
+    await later(1_000);
+    expect(input(s).inSync).toBe(true);
+    expect(chip(s)).toBe("Menyimpan…");
+    content = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "sat" }] }] };
+    await later(15_000);
+    expect(count("page")).toBe(1);
+    expect(chip(s)).toBe("Menyimpan…"); // the stored text is older
+    content = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "satu" }] }] };
+    await later(60_000);
+    expect(chip(s)).toBe("Tersimpan");
+    const asked = count("page");
+    await later(120_000);
+    expect(count("page")).toBe(asked);
+  });
+
+  test("save_failing and save_rejected stay until a save covers everything", async () => {
+    const s = await connected();
+    type(s.doc, "satu");
+    await later(300);
+    server.broadcast({ type: "save_failing" });
+    await later(10);
+    expect(banner(s)).toBe("failing");
+    server.broadcast({ type: "save_rejected" });
+    await later(10);
+    expect(banner(s)).toBe("rejected");
+    server.save();
+    await later(10);
+    expect(banner(s)).toBeNull();
+    expect(chip(s)).toBe("Tersimpan");
+  });
+
+  /** Budi opens the page with a provider of his own and types. */
+  async function connectedColleague(text: string) {
+    const budi = pageSession(PAGE, ME, { alone: true });
+    releases.push(budi.retain({ onUnsent: () => {} }));
+    await later(50);
+    type(budi.doc, text);
+    await later(300);
+    server.save();
+    await later(10);
+  }
+});
+
+describe("losing the connection", () => {
+  test("typed while disconnected: kept, warned about after 30 s, and there once after the reconnect", async () => {
+    type(server.doc, "awal");
+    const s = await connected();
+    server.down = true;
+    server.closeAll();
+    expect(chip(s)).toBe("Menyambung ulang… Perubahan Anda aman di tab ini.");
+    for (let i = 0; i < 20; i++) type(s.doc, `luring ${i}`);
+    expect(asksOnClose()).toBe(true);
+    await later(31_000);
+    expect(chip(s)).toBe("Belum tersambung. Perubahan Anda belum tersimpan; jangan tutup tab ini.");
+    server.down = false;
+    await later(4_200);
+    expect(lines(server.doc)).toEqual(["awal", ...Array.from({ length: 20 }, (_, i) => `luring ${i}`)]);
+    expect(chip(s)).toBe("Menyimpan…");
+    // One handshake, not the batches of those 30 s one by one (collab allows 30 messages a second).
+    expect(server.sockets.at(-1)!.received.length).toBeLessThan(6);
+    server.save();
+    await later(10);
+    expect(chip(s)).toBe("Tersimpan");
+    expect(asksOnClose()).toBe(false);
+  });
+
+  test("every connect shows a new token", async () => {
+    const s = await connected();
+    for (let i = 0; i < 4; i++) {
+      server.closeAll(4401);
+      await later(5_000);
+      expect(input(s).inSync).toBe(true);
+    }
+    expect(server.tokens).toEqual(["t1", "t2", "t3", "t4", "t5"]);
+  });
+
+  test("waits 500 ms, doubling to 4 s; starts over only after a connection that lasted", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(1); // no jitter
+    const s = await connected();
+    const gaps = async (n: number) => {
+      const at: number[] = [];
+      let last = server.sockets.length;
+      const from = Date.now();
+      while (at.length < n) {
+        await later(50);
+        if (server.sockets.length > last) {
+          last = server.sockets.length;
+          at.push(Date.now() - from);
+        }
+      }
+      return at.map((t, i) => t - (at[i - 1] ?? 0));
+    };
+    server.refuse = 4503; // accepts every socket and refuses it at once
+    server.closeAll();
+    const waits = await gaps(6);
+    for (const [i, want] of [500, 1_000, 2_000, 4_000, 4_000, 4_000].entries()) expect(Math.abs(waits[i] - want), `wait ${i}: ${waits[i]}`).toBeLessThanOrEqual(100);
+    expect(chip(s)).toBe("Server sedang sibuk. Mencoba lagi…");
+    server.refuse = null;
+    await later(5_000);
+    expect(input(s).inSync).toBe(true);
+    server.closeAll(); // it did not last: still the long wait
+    expect((await gaps(1))[0]).toBeGreaterThan(3_000);
+    await later(15_000);
+    server.closeAll();
+    expect((await gaps(1))[0]).toBeLessThanOrEqual(600);
+  });
+
+  test("a socket that is dead without knowing it: typing finds out, and the text arrives", async () => {
+    const s = await connected();
+    server.deaf = true;
+    type(s.doc, "satu");
+    await later(5_000);
+    server.deaf = false;
+    expect(server.sockets).toHaveLength(1);
+    await later(8_000);
+    expect(server.sockets).toHaveLength(2);
+    expect(lines(server.doc)).toEqual(["satu"]);
+    expect(input(s).inSync).toBe(true);
+  });
+
+  test("a handshake that stops halfway is given up", async () => {
+    server.deaf = true;
+    const s = open();
+    await later(5_000);
+    server.deaf = false;
+    await later(15_000);
+    expect(input(s).inSync).toBe(true);
+  });
+
+  test("back online, or the laptop wakes up: connects at once, not after the wait", async () => {
+    const s = await connected();
+    server.down = true;
+    server.closeAll();
+    await later(20_000);
+    server.down = false;
+    window.dispatchEvent(new Event("online"));
+    await later(50);
+    expect(input(s).inSync).toBe(true);
+
+    // Asleep: no timer ran and the socket is gone, though nobody told this tab.
+    server.deaf = true;
+    vi.setSystemTime(Date.now() + 3_600_000);
+    server.deaf = false;
+    const before = server.sockets.length;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await later(50);
+    expect(server.sockets.length).toBe(before + 1);
+    expect(input(s).inSync).toBe(true);
+  });
+
+  test("coming back to the tab after a moment keeps the connection", async () => {
+    await connected();
+    await later(5_000);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await later(1_000);
+    expect(server.sockets).toHaveLength(1);
+  });
+
+  test("offline is said at once", async () => {
+    const s = await connected();
+    const on = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    window.dispatchEvent(new Event("offline"));
+    expect(chip(s)).toBe("Anda sedang offline. Jangan tutup tab ini sampai tersimpan.");
+    on.mockReturnValue(true);
+    window.dispatchEvent(new Event("online"));
+    await later(50);
+    expect(chip(s)).toBe("Tersimpan");
+  });
+
+  test("the CLOSE message of a server that stops, then its close: one reconnect", async () => {
+    const s = await connected();
+    server.sockets[0].sendClose("Server closed the connection");
+    setTimeout(() => server.sockets[0].serverClose(1001, ""), 5);
+    await later(700);
+    expect(server.sockets).toHaveLength(2);
+    expect(input(s).inSync).toBe(true);
+  });
+});
+
+describe("refusals", () => {
+  test("collab-token 401 stops reconnecting and shows the session-ended chip", async () => {
+    const s = await connected();
+    type(s.doc, "belum tersimpan");
+    answers.token = () => refused(401, "unauthenticated");
+    server.closeAll(4403);
+    answers.page = () => refused(401, "unauthenticated");
+    await later(60_000);
+    expect(chip(s)).toBe("Sesi Anda berakhir. Salin isi Anda, lalu masuk lagi.");
+    expect(lines(s.doc)).toEqual(["belum tersimpan"]);
+    expect(asksOnClose()).toBe(true);
+    const n = calls.length;
+    await later(60_000);
+    expect(calls).toHaveLength(n);
+    expect(server.open).toEqual([]);
+  });
+
+  test("the same when only the token request says it", async () => {
+    const s = await connected();
+    answers.token = () => refused(401, "unauthenticated");
+    server.closeAll();
+    await later(60_000);
+    expect(input(s).sessionEnded).toBe(true);
+    expect(count("token")).toBe(2);
+  });
+
+  test("close 1009: its own banner, the text stays, and no reconnect sends the same message again", async () => {
+    server.maxMessage = 5_000;
+    const s = await connected();
+    type(s.doc, "x".repeat(6_000));
+    await later(300);
+    expect(banner(s)).toBe("too-large");
+    expect(chip(s)).toBeNull();
+    expect(lines(s.doc)).toEqual(["x".repeat(6_000)]);
+    expect(asksOnClose()).toBe(true);
+    await later(120_000);
+    window.dispatchEvent(new Event("online"));
+    await later(10_000);
+    expect(server.sockets).toHaveLength(1);
+  });
+
+  test("4403 then GET 404: access revoked; the reason and the close of one refusal are one question", async () => {
+    const s = await connected();
+    answers.page = () => refused(404, "page_not_found");
+    server.refuse = 4403;
+    server.closeAll();
+    await later(20_000);
+    expect(s.getSnapshot().ended).toEqual({ kind: "revoked" });
+    expect(count("page")).toBe(1);
+    expect(server.sockets).toHaveLength(2);
+  });
+
+  test("4403 then GET 200 mode read: reconnects read-only", async () => {
+    const s = await connected();
+    mode = "read";
+    server.readOnly = true;
+    server.closeAll(4403);
+    await later(1_500);
+    expect(input(s)).toMatchObject({ mode: "read", inSync: true });
+    expect(chip(s)).toBe("Hanya baca");
+    expect(count("page")).toBe(1);
+    expect(s.getSnapshot().ended).toBeNull();
+  });
+
+  test("typed just before the project was archived: no alarm when collab has it, an alarm when it never got it", async () => {
+    const s = await connected();
+    type(s.doc, "terkirim");
+    await later(300);
+    mode = "read";
+    server.readOnly = true;
+    server.closeAll(4403);
+    await later(5_000);
+    expect(input(s).mode).toBe("read");
+    expect(banner(s)).toBeNull(); // collab is storing it
+    server.save();
+    await later(10);
+    expect(asksOnClose()).toBe(false);
+
+    s.away();
+    server.readOnly = false;
+    mode = "write";
+    const t = await connected();
+    server.deaf = true;
+    type(t.doc, "tidak terkirim");
+    mode = "read";
+    server.closeAll(4403);
+    server.deaf = false;
+    server.readOnly = true;
+    await later(5_000);
+    expect(banner(t)).toBe("rejected");
+    expect(asksOnClose()).toBe(true);
+  });
+
+  test("4403 again and again although GET says write: the wait grows", async () => {
+    await connected();
+    server.refuse = 4403;
+    server.closeAll();
+    await later(30_000);
+    expect(server.sockets.length).toBeLessThan(12);
+    expect(count("page")).toBe(server.sockets.length - 1);
+  });
+
+  test("4403 and no answer to the GET: asks again, does not give up", async () => {
+    const s = await connected();
+    answers.page = () => refused(502, "x");
+    server.closeAll(4403);
+    await later(3_000);
+    expect(count("page")).toBeGreaterThan(1);
+    delete answers.page;
+    await later(5_000);
+    expect(input(s).inSync).toBe(true);
+  });
+
+  test("4404 then 404: the page is gone", async () => {
+    const s = await connected();
+    answers.page = () => refused(404, "page_not_found");
+    server.closeAll(4404);
+    await later(5_000);
+    expect(s.getSnapshot().ended).toEqual({ kind: "gone" });
+  });
+
+  test("4410: deleted, by whom; it does not connect again and the text stays", async () => {
+    const s = await connected();
+    type(s.doc, "ketikan");
+    server.closeAll(4410, BUDI);
+    expect(s.getSnapshot().ended).toEqual({ kind: "deleted", actorUserId: BUDI });
+    await later(60_000);
+    expect(server.sockets).toHaveLength(1);
+    expect(lines(s.doc)).toEqual(["ketikan"]);
+  });
+
+  test("the event of the delete may come after the refusal: it knows better", async () => {
+    const s = await connected();
+    answers.page = () => refused(404, "page_not_found");
+    server.closeAll(4403);
+    await later(5_000);
+    expect(s.getSnapshot().ended).toEqual({ kind: "revoked" });
+    s.pageDeleted(BUDI);
+    expect(s.getSnapshot().ended).toEqual({ kind: "deleted", actorUserId: BUDI });
+    s.accessLost();
+    expect(s.getSnapshot().ended?.kind).toBe("deleted");
+  });
+
+  test("page_busy: reconnects shortly, which sends the change again", async () => {
+    const s = await connected();
+    server.refuseUpdates = "page_busy";
+    type(s.doc, "satu");
+    await later(300);
+    expect(chip(s)).toBe("Server sedang sibuk. Mencoba lagi…");
+    server.refuseUpdates = null;
+    await later(2_000);
+    expect(lines(server.doc)).toEqual(["satu"]);
+    expect(chip(s)).toBe("Menyimpan…");
+  });
+
+  test("page_full: the banner; the text stays; a saved message of older text does not take it away", async () => {
+    const s = await connected();
+    type(s.doc, "satu");
+    await later(300);
+    server.refuseUpdates = "page_full";
+    type(s.doc, "dua");
+    await later(300);
+    server.save();
+    await later(60_000);
+    expect(banner(s)).toBe("full");
+    expect(chip(s)).toBeNull();
+    expect(asksOnClose()).toBe(true);
+    expect(server.sockets).toHaveLength(1); // no loop
+  });
+});
+
+describe("leaving the page", () => {
+  test("nothing unsent: the socket closes, the listeners go, and nothing is asked any more", async () => {
+    const s = await connected();
+    showMe(s);
+    await later(300);
+    expect(server.awareness.states.size).toBe(1);
+    s.away();
+    await later(10);
+    expect(server.open).toEqual([]);
+    expect(server.awareness.states.size).toBe(0);
+    const n = calls.length;
+    window.dispatchEvent(new Event("online"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await later(120_000);
+    expect(calls).toHaveLength(n);
+    expect(server.sockets).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(1); // the testkit's own
+  });
+
+  test("while the token is on its way: no socket opens afterwards", async () => {
+    let free!: (r: Response) => void;
+    answers.token = () => new Promise<Response>((r) => (free = r));
+    const s = open();
+    await later(10);
+    s.away();
+    free(json({ token: "t", expires_at: "", url: "/collab", document: `page:${PAGE}`, mode }));
+    await later(60_000);
+    expect(server.sockets).toEqual([]);
+    expect(calls).toEqual(["token"]);
+  });
+
+  test("a letter typed just before leaving still arrives; then the connection ends", async () => {
+    const unsent = vi.fn();
+    const s = open(unsent);
+    await later(50);
+    type(s.doc, "terakhir");
+    s.away();
+    await later(50);
+    expect(lines(server.doc)).toEqual(["terakhir"]);
+    expect(server.open).toEqual([]);
+    expect(asksOnClose()).toBe(false);
+    await later(10_000);
+    expect(unsent).not.toHaveBeenCalled();
+  });
+
+  test("with text that never reached collab: the tab keeps it, says so, sends it when it can, and then lets go", async () => {
+    const unsent = vi.fn();
+    const s = open(unsent);
+    await later(50);
+    showMe(s);
+    server.down = true;
+    server.closeAll();
+    type(s.doc, "luring");
+    s.away();
+    expect(asksOnClose()).toBe(true);
+    await later(5_000);
+    expect(unsent).toHaveBeenCalledTimes(1);
+    server.down = false;
+    await later(5_000);
+    expect(lines(server.doc)).toEqual(["luring"]);
+    expect(asksOnClose()).toBe(false);
+    expect(server.open).toEqual([]);
+    expect(server.awareness.states.size).toBe(0); // nobody saw them on the page meanwhile
+  });
+
+  test("coming back before it was sent: the same text is there, offline too", async () => {
+    const s = await connected();
+    server.down = true;
+    server.closeAll();
+    type(s.doc, "luring");
+    s.away();
+    await later(8_000);
+    const again = open();
+    showMe(again);
+    expect(lines(again.doc)).toEqual(["luring"]);
+    expect(input(again)).toMatchObject({ syncedOnce: true, unsynced: true });
+    server.down = false;
+    await later(5_000);
+    expect(lines(server.doc)).toEqual(["luring"]);
+    expect(server.awareness.states.size).toBe(1);
+  });
+
+  test("coming back after it was sent: a new document from the server", async () => {
+    const s = await connected();
+    s.away();
+    type(server.doc, "baru");
+    const again = await connected();
+    expect(again.doc).not.toBe(s.doc);
+    expect(lines(again.doc)).toEqual(["baru"]);
+  });
+
+  test("the session ended with unsent text: after signing in again in this tab it is sent; another user never sees it", async () => {
+    const s = await connected();
+    answers.token = () => refused(401, "unauthenticated");
+    server.closeAll();
+    type(s.doc, "rahasia");
+    await later(1_000);
+    expect(input(s).sessionEnded).toBe(true);
+    s.away();
+    delete answers.token;
+    const again = await (async () => {
+      const x = open();
+      await later(50);
+      return x;
+    })();
+    expect(lines(server.doc)).toEqual(["rahasia"]);
+    expect(input(again).sessionEnded).toBe(false);
+
+    server.down = true;
+    server.closeAll();
+    type(again.doc, "lagi");
+    again.away();
+    const other = pageSession(PAGE, BUDI);
+    expect(lines(other.doc)).toEqual([]);
+    expect(asksOnClose()).toBe(false); // Sari's text went with her
+  });
+
+  test("development mounts everything twice: one connection is left", async () => {
+    const s = pageSession(PAGE, ME);
+    s.retain({ onUnsent: () => {} })();
+    releases.push(s.retain({ onUnsent: () => {} }));
+    await later(50);
+    expect(server.open).toHaveLength(1);
+    expect(input(s).inSync).toBe(true);
+    type(s.doc, "satu");
+    showMe(s);
+    await later(300);
+    expect(lines(server.doc)).toEqual(["satu"]);
+    expect(server.awareness.states.size).toBe(1);
+  });
+});
+
+test("listeners hear of a change of state, not of every letter", async () => {
+  const s = await connected();
+  const heard = vi.fn();
+  s.subscribe(heard);
+  for (let i = 0; i < 50; i++) {
+    type(s.doc, "x");
+    await later(30);
+  }
+  expect(heard).toHaveBeenCalledTimes(1); // saved → saving
+});
