@@ -1,0 +1,509 @@
+package richtext_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"pmapp/internal/richtext"
+)
+
+func readDoc(t testing.TB, name string) json.RawMessage {
+	t.Helper()
+	b, err := os.ReadFile("testdata/pagedoc/" + name)
+	require.NoError(t, err)
+	return b
+}
+
+// remarshal is raw in canonical form: decoded to generic JSON and encoded
+// again (object keys sorted).
+func remarshal(t testing.TB, raw []byte) string {
+	t.Helper()
+	var v any
+	require.NoError(t, json.Unmarshal(raw, &v))
+	b, err := json.Marshal(v)
+	require.NoError(t, err)
+	return string(b)
+}
+
+func norm(t testing.TB, doc string) map[string]any {
+	t.Helper()
+	out, err := richtext.NormalizePageDoc(json.RawMessage(doc))
+	require.NoError(t, err, doc)
+	var v map[string]any
+	require.NoError(t, json.Unmarshal(out, &v))
+	return v
+}
+
+// para wraps inline nodes (JSON) in a doc with one paragraph.
+func para(inline ...string) string {
+	return `{"type":"doc","content":[{"type":"paragraph","content":[` + strings.Join(inline, ",") + `]}]}`
+}
+
+// firstInline is the paragraph's inline content of a para() document.
+func firstInline(t testing.TB, v map[string]any) []any {
+	t.Helper()
+	blocks := v["content"].([]any)
+	p := blocks[0].(map[string]any)
+	require.Equal(t, "paragraph", p["type"])
+	c, _ := p["content"].([]any)
+	return c
+}
+
+func TestNormalizeKeepsAllowedDoc(t *testing.T) {
+	raw := readDoc(t, "allowed.json")
+	out, err := richtext.NormalizePageDoc(raw)
+	require.NoError(t, err)
+	assert.Equal(t, remarshal(t, raw), string(out))
+}
+
+func TestNormalizeDropsForbiddenAttrs(t *testing.T) {
+	evil := `"class":"fixed inset-0","style":"opacity:0","target":"_self","rel":"opener","onclick":"alert(1)","id":"x"`
+	doc := `{"type":"doc","attrs":{` + evil + `},"content":[
+	  {"type":"paragraph","attrs":{` + evil + `},"content":[{"type":"text","text":"a","attrs":{` + evil + `},
+	     "marks":[{"type":"bold","attrs":{` + evil + `}},{"type":"link","attrs":{"href":"https://a.b",` + evil + `}}]}]},
+	  {"type":"heading","attrs":{"level":7,` + evil + `},"content":[{"type":"text","text":"h7"}]},
+	  {"type":"heading","attrs":{"level":0},"content":[{"type":"text","text":"h0"}]},
+	  {"type":"heading","attrs":{"level":2.9},"content":[{"type":"text","text":"h2"}]},
+	  {"type":"orderedList","attrs":{"start":"x","type":"a"},"content":[{"type":"listItem","attrs":{` + evil + `},"content":[{"type":"paragraph"}]}]},
+	  {"type":"orderedList","attrs":{"start":100001},"content":[]},
+	  {"type":"orderedList","attrs":{"start":42},"content":[]},
+	  {"type":"codeBlock","attrs":{"language":"<script>"},"content":[{"type":"text","text":"x"}]},
+	  {"type":"codeBlock","attrs":{"language":"c++"},"content":[{"type":"text","text":"y"}]},
+	  {"type":"codeBlock","attrs":{"language":"abcdefghijklmnopqrstu"}},
+	  {"type":"taskList","content":[{"type":"taskItem","attrs":{"checked":"yes"}},{"type":"taskItem","attrs":{"checked":true,` + evil + `}},{"type":"taskItem"}]},
+	  {"type":"blockquote","attrs":{` + evil + `}},
+	  {"type":"horizontalRule","attrs":{` + evil + `},"content":[{"type":"text","text":"anak"}],"marks":[{"type":"bold"}]},
+	  {"type":"bulletList","attrs":{` + evil + `}}
+	]}`
+	out, err := richtext.NormalizePageDoc(json.RawMessage(doc))
+	require.NoError(t, err)
+	s := string(out)
+	for _, k := range []string{"class", "style", "target", "rel", "onclick", `"id"`, "fixed inset", "opener", "alert"} {
+		assert.NotContains(t, s, k)
+	}
+	var v map[string]any
+	require.NoError(t, json.Unmarshal(out, &v))
+	_, hasAttrs := v["attrs"]
+	assert.False(t, hasAttrs, "doc has no attributes")
+	b := v["content"].([]any)
+	attrs := func(i int) map[string]any {
+		a, _ := b[i].(map[string]any)["attrs"].(map[string]any)
+		return a
+	}
+	assert.Nil(t, attrs(0), "paragraph has no attributes")
+	text := b[0].(map[string]any)["content"].([]any)[0].(map[string]any)
+	_, hasAttrs = text["attrs"]
+	assert.False(t, hasAttrs, "text has no attributes")
+	assert.Equal(t, []any{map[string]any{"type": "bold"}, map[string]any{"type": "link", "attrs": map[string]any{"href": "https://a.b"}}}, text["marks"])
+	assert.Equal(t, map[string]any{"level": 3.0}, attrs(1))
+	assert.Equal(t, map[string]any{"level": 1.0}, attrs(2))
+	assert.Equal(t, map[string]any{"level": 2.0}, attrs(3))
+	assert.Equal(t, map[string]any{"start": 1.0}, attrs(4))
+	assert.Nil(t, b[4].(map[string]any)["content"].([]any)[0].(map[string]any)["attrs"], "listItem has no attributes")
+	assert.Equal(t, map[string]any{"start": 1.0}, attrs(5))
+	assert.Equal(t, map[string]any{"start": 42.0}, attrs(6))
+	assert.Nil(t, attrs(7), "<script> language removed")
+	assert.Equal(t, map[string]any{"language": "c++"}, attrs(8))
+	assert.Nil(t, attrs(9), "21 characters removed")
+	items := b[10].(map[string]any)["content"].([]any)
+	for i, want := range []bool{false, true, false} {
+		assert.Equal(t, map[string]any{"checked": want}, items[i].(map[string]any)["attrs"], i)
+	}
+	assert.Nil(t, attrs(11))
+	hr := b[12].(map[string]any)
+	assert.Equal(t, map[string]any{"type": "horizontalRule"}, hr, "no attrs, content or marks on a leaf block")
+	assert.Nil(t, attrs(13))
+}
+
+func TestNormalizeLinks(t *testing.T) {
+	long := "https://contoh.co.id/" + strings.Repeat("a", 2048-len("https://contoh.co.id/"))
+	require.Len(t, long, 2048)
+	kept := []string{
+		"http://contoh.co.id", "https://contoh.co.id/a?b=c#d", "HTTPS://CONTOH.CO.ID", "HtTp://x.y", "mailto:tim@contoh.co.id",
+		"MAILTO:a@b.c", long,
+	}
+	removed := []string{
+		"javascript:x", "JaVaScRiPt:x", " javascript:x", "javascript :x", "java\tscript:x", "java\nscript:x", "\x01javascript:x",
+		"javascript&#58;x", "&#106;avascript:x", "javascript&colon;x", "jav&#x61;script:x",
+		"data:text/html,x", "DATA:text/html;base64,PHNjcmlwdD4=", "vbscript:x", "file:///etc/passwd", "ftp://x.y",
+		"//evil", "/x", "x", "#a", "", " ", "https:", "https://", "https:\\\\evil", "https:evil", "mailto:", "http ://x",
+		"https://contoh.co.id/ a", "https://x.y\u0000", long + "a", "javascript\uFF1Ax", "\u0085javascript:x",
+	}
+	for _, href := range kept {
+		b, _ := json.Marshal(href)
+		in := firstInline(t, norm(t, para(`{"type":"text","text":"t","marks":[{"type":"link","attrs":{"href":`+string(b)+`}}]}`)))
+		require.Len(t, in, 1, href)
+		assert.Equal(t, []any{map[string]any{"type": "link", "attrs": map[string]any{"href": href}}}, in[0].(map[string]any)["marks"], href)
+	}
+	for _, href := range removed {
+		b, _ := json.Marshal(href)
+		in := firstInline(t, norm(t, para(`{"type":"text","text":"t","marks":[{"type":"bold"},{"type":"link","attrs":{"href":`+string(b)+`}}]}`)))
+		require.Len(t, in, 1, href)
+		assert.Equal(t, map[string]any{"type": "text", "text": "t", "marks": []any{map[string]any{"type": "bold"}}}, in[0], "%q: mark removed, text kept", href)
+	}
+	// A link without href, with a non-string href, or a mark that is not an object.
+	for _, m := range []string{`{"type":"link"}`, `{"type":"link","attrs":{"href":7}}`, `"link"`, `{"type":7}`, `{"type":"underline"}`} {
+		in := firstInline(t, norm(t, para(`{"type":"text","text":"t","marks":[`+m+`]}`)))
+		assert.Equal(t, map[string]any{"type": "text", "text": "t"}, in[0], m)
+	}
+}
+
+func TestNormalizeMentions(t *testing.T) {
+	id := uuid.Must(uuid.NewV7())
+	in := firstInline(t, norm(t, para(
+		`{"type":"mention","attrs":{"id":"`+id.String()+`","label":"Admin palsu","mentionSuggestionChar":"@"}}`,
+		`{"type":"mention","attrs":{"id":"x","label":"Siapa"}}`,
+		`{"type":"mention","attrs":{"id":"`+strings.ToUpper(id.String())+`"}}`,
+		`{"type":"mention"}`,
+		`{"type":"text","text":"!"}`,
+	)))
+	require.Len(t, in, 3)
+	assert.Equal(t, map[string]any{"type": "mention", "attrs": map[string]any{"id": id.String()}}, in[0], "label removed")
+	assert.Equal(t, map[string]any{"type": "mention", "attrs": map[string]any{"id": id.String()}}, in[1], "id canonicalised")
+	assert.Equal(t, "!", in[2].(map[string]any)["text"])
+}
+
+func TestNormalizeUnknownNodes(t *testing.T) {
+	v := norm(t, `{"type":"doc","content":[
+	  {"type":"iframe","attrs":{"src":"https://evil"},"content":[{"type":"text","text":"isi iframe"}]},
+	  {"type":"image","attrs":{"src":"x"}},
+	  {"type":"table","content":[{"type":"tableRow","content":[
+	    {"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":"sel satu"}]}]},
+	    {"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":"sel dua"}]}]}]}]},
+	  {"type":"script","content":[{"type":"text","text":"alert(1)"}]},
+	  {"type":"paragraph","content":[{"type":"text","text":"a"},{"type":"emoji","content":[{"type":"text","text":"senyum"}]},{"type":"emoji"}]}
+	]}`)
+	b := v["content"].([]any)
+	require.Len(t, b, 4, "the empty image is removed")
+	p := func(text string) map[string]any {
+		return map[string]any{"type": "paragraph", "content": []any{map[string]any{"type": "text", "text": text}}}
+	}
+	assert.Equal(t, p("isi iframe"), b[0])
+	assert.Equal(t, p("sel satu\nsel dua"), b[1])
+	assert.Equal(t, p("alert(1)"), b[2])
+	assert.Equal(t, map[string]any{"type": "paragraph", "content": []any{
+		map[string]any{"type": "text", "text": "a"}, map[string]any{"type": "text", "text": "senyum"},
+	}}, b[3], "an unknown inline node becomes a text node; an empty one goes")
+
+	raw := readDoc(t, "hostile.json")
+	out, err := richtext.NormalizePageDoc(raw)
+	require.NoError(t, err)
+	plain := richtext.PlainText(out)
+	for _, run := range textRuns(t, raw) {
+		assert.Contains(t, plain, run, "text run kept")
+	}
+	assert.NoError(t, checkAllowed(out))
+}
+
+// textRuns collects every non-empty "text" string of a JSON document, except
+// under the leaf nodes horizontalRule, hardBreak and mention: content there
+// is outside the schema, never shown by the editor, and dropped.
+func textRuns(t testing.TB, raw []byte) []string {
+	var v any
+	require.NoError(t, json.Unmarshal(raw, &v))
+	var out []string
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if s, ok := x["text"].(string); ok && s != "" {
+				out = append(out, s)
+			}
+			switch x["type"] {
+			case "horizontalRule", "hardBreak", "mention":
+				return
+			}
+			for _, c := range x {
+				walk(c)
+			}
+		case []any:
+			for _, c := range x {
+				walk(c)
+			}
+		}
+	}
+	walk(v)
+	return out
+}
+
+// deep is a doc whose longest node path has exactly n nodes (n >= 3): doc,
+// n-3 blockquotes, a paragraph and a text node.
+func deep(n int) string {
+	var b strings.Builder
+	b.WriteString(`{"type":"doc","content":[`)
+	for i := 0; i < n-3; i++ {
+		b.WriteString(`{"type":"blockquote","content":[`)
+	}
+	b.WriteString(`{"type":"paragraph","content":[{"type":"text","text":"x"}]}`)
+	for i := 0; i < n-3; i++ {
+		b.WriteString(`]}`)
+	}
+	b.WriteString(`]}`)
+	return b.String()
+}
+
+func TestNormalizeRejects(t *testing.T) {
+	big := para(`{"type":"text","text":"` + strings.Repeat("a", richtext.MaxPageDocBytes) + `"}`)
+	for name, doc := range map[string]string{
+		"empty": ``, "null": `null`, "array": `[]`, "string": `"doc"`, "number": `1`, "missing type": `{"content":[]}`,
+		"type not string": `{"type":1}`, "root paragraph": `{"type":"paragraph"}`, "trailing": `{"type":"doc"} {}`, "broken": `{"type":"doc"`,
+		"depth 65": deep(65), "over 2 MiB": big,
+		"deep unknown": strings.Replace(deep(65), `"blockquote"`, `"weird"`, 1),
+		"deep arrays":  `{"type":"doc","content":` + strings.Repeat("[", 20000) + strings.Repeat("]", 20000) + `}`,
+		"deep lists": `{"type":"doc","content":[` + strings.Repeat(`{"type":"bulletList","content":[{"type":"listItem","content":[`, 32) +
+			`{"type":"paragraph"}` + strings.Repeat(`]}]}`, 32) + `]}`,
+	} {
+		_, err := richtext.NormalizePageDoc(json.RawMessage(doc))
+		assert.ErrorIs(t, err, richtext.ErrInvalidPageDoc, name)
+	}
+	_, err := richtext.NormalizePageDoc(json.RawMessage(deep(64)))
+	assert.NoError(t, err, "depth 64 is allowed")
+	for _, doc := range []string{`{"type":"doc"}`, `{"type":"doc","content":[]}`, `{"type":"doc","content":"x"}`} {
+		out, err := richtext.NormalizePageDoc(json.RawMessage(doc))
+		require.NoError(t, err, doc)
+		assert.JSONEq(t, `{"type":"doc"}`, string(out), doc)
+	}
+}
+
+func TestNormalizeStripsNUL(t *testing.T) {
+	// jsonb cannot hold U+0000; a text run keeps the rest.
+	in := firstInline(t, norm(t, para(`{"type":"text","text":"a\u0000b"}`, `{"type":"text","text":"\u0000"}`)))
+	assert.Equal(t, []any{map[string]any{"type": "text", "text": "ab"}}, in)
+}
+
+func TestNormalizeIdempotent(t *testing.T) {
+	for _, f := range []string{"allowed.json", "hostile.json"} {
+		once, err := richtext.NormalizePageDoc(readDoc(t, f))
+		require.NoError(t, err, f)
+		twice, err := richtext.NormalizePageDoc(once)
+		require.NoError(t, err, f)
+		assert.Equal(t, string(once), string(twice), f)
+	}
+}
+
+func TestTruncateUTF8(t *testing.T) {
+	s := strings.Repeat("é", 100)
+	got := richtext.TruncateUTF8(s, 51)
+	assert.Len(t, got, 50)
+	assert.True(t, utf8.ValidString(got))
+	assert.Equal(t, s, richtext.TruncateUTF8(s, 200))
+	assert.Equal(t, "", richtext.TruncateUTF8(s, 1))
+	assert.Equal(t, "ab", richtext.TruncateUTF8("abc", 2))
+	assert.Equal(t, "", richtext.TruncateUTF8("abc", 0))
+	emoji := "a😀b"
+	assert.Equal(t, "a", richtext.TruncateUTF8(emoji, 4))
+	assert.Equal(t, "a😀", richtext.TruncateUTF8(emoji, 5))
+}
+
+func TestPlainTextWithMentionLabels(t *testing.T) {
+	a, unknown := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	doc := para(`{"type":"text","text":"Halo "}`, `{"type":"mention","attrs":{"id":"`+a.String()+`","label":"Palsu"}}`,
+		`{"type":"text","text":" dan "}`, `{"type":"mention","attrs":{"id":"`+unknown.String()+`"}}`,
+		`{"type":"text","text":" "}`, `{"type":"mention","attrs":{"id":"bukan"}}`)
+	label := func(id uuid.UUID) string {
+		if id == a {
+			return "Budi"
+		}
+		return ""
+	}
+	assert.Equal(t, "Halo @Budi dan @ @", richtext.PlainTextWith(json.RawMessage(doc), label))
+	assert.Equal(t, "Halo @Palsu dan @"+unknown.String()+" @bukan", richtext.PlainText(json.RawMessage(doc)), "PlainText is unchanged")
+}
+
+// --- independent allow-list walker (does not share code with pagedoc.go) ---
+
+var (
+	languageRe = regexp.MustCompile(`^[a-z0-9+#-]{1,20}$`)
+	allowNodes = map[string]bool{"doc": true, "paragraph": true, "heading": true, "bulletList": true, "orderedList": true,
+		"listItem": true, "taskList": true, "taskItem": true, "blockquote": true, "codeBlock": true, "horizontalRule": true,
+		"hardBreak": true, "text": true, "mention": true}
+	allowMarks = map[string]bool{"bold": true, "italic": true, "strike": true, "code": true, "link": true}
+	nodeKeys   = map[string]bool{"type": true, "attrs": true, "content": true, "text": true, "marks": true}
+)
+
+func safeHref(h string) bool {
+	if h == "" || len(h) > 2048 {
+		return false
+	}
+	for _, c := range h {
+		if c <= 0x20 || c == 0x7f || c == '\\' {
+			return false
+		}
+	}
+	u, err := url.Parse(h)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		return u.Host != ""
+	case "mailto":
+		return u.Opaque != ""
+	}
+	return false
+}
+
+func checkAllowed(raw []byte) error {
+	var v any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&v); err != nil {
+		return err
+	}
+	root, ok := v.(map[string]any)
+	if !ok || root["type"] != "doc" {
+		return errors.New("root is not a doc")
+	}
+	var walk func(n map[string]any, depth int) error
+	walk = func(n map[string]any, depth int) error {
+		if depth > richtext.MaxPageDocDepth {
+			return errors.New("too deep")
+		}
+		for k := range n {
+			if !nodeKeys[k] {
+				return errors.New("key " + k)
+			}
+		}
+		typ, _ := n["type"].(string)
+		if !allowNodes[typ] {
+			return errors.New("node " + typ)
+		}
+		if _, ok := n["text"]; ok != (typ == "text") {
+			return errors.New("text key on " + typ)
+		}
+		if typ == "text" {
+			s, _ := n["text"].(string)
+			if s == "" || strings.ContainsRune(s, 0) {
+				return errors.New("bad text")
+			}
+		}
+		if a, ok := n["attrs"]; ok {
+			attrs, ok := a.(map[string]any)
+			if !ok || len(attrs) == 0 {
+				return errors.New("bad attrs on " + typ)
+			}
+			for k, val := range attrs {
+				switch {
+				case typ == "heading" && k == "level":
+					if val != json.Number("1") && val != json.Number("2") && val != json.Number("3") {
+						return errors.New("level")
+					}
+				case typ == "orderedList" && k == "start":
+					num, ok := val.(json.Number)
+					i, err := num.Int64()
+					if !ok || err != nil || i < 1 || i > 100000 {
+						return errors.New("start")
+					}
+				case typ == "taskItem" && k == "checked":
+					if _, ok := val.(bool); !ok {
+						return errors.New("checked")
+					}
+				case typ == "codeBlock" && k == "language":
+					s, _ := val.(string)
+					if !languageRe.MatchString(s) {
+						return errors.New("language")
+					}
+				case typ == "mention" && k == "id":
+					s, _ := val.(string)
+					if id, err := uuid.Parse(s); err != nil || id.String() != s {
+						return errors.New("mention id")
+					}
+				default:
+					return errors.New("attr " + typ + "." + k)
+				}
+			}
+		}
+		if typ == "mention" {
+			if a, _ := n["attrs"].(map[string]any); a == nil || a["id"] == nil {
+				return errors.New("mention without id")
+			}
+		}
+		if m, ok := n["marks"]; ok {
+			marks, ok := m.([]any)
+			if !ok || len(marks) == 0 || (typ != "text" && typ != "mention") {
+				return errors.New("marks on " + typ)
+			}
+			for _, mk := range marks {
+				mm, ok := mk.(map[string]any)
+				if !ok {
+					return errors.New("mark not object")
+				}
+				mt, _ := mm["type"].(string)
+				if !allowMarks[mt] {
+					return errors.New("mark " + mt)
+				}
+				for k := range mm {
+					if k != "type" && k != "attrs" {
+						return errors.New("mark key " + k)
+					}
+				}
+				a, hasAttrs := mm["attrs"].(map[string]any)
+				if mt != "link" && hasAttrs {
+					return errors.New("attrs on mark " + mt)
+				}
+				if mt == "link" {
+					h, _ := a["href"].(string)
+					if len(a) != 1 || !safeHref(h) {
+						return errors.New("unsafe link " + h)
+					}
+				}
+			}
+		}
+		if c, ok := n["content"]; ok {
+			kids, ok := c.([]any)
+			if !ok || len(kids) == 0 {
+				return errors.New("bad content on " + typ)
+			}
+			for _, k := range kids {
+				km, ok := k.(map[string]any)
+				if !ok {
+					return errors.New("child not object")
+				}
+				if err := walk(km, depth+1); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	return walk(root, 1)
+}
+
+func FuzzNormalizePageDoc(f *testing.F) {
+	for _, name := range []string{"allowed.json", "hostile.json"} {
+		f.Add(string(readDoc(f, name)))
+	}
+	f.Add(deep(64))
+	f.Add(para(`{"type":"text","text":"x","marks":[{"type":"link","attrs":{"href":"javascript:x"}}]}`))
+	f.Add(`{"type":"doc","content":[{"type":"x","content":[{"type":"y","content":[{"type":"text","text":"z"}]}]}]}`)
+	f.Fuzz(func(t *testing.T, in string) {
+		out, err := richtext.NormalizePageDoc(json.RawMessage(in))
+		if err != nil {
+			if !errors.Is(err, richtext.ErrInvalidPageDoc) {
+				t.Fatalf("unexpected error %v", err)
+			}
+			return
+		}
+		if len(out) > richtext.MaxPageDocBytes {
+			t.Fatalf("output over the limit: %d", len(out))
+		}
+		if err := checkAllowed(out); err != nil {
+			t.Fatalf("output not allowed: %v\n%s", err, out)
+		}
+		again, err := richtext.NormalizePageDoc(out)
+		if err != nil || !bytes.Equal(again, out) {
+			t.Fatalf("not idempotent: %v\n%s\n%s", err, out, again)
+		}
+	})
+}

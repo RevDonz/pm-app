@@ -52,11 +52,41 @@ func ValidateDoc(raw json.RawMessage) error {
 // headings, list items, ...) are separated by blank lines, hard breaks become
 // newlines and mention nodes render as "@label". Invalid input yields "".
 func PlainText(raw json.RawMessage) string {
+	return plainText(raw, labelOrID)
+}
+
+// PlainTextWith is PlainText with every mention rendered as "@" +
+// mentionLabel(id), where id is the mention's UUID; the document's own label
+// is ignored (page documents: names come from the member store, never from
+// the document, G74). A mention without a valid id, or whose label is "",
+// renders as "@".
+func PlainTextWith(raw json.RawMessage, mentionLabel func(uuid.UUID) string) string {
+	return plainText(raw, func(n node) string {
+		s, _ := n.Attrs["id"].(string)
+		id, err := uuid.Parse(s)
+		if err != nil {
+			return "@"
+		}
+		return "@" + mentionLabel(id)
+	})
+}
+
+func plainText(raw json.RawMessage, mention func(node) string) string {
 	var n node
 	if len(raw) == 0 || json.Unmarshal(raw, &n) != nil {
 		return ""
 	}
-	return strings.Join(blocks(n, 0), "\n\n")
+	return strings.Join(blocks(n, 0, mention), "\n\n")
+}
+
+// labelOrID renders a mention as "@label", else "@id", else "@".
+func labelOrID(n node) string {
+	for _, k := range []string{"label", "id"} {
+		if s, ok := n.Attrs[k].(string); ok && s != "" {
+			return "@" + s
+		}
+	}
+	return "@"
 }
 
 func children(n node) []node {
@@ -72,24 +102,19 @@ func children(n node) []node {
 
 func isInline(t string) bool { return t == "text" || t == "hardBreak" || t == "mention" }
 
-func inlineText(n node) string {
+func inlineText(n node, mention func(node) string) string {
 	switch n.Type {
 	case "text":
 		return n.Text
 	case "hardBreak":
 		return "\n"
 	case "mention":
-		for _, k := range []string{"label", "id"} {
-			if s, ok := n.Attrs[k].(string); ok && s != "" {
-				return "@" + s
-			}
-		}
-		return "@"
+		return mention(n)
 	}
 	return ""
 }
 
-func blocks(n node, depth int) []string {
+func blocks(n node, depth int, mention func(node) string) []string {
 	if depth > maxDepth {
 		return nil
 	}
@@ -105,9 +130,9 @@ func blocks(n node, depth int) []string {
 		var b strings.Builder
 		for _, k := range kids {
 			if isInline(k.Type) {
-				b.WriteString(inlineText(k))
+				b.WriteString(inlineText(k, mention))
 			} else {
-				for _, s := range blocks(k, depth+1) {
+				for _, s := range blocks(k, depth+1, mention) {
 					b.WriteString(s)
 				}
 			}
@@ -119,7 +144,7 @@ func blocks(n node, depth int) []string {
 	}
 	var out []string
 	for _, k := range kids {
-		out = append(out, blocks(k, depth+1)...)
+		out = append(out, blocks(k, depth+1, mention)...)
 	}
 	return out
 }
