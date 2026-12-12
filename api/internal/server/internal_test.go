@@ -19,7 +19,8 @@ var internalSecret = []byte("collab-to-api-secret-for-tests-0123456789")
 // router (served on HTTP_ADDR, routed by Caddy) knows neither path.
 func TestInternalNotOnPublicRouter(t *testing.T) {
 	h := server.New(server.Deps{BaseURL: "http://localhost:8780"})
-	for _, path := range []string{"/internal/collab/load", "/api/internal/collab/load", "/internal/collab/check", "/api/internal/collab/check"} {
+	for _, path := range []string{"/internal/collab/load", "/api/internal/collab/load", "/internal/collab/check", "/api/internal/collab/check",
+		"/internal/collab/store", "/api/internal/collab/store"} {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"page_id":"x"}`))
 		req.Header.Set("Origin", "http://localhost:8780")
 		req.Header.Set("Content-Type", "application/json")

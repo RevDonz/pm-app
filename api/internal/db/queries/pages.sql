@@ -348,3 +348,69 @@ WHERE g.id = x.id;
 
 -- name: DeleteCollabGrantsByID :exec
 DELETE FROM collab_grants WHERE id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: LockPageForStore :one
+-- The page a store writes, live or in the trash, locked after the project
+-- lock. Metadata only: the state (409), the old document (mentions) and the
+-- revision copy are read by their own statements when they are needed.
+SELECT p.id, p.project_id, pr.key AS project_key, p.title, (p.deleted_at IS NOT NULL)::boolean AS deleted,
+       p.content_rev, p.content_sha256, (p.ydoc_state IS NOT NULL)::boolean AS has_content,
+       octet_length(p.content_text)::int AS text_bytes, p.created_at, p.content_updated_at, p.editors_since_revision
+FROM pages p
+JOIN projects pr ON pr.id = p.project_id
+WHERE p.id = $1
+FOR NO KEY UPDATE OF p;
+
+-- name: ListAuthorisedPageWriters :many
+-- The users with an authorised live write grant for a page (G73): the
+-- predicate of GetPageForLoad's has_grant (live grant, live session of that
+-- user, active user who can still view the project) plus mode = write. A
+-- plain read: the store takes no grant lock, so it never delays a check, a
+-- logout or a page delete (those lock grants, in id order).
+SELECT DISTINCT g.user_id
+FROM collab_grants g
+JOIN pages p ON p.id = g.page_id
+JOIN sessions s ON s.id = g.session_id AND s.user_id = g.user_id
+JOIN users u ON u.id = g.user_id
+WHERE g.page_id = $1 AND g.mode = 'write' AND g.expires_at > now() AND s.expires_at > now()
+  AND u.deactivated_at IS NULL AND pm_can_view_project(p.project_id, g.user_id);
+
+-- name: LastPageRevisionAt :one
+-- When the state of the newest revision was saved. No row: no revision yet.
+SELECT created_at FROM page_revisions WHERE page_id = $1 ORDER BY created_at DESC LIMIT 1;
+
+-- name: InsertPageRevision :exec
+-- Copies the page's current document, before the save that replaces it, as a
+-- revision (G26): dated when that document was saved, attributed to the
+-- editors since the previous revision.
+INSERT INTO page_revisions (id, page_id, project_id, content, content_text, editor_ids, created_at)
+SELECT sqlc.arg(id), p.id, p.project_id, p.content, p.content_text, p.editors_since_revision, COALESCE(p.content_updated_at, p.updated_at)
+FROM pages p
+WHERE p.id = sqlc.arg(page_id);
+
+-- name: UpdatePageContent :one
+-- A content save (G68): only on top of base_rev. content_updated_by keeps
+-- its value when the last editor has no write grant (P20).
+UPDATE pages
+SET ydoc_state = sqlc.arg(ydoc_state)::bytea, content_sha256 = sqlc.arg(content_sha256)::bytea,
+    content = sqlc.arg(content)::jsonb, content_text = sqlc.arg(content_text)::text,
+    content_bytes = octet_length(sqlc.arg(ydoc_state)::bytea),
+    content_rev = content_rev + 1, version = version + 1,
+    editors_since_revision = sqlc.arg(editors)::uuid[],
+    content_updated_by = COALESCE(sqlc.narg(last_editor_id)::uuid, content_updated_by),
+    content_updated_at = sqlc.arg(now)::timestamptz
+WHERE id = sqlc.arg(id) AND content_rev = sqlc.arg(base_rev)::bigint AND deleted_at IS NULL
+RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
+          created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at;
+
+-- name: LastPageContentEventAt :one
+-- The save time carried by the page's newest content event (G69). Read only
+-- while the page is being saved more often than once a minute, when that
+-- event is among the project's most recent ones, so the backward scan of the
+-- primary key is short. No row: none retained.
+SELECT (payload->>'content_updated_at')::timestamptz AS saved_at
+FROM project_events
+WHERE project_id = sqlc.arg(project_id) AND entity_id = sqlc.arg(page_id)::uuid AND type = 'page.updated'
+  AND payload->'fields' @> '["content"]'::jsonb
+ORDER BY seq DESC
+LIMIT 1;

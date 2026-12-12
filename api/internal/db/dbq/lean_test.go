@@ -47,6 +47,7 @@ func TestPageListQueriesAreLean(t *testing.T) {
 		"lockPage":         lockPage,
 		"insertPage":       insertPage,
 		"updatePageMeta":   updatePageMeta,
+		"updateContent":    updatePageContent,
 		"restorePage":      restorePage,
 		"listTrashPages":   listProjectTrashPages,
 		"listTrashDeleted": listProjectTrashDeletions,

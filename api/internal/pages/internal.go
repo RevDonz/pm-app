@@ -5,13 +5,13 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -28,8 +28,8 @@ const (
 	// MaxCheckPairs bounds one POST /internal/collab/check: at most 500
 	// pairs, and at most 500 pages (so pages without users count too).
 	MaxCheckPairs = 500
-	// Body limits per endpoint (413 body_too_large); store has its own
-	// (3b T7, up to MaxInternalBody).
+	// Body limits per endpoint (413 body_too_large); store takes up to
+	// MaxInternalBody.
 	maxLoadBody  = 1 << 10
 	maxCheckBody = 256 << 10
 	// MaxInternalBody is the largest body any internal endpoint takes: a
@@ -101,35 +101,38 @@ func errTooManyPairs() *httpx.Error {
 // (server.NewInternal mounts them behind RequireBearer and the body limit).
 type InternalHandlers struct {
 	pool    *pgxpool.Pool
-	now     func() time.Time
+	deps    StoreDeps
 	refused *httpx.RateLimiter // bounds the refusal log lines, per code
 }
 
-// NewInternalHandlers returns the internal handlers; now may be nil (time.Now).
-func NewInternalHandlers(pool *pgxpool.Pool, now func() time.Time) *InternalHandlers {
-	if now == nil {
-		now = time.Now
-	}
-	return &InternalHandlers{pool: pool, now: now, refused: httpx.NewRateLimiter(refusalLogsPerMinute)}
+// NewInternalHandlers returns the internal handlers; d is the store's
+// dependencies, whose clock serves every endpoint.
+func NewInternalHandlers(pool *pgxpool.Pool, d StoreDeps) *InternalHandlers {
+	return &InternalHandlers{pool: pool, deps: d, refused: httpx.NewRateLimiter(refusalLogsPerMinute)}
 }
 
-// refuse logs a refused load (at most refusalLogsPerMinute lines per code)
-// and answers e.
+// refuse logs a refused load or store (at most refusalLogsPerMinute lines
+// per endpoint and code) and answers e.
 func (h *InternalHandlers) refuse(w http.ResponseWriter, endpoint string, id string, e *httpx.Error) {
 	if h.refused.Allow(endpoint + ":" + e.Code) {
 		if e.Code == "no_grant" {
 			slog.Warn("collab: request without grant", "endpoint", endpoint, "page_id", id)
 		} else {
-			slog.Warn("collab: load refused", "endpoint", endpoint, "page_id", id, "code", e.Code)
+			slog.Warn("collab: "+endpoint+" refused", "endpoint", endpoint, "page_id", id, "code", e.Code)
 		}
 	}
 	httpx.WriteError(w, e)
 }
 
-// Mount registers POST /internal/collab/load and /internal/collab/check.
-func (h *InternalHandlers) Mount(r chi.Router) {
-	r.With(LimitBody(maxLoadBody)).Post("/internal/collab/load", h.load)
-	r.With(LimitBody(maxCheckBody)).Post("/internal/collab/check", h.check)
+// Mount registers POST /internal/collab/{load,check,store}. reads (load and
+// check) and stores are the in-flight limits: separate ones, so that stores
+// waiting for a project lock never delay the check that revokes access
+// (G76). They run before the body is read, so a waiting request holds no
+// buffer.
+func (h *InternalHandlers) Mount(r chi.Router, reads, stores func(http.Handler) http.Handler) {
+	r.With(reads, LimitBody(maxLoadBody)).Post("/internal/collab/load", h.load)
+	r.With(reads, LimitBody(maxCheckBody)).Post("/internal/collab/check", h.check)
+	r.With(stores, LimitBody(MaxInternalBody)).Post("/internal/collab/store", h.store)
 }
 
 // decode reads one JSON value (unknown fields refused); the body size is
@@ -144,6 +147,9 @@ func decode(r *http.Request, dst any) *httpx.Error {
 }
 
 func (h *InternalHandlers) fail(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() != nil {
+		return // collab hung up (its 10 s timeout): the transaction is rolled back, nobody reads an answer
+	}
 	var he *httpx.Error
 	if errors.As(err, &he) {
 		httpx.WriteError(w, he)
@@ -256,7 +262,7 @@ func (h *InternalHandlers) check(w http.ResponseWriter, r *http.Request) {
 	var modes []string
 	if err := db.WithTx(r.Context(), h.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		modes, err = checkModes(ctx, tx, pairs, h.now())
+		modes, err = checkModes(ctx, tx, pairs, h.deps.now())
 		return err
 	}); err != nil {
 		h.fail(w, r, err)
@@ -273,4 +279,34 @@ func (h *InternalHandlers) check(w http.ResponseWriter, r *http.Request) {
 		out = append(out, checkPageOut{PageID: c.PageID, Users: users})
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"results": out})
+}
+
+// store answers POST /internal/collab/store with Store's outcome: 200
+// {content_rev, emitted}; 409 stale_store with the current content_rev and
+// state_b64 ("" when the page was never saved; P6); every other refusal is
+// the usual error body. The transaction lives in the request's context: when
+// collab gives up, it rolls back.
+func (h *InternalHandlers) store(w http.ResponseWriter, r *http.Request) {
+	var req StoreRequest
+	if e := decode(r, &req); e != nil {
+		httpx.WriteError(w, e)
+		return
+	}
+	res, err := Store(r.Context(), h.pool, req, h.deps)
+	var stale *StaleError
+	var he *httpx.Error
+	switch {
+	case err == nil:
+		httpx.WriteJSON(w, http.StatusOK, res)
+	case errors.As(err, &stale):
+		httpx.WriteJSON(w, http.StatusConflict, map[string]any{
+			"error":       map[string]string{"code": "stale_store", "message": "Isi halaman sudah berubah."},
+			"content_rev": stale.ContentRev,
+			"state_b64":   base64.StdEncoding.EncodeToString(stale.State),
+		})
+	case errors.As(err, &he):
+		h.refuse(w, "store", req.PageID.String(), he)
+	default:
+		h.fail(w, r, err)
+	}
 }

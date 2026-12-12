@@ -436,6 +436,63 @@ func (q *Queries) InsertPage(ctx context.Context, arg InsertPageParams) (InsertP
 	return i, err
 }
 
+const insertPageRevision = `-- name: InsertPageRevision :exec
+INSERT INTO page_revisions (id, page_id, project_id, content, content_text, editor_ids, created_at)
+SELECT $1, p.id, p.project_id, p.content, p.content_text, p.editors_since_revision, COALESCE(p.content_updated_at, p.updated_at)
+FROM pages p
+WHERE p.id = $2
+`
+
+type InsertPageRevisionParams struct {
+	ID     uuid.UUID `json:"id"`
+	PageID uuid.UUID `json:"page_id"`
+}
+
+// Copies the page's current document, before the save that replaces it, as a
+// revision (G26): dated when that document was saved, attributed to the
+// editors since the previous revision.
+func (q *Queries) InsertPageRevision(ctx context.Context, arg InsertPageRevisionParams) error {
+	_, err := q.db.Exec(ctx, insertPageRevision, arg.ID, arg.PageID)
+	return err
+}
+
+const lastPageContentEventAt = `-- name: LastPageContentEventAt :one
+SELECT (payload->>'content_updated_at')::timestamptz AS saved_at
+FROM project_events
+WHERE project_id = $1 AND entity_id = $2::uuid AND type = 'page.updated'
+  AND payload->'fields' @> '["content"]'::jsonb
+ORDER BY seq DESC
+LIMIT 1
+`
+
+type LastPageContentEventAtParams struct {
+	ProjectID uuid.UUID `json:"project_id"`
+	PageID    uuid.UUID `json:"page_id"`
+}
+
+// The save time carried by the page's newest content event (G69). Read only
+// while the page is being saved more often than once a minute, when that
+// event is among the project's most recent ones, so the backward scan of the
+// primary key is short. No row: none retained.
+func (q *Queries) LastPageContentEventAt(ctx context.Context, arg LastPageContentEventAtParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, lastPageContentEventAt, arg.ProjectID, arg.PageID)
+	var saved_at pgtype.Timestamptz
+	err := row.Scan(&saved_at)
+	return saved_at, err
+}
+
+const lastPageRevisionAt = `-- name: LastPageRevisionAt :one
+SELECT created_at FROM page_revisions WHERE page_id = $1 ORDER BY created_at DESC LIMIT 1
+`
+
+// When the state of the newest revision was saved. No row: no revision yet.
+func (q *Queries) LastPageRevisionAt(ctx context.Context, pageID uuid.UUID) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, lastPageRevisionAt, pageID)
+	var created_at pgtype.Timestamptz
+	err := row.Scan(&created_at)
+	return created_at, err
+}
+
 const lastSiblingSortKey = `-- name: LastSiblingSortKey :one
 SELECT sort_key FROM pages
 WHERE project_id = $1 AND deleted_at IS NULL
@@ -458,6 +515,41 @@ func (q *Queries) LastSiblingSortKey(ctx context.Context, arg LastSiblingSortKey
 	var sort_key string
 	err := row.Scan(&sort_key)
 	return sort_key, err
+}
+
+const listAuthorisedPageWriters = `-- name: ListAuthorisedPageWriters :many
+SELECT DISTINCT g.user_id
+FROM collab_grants g
+JOIN pages p ON p.id = g.page_id
+JOIN sessions s ON s.id = g.session_id AND s.user_id = g.user_id
+JOIN users u ON u.id = g.user_id
+WHERE g.page_id = $1 AND g.mode = 'write' AND g.expires_at > now() AND s.expires_at > now()
+  AND u.deactivated_at IS NULL AND pm_can_view_project(p.project_id, g.user_id)
+`
+
+// The users with an authorised live write grant for a page (G73): the
+// predicate of GetPageForLoad's has_grant (live grant, live session of that
+// user, active user who can still view the project) plus mode = write. A
+// plain read: the store takes no grant lock, so it never delays a check, a
+// logout or a page delete (those lock grants, in id order).
+func (q *Queries) ListAuthorisedPageWriters(ctx context.Context, pageID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listAuthorisedPageWriters, pageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var user_id uuid.UUID
+		if err := rows.Scan(&user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, user_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listPageRevisions = `-- name: ListPageRevisions :many
@@ -908,6 +1000,54 @@ func (q *Queries) LockPageAny(ctx context.Context, id uuid.UUID) (LockPageAnyRow
 	return i, err
 }
 
+const lockPageForStore = `-- name: LockPageForStore :one
+SELECT p.id, p.project_id, pr.key AS project_key, p.title, (p.deleted_at IS NOT NULL)::boolean AS deleted,
+       p.content_rev, p.content_sha256, (p.ydoc_state IS NOT NULL)::boolean AS has_content,
+       octet_length(p.content_text)::int AS text_bytes, p.created_at, p.content_updated_at, p.editors_since_revision
+FROM pages p
+JOIN projects pr ON pr.id = p.project_id
+WHERE p.id = $1
+FOR NO KEY UPDATE OF p
+`
+
+type LockPageForStoreRow struct {
+	ID                   uuid.UUID          `json:"id"`
+	ProjectID            uuid.UUID          `json:"project_id"`
+	ProjectKey           string             `json:"project_key"`
+	Title                string             `json:"title"`
+	Deleted              bool               `json:"deleted"`
+	ContentRev           int64              `json:"content_rev"`
+	ContentSha256        []byte             `json:"content_sha256"`
+	HasContent           bool               `json:"has_content"`
+	TextBytes            int32              `json:"text_bytes"`
+	CreatedAt            pgtype.Timestamptz `json:"created_at"`
+	ContentUpdatedAt     pgtype.Timestamptz `json:"content_updated_at"`
+	EditorsSinceRevision []uuid.UUID        `json:"editors_since_revision"`
+}
+
+// The page a store writes, live or in the trash, locked after the project
+// lock. Metadata only: the state (409), the old document (mentions) and the
+// revision copy are read by their own statements when they are needed.
+func (q *Queries) LockPageForStore(ctx context.Context, id uuid.UUID) (LockPageForStoreRow, error) {
+	row := q.db.QueryRow(ctx, lockPageForStore, id)
+	var i LockPageForStoreRow
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.ProjectKey,
+		&i.Title,
+		&i.Deleted,
+		&i.ContentRev,
+		&i.ContentSha256,
+		&i.HasContent,
+		&i.TextBytes,
+		&i.CreatedAt,
+		&i.ContentUpdatedAt,
+		&i.EditorsSinceRevision,
+	)
+	return i, err
+}
+
 const nextSiblingSortKey = `-- name: NextSiblingSortKey :one
 SELECT sort_key FROM pages
 WHERE project_id = $1 AND deleted_at IS NULL
@@ -1189,6 +1329,83 @@ func (q *Queries) SoftDeletePages(ctx context.Context, arg SoftDeletePagesParams
 		return nil, err
 	}
 	return items, nil
+}
+
+const updatePageContent = `-- name: UpdatePageContent :one
+UPDATE pages
+SET ydoc_state = $1::bytea, content_sha256 = $2::bytea,
+    content = $3::jsonb, content_text = $4::text,
+    content_bytes = octet_length($1::bytea),
+    content_rev = content_rev + 1, version = version + 1,
+    editors_since_revision = $5::uuid[],
+    content_updated_by = COALESCE($6::uuid, content_updated_by),
+    content_updated_at = $7::timestamptz
+WHERE id = $8 AND content_rev = $9::bigint AND deleted_at IS NULL
+RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
+          created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
+`
+
+type UpdatePageContentParams struct {
+	YdocState     []byte             `json:"ydoc_state"`
+	ContentSha256 []byte             `json:"content_sha256"`
+	Content       []byte             `json:"content"`
+	ContentText   string             `json:"content_text"`
+	Editors       []uuid.UUID        `json:"editors"`
+	LastEditorID  *uuid.UUID         `json:"last_editor_id"`
+	Now           pgtype.Timestamptz `json:"now"`
+	ID            uuid.UUID          `json:"id"`
+	BaseRev       int64              `json:"base_rev"`
+}
+
+type UpdatePageContentRow struct {
+	ID               uuid.UUID          `json:"id"`
+	ProjectID        uuid.UUID          `json:"project_id"`
+	ParentID         *uuid.UUID         `json:"parent_id"`
+	Title            string             `json:"title"`
+	SortKey          string             `json:"sort_key"`
+	Version          int64              `json:"version"`
+	ContentRev       int64              `json:"content_rev"`
+	HasContent       bool               `json:"has_content"`
+	CreatedBy        *uuid.UUID         `json:"created_by"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedBy        *uuid.UUID         `json:"updated_by"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	ContentUpdatedBy *uuid.UUID         `json:"content_updated_by"`
+	ContentUpdatedAt pgtype.Timestamptz `json:"content_updated_at"`
+}
+
+// A content save (G68): only on top of base_rev. content_updated_by keeps
+// its value when the last editor has no write grant (P20).
+func (q *Queries) UpdatePageContent(ctx context.Context, arg UpdatePageContentParams) (UpdatePageContentRow, error) {
+	row := q.db.QueryRow(ctx, updatePageContent,
+		arg.YdocState,
+		arg.ContentSha256,
+		arg.Content,
+		arg.ContentText,
+		arg.Editors,
+		arg.LastEditorID,
+		arg.Now,
+		arg.ID,
+		arg.BaseRev,
+	)
+	var i UpdatePageContentRow
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.ParentID,
+		&i.Title,
+		&i.SortKey,
+		&i.Version,
+		&i.ContentRev,
+		&i.HasContent,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedBy,
+		&i.UpdatedAt,
+		&i.ContentUpdatedBy,
+		&i.ContentUpdatedAt,
+	)
+	return i, err
 }
 
 const updatePageMeta = `-- name: UpdatePageMeta :one

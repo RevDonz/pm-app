@@ -48,3 +48,10 @@ func TestInternalInFlightCap(t *testing.T) {
 	h.ServeHTTP(third, httptest.NewRequest("POST", "/", nil))
 	assert.Equal(t, http.StatusNoContent, third.Code, "the slot is free again")
 }
+
+func TestInFlightCaps(t *testing.T) {
+	for maxConns, want := range map[int][2]int{1: {1, 1}, 4: {1, 1}, 10: {4, 2}, 20: {8, 4}, 100: {8, 4}} {
+		stores, reads := inFlightCaps(maxConns)
+		assert.Equal(t, want, [2]int{stores, reads}, maxConns)
+	}
+}

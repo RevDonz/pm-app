@@ -13,12 +13,26 @@ import (
 	"pmapp/internal/pages"
 )
 
-// In-flight cap of the internal listener: below the pool's 20 connections,
-// and it bounds the request bodies held in memory (store: ≤ 6 MiB each).
+// In-flight caps of the internal listener. Stores and reads (load, check)
+// have separate slots, so stores waiting for a project lock never delay a
+// revocation check. Every request holds at most one database connection:
+// together they take 12 of the pool's 20 and leave the rest to the public
+// API (inFlightCaps scales both down for a smaller pool). They also bound the
+// bodies held in memory (store: at most 6 MiB each). A store waits only 2 s
+// for a slot, so that with the 3 s lock_timeout and the save it still ends
+// within collab's 10 s timeout.
 const (
-	maxInternalInFlight = 16
-	internalSlotWait    = 5 * time.Second
+	maxStoresInFlight = 8
+	maxReadsInFlight  = 4
+	storeSlotWait     = 2 * time.Second
+	readSlotWait      = 5 * time.Second
 )
+
+// inFlightCaps are the store and read caps for a pool of maxConns: at most
+// 2/5 and 1/5 of it, at least one each.
+func inFlightCaps(maxConns int) (stores, reads int) {
+	return min(maxStoresInFlight, max(1, maxConns*2/5)), min(maxReadsInFlight, max(1, maxConns/5))
+}
 
 // InternalDeps are what the internal (collab → Go) listener needs.
 type InternalDeps struct {
@@ -34,9 +48,9 @@ type InternalDeps struct {
 // NewInternal is the handler of the api's internal listener
 // (INTERNAL_HTTP_ADDR, §5.6.4): its own chi router, never mounted under /api
 // and never routed by Caddy, no session and no Origin check. Every request
-// needs the Bearer secret (401), then a slot (at most maxInternalInFlight at
-// once, else 503 busy); each endpoint bounds its own body (413
-// body_too_large); unknown routes answer JSON 404.
+// needs the Bearer secret (401), then a slot of its kind (inFlightCaps, else
+// 503 busy); each endpoint bounds its own body (413 body_too_large); unknown
+// routes answer JSON 404.
 func NewInternal(d InternalDeps) http.Handler {
 	r := chi.NewRouter()
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
@@ -45,8 +59,14 @@ func NewInternal(d InternalDeps) http.Handler {
 	r.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteError(w, &httpx.Error{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "Metode tidak diizinkan"})
 	})
-	r.Use(pages.RequireBearer(d.Secret), limitInFlight(maxInternalInFlight, internalSlotWait))
-	pages.NewInternalHandlers(d.Pool, d.Now).Mount(r)
+	r.Use(pages.RequireBearer(d.Secret))
+	maxConns := 20
+	if d.Pool != nil {
+		maxConns = int(d.Pool.Config().MaxConns)
+	}
+	stores, reads := inFlightCaps(maxConns)
+	pages.NewInternalHandlers(d.Pool, pages.StoreDeps{Dispatcher: d.Dispatcher, Now: d.Now}).
+		Mount(r, limitInFlight(reads, readSlotWait), limitInFlight(stores, storeSlotWait))
 	return r
 }
 
