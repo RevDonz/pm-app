@@ -1209,7 +1209,12 @@ func (e *env) page(project uuid.UUID) uuid.UUID {
 // returns that frame. No frame on the way may contain one of never.
 func presenceOf(t *testing.T, c *client, user uuid.UUID, ok func(item, page *uuid.UUID) bool, never ...uuid.UUID) msg {
 	t.Helper()
-	deadline := time.After(wait)
+	return presenceWithin(t, wait, c, user, ok, never...)
+}
+
+func presenceWithin(t *testing.T, limit time.Duration, c *client, user uuid.UUID, ok func(item, page *uuid.UUID) bool, never ...uuid.UUID) msg {
+	t.Helper()
+	deadline := time.After(limit)
 	for {
 		m, got := c.recv(deadline)
 		require.True(t, got, "presence condition not met")
@@ -1327,7 +1332,8 @@ func TestPresencePageCheckFails(t *testing.T) {
 	_, err = tx.Exec(ctx, `LOCK TABLE pages IN ACCESS EXCLUSIVE MODE`)
 	require.NoError(t, err)
 	a.send(map[string]any{"type": "presence", "project_id": p, "item_id": fourth, "page_id": page})
-	presenceOf(t, a, aID, func(i, pg *uuid.UUID) bool { return is(fourth)(i) && pg == nil }, page)
+	// The lookup alone takes its full 2 s.
+	presenceWithin(t, 30*time.Second, a, aID, func(i, pg *uuid.UUID) bool { return is(fourth)(i) && pg == nil }, page)
 }
 
 // A Fase 2 tab sends no page_id and keeps working; its entry has page_id

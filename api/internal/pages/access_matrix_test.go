@@ -33,10 +33,13 @@ func pagesRoutes(t *testing.T, h http.Handler) []string {
 	require.True(t, ok, "the handler is the chi router itself")
 	var out []string
 	require.NoError(t, chi.Walk(routes, func(method, pattern string, handler http.Handler, _ ...func(http.Handler) http.Handler) error {
-		name := ""
-		if v := reflect.ValueOf(handler); v.Kind() == reflect.Func {
-			name = runtime.FuncForPC(v.Pointer()).Name()
+		v := reflect.ValueOf(handler)
+		if v.Kind() != reflect.Func {
+			// Such a handler does not show its package. Should a route ever need
+			// one, allow it here by method and pattern, after checking by hand.
+			return fmt.Errorf("%s %s is served by a %s, not a plain func", method, pattern, v.Type())
 		}
+		name := runtime.FuncForPC(v.Pointer()).Name()
 		if strings.HasPrefix(name, "pmapp/internal/pages.") || strings.Contains(pattern, "page") {
 			out = append(out, method+" "+pattern)
 		}

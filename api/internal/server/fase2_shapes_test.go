@@ -84,6 +84,11 @@ func stable(v any) any {
 // useCreateItem, useItemPatch, useMoveItem, description.ts, comments.ts, the
 // inbox, the board's snapshot) and returns every answer, then every event
 // payload the project's log holds (what the socket would push).
+//
+// Not recorded: progress and burndown, archiving and archived lists, lookup,
+// attachments, the status settings, the public requester page, and the
+// socket's own frames (subscribed, presence, notification). Their packages'
+// tests cover them; testFase2InboxPageRow covers the notification frame.
 func fase2Scenario(e *env) []fase2Step {
 	t := e.t
 	ctx := context.Background()

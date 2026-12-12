@@ -49,3 +49,10 @@ func TestPagesFlag(t *testing.T) {
 	assert.ErrorIs(t, run([]string{"-items", "10", "-pages", "2"}), search.ErrSeedKeyExists, "asked for items: the key is taken")
 	assert.ErrorContains(t, run([]string{"-pages", "1001"}), "-pages")
 }
+
+// The shared dev database is refused by its name, before any connection; the
+// credentials here could not open one.
+func TestPagesFlagRefusesDevDatabase(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://nobody:wrong@localhost:55432/pm?sslmode=disable")
+	assert.ErrorContains(t, run([]string{"-pages", "2"}), "refuse the shared dev database pm")
+}
