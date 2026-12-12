@@ -196,6 +196,7 @@ type Notification struct {
 	ReadAt      pgtype.Timestamptz `json:"read_at"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	PageID      *uuid.UUID         `json:"page_id"`
+	EditorIds   []uuid.UUID        `json:"editor_ids"`
 }
 
 type Page struct {

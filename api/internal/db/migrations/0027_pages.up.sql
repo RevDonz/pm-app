@@ -121,6 +121,11 @@ CREATE INDEX collab_grants_session_idx ON collab_grants (session_id);
 ALTER TABLE notifications ALTER COLUMN item_id DROP NOT NULL;
 ALTER TABLE notifications ADD COLUMN page_id uuid REFERENCES pages (id) ON DELETE CASCADE;
 ALTER TABLE notifications ADD CONSTRAINT notifications_target_check CHECK ((item_id IS NULL) <> (page_id IS NULL));
--- Cascade on page purge; the per-actor rolling-hour limit of page mentions (P10).
+-- Page mentions only: everybody who edited the page in the save that mentioned
+-- the recipient. The rolling-hour limit (G82) counts a mention against each of
+-- them; never sent to clients, who read "Seseorang" when there were several.
+ALTER TABLE notifications ADD COLUMN editor_ids uuid[];
+-- Cascade on page purge; the rolling-hour limit of page mentions (P10): the
+-- last hour's are few (at most 20 per editor), so time alone selects enough.
 CREATE INDEX notifications_page_idx ON notifications (page_id) WHERE page_id IS NOT NULL;
-CREATE INDEX notifications_page_mention_actor_idx ON notifications (actor_user_id, created_at) WHERE kind = 'page_mentioned';
+CREATE INDEX notifications_page_mention_idx ON notifications (created_at) WHERE kind = 'page_mentioned';

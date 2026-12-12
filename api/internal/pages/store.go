@@ -115,7 +115,8 @@ func (e *StaleError) Error() string {
 // order (never empty); ContentText is the new stored text. Actor is the last
 // editor of the save, with a validated write grant (G25); OnlyEditor says
 // that nobody else edited since the previous save, so it was Actor who typed
-// the mentions. Now is the time of the save.
+// the mentions. Editors are the save's editors with a validated write grant,
+// Actor among them. Now is the time of the save.
 type MentionContext struct {
 	PageID, ProjectID     uuid.UUID
 	ProjectKey, PageTitle string
@@ -123,6 +124,7 @@ type MentionContext struct {
 	ContentText           string
 	Actor                 uuid.UUID
 	OnlyEditor            bool
+	Editors               []uuid.UUID
 	Now                   time.Time
 }
 
@@ -435,6 +437,12 @@ func store(ctx context.Context, tx pgx.Tx, req StoreRequest, in *prepared, d Sto
 	}
 	m := toMeta(row)
 	if last != nil && len(in.added) > 0 {
+		typists := []uuid.UUID{*last}
+		for _, id := range req.EditorIDs {
+			if slices.Contains(writers, id) && !slices.Contains(typists, id) {
+				typists = append(typists, id)
+			}
+		}
 		only := len(req.EditorIDs) > 0 && !slices.ContainsFunc(req.EditorIDs, func(id uuid.UUID) bool { return id != *last })
 		err := db.WithSavepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, mentionTimeouts); err != nil {
@@ -442,7 +450,7 @@ func store(ctx context.Context, tx pgx.Tx, req StoreRequest, in *prepared, d Sto
 			}
 			return d.Mentions(ctx, tx, MentionContext{
 				PageID: page.ID, ProjectID: page.ProjectID, ProjectKey: page.ProjectKey, PageTitle: page.Title,
-				Added: in.added, ContentText: text, Actor: *last, OnlyEditor: only, Now: now,
+				Added: in.added, ContentText: text, Actor: *last, OnlyEditor: only, Editors: typists, Now: now,
 			})
 		})
 		if err != nil {

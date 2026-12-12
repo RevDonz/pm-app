@@ -125,7 +125,7 @@ func TestPagesMigrationOnLiveData(t *testing.T) {
 	assert.Equal(t, 2, count(`SELECT count(*) FROM notifications WHERE page_id IS NULL`))
 	indexes := []string{"pages_tree_idx", "pages_search_idx", "pages_title_trgm_idx", "pages_deleted_idx",
 		"pages_delete_batch_idx", "pages_parent_idx", "page_revisions_page_idx", "page_revisions_created_idx",
-		"collab_grants_page_idx", "collab_grants_session_idx", "notifications_page_idx", "notifications_page_mention_actor_idx"}
+		"collab_grants_page_idx", "collab_grants_session_idx", "notifications_page_idx", "notifications_page_mention_idx"}
 	assert.Equal(t, len(indexes), count(`SELECT count(*) FROM pg_indexes WHERE indexname = ANY($1)`, indexes))
 
 	assert.Equal(t, 1, count(`SELECT count(*) FROM pg_attribute WHERE attrelid = 'pages'::regclass AND attname = 'ydoc_state' AND attstorage = 'e'`), "STORAGE EXTERNAL")

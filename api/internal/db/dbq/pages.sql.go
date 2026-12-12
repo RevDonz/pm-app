@@ -84,24 +84,6 @@ func (q *Queries) CountLiveProjectPages(ctx context.Context, projectID uuid.UUID
 	return count, err
 }
 
-const countRecentPageMentionsBy = `-- name: CountRecentPageMentionsBy :one
-SELECT count(*)::int AS n FROM notifications
-WHERE kind = 'page_mentioned' AND actor_user_id = $1::uuid AND created_at > $2::timestamptz
-`
-
-type CountRecentPageMentionsByParams struct {
-	ActorUserID uuid.UUID          `json:"actor_user_id"`
-	Since       pgtype.Timestamptz `json:"since"`
-}
-
-// notifications_page_mention_actor_idx.
-func (q *Queries) CountRecentPageMentionsBy(ctx context.Context, arg CountRecentPageMentionsByParams) (int32, error) {
-	row := q.db.QueryRow(ctx, countRecentPageMentionsBy, arg.ActorUserID, arg.Since)
-	var n int32
-	err := row.Scan(&n)
-	return n, err
-}
-
 const deleteCollabGrantsByID = `-- name: DeleteCollabGrantsByID :exec
 DELETE FROM collab_grants WHERE id = ANY($1::uuid[])
 `
@@ -161,6 +143,30 @@ type ExtendCollabGrantsParams struct {
 func (q *Queries) ExtendCollabGrants(ctx context.Context, arg ExtendCollabGrantsParams) error {
 	_, err := q.db.Exec(ctx, extendCollabGrants, arg.ExpiresAt, arg.Ids, arg.Modes)
 	return err
+}
+
+const fewestRecentPageMentions = `-- name: FewestRecentPageMentions :one
+SELECT min(c.n)::int AS n FROM (
+    SELECT count(n.id) AS n
+    FROM unnest($1::uuid[]) AS e(id)
+    LEFT JOIN notifications n ON n.kind = 'page_mentioned' AND n.created_at > $2::timestamptz AND e.id = ANY(n.editor_ids)
+    GROUP BY e.id
+) c
+`
+
+type FewestRecentPageMentionsParams struct {
+	EditorIds []uuid.UUID        `json:"editor_ids"`
+	Since     pgtype.Timestamptz `json:"since"`
+}
+
+// Of the editors, the count of the one with the fewest page mentions since
+// then (notifications_page_mention_idx); a mention counts for everybody who
+// edited in its save.
+func (q *Queries) FewestRecentPageMentions(ctx context.Context, arg FewestRecentPageMentionsParams) (int32, error) {
+	row := q.db.QueryRow(ctx, fewestRecentPageMentions, arg.EditorIds, arg.Since)
+	var n int32
+	err := row.Scan(&n)
+	return n, err
 }
 
 const getLivePageForGrant = `-- name: GetLivePageForGrant :one
@@ -1184,19 +1190,22 @@ func (q *Queries) LockPageForStore(ctx context.Context, id uuid.UUID) (LockPageF
 }
 
 const lockPageMentions = `-- name: LockPageMentions :exec
-SELECT pg_advisory_xact_lock($1::int, hashtext($2::uuid::text))
+SELECT pg_advisory_xact_lock($1::int, k.key)
+FROM (SELECT DISTINCT hashtext(e.id::text) AS key FROM unnest($2::uuid[]) AS e(id) ORDER BY key) k
 `
 
 type LockPageMentionsParams struct {
-	Class       int32     `json:"class"`
-	ActorUserID uuid.UUID `json:"actor_user_id"`
+	Class     int32       `json:"class"`
+	EditorIds []uuid.UUID `json:"editor_ids"`
 }
 
-// Serialises one actor's page mentions, so the hourly limit holds across
-// pages. Taken after the page lock (and the project lock, if any); its holder
+// Serialises the page mentions of everybody who edited, so the hourly limit
+// holds across pages. One lock per editor, in key order (two saves by the
+// same people cannot wait for each other); the sorted subquery is evaluated
+// first. Taken after the page lock (and the project lock, if any); the holder
 // waits for no page or project.
 func (q *Queries) LockPageMentions(ctx context.Context, arg LockPageMentionsParams) error {
-	_, err := q.db.Exec(ctx, lockPageMentions, arg.Class, arg.ActorUserID)
+	_, err := q.db.Exec(ctx, lockPageMentions, arg.Class, arg.EditorIds)
 	return err
 }
 

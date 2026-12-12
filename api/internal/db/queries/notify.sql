@@ -9,8 +9,9 @@ WHERE id = ANY(sqlc.arg(user_ids)::uuid[]) AND deactivated_at IS NULL;
 
 -- name: InsertNotification :one
 -- Exactly one of item_id and page_id is set (notifications_target_check).
-INSERT INTO notifications (id, user_id, item_id, page_id, kind, actor_user_id, actor_label, data)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+-- editor_ids is for page mentions only (the limit counts by it).
+INSERT INTO notifications (id, user_id, item_id, page_id, kind, actor_user_id, actor_label, data, editor_ids)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING created_at;
 
 -- name: ListNotifications :many

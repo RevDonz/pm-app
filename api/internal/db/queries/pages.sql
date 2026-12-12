@@ -478,15 +478,24 @@ WHERE u.id = ANY(sqlc.arg(user_ids)::uuid[]) AND u.deactivated_at IS NULL
   AND pm_can_view_project(sqlc.arg(project_id), u.id);
 
 -- name: LockPageMentions :exec
--- Serialises one actor's page mentions, so the hourly limit holds across
--- pages. Taken after the page lock (and the project lock, if any); its holder
+-- Serialises the page mentions of everybody who edited, so the hourly limit
+-- holds across pages. One lock per editor, in key order (two saves by the
+-- same people cannot wait for each other); the sorted subquery is evaluated
+-- first. Taken after the page lock (and the project lock, if any); the holder
 -- waits for no page or project.
-SELECT pg_advisory_xact_lock(sqlc.arg(class)::int, hashtext(sqlc.arg(actor_user_id)::uuid::text));
+SELECT pg_advisory_xact_lock(sqlc.arg(class)::int, k.key)
+FROM (SELECT DISTINCT hashtext(e.id::text) AS key FROM unnest(sqlc.arg(editor_ids)::uuid[]) AS e(id) ORDER BY key) k;
 
--- name: CountRecentPageMentionsBy :one
--- notifications_page_mention_actor_idx.
-SELECT count(*)::int AS n FROM notifications
-WHERE kind = 'page_mentioned' AND actor_user_id = sqlc.arg(actor_user_id)::uuid AND created_at > sqlc.arg(since)::timestamptz;
+-- name: FewestRecentPageMentions :one
+-- Of the editors, the count of the one with the fewest page mentions since
+-- then (notifications_page_mention_idx); a mention counts for everybody who
+-- edited in its save.
+SELECT min(c.n)::int AS n FROM (
+    SELECT count(n.id) AS n
+    FROM unnest(sqlc.arg(editor_ids)::uuid[]) AS e(id)
+    LEFT JOIN notifications n ON n.kind = 'page_mentioned' AND n.created_at > sqlc.arg(since)::timestamptz AND e.id = ANY(n.editor_ids)
+    GROUP BY e.id
+) c;
 
 -- name: LogPageMentions :exec
 -- notified_at for every notified user; emailed_at only for those also

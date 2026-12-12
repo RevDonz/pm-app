@@ -59,23 +59,25 @@ func (q *Queries) GetNotifyItem(ctx context.Context, id uuid.UUID) (GetNotifyIte
 }
 
 const insertNotification = `-- name: InsertNotification :one
-INSERT INTO notifications (id, user_id, item_id, page_id, kind, actor_user_id, actor_label, data)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO notifications (id, user_id, item_id, page_id, kind, actor_user_id, actor_label, data, editor_ids)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING created_at
 `
 
 type InsertNotificationParams struct {
-	ID          uuid.UUID  `json:"id"`
-	UserID      uuid.UUID  `json:"user_id"`
-	ItemID      *uuid.UUID `json:"item_id"`
-	PageID      *uuid.UUID `json:"page_id"`
-	Kind        string     `json:"kind"`
-	ActorUserID *uuid.UUID `json:"actor_user_id"`
-	ActorLabel  *string    `json:"actor_label"`
-	Data        []byte     `json:"data"`
+	ID          uuid.UUID   `json:"id"`
+	UserID      uuid.UUID   `json:"user_id"`
+	ItemID      *uuid.UUID  `json:"item_id"`
+	PageID      *uuid.UUID  `json:"page_id"`
+	Kind        string      `json:"kind"`
+	ActorUserID *uuid.UUID  `json:"actor_user_id"`
+	ActorLabel  *string     `json:"actor_label"`
+	Data        []byte      `json:"data"`
+	EditorIds   []uuid.UUID `json:"editor_ids"`
 }
 
 // Exactly one of item_id and page_id is set (notifications_target_check).
+// editor_ids is for page mentions only (the limit counts by it).
 func (q *Queries) InsertNotification(ctx context.Context, arg InsertNotificationParams) (pgtype.Timestamptz, error) {
 	row := q.db.QueryRow(ctx, insertNotification,
 		arg.ID,
@@ -86,6 +88,7 @@ func (q *Queries) InsertNotification(ctx context.Context, arg InsertNotification
 		arg.ActorUserID,
 		arg.ActorLabel,
 		arg.Data,
+		arg.EditorIds,
 	)
 	var created_at pgtype.Timestamptz
 	err := row.Scan(&created_at)

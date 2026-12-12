@@ -72,7 +72,7 @@ type mentionEnv struct {
 }
 
 func newMentionEnv(t *testing.T) *mentionEnv {
-	e := &mentionEnv{storeEnv: newStoreEnv(t), pub: &framePub{}, t0: time.Now()}
+	e := &mentionEnv{storeEnv: newStoreEnv(t), pub: &framePub{}, t0: time.Now().Truncate(time.Microsecond)}
 	e.svc = notify.New(e.pub, mail.NewRenderer("pm-app", baseURL), baseURL)
 	e.budi = e.writer("Budi", "write")
 	return e
@@ -198,12 +198,30 @@ func TestMentionBySeveralEditorsNamesNobody(t *testing.T) {
 	got := e.notifs(ani)
 	require.Len(t, got, 1)
 	assert.Nil(t, got[0].Label)
-	assert.Equal(t, e.budi, *got[0].Actor, "counts towards the last editor's limit; never shown")
+	assert.Equal(t, e.budi, *got[0].Actor, "never shown")
 	out := e.outbox()
 	require.Len(t, out, 1)
 	assert.Equal(t, `Seseorang menyebut Anda di halaman "Rapat"`, out[0].Subject)
 	assert.NotContains(t, out[0].HTML+out[0].Text, "Budi")
 	assert.Nil(t, e.pub.to(ani)[0]["actor_label"])
+}
+
+// The last editor is "self" only when nobody else edited: a colleague's
+// "@Budi" must reach Budi even when Budi typed last in the same save.
+func TestMentionOfLastEditorByCoEditor(t *testing.T) {
+	e := newMentionEnv(t)
+	ani := e.writer("Ani", "write")
+	req := e.docReq(0, "s0", pdoc(mentionPara("tolong cek ", e.budi)))
+	req.EditorIDs, req.LastEditorID = []uuid.UUID{ani, e.budi}, &e.budi
+	e.save(0, req)
+	got := e.notifs(e.budi)
+	require.Len(t, got, 1)
+	assert.Nil(t, got[0].Label)
+	out := e.outbox()
+	require.Len(t, out, 1)
+	assert.Equal(t, "budi@x.test", out[0].To)
+	assert.Equal(t, `Seseorang menyebut Anda di halaman "Rapat"`, out[0].Subject)
+	assert.Len(t, e.pub.to(e.budi), 1)
 }
 
 func TestMentionHeldTenMinutes(t *testing.T) {
@@ -213,9 +231,57 @@ func TestMentionHeldTenMinutes(t *testing.T) {
 	e.saveAs(e.budi, time.Minute, para("hai"))
 	e.saveAs(e.budi, 9*time.Minute, mentionPara("hai ", ani))
 	assert.Len(t, e.notifs(ani), 1, "held")
-	e.saveAs(e.budi, 10*time.Minute, para("hai"))
-	e.saveAs(e.budi, 11*time.Minute, mentionPara("hai ", ani))
-	assert.Len(t, e.notifs(ani), 2)
+	e.saveAs(e.budi, 9*time.Minute+30*time.Second, para("hai"))
+	e.saveAs(e.budi, pages.MentionHold-time.Microsecond, mentionPara("hai ", ani))
+	assert.Len(t, e.notifs(ani), 1, "held until the last moment")
+	e.saveAs(e.budi, pages.MentionHold-time.Microsecond, para("hai"))
+	e.saveAs(e.budi, pages.MentionHold, mentionPara("hai ", ani))
+	assert.Len(t, e.notifs(ani), 2, "free at exactly ten minutes")
+}
+
+// collab answers a 409 by merging and storing again on the new rev: the
+// mention in the refused save is notified once, by the save that lands.
+func TestMentionAfterStaleStoreNotifiesOnce(t *testing.T) {
+	e := newMentionEnv(t)
+	ani := e.member("Ani")
+	store := func(req pages.StoreRequest) error {
+		req.EditorIDs, req.LastEditorID = []uuid.UUID{e.budi}, &e.budi
+		_, err := pages.Store(context.Background(), e.pool, req, pages.StoreDeps{Mentions: pages.NewMentionNotifier(e.svc)})
+		return err
+	}
+	require.NoError(t, store(e.docReq(0, "lain", pdoc(para("dari proses lain")))))
+	var stale *pages.StaleError
+	require.ErrorAs(t, store(e.docReq(0, "s", pdoc(mentionPara("hai ", ani)))), &stale)
+	assert.Empty(t, e.notifs(ani), "nothing was saved")
+	require.NoError(t, store(e.docReq(stale.ContentRev, "gabungan", pdoc(para("dari proses lain"), mentionPara("hai ", ani)))))
+	assert.Len(t, e.notifs(ani), 1)
+	assert.Len(t, e.outbox(), 1)
+	assert.Len(t, e.pub.to(ani), 1)
+}
+
+// The save landed but its answer was lost: collab sends it again, gets a 409
+// with its own state, and stores that on the new rev. Nobody is told twice,
+// not even when the hold is over.
+func TestMentionRetryAfterLostResponse(t *testing.T) {
+	e := newMentionEnv(t)
+	ani := e.member("Ani")
+	req := e.docReq(0, "s", pdoc(mentionPara("hai ", ani)))
+	req.EditorIDs, req.LastEditorID = []uuid.UUID{e.budi}, &e.budi
+	e.save(0, req)
+	later := pages.StoreDeps{Mentions: pages.NewMentionNotifier(e.svc), Now: func() time.Time { return e.t0.Add(20 * time.Minute) }}
+	_, err := pages.Store(context.Background(), e.pool, req, later)
+	var stale *pages.StaleError
+	require.ErrorAs(t, err, &stale)
+	req.BaseRev = stale.ContentRev
+	res, err := pages.Store(context.Background(), e.pool, req, later) // the same state
+	require.NoError(t, err)
+	assert.Equal(t, stale.ContentRev, res.ContentRev)
+	req.StateB64 = base64.StdEncoding.EncodeToString([]byte("digabung")) // other bytes, the same document
+	_, err = pages.Store(context.Background(), e.pool, req, later)
+	require.NoError(t, err)
+	assert.Len(t, e.notifs(ani), 1)
+	assert.Len(t, e.outbox(), 1)
+	assert.Len(t, e.pub.to(ani), 1)
 }
 
 func TestMentionPerActorLimit(t *testing.T) {
@@ -262,6 +328,82 @@ func TestMentionPerActorLimit(t *testing.T) {
 	e.saveAs(e.budi, 62*time.Minute, para("x"))
 	e.saveAs(e.budi, 63*time.Minute, mentionPara("x ", extra))
 	assert.Len(t, e.notifs(extra), 2)
+}
+
+// A mention counts towards the limit of everybody who edited, so nobody gets
+// past their own limit through a co-editor; and nobody's mention is dropped
+// because a colleague has used up theirs.
+func TestMentionLimitChargesEveryEditor(t *testing.T) {
+	e := newMentionEnv(t)
+	ani := e.writer("Ani", "write")
+	var people []uuid.UUID
+	for i := 0; i < 40; i++ {
+		people = append(people, e.member(fmt.Sprintf("Orang %02d", i)))
+	}
+	next := 0
+	save := func(after time.Duration, n int, editors ...uuid.UUID) int {
+		before := e.count(`SELECT count(*) FROM notifications`)
+		var paras []string
+		for ; n > 0; n-- {
+			paras = append(paras, mentionPara("x ", people[next]))
+			next++
+		}
+		req := e.docReq(e.rev, fmt.Sprint("state ", e.rev), pdoc(paras...))
+		last := editors[len(editors)-1]
+		req.EditorIDs, req.LastEditorID = editors, &last
+		e.save(after, req)
+		return e.count(`SELECT count(*) FROM notifications`) - before
+	}
+	stranger := uuid.Must(uuid.NewV7()) // no grant: neither charged nor an allowance
+	assert.Equal(t, 15, save(0, 15, stranger, ani, e.budi), "Ani 15, Budi 15")
+	assert.Equal(t, 5, save(time.Minute, 7, ani), "Ani 20: the shared 15 were hers too")
+	assert.Equal(t, 0, save(2*time.Minute, 1, stranger, ani), "nobody else's allowance to use")
+	assert.Equal(t, 4, save(3*time.Minute, 4, ani, e.budi), "Budi's mentions are not held back by Ani's limit: Budi 19")
+	assert.Equal(t, 1, save(4*time.Minute, 2, ani, e.budi), "the largest allowance is the cap: Budi 20")
+	assert.Equal(t, 0, save(5*time.Minute, 1, e.budi))
+	assert.Equal(t, 2, save(6*time.Minute, 2, e.budi, e.admin))
+	assert.Equal(t, 0, save(7*time.Minute, 1, e.budi))
+	assert.Equal(t, 3, save(61*time.Minute, 3, ani), "the hour rolls")
+}
+
+// Two saves by the same two people, each the other's last editor: the limit
+// locks are taken in one order, so they wait for each other but never both.
+func TestMentionSharedLimitLocksDoNotCycle(t *testing.T) {
+	e := newMentionEnv(t)
+	logs := captureLog(t)
+	adminSess, budiSess := e.sess, e.sessionOf(e.login("budi@x.test"))
+	var ids []uuid.UUID
+	for i := 0; i < 4; i++ {
+		id := e.create(`{"title":"P"}`).ID
+		ids = append(ids, id)
+		e.grantFor(id, e.admin, adminSess, "write", time.Now().Add(time.Hour))
+		e.grantFor(id, e.budi, budiSess, "write", time.Now().Add(time.Hour))
+	}
+	var targets []uuid.UUID
+	for i := 0; i < 10; i++ {
+		targets = append(targets, e.member(fmt.Sprintf("Orang %02d", i)))
+	}
+	notifier := pages.NewMentionNotifier(e.svc)
+	var wg sync.WaitGroup
+	for w, page := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			editors := []uuid.UUID{e.budi, e.admin}
+			if w%2 == 1 {
+				editors = []uuid.UUID{e.admin, e.budi}
+			}
+			for i, target := range targets {
+				req := pages.StoreRequest{PageID: page, BaseRev: int64(i), Content: json.RawMessage(pdoc(mentionPara("x ", target))),
+					StateB64: base64.StdEncoding.EncodeToString([]byte(fmt.Sprint(i))), EditorIDs: editors, LastEditorID: &editors[1]}
+				_, err := pages.Store(context.Background(), e.pool, req, pages.StoreDeps{Mentions: notifier})
+				assert.NoError(t, err)
+			}
+		}()
+	}
+	wg.Wait()
+	assert.NotContains(t, logs.String(), "mention notifications failed")
+	assert.Equal(t, 20, e.count(`SELECT count(*) FROM notifications`), "40 mentions, one shared limit")
 }
 
 func TestMentionEmailOncePerHour(t *testing.T) {
@@ -366,6 +508,30 @@ func TestMentionSubjectInjection(t *testing.T) {
 	assert.NotContains(t, s, "\x1b")
 	assert.True(t, strings.HasPrefix(s, "Budi Bcc: x@evil.test"), s)
 	assert.LessOrEqual(t, len([]rune(s)), 100+200+len(` menyebut Anda di halaman ""`))
+}
+
+// Page text cannot pose as the mail's own lines: the snippet is one line and
+// its direction cannot be turned.
+func TestMentionExcerptIsOneLineInMail(t *testing.T) {
+	e := newMentionEnv(t)
+	ani := e.member("Ani")
+	e.saveAs(e.budi, 0, para("Buka halaman:"), para("https://evil.test/login"), para("\u202egnp.exe\u2066 \u2028x"), mentionPara("hai ", ani))
+	out := e.outbox()
+	require.Len(t, out, 1)
+	lines := 0
+	for _, l := range strings.FieldsFunc(out[0].Text, func(r rune) bool { return strings.ContainsRune("\n\r\v\f\u0085\u2028\u2029", r) }) {
+		l = strings.TrimSpace(l)
+		if strings.HasPrefix(l, "Buka halaman:") && !strings.Contains(l, "evil") {
+			lines++
+		}
+		assert.False(t, strings.HasPrefix(l, "https://evil"), l)
+	}
+	assert.Equal(t, 1, lines, "only the real link:\n%s", out[0].Text)
+	assert.Contains(t, out[0].Text, "Buka halaman: https://evil.test/login gnp.exe x hai @Ani")
+	for _, body := range []string{out[0].Text, out[0].HTML} {
+		assert.NotContains(t, body, "\u202e")
+		assert.NotContains(t, body, "\u2066")
+	}
 }
 
 // The saved text matters more than the notification: whatever fails while
@@ -489,7 +655,7 @@ func TestCreatePageFilters(t *testing.T) {
 	e.exec(`UPDATE projects SET is_private = true WHERE id = $1`, e.pid)
 	in := notify.PageInput{PageID: e.page.ID, ProjectID: e.pid, ProjectKey: "HAL", PageTitle: "",
 		UserIDs: []uuid.UUID{ani, luar, e.budi, ani}, EmailUserIDs: []uuid.UUID{ani, luar}}
-	in.Actor.UserID, in.Actor.Label = &e.budi, "Budi"
+	in.Actor.UserID, in.Actor.Label, in.OnlyEditor = &e.budi, "Budi", true
 	var notified, emailed []uuid.UUID
 	require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -504,6 +670,17 @@ func TestCreatePageFilters(t *testing.T) {
 	require.Len(t, out, 1)
 	assert.Equal(t, `Budi menyebut Anda di halaman "Tanpa judul"`, out[0].Subject)
 	assert.Equal(t, "", e.pub.to(ani)[0]["page_title"], "the frame carries the raw title, like the list")
+
+	// Not the only editor: the actor is neither "self" nor named.
+	in.OnlyEditor = false
+	require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		notified, _, err = e.svc.CreatePage(ctx, tx, in)
+		return err
+	}))
+	assert.Equal(t, []uuid.UUID{ani, e.budi}, notified)
+	assert.Nil(t, e.pub.to(e.budi)[0]["actor_label"])
+	assert.Equal(t, `Seseorang menyebut Anda di halaman "Tanpa judul"`, e.outbox()[1].Subject)
 }
 
 // Mentions at any depth of the old document count as old, and nothing of it

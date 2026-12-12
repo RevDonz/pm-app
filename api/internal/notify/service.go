@@ -208,19 +208,26 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, in Input) error {
 
 // PageInput describes the page_mentioned fan-out of one save. PageTitle is
 // the stored title ("" = untitled). EmailUserIDs are the recipients whose
-// turn for an email it is; Excerpts is each recipient's email snippet. An
-// empty Actor.Label reads "Seseorang".
+// turn for an email it is; Excerpts is each recipient's email snippet.
+//
+// Actor is the save's last editor. Only with OnlyEditor is it certain that
+// they typed the mention: then they are named (Actor.Label) and not told of a
+// mention of themselves. Otherwise it reads "Seseorang", and Actor is told
+// like anybody else. EditorIDs are all who edited; the hourly limit counts
+// the notification against each of them (notifications.editor_ids).
 type PageInput struct {
 	PageID, ProjectID     uuid.UUID
 	ProjectKey, PageTitle string
 	UserIDs, EmailUserIDs []uuid.UUID
 	Actor                 items.Actor
+	OnlyEditor            bool
+	EditorIDs             []uuid.UUID
 	Excerpts              map[uuid.UUID]string
 }
 
 // CreatePage inserts a page_mentioned notification for each recipient and
 // queues an email for those in EmailUserIDs who want mention emails (G56). Like
-// Create it drops the actor, deactivated users, duplicates and users who
+// Create it drops the actor (with OnlyEditor), deactivated users, duplicates and users who
 // cannot view the project, and publishes the live frames (the same DTO as the
 // list, so without the snippet) after the commit. It returns who was notified
 // and who of them was emailed, in UserIDs order. The mail worker checks the
@@ -230,7 +237,8 @@ func (s *Service) CreatePage(ctx context.Context, tx pgx.Tx, in PageInput) (noti
 	q := dbq.New(tx)
 	ids := make([]uuid.UUID, 0, len(in.UserIDs))
 	for _, id := range in.UserIDs {
-		if (in.Actor.UserID == nil || id != *in.Actor.UserID) && !slices.Contains(ids, id) {
+		self := in.OnlyEditor && in.Actor.UserID != nil && id == *in.Actor.UserID
+		if !self && !slices.Contains(ids, id) {
 			ids = append(ids, id)
 		}
 	}
@@ -248,12 +256,10 @@ func (s *Service) CreatePage(ctx context.Context, tx pgx.Tx, in PageInput) (noti
 	slices.SortFunc(users, func(a, b dbq.ListActiveRecipientsRow) int {
 		return slices.Index(ids, a.ID) - slices.Index(ids, b.ID)
 	})
-	who, title := plainLine(in.Actor.Label), plainLine(in.PageTitle)
+	who, title := "Seseorang", plainLine(in.PageTitle)
 	var label *string
-	if who != "" {
-		label = &in.Actor.Label
-	} else {
-		who = "Seseorang"
+	if name := plainLine(in.Actor.Label); in.OnlyEditor && name != "" {
+		who, label = name, &in.Actor.Label
 	}
 	if title == "" {
 		title = "Tanpa judul"
@@ -266,7 +272,7 @@ func (s *Service) CreatePage(ctx context.Context, tx pgx.Tx, in PageInput) (noti
 			return nil, nil, err
 		}
 		created, err := q.InsertNotification(ctx, dbq.InsertNotificationParams{
-			ID: id, UserID: u.ID, PageID: &in.PageID, Kind: KindPageMentioned, ActorUserID: in.Actor.UserID, ActorLabel: label,
+			ID: id, UserID: u.ID, PageID: &in.PageID, Kind: KindPageMentioned, ActorUserID: in.Actor.UserID, ActorLabel: label, EditorIds: in.EditorIDs,
 		})
 		if err != nil {
 			return nil, nil, fmt.Errorf("notify: insert: %w", err)
@@ -275,7 +281,7 @@ func (s *Service) CreatePage(ctx context.Context, tx pgx.Tx, in PageInput) (noti
 		if slices.Contains(in.EmailUserIDs, u.ID) && slices.Contains(u.EmailNotifyKinds, EmailPreferenceKind(KindPageMentioned)) {
 			err := mail.Enqueue(ctx, tx, s.renderer, mail.Message{
 				Kind: "notification", To: u.Email, DedupeKey: "notif:" + id.String(),
-				Data: mail.NotificationData{Key: in.ProjectKey, Title: title, Summary: summary, Text: in.Excerpts[u.ID], Link: link,
+				Data: mail.NotificationData{Key: in.ProjectKey, Title: title, Summary: summary, Text: plainLine(in.Excerpts[u.ID]), Link: link,
 					Subject: summary, LinkLabel: "Buka halaman"},
 			})
 			if err != nil {
@@ -295,7 +301,9 @@ func (s *Service) CreatePage(ctx context.Context, tx pgx.Tx, in PageInput) (noti
 	return notified, emailed, nil
 }
 
-// plainLine makes a name or title safe inside a subject and a sentence:
+// plainLine makes a name, a title or a snippet safe inside a subject, a
+// sentence or the plain-text body, where a line of its own would look like
+// ours ("Buka halaman:" and a link):
 // white space and control characters (line breaks: header injection) become
 // single spaces, and the characters that override text direction go.
 func plainLine(s string) string {
