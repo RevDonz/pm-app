@@ -476,8 +476,8 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 }
 
 // TestAnalyticsConcurrencyCap: at most MaxConcurrent (4) analytics queries run
-// at once over every user; one more gets 503 analytics_timeout after a short
-// wait instead of queueing for a pool connection.
+// at once over every user; one more gets 503 analytics_timeout after SlotWait
+// instead of queueing for a pool connection.
 func TestAnalyticsConcurrencyCap(t *testing.T) {
 	e := newEnv(t)
 	e.project("CC", "Konkurensi", false)
@@ -508,7 +508,9 @@ func TestAnalyticsConcurrencyCap(t *testing.T) {
 	start := time.Now()
 	rec := get(r, e.c, "/api/analytics/overview")
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
-	assert.Less(t, time.Since(start), 2*time.Second, "a short wait, no queue")
+	waited := time.Since(start)
+	assert.GreaterOrEqual(t, waited, analytics.SlotWait, "waits for a slot first")
+	assert.Less(t, waited, analytics.SlotWait+2*time.Second, "then gives up, no queue")
 	assert.Equal(t, apiErr{"analytics_timeout", "Analitik terlalu lama dihitung. Persempit rentang atau filter."}, errOf(t, rec))
 	assert.Equal(t, "1", rec.Header().Get("Retry-After"))
 

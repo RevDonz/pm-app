@@ -18,7 +18,6 @@ import (
 	"pmapp/internal/filter"
 	"pmapp/internal/httpx"
 	"pmapp/internal/items"
-	"pmapp/internal/projects"
 	"pmapp/internal/views"
 	"pmapp/internal/wib"
 )
@@ -161,10 +160,10 @@ func (h *Handlers) project(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	var out Report
 	err = h.readTx(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
-		q := dbq.New(tx)
-		if e := projects.Require(ctx, q, user, pid); e != nil {
-			return e
+		if err := requireProject(ctx, tx, user, pid); err != nil {
+			return err
 		}
+		q := dbq.New(tx)
 		rg, e := ParseRange(query, now)
 		if e != nil {
 			return e
