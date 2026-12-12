@@ -32,8 +32,9 @@ bench-search:
 	cd api && PM_SEARCH_BENCH=1 TEST_DATABASE_URL='postgres://pm:pm@localhost:55432/postgres?sslmode=disable' \
 		go test ./internal/search/ -run '^TestSearchLatencyP95$$' -count=1 -timeout 30m -v
 
-# Analytics overview latency benchmark (spec §5.5: p95 of /api/analytics/overview
-# within 800 ms on the fase3 seed, warm and cold). Seeds a throwaway test_* database;
+# Analytics latency benchmark (spec §5.5: p95 of /api/analytics/overview
+# within 800 ms and of /api/projects/{id}/analytics within 300 ms on the fase3 seed,
+# warm and cold). Seeds a throwaway test_* database;
 # never touches pm or pm_e2e. PM_ANALYTICS_BENCH_CANDIDATE=1 also measures with the
 # 0026 candidate index toggled (3a R3); PM_ANALYTICS_BENCH_OUT=<file> saves the report.
 bench-analytics:

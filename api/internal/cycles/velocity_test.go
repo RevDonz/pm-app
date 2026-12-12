@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"testing"
 	"time"
 
@@ -245,4 +246,93 @@ func TestVelocityUsesCacheForEndedCycles(t *testing.T) {
 	assert.Equal(t, 1, third.Cycles[5].Completed)
 	assert.Equal(t, 0, third.Cycles[4].Completed, "still cached")
 	assert.Equal(t, 7, cycles.VelocityCacheLen(cache))
+}
+
+// An item with an estimate of 0 counts as estimated (as in the burndown's
+// default metric): one in scope only at the end T sets AnyPoints, and that
+// flips the six cycles to points even though every weight is 0.
+func TestVelocityZeroEstimateAtEndIsPoints(t *testing.T) {
+	tl := newTimeline()
+	tl.in("A", "2026-12-14 09:00", nil)
+	tl.st("A", "2026-12-14 09:00", "unstarted")
+	tl.in("Z", "2026-12-15 09:00", pts(0)) // day 2: not at T(day 0)
+	tl.st("Z", "2026-12-15 09:00", "unstarted")
+	tl.st("Z", "2026-12-15 12:00", "done")
+	v := cycles.VelocityOf(tl.input("2026-12-14", "2026-12-15", wibT("2026-12-20 12:00"), ""))
+	assert.Equal(t, cycles.VelocityParts{CommittedCount: 1, CompletedCount: 1, AnyPoints: true}, v)
+
+	e := newEnv(t)
+	cs := make([]cycles.Cycle, 3)
+	for k := range cs {
+		cs[k] = e.weekCycle(e.pid, k)
+		e.velItem(cs[k], nil, "done")
+	}
+	e.velItem(cs[1], pts(0), "done")
+	got := e.velocity(e.pid, velNow, nil)
+	assert.Equal(t, cycles.MetricPoints, got.Metric)
+	for _, c := range got.Cycles {
+		assert.Zero(t, c.Committed, c.Name)
+		assert.Zero(t, c.Completed, c.Name)
+	}
+}
+
+// TestVelocityStatusRowsAreEnough: the parts from each candidate's last
+// status row before its cycle's T equal the parts from its whole history, for
+// random histories: items carried over into the next cycle, rows sharing a
+// timestamp, rows exactly at a cycle's T, deletions.
+func TestVelocityStatusRowsAreEnough(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	q := dbq.New(e.pool)
+	cs := make([]cycles.Cycle, 5)
+	for k := range cs {
+		cs[k] = e.weekCycle(e.pid, k)
+	}
+	rnd := rand.New(rand.NewPCG(3, 9))
+	cats := []string{"unstarted", "started", "review", "done", "cancelled"}
+	for range 80 {
+		id := e.item("R", nil).ID
+		e.exec(`DELETE FROM item_scope_history WHERE item_id = $1`, id)
+		e.exec(`DELETE FROM item_status_history WHERE item_id = $1`, id)
+		k := rnd.IntN(len(cs))
+		scope := func(c cycles.Cycle, at time.Time) {
+			var p *int16
+			if rnd.IntN(2) == 0 {
+				p = pts(int16(rnd.IntN(6)))
+			}
+			e.exec(`INSERT INTO item_scope_history (id, project_id, item_id, cycle_id, estimate_points, removed, source, at)
+				VALUES ($1, $2, $3, $4, $5, $6, 'patch', $7)`, uuid.Must(uuid.NewV7()), e.pid, id, c.ID, p, rnd.IntN(10) == 0, at)
+		}
+		start := wib.DayStart(date(cs[k].StartDate))
+		scope(cs[k], start.Add(time.Duration(rnd.IntN(48))*time.Hour))
+		if k+1 < len(cs) && rnd.IntN(3) == 0 {
+			scope(cs[k+1], wib.DayStart(date(cs[k+1].StartDate)))
+		}
+		for range 1 + rnd.IntN(5) {
+			at := start.Add(time.Duration(rnd.IntN(16*24)) * time.Hour)
+			if rnd.IntN(4) == 0 {
+				at = wib.DayStart(date(cs[k].EndDate).AddDate(0, 0, 1)) // exactly the cycle's T: not before it
+			}
+			e.statusRow(id, cats[rnd.IntN(len(cats))], at)
+			if rnd.IntN(3) == 0 {
+				e.statusRow(id, cats[rnd.IntN(len(cats))], at) // same timestamp: the id decides
+			}
+		}
+		if rnd.IntN(8) == 0 {
+			e.exec(`UPDATE work_items SET deleted_at = $2 WHERE id = $1`, id, start.Add(time.Duration(rnd.IntN(14*24))*time.Hour))
+		}
+	}
+	want, full, err := cycles.VelocityPartsForTest(ctx, q, cs, velNow, true)
+	require.NoError(t, err)
+	got, thin, err := cycles.VelocityPartsForTest(ctx, q, cs, velNow, false)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+	assert.Less(t, thin, full, "most status rows are not read")
+	any := cycles.VelocityParts{}
+	for _, p := range want {
+		any.CompletedCount += p.CompletedCount
+		any.CommittedCount += p.CommittedCount
+	}
+	assert.Positive(t, any.CompletedCount)
+	assert.Positive(t, any.CommittedCount)
 }

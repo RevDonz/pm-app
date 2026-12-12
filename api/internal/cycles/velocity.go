@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/wib"
@@ -45,6 +46,47 @@ func VelocityOf(in BurndownInput) VelocityParts {
 		CompletedCount: cl.done, CompletedPoints: pl.done,
 		AnyPoints: c0.anyPoints || cl.anyPoints,
 	}
+}
+
+// loadVelocityHistory is loadHistory for VelocityOf: the same scope rows
+// and deletions, but of the status rows only each candidate's last one
+// before its own cycle's last T (ListVelocityStatus). VelocityOf reads the
+// category only at that T, where this row is the answer: a candidate of two
+// cycles gets one row per cycle, and the one of the later T never changes
+// the category at the earlier T (it is either the same row or after it).
+func loadVelocityHistory(ctx context.Context, q *dbq.Queries, cs []Cycle, now time.Time) (history, error) {
+	h := history{deleted: map[uuid.UUID]time.Time{}}
+	if len(cs) == 0 {
+		return h, nil
+	}
+	ids := make([]uuid.UUID, len(cs))
+	ts := make([]pgtype.Timestamptz, len(cs))
+	var maxT time.Time
+	for i, c := range cs {
+		t, err := lastReadAt(c, now)
+		if err != nil {
+			return h, err
+		}
+		ids[i], ts[i] = c.ID, pgtype.Timestamptz{Time: t, Valid: true}
+		if t.After(maxT) {
+			maxT = t
+		}
+	}
+	if err := h.loadScope(ctx, q, ids, pgtype.Timestamptz{Time: maxT, Valid: true}); err != nil {
+		return h, err
+	}
+	st, err := q.ListVelocityStatus(ctx, dbq.ListVelocityStatusParams{CycleIds: ids, Ts: ts})
+	if err != nil {
+		return h, fmt.Errorf("cycles: velocity status: %w", err)
+	}
+	h.status = make([]StatusRow, len(st))
+	for i, r := range st {
+		h.status[i] = StatusRow{ID: r.ID, ItemID: r.ItemID, Category: r.ToCategory, At: r.At.Time}
+	}
+	if err := h.loadDeleted(ctx, q, ids); err != nil {
+		return h, err
+	}
+	return h, nil
 }
 
 // VelocityCycle is one cycle of the velocity chart, in the chosen metric.
@@ -110,7 +152,7 @@ func LoadVelocity(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, now 
 			todo = append(todo, c)
 		}
 	}
-	h, err := loadHistory(ctx, q, todo, now)
+	h, err := loadVelocityHistory(ctx, q, todo, now)
 	if err != nil {
 		return out, err
 	}

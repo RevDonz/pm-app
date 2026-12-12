@@ -56,13 +56,8 @@ func loadHistory(ctx context.Context, q *dbq.Queries, cs []Cycle, now time.Time)
 		}
 	}
 	bound := pgtype.Timestamptz{Time: maxT, Valid: true}
-	sr, err := q.ListBurndownScope(ctx, dbq.ListBurndownScopeParams{CycleIds: ids, MaxT: bound})
-	if err != nil {
-		return h, fmt.Errorf("cycles: burndown scope: %w", err)
-	}
-	h.scope = make([]ScopeRow, len(sr))
-	for i, r := range sr {
-		h.scope[i] = ScopeRow{ID: r.ID, ItemID: r.ItemID, CycleID: r.CycleID, Points: r.EstimatePoints, Removed: r.Removed, At: r.At.Time}
+	if err := h.loadScope(ctx, q, ids, bound); err != nil {
+		return h, err
 	}
 	st, err := q.ListBurndownStatus(ctx, dbq.ListBurndownStatusParams{CycleIds: ids, MaxT: bound})
 	if err != nil {
@@ -72,14 +67,36 @@ func loadHistory(ctx context.Context, q *dbq.Queries, cs []Cycle, now time.Time)
 	for i, r := range st {
 		h.status[i] = StatusRow{ID: r.ID, ItemID: r.ItemID, Category: r.ToCategory, At: r.At.Time}
 	}
+	if err := h.loadDeleted(ctx, q, ids); err != nil {
+		return h, err
+	}
+	return h, nil
+}
+
+// loadScope reads the scope rows of the candidates of cycles ids with at <
+// bound into h.
+func (h *history) loadScope(ctx context.Context, q *dbq.Queries, ids []uuid.UUID, bound pgtype.Timestamptz) error {
+	sr, err := q.ListBurndownScope(ctx, dbq.ListBurndownScopeParams{CycleIds: ids, MaxT: bound})
+	if err != nil {
+		return fmt.Errorf("cycles: burndown scope: %w", err)
+	}
+	h.scope = make([]ScopeRow, len(sr))
+	for i, r := range sr {
+		h.scope[i] = ScopeRow{ID: r.ID, ItemID: r.ItemID, CycleID: r.CycleID, Points: r.EstimatePoints, Removed: r.Removed, At: r.At.Time}
+	}
+	return nil
+}
+
+// loadDeleted reads the deletion times of the candidates of cycles ids into h.
+func (h *history) loadDeleted(ctx context.Context, q *dbq.Queries, ids []uuid.UUID) error {
 	del, err := q.ListBurndownDeleted(ctx, ids)
 	if err != nil {
-		return h, fmt.Errorf("cycles: burndown deleted: %w", err)
+		return fmt.Errorf("cycles: burndown deleted: %w", err)
 	}
 	for _, r := range del {
 		h.deleted[r.ID] = r.DeletedAt.Time
 	}
-	return h, nil
+	return nil
 }
 
 // split groups h per cycle in one pass: each cycle gets only the rows of its

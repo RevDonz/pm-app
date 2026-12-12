@@ -1,6 +1,7 @@
 // Package analytics serves the read-only analytics endpoints (spec §5.5):
-// GET /api/analytics/overview (every project the user can see) and, from 3a
-// T7, GET /api/projects/{id}/analytics. Numbers are not realtime (G13); every
+// GET /api/analytics/overview (every project the user can see, aggregated in
+// SQL) and GET /api/projects/{id}/analytics (one project, aggregated in Go by
+// Compute so the board's filter applies). Numbers are not realtime (G13); every
 // query is visibility-filtered in SQL, runs in one REPEATABLE READ
 // transaction under a 5 s statement_timeout, and a user gets 30 requests a
 // minute over both endpoints together (G55, G84).
@@ -20,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"pmapp/internal/auth"
+	"pmapp/internal/cycles"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
@@ -48,7 +50,8 @@ type Handlers struct {
 	now      func() time.Time
 	limiter  *httpx.RateLimiter // keyed by user id, shared by every endpoint
 	timeout  time.Duration
-	slots    chan struct{} // MaxConcurrent running queries, shared by every endpoint
+	slots    chan struct{}        // MaxConcurrent running queries, shared by every endpoint
+	velocity cycles.ProgressCache // ended cycles' velocity parts (project endpoint)
 }
 
 // NewHandlers returns the analytics handlers. sessions must be the instance
@@ -83,6 +86,7 @@ func (h *Handlers) Mount(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(auth.RequireUser(h.sessions))
 		r.Get("/analytics/overview", h.overview)
+		r.Get("/projects/{id}/analytics", h.project)
 	})
 }
 
