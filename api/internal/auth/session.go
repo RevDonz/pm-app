@@ -65,6 +65,17 @@ type User struct {
 	Token *TokenGrant `json:"-"`
 }
 
+// ActorLabel is the label of the user's actions in activities and events:
+// "{Name} (API)" for a request through a personal API token (G36), else the
+// name. A comment's author label stays the plain name (a comment through a
+// token is the owner's comment).
+func (u User) ActorLabel() string {
+	if u.Token != nil {
+		return u.Name + " (API)"
+	}
+	return u.Name
+}
+
 // nonNil makes a nil slice encode as [] rather than null.
 func nonNil(s []string) []string {
 	if s == nil {

@@ -183,7 +183,7 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, user auth.User, itemID 
 	if err != nil {
 		return Comment{}, err
 	}
-	label := user.Name
+	label := user.Name // the comment is the owner's, through a token too (G36); activities say "(API)"
 	row, err := q.InsertComment(ctx, dbq.InsertCommentParams{
 		ID: id, ItemID: itemID, Kind: "member", AuthorUserID: &user.ID, AuthorLabel: &label,
 		Body: body, BodyText: text, ToRequester: toRequester,
@@ -237,11 +237,11 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, user auth.User, itemID 
 	if c.RequesterEmailStatus != "" {
 		added["requester_email_status"] = c.RequesterEmailStatus
 	}
-	if err := items.LogActivity(ctx, tx, item.ProjectID, &itemID, &user.ID, user.Name, "comment_added", added); err != nil {
+	if err := items.LogActivity(ctx, tx, item.ProjectID, &itemID, &user.ID, user.ActorLabel(), "comment_added", added); err != nil {
 		return Comment{}, err
 	}
 
-	actor := items.Actor{UserID: &user.ID, Label: user.Name, Kind: "member"}
+	actor := items.Actor{UserID: &user.ID, Label: user.ActorLabel(), Kind: "member"}
 	data := map[string]any{"comment_id": id}
 	ex := excerpt(text)
 	followers, err := q.ListItemFollowerIDs(ctx, itemID)
@@ -321,7 +321,7 @@ func (s *Service) Edit(ctx context.Context, tx pgx.Tx, user auth.User, projectID
 	if err := emit(ctx, tx, projectID, events.CommentUpdated, c, &user.ID, cmid); err != nil {
 		return Comment{}, err
 	}
-	actor := items.Actor{UserID: &user.ID, Label: user.Name, Kind: "member"}
+	actor := items.Actor{UserID: &user.ID, Label: user.ActorLabel(), Kind: "member"}
 	err = s.notify.Create(ctx, tx, notify.Input{
 		UserIDs: mentioned, ItemID: cur.ItemID, Kind: notify.KindMentioned, Actor: actor,
 		Data: map[string]any{"comment_id": cur.ID}, Excerpt: excerpt(text),

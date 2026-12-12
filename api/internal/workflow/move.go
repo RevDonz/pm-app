@@ -14,9 +14,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/events"
+	"pmapp/internal/httpx"
 	"pmapp/internal/items"
 	"pmapp/internal/mail"
 	"pmapp/internal/notify"
@@ -92,6 +94,9 @@ type MoveInput struct {
 	NotifyRequesterOnCancel        *bool // nil means true
 	ExpectConfirmationID           *uuid.UUID
 	ClientMutationID               string
+	// ViaToken marks a member move made through a personal API token: a
+	// move whose plan queues a requester email is refused (G61).
+	ViaToken bool
 
 	// suppressEmit makes reorder and transition write everything but the
 	// item event: AcceptIntake emits exactly one item.created itself, with
@@ -122,10 +127,58 @@ type MoveInput struct {
 // confirmation logic, no status_changed activity and no email; the version is
 // bumped and item.updated emitted only when the sort key changes.
 func (s *Service) Move(ctx context.Context, tx pgx.Tx, in MoveInput) (items.DTO, error) {
+	pl, err := planMove(ctx, tx, in)
+	if err != nil {
+		return items.DTO{}, err
+	}
+	// G61: a token never makes the app email a requester. Decided from the
+	// plan under the item lock (after the caller's RequireWrite), before
+	// anything is written.
+	if in.ViaToken && queuesRequesterEmail(pl.p, pl.cur, in) {
+		return items.DTO{}, errTokenRequesterEmail()
+	}
+	db.OnCommit(ctx, s.dispatcher.Notify)
+	if pl.p.target.ID == pl.cur.StatusID {
+		return s.reorder(ctx, tx, pl.cur, in)
+	}
+	return s.transition(ctx, tx, pl.cur, pl.p.from, pl.p, in)
+}
+
+// MovePlan is what Move would do for an input, computed by PlanMove.
+type MovePlan struct {
+	TargetStatusID       uuid.UUID // after the rules (Done on a requester task → awaiting)
+	QueuesRequesterEmail bool      // the move would queue an email to the requester
+}
+
+// PlanMove applies Move's locks and rules to in and reports the outcome
+// without writing anything (rule violations are the same errors as Move's).
+func (s *Service) PlanMove(ctx context.Context, tx pgx.Tx, in MoveInput) (MovePlan, error) {
+	pl, err := planMove(ctx, tx, in)
+	if err != nil {
+		return MovePlan{}, err
+	}
+	return MovePlan{TargetStatusID: pl.p.target.ID, QueuesRequesterEmail: queuesRequesterEmail(pl.p, pl.cur, in)}, nil
+}
+
+// errTokenRequesterEmail is 403 token_not_allowed for a token move whose
+// plan queues a requester email.
+func errTokenRequesterEmail() *httpx.Error {
+	return auth.TokenNotAllowed("Perubahan status ini mengirim email ke pemohon. Lakukan lewat aplikasi.")
+}
+
+// planned is a move decided under the locks: the locked item and the plan.
+type planned struct {
+	cur items.Row
+	p   plan
+}
+
+// planMove takes Move's locks and applies its gates and rules (see Move); it
+// writes nothing.
+func planMove(ctx context.Context, tx pgx.Tx, in MoveInput) (planned, error) {
 	q := dbq.New(tx)
 	cur, err := lockItem(ctx, q, in.ItemID)
 	if err != nil {
-		return items.DTO{}, err
+		return planned{}, err
 	}
 	// Archived items are read-only for members, reorders included. Requester
 	// and system moves are never gated (spec §5.0.5): an archived item has no
@@ -133,39 +186,38 @@ func (s *Service) Move(ctx context.Context, tx pgx.Tx, in MoveInput) (items.DTO,
 	// rollback, and its confirm/reject/expiry must still land.
 	if in.Actor.Kind == kindMember {
 		if e := items.GateArchived(cur); e != nil {
-			return items.DTO{}, e
+			return planned{}, e
 		}
 		if e := items.GateIntake(cur); e != nil {
-			return items.DTO{}, e
+			return planned{}, e
 		}
 	}
-	db.OnCommit(ctx, s.dispatcher.Notify)
 
 	from, err := q.GetStatus(ctx, cur.StatusID)
 	if err != nil {
-		return items.DTO{}, fmt.Errorf("workflow: current status: %w", err)
+		return planned{}, fmt.Errorf("workflow: current status: %w", err)
 	}
 	toID := in.ToStatusID
 	if toID == uuid.Nil {
 		st, err := projects.StatusByCategory(ctx, q, cur.ProjectID, in.ToCategory)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return items.DTO{}, items.ErrInvalidStatus()
+			return planned{}, items.ErrInvalidStatus()
 		}
 		if err != nil {
-			return items.DTO{}, fmt.Errorf("workflow: %s status: %w", in.ToCategory, err)
+			return planned{}, fmt.Errorf("workflow: %s status: %w", in.ToCategory, err)
 		}
 		toID = st.ID
 	}
 	to, err := q.GetStatus(ctx, toID)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && to.ProjectID != cur.ProjectID) {
-		return items.DTO{}, items.ErrInvalidStatus()
+		return planned{}, items.ErrInvalidStatus()
 	}
 	if err != nil {
-		return items.DTO{}, fmt.Errorf("workflow: target status: %w", err)
+		return planned{}, fmt.Errorf("workflow: target status: %w", err)
 	}
 	if in.SortKey != "" {
 		if _, err := rank.Between(in.SortKey, ""); err != nil {
-			return items.DTO{}, errInvalidSortKey()
+			return planned{}, errInvalidSortKey()
 		}
 	}
 
@@ -179,12 +231,27 @@ func (s *Service) Move(ctx context.Context, tx pgx.Tx, in MoveInput) (items.DTO,
 		err = fmt.Errorf("workflow: unknown actor kind %q", in.Actor.Kind)
 	}
 	if err != nil {
-		return items.DTO{}, err
+		return planned{}, err
 	}
+	p.from = from
+	return planned{cur: cur, p: p}, nil
+}
+
+// queuesRequesterEmail reports whether the transition planned by p queues an
+// email to the requester: entering awaiting (a new confirmation round, rule
+// 2) or cancelling a task with a requester email unless notify_requester is
+// false (rule 5). A reorder queues nothing. PlanMove, Move's token refusal
+// and transition all decide through it, so they cannot disagree.
+func queuesRequesterEmail(p plan, cur items.Row, in MoveInput) bool {
 	if p.target.ID == cur.StatusID {
-		return s.reorder(ctx, tx, cur, in)
+		return false
 	}
-	return s.transition(ctx, tx, cur, from, p, in)
+	if p.target.Category == catAwaiting && p.from.Category != catAwaiting {
+		return true
+	}
+	hasEmail := cur.RequesterEmail != nil && *cur.RequesterEmail != ""
+	notify := in.NotifyRequesterOnCancel == nil || *in.NotifyRequesterOnCancel
+	return p.target.Category == catCancelled && p.from.Category != catCancelled && hasEmail && notify
 }
 
 // LockItem locks the item's project row and then the item row, in Move's lock
@@ -246,6 +313,7 @@ func (s *Service) reorder(ctx context.Context, tx pgx.Tx, cur items.Row, in Move
 
 // transition changes the status according to p.
 func (s *Service) transition(ctx context.Context, tx pgx.Tx, cur items.Row, from dbq.GetStatusRow, p plan, in MoveInput) (items.DTO, error) {
+	p.from = from // intake builds plan{target} itself; queuesRequesterEmail reads p.from
 	q := dbq.New(tx)
 	sortKey := in.SortKey
 	if sortKey == "" {
@@ -318,10 +386,9 @@ func (s *Service) transition(ctx context.Context, tx pgx.Tx, cur items.Row, from
 			return items.DTO{}, err
 		}
 	}
-	hasEmail := cur.RequesterEmail != nil && *cur.RequesterEmail != ""
-	notifyReq := in.NotifyRequesterOnCancel == nil || *in.NotifyRequesterOnCancel
-	if p.target.Category == catCancelled && from.Category != catCancelled && hasEmail && notifyReq {
-		// Rule 5. The dedupe key uses the new version, so load after the update.
+	if queuesRequesterEmail(p, cur, in) && !entering {
+		// Rule 5 (entering awaiting emailed through startRound above). The
+		// dedupe key uses the new version, so load after the update.
 		item, err := items.Load(ctx, q, cur.ID)
 		if err != nil {
 			return items.DTO{}, err

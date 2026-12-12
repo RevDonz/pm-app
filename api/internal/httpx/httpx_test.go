@@ -45,3 +45,13 @@ func TestDecodeJSON(t *testing.T) {
 	assert.Equal(t, 413, e.Status)
 	assert.Equal(t, "payload_too_large", e.Code)
 }
+
+func TestTopLevelKeys(t *testing.T) {
+	keys, e := httpx.TopLevelKeys([]byte(`{"title":"x","requester_email":null,"nested":{"requester_name":"y"},"requester_name":""}`))
+	assert.Nil(t, e)
+	assert.Equal(t, map[string]bool{"title": true, "requester_email": true, "nested": true, "requester_name": true}, keys)
+	for _, bad := range []string{``, `[]`, `"x"`, `null`, `{`, `1`} {
+		_, e := httpx.TopLevelKeys([]byte(bad))
+		assert.NotNil(t, e, bad)
+	}
+}

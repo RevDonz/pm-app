@@ -118,9 +118,10 @@ func (h *Handlers) move(w http.ResponseWriter, r *http.Request) {
 		var err error
 		out, err = h.svc.Move(ctx, tx, MoveInput{
 			ItemID: itemID, ToStatusID: *req.StatusID, SortKey: req.SortKey,
-			Actor:          items.Actor{UserID: &user.ID, Label: user.Name, Kind: kindMember},
+			Actor:          items.Actor{UserID: &user.ID, Label: user.ActorLabel(), Kind: kindMember},
 			CompletionNote: req.CompletionNote, CloseWithoutConfirmationReason: req.CloseWithoutConfirmationReason,
 			NotifyRequesterOnCancel: req.NotifyRequester, ClientMutationID: cmid,
+			ViaToken: user.Token != nil,
 		})
 		return err
 	}) {

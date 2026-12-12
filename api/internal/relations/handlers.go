@@ -136,5 +136,5 @@ func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
 }
 
 func actor(u auth.User) items.Actor {
-	return items.Actor{UserID: &u.ID, Label: u.Name, Kind: "member"}
+	return items.Actor{UserID: &u.ID, Label: u.ActorLabel(), Kind: "member"}
 }

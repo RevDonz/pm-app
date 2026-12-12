@@ -739,7 +739,7 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 	}
 	actorID := user.ID
 	for _, a := range acts {
-		if err := LogActivity(ctx, tx, cur.ProjectID, &cur.ID, &actorID, user.Name, a.kind, a.data); err != nil {
+		if err := LogActivity(ctx, tx, cur.ProjectID, &cur.ID, &actorID, user.ActorLabel(), a.kind, a.data); err != nil {
 			return DTO{}, err
 		}
 	}
@@ -747,7 +747,7 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 	if err != nil {
 		return DTO{}, err
 	}
-	actor := Actor{UserID: &actorID, Label: user.Name, Kind: "member"}
+	actor := Actor{UserID: &actorID, Label: user.ActorLabel(), Kind: "member"}
 	hookRan := false
 	if len(addedAssignees) > 0 && h.hooks.OnAssigned != nil {
 		hookRan = true

@@ -104,6 +104,11 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		if bodyErr != nil {
 			return bodyErr
 		}
+		// G61: a token never emails the requester (decided after visibility,
+		// so it is no existence oracle).
+		if user.Token != nil && req.ToRequester {
+			return auth.TokenNotAllowed("")
+		}
 		out, err = h.svc.Create(ctx, tx, user, itemID, req.Body, req.ToRequester, cmid)
 		return err
 	}) {

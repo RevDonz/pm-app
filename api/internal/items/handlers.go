@@ -135,6 +135,103 @@ type createReq struct {
 	CycleID Opt[uuid.UUID] `json:"cycle_id"`
 }
 
+// prepareCreate decodes and validates a create body. The handler answers
+// its error only after RequireWrite (and the token checks), so a hidden
+// project answers like a missing one whatever the body.
+func (h *Handlers) prepareCreate(raw []byte, user auth.User, pid uuid.UUID, cmid string) (createReq, InsertInput, error) {
+	var req createReq
+	var in InsertInput
+	var e *httpx.Error
+	if e := httpx.DecodeJSONBytes(raw, &req); e != nil {
+		return req, InsertInput{}, e
+	}
+	if req.Intake && req.StatusID != nil {
+		return req, in, unprocessable("invalid_status", "Status tidak valid")
+	}
+	in = InsertInput{ProjectID: pid, CreatedBy: user.ID, StatusID: req.StatusID, SortKey: req.SortKey, ClientMutationID: cmid,
+		Type: req.Type, Priority: req.Priority, Intake: req.Intake}
+	if in.Title, e = normalizeTitle(req.Title); e != nil {
+		return req, in, e
+	}
+	if in.Type == "" {
+		in.Type = "task"
+	}
+	if e := validType(in.Type); e != nil {
+		return req, in, e
+	}
+	if in.Priority == "" {
+		in.Priority = "none"
+	}
+	if e := validPriority(in.Priority); e != nil {
+		return req, in, e
+	}
+	if req.DueDate != nil {
+		if in.DueDate, e = parseDueDate(*req.DueDate); e != nil {
+			return req, in, e
+		}
+	}
+	if req.StartDate != nil {
+		if in.StartDate, e = parseStartDate(*req.StartDate); e != nil {
+			return req, in, e
+		}
+	}
+	if e := checkDates(dateOf(in.StartDate), dateOf(in.DueDate)); e != nil {
+		return req, in, e
+	}
+	if req.EstimatePoints != nil {
+		if in.EstimatePoints, e = validEstimate(*req.EstimatePoints); e != nil {
+			return req, in, e
+		}
+	}
+	in.ParentID = req.ParentID
+	if in.SortKey != "" {
+		if e := validSortKey(in.SortKey); e != nil {
+			return req, in, e
+		}
+	}
+	if in.RequesterName, e = normalizeRequesterName(req.RequesterName); e != nil {
+		return req, in, e
+	}
+	email, err := NormalizeRequesterEmail(req.RequesterEmail)
+	if err != nil {
+		return req, in, err
+	}
+	in.RequesterEmail = email
+	if in.AssigneeIDs, e = dedupeIDs(req.AssigneeIDs, "invalid_assignee", "Penerima tugas tidak valid"); e != nil {
+		return req, in, e
+	}
+	if in.LabelIDs, e = dedupeIDs(req.LabelIDs, "invalid_label", "Label tidak valid"); e != nil {
+		return req, in, e
+	}
+
+	if in.ModuleIDs, e = dedupeIDs(req.ModuleIDs, "invalid_module", MsgInvalidModule); e != nil {
+		return req, in, e
+	}
+
+	return req, in, nil
+}
+
+// msgTokenRequesterData is the G61 refusal of requester fields by token.
+const msgTokenRequesterData = "Data pemohon hanya bisa diubah lewat aplikasi."
+
+// tokenRequesterFields refuses (G61) a token request whose body has the key
+// requester_name or requester_email, whatever its value (null and "" too):
+// requester data, and the emails it leads to, change only through the app.
+// Called after the visibility checks, so the refusal is no existence oracle.
+func tokenRequesterFields(user auth.User, raw []byte) *httpx.Error {
+	if user.Token == nil {
+		return nil
+	}
+	keys, e := httpx.TopLevelKeys(raw)
+	if e != nil {
+		return e
+	}
+	if keys["requester_name"] || keys["requester_email"] {
+		return auth.TokenNotAllowed(msgTokenRequesterData)
+	}
+	return nil
+}
+
 func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	pid, err := uuid.Parse(chi.URLParam(r, "id"))
@@ -147,93 +244,30 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, e)
 		return
 	}
+	// The body is answered only after the project is found and writable by
+	// the principal (no existence oracle), then the token's requester rule
+	// (G61), then validation.
+	raw, readErr := httpx.ReadBody(r)
 	var req createReq
-	if e := httpx.DecodeJSON(r, &req); e != nil {
-		httpx.WriteError(w, e)
-		return
+	var in InsertInput
+	var prepErr error
+	if readErr == nil {
+		req, in, prepErr = h.prepareCreate(raw, user, pid, cmid)
 	}
-	if req.Intake && req.StatusID != nil {
-		httpx.WriteError(w, unprocessable("invalid_status", "Status tidak valid"))
-		return
-	}
-	in := InsertInput{ProjectID: pid, CreatedBy: user.ID, StatusID: req.StatusID, SortKey: req.SortKey, ClientMutationID: cmid,
-		Type: req.Type, Priority: req.Priority, Intake: req.Intake}
-	if in.Title, e = normalizeTitle(req.Title); e != nil {
-		httpx.WriteError(w, e)
-		return
-	}
-	if in.Type == "" {
-		in.Type = "task"
-	}
-	if e := validType(in.Type); e != nil {
-		httpx.WriteError(w, e)
-		return
-	}
-	if in.Priority == "" {
-		in.Priority = "none"
-	}
-	if e := validPriority(in.Priority); e != nil {
-		httpx.WriteError(w, e)
-		return
-	}
-	if req.DueDate != nil {
-		if in.DueDate, e = parseDueDate(*req.DueDate); e != nil {
-			httpx.WriteError(w, e)
-			return
-		}
-	}
-	if req.StartDate != nil {
-		if in.StartDate, e = parseStartDate(*req.StartDate); e != nil {
-			httpx.WriteError(w, e)
-			return
-		}
-	}
-	if e := checkDates(dateOf(in.StartDate), dateOf(in.DueDate)); e != nil {
-		httpx.WriteError(w, e)
-		return
-	}
-	if req.EstimatePoints != nil {
-		if in.EstimatePoints, e = validEstimate(*req.EstimatePoints); e != nil {
-			httpx.WriteError(w, e)
-			return
-		}
-	}
-	in.ParentID = req.ParentID
-	if in.SortKey != "" {
-		if e := validSortKey(in.SortKey); e != nil {
-			httpx.WriteError(w, e)
-			return
-		}
-	}
-	if in.RequesterName, e = normalizeRequesterName(req.RequesterName); e != nil {
-		httpx.WriteError(w, e)
-		return
-	}
-	email, err := NormalizeRequesterEmail(req.RequesterEmail)
-	if err != nil {
-		h.mut.WriteError(w, r, err)
-		return
-	}
-	in.RequesterEmail = email
-	if in.AssigneeIDs, e = dedupeIDs(req.AssigneeIDs, "invalid_assignee", "Penerima tugas tidak valid"); e != nil {
-		httpx.WriteError(w, e)
-		return
-	}
-	if in.LabelIDs, e = dedupeIDs(req.LabelIDs, "invalid_label", "Label tidak valid"); e != nil {
-		httpx.WriteError(w, e)
-		return
-	}
-
-	if in.ModuleIDs, e = dedupeIDs(req.ModuleIDs, "invalid_module", MsgInvalidModule); e != nil {
-		httpx.WriteError(w, e)
-		return
-	}
-
 	var out DTO
 	replay := false
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		if e := projects.RequireWrite(ctx, tx, user, pid); e != nil {
 			return e
+		}
+		if readErr != nil {
+			return readErr
+		}
+		if e := tokenRequesterFields(user, raw); e != nil {
+			return e
+		}
+		if prepErr != nil {
+			return prepErr
 		}
 		q := dbq.New(tx)
 		// A retry of the same quick-add (same creator, same mutation id) gets
@@ -335,7 +369,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if len(item.AssigneeIDs) > 0 && h.hooks.OnAssigned != nil {
-			actor := Actor{UserID: &user.ID, Label: user.Name, Kind: "member"}
+			actor := Actor{UserID: &user.ID, Label: user.ActorLabel(), Kind: "member"}
 			if err := h.hooks.OnAssigned(ctx, tx, item, item.AssigneeIDs, actor); err != nil {
 				return err
 			}
@@ -430,9 +464,9 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 	// principal: a hidden item answers exactly like a missing one, whatever
 	// the body (no existence oracle; spec §5.8.4 check order).
 	var req patchReq
-	bodyErr := httpx.DecodeJSON(r, &req)
-	if bodyErr == nil && req.StatusID != nil {
-		bodyErr = unprocessable("use_move", "Ubah status lewat pemindahan kartu (move)")
+	raw, bodyErr := httpx.ReadBody(r)
+	if bodyErr == nil {
+		bodyErr = httpx.DecodeJSONBytes(raw, &req)
 	}
 	// A PATCH that carried description answers with the full DTO (the
 	// client's editor needs the stored doc and its new rev); any other PATCH
@@ -452,6 +486,12 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 		}
 		if bodyErr != nil {
 			return bodyErr
+		}
+		if e := tokenRequesterFields(user, raw); e != nil {
+			return e
+		}
+		if req.StatusID != nil {
+			return unprocessable("use_move", "Ubah status lewat pemindahan kartu (move)")
 		}
 		item, err := applyPatch(ctx, tx, h, user, cur, req, cmid)
 		if err != nil {
@@ -489,7 +529,7 @@ func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		// Sub-tasks are released, not deleted (spec §5.2).
-		if err := detachChildren(ctx, tx, before, user.ID, user.Name, cmid); err != nil {
+		if err := detachChildren(ctx, tx, before, user.ID, user.ActorLabel(), cmid); err != nil {
 			return err
 		}
 		ver, err := q.SoftDeleteItem(ctx, itemID)
