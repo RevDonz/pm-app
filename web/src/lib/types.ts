@@ -332,3 +332,38 @@ export interface Snapshot {
 export interface UnreadCount {
   unread_count: number;
 }
+
+/** apitokens.ProjectRef: a project of a per-project token. `id` is null for one the viewer may not see, always
+ *  as "Privat" and possibly several times: never use it as a React key. */
+export interface TokenProjectRef {
+  id: string | null;
+  key: string;
+  name: string;
+}
+
+/** apitokens.TokenDTO (GET /api/me/tokens). Never the token itself: that is only in the answer that created it. */
+export interface TokenDTO {
+  id: string;
+  name: string;
+  /** Its first characters, "pm_AbC123". */
+  prefix: string;
+  scope: "read" | "write";
+  all_projects: boolean;
+  /** Empty when `all_projects`, or when every project is gone. */
+  projects: TokenProjectRef[];
+  created_at: string;
+  expires_at: string;
+  /** The last valid day in WIB, YYYY-MM-DD. */
+  expires_on: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  /** user | admin | password | deactivated | restore */
+  revoke_reason: string | null;
+  active: boolean;
+}
+
+/** apitokens.AdminTokenDTO (GET /api/admin/tokens): active tokens only. */
+export interface AdminTokenDTO extends TokenDTO {
+  user: { id: string; name: string; email: string };
+  last_used_ip: string | null;
+}

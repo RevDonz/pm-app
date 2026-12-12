@@ -20,6 +20,11 @@ export function apiErrorText(err: unknown, fallback: string): string {
   return err instanceof ApiError && err.status !== 0 ? err.message : fallback;
 }
 
+/** No answer arrived, or not a readable one: the api may have carried the write out all the same. */
+export function isLostAnswer(err: unknown): boolean {
+  return !(err instanceof ApiError) || err.status === 0 || err.code === "bad_response" || (err.status >= 502 && err.code === "http_error");
+}
+
 export type ApiInit = RequestInit & {
   json?: unknown;
   mutationId?: string;

@@ -15,15 +15,18 @@ import { UserMenu } from "./UserMenu";
 
 function NavLink({
   href,
+  base = href,
   onNavigate,
   children,
 }: {
   href: string;
+  /** The link is active on this path and everything under it (default: its own). */
+  base?: string;
   onNavigate?: () => void;
   children: ReactNode;
 }) {
   const pathname = usePathname();
-  const active = pathname === href || pathname.startsWith(href + "/");
+  const active = pathname === base || pathname.startsWith(base + "/");
   return (
     <Link
       href={href}
@@ -200,7 +203,7 @@ export function Sidebar({ onNavigate, onClose }: { onNavigate?: () => void; onCl
           </li>
           {user.role === "admin" && (
             <li>
-              <NavLink href="/admin/members" onNavigate={onNavigate}>
+              <NavLink href="/admin/members" base="/admin" onNavigate={onNavigate}>
                 <IconLabel Icon={Shield}>Admin</IconLabel>
               </NavLink>
             </li>

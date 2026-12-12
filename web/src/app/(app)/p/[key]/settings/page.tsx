@@ -13,6 +13,7 @@ import { useRouteArchived, useRouteProject } from "@/components/project/routePro
 import { AutoArchiveSetting } from "@/components/settings/AutoArchiveSetting";
 import { DangerZone } from "@/components/settings/DangerZone";
 import { StatusSettings } from "@/components/settings/StatusSettings";
+import { WebhookSettings } from "@/components/settings/WebhookSettings";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { ColorPicker } from "@/components/ui/ColorPicker";
@@ -83,6 +84,7 @@ function Settings({ project }: { project: Project }) {
       )}
       {/* Fase 2 settings need a protocol 3 api (hidden after a rollback). */}
       {state.fase2 && <AutoArchiveSetting project={p} admin={admin} />}
+      {state.fase2 && admin && <WebhookSettings projectId={p.id} />}
       {state.fase2 && admin && <DangerZone project={p} />}
     </div>
   );

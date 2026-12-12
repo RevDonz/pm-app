@@ -63,9 +63,10 @@ test-web:
 	cd web && npm test && npx tsc --noEmit
 
 E2E_DATABASE_URL := postgres://pm:pm@localhost:55432/pm_e2e?sslmode=disable
+# WEBHOOK_TEST_LOOPBACK: webhooks may go to http:// on loopback, where web/e2e/webhookReceiver.ts listens.
 E2E_API_ENV := DATABASE_URL='$(E2E_DATABASE_URL)' BASE_URL=http://localhost:8780 \
 	SMTP_HOST=localhost SMTP_PORT=1785 SMTP_FROM=pm-app@localhost \
-	UPLOAD_DIR='$(E2E_UPLOAD_DIR)'
+	UPLOAD_DIR='$(E2E_UPLOAD_DIR)' WEBHOOK_TEST_LOOPBACK=1
 
 # Search-only seed (no intake mix, assignees, labels or confirmations).
 seed-search:

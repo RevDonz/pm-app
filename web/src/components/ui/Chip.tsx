@@ -1,7 +1,7 @@
 import type { HTMLAttributes } from "react";
 import { cn } from "./cn";
 
-type Tone = "neutral" | "bug" | "feature" | "high" | "accent";
+type Tone = "neutral" | "bug" | "feature" | "high" | "accent" | "success" | "warning" | "danger";
 
 const tones: Record<Tone, string> = {
   neutral: "bg-bg text-muted border border-border",
@@ -9,6 +9,9 @@ const tones: Record<Tone, string> = {
   feature: "bg-chip-feature-bg text-chip-feature-fg",
   high: "bg-chip-high-bg text-chip-high-fg",
   accent: "bg-accent/15 text-accent-text",
+  success: "bg-success-bg text-success",
+  warning: "bg-warning-bg text-warning-fg",
+  danger: "bg-danger-bg text-danger",
 };
 
 export interface ChipProps extends HTMLAttributes<HTMLSpanElement> {
