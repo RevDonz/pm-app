@@ -1,0 +1,348 @@
+{
+ "envelope": {
+  "schema": "",
+  "id": "",
+  "type": "",
+  "seq": "",
+  "occurred_at": "",
+  "project": {
+   "id": "",
+   "key": "",
+   "name": ""
+  },
+  "actor": "see actor",
+  "data": "see data"
+ },
+ "actor": {
+  "member": {
+   "type": "",
+   "id": "",
+   "name": ""
+  },
+  "member via api": {
+   "type": "",
+   "id": "",
+   "name": "",
+   "via": ""
+  },
+  "requester": {
+   "type": ""
+  },
+  "system": {
+   "type": ""
+  }
+ },
+ "data": {
+  "item.created": {
+   "item": {
+    "id": "",
+    "key": "",
+    "number": "",
+    "type": "",
+    "title": "",
+    "status": {
+     "id": "",
+     "name": "",
+     "category": ""
+    },
+    "priority": "",
+    "assignees": [
+     {
+      "id": "",
+      "name": ""
+     }
+    ],
+    "labels": [
+     {
+      "id": "",
+      "name": ""
+     }
+    ],
+    "start_date": "",
+    "due_date": "",
+    "estimate_points": "",
+    "parent_id": "",
+    "cycle_id": "",
+    "module_ids": [
+     ""
+    ],
+    "has_requester": "",
+    "created_at": "",
+    "updated_at": "",
+    "version": "",
+    "url": ""
+   }
+  },
+  "item.updated": {
+   "item": {
+    "id": "",
+    "key": "",
+    "number": "",
+    "type": "",
+    "title": "",
+    "status": {
+     "id": "",
+     "name": "",
+     "category": ""
+    },
+    "priority": "",
+    "assignees": [
+     {
+      "id": "",
+      "name": ""
+     }
+    ],
+    "labels": [
+     {
+      "id": "",
+      "name": ""
+     }
+    ],
+    "start_date": "",
+    "due_date": "",
+    "estimate_points": "",
+    "parent_id": "",
+    "cycle_id": "",
+    "module_ids": [
+     ""
+    ],
+    "has_requester": "",
+    "created_at": "",
+    "updated_at": "",
+    "version": "",
+    "url": ""
+   }
+  },
+  "item.deleted": {
+   "id": "",
+   "key": "",
+   "reason": ""
+  },
+  "comment.created": {
+   "comment": {
+    "id": "",
+    "item_id": "",
+    "item_key": "",
+    "author": {
+     "type": "",
+     "id": "",
+     "name": ""
+    },
+    "body_text": "",
+    "created_at": "",
+    "edited_at": "",
+    "body_truncated": ""
+   }
+  },
+  "comment.created requester": {
+   "comment": {
+    "id": "",
+    "item_id": "",
+    "item_key": "",
+    "author": {
+     "type": ""
+    },
+    "body_text": "",
+    "created_at": "",
+    "edited_at": "",
+    "body_omitted": ""
+   }
+  },
+  "comment.created to_requester": {
+   "comment": {
+    "id": "",
+    "item_id": "",
+    "item_key": "",
+    "author": {
+     "type": "",
+     "id": "",
+     "name": ""
+    },
+    "body_text": "",
+    "created_at": "",
+    "edited_at": "",
+    "body_omitted": ""
+   }
+  },
+  "comment.updated": {
+   "comment": {
+    "id": "",
+    "item_id": "",
+    "item_key": "",
+    "author": {
+     "type": "",
+     "id": "",
+     "name": ""
+    },
+    "body_text": "",
+    "created_at": "",
+    "edited_at": "",
+    "body_truncated": ""
+   }
+  },
+  "comment.updated to_requester": {
+   "comment": {
+    "id": "",
+    "item_id": "",
+    "item_key": "",
+    "author": {
+     "type": "",
+     "id": "",
+     "name": ""
+    },
+    "body_text": "",
+    "created_at": "",
+    "edited_at": "",
+    "body_omitted": ""
+   }
+  },
+  "comment.deleted": {
+   "id": "",
+   "item_id": ""
+  },
+  "relation.created": {
+   "id": "",
+   "kind": "",
+   "from_item_id": "",
+   "to_item_id": ""
+  },
+  "relation.deleted": {
+   "id": ""
+  },
+  "attachment.created": {
+   "id": "",
+   "item_id": "",
+   "file_name": "",
+   "content_type": "",
+   "size_bytes": "",
+   "url": ""
+  },
+  "attachment.deleted": {
+   "id": "",
+   "item_id": ""
+  },
+  "status.updated": {
+   "statuses": [
+    {
+     "id": "",
+     "name": "",
+     "category": "",
+     "position": ""
+    }
+   ]
+  },
+  "label.created": {
+   "id": "",
+   "name": "",
+   "color": ""
+  },
+  "label.updated": {
+   "id": "",
+   "name": "",
+   "color": ""
+  },
+  "label.deleted": {
+   "id": ""
+  },
+  "cycle.created": {
+   "id": "",
+   "project_id": "",
+   "name": "",
+   "goal": "",
+   "start_date": "",
+   "end_date": "",
+   "version": "",
+   "created_at": ""
+  },
+  "cycle.updated": {
+   "id": "",
+   "project_id": "",
+   "name": "",
+   "goal": "",
+   "start_date": "",
+   "end_date": "",
+   "version": "",
+   "created_at": ""
+  },
+  "cycle.deleted": {
+   "id": ""
+  },
+  "module.created": {
+   "id": "",
+   "project_id": "",
+   "name": "",
+   "description": "",
+   "lead": {
+    "id": "",
+    "name": ""
+   },
+   "start_date": "",
+   "target_date": "",
+   "version": "",
+   "created_at": ""
+  },
+  "module.updated": {
+   "id": "",
+   "project_id": "",
+   "name": "",
+   "description": "",
+   "lead": {
+    "id": "",
+    "name": ""
+   },
+   "start_date": "",
+   "target_date": "",
+   "version": "",
+   "created_at": ""
+  },
+  "module.deleted": {
+   "id": ""
+  },
+  "page.created": {
+   "page": {
+    "id": "",
+    "title": "",
+    "parent_id": "",
+    "url": ""
+   }
+  },
+  "page.updated": {
+   "page": {
+    "id": "",
+    "title": "",
+    "parent_id": "",
+    "url": ""
+   }
+  },
+  "page.restored": {
+   "page": {
+    "id": "",
+    "title": "",
+    "parent_id": "",
+    "url": ""
+   }
+  },
+  "page.deleted": {
+   "id": ""
+  },
+  "project.updated": {
+   "project": {
+    "id": "",
+    "key": "",
+    "name": "",
+    "archived": ""
+   }
+  },
+  "project.resync": {
+   "reason": ""
+  },
+  "webhook.ping": {
+   "message": ""
+  },
+  "webhook.gap": {
+   "from_seq": "",
+   "to_seq": "",
+   "reason": ""
+  }
+ }
+}

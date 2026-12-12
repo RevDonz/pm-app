@@ -24,6 +24,7 @@ import (
 	"pmapp/internal/db"
 	"pmapp/internal/events"
 	"pmapp/internal/server"
+	"pmapp/internal/storage"
 	"pmapp/internal/testutil"
 	"pmapp/internal/testutil/apienv"
 	"pmapp/internal/webhooks"
@@ -57,7 +58,9 @@ func newHookEnv(t *testing.T) *hookEnv {
 		}
 		return nil, errors.New("no such host")
 	}
-	e.H = server.New(server.Deps{Pool: e.Pool, BaseURL: apienv.BaseURL, Workflow: e.WF,
+	store, err := storage.NewDiskStore(t.TempDir())
+	require.NoError(t, err)
+	e.H = server.New(server.Deps{Pool: e.Pool, Store: store, BaseURL: apienv.BaseURL, Workflow: e.WF,
 		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},
 		WebhookGuard:   guard, WebhookNotifier: e.notifier})
 	return e

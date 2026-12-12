@@ -35,6 +35,24 @@ func (q *Queries) DeleteWebhook(ctx context.Context, id uuid.UUID) (int64, error
 	return result.RowsAffected(), nil
 }
 
+const getWebhookCommentKind = `-- name: GetWebhookCommentKind :one
+SELECT c.kind FROM comments c JOIN work_items w ON w.id = c.item_id
+WHERE c.id = $1 AND w.project_id = $2
+`
+
+type GetWebhookCommentKindParams struct {
+	ID        uuid.UUID `json:"id"`
+	ProjectID uuid.UUID `json:"project_id"`
+}
+
+// Deleted comments included.
+func (q *Queries) GetWebhookCommentKind(ctx context.Context, arg GetWebhookCommentKindParams) (string, error) {
+	row := q.db.QueryRow(ctx, getWebhookCommentKind, arg.ID, arg.ProjectID)
+	var kind string
+	err := row.Scan(&kind)
+	return kind, err
+}
+
 const getWebhookNoticeRecipient = `-- name: GetWebhookNoticeRecipient :one
 SELECT u.email, pm_can_view_project($1, u.id)::boolean AS can_view
 FROM users u WHERE u.id = $2 AND u.deactivated_at IS NULL
@@ -74,6 +92,48 @@ func (q *Queries) GetWebhookProject(ctx context.Context, id uuid.UUID) (GetWebho
 	row := q.db.QueryRow(ctx, getWebhookProject, id)
 	var i GetWebhookProjectRow
 	err := row.Scan(&i.ProjectID, &i.Url)
+	return i, err
+}
+
+const getWebhookProjectRef = `-- name: GetWebhookProjectRef :one
+
+SELECT id, key, name FROM projects WHERE id = $1
+`
+
+type GetWebhookProjectRefRow struct {
+	ID   uuid.UUID `json:"id"`
+	Key  string    `json:"key"`
+	Name string    `json:"name"`
+}
+
+// Lookups of the public payload (webhooks.Build, spec §5.9.7): the event's
+// payload holds ids, these give the current names. Every one is bound to the
+// event's project, so an id of another project reads as deleted.
+func (q *Queries) GetWebhookProjectRef(ctx context.Context, id uuid.UUID) (GetWebhookProjectRefRow, error) {
+	row := q.db.QueryRow(ctx, getWebhookProjectRef, id)
+	var i GetWebhookProjectRefRow
+	err := row.Scan(&i.ID, &i.Key, &i.Name)
+	return i, err
+}
+
+const getWebhookStatusRef = `-- name: GetWebhookStatusRef :one
+SELECT name, category FROM statuses WHERE project_id = $1 AND id = $2
+`
+
+type GetWebhookStatusRefParams struct {
+	ProjectID uuid.UUID `json:"project_id"`
+	ID        uuid.UUID `json:"id"`
+}
+
+type GetWebhookStatusRefRow struct {
+	Name     string `json:"name"`
+	Category string `json:"category"`
+}
+
+func (q *Queries) GetWebhookStatusRef(ctx context.Context, arg GetWebhookStatusRefParams) (GetWebhookStatusRefRow, error) {
+	row := q.db.QueryRow(ctx, getWebhookStatusRef, arg.ProjectID, arg.ID)
+	var i GetWebhookStatusRefRow
+	err := row.Scan(&i.Name, &i.Category)
 	return i, err
 }
 
@@ -133,6 +193,41 @@ func (q *Queries) ListActiveWebhookProjects(ctx context.Context) ([]uuid.UUID, e
 	return items, nil
 }
 
+const listRemovedRelationItems = `-- name: ListRemovedRelationItems :many
+SELECT DISTINCT item_id::uuid AS item_id FROM activities
+WHERE project_id = $1 AND created_at = $2
+  AND kind = 'relation_removed' AND item_id IS NOT NULL
+`
+
+type ListRemovedRelationItemsParams struct {
+	ProjectID uuid.UUID          `json:"project_id"`
+	At        pgtype.Timestamptz `json:"at"`
+}
+
+// The two items of the relation whose relation.deleted event has this
+// created_at. The relation's row is gone and the event carries only its id,
+// but relations.Remove logs relation_removed on both items in the event's
+// transaction, and both rows take its now().
+func (q *Queries) ListRemovedRelationItems(ctx context.Context, arg ListRemovedRelationItemsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listRemovedRelationItems, arg.ProjectID, arg.At)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var item_id uuid.UUID
+		if err := rows.Scan(&item_id); err != nil {
+			return nil, err
+		}
+		items = append(items, item_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWebhookDeliveries = `-- name: ListWebhookDeliveries :many
 SELECT id, delivery_id, seq, event_type, attempt, status, error_kind, error, duration_ms, at
 FROM webhook_deliveries WHERE webhook_id = $1
@@ -174,6 +269,80 @@ func (q *Queries) ListWebhookDeliveries(ctx context.Context, webhookID uuid.UUID
 			&i.DurationMs,
 			&i.At,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWebhookItemRefs = `-- name: ListWebhookItemRefs :many
+SELECT w.id, (p.key || '-' || w.number::text)::text AS key,
+       (w.intake_state IS NOT NULL AND w.intake_state <> 'accepted')::boolean AS in_intake
+FROM work_items w JOIN projects p ON p.id = w.project_id
+WHERE w.project_id = $1 AND w.id = ANY($2::uuid[])
+`
+
+type ListWebhookItemRefsParams struct {
+	ProjectID uuid.UUID   `json:"project_id"`
+	Ids       []uuid.UUID `json:"ids"`
+}
+
+type ListWebhookItemRefsRow struct {
+	ID       uuid.UUID `json:"id"`
+	Key      string    `json:"key"`
+	InIntake bool      `json:"in_intake"`
+}
+
+// Deleted items included. in_intake: the item is in Intake now, or was when
+// it was deleted (a delete keeps intake_state).
+func (q *Queries) ListWebhookItemRefs(ctx context.Context, arg ListWebhookItemRefsParams) ([]ListWebhookItemRefsRow, error) {
+	rows, err := q.db.Query(ctx, listWebhookItemRefs, arg.ProjectID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWebhookItemRefsRow
+	for rows.Next() {
+		var i ListWebhookItemRefsRow
+		if err := rows.Scan(&i.ID, &i.Key, &i.InIntake); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWebhookLabelNames = `-- name: ListWebhookLabelNames :many
+SELECT id, name FROM labels WHERE project_id = $1 AND id = ANY($2::uuid[])
+`
+
+type ListWebhookLabelNamesParams struct {
+	ProjectID uuid.UUID   `json:"project_id"`
+	Ids       []uuid.UUID `json:"ids"`
+}
+
+type ListWebhookLabelNamesRow struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+}
+
+func (q *Queries) ListWebhookLabelNames(ctx context.Context, arg ListWebhookLabelNamesParams) ([]ListWebhookLabelNamesRow, error) {
+	rows, err := q.db.Query(ctx, listWebhookLabelNames, arg.ProjectID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWebhookLabelNamesRow
+	for rows.Next() {
+		var i ListWebhookLabelNamesRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -232,6 +401,35 @@ func (q *Queries) ListWebhookPending(ctx context.Context, arg ListWebhookPending
 	for rows.Next() {
 		var i ListWebhookPendingRow
 		if err := rows.Scan(&i.ID, &i.N); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWebhookUserNames = `-- name: ListWebhookUserNames :many
+SELECT id, name FROM users WHERE id = ANY($1::uuid[])
+`
+
+type ListWebhookUserNamesRow struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+}
+
+func (q *Queries) ListWebhookUserNames(ctx context.Context, ids []uuid.UUID) ([]ListWebhookUserNamesRow, error) {
+	rows, err := q.db.Query(ctx, listWebhookUserNames, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWebhookUserNamesRow
+	for rows.Next() {
+		var i ListWebhookUserNamesRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
