@@ -1,0 +1,113 @@
+// Package csvimport is the source-neutral model of a Jira or Linear CSV
+// export (spec §5.10): the parsers (importer/jira, importer/linear) build a
+// File from a csvx.Table, and one runner previews and imports it.
+package csvimport
+
+import (
+	"time"
+
+	"pmapp/internal/importer/csvx"
+)
+
+// Sources of a File (work_items.import_source).
+const (
+	SourceJira   = "jira"
+	SourceLinear = "linear"
+)
+
+// Link kinds (item_relations).
+const (
+	LinkBlocks      = "blocks"
+	LinkRelatesTo   = "relates_to"
+	LinkDuplicateOf = "duplicate_of"
+)
+
+// File is one parsed export.
+type File struct {
+	Source string // SourceJira or SourceLinear
+	Issues []Issue
+	People []Person
+	Cycles []Cycle
+	// Notes are file-level remarks for the preview, e.g. "Komentar tidak
+	// tersedia di ekspor CSV Linear."
+	Notes []string
+	// Ignored counts the non-empty cells per column the import does not use.
+	Ignored  map[string]int
+	Warnings *csvx.Warnings
+}
+
+// Issue is one row of the export. Ref is the source key, already passed
+// through items.NormalizeImportRef by the parser (a row whose key it refuses
+// is skipped with a warning). Dates are absolute instants (a date without a
+// zone was read as WIB).
+type Issue struct {
+	Ref, Title, Type, Priority, Status, SuggestCategory, AssigneeKey string
+	Labels, Modules                                                  []string
+	ParentRef                                                        string
+	StartDate, DueDate                                               *time.Time
+	Estimate                                                         *int16
+	Description                                                      string
+	Comments                                                         []Comment
+	Links                                                            []Link
+	// CreatedAt is the original creation; ResolvedAt the done/cancel time.
+	// A ResolvedAt without CreatedAt is never dropped: FillMissingCreated
+	// (with a warning) and items.Insert (without) use it as the creation.
+	// ArchivedAt is Linear's "Archived".
+	CreatedAt, ResolvedAt, ArchivedAt *time.Time
+	Triage                            bool // Linear Triage: an Intake request when triage_to_intake
+	CycleKey                          string
+	// Line is the issue's physical line in the file, for its warnings
+	// (0: unknown).
+	Line int
+}
+
+// Comment is one imported comment (stored without author_user_id, G83).
+type Comment struct {
+	AuthorKey, AuthorName, Text string
+	At                          time.Time
+}
+
+// Link is one relation from the issue to the issue ToRef.
+type Link struct {
+	Kind, ToRef string // LinkBlocks, LinkRelatesTo or LinkDuplicateOf
+}
+
+// Person is someone the file names (assignee, comment author), keyed for
+// member_map: Jira account id or name, Linear email or name.
+type Person struct {
+	Key, Name, Email string
+	Count            int
+}
+
+// Cycle is one Linear cycle of the file.
+type Cycle struct {
+	Key, Name  string
+	Start, End time.Time
+	Count      int
+}
+
+// MsgCreatedFromResolved is the warning of an issue that has a resolution
+// time but no creation time. (plan)
+const MsgCreatedFromResolved = "Tanggal dibuat kosong; dipakai tanggal selesai."
+
+// FillMissingCreated gives every issue that has a ResolvedAt but no
+// CreatedAt the resolution time as its creation time, with the warning
+// created_from_resolved. items.Insert reads ResolvedAt only together with
+// CreatedAt (G46), so without this an issue resolved on its original date
+// would be finished on the import day instead. The parsers call it last;
+// the runner calls it again (it is idempotent). items.Insert applies the
+// same default on its own, without the warning, so no caller can drop a
+// ResolvedAt silently.
+func (f *File) FillMissingCreated() {
+	if f.Warnings == nil {
+		f.Warnings = &csvx.Warnings{}
+	}
+	for i := range f.Issues {
+		is := &f.Issues[i]
+		if is.CreatedAt == nil && is.ResolvedAt != nil {
+			t := *is.ResolvedAt
+			is.CreatedAt = &t
+			f.Warnings.Add(is.Line, "created_from_resolved", MsgCreatedFromResolved)
+		}
+	}
+}
