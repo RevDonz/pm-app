@@ -2,7 +2,7 @@ COMPOSE_DEV := docker compose -f compose.dev.yml
 DEV_DATABASE_URL := postgres://pm:pm@localhost:55432/pm?sslmode=disable
 SQLC_VERSION := v1.31.1
 
-.PHONY: perf-board bench-search bench-analytics seed-search seed-fase3 dev-up dev-down api test-api sqlc migrate rank-vectors web test-web e2e-reset e2e e2e-webkit
+.PHONY: perf-board bench-search bench-analytics bench-pages seed-search seed-fase3 dev-up dev-down api test-api sqlc migrate rank-vectors web test-web e2e-reset e2e e2e-webkit
 
 dev-up:
 	$(COMPOSE_DEV) up -d --wait
@@ -42,6 +42,15 @@ bench-search:
 bench-analytics:
 	cd api && PM_ANALYTICS_BENCH=1 TEST_DATABASE_URL='postgres://pm:pm@localhost:55432/postgres?sslmode=disable' \
 		go test ./internal/analytics/ -run '^TestAnalyticsLatencyP95$$' -count=1 -timeout 30m -v
+
+# Pages report (spec §8): the store's UPDATE on 128 KiB of text under 100 ms with its plan,
+# at most 2 page.updated for 100 saves in a minute, page_revisions and WAL after 30 days of
+# saves, /api/search p95 under 100 ms with 200 pages, and the snapshot's growth. Seeds
+# throwaway test_* databases; never touches pm or pm_e2e. Takes about 8 minutes, up to 400 MB
+# of tables, and writes about 9 GB of WAL (recycled, so pg_wal grows to max_wal_size at most).
+bench-pages:
+	cd api && PM_PAGES_BENCH=1 TEST_DATABASE_URL='postgres://pm:pm@localhost:55432/postgres?sslmode=disable' \
+		go test ./internal/pages/ -run '^(TestStoreExplainUnder100ms|TestHundredSavesAtMostTwoEvents|TestSnapshotGrowthWithPages|TestThirtyDaySimulationReport)$$' -count=1 -timeout 30m -v
 
 # Board scale gate on a production build (T34): see scripts/perf-board.sh. Uses ports 8781/8782 like make e2e.
 perf-board:
