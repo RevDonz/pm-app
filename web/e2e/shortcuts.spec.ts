@@ -110,7 +110,6 @@ test("S with a panel open opens 'Ubah status ›'", async ({ a, project }) => {
   // P: the priority level, Esc goes up a level and then closes.
   await a.keyboard.press("p");
   await expect(palette(a)).toContainText("Ubah prioritas ›");
-  await expect(palette(a).getByRole("combobox")).toBeFocused(); // the palette is the top layer: Esc is its own now
   await a.keyboard.press("Escape");
   await expect(palette(a)).not.toContainText("Ubah prioritas ›");
   await a.keyboard.press("Escape");
@@ -254,7 +253,6 @@ test("A and I work in the Intake page's split view (an inline panel, not a dialo
 
   await a.keyboard.press("a");
   await expect(palette(a)).toContainText("Tugaskan ke ›");
-  await expect(palette(a).getByRole("combobox")).toBeFocused(); // the palette is the top layer: Esc is its own now
   await a.keyboard.press("Escape");
   await a.keyboard.press("Escape");
   await expect(palette(a)).toHaveCount(0);
@@ -294,7 +292,6 @@ test("S, A and I do nothing on an archived task or in an archived project", asyn
   await expect(heading(a)).toHaveText(done.key);
   await a.keyboard.press("s");
   await expect(palette(a)).toContainText("Ubah status ›");
-  await expect(palette(a).getByRole("combobox")).toBeFocused(); // the palette is the top layer: Esc is its own now
   await a.keyboard.press("Escape");
   await expect(palette(a)).not.toContainText("Ubah status ›");
   await a.keyboard.press("Escape");

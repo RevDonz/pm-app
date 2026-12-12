@@ -1,7 +1,7 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { usePalette } from "@/components/palette/PaletteProvider";
 import {
   afterTaskPanelCloses,
@@ -43,7 +43,9 @@ function searchBox(): HTMLInputElement | null {
  * The single-key shortcuts of spec §5.11 and the "?" overlay. One capture
  * listener reads each key once: the second key of a "G then X" sequence never
  * reaches anyone else. Ctrl+K stays the palette's own listener and Esc every
- * dialog's own, so the off switch never touches them. N is answered by the
+ * dialog's own, so the off switch never touches them; only the overlay's Esc is
+ * taken here, as Radix makes it the top layer one render after it shows (until
+ * then Esc would close the task panel under it). N is answered by the
  * page's own target first (useNewTaskHotkey: the board picks its column),
  * then by the page's quick add (the Intake page's "Catat permintaan…"), then
  * by the palette's "Buat task baru" (cycle and module pages: to the board).
@@ -52,6 +54,15 @@ function searchBox(): HTMLInputElement | null {
 export function ShortcutsProvider({ children }: { children: ReactNode }) {
   const palette = usePalette();
   const [helpOpen, setHelpOpen] = useState(false);
+  // True from the key that opens the overlay, before it is on screen.
+  const helpNow = useRef(false);
+  useEffect(() => {
+    helpNow.current = helpOpen;
+  }, [helpOpen]);
+  const openHelp = useCallback(() => {
+    helpNow.current = true;
+    setHelpOpen(true);
+  }, []);
   const [enabled] = useSingleKeyShortcuts();
   const pathname = usePathname();
 
@@ -59,7 +70,7 @@ export function ShortcutsProvider({ children }: { children: ReactNode }) {
   useEffect(() => cancelAfterTaskPanelCloses, [pathname]);
 
   // The palette lists "Pintasan keyboard (?)" from now on.
-  useEffect(() => palette.registerShortcutsHelp(() => setHelpOpen(true)), [palette]);
+  useEffect(() => palette.registerShortcutsHelp(openHelp), [palette, openHelp]);
 
   useEffect(() => {
     const resolve = createShortcutResolver({ enabled: singleKeyShortcutsOn, panelOpen: () => openTaskPanel() !== null });
@@ -68,6 +79,15 @@ export function ShortcutsProvider({ children }: { children: ReactNode }) {
     const onCapture = (e: KeyboardEvent) => {
       // Synthetic keys (the palette's "Buat task baru" sends an N to the board) are not the user's.
       if (!e.isTrusted) return;
+      // The palette over the overlay (Ctrl+K) is on top: its own Esc.
+      if (e.key === "Escape" && helpNow.current && !palette.isOpen()) {
+        if (e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        e.stopPropagation();
+        helpNow.current = false;
+        setHelpOpen(false);
+        return;
+      }
       const action = resolve(e);
       if (!action) return;
       if (action.kind === "new-task") {
@@ -78,7 +98,7 @@ export function ShortcutsProvider({ children }: { children: ReactNode }) {
       e.stopPropagation();
       switch (action.kind) {
         case "help":
-          setHelpOpen(true);
+          openHelp();
           return;
         case "search": {
           const box = searchBox();
@@ -116,9 +136,9 @@ export function ShortcutsProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("keydown", onCapture, { capture: true });
       window.removeEventListener("keydown", onBubble);
     };
-  }, [palette]);
+  }, [palette, openHelp]);
 
-  const api = useMemo<ShortcutsApi>(() => ({ openHelp: () => setHelpOpen(true) }), []);
+  const api = useMemo<ShortcutsApi>(() => ({ openHelp }), [openHelp]);
 
   return (
     <ShortcutsContext.Provider value={api}>

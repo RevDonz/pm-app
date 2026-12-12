@@ -62,6 +62,8 @@ export interface PaletteApi {
   run(id: CommandId): boolean;
   /** The palette offers the command `id` here (run would run it), without running it. */
   offers(id: CommandId): boolean;
+  /** The palette is open, or opening: true from the key that opens it, before it is on screen. */
+  isOpen(): boolean;
 }
 
 const PaletteContext = createContext<PaletteApi | null>(null);
@@ -75,15 +77,18 @@ export function usePalette(): PaletteApi {
 /**
  * Owns the palette: its state, Ctrl+K / ⌘K from anywhere (editors included:
  * a capture listener on window runs before TipTap's own Mod-k link shortcut),
- * and the host that runs its commands.
+ * and the host that runs its commands. Esc is taken here too while it is open:
+ * Radix makes a new dialog the top layer one render after it shows, and until
+ * then Esc would close the task panel under the palette.
  */
 export function PaletteProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(paletteReducer, INITIAL_PALETTE);
   const opener = useRef<Element | null>(null);
   const isOpen = useRef(false);
+  // On every state, not only when `open` flips: opened and closed within one render, it would stay true.
   useEffect(() => {
     isOpen.current = state.open;
-  }, [state.open]);
+  }, [state]);
   const [help, setHelp] = useState<{ open: () => void } | null>(null);
   // Task 37: PaletteView keeps this current with the commands of the page on screen.
   const runner = useRef<Runner | null>(null);
@@ -107,12 +112,21 @@ export function PaletteProvider({ children }: { children: ReactNode }) {
       offers(id) {
         return runner.current?.offers(id) ?? false;
       },
+      isOpen: () => isOpen.current,
     }),
     [],
   );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && isOpen.current) {
+        // During an IME composition Esc belongs to the IME (it cancels the candidate).
+        if (e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        e.stopPropagation();
+        dispatch({ type: "escape" });
+        return;
+      }
       const action = paletteKeyAction(e);
       if (!action) return;
       // Also for a held key: the browser's own Ctrl+K and the editor's Mod-k never see it.
