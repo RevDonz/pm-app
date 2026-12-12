@@ -388,3 +388,32 @@ func TestRunIntoEndedCycleRefreshesCachedProgress(t *testing.T) {
 	assert.Equal(t, 1, e.count(`SELECT count(*) FROM cycles WHERE id=$1 AND version=2`, ended))
 	assert.Equal(t, 1, e.count(`SELECT count(*) FROM cycles WHERE id=$1 AND version=1`, other))
 }
+
+// The comment label never shows an address, whichever column held it.
+func TestRunCommentLabelNeverAnAddress(t *testing.T) {
+	e := newEnv(t)
+	at := time.Date(2026, 1, 3, 3, 0, 0, 0, time.UTC)
+	f := csvimport.File{Source: "jira", Issues: []csvimport.Issue{{Ref: "A-1", Title: "a", Status: "To Do"}}}
+	members := map[string]*uuid.UUID{}
+	want := []string{}
+	for i, c := range []struct{ key, name, label string }{
+		{"acc-1", "Rina Contoh", "Rina Contoh (Jira)"},
+		{"acc-2", "budi@x.test", "budi (Jira)"},
+		{"acc-3", "Budi <budi@x.test>", "Budi (Jira)"},
+		{"ani@x.test", "", "ani (Jira)"},
+		{"acc-5", "@x.test", "acc-5 (Jira)"},
+		{"@x.test", "", "Jira"},
+	} {
+		members[c.key] = &e.UID
+		want = append(want, c.label)
+		f.Issues[0].Comments = append(f.Issues[0].Comments, csvimport.Comment{AuthorKey: c.key, AuthorName: c.name,
+			Text: "x", At: at.Add(time.Duration(i) * time.Minute)})
+	}
+	_, err := e.run(f, csvimport.Mapping{StatusMap: map[string]uuid.UUID{"To Do": e.Status("unstarted")}, MemberMap: members, LabelMode: "skip"})
+	require.NoError(t, err)
+	rows, err := e.Pool.Query(context.Background(), `SELECT author_label FROM comments ORDER BY created_at`)
+	require.NoError(t, err)
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+}

@@ -85,22 +85,39 @@ func (m *Runner) IgnoreMutationID() *Runner {
 // lockTimeout bounds each lock wait of a mutation (a var for the tests). An
 // import holds its project lock for many seconds; a member's write fails with
 // ErrProjectBusy instead of queueing behind it, each queued one holding a
-// pool connection. The import, the jobs and the migrations do not go through
-// Run and wait as long as they need.
-var lockTimeout = 10 * time.Second
+// pool connection. 15 s lets a write behind a normal import (about 10 s)
+// still go through. The CSV import sets its own, longer limit
+// (SetLockTimeout); the jobs and the migrations do not go through Run and
+// wait as long as they need.
+var lockTimeout = 15 * time.Second
+
+// SetLockTimeout bounds every lock wait of the rest of the transaction; a
+// wait beyond d fails with 55P03 (IsLockTimeout).
+func SetLockTimeout(ctx context.Context, tx pgx.Tx, d time.Duration) error {
+	if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d", d.Milliseconds())); err != nil {
+		return fmt.Errorf("set lock_timeout: %w", err)
+	}
+	return nil
+}
 
 // busyRetryAfter is the Retry-After of ErrProjectBusy, in seconds.
 const busyRetryAfter = "5"
 
-// ErrProjectBusy answers a write that waited lockTimeout for a lock. Nothing
+// WriteProjectBusy answers ErrProjectBusy with its Retry-After.
+func WriteProjectBusy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", busyRetryAfter)
+	httpx.WriteError(w, ErrProjectBusy())
+}
+
+// ErrProjectBusy answers a write that waited too long for a lock. Nothing
 // was written, so sending it again is safe.
 func ErrProjectBusy() *httpx.Error {
 	return &httpx.Error{Status: http.StatusServiceUnavailable, Code: "project_busy", Message: "Proyek sedang sibuk. Coba lagi sebentar."}
 }
 
-// isLockTimeout reports a lock_timeout (55P03 lock_not_available) in err's
+// IsLockTimeout reports a lock_timeout (55P03 lock_not_available) in err's
 // chain, or the ErrProjectBusy lockVisible made of one.
-func isLockTimeout(err error) bool {
+func IsLockTimeout(err error) bool {
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) {
 		return pe.Code == "55P03"
@@ -125,18 +142,17 @@ func (m *Runner) Run(w http.ResponseWriter, r *http.Request, fn func(ctx context
 		if m.notify != nil {
 			db.OnCommit(ctx, m.notify)
 		}
-		if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d", lockTimeout.Milliseconds())); err != nil {
-			return fmt.Errorf("set lock_timeout: %w", err)
+		if err := SetLockTimeout(ctx, tx, lockTimeout); err != nil {
+			return err
 		}
 		return fn(ctx, tx)
 	})
 	if err == nil {
 		return true
 	}
-	if isLockTimeout(err) {
+	if IsLockTimeout(err) {
 		slog.Warn(m.name+": lock wait timed out", "method", r.Method)
-		w.Header().Set("Retry-After", busyRetryAfter)
-		httpx.WriteError(w, ErrProjectBusy())
+		WriteProjectBusy(w)
 		return false
 	}
 	m.WriteError(w, r, err)
@@ -290,7 +306,7 @@ func lockVisible(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, notFoundErr()
 		}
-		if isLockTimeout(err) {
+		if IsLockTimeout(err) {
 			return false, ErrProjectBusy()
 		}
 		// Returned as *httpx.Error, so WriteError's log line never sees it.

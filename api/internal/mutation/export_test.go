@@ -8,3 +8,6 @@ func SetLockTimeoutForTest(d time.Duration) (restore func()) {
 	lockTimeout = d
 	return func() { lockTimeout = old }
 }
+
+// LockTimeoutForTest is the lock wait Run allows.
+func LockTimeoutForTest() time.Duration { return lockTimeout }

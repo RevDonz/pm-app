@@ -674,6 +674,131 @@ func TestStalledUploadReleasesTheSlot(t *testing.T) {
 	assert.Equal(t, 12, e.count(`SELECT count(*) FROM work_items`))
 }
 
+// A complete multipart whose declared length promises more: the rest is read
+// under the upload's deadline and size cap, before the import runs.
+func TestBytesAfterTheMultipart(t *testing.T) {
+	e := newEnv(t)
+	srv := httptest.NewServer(e.H)
+	defer srv.Close()
+	// Over 2 KB of answer (50 warnings): the server reads the rest of the
+	// body before it sends one.
+	var csv strings.Builder
+	csv.WriteString("Summary,Issue key,Status,Due Date\n")
+	for i := 1; i <= 60; i++ {
+		fmt.Fprintf(&csv, "t,A-%d,To Do,bukan tanggal\n", i)
+	}
+	body, ct := multipartOf(t, [2]string{"csv", csv.String()},
+		[2]string{"mapping", fmt.Sprintf(`{"status_map":{"To Do":%q},"label_mode":"skip"}`, e.Status("unstarted"))})
+	defer csvimport.SetUploadDeadlineForTest(time.Second)()
+
+	post := func(length int, chunked bool, rest func(net.Conn)) (int, string) {
+		conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+		require.NoError(t, err)
+		defer conn.Close()
+		framing, sent := fmt.Sprintf("Content-Length: %d", length), body.String()
+		if chunked {
+			framing, sent = "Transfer-Encoding: chunked", fmt.Sprintf("%x\r\n%s\r\n", body.Len(), body.String())
+		}
+		_, err = fmt.Fprintf(conn, "POST /api/projects/%s/import/jira HTTP/1.1\r\nHost: x\r\nOrigin: %s\r\nCookie: %s=%s\r\nContent-Type: %s\r\n%s\r\n\r\n%s",
+			e.P.ID, apienv.BaseURL, e.C.Name, e.C.Value, ct, framing, sent)
+		require.NoError(t, err)
+		if rest != nil {
+			go rest(conn)
+		}
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(20*time.Second)))
+		res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		require.NoError(t, err)
+		b, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(b)
+	}
+
+	code, b := post(body.Len()+5000, false, nil)
+	assert.Equal(t, 400, code, b)
+	assert.Contains(t, b, "upload_timeout")
+	assert.Zero(t, e.count(`SELECT count(*) FROM work_items`), "refused before the transaction")
+	e.mustPreview("jira", "Summary,Issue key\na,A-1\n") // the slot is free
+
+	// Without a declared length the size cap still applies to the rest.
+	code, b = post(0, true, func(c net.Conn) {
+		chunk := fmt.Sprintf("%x\r\n%s\r\n", 1<<20, strings.Repeat("x", 1<<20))
+		for range 22 {
+			if _, err := io.WriteString(c, chunk); err != nil {
+				return
+			}
+		}
+	})
+	assert.Equal(t, 413, code, b)
+	assert.Contains(t, b, "payload_too_large")
+	assert.Zero(t, e.count(`SELECT count(*) FROM work_items`))
+
+	// The rest arriving in time is ignored.
+	code, b = post(body.Len()+10, false, func(c net.Conn) { _, _ = io.WriteString(c, "0123456789") })
+	assert.Equal(t, 200, code, b)
+	assert.Equal(t, 60, e.count(`SELECT count(*) FROM work_items`))
+}
+
+// An import that cannot get the project lock in time is 503 project_busy.
+func TestImportLockTimeoutIsProjectBusy(t *testing.T) {
+	assert.Equal(t, 30*time.Second, csvimport.ImportLockTimeoutForTest())
+	e := newEnv(t)
+	defer csvimport.SetImportLockTimeoutForTest(200 * time.Millisecond)()
+	csv := "Summary,Issue key,Status\na,A-1,To Do\n"
+	m := csvimport.Mapping{StatusMap: map[string]uuid.UUID{"To Do": e.Status("unstarted")}, LabelMode: "skip"}
+	ctx := context.Background()
+	holder, err := e.Pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = holder.Rollback(ctx) }()
+	_, err = holder.Exec(ctx, `SELECT 1 FROM projects WHERE id=$1 FOR UPDATE`, e.P.ID)
+	require.NoError(t, err)
+	rec := e.importAs(e.C, e.P.ID, "jira", csv, m)
+	require.Equal(t, 503, rec.Code, rec.Body.String())
+	assert.Equal(t, apienv.APIErr{Code: "project_busy", Message: "Proyek sedang sibuk. Coba lagi sebentar."}, errOf(t, rec))
+	assert.Equal(t, "5", rec.Header().Get("Retry-After"))
+	require.NoError(t, holder.Rollback(ctx))
+	assert.Equal(t, 1, e.mustImport("jira", csv, m).ImportedItems)
+}
+
+// A large import refreshes the planner statistics after its commit; a small
+// one does not, and an ANALYZE that cannot run neither fails nor holds up
+// the import.
+func TestLargeImportAnalyzes(t *testing.T) {
+	e := newEnv(t)
+	m := csvimport.Mapping{StatusMap: map[string]uuid.UUID{"To Do": e.Status("unstarted")}, LabelMode: "skip"}
+	file := func(key string, n int) string {
+		var b strings.Builder
+		b.WriteString("Summary,Issue key,Status\n")
+		for i := 1; i <= n; i++ {
+			fmt.Fprintf(&b, "t,%s-%d,To Do\n", key, i)
+		}
+		return b.String()
+	}
+	tuples := func() int { // -1: never analyzed
+		return e.count(`SELECT reltuples::int FROM pg_class WHERE oid = 'work_items'::regclass`)
+	}
+	before := tuples()
+	e.mustImport("jira", file("A", 499), m)
+	assert.Equal(t, before, tuples(), "a small import")
+
+	restore := csvimport.SetAnalyzeTimeoutForTest(300 * time.Millisecond)
+	defer restore()
+	ctx := context.Background()
+	holder, err := e.Pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = holder.Rollback(ctx) }()
+	_, err = holder.Exec(ctx, `LOCK TABLE work_items IN SHARE UPDATE EXCLUSIVE MODE`) // blocks ANALYZE, not the import
+	require.NoError(t, err)
+	assert.Equal(t, 500, e.mustImport("jira", file("B", 500), m).ImportedItems)
+	assert.Equal(t, before, tuples(), "timed out")
+	require.NoError(t, holder.Rollback(ctx))
+
+	restore()
+	e.mustImport("jira", file("C", 500), m)
+	assert.Equal(t, 1499, tuples())
+	for _, tb := range []string{"comments", "item_status_history"} {
+		assert.GreaterOrEqual(t, e.count(`SELECT reltuples::int FROM pg_class WHERE oid = $1::regclass`, tb), 0, tb)
+	}
+}
+
 // budgetCSV is a Jira export at both limits: 5000 issues and 20000
 // comments. The realistic shape is a migrated project: every issue done
 // (two history rows), with 3 labels, a module, an assignee and a link to the

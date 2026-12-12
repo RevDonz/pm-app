@@ -18,3 +18,22 @@ func HoldImportSlotForTest() (release func()) {
 	}
 	return func() { importSem.Release(1) }
 }
+
+// SetImportLockTimeoutForTest shortens the import's lock waits and returns
+// its undo.
+func SetImportLockTimeoutForTest(d time.Duration) (restore func()) {
+	old := importLockTimeout
+	importLockTimeout = d
+	return func() { importLockTimeout = old }
+}
+
+// SetAnalyzeTimeoutForTest shortens the ANALYZE after a large import and
+// returns its undo.
+func SetAnalyzeTimeoutForTest(d time.Duration) (restore func()) {
+	old := analyzeTimeout
+	analyzeTimeout = d
+	return func() { analyzeTimeout = old }
+}
+
+// ImportLockTimeoutForTest is the lock wait an import allows.
+func ImportLockTimeoutForTest() time.Duration { return importLockTimeout }

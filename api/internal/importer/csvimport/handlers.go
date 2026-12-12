@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime"
 	"net/http"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -26,6 +28,7 @@ import (
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
 	"pmapp/internal/importer/csvx"
+	"pmapp/internal/mutation"
 	"pmapp/internal/projects"
 )
 
@@ -52,6 +55,17 @@ const (
 // process's import slot and memory share, so a stalled client must not keep
 // them. (A var for the tests.)
 var uploadDeadline = 2 * time.Minute
+
+// importLockTimeout bounds the import's own lock waits, so it cannot hold
+// the process's slot and memory behind a stuck transaction; beyond it the
+// answer is 503 project_busy and nothing was written. (A var for the tests.)
+var importLockTimeout = 30 * time.Second
+
+// After an import of analyzeFrom items or more, the planner statistics of
+// the tables it filled are refreshed, for at most analyzeTimeout.
+const analyzeFrom = 500
+
+var analyzeTimeout = 3 * time.Second // a var for the tests
 
 // importSem lets one import or preview run per process (G83).
 var importSem = semaphore.NewWeighted(1)
@@ -123,7 +137,7 @@ func (h *Handlers) Mount(r chi.Router) {
 }
 
 // acquire takes the process's import slot and the memory share; release
-// gives both back. Either missing is 429 import_busy.
+// gives both back, once however often it is called. Either missing is 429 import_busy.
 func acquire(ctx context.Context) (release func(), e *httpx.Error) {
 	if !importSem.TryAcquire(1) {
 		return nil, errBusy()
@@ -133,7 +147,8 @@ func acquire(ctx context.Context) (release func(), e *httpx.Error) {
 		importSem.Release(1)
 		return nil, errBusy()
 	}
-	return func() { free(); importSem.Release(1) }, nil
+	var once sync.Once
+	return func() { once.Do(func() { free(); importSem.Release(1) }) }, nil
 }
 
 // allow counts the request against the user's limit; beyond it, it answers
@@ -234,6 +249,7 @@ func (h *Handlers) preview(s Source) http.HandlerFunc {
 			res, err = Preview(ctx, dbq.New(tx), user, pid, f)
 			return err
 		})
+		release() // a client that reads the answer slowly must not keep the slot
 		h.finish(w, s, pid, res, err)
 	}
 }
@@ -310,6 +326,14 @@ func (h *Handlers) importFile(s Source) http.HandlerFunc {
 				}
 			}
 		}
+		// The multipart ends at its closing boundary, the body may not: read
+		// the rest (still bounded by the size cap) before the deadline goes.
+		// The server reads what is left before a longer answer, so a client
+		// holding it back would keep the slot.
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			httpx.WriteError(w, bodyError(err))
+			return
+		}
 		uploaded()
 		switch {
 		case parseError != nil:
@@ -324,11 +348,39 @@ func (h *Handlers) importFile(s Source) http.HandlerFunc {
 		}
 		var res Result
 		err = db.WithTx(r.Context(), h.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
+			err := mutation.SetLockTimeout(ctx, tx, importLockTimeout)
+			if err != nil {
+				return err
+			}
 			res, err = Run(ctx, tx, h.dispatcher, user, pid, *f, *m)
 			return err
 		})
+		release() // a client that reads the answer slowly must not keep the slot
+		if err == nil && res.ImportedItems >= analyzeFrom {
+			h.analyze(r.Context())
+		}
 		h.finish(w, s, pid, res, err)
+	}
+}
+
+// analyze refreshes the statistics of the tables a large import filled, after
+// its commit (the project lock is gone), so the board's queries are not
+// planned on the old sizes until autovacuum comes by. Best effort: it waits
+// and runs at most analyzeTimeout, and a failure is only logged.
+func (h *Handlers) analyze(ctx context.Context) {
+	// The server-side limit ends it without losing the connection; the
+	// context is the backstop, for a pool with no free connection too.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), analyzeTimeout+time.Second)
+	defer cancel()
+	err := db.WithTx(ctx, h.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL statement_timeout = %d", analyzeTimeout.Milliseconds())); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "ANALYZE work_items, comments, item_status_history")
+		return err
+	})
+	if err != nil {
+		slog.Warn("csvimport: analyze after import", "err", err)
 	}
 }
 
@@ -398,6 +450,9 @@ func (h *Handlers) finish(w http.ResponseWriter, s Source, pid uuid.UUID, res an
 	switch {
 	case err == nil:
 		httpx.WriteJSON(w, http.StatusOK, res)
+	case mutation.IsLockTimeout(err):
+		slog.Warn("csvimport: lock wait timed out", "source", s.Name, "project", pid)
+		mutation.WriteProjectBusy(w)
 	case errors.As(err, &he):
 		httpx.WriteError(w, he)
 	default:

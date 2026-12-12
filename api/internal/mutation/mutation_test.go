@@ -337,6 +337,7 @@ func TestRequireWriteLogsDBError(t *testing.T) {
 // 503 project_busy with Retry-After, whether the wait was RequireWrite's or
 // a plain statement's; nothing is written and fn's mapper never sees it.
 func TestRunLockTimeoutIsProjectBusy(t *testing.T) {
+	assert.Equal(t, 15*time.Second, mutation.LockTimeoutForTest())
 	defer mutation.SetLockTimeoutForTest(200 * time.Millisecond)()
 	pool := testutil.NewTestDB(t)
 	owner := seedUser(t, pool, "owner")

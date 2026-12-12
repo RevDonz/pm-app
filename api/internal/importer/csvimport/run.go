@@ -388,16 +388,21 @@ func noteAutoArchive(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, p
 }
 
 // authorLabel is the label of an imported comment: "{nama} (Jira)" for an
-// author the mapping knows, else the source alone (G83).
+// author the mapping knows, else the source alone (G83). Every project
+// viewer reads it, so it never holds an address (Reporter): an export may
+// have e-mails in its name or id columns.
 func authorLabel(c Comment, m Mapping, src string) string {
 	if c.AuthorKey == "" || m.MemberMap[c.AuthorKey] == nil {
 		return src
 	}
-	n := c.AuthorName
+	n := Reporter(c.AuthorName)
 	if n == "" {
-		n = c.AuthorKey
+		n = Reporter(c.AuthorKey)
 	}
-	return csvx.CleanName(n, maxAuthorNameRunes) + " (" + src + ")"
+	if n = csvx.CleanName(n, maxAuthorNameRunes); n == "" {
+		return src
+	}
+	return n + " (" + src + ")"
 }
 
 // ensureModules maps every module name of the plans (lower-cased) to a
