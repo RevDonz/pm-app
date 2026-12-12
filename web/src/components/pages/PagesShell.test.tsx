@@ -10,6 +10,7 @@ import type { PresenceUser } from "@/lib/sync/socket";
 import type { PageMeta, Project, Snapshot, User } from "@/lib/types";
 import { UserProvider } from "@/lib/user-context";
 import { PagesShell } from "./PagesShell";
+import { usePagesShell } from "./pagesShellContext";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -100,7 +101,7 @@ function load(pages: PageMeta[], over: Partial<Snapshot> = {}) {
 function event(type: string, p: Partial<PageMeta> & { id: string }, cmid: string | null = null, actor = "u2") {
   act(() => sync.onEvent({ seq: ++seq, type, entity_id: p.id, version: p.version ?? null, client_mutation_id: cmid, actor_user_id: actor, payload: p } as never));
 }
-function render({ archived = false, user = me }: { archived?: boolean; user?: User } = {}) {
+function render({ archived = false, user = me, child }: { archived?: boolean; user?: User; child?: React.ReactNode } = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   act(() =>
     root.render(
@@ -108,9 +109,7 @@ function render({ archived = false, user = me }: { archived?: boolean; user?: Us
         <UserProvider value={user}>
           <RouteProjectContext.Provider value={{ project, archived }}>
             <main>
-              <PagesShell>
-                <p data-child>isi</p>
-              </PagesShell>
+              <PagesShell>{child ?? <p data-child>isi</p>}</PagesShell>
             </main>
           </RouteProjectContext.Provider>
         </UserProvider>
@@ -132,6 +131,12 @@ async function choose(id: string, name: string) {
     menuOf(id).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   });
   await act(async () => item(name).click());
+}
+/** The delete dialog's Hapus. */
+const confirmDelete = () => act(async () => buttons("Hapus")[0].click());
+async function removePage(id: string) {
+  await choose(id, "Hapus");
+  await confirmDelete();
 }
 const three = () => [page("a", { sort_key: "a0" }), page("b", { sort_key: "a1" }), page("c", { sort_key: "a2" })];
 
@@ -452,7 +457,7 @@ describe("writes", () => {
       init.method === "DELETE" ? new Response(null, { status: 204 }) : init.method === "POST" ? json({ page: page("a", { version: 3 }), moved_to_top: false }) : json({ pages: [] });
     render();
     load([...three(), page("a1", { parent_id: "a" })]);
-    await choose("a", "Hapus");
+    await removePage("a");
     expect(titles()).toEqual(["Halaman b", "Halaman c"]);
     await settle();
     expect(document.activeElement).toBe(menuOf("b"));
@@ -477,7 +482,7 @@ describe("writes", () => {
       if (i.method === "DELETE") await gate;
       return late(u, i);
     };
-    await choose("a", "Hapus");
+    await removePage("a");
     await settle();
     expect(titles()).toEqual([]);
     expect(document.activeElement).toBe(buttons("Halaman baru")[0]);
@@ -492,7 +497,7 @@ describe("writes", () => {
     answer = (_, init) => (init.method === "DELETE" ? new Response(null, { status: 204 }) : json({ pages: [] }));
     render();
     load(three());
-    await choose("a", "Hapus");
+    await removePage("a");
     await settle();
     expect(sync.pendingCount).toBe(0); // nothing waits for an echo that could expire
     expect(titles()).toEqual(["Halaman b", "Halaman c"]);
@@ -512,6 +517,7 @@ describe("writes", () => {
     await choose("a", "Turunkan");
     await settle();
     await act(async () => item("Hapus").click());
+    await confirmDelete();
     expect(titles()).toEqual(["Halaman b", "Halaman c"]); // hidden at once
     await settle();
     expect(calls.map((c) => c.method)).toEqual(["PATCH"]);
@@ -532,11 +538,11 @@ describe("writes", () => {
     h.segment = "a1";
     render();
     load([...three(), page("a1", { parent_id: "a" })]);
-    await choose("a", "Hapus");
+    await removePage("a");
     await settle();
     expect(titles()).toHaveLength(4); // still open: it is not taken away before the api agrees
     expect(h.push).not.toHaveBeenCalled();
-    await choose("a", "Hapus"); // asked twice, sent once
+    await removePage("a"); // asked twice, sent once
     free();
     await settle();
     expect(calls).toHaveLength(1);
@@ -556,7 +562,7 @@ describe("writes", () => {
     h.segment = "a";
     render();
     load(three());
-    await choose("a", "Hapus");
+    await removePage("a");
     act(() => root.render(null));
     free();
     await settle();
@@ -575,7 +581,7 @@ describe("writes", () => {
     h.segment = "a";
     render();
     load(three());
-    await choose("a", "Hapus");
+    await removePage("a");
     await settle();
     h.segment = "c";
     render();
@@ -598,7 +604,7 @@ describe("writes", () => {
     };
     render();
     load(three());
-    await choose("a", "Hapus");
+    await removePage("a");
     await settle();
     event("page.deleted", { id: "a", version: 2 }, calls[0].cmid, "u-me");
     event("page.restored", page("a", { version: 3 }));
@@ -612,7 +618,7 @@ describe("writes", () => {
     h.segment = "a";
     render();
     load(three());
-    await choose("a", "Hapus");
+    await removePage("a");
     await settle();
     expect(getSnackbar()?.text).toBe("Hanya pembuat halaman atau admin yang bisa menghapusnya.");
     expect(h.push).not.toHaveBeenCalled();
@@ -628,5 +634,110 @@ describe("writes", () => {
     await settle();
     expect(calls).toEqual([]);
     expect(getSnackbar()?.text).toBe("Halaman sedang disinkronkan, coba lagi.");
+  });
+
+  test("Hapus asks first: the dialog counts the sub-pages and names who has them open; Batal goes back to the ⋯", async () => {
+    render();
+    load([...three(), page("a1", { parent_id: "a" })], { members: [{ id: "u-me", name: "Saya" }, { id: "u2", name: "Budi" }, { id: "u3", name: "Sari" }] as never });
+    h.presence = [{ user_id: "u2", page_id: "a" }, { user_id: "u3", page_id: "a1" }, { user_id: "u-me", page_id: "a" }];
+    render();
+    await choose("a", "Hapus");
+    await settle();
+    const dialog = document.querySelector("[role=dialog]")!;
+    expect(dialog.textContent).toContain('Hapus halaman "Halaman a"?');
+    expect(dialog.textContent).toContain("Halaman ini dan 1 sub-halamannya dipindah ke Sampah dan bisa dipulihkan selama 30 hari.");
+    expect(dialog.querySelector("[data-delete-people]")?.textContent).toBe("Budi sedang membuka halaman ini. Sari sedang membuka sub-halamannya.");
+    expect(document.activeElement).toBe(buttons("Batal")[0]);
+    act(() => buttons("Batal")[0].click());
+    await settle();
+    expect(document.querySelector("[role=dialog]")).toBeNull();
+    expect(calls).toEqual([]);
+    expect(titles()).toHaveLength(4);
+    expect(document.activeElement).toBe(menuOf("a"));
+  });
+
+  test("the delete dialog closes when the page goes, or the project is archived, and does not come back", async () => {
+    render();
+    load(three());
+    await choose("a", "Hapus");
+    event("page.deleted", { id: "a", version: 2 });
+    await settle();
+    expect(document.querySelector("[role=dialog]")).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    event("page.restored", page("a", { version: 3 }));
+    expect(document.querySelector("[role=dialog]")).toBeNull();
+    await choose("a", "Hapus");
+    expect(document.querySelector("[role=dialog]")).not.toBeNull();
+    render({ archived: true });
+    expect(document.querySelector("[role=dialog]")).toBeNull();
+    render();
+    expect(document.querySelector("[role=dialog]")).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  test("Urungkan of a sub-page whose parent went to the trash meanwhile says where it went", async () => {
+    answer = (_, init) =>
+      init.method === "DELETE" ? new Response(null, { status: 204 }) : init.method === "POST" ? json({ page: page("a1", { version: 3, sort_key: "a3" }), moved_to_top: true }) : json({ pages: [] });
+    render();
+    load([...three(), page("a1", { parent_id: "a" })]);
+    await removePage("a1");
+    await settle();
+    event("page.deleted", { id: "a1", version: 2 }, calls[0].cmid, "u-me");
+    event("page.deleted", { id: "a", version: 2 });
+    act(() => getSnackbar()!.action!.run());
+    await settle();
+    expect(titles()).toEqual(["Halaman b", "Halaman c", "Halaman a1"]);
+    expect(getSnackbar()?.text).toBe('"Halaman a1" dipulihkan ke tingkat atas karena induknya masih di Sampah.');
+  });
+
+  test("Urungkan twice restores once; a page purged meanwhile is said to be gone; the focus is never nowhere", async () => {
+    answer = (_, init) =>
+      init.method === "DELETE" ? new Response(null, { status: 204 }) : init.method === "POST" ? refused(404, "page_not_found", "Halaman tidak ditemukan.") : json({ pages: [] });
+    render();
+    load([page("a")]);
+    await removePage("a");
+    await settle();
+    const undo = getSnackbar()!.action!.run;
+    act(() => {
+      undo();
+      undo();
+    });
+    await settle();
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+    expect(getSnackbar()?.text).toBe('"Halaman a" sudah tidak ada di Sampah.');
+
+    // The empty list's Halaman baru holds the focus and goes when the page comes back.
+    answer = (_, init) => (init.method === "POST" ? json({ page: page("a", { version: 5 }), moved_to_top: false }) : json({ pages: [] }));
+    expect(document.activeElement).toBe(buttons("Halaman baru")[0]);
+    act(() => undo());
+    await settle();
+    expect(titles()).toEqual(["Halaman a"]);
+    expect(document.activeElement).toBe(menuOf("a"));
+  });
+
+  test("the page beside the list can ask for the same dialog; the focus goes back where it says", async () => {
+    h.segment = "a";
+    answer = (_, init) => (init.method === "DELETE" ? new Response(null, { status: 204 }) : json({ pages: [] }));
+    function Editor() {
+      const { askDelete } = usePagesShell();
+      return (
+        <button type="button" data-editor-menu onClick={() => askDelete(page("a"), "[data-editor-menu]")}>
+          ⋯
+        </button>
+      );
+    }
+    width = 390;
+    render({ child: <Editor /> });
+    load(three());
+    const menu = host.querySelector<HTMLElement>("[data-editor-menu]")!;
+    act(() => menu.click());
+    act(() => buttons("Batal")[0].click());
+    await settle();
+    expect(document.activeElement).toBe(menu);
+    act(() => menu.click());
+    await confirmDelete();
+    await settle();
+    expect(calls[0]).toMatchObject({ url: "/api/pages/a", method: "DELETE" });
+    expect(h.push).toHaveBeenCalledWith("/p/BIL/pages");
   });
 });

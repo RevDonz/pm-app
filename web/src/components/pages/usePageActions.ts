@@ -1,24 +1,25 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiErrorText, newMutationId } from "@/lib/api";
 import { focusMain } from "@/lib/focusMain";
-import { createPage, deletePage, dropPosition, pageTitle, patchPage, restorePage, setNewPage, siblingsOf } from "@/lib/pages";
+import { createPage, deletePage, dropPosition, pageTitle, pageTrashKey, patchPage, setNewPage, siblingsOf } from "@/lib/pages";
 import { between } from "@/lib/rank";
 import { showSnackbar } from "@/lib/snackbar";
 import { patchPage as pagePatch, removePage, type ProjectSync } from "@/lib/sync/ProjectSync";
 import type { PageMeta } from "@/lib/types";
+import { usePageRestore } from "./usePageRestore";
 
 const RESYNCING = "Halaman sedang disinkronkan, coba lagi.";
 const CREATE_FAILED = "Halaman tidak bisa dibuat. Coba lagi.";
 const MOVE_FAILED = (p: PageMeta) => `"${pageTitle(p)}" tidak bisa dipindah. Coba lagi.`;
 const DELETE_FAILED = (p: PageMeta) => `"${pageTitle(p)}" tidak bisa dihapus. Coba lagi.`;
-const RESTORE_FAILED = (p: PageMeta) => `"${pageTitle(p)}" tidak bisa dipulihkan. Coba lagi.`;
 
 /** The ⋯ of a page's row. */
 export const menuSelector = (id: string) => `[data-page-menu="${id}"]`;
-const ANY_NEW_BUTTON = "[data-new-page]";
+export const ANY_NEW_BUTTON = "[data-new-page]";
 
 /** After the list has rendered: focus the first of these that is on screen, else the main region; never nowhere. */
 export function focusPageSoon(...selectors: string[]): void {
@@ -30,6 +31,13 @@ export function focusPageSoon(...selectors: string[]): void {
       if (document.activeElement === el) return;
     }
     focusMain();
+  });
+}
+
+/** After a page came back: what held the focus may have gone with the old list (Halaman baru of the empty one). */
+function focusIfNowhere(id: string): void {
+  requestAnimationFrame(() => {
+    if (!document.activeElement || document.activeElement === document.body) focusPageSoon(menuSelector(id));
   });
 }
 
@@ -51,6 +59,7 @@ function keyBetween(prev: PageMeta | undefined, next: PageMeta | undefined): str
  */
 export function usePageActions({ sync, projectId, base, openId, onShow }: { sync: ProjectSync; projectId: string; base: string; openId: string | null; onShow: (parentId: string) => void }) {
   const router = useRouter();
+  const qc = useQueryClient();
   const [creating, setCreating] = useState(false);
   const [announcement, setAnnouncement] = useState("");
   const busy = useRef(false);
@@ -167,21 +176,19 @@ export function usePageActions({ sync, projectId, base, openId, onShow }: { sync
     [live, move, sync],
   );
 
+  const restorePage = usePageRestore(sync, projectId);
   const restore = useCallback(
     async (page: PageMeta) => {
-      const cmid = newMutationId();
-      try {
-        sync.confirm(cmid, { page: (await restorePage(page.id, cmid)).page }); // its sub-pages come with their events
-      } catch (err) {
-        showSnackbar({ text: apiErrorText(err, RESTORE_FAILED(page)) });
-      }
+      const result = await restorePage(page, { say: false, focusFallback: menuSelector(page.id) });
+      if (result === "restored") focusIfNowhere(page.id);
     },
-    [sync],
+    [restorePage],
   );
 
+  /** `focusBack`: what keeps the focus while the open page waits for the api (default: the ⋯ of its row). */
   const remove = useCallback(
-    async (page: PageMeta) => {
-      if (deleting.current.has(page.id) || !live()) return;
+    async (page: PageMeta, focusBack = menuSelector(page.id)) => {
+      if (deleting.current.has(page.id) || !live()) return focusPageSoon(focusBack);
       deleting.current.add(page.id);
       const pages = sync.getState().pages;
       const gone = new Set([page.id, ...siblingsOf(pages.values(), page.id).map((p) => p.id)]);
@@ -197,6 +204,8 @@ export function usePageActions({ sync, projectId, base, openId, onShow }: { sync
       if (!waits) {
         sync.applyOptimistic(cmid, removePage(page.id));
         focusNext();
+      } else {
+        focusPageSoon(focusBack);
       }
       try {
         await moves.current; // a move still on its way must not reach the api after the delete
@@ -204,6 +213,7 @@ export function usePageActions({ sync, projectId, base, openId, onShow }: { sync
         await deletePage(page.id, cmid);
         const leave = latest.current.alive && isOpen(); // not when they opened another page or left the tab meanwhile
         sync.confirm(cmid, { removedPage: { id: page.id, version } });
+        void qc.invalidateQueries({ queryKey: pageTrashKey(projectId) }); // Sampah (n), also when no event comes
         if (leave) {
           latest.current.router.push(base);
           focusNext();
@@ -215,16 +225,13 @@ export function usePageActions({ sync, projectId, base, openId, onShow }: { sync
         });
       } catch (err) {
         sync.rollback(cmid);
-        showSnackbar({ text: apiErrorText(err, DELETE_FAILED(page)), focusFallback: menuSelector(page.id) });
-        // The page is back; the button that held the focus (Halaman baru of the empty list) may be gone.
-        requestAnimationFrame(() => {
-          if (!document.activeElement || document.activeElement === document.body) focusPageSoon(menuSelector(page.id));
-        });
+        showSnackbar({ text: apiErrorText(err, DELETE_FAILED(page)), focusFallback: focusBack });
+        focusIfNowhere(page.id);
       } finally {
         deleting.current.delete(page.id);
       }
     },
-    [base, live, restore, sync],
+    [base, live, projectId, qc, restore, sync],
   );
 
   return useMemo(
