@@ -2,11 +2,15 @@ package search
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"strings"
+	"log/slog"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"pmapp/internal/db"
 )
 
 // PageLimit is how many pages a search returns (§5.6.5); limit= is for items.
@@ -35,11 +39,11 @@ const pagesWhere = `
                          WHEN 'archived' THEN p.archived_at IS NOT NULL
                          ELSE false END`
 
-// headlineTSQ is tsq for $8.
-const headlineTSQ = `(to_tsquery('simple', NULLIF($8::text, '')) || to_tsquery('indonesian', NULLIF($8::text, '')))`
-
 // titleWords: all words of $3 are in the title.
 const titleWords = `($3::text <> '' AND to_tsvector('simple', pg.title) @@ ` + tsq + `)`
+
+// exactTitle: q ($2) is the whole title, in any case.
+const exactTitle = `(pg.title ILIKE $2::text ESCAPE '\')`
 
 // pageTouched is when a page last changed: saving the content does not move
 // updated_at (title and position do).
@@ -51,7 +55,7 @@ const pageTouched = `GREATEST(pg.updated_at, pg.content_updated_at)`
 //	$2 q, LIKE-escaped    $6 scope: active | archived
 //	$3 tsquery text ("")  $7 limit
 //	$4 trigram branch on (q has ≥ 3 letters or digits)
-//	$8 the distinct words of $3 joined with OR, for ts_headline
+//	$8 anyWord of $3, for ts_headline only
 //	$9 the longest word of q, or "" when q is one word or all are short
 //
 // One branch per matcher, so each uses its index (pages_search_idx,
@@ -62,52 +66,49 @@ const pageTouched = `GREATEST(pg.updated_at, pg.content_updated_at)`
 // words match would cost 30 ms more for a word that is on 10,000 pages). For a
 // q of only one- and two-letter words that branch is off: then a title hit is
 // found among the pageCandidates.
-// Ranked: title hit, ts_rank, last touched. The content is read for the
-// returned content hits only, and of those the first headlineMaxChars.
-// ts_headline gets the words as an OR: with AND it looks for every shortest
-// stretch holding all words, which takes it 10 s for a page of "a a a …" and
-// a query of a hundred times "a"; with OR the same takes 50 ms, and it still
-// picks a passage with many of the words.
-const searchPagesSQL = `
+// Ranked: q is the whole title, title hit, ts_rank, last touched. The content
+// is read for the returned content hits only, and of those the first
+// headlineMaxChars.
+var searchPagesSQL = `
 WITH hits AS (
-    (SELECT pg.id, false AS in_title, true AS word_hit` + visiblePages + `
+    (SELECT pg.id, false AS in_title` + visiblePages + `
      WHERE $3::text <> '' AND pg.search_vec @@ ` + tsq + pagesWhere + `
      ORDER BY ` + pageTouched + ` DESC
      LIMIT ` + pageCandidates + `)
     UNION ALL
-    (SELECT pg.id, true, false` + visiblePages + `
+    (SELECT pg.id, true` + visiblePages + `
      WHERE $4::boolean
        AND (pg.title ILIKE '%' || $2::text || '%' ESCAPE '\'
             OR ($9::text <> '' AND pg.title ILIKE '%' || $9::text || '%' AND ` + titleWords + `))` + pagesWhere + `
-     ORDER BY ` + pageTouched + ` DESC
+     ORDER BY ` + exactTitle + ` DESC, ` + pageTouched + ` DESC
      LIMIT $7::int)
 ),
 best AS (
-    SELECT h.id, bool_or(h.in_title) AS in_title, bool_or(h.word_hit) AS word_hit FROM hits h GROUP BY h.id
+    SELECT h.id, bool_or(h.in_title) AS in_title FROM hits h GROUP BY h.id
 ),
 top AS (
-    SELECT pg.id, pg.project_id, pg.title, (b.in_title OR ` + titleWords + `) AS title_hit, ` + pageTouched + ` AS touched,
-           CASE WHEN b.word_hit THEN ts_rank(pg.search_vec, ` + tsq + `) ELSE 0 END AS rank
+    SELECT pg.id, pg.project_id, pg.title, ` + exactTitle + ` AS exact, (b.in_title OR ` + titleWords + `) AS title_hit, ` + pageTouched + ` AS touched,
+           COALESCE(ts_rank(pg.search_vec, ` + tsq + `), 0) AS rank -- no word in q: NULL
     FROM best b JOIN pages pg ON pg.id = b.id
-    ORDER BY title_hit DESC, rank DESC, touched DESC, pg.id
+    ORDER BY exact DESC, title_hit DESC, rank DESC, touched DESC, pg.id
     LIMIT $7::int
 )
 SELECT t.id, t.title, p.id, p.key, p.name, p.emoji,
        CASE WHEN t.title_hit THEN 'title' ELSE 'content' END,
        CASE WHEN NOT t.title_hit THEN
-           (SELECT ts_headline('indonesian', translate(left(pg.content_text, ` + headlineMaxChars + `), chr(1) || chr(2), ''), ` + headlineTSQ + `, ` + headlineOpts + `)
+           (SELECT ` + headlineSQL("pg.content_text", 8) + `
             FROM pages pg WHERE pg.id = t.id)
        END
 FROM top t
 JOIN projects p ON p.id = t.project_id
-ORDER BY t.title_hit DESC, t.rank DESC, t.touched DESC, t.id`
+ORDER BY t.exact DESC, t.title_hit DESC, t.rank DESC, t.touched DESC, t.id`
 
 // pagesPlanner makes searchPagesSQL use pages_search_idx also for a word that
 // is on most pages. The planner would rather scan the table then, not knowing
 // that the test reads every page's search_vec from TOAST: 0.35 s instead of
 // 10 ms on 10,000 pages. It must come after every other query of the
-// transaction. No jit: it would compile for a cost that the setting inflates.
-const pagesPlanner = `SET LOCAL enable_seqscan = off; SET LOCAL jit = off`
+// transaction (and of its savepoint). No jit: it would compile for a cost that the setting inflates.
+const pagesPlanner = `SET LOCAL enable_seqscan = off; SET LOCAL jit = off; SET LOCAL statement_timeout = '` + pagesTimeout + `'`
 
 // PageRef is the page of a hit. Title may be "" (untitled).
 type PageRef struct {
@@ -136,18 +137,26 @@ func pageArgs(user uuid.UUID, p params) []any {
 	return []any{user, p.esc, p.tsq, p.trigram, p.projectID, string(p.scope), PageLimit, anyWord(p.tsq), longest}
 }
 
-// anyWord turns the AND query tsq of searchTSQuery into an OR of its distinct
-// words.
-func anyWord(tsq string) string {
-	seen := map[string]bool{}
-	var out []string
-	for _, w := range strings.Split(tsq, " & ") {
-		if !seen[w] {
-			seen[w] = true
-			out = append(out, w)
-		}
+// pagesTimeout bounds the page query on its own: pages are an extra, tasks
+// must not wait for them.
+const pagesTimeout = "1s"
+
+// pagesOrNone is runPages in a savepoint: when it takes longer than
+// pagesTimeout it is logged, without the query, and the search goes on
+// without pages.
+func pagesOrNone(ctx context.Context, tx pgx.Tx, user uuid.UUID, p params) ([]PageHit, error) {
+	var out []PageHit
+	err := db.WithSavepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		out, err = runPages(ctx, tx, user, p)
+		return err
+	})
+	var pgErr *pgconn.PgError
+	if ctx.Err() == nil && errors.As(err, &pgErr) && pgErr.Code == "57014" { // query_canceled: statement_timeout
+		slog.Warn("search: pages timed out, answering without them")
+		return []PageHit{}, nil
 	}
-	return strings.Join(out, " | ")
+	return out, err
 }
 
 // runPages executes searchPagesSQL for user, in rank order. There are no

@@ -21,6 +21,7 @@ import (
 	"pmapp/internal/collab"
 	"pmapp/internal/events"
 	"pmapp/internal/members"
+	"pmapp/internal/pages"
 )
 
 var (
@@ -268,6 +269,19 @@ func TestNotifierUrgentPushesGoFirst(t *testing.T) {
 	for _, c := range got[4:] {
 		assert.Equal(t, "/internal/recheck", c.Path)
 	}
+}
+
+// Deleting the largest possible page tree queues an eviction per page; a
+// logout right after it is not dropped.
+func TestNotifierUrgentQueueHoldsAWholeProject(t *testing.T) {
+	logs := captureLog(t)
+	f := newFakeCollab(t, hang(nil))
+	n := run(t, f.URL, collab.NotifierOptions{Timeout: time.Hour})
+	for i := 0; i < pages.MaxPagesPerProject; i++ {
+		n.PublishProject(uuid.New(), events.Event{Type: events.PageDeleted, EntityID: uuid.New()})
+	}
+	n.DisconnectSession(uuid.New())
+	assert.Empty(t, logs.String())
 }
 
 // Stopping the api aborts the request that is on its way: that is no failure

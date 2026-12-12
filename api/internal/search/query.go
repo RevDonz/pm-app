@@ -71,9 +71,25 @@ const visibleFrom = `
 // its snippet is the leading text.
 const headlineMaxChars = "8192"
 
+// headlineSQL is the snippet of the text expression text for the query text
+// in parameter $param, which must be anyWord of $3: distinct words joined
+// with OR. With the AND of $3 ts_headline looks for every shortest stretch
+// that holds all words, 10 s for one text of "a a a …" and a query of a
+// hundred times "a"; with at most maxHeadlineWords in an OR it is 40 ms at
+// worst. An OR alone would show only the first of two words that are far
+// apart, so a query of several words gets up to two short passages
+// ("… ... …") instead of one of 30 words.
+func headlineSQL(text string, param int) string {
+	q := fmt.Sprintf("NULLIF($%d::text, '')", param)
+	return `ts_headline('indonesian', translate(left(` + text + `, ` + headlineMaxChars + `), chr(1) || chr(2), ''),
+            (to_tsquery('simple', ` + q + `) || to_tsquery('indonesian', ` + q + `)),
+            ` + headlineOpts + ` || CASE WHEN strpos(` + q + `, '|') > 0
+                THEN 'MaxFragments=2, MaxWords=16, MinWords=8' ELSE 'MaxWords=30, MinWords=12' END)`
+}
+
 // headlineOpts marks hits with \u0001…\u0002 (SplitSnippet); the source text
 // is stripped of both first, so a marker always comes from ts_headline.
-const headlineOpts = `'StartSel=' || chr(1) || ', StopSel=' || chr(2) || ', MaxWords=30, MinWords=12'`
+const headlineOpts = `'StartSel=' || chr(1) || ', StopSel=' || chr(2) || ', '`
 
 // searchSQL is the whole search in one statement. Parameters:
 //
@@ -82,6 +98,7 @@ const headlineOpts = `'StartSel=' || chr(1) || ', StopSel=' || chr(2) || ', MaxW
 //	$3 tsquery text ("")  $8 scope: active | archived | intake
 //	$4 project key / NULL $9 limit (≤ 50)
 //	$5 number / NULL      $10 per-branch limit (limit × 2)
+//	                      $11 anyWord of $3, for ts_headline only
 //
 // Each matcher is its own UNION ALL branch with its own LIMIT, so each can
 // use its index (key: projects.key + work_items (project_id, number);
@@ -94,7 +111,7 @@ const headlineOpts = `'StartSel=' || chr(1) || ', StopSel=' || chr(2) || ', MaxW
 // ts_rank (titles weigh A, descriptions C, comments D), updated_at DESC.
 // ts_headline runs only for the returned rows; a comment snippet comes only
 // from a comment the comment branch found on a visible item.
-const searchSQL = `
+var searchSQL = `
 WITH hits AS (
     (SELECT w.id AS item_id, true AS is_key, false AS title_hit, false AS item_hit,
             0::real AS rank, NULL::uuid AS comment_id
@@ -148,10 +165,8 @@ matched AS (
 )
 SELECT m.item_id, p.id, p.key, p.name, p.emoji, m.match,
        CASE m.match
-           WHEN 'description' THEN ts_headline('indonesian', translate(left(m.description_text, ` + headlineMaxChars + `), chr(1) || chr(2), ''),
-                                               ` + tsq + `, ` + headlineOpts + `)
-           WHEN 'comment' THEN ts_headline('indonesian', translate(left(c.body_text, ` + headlineMaxChars + `), chr(1) || chr(2), ''),
-                                           ` + tsq + `, ` + headlineOpts + `)
+           WHEN 'description' THEN ` + headlineSQL("m.description_text", 11) + `
+           WHEN 'comment' THEN ` + headlineSQL("c.body_text", 11) + `
        END AS snippet
 FROM matched m
 JOIN projects p ON p.id = m.project_id
@@ -206,7 +221,7 @@ func wordRunes(q string) int {
 }
 
 func (p params) args(user uuid.UUID) []any {
-	return []any{user, p.esc, p.tsq, p.key, p.number, p.trigram, p.projectID, string(p.scope), p.limit, p.limit * 2}
+	return []any{user, p.esc, p.tsq, p.key, p.number, p.trigram, p.projectID, string(p.scope), p.limit, p.limit * 2, anyWord(p.tsq)}
 }
 
 // ProjectRef is the project of a result or a lookup.

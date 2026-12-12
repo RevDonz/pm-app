@@ -4,11 +4,12 @@ import "github.com/google/uuid"
 
 // Exported for search_test (an external package: it drives the server, which
 // imports search).
-const (
+var (
 	SearchSQL      = searchSQL
 	SearchPagesSQL = searchPagesSQL
 	PagesPlanner   = pagesPlanner
 	LookupSQL      = lookupSQL
+	AnyWord        = anyWord
 )
 
 // SearchArgs returns the arguments searchSQL runs with for q (trimmed and

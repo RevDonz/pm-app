@@ -25,9 +25,10 @@ import (
 
 const (
 	defaultQueueSize = 1024
-	// urgentQueueSize is for the pushes that concern one person or page: few,
-	// and each would otherwise wait for collab's own re-check.
-	urgentQueueSize = 256
+	// urgentQueueSize is for the pushes that concern one person or page. It is
+	// more than pages.MaxPagesPerProject, so deleting the largest page tree
+	// leaves room for a logout.
+	urgentQueueSize = 1024
 	defaultTimeout  = 3 * time.Second
 	// recheckInterval: at most one re-check per project in it. The first goes
 	// out at once; what changes meanwhile shares the next one.

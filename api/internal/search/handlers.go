@@ -39,12 +39,14 @@ type Handlers struct {
 	sessions      *auth.Sessions
 	searchLimiter *httpx.RateLimiter
 	lookupLimiter *httpx.RateLimiter
+	inFlight      *inFlight
 }
 
 // NewHandlers returns the search handlers.
 func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions) *Handlers {
 	return &Handlers{pool: pool, sessions: sessions,
-		searchLimiter: httpx.NewRateLimiter(PerMinute), lookupLimiter: httpx.NewRateLimiter(PerMinute)}
+		searchLimiter: httpx.NewRateLimiter(PerMinute), lookupLimiter: httpx.NewRateLimiter(PerMinute),
+		inFlight: &inFlight{users: map[uuid.UUID]*places{}}}
 }
 
 func errRateLimited() *httpx.Error { return httpx.ErrRateLimited() }
@@ -156,6 +158,12 @@ func (h *Handlers) search(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, e)
 		return
 	}
+	leave, ok := h.inFlight.enter(r.Context(), user.ID)
+	if !ok {
+		httpx.WriteError(w, errRateLimited())
+		return
+	}
+	defer leave()
 	p := newParams(q, projectID, scope, limit)
 	var out searchResponse
 	err := h.readTx(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
@@ -163,7 +171,7 @@ func (h *Handlers) search(w http.ResponseWriter, r *http.Request) {
 		if out.Results, err = run(ctx, tx, user.ID, p); err != nil {
 			return err
 		}
-		out.Pages, err = runPages(ctx, tx, user.ID, p)
+		out.Pages, err = pagesOrNone(ctx, tx, user.ID, p)
 		return err
 	})
 	if err != nil {

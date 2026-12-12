@@ -1,9 +1,11 @@
 package search_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -116,6 +118,66 @@ func TestSearchPagesRanking(t *testing.T) {
 		e.page(p, "selintas", "anggaran", "")
 	}
 	assert.Equal(t, []string{"Anggaran 2027", "sering", "selintas", "selintas", "selintas"}, pageTitles(e.pages(e.c, "anggaran")), "ranked before the limit")
+}
+
+// The page whose title is the query, however many newer titles contain it.
+func TestSearchPagesExactTitleFirst(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("HAL", false)
+	e.page(p, "Rapat", "", "updated_at = now() - interval '90 day'")
+	e.page(p, "100%", "", "updated_at = now() - interval '90 day'")
+	for i := 1; i <= 6; i++ {
+		e.page(p, fmt.Sprintf("Rapat bagian %d", i), strings.Repeat("rapat ", 30), "")
+		e.page(p, fmt.Sprintf("100%% bagian %d", i), "", "")
+	}
+	for q, want := range map[string]string{"rapat": "Rapat", "RAPAT": "Rapat", "100%": "100%"} {
+		hits := e.pages(e.c, q)
+		require.Len(t, hits, 5, q)
+		assert.Equal(t, want, hits[0].Page.Title, q)
+	}
+}
+
+// A title hit beyond the pages ranked for their words has its real rank.
+func TestSearchPagesTitleHitKeepsItsRank(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("HAL", false)
+	e.exec(`INSERT INTO pages (id, project_id, title, sort_key, content_text, updated_at)
+	        SELECT gen_random_uuid(), $1, 'catatan', 'a', 'rapat', now() FROM generate_series(1, 150)`, p)
+	e.page(p, "Rapat kuat", strings.Repeat("rapat ", 50), "updated_at = now() - interval '20 day'")
+	e.page(p, "Rapat lemah", "", "updated_at = now() - interval '10 day'")
+	assert.Equal(t, []string{"Rapat kuat", "Rapat lemah"}, pageTitles(e.pages(e.c, "rapat"))[:2])
+}
+
+// Pages are an extra: when their query takes too long the tasks still come.
+func TestSearchPagesTimeoutKeepsItems(t *testing.T) {
+	e := newEnv(t)
+	logs := captureLog(t)
+	p := e.project("TO", false)
+	e.item(p, 1, "rahasiadapur", "", "")
+	e.page(p, "rahasiadapur", "", "")
+	ctx := context.Background()
+	tx, err := e.pool.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	_, err = tx.Exec(ctx, `LOCK TABLE pages IN ACCESS EXCLUSIVE MODE`)
+	require.NoError(t, err)
+	start := time.Now()
+	hits, body := e.pagesRaw(e.c, "rahasiadapur")
+	assert.InDelta(t, 1, time.Since(start).Seconds(), 0.7)
+	assert.Empty(t, hits)
+	assert.Contains(t, body, "TO-1")
+	require.NoError(t, tx.Rollback(ctx))
+	assert.Contains(t, logs.String(), "search: pages timed out")
+	assert.NotContains(t, logs.String(), "rahasiadapur")
+	assert.Len(t, e.pages(e.c, "rahasiadapur"), 1)
+}
+
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	buf, old := &bytes.Buffer{}, slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return buf
 }
 
 // Nothing of a deleted page or of a page in a hidden project: no title, no
