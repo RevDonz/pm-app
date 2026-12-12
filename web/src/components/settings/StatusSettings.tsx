@@ -264,7 +264,7 @@ export function StatusSettings({ projectId, statuses, ready, sync, mode, resynci
           ))}
         </ul>
       ) : usage.isError && !counts ? (
-        <LoadFailed text="Status tidak bisa dimuat." onRetry={() => void usage.refetch()} busy={usage.isFetching} />
+        <LoadFailed level={4} title="Status tidak bisa dimuat." onRetry={() => void usage.refetch()} busy={usage.isFetching} />
       ) : editable ? (
         <fieldset disabled={resyncing} className={cn("flex min-w-0 flex-col gap-3", resyncing && "opacity-60")}>
           <legend className="sr-only">Ubah status</legend>

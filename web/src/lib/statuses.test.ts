@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { CATEGORY_NAME } from "./filter";
 import {
   CATEGORY_HELP,
   CATEGORY_LABEL,
@@ -28,10 +29,24 @@ const byId = (id: string) => all.find((s) => s.id === id)!;
 const ids = (list: Status[]) => list.map((s) => s.id);
 
 describe("category copy", () => {
+  test("CATEGORY_LABEL is the unified list; CATEGORY_NAME === CATEGORY_LABEL", () => {
+    // Spec §5.0.7: one list for the whole app (the api's statuses.CategoryLabel is the same).
+    expect(CATEGORY_LABEL).toEqual({
+      backlog: "Backlog",
+      unstarted: "Belum dimulai",
+      started: "Sedang dikerjakan",
+      review: "Review",
+      awaiting_confirmation: "Menunggu Konfirmasi",
+      done: "Selesai",
+      cancelled: "Dibatalkan",
+    });
+    expect(CATEGORY_NAME).toBe(CATEGORY_LABEL);
+  });
+
   test("labels and one-line help for every category, in board order", () => {
     expect(CATEGORY_ORDER.map((c) => CATEGORY_LABEL[c])).toEqual([
       "Backlog",
-      "Belum mulai",
+      "Belum dimulai",
       "Sedang dikerjakan",
       "Review",
       "Menunggu Konfirmasi",

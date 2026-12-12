@@ -14,8 +14,8 @@ import { FilterBar, NoFilterMatches } from "@/components/filter/FilterBar";
 import { PhoneFilterBar } from "@/components/filter/FilterSheet";
 import { listSortFromSearch, ListSortControl, ListView, nextSortSearch, type ListSortUpdate } from "@/components/list/ListView";
 import { useRouteArchived, useRouteProject } from "@/components/project/routeProject";
-import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
+import { LoadFailed } from "@/components/ui/LoadFailed";
 import {
   EMPTY_FILTER,
   filterFromSearch,
@@ -44,6 +44,11 @@ import { useSavedViews } from "@/components/views/useSavedViews";
 import { ViewsMenu } from "@/components/views/ViewsMenu";
 import { useUser } from "@/lib/user-context";
 
+
+// The task tab's load states, the same for every layout (spec §5.0.7, G90).
+const TASKS_LOAD_FAILED = "Task tidak bisa dimuat.";
+const TASKS_LOAD_FAILED_HINT = "Periksa koneksi Anda, lalu coba lagi.";
+const TASKS_RESYNC_FAILED = "Gagal memuat ulang task. Mencoba lagi…";
 
 export default function ProjectPage() {
   return (
@@ -326,24 +331,13 @@ function ProjectScreen() {
 
       {state.status === "error" && loaded && (
         <p role="status" className="rounded-control bg-danger-bg px-3 py-2 text-sm font-semibold text-danger">
-          Gagal memuat ulang papan. Mencoba lagi…
+          {TASKS_RESYNC_FAILED}
         </p>
       )}
 
       {!loaded ? (
         state.status === "error" ? (
-          <section
-            aria-labelledby="load-failed-title"
-            className="mx-auto flex w-full max-w-md flex-col items-center gap-3 rounded-card border border-border bg-surface px-6 py-8 text-center shadow-card"
-          >
-            <h2 id="load-failed-title" className="text-lg font-bold">
-              Papan tidak bisa dimuat
-            </h2>
-            <p role="status" className="text-base text-text">
-              Periksa koneksi Anda, lalu coba lagi.
-            </p>
-            <Button onClick={() => retryProject(project.id)}>Coba lagi</Button>
-          </section>
+          <LoadFailed className="mx-auto w-full max-w-md" title={TASKS_LOAD_FAILED} hint={TASKS_LOAD_FAILED_HINT} onRetry={() => retryProject(project.id)} />
         ) : (
           <BoardSkeleton />
         )

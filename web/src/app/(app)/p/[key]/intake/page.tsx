@@ -361,7 +361,7 @@ function IntakeScreen() {
   const failed = snapshotFailed || (tab === "declined" && declined.isError && declinedRows.length === 0);
   const loading = tab === "declined" ? !loaded || declined.isPending : !loaded;
   const listBody = failed ? (
-    <LoadFailed text={INTAKE_LOAD_FAILED} onRetry={() => (snapshotFailed ? retryProject(project.id) : void declined.refetch())} busy={!snapshotFailed && declined.isFetching} />
+    <LoadFailed title={INTAKE_LOAD_FAILED} onRetry={() => (snapshotFailed ? retryProject(project.id) : void declined.refetch())} busy={!snapshotFailed && declined.isFetching} />
   ) : loading ? (
     <IntakeSkeleton />
   ) : shown.length === 0 ? (

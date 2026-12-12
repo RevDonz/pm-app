@@ -784,7 +784,7 @@ function loadSnapshot(e: Entry, projectId: string) {
       if (err instanceof ApiError && (err.status === 403 || err.status === 404)) return forbid(e, projectId);
       e.fetchFailures++;
       scheduleRetry(e, projectId);
-      // Keep retrying, but let the UI say so ("Gagal memuat ulang papan. Mencoba lagi…").
+      // Keep retrying, but let the UI say so ("Gagal memuat ulang task. Mencoba lagi…").
       if (e.fetchFailures >= SNAPSHOT_FAILURES_BEFORE_ERROR) e.sync.markError();
     },
   );

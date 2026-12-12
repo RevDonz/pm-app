@@ -152,7 +152,7 @@ export function ArchiveScreen({ projectId, sync, statuses, projectArchived, href
           ))}
         </div>
       ) : failed ? (
-        <LoadFailed text={ARCHIVE_LOAD_FAILED} onRetry={() => void list.refetch()} busy={list.isFetching} />
+        <LoadFailed title={ARCHIVE_LOAD_FAILED} onRetry={() => void list.refetch()} busy={list.isFetching} />
       ) : empty ? (
         <p role="status" className="flex flex-col items-center gap-2 rounded-card border border-dashed border-border px-6 py-10 text-center text-base text-muted">
           <Archive aria-hidden className="size-6 text-muted" />

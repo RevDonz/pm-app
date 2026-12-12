@@ -121,7 +121,7 @@ function CycleScreen() {
   }
   if (!loaded) {
     return state.status === "error" ? (
-      <LoadFailed text="Siklus tidak bisa dimuat." onRetry={() => retryProject(project.id)} />
+      <LoadFailed title="Siklus tidak bisa dimuat." onRetry={() => retryProject(project.id)} />
     ) : (
       <p role="status" className="mx-auto mt-16 text-center text-lg font-semibold">
         Memuat…

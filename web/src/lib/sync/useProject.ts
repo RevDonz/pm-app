@@ -12,7 +12,7 @@ import { openProject, releaseProject, retainProject, setPresence, usePresence } 
  * - `status`: "loading" until the first snapshot; "ready"; "forbidden" once
  *   access is gone (show "Anda tidak lagi punya akses ke proyek ini");
  *   "error" when reloading the snapshot failed 3 times in a row (show
- *   "Gagal memuat ulang papan. Mencoba lagi…"; retries continue).
+ *   "Gagal memuat ulang task. Mencoba lagi…"; retries continue).
  * - `resyncing`: a reload is in flight. The last good board stays on screen
  *   but is not live: dim it and disable mutations until it clears.
  * - Mutations go through `sync`: applyOptimistic(cmid, patch) before the
