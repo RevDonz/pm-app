@@ -38,7 +38,7 @@ func TestLeanItemQueriesHaveNoDescription(t *testing.T) {
 // The page metadata reads (list, snapshot, lock, single meta, insert and
 // update returns) must not read the Yjs state, the document or its text: they
 // can be megabytes per page and only GetPageContent may read one of them.
-// has_content is the only trace. (3b T4 adds its trash query here.)
+// has_content is the only trace.
 func TestPageListQueriesAreLean(t *testing.T) {
 	token := regexp.MustCompile(`[A-Za-z0-9_]+`)
 	for name, q := range map[string]string{
@@ -47,6 +47,9 @@ func TestPageListQueriesAreLean(t *testing.T) {
 		"lockPage":         lockPage,
 		"insertPage":       insertPage,
 		"updatePageMeta":   updatePageMeta,
+		"restorePage":      restorePage,
+		"listTrashPages":   listProjectTrashPages,
+		"listTrashDeleted": listProjectTrashDeletions,
 	} {
 		t.Run(name, func(t *testing.T) {
 			sel := strings.ReplaceAll(q, "(ydoc_state IS NOT NULL)::boolean AS has_content", "has_content")
@@ -62,7 +65,9 @@ func TestPageListQueriesAreLean(t *testing.T) {
 				assert.NotEqual(t, "content", tok, name)
 				assert.NotEqual(t, "content_text", tok, name)
 			}
-			assert.Contains(t, list, "has_content", name)
+			if name != "listTrashDeleted" {
+				assert.Contains(t, list, "has_content", name)
+			}
 		})
 	}
 }

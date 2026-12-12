@@ -65,7 +65,8 @@ func tsPtr(t pgtype.Timestamptz) *time.Time {
 // metaRow is every sqlc row that carries exactly the page metadata columns
 // (pages.sql selects them in one order), so one conversion serves them all.
 type metaRow interface {
-	dbq.ListProjectPagesRow | dbq.GetPageMetaRow | dbq.LockPageRow | dbq.InsertPageRow | dbq.UpdatePageMetaRow
+	dbq.ListProjectPagesRow | dbq.GetPageMetaRow | dbq.LockPageRow | dbq.InsertPageRow | dbq.UpdatePageMetaRow |
+		dbq.RestorePageRow | dbq.ListProjectTrashPagesRow
 }
 
 // toMeta converts a metadata row: the one place that copies its fields.

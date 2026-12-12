@@ -47,7 +47,133 @@ func (h *Handlers) Mount(r chi.Router) {
 		r.Post("/projects/{id}/pages", h.create)
 		r.Get("/pages/{id}", h.get)
 		r.Patch("/pages/{id}", h.patch)
+		r.Delete("/pages/{id}", h.delete)
+		r.Post("/pages/{id}/restore", h.restore)
+		r.Get("/projects/{id}/pages/trash", h.trash)
+		r.Get("/pages/{id}/revisions", h.revisions)
+		r.Get("/page-revisions/{id}", h.revision)
 	})
+}
+
+// read runs fn in one REPEATABLE READ transaction and writes its error the
+// way mutations do (mapped *httpx.Error, else a logged 500).
+func (h *Handlers) read(w http.ResponseWriter, r *http.Request, fn func(ctx context.Context, q *dbq.Queries) error) bool {
+	err := db.WithTxIso(r.Context(), h.pool, pgx.RepeatableRead, func(ctx context.Context, tx pgx.Tx) error {
+		return fn(ctx, dbq.New(tx))
+	})
+	if err != nil {
+		h.mut.WriteError(w, r, err)
+		return false
+	}
+	return true
+}
+
+func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
+	user, _ := auth.UserFrom(r.Context())
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteError(w, ErrPageNotFound())
+		return
+	}
+	cmid, e := mutation.ID(r)
+	if e != nil {
+		httpx.WriteError(w, e)
+		return
+	}
+	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := requirePageWrite(ctx, tx, user, id); err != nil {
+			return err
+		}
+		return Delete(ctx, tx, user, id, cmid)
+	}) {
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handlers) restore(w http.ResponseWriter, r *http.Request) {
+	user, _ := auth.UserFrom(r.Context())
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteError(w, ErrPageNotFound())
+		return
+	}
+	cmid, e := mutation.ID(r)
+	if e != nil {
+		httpx.WriteError(w, e)
+		return
+	}
+	var out Meta
+	var moved bool
+	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+		// The page may be in the trash: resolve its project whatever its state.
+		pid, err := mutation.RequireEntityWrite(ctx, tx, user, func(q *dbq.Queries) (uuid.UUID, error) {
+			return q.GetPageProjectIDAny(ctx, id)
+		}, ErrPageNotFound, mutation.RequireWrite)
+		if err != nil {
+			return err
+		}
+		out, moved, err = Restore(ctx, tx, pid, id, user.ID, cmid)
+		return err
+	}) {
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"page": out, "moved_to_top": moved})
+}
+
+func (h *Handlers) trash(w http.ResponseWriter, r *http.Request) {
+	user, _ := auth.UserFrom(r.Context())
+	pid, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteError(w, mutation.ErrProjectNotFound())
+		return
+	}
+	var out []TrashedMeta
+	if !h.read(w, r, func(ctx context.Context, q *dbq.Queries) error {
+		if e := projects.Require(ctx, q, user, pid); e != nil {
+			return e
+		}
+		out, err = listTrash(ctx, q, pid)
+		return err
+	}) {
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"pages": out})
+}
+
+func (h *Handlers) revisions(w http.ResponseWriter, r *http.Request) {
+	user, _ := auth.UserFrom(r.Context())
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteError(w, ErrPageNotFound())
+		return
+	}
+	var out []Revision
+	if !h.read(w, r, func(ctx context.Context, q *dbq.Queries) error {
+		out, err = listRevisions(ctx, q, user, id)
+		return err
+	}) {
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"revisions": out})
+}
+
+func (h *Handlers) revision(w http.ResponseWriter, r *http.Request) {
+	user, _ := auth.UserFrom(r.Context())
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteError(w, ErrPageNotFound())
+		return
+	}
+	var ref RevisionRef
+	var content json.RawMessage
+	if !h.read(w, r, func(ctx context.Context, q *dbq.Queries) error {
+		ref, content, err = getRevision(ctx, q, user, id)
+		return err
+	}) {
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"revision": ref, "content": content})
 }
 
 func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {

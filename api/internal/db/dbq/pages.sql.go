@@ -23,6 +23,27 @@ func (q *Queries) CountLiveProjectPages(ctx context.Context, projectID uuid.UUID
 	return count, err
 }
 
+const deleteCollabGrantsForPages = `-- name: DeleteCollabGrantsForPages :exec
+DELETE FROM collab_grants WHERE page_id = ANY($1::uuid[])
+`
+
+func (q *Queries) DeleteCollabGrantsForPages(ctx context.Context, pageIds []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteCollabGrantsForPages, pageIds)
+	return err
+}
+
+const deleteExpiredCollabGrants = `-- name: DeleteExpiredCollabGrants :execrows
+DELETE FROM collab_grants WHERE expires_at < now()
+`
+
+func (q *Queries) DeleteExpiredCollabGrants(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredCollabGrants)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getLivePageParent = `-- name: GetLivePageParent :one
 SELECT id, parent_id FROM pages
 WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL
@@ -118,6 +139,42 @@ func (q *Queries) GetPageMeta(ctx context.Context, id uuid.UUID) (GetPageMetaRow
 		&i.UpdatedAt,
 		&i.ContentUpdatedBy,
 		&i.ContentUpdatedAt,
+	)
+	return i, err
+}
+
+const getPageProjectIDAny = `-- name: GetPageProjectIDAny :one
+SELECT project_id FROM pages WHERE id = $1
+`
+
+// The project of a page, live or in the trash (restore's prologue). No row:
+// the page never existed or was purged.
+func (q *Queries) GetPageProjectIDAny(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getPageProjectIDAny, id)
+	var project_id uuid.UUID
+	err := row.Scan(&project_id)
+	return project_id, err
+}
+
+const getPageRevision = `-- name: GetPageRevision :one
+SELECT id, page_id, created_at, content FROM page_revisions WHERE id = $1
+`
+
+type GetPageRevisionRow struct {
+	ID        uuid.UUID          `json:"id"`
+	PageID    uuid.UUID          `json:"page_id"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	Content   []byte             `json:"content"`
+}
+
+func (q *Queries) GetPageRevision(ctx context.Context, id uuid.UUID) (GetPageRevisionRow, error) {
+	row := q.db.QueryRow(ctx, getPageRevision, id)
+	var i GetPageRevisionRow
+	err := row.Scan(
+		&i.ID,
+		&i.PageID,
+		&i.CreatedAt,
+		&i.Content,
 	)
 	return i, err
 }
@@ -229,6 +286,40 @@ func (q *Queries) LastSiblingSortKey(ctx context.Context, arg LastSiblingSortKey
 	return sort_key, err
 }
 
+const listPageRevisions = `-- name: ListPageRevisions :many
+SELECT id, created_at, editor_ids FROM page_revisions
+WHERE page_id = $1
+ORDER BY created_at DESC, id DESC
+LIMIT 200
+`
+
+type ListPageRevisionsRow struct {
+	ID        uuid.UUID          `json:"id"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	EditorIds []uuid.UUID        `json:"editor_ids"`
+}
+
+// The newest revisions of a page (at most 200 are kept), without content.
+func (q *Queries) ListPageRevisions(ctx context.Context, pageID uuid.UUID) ([]ListPageRevisionsRow, error) {
+	rows, err := q.db.Query(ctx, listPageRevisions, pageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPageRevisionsRow
+	for rows.Next() {
+		var i ListPageRevisionsRow
+		if err := rows.Scan(&i.ID, &i.CreatedAt, &i.EditorIds); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProjectPages = `-- name: ListProjectPages :many
 
 SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
@@ -297,6 +388,202 @@ func (q *Queries) ListProjectPages(ctx context.Context, projectID uuid.UUID) ([]
 	return items, nil
 }
 
+const listProjectTrashDeletions = `-- name: ListProjectTrashDeletions :many
+SELECT id, deleted_at, deleted_by FROM pages
+WHERE project_id = $1 AND deleted_at IS NOT NULL AND deleted_at > now() - interval '30 days'
+`
+
+type ListProjectTrashDeletionsRow struct {
+	ID        uuid.UUID          `json:"id"`
+	DeletedAt pgtype.Timestamptz `json:"deleted_at"`
+	DeletedBy *uuid.UUID         `json:"deleted_by"`
+}
+
+func (q *Queries) ListProjectTrashDeletions(ctx context.Context, projectID uuid.UUID) ([]ListProjectTrashDeletionsRow, error) {
+	rows, err := q.db.Query(ctx, listProjectTrashDeletions, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProjectTrashDeletionsRow
+	for rows.Next() {
+		var i ListProjectTrashDeletionsRow
+		if err := rows.Scan(&i.ID, &i.DeletedAt, &i.DeletedBy); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProjectTrashPages = `-- name: ListProjectTrashPages :many
+SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
+       created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
+FROM pages
+WHERE project_id = $1 AND deleted_at IS NOT NULL AND deleted_at > now() - interval '30 days'
+ORDER BY deleted_at DESC, id DESC
+`
+
+type ListProjectTrashPagesRow struct {
+	ID               uuid.UUID          `json:"id"`
+	ProjectID        uuid.UUID          `json:"project_id"`
+	ParentID         *uuid.UUID         `json:"parent_id"`
+	Title            string             `json:"title"`
+	SortKey          string             `json:"sort_key"`
+	Version          int64              `json:"version"`
+	ContentRev       int64              `json:"content_rev"`
+	HasContent       bool               `json:"has_content"`
+	CreatedBy        *uuid.UUID         `json:"created_by"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedBy        *uuid.UUID         `json:"updated_by"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	ContentUpdatedBy *uuid.UUID         `json:"content_updated_by"`
+	ContentUpdatedAt pgtype.Timestamptz `json:"content_updated_at"`
+}
+
+// The trash of a project: pages deleted within the last 30 days, newest
+// first. The metadata columns only; ListProjectTrashDeletions carries
+// deleted_at/deleted_by for the same rows (one REPEATABLE READ tx), so every
+// metadata row keeps the one shape pages.toMeta converts.
+func (q *Queries) ListProjectTrashPages(ctx context.Context, projectID uuid.UUID) ([]ListProjectTrashPagesRow, error) {
+	rows, err := q.db.Query(ctx, listProjectTrashPages, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProjectTrashPagesRow
+	for rows.Next() {
+		var i ListProjectTrashPagesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.ParentID,
+			&i.Title,
+			&i.SortKey,
+			&i.Version,
+			&i.ContentRev,
+			&i.HasContent,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.UpdatedBy,
+			&i.UpdatedAt,
+			&i.ContentUpdatedBy,
+			&i.ContentUpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUserNames = `-- name: ListUserNames :many
+SELECT id, name FROM users WHERE id = ANY($1::uuid[])
+`
+
+type ListUserNamesRow struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+}
+
+func (q *Queries) ListUserNames(ctx context.Context, ids []uuid.UUID) ([]ListUserNamesRow, error) {
+	rows, err := q.db.Query(ctx, listUserNames, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUserNamesRow
+	for rows.Next() {
+		var i ListUserNamesRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockDeleteBatch = `-- name: LockDeleteBatch :many
+SELECT id, parent_id, sort_key FROM pages
+WHERE project_id = $1 AND delete_batch = $2::uuid AND deleted_at IS NOT NULL
+ORDER BY parent_id NULLS FIRST, id
+FOR NO KEY UPDATE
+`
+
+type LockDeleteBatchParams struct {
+	ProjectID   uuid.UUID `json:"project_id"`
+	DeleteBatch uuid.UUID `json:"delete_batch"`
+}
+
+type LockDeleteBatchRow struct {
+	ID       uuid.UUID  `json:"id"`
+	ParentID *uuid.UUID `json:"parent_id"`
+	SortKey  string     `json:"sort_key"`
+}
+
+// Every page of a delete batch, still in the trash, locked; parents first.
+func (q *Queries) LockDeleteBatch(ctx context.Context, arg LockDeleteBatchParams) ([]LockDeleteBatchRow, error) {
+	rows, err := q.db.Query(ctx, lockDeleteBatch, arg.ProjectID, arg.DeleteBatch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LockDeleteBatchRow
+	for rows.Next() {
+		var i LockDeleteBatchRow
+		if err := rows.Scan(&i.ID, &i.ParentID, &i.SortKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockLiveChildPages = `-- name: LockLiveChildPages :many
+SELECT id FROM pages
+WHERE project_id = $1 AND parent_id = $2::uuid AND deleted_at IS NULL
+ORDER BY id
+FOR NO KEY UPDATE
+`
+
+type LockLiveChildPagesParams struct {
+	ProjectID uuid.UUID `json:"project_id"`
+	ParentID  uuid.UUID `json:"parent_id"`
+}
+
+// The live sub-pages of a page, locked in id order (delete takes them along).
+func (q *Queries) LockLiveChildPages(ctx context.Context, arg LockLiveChildPagesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, lockLiveChildPages, arg.ProjectID, arg.ParentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockPage = `-- name: LockPage :one
 SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
        created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
@@ -342,6 +629,32 @@ func (q *Queries) LockPage(ctx context.Context, id uuid.UUID) (LockPageRow, erro
 		&i.UpdatedAt,
 		&i.ContentUpdatedBy,
 		&i.ContentUpdatedAt,
+	)
+	return i, err
+}
+
+const lockPageAny = `-- name: LockPageAny :one
+SELECT id, parent_id, sort_key, deleted_at, delete_batch FROM pages WHERE id = $1 FOR NO KEY UPDATE
+`
+
+type LockPageAnyRow struct {
+	ID          uuid.UUID          `json:"id"`
+	ParentID    *uuid.UUID         `json:"parent_id"`
+	SortKey     string             `json:"sort_key"`
+	DeletedAt   pgtype.Timestamptz `json:"deleted_at"`
+	DeleteBatch *uuid.UUID         `json:"delete_batch"`
+}
+
+// Locks one page row, live or in the trash (restore), after the project lock.
+func (q *Queries) LockPageAny(ctx context.Context, id uuid.UUID) (LockPageAnyRow, error) {
+	row := q.db.QueryRow(ctx, lockPageAny, id)
+	var i LockPageAnyRow
+	err := row.Scan(
+		&i.ID,
+		&i.ParentID,
+		&i.SortKey,
+		&i.DeletedAt,
+		&i.DeleteBatch,
 	)
 	return i, err
 }
@@ -423,6 +736,203 @@ func (q *Queries) PrevSiblingSortKey(ctx context.Context, arg PrevSiblingSortKey
 	var sort_key string
 	err := row.Scan(&sort_key)
 	return sort_key, err
+}
+
+const pruneExcessPageRevisions = `-- name: PruneExcessPageRevisions :execrows
+DELETE FROM page_revisions
+WHERE id IN (
+    SELECT x.id FROM (
+        SELECT r.id, row_number() OVER (PARTITION BY r.page_id ORDER BY r.created_at DESC, r.id DESC) AS rn
+        FROM page_revisions r
+        WHERE r.page_id IN (
+            SELECT page_id FROM page_revisions GROUP BY page_id HAVING count(*) > $1::int
+        )
+    ) x
+    WHERE x.rn > $1::int
+)
+`
+
+// Revisions beyond the newest max_per_page of a page.
+func (q *Queries) PruneExcessPageRevisions(ctx context.Context, maxPerPage int32) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneExcessPageRevisions, maxPerPage)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const pruneMentionLog = `-- name: PruneMentionLog :execrows
+DELETE FROM page_mention_log
+WHERE notified_at < $1::timestamptz
+  AND (emailed_at IS NULL OR emailed_at < $1::timestamptz)
+`
+
+// P22: once both notified_at and emailed_at (when set) are older than cutoff.
+func (q *Queries) PruneMentionLog(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneMentionLog, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const pruneOldPageRevisions = `-- name: PruneOldPageRevisions :execrows
+DELETE FROM page_revisions r
+WHERE r.created_at < $1::timestamptz
+  AND EXISTS (
+      SELECT 1 FROM page_revisions n
+      WHERE n.page_id = r.page_id AND (n.created_at, n.id) > (r.created_at, r.id)
+  )
+`
+
+// Revisions older than cutoff, except each page's newest.
+func (q *Queries) PruneOldPageRevisions(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneOldPageRevisions, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const purgeDeletedPages = `-- name: PurgeDeletedPages :execrows
+DELETE FROM pages
+WHERE id IN (
+    SELECT id FROM pages WHERE deleted_at < $1::timestamptz
+    ORDER BY deleted_at LIMIT $2::int
+)
+`
+
+type PurgeDeletedPagesParams struct {
+	Cutoff    pgtype.Timestamptz `json:"cutoff"`
+	BatchSize int32              `json:"batch_size"`
+}
+
+// One batch of the 30-day trash purge; revisions, grants, notifications and
+// the mention log cascade, sub-pages in other batches get parent_id NULL.
+func (q *Queries) PurgeDeletedPages(ctx context.Context, arg PurgeDeletedPagesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeDeletedPages, arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const restorePage = `-- name: RestorePage :one
+UPDATE pages
+SET deleted_at = NULL, deleted_by = NULL, delete_batch = NULL, parent_id = $2, sort_key = $3, version = version + 1
+WHERE id = $1
+RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
+          created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
+`
+
+type RestorePageParams struct {
+	ID       uuid.UUID  `json:"id"`
+	ParentID *uuid.UUID `json:"parent_id"`
+	SortKey  string     `json:"sort_key"`
+}
+
+type RestorePageRow struct {
+	ID               uuid.UUID          `json:"id"`
+	ProjectID        uuid.UUID          `json:"project_id"`
+	ParentID         *uuid.UUID         `json:"parent_id"`
+	Title            string             `json:"title"`
+	SortKey          string             `json:"sort_key"`
+	Version          int64              `json:"version"`
+	ContentRev       int64              `json:"content_rev"`
+	HasContent       bool               `json:"has_content"`
+	CreatedBy        *uuid.UUID         `json:"created_by"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedBy        *uuid.UUID         `json:"updated_by"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	ContentUpdatedBy *uuid.UUID         `json:"content_updated_by"`
+	ContentUpdatedAt pgtype.Timestamptz `json:"content_updated_at"`
+}
+
+// Takes one page out of the trash under parent with key: version + 1.
+func (q *Queries) RestorePage(ctx context.Context, arg RestorePageParams) (RestorePageRow, error) {
+	row := q.db.QueryRow(ctx, restorePage, arg.ID, arg.ParentID, arg.SortKey)
+	var i RestorePageRow
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.ParentID,
+		&i.Title,
+		&i.SortKey,
+		&i.Version,
+		&i.ContentRev,
+		&i.HasContent,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedBy,
+		&i.UpdatedAt,
+		&i.ContentUpdatedBy,
+		&i.ContentUpdatedAt,
+	)
+	return i, err
+}
+
+const siblingKeyTaken = `-- name: SiblingKeyTaken :one
+SELECT EXISTS (
+    SELECT 1 FROM pages
+    WHERE project_id = $1 AND deleted_at IS NULL
+      AND parent_id IS NOT DISTINCT FROM $2::uuid
+      AND sort_key = $3::text COLLATE "C"
+)
+`
+
+type SiblingKeyTakenParams struct {
+	ProjectID uuid.UUID  `json:"project_id"`
+	ParentID  *uuid.UUID `json:"parent_id"`
+	SortKey   string     `json:"sort_key"`
+}
+
+// Whether a live sibling under parent already has key (a restored page's
+// old key may have been given to another page meanwhile).
+func (q *Queries) SiblingKeyTaken(ctx context.Context, arg SiblingKeyTakenParams) (bool, error) {
+	row := q.db.QueryRow(ctx, siblingKeyTaken, arg.ProjectID, arg.ParentID, arg.SortKey)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const softDeletePages = `-- name: SoftDeletePages :many
+UPDATE pages
+SET deleted_at = now(), deleted_by = $1::uuid, delete_batch = $2::uuid, version = version + 1
+WHERE id = ANY($3::uuid[]) AND deleted_at IS NULL
+RETURNING id, version
+`
+
+type SoftDeletePagesParams struct {
+	DeletedBy   uuid.UUID   `json:"deleted_by"`
+	DeleteBatch uuid.UUID   `json:"delete_batch"`
+	Ids         []uuid.UUID `json:"ids"`
+}
+
+type SoftDeletePagesRow struct {
+	ID      uuid.UUID `json:"id"`
+	Version int64     `json:"version"`
+}
+
+// Moves pages to the trash as one batch: version + 1 (P30). Returns each
+// page's new version for its page.deleted event.
+func (q *Queries) SoftDeletePages(ctx context.Context, arg SoftDeletePagesParams) ([]SoftDeletePagesRow, error) {
+	rows, err := q.db.Query(ctx, softDeletePages, arg.DeletedBy, arg.DeleteBatch, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SoftDeletePagesRow
+	for rows.Next() {
+		var i SoftDeletePagesRow
+		if err := rows.Scan(&i.ID, &i.Version); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const updatePageMeta = `-- name: UpdatePageMeta :one
