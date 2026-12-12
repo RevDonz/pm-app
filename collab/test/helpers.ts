@@ -83,7 +83,9 @@ export async function startCollab(
   deps: Partial<CollabDeps> = {},
 ): Promise<Running> {
   const api = deps.api ?? new FakeGo();
-  const collab = createCollab(cfg, { ...deps, api });
+  // Tests open many sockets from 127.0.0.1 at once; the per-IP pre-auth cap (5)
+  // is tested on its own with the real value.
+  const collab = createCollab(cfg, { ...deps, api, limits: { preauthPerIp: 1_000, ...deps.limits } });
   await collab.listen();
   const port = (collab.address() as AddressInfo).port;
   const go = api instanceof FakeGo ? api : new FakeGo();

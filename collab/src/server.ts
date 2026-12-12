@@ -26,7 +26,7 @@ import { Rechecker, type Triple } from "./recheck.js";
 import { DocRegistry } from "./registry.js";
 import { DB_ORIGIN, DocSaver } from "./saver.js";
 import { encodeStateless } from "./stateless.js";
-import { TokenError, verifyToken, type Claims } from "./token.js";
+import { EXP_TOLERANCE_MS, TokenError, verifyToken, type Claims } from "./token.js";
 
 export { MAX_MESSAGE_BYTES };
 
@@ -55,10 +55,14 @@ const MAX_NAME_BYTES = 64;
 const HP_RESET_CONNECTION = 4205;
 const HP_CONNECTION_TIMEOUT = 4408;
 const PAGE_FULL = encodeStateless({ type: "page_full" });
+const PAGE_BUSY = encodeStateless({ type: "page_busy" });
 /** A Go token's lifetime: its issue time is exp − 60 s. */
 const TOKEN_LIFETIME_MS = 60_000;
-/** exp has whole seconds: a token issued up to 1 s after a revocation is still checked. */
-const REVOCATION_SLACK_MS = 1_000;
+/**
+ * A token issued up to this long after a revocation is still checked: exp has
+ * whole seconds and the Go and collab clocks may differ (the exp tolerance).
+ */
+const REVOCATION_SLACK_MS = EXP_TOLERANCE_MS;
 
 /** The connection context set by onAuthenticate. */
 export type CollabContext = {
@@ -118,6 +122,12 @@ type Sock = {
   closing: boolean;
   /** Its slots (pre-auth, per user, per process) have been given back. */
   released: boolean;
+  /** Hocuspocus's connection object for this socket. */
+  conn: { handleMessage(data: Uint8Array): void } | null;
+  /** Update messages for documents not ready yet (still loading), by document name. */
+  held: Map<string, Uint8Array[]>;
+  heldMessages: number;
+  heldBytes: number;
   userId: string | null;
   sessionId: string | null;
   preMessages: number;
@@ -485,9 +495,13 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       unloading.set(documentName, document);
     },
 
-    /** A connection attached: if Hocuspocus aborted an unload of this document, forget its stash. */
-    async connected({ documentName }) {
+    /**
+     * A connection attached: if Hocuspocus aborted an unload of this document,
+     * forget its stash; the socket's held updates for it now pass the guards.
+     */
+    async connected({ documentName, socketId }) {
       unloading.delete(documentName);
+      releaseHeld(socketId, documentName);
     },
 
     /**
@@ -568,6 +582,10 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       docs: new Set(),
       closing: false,
       released: false,
+      conn: null,
+      held: new Map(),
+      heldMessages: 0,
+      heldBytes: 0,
       userId: null,
       sessionId: null,
       preMessages: 0,
@@ -612,6 +630,7 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       },
     };
     const conn = hocuspocus.handleConnection(like, request, {} as CollabContext);
+    sock.conn = conn;
 
     ws.on("message", (data: RawData, isBinary: boolean) => {
       // A socket we are closing is not listened to any more (CR I2).
@@ -647,6 +666,11 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
           log.warn("collab message refused", { reason: "malformed_update", ip });
           return closeSock(sock, CLOSE.MALFORMED, "malformed update");
         }
+        // Not ready (document still loading, or this socket not attached yet):
+        // hold it, so it later passes the same guards instead of being applied
+        // unguarded by Hocuspocus's own queue (CR residual). Dropping it would
+        // leave the provider counting an unsynced change forever.
+        if (!ready(sock, head.name)) return hold(sock, head.name, bytes);
         if (!admitUpdate(sock, head.name, head.update)) return;
       }
       conn.handleMessage(bytes);
@@ -669,14 +693,50 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
    * is measured at most once per second per page; in between an update whose
    * estimate is over is refused without closing the page (CR M3 / AppSec M3).
    */
+  /** The document is loaded, has its saver, and this socket's connection is attached to it. */
+  function ready(sock: Sock, name: string): boolean {
+    const doc = hocuspocus.documents.get(name);
+    if (!doc || !registry.get(pageIdOf(name)) || !sock.socketId) return false;
+    return doc.getConnections().some((c) => c.socketId === sock.socketId);
+  }
+
+  /** Holds an update until the document is ready; ≤ 8 messages / 64 KiB per socket, else 4429. */
+  function hold(sock: Sock, name: string, bytes: Uint8Array): void {
+    if (sock.heldMessages + 1 > lim.preauthMaxMessages || sock.heldBytes + bytes.byteLength > lim.preauthMaxBytes) {
+      log.warn("collab connection closed", { code: CLOSE.RATE_LIMITED, reason: "held_queue", ip: sock.ip });
+      return closeSock(sock, CLOSE.RATE_LIMITED, "");
+    }
+    let list = sock.held.get(name);
+    if (!list) sock.held.set(name, (list = []));
+    list.push(bytes);
+    sock.heldMessages += 1;
+    sock.heldBytes += bytes.byteLength;
+  }
+
+  /** The document is ready for this socket: its held updates go through the guards, in order. */
+  function releaseHeld(socketId: string, name: string): void {
+    const sock = sockBySocketId.get(socketId);
+    const list = sock?.held.get(name);
+    if (!sock || !list) return;
+    sock.held.delete(name);
+    for (const bytes of list) {
+      sock.heldMessages -= 1;
+      sock.heldBytes -= bytes.byteLength;
+      if (sock.closing || sock.closed) return;
+      const head = readHead(bytes);
+      if (!head?.update || !admitUpdate(sock, name, head.update)) continue;
+      sock.conn?.handleMessage(bytes);
+    }
+  }
+
   function admitUpdate(sock: Sock, name: string, update: Uint8Array): boolean {
     const doc = hocuspocus.documents.get(name);
     const pageId = pageIdOf(name);
     const saver = registry.get(pageId);
-    // Not loaded yet: Hocuspocus queues it (≤ 8 messages / 64 KiB) until the load.
-    if (!doc || !saver) return true;
+    if (!doc || !saver) return false; // only called when ready
     const own = doc.getConnections().find((c) => c.socketId === sock.socketId);
-    if (!own || own.readOnly) return true;
+    if (!own) return false;
+    if (own.readOnly) return true; // Hocuspocus never applies a reader's update
     if (saver.full || gateFull.has(pageId)) {
       own.sendStateless(PAGE_FULL);
       return false;
@@ -685,7 +745,8 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     if (size + update.byteLength > lim.maxDocStateBytes) {
       const t = Date.now();
       if (t - (lastMeasure.get(pageId) ?? -Infinity) < SIZE_MEASURE_INTERVAL_MS) {
-        own.sendStateless(PAGE_FULL);
+        // Not known to be full: a distinct signal (CR N2).
+        own.sendStateless(PAGE_BUSY);
         return false;
       }
       lastMeasure.set(pageId, t);

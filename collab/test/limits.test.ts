@@ -71,7 +71,8 @@ const serverText = (r: Running, c: TestClaims) => r.collab.hocuspocus.documents.
 
 describe("limits", () => {
   test("the limit constants are the spec's values", () => {
-    expect([PREAUTH_TIMEOUT_MS, PREAUTH_MAX_MESSAGES, PREAUTH_MAX_BYTES, PREAUTH_PER_IP]).toEqual([5_000, 8, 64 * 1024, 20]);
+    // PREAUTH_PER_IP: the spec's 20, lowered to 5 by controller ruling (AppSec N1).
+    expect([PREAUTH_TIMEOUT_MS, PREAUTH_MAX_MESSAGES, PREAUTH_MAX_BYTES, PREAUTH_PER_IP]).toEqual([5_000, 8, 64 * 1024, 5]);
     expect([MAX_CONN_PER_USER, MAX_CONN_PER_PROCESS, MAX_MSG_PER_SEC, MAX_BYTES_PER_MIN]).toEqual([10, 500, 30, 4 * 1024 * 1024]);
     expect([MAX_MESSAGE_BYTES, MAX_DOC_STATE_BYTES, AWARENESS_MAX_BYTES, AWARENESS_PER_SEC]).toEqual([1024 * 1024, 2 * 1024 * 1024, 4 * 1024, 5]);
     expect([MAX_DOCS, MAX_UNSAVED_BYTES]).toEqual([300, 128 * 1024 * 1024]);
@@ -83,8 +84,9 @@ describe("limits", () => {
     expect([bytes.hit(0, 60), bytes.hit(1, 40), bytes.hit(2, 1)]).toEqual([true, true, false]);
   });
 
-  test("no auth within 5 s → closed 4401; a 9th pre-auth message or 64 KiB + 1 → closed 4429; the 21st pre-auth connection from one IP → 4429", async () => {
-    const r = await running();
+  // Brief name said "the 21st"; the per-IP cap is 5 since the AppSec N1 ruling.
+  test("no auth within 5 s → closed 4401; a 9th pre-auth message or 64 KiB + 1 → closed 4429; the 6th pre-auth connection from one IP → 4429", async () => {
+    const r = await running(testConfig(), { limits: { preauthPerIp: PREAUTH_PER_IP } });
     const name = `page:${claims(Date.now()).pid}`;
     // Silent: closed 4401 after 5 s.
     const silent = await raw(r);
@@ -107,8 +109,8 @@ describe("limits", () => {
     expect(big.ws.readyState).toBe(big.ws.OPEN);
     big.send(Buffer.from([0]));
     expect((await big.closed).code).toBe(4429);
-    // 20 pre-auth sockets from one IP are fine, the 21st is closed 4429.
-    const twenty = await Promise.all(Array.from({ length: 20 }, () => raw(r)));
+    // 5 pre-auth sockets from one IP are fine, the 6th is closed 4429.
+    const twenty = await Promise.all(Array.from({ length: PREAUTH_PER_IP }, () => raw(r)));
     await sleep(50);
     expect(twenty.every((c) => c.ws.readyState === c.ws.OPEN)).toBe(true);
     const extra = await raw(r);

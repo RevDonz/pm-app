@@ -9,7 +9,11 @@ import v8 from "node:v8";
 export const PREAUTH_TIMEOUT_MS = 5_000;
 export const PREAUTH_MAX_MESSAGES = 8;
 export const PREAUTH_MAX_BYTES = 64 * 1024;
-export const PREAUTH_PER_IP = 20;
+/**
+ * Pre-auth sockets per IP (IPv6 per /64). The spec says 20; controller ruling
+ * (AppSec N1, T16 fix round 2): 5, under the global cap of 100.
+ */
+export const PREAUTH_PER_IP = 5;
 /** Plan addition (AppSec M4): pre-auth sockets in the whole process (IPv6 per-IP keys are /64). */
 export const PREAUTH_GLOBAL = 100;
 export const MAX_CONN_PER_USER = 10;
@@ -34,7 +38,8 @@ export const MAX_UNSAVED_BYTES = 128 * 1024 * 1024;
  * 512m` (a Y.Doc takes ≈ 1.2× its encoded size when typed, up to ≈ 13× for
  * adversarial edit patterns), so the document count alone cannot keep the
  * process alive. Derived from `v8.getHeapStatistics().heap_size_limit` (set it
- * with `--max-old-space-size`, e.g. 384 under mem_limit 512m), never a constant
+ * with `--max-old-space-size`, e.g. 256 under mem_limit 512m: heap_size_limit
+ * 448 MiB, gate ≈ 314 MiB; 384 would put the gate at ≈ 403 MiB), never a constant
  * that could sit above the real limit.
  */
 export const HEAP_GATE_RATIO = 0.7;

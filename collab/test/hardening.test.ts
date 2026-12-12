@@ -7,6 +7,7 @@ import { createCollab } from "../src/server.js";
 import { FakeGo } from "./fakeApi.js";
 import {
   BASE_URL,
+  authFrame,
   authedRaw,
   claims,
   connectProvider,
@@ -57,6 +58,7 @@ async function authed(r: Running, c: TestClaims): Promise<RawClient> {
 
 const serverText = (r: Running, c: TestClaims) => r.collab.hocuspocus.documents.get(`page:${c.pid}`)?.getText("t").toString();
 const gotFull = (c: RawClient) => c.received.filter((b) => b.includes('{"type":"page_full"}')).length;
+const gotBusy = (c: RawClient) => c.received.filter((b) => b.includes('{"type":"page_busy"}')).length;
 
 describe("hardening (T16 fix round 1)", () => {
   test("the heap gate is 70 % of V8's heap limit, and a gate at or above the limit refuses to start", () => {
@@ -129,9 +131,10 @@ describe("hardening (T16 fix round 1)", () => {
     await send(C); // over → measured (≈ 100 k + 50 k): accepted
     await waitFor(() => serverText(r, c)?.length === 150_000);
     await send(A); // estimate ≈ 200 k
-    const before = gotFull(client);
-    await send(D); // over again within 1 s of the measurement: refused, page not closed
-    await waitFor(() => gotFull(client) > before);
+    const before = gotBusy(client);
+    await send(D); // over again within 1 s of the measurement: refused with page_busy, page not closed
+    await waitFor(() => gotBusy(client) > before);
+    expect(gotFull(client)).toBe(0); // never page_full: the page was not known to be full
     expect(serverText(r, c)?.length).toBe(150_000);
     await sleep(1_100);
     await send(D); // measured again: fits (≈ 200 k)
@@ -222,8 +225,14 @@ describe("hardening (T16 fix round 1)", () => {
     const downgraded = pageClaims(r.go, Date.now(), { pid: page.pid, prj: page.prj });
     mode[downgraded.uid] = "read";
     expect(await open(r, downgraded).outcome).toEqual({ failed: "4403" });
-    // Issued well after the revocation: no extra check.
-    const after = pageClaims(r.go, Date.now(), { pid: page.pid, prj: page.prj, exp: Math.floor(Date.now() / 1000) + 63 });
+    // Issued up to 5 s after the revocation (clock skew, whole-second exp): still checked.
+    const slack = pageClaims(r.go, Date.now(), { pid: page.pid, prj: page.prj, exp: Math.floor(Date.now() / 1000) + 63 });
+    const n0 = r.go.checks.length;
+    expect(await open(r, slack).outcome).toBe("synced");
+    expect(r.go.checks.length).toBe(n0 + 1);
+    // Issued more than 5 s after it: no extra check.
+    await sleep(1_500);
+    const after = pageClaims(r.go, Date.now(), { pid: page.pid, prj: page.prj, exp: Math.floor(Date.now() / 1000) + 65 });
     const n = r.go.checks.length;
     expect(await open(r, after).outcome).toBe("synced");
     expect(r.go.checks.length).toBe(n);
@@ -241,6 +250,64 @@ describe("hardening (T16 fix round 1)", () => {
     r.go.check = () => Promise.reject(new Error("api down"));
     expect(await open(r, third).outcome).toEqual({ failed: "4503" });
     r.go.check = check;
+  });
+
+  test("updates sent while the document is still loading are held and then pass the same guards", async () => {
+    // Small sizes: everything held must also fit the 64 KiB pre-auth / held budgets.
+    const r = await running(testConfig(), { limits: { maxDocStateBytes: 35_000 } });
+    const c = pageClaims(r.go, Date.now());
+    const name = `page:${c.pid}`;
+    const release = r.go.holdLoads();
+    const client = await rawClient(r.url);
+    cleanups.push(() => client.ws.terminate());
+    const local = new Y.Doc();
+    const t = local.getText("t");
+    const next = (ch: string) => {
+      const sv = Y.encodeStateVector(local);
+      t.insert(t.length, ch.repeat(10_000));
+      return Y.encodeStateAsUpdate(local, sv);
+    };
+    // Sent before and right after authentication, while the load is held.
+    client.send(updateFrame(name, next("a"))); // before auth: held, counted as pre-auth
+    client.send(authFrame(name, makeToken(c, r.cfg.collabTokenSecret)));
+    client.send(updateFrame(name, next("b")));
+    client.send(updateFrame(name, next("c"))); // 30 k: fits
+    client.send(updateFrame(name, next("d"))); // 40 k: over 35 k → refused by the gate
+    await waitFor(() => r.go.loads.length === 1);
+    await sleep(100);
+    expect(r.collab.hocuspocus.documents.has(name)).toBe(false); // still loading
+    release();
+    await waitFor(() => serverText(r, c)?.length === 30_000, 5_000);
+    await sleep(200);
+    expect(serverText(r, c)?.length).toBe(30_000); // "d" never got past the gate
+    await waitFor(() => gotFull(client) > 0);
+
+    // A provider typing during the load ends synced (nothing dropped, no stuck unsynced change).
+    const c2 = pageClaims(r.go, Date.now());
+    const release2 = r.go.holdLoads();
+    const p = open(r, c2);
+    await waitFor(() => r.go.loads.length === 2);
+    p.doc.getText("t").insert(0, "typed while loading");
+    await sleep(100);
+    release2();
+    expect(await p.outcome).toBe("synced");
+    await waitFor(() => serverText(r, c2) === "typed while loading");
+    await waitFor(() => p.provider.unsyncedChanges === 0);
+
+    // The held queue is bounded like the pre-auth queue: 9 held updates → 4429.
+    const c3 = pageClaims(r.go, Date.now());
+    const release3 = r.go.holdLoads();
+    cleanups.push(release3);
+    const raw3 = await rawClient(r.url);
+    cleanups.push(() => raw3.ws.terminate());
+    raw3.send(authFrame(`page:${c3.pid}`, makeToken(pageClaims(r.go, Date.now(), { pid: c3.pid, prj: c3.prj }), r.cfg.collabTokenSecret)));
+    const small = new Y.Doc();
+    for (let i = 0; i < 9; i++) {
+      const sv = Y.encodeStateVector(small);
+      small.getText("t").insert(0, String(i));
+      raw3.send(updateFrame(`page:${c3.pid}`, Y.encodeStateAsUpdate(small, sv)));
+    }
+    expect((await raw3.closed).code).toBe(4429);
   });
 
   test("at most 20 open documents per user; reserved slots keep concurrent authentications under the document cap", async () => {
