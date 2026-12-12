@@ -116,18 +116,27 @@ func (h history) split() map[uuid.UUID]history {
 	return out
 }
 
-// burndownOf computes the burndown of c at now from h.
-func burndownOf(c Cycle, now time.Time, metric string, h history) (Burndown, error) {
+// inputOf is the burndown input of c at now from h.
+func inputOf(c Cycle, now time.Time, metric string, h history) (BurndownInput, error) {
 	start, err := time.Parse(time.DateOnly, c.StartDate)
 	if err != nil {
-		return Burndown{}, err
+		return BurndownInput{}, err
 	}
 	end, err := time.Parse(time.DateOnly, c.EndDate)
 	if err != nil {
+		return BurndownInput{}, err
+	}
+	return BurndownInput{CycleID: c.ID, Start: start, End: end, Now: now, Metric: metric,
+		Scope: h.scope, Status: h.status, DeletedAt: h.deleted}, nil
+}
+
+// burndownOf computes the burndown of c at now from h.
+func burndownOf(c Cycle, now time.Time, metric string, h history) (Burndown, error) {
+	in, err := inputOf(c, now, metric, h)
+	if err != nil {
 		return Burndown{}, err
 	}
-	return Compute(BurndownInput{CycleID: c.ID, Start: start, End: end, Now: now, Metric: metric,
-		Scope: h.scope, Status: h.status, DeletedAt: h.deleted}), nil
+	return Compute(in), nil
 }
 
 // CycleProgress is one cycle of GET /api/projects/{id}/progress: the
@@ -168,7 +177,8 @@ type Progress struct {
 // read by then whatever the skew to the api's clock.
 const endedGrace = time.Minute
 
-// maxCachedProgress bounds a ProgressCache; when full it starts over.
+// maxCachedProgress bounds each map of a ProgressCache; a full map starts
+// over.
 const maxCachedProgress = 4096
 
 // ProgressCache keeps the progress of ended cycles (final review M3). An
@@ -178,10 +188,13 @@ const maxCachedProgress = 4096
 // its dates bumps the version, which is part of the key, and a deleted cycle
 // is simply never asked for again. With it GET /progress reads the history
 // of the cycles that are still running (and of each ended one once per
-// process) instead of every cycle ever created. Safe for concurrent use.
+// process) instead of every cycle ever created. The velocity parts of ended
+// cycles (analytics) are kept the same way, under the same key, in a map of
+// their own. Safe for concurrent use; the zero value is ready.
 type ProgressCache struct {
-	mu sync.Mutex
-	m  map[progressKey]CycleProgress
+	mu  sync.Mutex
+	m   map[progressKey]CycleProgress
+	vel map[progressKey]VelocityParts
 }
 
 type progressKey struct {
@@ -209,6 +222,28 @@ func (c *ProgressCache) put(cy Cycle, p CycleProgress) {
 		c.m = map[progressKey]CycleProgress{}
 	}
 	c.m[progressKey{cy.ID, cy.Version}] = p
+}
+
+func (c *ProgressCache) getVelocity(cy Cycle) (VelocityParts, bool) {
+	if c == nil {
+		return VelocityParts{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p, ok := c.vel[progressKey{cy.ID, cy.Version}]
+	return p, ok
+}
+
+func (c *ProgressCache) putVelocity(cy Cycle, p VelocityParts) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.vel == nil || len(c.vel) >= maxCachedProgress {
+		c.vel = map[progressKey]VelocityParts{}
+	}
+	c.vel[progressKey{cy.ID, cy.Version}] = p
 }
 
 // endedAt reports whether c's progress can no longer change at now.
