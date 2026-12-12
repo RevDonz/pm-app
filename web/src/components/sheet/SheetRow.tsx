@@ -1,5 +1,6 @@
 "use client";
 
+import { Pencil } from "lucide-react";
 import Link from "next/link";
 import { memo, type ReactNode } from "react";
 import { AssigneeAvatars } from "@/components/board/Card";
@@ -154,6 +155,13 @@ export interface SheetRowProps {
   editing: "cell" | "button" | "none";
 }
 
+/** This cell can be edited: shown on hover and focus, over the end of the text (the cell's own background hides it there). One element for every cell, so a row that renders again skips it. */
+const EDIT_CUE = (
+  <span aria-hidden className="pointer-events-none absolute inset-y-0.5 right-0.5 hidden items-center bg-inherit px-1 text-muted group-hover/cell:flex group-focus/cell:flex">
+    <Pencil className="size-3" />
+  </span>
+);
+
 const focusable = "flex size-full min-w-0 items-center px-2 md:px-3";
 
 /**
@@ -194,9 +202,15 @@ export const SheetRow = memo(function SheetRow({ item, index, height, columns, a
               aria-readonly={!editable || undefined}
               data-sheet-cell={id}
               tabIndex={tabIndex}
-              className={cn(box, inner, editable && "cursor-default hover:ring-1 hover:ring-inset hover:ring-border-strong/60")}
+              className={cn(
+                box,
+                inner,
+                // Judul is positioned already (frozen).
+                editable && cn("group/cell cursor-default hover:ring-1 hover:ring-inset hover:ring-border-strong/60", id !== "title" && "relative bg-inherit"),
+              )}
             >
               {cellContent(id, item, meta, lookup, now)}
+              {editable && EDIT_CUE}
             </div>
           );
         }

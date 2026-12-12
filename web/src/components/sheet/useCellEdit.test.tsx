@@ -284,7 +284,7 @@ test("a save never undoes an assignee, label or module someone else added or rem
   const option = (name: string) => [...editor()!.querySelectorAll<HTMLElement>('[role="option"]')].find((e) => e.textContent!.includes(name))!;
   act(() => option("Ani").click()); // untick Ani
   remote(1, { assignee_ids: ["u1", "u3"] }); // Budi left, Citra joined
-  expect(editor()!.textContent).toContain("Budi baru saja mengubah isian ini. Pilihan Anda digabung dengan perubahannya.");
+  expect(editor()!.textContent).toContain("Budi baru saja mengubah isian ini. Pilihan Anda akan digabung dengan perubahannya.");
   expect(["Ani", "Budi", "Citra"].map((n) => option(n).getAttribute("aria-selected"))).toEqual(["false", "false", "true"]);
   await press("Enter");
   expect(requests()).toEqual([["PATCH", "/api/items/i1", { assignee_ids: ["u3"] }]]);
@@ -511,4 +511,181 @@ test("multi-select: typing finds, Enter takes the match, then Enter saves; Space
   await press("Enter");
   expect(requests()).toEqual([["PATCH", "/api/items/i1", { assignee_ids: ["u3", "u1"] }]]);
   expect(focused()).toEqual(["i2", "assignees"]);
+});
+
+// --- fix round 1
+
+/** The next request stays unanswered until the returned function is called (the server's answer, or an error). */
+function holdRequest() {
+  let resolve!: (it: Item) => void;
+  let reject!: (e: unknown) => void;
+  mocks.apiFetch.mockImplementationOnce((path: string, init: { json: Partial<Item> }) => {
+    const id = /items\/([^/]+)/.exec(path)![1];
+    const next = { ...server.get(id)!, ...init.json, version: server.get(id)!.version + 1 };
+    return new Promise<Item>((res, rej) => {
+      resolve = () => {
+        server.set(id, next);
+        res(next);
+      };
+      reject = rej;
+    });
+  });
+  return { answer: () => act(async () => resolve(undefined as never)), fail: (e: unknown) => act(async () => reject(e)) };
+}
+const bodies = () => requests().map((r) => r[2]);
+const phone = () => {
+  window.matchMedia = ((q: string) => ({ matches: /max-width|hover: none/.test(q), addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
+};
+
+test("an untouched editor follows the live value, and saving it sends nothing", async () => {
+  mount([item(1, { estimate_points: 5 }), item(2)]);
+  await open(1, "title");
+  remote(1, { title: "Versi Budi" });
+  expect(input().value).toBe("Versi Budi");
+  expect(editor()!.textContent).not.toContain("mengubah"); // nothing of the user's to overwrite
+  await press("Tab");
+  expect(label()).toBe("Ubah Status · BIL-1");
+  remote(1, { status_id: "s-doing" });
+  await press("Tab");
+  expect(label()).toBe("Ubah Prioritas · BIL-1");
+  await press("Escape");
+  expect(requests()).toEqual([]);
+  expect(cell(1, "title").textContent).toBe("Versi Budi");
+  expect(cell(1, "status").textContent).toBe("In Progress");
+  // The number stays selected: what is typed replaces the new value too.
+  await open(1, "estimate");
+  remote(1, { estimate_points: 13 });
+  expect(input().value).toBe("13");
+  expect([input().selectionStart, input().selectionEnd]).toEqual([0, 2]);
+});
+
+test("a save that waits for an earlier one belongs to its own opening: Esc and a new opening are never saved by it", async () => {
+  mount([item(1), item(2)]);
+  const first = holdRequest();
+  await open(1, "title");
+  type("A");
+  await press("Enter");
+  await open(1, "title");
+  type("B");
+  await press("Enter"); // waits for A
+  await press("Escape");
+  await open(1, "title");
+  type("C setengah");
+  await first.answer();
+  expect(label()).toBe("Ubah Judul · BIL-1");
+  expect(input().value).toBe("C setengah");
+  expect(bodies()).toEqual([{ title: "A" }]);
+});
+
+test("a click elsewhere while a save waits: it is sent in turn and the focus stays where the user put it", async () => {
+  mount([item(1), item(2)]);
+  const first = holdRequest();
+  await open(1, "title");
+  type("A");
+  await press("Enter");
+  await open(1, "title");
+  type("B");
+  await press("Enter");
+  const other = document.body.appendChild(document.createElement("button"));
+  await act(async () => {
+    other.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    other.focus();
+  });
+  expect(bodies()).toEqual([{ title: "A" }]);
+  await first.answer();
+  expect(bodies()).toEqual([{ title: "A" }, { title: "B" }]);
+  expect(editor()).toBeNull();
+  expect(document.activeElement).toBe(other);
+});
+
+test("leaving Tabel while a save waits still sends it, once and after the first", async () => {
+  mount([item(1), item(2)]);
+  const first = holdRequest();
+  await open(1, "title");
+  type("A");
+  await press("Enter");
+  await open(1, "title");
+  type("B");
+  await press("Enter");
+  await act(async () => root.render(null));
+  expect(bodies()).toEqual([{ title: "A" }]);
+  await first.answer();
+  expect(bodies()).toEqual([{ title: "A" }, { title: "B" }]);
+});
+
+test("Tanggal mulai and Tenggat of one task wait for each other: the api checks them together", async () => {
+  mount([item(1, { start_date: "2026-12-10", due_date: "2026-12-12" }), item(2)]);
+  const due = holdRequest();
+  await open(1, "due");
+  type("2026-12-25");
+  await press("Enter");
+  await open(1, "start");
+  type("2026-12-20");
+  await press("Enter");
+  expect(bodies()).toEqual([{ due_date: "2026-12-25" }]);
+  await due.answer();
+  expect(bodies()).toEqual([{ due_date: "2026-12-25" }, { start_date: "2026-12-20" }]);
+  // The first one refused: the second is checked against the dates that are left.
+  const start = holdRequest();
+  await open(1, "start");
+  type("2026-12-01");
+  await press("Enter");
+  await open(1, "due");
+  type("2026-12-05");
+  await press("Enter");
+  await start.fail(new ApiError(422, "invalid_dates", "Ditolak"));
+  expect(editor()!.querySelector('[role="alert"]')!.textContent).toBe("Tanggal mulai harus sebelum atau sama dengan tenggat.");
+  expect(requests().length).toBe(3);
+});
+
+test("phones: the note names the sheet's own ways out, never Esc", async () => {
+  phone();
+  mount([item(1), item(2)]);
+  const tap = (col: SheetColumnId) => act(async () => cell(1, col).click());
+  await tap("title");
+  expect(label()).toBeNull(); // a dialog, named by its title
+  type("Versi saya");
+  remote(1, { title: "Versi Budi" });
+  expect(editor()!.textContent).toContain("Budi baru saja mengubah isian ini. Simpan untuk menimpanya, atau Batal untuk memakai nilai baru.");
+  await press("Escape");
+  await tap("priority");
+  await press("ArrowDown"); // only a keyboard can highlight without choosing
+  remote(1, { priority: "high" });
+  expect(editor()!.textContent).toContain("Budi baru saja mengubah isian ini. Pilih untuk menimpanya, atau tutup untuk memakai nilai baru.");
+  expect(editor()!.textContent).not.toContain("Esc");
+});
+
+test("the note blames nobody for this tab's own save being undone after someone changed another field", async () => {
+  mount([item(1), item(2)]);
+  const first = holdRequest();
+  await open(1, "title");
+  type("A");
+  await press("Enter");
+  await open(1, "title");
+  type("B");
+  remote(1, { priority: "high" });
+  await first.fail(new ApiError(422, "invalid_title", "Ditolak"));
+  expect(cell(1, "title").textContent).toBe("Task 1");
+  expect(editor()!.textContent).not.toContain("mengubah");
+});
+
+test("the check mark stays on the saved choice while the arrows move the highlight", async () => {
+  mount([item(1, { priority: "low" })]);
+  await open(1, "priority");
+  const checked = () => [...editor()!.querySelectorAll('[role="option"]')].filter((o) => o.querySelector("svg")).map((o) => o.textContent);
+  const selected = () => [...editor()!.querySelectorAll('[role="option"][aria-selected="true"]')].map((o) => o.textContent);
+  const highlighted = () => document.getElementById(document.activeElement!.getAttribute("aria-activedescendant")!)!.textContent;
+  expect([checked(), selected(), highlighted()]).toEqual([["Rendah"], ["Rendah"], "Rendah"]);
+  await press("ArrowDown");
+  expect([checked(), selected(), highlighted()]).toEqual([["Rendah"], ["Rendah"], "Sedang"]);
+  await press("Enter");
+  expect(bodies()).toEqual([{ priority: "medium" }]);
+});
+
+test("only cells that can be edited here carry the pencil", async () => {
+  mount([item(1), item(2, { id: "tmp-1" })]);
+  const pencils = () => [...document.querySelectorAll<HTMLElement>("[data-sheet-cell]")].filter((c) => c.querySelector("svg.lucide-pencil")).map((c) => `${c.closest("[data-item-id]")!.getAttribute("data-item-id")} ${c.dataset.sheetCell}`);
+  expect(pencils()).toEqual(SHEET_COLUMNS.filter((c) => c.editable).map((c) => `i1 ${c.id}`));
+  setProps({ readOnly: true });
+  expect(pencils()).toEqual([]);
 });
