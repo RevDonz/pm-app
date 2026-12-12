@@ -29,9 +29,9 @@ Spec: `docs/superpowers/specs/2026-12-12-fase-3-design.md` §5.6.3, §5.6.4 and 
 - **Production image (T18):** install with `npm ci --omit=dev --ignore-scripts`
   (no dev dependencies, no install scripts), build with `npm run build`, run
   `node --max-old-space-size=256 dist/index.js` under `mem_limit: 512m` (heap
-  limit 448 MiB, connection gate ≈ 314 MiB). Health check: `node dist/healthcheck.js`. Set `BIND=0.0.0.0` with `NODE_ENV=production` so Caddy
-  can reach the WebSocket port on `collab_edge`; `INTERNAL_BIND` stays the
-  container's `collab`-network address.
+  limit 448 MiB, connection gate ≈ 314 MiB). Health check: `node dist/healthcheck.js`. `BIND` is the
+  container's fixed address on `collab_edge` (where Caddy is), `INTERNAL_BIND` the
+  one on `collab` (where the api is): see `compose.prod.yml`.
 - The web provider must keep Hocuspocus `sessionAwareness` off: collab only
   accepts document names `page:<uuid>` and closes anything else with 4400.
 

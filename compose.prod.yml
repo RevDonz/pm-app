@@ -1,4 +1,4 @@
-# Production stack: Caddy (TLS) -> web (Next.js) + api (Go) -> db (PostgreSQL 17).
+# Production stack: Caddy (TLS) -> web (Next.js) + api (Go) + collab (page editing) -> db (PostgreSQL 17).
 # Run:  docker compose -f compose.prod.yml --env-file .env up -d --build
 # See deploy/README.md.
 name: pm-app
@@ -42,6 +42,8 @@ services:
       db:
         condition: service_healthy
     environment:
+      # pool_max_conns is explicit: pgx would take max(4, CPUs). The internal listener's caps
+      # (8 stores, 4 loads and checks at once) scale with it and leave 8 for the public API.
       DATABASE_URL: postgres://pm:${POSTGRES_PASSWORD}@db:5432/pm?sslmode=disable&pool_max_conns=20
       HTTP_ADDR: ":8781"
       BASE_URL: ${BASE_URL:?isi BASE_URL di .env}
@@ -57,6 +59,13 @@ services:
       # Attachment previews decode images under a 512 MiB budget.
       GOMEMLIMIT: 768MiB
       TRUSTED_PROXIES: 172.30.80.10/32 # caddy's fixed address on `frontend`
+      # Page editing. The internal listener is on the `collab` network's address only: caddy and
+      # web cannot reach it.
+      INTERNAL_HTTP_ADDR: 172.30.81.2:8790
+      COLLAB_INTERNAL_URL: http://172.30.81.3:1235
+      COLLAB_TOKEN_SECRET: ${COLLAB_TOKEN_SECRET:?isi COLLAB_TOKEN_SECRET di .env (openssl rand -hex 32)}
+      COLLAB_TO_API_SECRET: ${COLLAB_TO_API_SECRET:?isi COLLAB_TO_API_SECRET di .env (openssl rand -hex 32)}
+      API_TO_COLLAB_SECRET: ${API_TO_COLLAB_SECRET:?isi API_TO_COLLAB_SECRET di .env (openssl rand -hex 32)}
     volumes:
       - uploads:/data/uploads
     healthcheck:
@@ -67,7 +76,55 @@ services:
       start_period: 20s
     stop_grace_period: 30s
     <<: *hardening
-    networks: [frontend, backend]
+    networks:
+      frontend:
+      backend:
+      collab:
+        ipv4_address: 172.30.81.2
+    logging: *logging
+
+  # Realtime page editing (Hocuspocus). No volume, no internet, no database: it loads and stores
+  # pages through the api. A stopped collab takes nothing else down (caddy answers 502 on /collab).
+  collab:
+    build: ./collab
+    restart: unless-stopped
+    mem_limit: 512m
+    memswap_limit: 512m
+    # Started after the api and, what matters, stopped before it: on SIGTERM collab stores the
+    # unsaved pages through the api (at most 20 s).
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      # V8's heap limit becomes about 448 MiB; collab refuses new connections at 70 % of it.
+      # Change it together with mem_limit.
+      NODE_OPTIONS: --max-old-space-size=256
+      PORT: "1234"
+      BIND: 172.30.82.3 # `collab_edge`: only caddy is there
+      INTERNAL_PORT: "1235"
+      INTERNAL_BIND: 172.30.81.3 # `collab`: only the api is there
+      API_INTERNAL_URL: http://172.30.81.2:8790
+      BASE_URL: ${BASE_URL:?isi BASE_URL di .env}
+      TRUSTED_PROXIES: 172.30.82.10/32 # caddy's fixed address on `collab_edge`
+      COLLAB_TOKEN_SECRET: ${COLLAB_TOKEN_SECRET:?isi COLLAB_TOKEN_SECRET di .env (openssl rand -hex 32)}
+      COLLAB_TO_API_SECRET: ${COLLAB_TO_API_SECRET:?isi COLLAB_TO_API_SECRET di .env (openssl rand -hex 32)}
+      API_TO_COLLAB_SECRET: ${API_TO_COLLAB_SECRET:?isi API_TO_COLLAB_SECRET di .env (openssl rand -hex 32)}
+    healthcheck:
+      test: ["CMD", "node", "dist/healthcheck.js"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    stop_grace_period: 30s
+    <<: *hardening
+    read_only: true
+    tmpfs: [/tmp]
+    networks:
+      collab_edge:
+        ipv4_address: 172.30.82.3
+      collab:
+        ipv4_address: 172.30.81.3
     logging: *logging
 
   web:
@@ -96,6 +153,8 @@ services:
     networks:
       frontend:
         ipv4_address: 172.30.80.10
+      collab_edge:
+        ipv4_address: 172.30.82.10
     logging: *logging
 
 networks:
@@ -104,9 +163,25 @@ networks:
     ipam:
       config:
         - subnet: 172.30.80.0/24
-  # db + api only: web and caddy cannot reach the database.
+  # db + api only: web, caddy and collab cannot reach the database. Pinned like the others, so
+  # that the whole stack is in 172.30.80.0-172.30.83.255, a range outgoing webhooks can refuse.
   backend:
     internal: true
+    ipam:
+      config:
+        - subnet: 172.30.83.0/24
+  # caddy + collab: the WebSocket.
+  collab_edge:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.82.0/24
+  # api + collab: the internal calls, both ways.
+  collab:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.81.0/24
 
 volumes:
   pgdata:
