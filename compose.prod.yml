@@ -13,6 +13,11 @@ x-hardening: &hardening
   security_opt: ["no-new-privileges:true"]
   cap_drop: [ALL]
 
+# For the internal networks (Engine 28.0 or newer): the bridge gets no address on the host. Without it
+# a container there reaches whatever the host serves on 0.0.0.0, and the host reaches the containers.
+x-isolated: &isolated
+  com.docker.network.bridge.gateway_mode_ipv4: isolated
+
 services:
   db:
     image: postgres:17-alpine
@@ -45,6 +50,8 @@ services:
       # pool_max_conns is explicit: pgx would take max(4, CPUs). The internal listener's caps
       # (8 stores, 4 loads and checks at once) scale with it and leave 8 for the public API.
       DATABASE_URL: postgres://pm:${POSTGRES_PASSWORD}@db:5432/pm?sslmode=disable&pool_max_conns=20
+      # On every network of the api, so `collab` can open the public API too, like web can on
+      # `frontend` (accepted: it needs a session like anybody else, and its X-Forwarded-For is ignored).
       HTTP_ADDR: ":8781"
       BASE_URL: ${BASE_URL:?isi BASE_URL di .env}
       APP_NAME: ${APP_NAME:-pm-app}
@@ -59,8 +66,8 @@ services:
       # Attachment previews decode images under a 512 MiB budget.
       GOMEMLIMIT: 768MiB
       TRUSTED_PROXIES: 172.30.80.10/32 # caddy's fixed address on `frontend`
-      # Page editing. The internal listener is on the `collab` network's address only: caddy and
-      # web cannot reach it.
+      # Page editing. The internal listener is on the `collab` network's address only: caddy, web
+      # and the host cannot reach it.
       INTERNAL_HTTP_ADDR: 172.30.81.2:8790
       COLLAB_INTERNAL_URL: http://172.30.81.3:1235
       COLLAB_TOKEN_SECRET: ${COLLAB_TOKEN_SECRET:?isi COLLAB_TOKEN_SECRET di .env (openssl rand -hex 32)}
@@ -90,6 +97,8 @@ services:
     restart: unless-stopped
     mem_limit: 512m
     memswap_limit: 512m
+    cpus: 1.0 # one JavaScript thread: more would not help, and a busy page must not starve the api
+    pids_limit: 128 # it runs about 10 threads, the health check as many again
     # Started after the api and, what matters, stopped before it: on SIGTERM collab stores the
     # unsaved pages through the api (at most 20 s).
     depends_on:
@@ -119,7 +128,7 @@ services:
     stop_grace_period: 30s
     <<: *hardening
     read_only: true
-    tmpfs: [/tmp]
+    tmpfs: ["/tmp:size=16m"] # counts toward mem_limit; collab itself writes nothing
     networks:
       collab_edge:
         ipv4_address: 172.30.82.3
@@ -167,18 +176,21 @@ networks:
   # that the whole stack is in 172.30.80.0-172.30.83.255, a range outgoing webhooks can refuse.
   backend:
     internal: true
+    driver_opts: *isolated
     ipam:
       config:
         - subnet: 172.30.83.0/24
   # caddy + collab: the WebSocket.
   collab_edge:
     internal: true
+    driver_opts: *isolated
     ipam:
       config:
         - subnet: 172.30.82.0/24
   # api + collab: the internal calls, both ways.
   collab:
     internal: true
+    driver_opts: *isolated
     ipam:
       config:
         - subnet: 172.30.81.0/24
