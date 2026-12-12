@@ -173,6 +173,7 @@ func (w *Worker) lead(ctx context.Context, l *leader) {
 			go func() {
 				f := finished{id: d.ID}
 				defer func() { done <- f }()
+				defer logPanic("round", d.ID, nil) // round has its own guard; this is for what follows it
 				err := w.round(ctx, d.ID, fast)
 				switch {
 				case errors.Is(err, errNotLeader):
@@ -180,10 +181,10 @@ func (w *Worker) lead(ctx context.Context, l *leader) {
 				case err != nil && ctx.Err() == nil:
 					h := last.after(d.Version, w.holdMin, w.holdMax)
 					slog.Warn("webhook worker: round failed, webhook on hold", "webhook_id", d.ID, "for", h.delay.String(), "err", err)
+					f.hold = &h
 					if h.delay >= w.holdMax {
 						w.noteStalled(ctx, d.ID, d.Version)
 					}
-					f.hold = &h
 				}
 			}()
 		})

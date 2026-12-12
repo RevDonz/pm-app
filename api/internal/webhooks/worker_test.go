@@ -974,16 +974,14 @@ func TestHoldAfterFault(t *testing.T) {
 	t.Run("shown", func(t *testing.T) {
 		e, rec, w, fixed := setup(t, 200*time.Millisecond, 800*time.Millisecond) // the 3rd hold is the longest
 		const text = "Pengiriman tertunda karena gangguan di server."
-		rec.wait(t, 2)
-		assert.Nil(t, e.row(w.ID).LastError, "not at the first faults")
 		r := e.waitRow(w.ID, func(r row) bool { return r.LastError != nil }, "shown")
+		assert.GreaterOrEqual(t, len(rec.got()), 3, "not at the first two faults")
 		assert.Equal(t, text, *r.LastError)
 		assert.Equal(t, "active", r.State)
 		assert.Equal(t, w.LastSeq, r.LastSeq)
 		assert.Zero(t, r.Attempt)
 		assert.False(t, r.FailingSince.Valid)
 		assert.EqualValues(t, 1, r.Version)
-		assert.GreaterOrEqual(t, len(rec.got()), 3)
 		assert.Equal(t, text, *e.get(w.ID).LastError)
 		fixed.Store(true)
 		r = e.waitRow(w.ID, func(r row) bool { return r.LastSeq == e.seq() }, "delivered")
