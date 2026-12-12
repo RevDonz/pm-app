@@ -48,6 +48,15 @@ export function heapGateBytes(heapSizeLimit = v8.getHeapStatistics().heap_size_l
 }
 /** The size gate measures a document exactly at most this often. */
 export const SIZE_MEASURE_INTERVAL_MS = 1_000;
+/**
+ * Repairs (repair.ts) one socket's updates may need per minute before it is
+ * closed 4400. Simultaneous edits cause the first kind now and then; only a
+ * broken or hostile client causes the second.
+ */
+export const MAX_FIXES_PER_MIN = 60;
+export const MAX_MOVES_PER_MIN = 10;
+/** Time the repairs of one socket's updates may take per minute; a hostile 1 MiB update takes one to three seconds. */
+export const MAX_REPAIR_MS_PER_MIN = 3_000;
 /** A rejected or closing socket that ignores the close handshake is cut after this. */
 export const CLOSE_GRACE_MS = 1_000;
 /** Revocations (recheck / disconnect) are remembered this long: a token lives ≤ 65 s. */

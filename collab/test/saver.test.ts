@@ -151,10 +151,11 @@ describe("DocSaver", () => {
     s.saver.markDirty();
     await s.saver.flush();
     expect(s.sent).toEqual([{ type: "save_rejected" }]);
-    expect(s.saver.dirty).toBe(false); // P16
-    expect(s.saver.unsavedBytes).toBe(0); // what it carried no longer counts as unsaved
+    expect(s.saver.dirty).toBe(true); // still unsaved: it must survive the last person leaving
+    expect(s.saver.rejected).toBe(true);
+    expect(s.saver.unsavedBytes).toBeGreaterThan(0);
     s.saver.markDirty(); // a debounce firing without a new change
-    await s.saver.flush();
+    await new Promise((r) => setTimeout(r, 20));
     expect(s.go.stores).toHaveLength(1);
     s.edit(" fixed");
     s.saver.markDirty();
@@ -162,6 +163,62 @@ describe("DocSaver", () => {
     expect(s.go.stores).toHaveLength(2);
     expect(s.go.text(s.pageId)).toBe("bad fixed");
     expect(s.sleeps).toEqual([]);
+  });
+
+  test("a rejected document gets one more try from a flush (shutdown) and from a new load, never a loop", async () => {
+    const s = setup();
+    const no: StoreOutcome = { kind: "rejected" };
+    s.go.storeScript = [no, no, no];
+    s.edit("bad");
+    s.saver.markDirty();
+    await waitFor(() => s.saver.rejected);
+    await s.saver.flush(1_000);
+    expect(s.go.stores).toHaveLength(2);
+    s.saver.retryNow();
+    await waitFor(() => s.go.stores.length === 3);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(s.go.stores).toHaveLength(3);
+    expect(s.saver.dirty).toBe(true);
+    expect(s.sleeps).toEqual([]);
+    await s.saver.flush();
+    expect(s.go.text(s.pageId)).toBe("bad");
+    expect(s.saver.dirty).toBe(false);
+  });
+
+  test("a page that cannot be turned into JSON is rejected, not retried without end", async () => {
+    const s = setup();
+    const broken = s.doc.getXmlFragment.bind(s.doc);
+    s.doc.getXmlFragment = () => {
+      throw new Error("broken");
+    };
+    s.edit("text");
+    s.saver.markDirty();
+    await waitFor(() => s.saver.rejected);
+    expect(s.sent).toEqual([{ type: "save_rejected" }]);
+    expect(s.go.stores).toHaveLength(0);
+    expect(s.sleeps).toEqual([]);
+    s.doc.getXmlFragment = broken;
+    s.edit("!");
+    s.saver.markDirty();
+    await s.saver.flush();
+    expect(s.go.text(s.pageId)).toBe("text!");
+  });
+
+  test("saved is sent only when nothing that was accepted is still unsaved", async () => {
+    const s = setup();
+    const release1 = s.go.hold();
+    s.edit("a");
+    s.saver.markDirty();
+    await s.go.storesReached(1);
+    s.edit("b"); // accepted while the first store runs
+    const release2 = s.go.hold();
+    release1();
+    await s.go.storesReached(2);
+    expect(s.go.stores[0]!.outcome?.kind).toBe("ok");
+    expect(s.sent).toEqual([]); // "a" is stored, "b" is not
+    release2();
+    await settle(s.saver);
+    expect(s.sent).toEqual([{ type: "saved", content_rev: 2 }]);
   });
 
   test("a 410 from store closes 4410 and the saver never stores again", async () => {

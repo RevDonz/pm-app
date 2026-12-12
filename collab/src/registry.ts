@@ -154,8 +154,9 @@ export class DocRegistry {
     });
     const until = Date.now() + timeoutMs;
     const work = (async () => {
-      while (!cancelled) {
-        const dirty = [...this.entries.values()].filter((e) => e.saver.dirty);
+      for (let first = true; !cancelled; first = false) {
+        // Each page Go refuses (422) gets one more try, not a loop.
+        const dirty = [...this.entries.values()].filter((e) => e.saver.dirty && (first || !e.saver.rejected));
         const left = until - Date.now();
         if (dirty.length === 0 || left <= 0) return;
         await Promise.all(dirty.map((e) => e.saver.flush(left)));

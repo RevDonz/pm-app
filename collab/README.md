@@ -74,6 +74,27 @@ Spec: `docs/superpowers/specs/2026-12-12-fase-3-design.md` §5.6.3, §5.6.4 and 
   `save_rejected`, `page_full` (the page is full: no more updates are accepted)
   and `page_busy` (the page is near 2 MiB and was measured less than a second
   ago: this update was not applied; it may fit after the next measurement).
+- **The page always fits the schema** (`src/repair.ts`, `src/schema.ts`). A browser
+  stops editing while a page holds something its editor does not know, and some
+  shapes crash it, so collab mends the page in the same turn in which it applies an
+  update: the others get both as one change.
+  - Kept in place: marks that may not be there go, an item or quote without its
+    paragraph gets an empty one, an empty list goes.
+  - Moved into paragraphs: text at the root, blocks inside a paragraph, elements
+    called `text` or `doc`, nesting past 64 levels. Text that somebody was still
+    typing into a moved node is replayed in its new place.
+  - Nodes of a newer version become paragraphs **only when the page is loaded**;
+    with people connected they stay, and older tabs wait for a reload.
+  - Removed without trace, because no editor ever shows them: maps, hooks and
+    embeds, attribute values that are not plain.
+  - Nesting past 256 levels is refused before it is applied (4400); a page that
+    would pass 190,000 nodes takes no new ones (`page_full`).
+  - A socket whose updates need more than 60 small or 10 moving repairs, or 3 s of
+    work, in a minute is closed 4400.
+- **`saved` means everything:** it is sent only when no accepted change is still
+  unsaved. A page Go refuses (422) stays unsaved: `save_rejected`, stored again
+  after the next change, kept when the last person leaves.
+- **A refused load closes the socket** with its code (4401, 4404, 4410, 4503).
 - **Internal calls** carry no replay protection (no nonce or timestamp). They run
   only on the internal `collab` network with a per-direction secret, and every
   operation only narrows access and is idempotent, so a replay can at most close

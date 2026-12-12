@@ -8,6 +8,7 @@ import * as Y from "yjs";
 import { AccessChecker } from "./access.js";
 import type { ApiClient, CheckFailure, LoadResult } from "./api.js";
 import { filterAwareness } from "./awareness.js";
+import { pageContent } from "./content.js";
 import { clientIp, rateKey } from "./clientip.js";
 import type { Config } from "./config.js";
 import { createInternalServer, type Controls, type InternalServer } from "./internal.js";
@@ -18,6 +19,9 @@ import {
   DEFAULT_LIMITS,
   MAX_MESSAGE_BYTES,
   REVOCATION_WINDOW_MS,
+  MAX_FIXES_PER_MIN,
+  MAX_MOVES_PER_MIN,
+  MAX_REPAIR_MS_PER_MIN,
   SIZE_MEASURE_INTERVAL_MS,
   WindowCounter,
   type Limits,
@@ -25,7 +29,9 @@ import {
 import { log } from "./log.js";
 import { Rechecker, type Triple } from "./recheck.js";
 import { DocRegistry } from "./registry.js";
+import { nestsTooDeep, PageRepair, type RepairResult } from "./repair.js";
 import { DB_ORIGIN, DocSaver } from "./saver.js";
+import { MAX_NODES } from "./schema.js";
 import { encodeStateless } from "./stateless.js";
 import { EXP_TOLERANCE_MS, TokenError, verifyToken, type Claims } from "./token.js";
 
@@ -154,6 +160,10 @@ type Sock = {
   messages: WindowCounter;
   bytes: WindowCounter;
   awareness: WindowCounter;
+  /** Repairs its updates needed (see repair.ts). */
+  fixes: WindowCounter;
+  moves: WindowCounter;
+  repairMs: WindowCounter;
   closed: boolean;
 };
 
@@ -199,6 +209,11 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
   const access = new AccessChecker(deps.api, lim.accessCheckTimeoutMs);
   // Estimated encoded state size per loaded page, for the pre-apply size gate.
   const docBytes = new Map<string, number>();
+  // Estimated number of nodes and text runs per loaded page (Go refuses 200,000).
+  const docNodes = new Map<string, number>();
+  const lastCount = new Map<string, number>();
+  // Keeps each loaded page within the schema.
+  const repairs = new Map<string, PageRepair>();
   // Documents Hocuspocus is unloading, kept from beforeUnloadDocument to afterUnloadDocument.
   const unloading = new Map<string, Y.Doc>();
 
@@ -346,6 +361,32 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     reserved.delete(name);
   }
 
+  function forget(pageId: string): void {
+    docBytes.delete(pageId);
+    docNodes.delete(pageId);
+    gateFull.delete(pageId);
+    lastMeasure.delete(pageId);
+    lastCount.delete(pageId);
+    repairs.delete(pageId);
+  }
+
+  /** A repair that throws (a bug) is logged; the page goes on as it is. */
+  function mend(pageId: string, work: () => RepairResult): RepairResult {
+    try {
+      return work();
+    } catch (err) {
+      log.error("collab page repair failed", { pageId, error: err instanceof Error ? err : String(err) });
+      return { fixed: 0, moved: 0, rescued: 0, bytes: 0 };
+    }
+  }
+
+  /** The repair's share of the size estimates, and a log line. */
+  function noteRepair(pageId: string, why: string, r: RepairResult): void {
+    if (r.fixed + r.moved + r.rescued === 0) return;
+    docBytes.set(pageId, (docBytes.get(pageId) ?? 0) + r.bytes);
+    log.info("collab page repaired", { pageId, reason: why, fixed: r.fixed, moved: r.moved, rescued: r.rescued });
+  }
+
   /** Closes every socket that has a connection to the page, with a code (4410 …). */
   function closePage(pageId: string, code: number, reason: string): number {
     const doc = hocuspocus.documents.get(docName(pageId));
@@ -368,10 +409,17 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       close: (code, reason) => {
         // 410: the page is deleted. Drop it without saving and close its connections.
         registry.drop(pageId);
-        docBytes.delete(pageId);
+        forget(pageId);
         closePage(pageId, code, reason);
       },
       onIdle: () => registry.dropIfClean(pageId),
+      merge: (target, state) => {
+        // Two processes' states can each fit and not fit together.
+        const repair = hocuspocus.documents.get(docName(pageId)) === target ? repairs.get(pageId) : undefined;
+        const prepared = repair?.prepare(Y.decodeUpdate(state));
+        const transactions = applyAnd(target, state, DB_ORIGIN);
+        if (repair && prepared) noteRepair(pageId, "merge", mend(pageId, () => repair.after(prepared, transactions)));
+      },
     });
   }
 
@@ -551,10 +599,16 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
               log.error("collab stored state not applicable", { pageId });
               throw { reason: BUSY_REASON };
             }
+            if (nestsTooDeep(document)) {
+              // collab never stores one, and neither we nor a browser could handle it.
+              log.error("collab stored state nests too deep", { pageId });
+              throw { reason: BUSY_REASON };
+            }
           }
           break;
       }
-      let saver = registry.takeOver(pageId, document);
+      const takenOver = registry.takeOver(pageId, document);
+      let saver = takenOver;
       if (!saver) {
         // Dropped during the load, i.e. stored: DB state (CRDT merge, idempotent),
         // possibly newer than what the load returned.
@@ -564,7 +618,15 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       // max: an in-flight store of the retained saver may have landed already.
       if (res.kind === "ok") saver.baseRev = Math.max(saver.baseRev, res.contentRev);
       registry.track(pageId, saver, context.projectId);
+      // Nobody is connected yet: the moment to turn what this version does not know
+      // into text. Not an unsaved change (a viewer may be the only one here): the
+      // same document gets the same repair again, and the next edit stores it.
+      const repair = new PageRepair(document);
+      repairs.set(pageId, repair);
+      noteRepair(pageId, "load", mend(pageId, () => repair.load(DB_ORIGIN)));
       docBytes.set(pageId, Y.encodeStateAsUpdate(document).byteLength);
+      docNodes.set(pageId, pageContent(document).nodes);
+      if (takenOver) saver.retryNow(); // a save Go refused may pass now
     },
 
     /** G21: the debounce (2 s, at most 10 s) only requests a store. */
@@ -617,9 +679,7 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       const doc = unloading.get(documentName);
       unloading.delete(documentName);
       const pageId = pageIdOf(documentName);
-      docBytes.delete(pageId);
-      gateFull.delete(pageId);
-      lastMeasure.delete(pageId);
+      forget(pageId);
       const saver = registry.get(pageId);
       if (!saver || registry.retainedDoc(pageId)) return;
       if (saver.dirty) registry.retain(pageId, doc ?? saver.document, saver);
@@ -636,7 +696,18 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
   const createDocument = hocuspocus.createDocument.bind(hocuspocus);
   hocuspocus.createDocument = async (documentName, request, socketId, connectionConfig, context) => {
     for (;;) {
-      const document = await createDocument(documentName, request, socketId, connectionConfig, context);
+      let document;
+      try {
+        document = await createDocument(documentName, request, socketId, connectionConfig, context);
+      } catch (err) {
+        // The load was refused, for everybody who was waiting for it. Hocuspocus
+        // only tells the provider; the provider then waits on an open socket.
+        const waiting = sockBySocketId.get(socketId);
+        const reason = (err as { reason?: unknown } | null)?.reason;
+        const code = typeof reason === "string" && /^4\d{3}$/.test(reason) ? Number(reason) : CLOSE.BUSY;
+        if (!waiting || waiting.closing) throw { reason: String(code) };
+        refuse(waiting, code, "load");
+      }
       // The client has gone: Hocuspocus attaches, detaches and unloads by itself.
       const sock = sockBySocketId.get(socketId);
       if (!sock || !context) return document;
@@ -739,6 +810,9 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       messages: new WindowCounter(1_000, lim.maxMsgPerSec),
       bytes: new WindowCounter(60_000, lim.maxBytesPerMin),
       awareness: new WindowCounter(1_000, lim.awarenessPerSec),
+      fixes: new WindowCounter(60_000, MAX_FIXES_PER_MIN),
+      moves: new WindowCounter(60_000, MAX_MOVES_PER_MIN),
+      repairMs: new WindowCounter(60_000, MAX_REPAIR_MS_PER_MIN),
       closed: false,
     };
     socks.add(sock);
@@ -807,7 +881,8 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
         return closeSock(sock, CLOSE.MALFORMED, "malformed message");
       }
       if (head.update) {
-        if (!decodes(head.update)) {
+        const decoded = decode(head.update);
+        if (!decoded) {
           log.warn("collab message refused", { reason: "malformed_update", ip });
           return closeSock(sock, CLOSE.MALFORMED, "malformed update");
         }
@@ -816,7 +891,7 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
         // unguarded by Hocuspocus's own queue (CR residual). Dropping it would
         // leave the provider counting an unsynced change forever.
         if (!ready(sock, head.name)) return hold(sock, head.name, bytes);
-        if (!admitUpdate(sock, head.name, head.update)) return;
+        if (!admitUpdate(sock, head.name, head.update, decoded)) return;
       }
       conn.handleMessage(bytes);
     });
@@ -869,12 +944,13 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       sock.heldBytes -= bytes.byteLength;
       if (sock.closing || sock.closed) return;
       const head = readHead(bytes);
-      if (!head?.update || !admitUpdate(sock, name, head.update)) continue;
+      const decoded = head?.update ? decode(head.update) : null;
+      if (!head?.update || !decoded || !admitUpdate(sock, name, head.update, decoded)) continue;
       sock.conn?.handleMessage(bytes);
     }
   }
 
-  function admitUpdate(sock: Sock, name: string, update: Uint8Array): boolean {
+  function admitUpdate(sock: Sock, name: string, update: Uint8Array, decoded: Decoded): boolean {
     const doc = hocuspocus.documents.get(name);
     const pageId = pageIdOf(name);
     const saver = registry.get(pageId);
@@ -886,6 +962,29 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       own.sendStateless(PAGE_FULL);
       return false;
     }
+    const repair = repairs.get(pageId);
+    const prepared = repair?.prepare(decoded);
+    if (repair && !prepared) {
+      // Nested hundreds deep: no editor does that, and Yjs could not even delete it again.
+      log.warn("collab message refused", { reason: "too_deep", ip: sock.ip });
+      closeSock(sock, CLOSE.MALFORMED, "malformed update");
+      return false;
+    }
+    const added = prepared?.nodes ?? 0;
+    if (added > 0 && (docNodes.get(pageId) ?? 0) + added > MAX_NODES) {
+      const t = Date.now();
+      const counted = t - (lastCount.get(pageId) ?? -Infinity) >= SIZE_MEASURE_INTERVAL_MS;
+      if (counted) {
+        lastCount.set(pageId, t);
+        docNodes.set(pageId, pageContent(doc).nodes);
+      }
+      if ((docNodes.get(pageId) ?? 0) + added > MAX_NODES) {
+        // Go would refuse the whole page. Text still fits, new nodes do not.
+        own.sendStateless(counted ? PAGE_FULL : PAGE_BUSY);
+        return false;
+      }
+    }
+    docNodes.set(pageId, (docNodes.get(pageId) ?? 0) + added);
     let size = docBytes.get(pageId) ?? 0;
     if (size + update.byteLength > lim.maxDocStateBytes) {
       const t = Date.now();
@@ -911,12 +1010,36 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     // apply errors. An update that decoded but fails to integrate closes the
     // socket 4400 (CR I3: accepted residual risk — a writer can change the
     // document anyway). The message Hocuspocus then handles re-applies nothing.
+    const total: RepairResult = { fixed: 0, moved: 0, rescued: 0, bytes: 0 };
+    let ms = 0;
+    const origin = { source: "connection" as const, connection: own };
     try {
-      Y.applyUpdate(doc, update, { source: "connection", connection: own });
+      if (!repair || !prepared) Y.applyUpdate(doc, update, origin);
+      else {
+        const parts = repair.parts(update, prepared);
+        for (const part of parts) {
+          // In the same turn of the event loop: Hocuspocus batches what it broadcasts,
+          // so the others get the update and its repair as one.
+          const p = parts.length === 1 ? prepared : repair.prepare(Y.decodeUpdate(part));
+          const transactions = applyAnd(doc, part, origin);
+          const started = performance.now();
+          if (p) addUp(total, mend(pageId, () => repair.after(p, transactions)));
+          ms += performance.now() - started;
+        }
+      }
     } catch {
       log.warn("collab message refused", { reason: "update_failed", ip: sock.ip });
       closeSock(sock, CLOSE.MALFORMED, "malformed update");
       return false;
+    }
+    noteRepair(pageId, "update", total);
+    // A client that keeps sending what does not fit (a bug or an attack) would
+    // otherwise play ping-pong with the repair.
+    const t = Date.now();
+    const needed = total.fixed + total.moved + total.rescued > 0;
+    if (needed && !(sock.fixes.hit(t, total.fixed) && sock.moves.hit(t, total.moved) && sock.repairMs.hit(t, ms))) {
+      log.warn("collab connection closed", { code: CLOSE.MALFORMED, reason: "keeps_breaking_the_page", ip: sock.ip });
+      closeSock(sock, CLOSE.MALFORMED, "malformed update");
     }
     return true;
   }
@@ -1012,9 +1135,7 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       // The page is deleted: drop it without saving, then close its connections.
       noteRevocation("page", pageId);
       registry.drop(pageId);
-      docBytes.delete(pageId);
-      gateFull.delete(pageId);
-      lastMeasure.delete(pageId);
+      forget(pageId);
       const n = closePage(pageId, CLOSE.PAGE_DELETED, actorUserId);
       log.info("collab evict", { pageId, sockets: n });
       return n;
@@ -1154,14 +1275,35 @@ function readHead(bytes: Uint8Array): { name: string; update: Uint8Array | null 
   return update ? { name, update } : null;
 }
 
-/** True when the update decodes completely (structs and delete set). */
-function decodes(update: Uint8Array): boolean {
+type Decoded = ReturnType<typeof Y.decodeUpdate>;
+
+/** The update's structs and delete set; null when it does not decode completely. */
+function decode(update: Uint8Array): Decoded | null {
   try {
-    Y.decodeUpdate(update);
-    return true;
+    return Y.decodeUpdate(update);
   } catch {
-    return false;
+    return null;
   }
+}
+
+function addUp(total: RepairResult, r: RepairResult): void {
+  total.fixed += r.fixed;
+  total.moved += r.moved;
+  total.rescued += r.rescued;
+  total.bytes += r.bytes;
+}
+
+/** Applies an update and returns the transactions it caused. */
+function applyAnd(doc: Y.Doc, update: Uint8Array, origin: unknown): Y.Transaction[] {
+  const transactions: Y.Transaction[] = [];
+  const note = (t: Y.Transaction) => transactions.push(t);
+  doc.on("afterTransaction", note);
+  try {
+    Y.applyUpdate(doc, update, origin);
+  } finally {
+    doc.off("afterTransaction", note);
+  }
+  return transactions;
 }
 
 /**
