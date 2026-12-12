@@ -53,6 +53,14 @@ func TestDelimiterFromHeader(t *testing.T) {
 	// A tie is a comma.
 	tb = read(t, "A;B,C\n1;2,3\n")
 	assert.Equal(t, []string{"A;B", "C"}, tb.Header)
+
+	// Tab-separated (Google Sheets "TSV", UTF-8); ties prefer ',' then ';'.
+	tb = read(t, "Issue key\tSummary\tLabels\nA-1\tSatu, dua\tx;y\n")
+	assert.Equal(t, []string{"Issue key", "Summary", "Labels"}, tb.Header)
+	assert.Equal(t, "Satu, dua", tb.Rows[0].Get("Summary"))
+	assert.Equal(t, "x;y", tb.Rows[0].Get("Labels"))
+	tb = read(t, "A\tB;C\n1\t2;3\n")
+	assert.Equal(t, []string{"A\tB", "C"}, tb.Header)
 }
 
 func TestQuotedMultilineCells(t *testing.T) {
@@ -107,6 +115,12 @@ func TestBrokenRowReportsLine(t *testing.T) {
 	var re *csvx.RowError
 	require.ErrorAs(t, err, &re)
 	assert.Equal(t, 7, re.Line)
+
+	// An unterminated quote in a later cell of a record that started on an
+	// earlier line reports the record's line (as encoding/csv's StartLine).
+	_, err = csvx.Read(strings.NewReader("ID,Title,Desc\nA-1,\"dua\nbaris\",\"tidak ditutup\nx\n"))
+	require.ErrorAs(t, err, &re)
+	assert.Equal(t, 2, re.Line)
 
 	// A bare quote inside an unquoted cell.
 	_, err = csvx.Read(strings.NewReader("ID,Title\nA-1,ok\nA-2,a\"b\n"))
@@ -328,7 +342,11 @@ func TestPeakAllocationAdversarial(t *testing.T) {
 
 func TestBlankRowsBounded(t *testing.T) {
 	_, err := csvx.Read(strings.NewReader("ID,Title\n" + strings.Repeat(",\n", 2*csvx.MaxIssues+1)))
-	assert.ErrorIs(t, err, csvx.ErrTooManyIssues, "blank rows count toward a bound too")
+	assert.ErrorIs(t, err, csvx.ErrTooManyBlankRows, "blank rows count toward a bound too")
+	he := csvx.ErrorResponse(err)
+	require.NotNil(t, he)
+	assert.Equal(t, "invalid_csv", he.Code)
+	assert.Contains(t, he.Message, "baris kosong", "Excel ;;;; padding gets its own message")
 	tb := read(t, "ID,Title\n"+strings.Repeat(",\n", 100)+"A-1,x\n")
 	assert.Len(t, tb.Rows, 1)
 }
@@ -387,6 +405,7 @@ func FuzzReadMatchesEncodingCSV(f *testing.F) {
 	for _, s := range []string{
 		"ID,Title\nA-1,x\n", "a;b\n\"c\r\nd\";e\r\n", "a,\"b\"\"c\"\n\n\r\nx,y", "a,b\r", "\"a\"\rb\n",
 		"a\r\r\nb\n", " \"a\",b\n", "\"a\"x,b\n", "a,\"b\nc\n", "h\n\"\",\n,,\n",
+		"h\n\"a\nb\",\"c\nd", "a\tb\n1\t\"2\"\n", " \u200bID ,X\n1,2\n",
 	} {
 		f.Add([]byte(s))
 	}
@@ -418,8 +437,22 @@ func FuzzReadMatchesEncodingCSV(f *testing.F) {
 			wide = wide || len(r) > csvx.MaxColumns
 		}
 		if cerr != nil {
-			if err == nil && !wide {
+			if wide {
+				return
+			}
+			if err == nil {
 				t.Fatalf("encoding/csv refused (%v), csvx accepted", cerr)
+			}
+			var pe *csv.ParseError
+			var re *csvx.RowError
+			if errors.As(cerr, &pe) && errors.As(err, &re) {
+				want := pe.Line
+				if re.UnterminatedForTest() {
+					want = pe.StartLine
+				}
+				if re.Line != want || !errors.Is(re.Err, pe.Err) {
+					t.Fatalf("csvx %v (unterminated %v), encoding/csv %+v", re, re.UnterminatedForTest(), pe)
+				}
 			}
 			return
 		}
@@ -473,6 +506,17 @@ func FuzzReadMatchesEncodingCSV(f *testing.F) {
 		}
 		if len(tb.Header) != len(recs[0]) {
 			t.Fatalf("header %q vs %q", tb.Header, recs[0])
+		}
+		for i, h := range recs[0] {
+			want := strings.TrimSpace(strings.Map(func(r rune) rune {
+				if unicode.Is(unicode.Cf, r) {
+					return -1
+				}
+				return r
+			}, h))
+			if tb.Header[i] != want {
+				t.Fatalf("header %d: %q, encoding/csv %q", i, tb.Header[i], want)
+			}
 		}
 	})
 }

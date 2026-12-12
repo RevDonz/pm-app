@@ -45,10 +45,14 @@ var (
 	// ErrTooManyColumns: more than MaxColumns cells in a line (422
 	// invalid_csv).
 	ErrTooManyColumns = errors.New("csvx: too many columns")
+	// ErrTooManyBlankRows: more than maxRecords rows, most of them blank
+	// (the ";;;;" rows Excel pads a resaved sheet with; 422 invalid_csv).
+	ErrTooManyBlankRows = errors.New("csvx: too many blank rows")
 )
 
 // maxRecords bounds the rows read, blank rows (skipped) included, so a file
-// of separators alone cannot keep the reader busy.
+// of separators alone cannot keep the reader busy (ErrTooManyBlankRows:
+// data rows stop at MaxIssues first).
 const maxRecords = 2 * MaxIssues
 
 // maxNameRunes caps a column name echoed in a warning.
@@ -61,6 +65,9 @@ const maxNameRunes = 40
 type RowError struct {
 	Line int
 	Err  error
+	// unterminated: a quoted cell runs to the end of the file; Line is then
+	// the record's start line (encoding/csv's StartLine).
+	unterminated bool
 }
 
 func (e *RowError) Error() string { return fmt.Sprintf("csvx: line %d: %v", e.Line, e.Err) }
@@ -69,10 +76,12 @@ func (e *RowError) Unwrap() error { return e.Err }
 
 // Messages of ErrorResponse; "(plan)" where the spec gives none.
 var (
-	MsgNotUTF8        = "Berkas harus CSV UTF-8."
-	MsgTooManyIssues  = fmt.Sprintf("Berkas terlalu besar (maksimal %d issue).", MaxIssues)
-	MsgFileTooLarge   = "Berkas terlalu besar (maks. 20 MB)."
-	MsgTooManyColumns = fmt.Sprintf("Maksimal %d kolom.", MaxColumns) // (plan)
+	MsgNotUTF8          = "Berkas harus CSV UTF-8."
+	MsgTooManyIssues    = fmt.Sprintf("Berkas terlalu besar (maksimal %d issue).", MaxIssues)
+	MsgFileTooLarge     = "Berkas terlalu besar (maks. 20 MB)."
+	MsgTooManyColumns   = fmt.Sprintf("Maksimal %d kolom.", MaxColumns) // (plan)
+	MsgTooManyBlankRows = fmt.Sprintf("Berkas berisi terlalu banyak baris kosong (maksimal %d baris). "+
+		"Hapus baris kosong di akhir berkas lalu coba lagi.", maxRecords) // (plan)
 )
 
 // MsgBrokenRow is the message of a *RowError (and of ErrEmpty, line 1).
@@ -95,6 +104,8 @@ func ErrorResponse(err error) *httpx.Error {
 		return unprocessable("invalid_csv", MsgBrokenRow(1))
 	case errors.Is(err, ErrTooManyColumns):
 		return unprocessable("invalid_csv", MsgTooManyColumns)
+	case errors.Is(err, ErrTooManyBlankRows):
+		return unprocessable("invalid_csv", MsgTooManyBlankRows)
 	case errors.Is(err, ErrTooManyIssues):
 		return unprocessable("import_too_large", MsgTooManyIssues)
 	case errors.Is(err, ErrFileTooLarge), errors.As(err, &mb):
@@ -240,11 +251,14 @@ func dropNUL(data []byte) []byte {
 	return data[:n]
 }
 
-// separator counts ',' and ';' outside quotes on the header line (up to the
-// first line break outside quotes).
+// separator counts ',', ';' and TAB outside quotes on the header line (up
+// to the first line break outside quotes) and returns the most frequent;
+// ties prefer ',' then ';'. The spec names comma and semicolon (Jira, Linear
+// and Excel in Indonesian locales); TAB is accepted too because a UTF-8 TSV
+// (Google Sheets "Download → TSV") would otherwise read as one column.
 func separator(data []byte) byte {
 	inQuotes := false
-	commas, semis := 0, 0
+	commas, semis, tabs := 0, 0, 0
 scan:
 	for _, b := range data {
 		switch b {
@@ -262,12 +276,19 @@ scan:
 			if !inQuotes {
 				semis++
 			}
+		case '\t':
+			if !inQuotes {
+				tabs++
+			}
 		}
 	}
-	if semis > commas {
+	switch {
+	case commas >= semis && commas >= tabs:
+		return ','
+	case semis >= tabs:
 		return ';'
 	}
-	return ','
+	return '\t'
 }
 
 // parser reads records from data, decoding quoted cells in place (the
@@ -309,7 +330,7 @@ func (p *parser) next() (line int, ok bool, err error) {
 		}
 		var end bool
 		if p.pos < n && p.data[p.pos] == '"' {
-			end, err = p.quoted()
+			end, err = p.quoted(line)
 		} else {
 			end, err = p.unquoted()
 		}
@@ -354,16 +375,18 @@ func (p *parser) unquoted() (end bool, err error) {
 	return true, nil
 }
 
-// quoted reads a quoted cell, decoding "" and CRLF in place.
-func (p *parser) quoted() (end bool, err error) {
+// quoted reads a quoted cell, decoding "" and CRLF in place. recordLine is
+// the line of the record, reported when the cell runs to the end of the
+// file (a stray quote: the error is where the cell starts at the earliest,
+// encoding/csv's StartLine).
+func (p *parser) quoted(recordLine int) (end bool, err error) {
 	d, n := p.data, len(p.data)
-	startLine := p.line
 	w := p.pos // the decoded text is written from the opening quote on
 	start := w
 	p.pos++
 	for {
 		if p.pos >= n {
-			return false, &RowError{Line: startLine, Err: csv.ErrQuote}
+			return false, &RowError{Line: recordLine, Err: csv.ErrQuote, unterminated: true}
 		}
 		c := d[p.pos]
 		switch {
@@ -437,17 +460,18 @@ func parse(data []byte) (*Table, error) {
 			break
 		}
 		if records++; records > maxRecords {
-			return nil, ErrTooManyIssues
+			return nil, ErrTooManyBlankRows
 		}
-		offs := make([]uint32, len(p.offs))
+		// Bound the cells in the reused scratch; only a row that is not
+		// blank gets its own copy.
 		blank := true
 		for i := 0; i < len(p.offs); i += 2 {
 			name := ""
 			if i/2 < len(t.Header) {
 				name = t.Header[i/2]
 			}
-			offs[i], offs[i+1] = t.bound(line, name, p.offs[i], p.offs[i+1])
-			if offs[i] != offs[i+1] {
+			p.offs[i], p.offs[i+1] = t.bound(line, name, p.offs[i], p.offs[i+1])
+			if p.offs[i] != p.offs[i+1] {
 				blank = false
 			}
 		}
@@ -457,7 +481,7 @@ func parse(data []byte) (*Table, error) {
 		if len(t.Rows) == MaxIssues {
 			return nil, ErrTooManyIssues
 		}
-		t.Rows = append(t.Rows, Row{Line: line, offs: offs, t: t})
+		t.Rows = append(t.Rows, Row{Line: line, offs: append([]uint32(nil), p.offs...), t: t})
 	}
 	return t, nil
 }

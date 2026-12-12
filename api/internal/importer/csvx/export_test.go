@@ -14,3 +14,7 @@ func (r Row) CellsForTest() []string {
 	}
 	return out
 }
+
+// UnterminatedForTest reports whether the error is a quoted cell running to
+// the end of the file.
+func (e *RowError) UnterminatedForTest() bool { return e.unterminated }
