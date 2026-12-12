@@ -27,6 +27,10 @@ import (
 // client is told to resync (a snapshot reload is cheaper).
 const maxReplay = 1000
 
+// pageLookupTimeout bounds the check of a presence page_id. The connection
+// reads no other message meanwhile.
+const pageLookupTimeout = 2 * time.Second
+
 // Handler serves GET /ws. The Origin header must equal baseURL exactly (403
 // bad_origin) and the pm_session cookie must be valid (401 unauthenticated),
 // both checked before the upgrade. pool serves the subscribe snapshots.
@@ -172,7 +176,7 @@ func (s *session) readLoop(ctx context.Context) {
 			s.c.send(errMsg(errBadRequest, uuid.Nil))
 			continue
 		}
-		s.handle(b)
+		s.handle(ctx, b)
 	}
 }
 
@@ -197,7 +201,7 @@ func (s *session) subscribeLoop(ctx context.Context) {
 	}
 }
 
-func (s *session) handle(b []byte) {
+func (s *session) handle(ctx context.Context, b []byte) {
 	var m inbound
 	if err := json.Unmarshal(b, &m); err != nil {
 		s.c.send(errMsg(errBadRequest, uuid.Nil))
@@ -251,10 +255,42 @@ func (s *session) handle(b []byte) {
 			}
 			item = &id
 		}
-		if code := s.hub.setPresence(s.c, projectID, item); code != "" {
+		var page *uuid.UUID
+		if m.PageID != nil {
+			id, err := uuid.Parse(*m.PageID)
+			if err != nil {
+				s.c.send(errMsg(errBadRequest, projectID))
+				return
+			}
+			if !s.hub.subscribed(s.c, projectID) {
+				s.c.send(errMsg(errNotSubscribed, projectID))
+				return
+			}
+			if !s.mayName(ctx, projectID, id) {
+				s.c.send(errMsg(errBadRequest, projectID))
+				return
+			}
+			page = &id
+		}
+		if code := s.hub.setPresence(s.c, projectID, item, page); code != "" {
 			s.c.send(errMsg(code, projectID))
 		}
 	}
+}
+
+// mayName reports whether presence may name the page: live, in the project,
+// and visible to the user (the subscription may still be pending, so this
+// must not tell an outsider which pages exist). A failed check is logged and
+// counts as no: presence is lossy, and error internal would end the
+// subscription.
+func (s *session) mayName(ctx context.Context, projectID, pageID uuid.UUID) bool {
+	ctx, cancel := context.WithTimeout(ctx, pageLookupTimeout)
+	defer cancel()
+	ok, err := dbq.New(s.pool).PageInProject(ctx, dbq.PageInProjectParams{PageID: pageID, ProjectID: projectID, UserID: s.c.userID})
+	if err != nil && !errors.Is(ctx.Err(), context.Canceled) {
+		slog.Warn("realtime: presence page check", "project_id", projectID, "err", err)
+	}
+	return err == nil && ok
 }
 
 // snapshot is what a subscribe reads in one REPEATABLE READ transaction, so a

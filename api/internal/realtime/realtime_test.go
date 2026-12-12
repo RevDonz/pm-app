@@ -169,6 +169,7 @@ type msg struct {
 	Users []struct {
 		UserID uuid.UUID  `json:"user_id"`
 		ItemID *uuid.UUID `json:"item_id"`
+		PageID *uuid.UUID `json:"page_id"`
 	} `json:"users"`
 	Raw string `json:"-"`
 }
@@ -1193,6 +1194,165 @@ func TestPresenceHiddenUntilSubscribeAccessCheckPasses(t *testing.T) {
 	b.expectSubscribed(p)
 	presenceUntil(t, member, attackerID, func(u map[uuid.UUID]bool) bool { return u[bobID] && u[adminID] })
 	presenceUntil(t, b, attackerID, func(u map[uuid.UUID]bool) bool { return u[bobID] && u[adminID] })
+}
+
+// page inserts a live page.
+func (e *env) page(project uuid.UUID) uuid.UUID {
+	e.t.Helper()
+	id := uuid.Must(uuid.NewV7())
+	_, err := e.pool.Exec(context.Background(), `INSERT INTO pages (id, project_id, title, sort_key) VALUES ($1, $2, 'P', 'a')`, id, project)
+	require.NoError(e.t, err)
+	return id
+}
+
+// presenceOf reads c's presence frames until user's entry satisfies ok, and
+// returns that frame. No frame on the way may contain one of never.
+func presenceOf(t *testing.T, c *client, user uuid.UUID, ok func(item, page *uuid.UUID) bool, never ...uuid.UUID) msg {
+	t.Helper()
+	deadline := time.After(wait)
+	for {
+		m, got := c.recv(deadline)
+		require.True(t, got, "presence condition not met")
+		for _, id := range never {
+			require.NotContains(t, m.Raw, id.String())
+		}
+		if m.Type != "presence" {
+			continue
+		}
+		for _, u := range m.Users {
+			if u.UserID == user && ok(u.ItemID, u.PageID) {
+				return m
+			}
+		}
+	}
+}
+
+func is(want uuid.UUID) func(*uuid.UUID) bool {
+	return func(got *uuid.UUID) bool { return got != nil && *got == want }
+}
+
+func TestPresencePageIDBroadcast(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	aID, admin := e.user("admin")
+	p := e.project(admin, false)
+	_, bob := e.user("member")
+	page := e.page(p)
+	a, b := e.dial(admin), e.dial(bob)
+	a.subscribe(p, nil)
+	a.expectSubscribed(p)
+	b.subscribe(p, nil)
+	b.expectSubscribed(p)
+
+	a.send(map[string]any{"type": "presence", "project_id": p, "item_id": nil, "page_id": page})
+	m := presenceOf(t, b, aID, func(item, pg *uuid.UUID) bool { return item == nil && is(page)(pg) })
+	assert.JSONEq(t, `{"type":"presence","project_id":"`+p.String()+`","users":[{"user_id":"`+aID.String()+`","item_id":null,"page_id":"`+page.String()+`"}]}`, m.Raw)
+
+	late := e.dial(bob)
+	late.subscribe(p, nil)
+	late.expectSubscribed(p)
+	presenceOf(t, late, aID, func(item, pg *uuid.UUID) bool { return is(page)(pg) })
+
+	// Leaving the page; page_id null and no page_id are the same.
+	a.send(map[string]any{"type": "presence", "project_id": p, "item_id": nil, "page_id": nil})
+	presenceOf(t, b, aID, func(item, pg *uuid.UUID) bool { return pg == nil })
+}
+
+// Only a live page of the project is accepted; everything else is refused
+// alike, and what was recorded before stays.
+func TestPresencePageIDValidated(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	aID, admin := e.user("admin")
+	p, other := e.project(admin, false), e.project(admin, false)
+	_, bob := e.user("member")
+	page, foreign, deleted, unknown := e.page(p), e.page(other), e.page(p), uuid.Must(uuid.NewV7())
+	_, err := e.pool.Exec(context.Background(), `UPDATE pages SET deleted_at = now() WHERE id = $1`, deleted)
+	require.NoError(t, err)
+	a, b := e.dial(admin), e.dial(bob)
+	a.subscribe(p, nil)
+	a.expectSubscribed(p)
+	b.subscribe(p, nil)
+	b.expectSubscribed(p)
+	a.send(map[string]any{"type": "presence", "project_id": p, "item_id": nil, "page_id": page})
+	presenceOf(t, b, aID, func(_, pg *uuid.UUID) bool { return is(page)(pg) })
+
+	item := uuid.Must(uuid.NewV7())
+	for _, bad := range []any{foreign, deleted, unknown, "x", ""} {
+		a.send(map[string]any{"type": "presence", "project_id": p, "item_id": item, "page_id": bad})
+		m := a.expectError("bad_request")
+		assert.Equal(t, p.String(), m.ProjectID)
+	}
+	late := e.dial(bob)
+	late.subscribe(p, nil)
+	late.expectSubscribed(p)
+	never := []uuid.UUID{foreign, deleted, unknown, item}
+	presenceOf(t, late, aID, func(i, pg *uuid.UUID) bool { return i == nil && is(page)(pg) }, never...)
+	a.send(map[string]any{"type": "presence", "project_id": p, "item_id": nil})
+	presenceOf(t, b, aID, func(_, pg *uuid.UUID) bool { return pg == nil }, never...)
+}
+
+// A Fase 2 tab sends no page_id and keeps working; its entry has page_id
+// null.
+func TestPresenceWithoutPageID(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	aID, admin := e.user("admin")
+	p := e.project(admin, false)
+	a := e.dial(admin)
+	a.subscribe(p, nil)
+	a.expectSubscribed(p)
+	item := uuid.Must(uuid.NewV7())
+	a.send(map[string]any{"type": "presence", "project_id": p, "item_id": item})
+	m := presenceOf(t, a, aID, func(i, _ *uuid.UUID) bool { return is(item)(i) })
+	assert.JSONEq(t, `{"type":"presence","project_id":"`+p.String()+`","users":[{"user_id":"`+aID.String()+`","item_id":"`+item.String()+`","page_id":null}]}`, m.Raw)
+}
+
+// Presence is no way to ask whether a page exists in a project one cannot
+// see: neither without a subscription nor while the subscribe is pending.
+func TestPresencePageIDIsNoOracle(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	_, admin := e.user("admin")
+	p := e.project(admin, true)
+	page := e.page(p)
+	_, attacker := e.user("member")
+	pending, release := make(chan struct{}), make(chan struct{})
+	e.hub.SetAfterSnapshot(func() { close(pending); <-release })
+	x := e.dial(attacker)
+	for _, id := range []uuid.UUID{page, uuid.Must(uuid.NewV7())} {
+		x.send(map[string]any{"type": "presence", "project_id": p, "item_id": nil, "page_id": id})
+		x.expectError("not_subscribed")
+	}
+	x.subscribe(p, nil)
+	<-pending
+	for _, id := range []uuid.UUID{page, uuid.Must(uuid.NewV7())} {
+		x.send(map[string]any{"type": "presence", "project_id": p, "item_id": nil, "page_id": id})
+		x.expectError("bad_request")
+	}
+	close(release)
+	x.expectError("forbidden")
+}
+
+// Deleting a page that somebody has open takes it out of the presence.
+func TestPresenceForgetsDeletedPage(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	adminID, admin := e.user("admin")
+	p := e.project(admin, false)
+	page := e.page(p)
+	a := e.dial(admin)
+	a.subscribe(p, nil)
+	a.expectSubscribed(p)
+	item := uuid.Must(uuid.NewV7())
+	a.send(map[string]any{"type": "presence", "project_id": p, "item_id": item, "page_id": page})
+	presenceOf(t, a, adminID, func(_, pg *uuid.UUID) bool { return is(page)(pg) })
+	require.Equal(t, 204, e.api("DELETE", "/api/pages/"+page.String(), "", admin))
+	presenceOf(t, a, adminID, func(i, pg *uuid.UUID) bool { return pg == nil && is(item)(i) })
+	late := e.dial(admin)
+	late.subscribe(p, nil)
+	late.expectSubscribed(p)
+	presenceOf(t, late, adminID, func(i, pg *uuid.UUID) bool { return pg == nil && is(item)(i) }, page)
 }
 
 // A panic in the subscribe worker closes only that connection (1011).

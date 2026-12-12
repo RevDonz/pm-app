@@ -6,13 +6,13 @@
 //	client → server
 //	  {"type":"subscribe","project_id":"…","since":<int|null>}
 //	  {"type":"unsubscribe","project_id":"…"}
-//	  {"type":"presence","project_id":"…","item_id":"…|null"}
+//	  {"type":"presence","project_id":"…","item_id":"…|null"[,"page_id":"…|null"]}
 //	  {"type":"ping"}
 //	server → client
 //	  {"type":"subscribed","project_id","seq","protocol"}
 //	  {"type":"event","project_id","event":{seq,type,entity_id,version,client_mutation_id,actor_user_id,payload}}
 //	  {"type":"resync_required","project_id"}
-//	  {"type":"presence","project_id","users":[{"user_id","item_id"}]}
+//	  {"type":"presence","project_id","users":[{"user_id","item_id","page_id"}]}
 //	  {"type":"notification","notification":{…}}
 //	  {"type":"session_revoked"}
 //	  {"type":"error","code"[,"project_id"]}
@@ -28,11 +28,14 @@
 //
 // error too_many_subscriptions (with project_id) refuses that subscribe only;
 // existing subscriptions are unaffected. error bad_request (bad since or
-// item_id) and error not_subscribed (presence without a subscription) may
+// item_id, or a page_id that is not a live page of the project; nothing is
+// recorded then) and error not_subscribed (presence without a subscription) may
 // carry a project_id too, but change no subscription.
 //
 // Presence sent right after subscribe is held back until the subscription has
-// passed its access check (goes live); it is then broadcast.
+// passed its access check (goes live); it is then broadcast. page_id is the
+// page the user has open (since Fase 3); without it there is none. It goes
+// back to null when that page is deleted.
 //
 // Limits: 10 sockets per user and 1000 per process (429 too_many_connections
 // before the upgrade); 20 subscriptions per socket; inbound messages at 5/s
@@ -72,6 +75,7 @@ type inbound struct {
 	ProjectID string  `json:"project_id"`
 	Since     *int64  `json:"since"`
 	ItemID    *string `json:"item_id"`
+	PageID    *string `json:"page_id"` // absent from a Fase 2 client
 }
 
 // wireEvent is the "event" field of an event message. Zero entity id,
@@ -113,6 +117,7 @@ type errorMsg struct {
 type presenceUser struct {
 	UserID uuid.UUID  `json:"user_id"`
 	ItemID *uuid.UUID `json:"item_id"`
+	PageID *uuid.UUID `json:"page_id"`
 }
 
 type presenceMsg struct {

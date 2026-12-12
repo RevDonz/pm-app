@@ -143,6 +143,15 @@ DELETE FROM collab_grants WHERE id IN (
     ORDER BY g.id FOR UPDATE
 );
 
+-- name: PageInProject :one
+-- Whether a presence message may name this page: live, in this project, and
+-- visible to this user. One answer for every other case.
+SELECT EXISTS (
+    SELECT 1 FROM pages p
+    WHERE p.id = sqlc.arg(page_id) AND p.project_id = sqlc.arg(project_id) AND p.deleted_at IS NULL
+      AND pm_can_view_project(p.project_id, sqlc.arg(user_id))
+)::boolean AS ok;
+
 -- name: LockPageAny :one
 -- Locks one page row, live or in the trash (restore), after the project lock.
 SELECT id, parent_id, sort_key, deleted_at, delete_batch FROM pages WHERE id = $1 FOR NO KEY UPDATE;

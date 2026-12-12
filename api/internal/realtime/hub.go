@@ -61,10 +61,12 @@ type Hub struct {
 // room is the hub state of one project.
 type room struct {
 	subs     map[*conn]*subscription
-	presence map[*conn]*uuid.UUID // conns that announced presence → item id (nil: none open)
+	presence map[*conn]presenceEntry // conns that announced presence → what they have open
 
 	lastPresence time.Time // last presence broadcast
 	presenceDue  bool      // a coalesced presence broadcast is scheduled
+	// deletedPages were deleted while the room exists (see presencePagesLocked).
+	deletedPages map[uuid.UUID]bool
 }
 
 // subscription is one conn's stream of one project.
@@ -268,6 +270,7 @@ func (h *Hub) PublishProject(projectID uuid.UUID, e events.Event) {
 		}
 		h.deliverLocked(projectID, r, c, s, ev)
 	}
+	h.presencePagesLocked(projectID, r, e)
 }
 
 // deliverLocked sends ev to a live subscription, enforcing exactly-once,
@@ -367,7 +370,7 @@ func (h *Hub) beginSubscribe(c *conn, projectID uuid.UUID) (*subscription, strin
 		if len(c.subs) >= maxSubscriptions {
 			return nil, errTooManySubscriptions
 		}
-		r = &room{subs: make(map[*conn]*subscription), presence: make(map[*conn]*uuid.UUID)}
+		r = &room{subs: make(map[*conn]*subscription), presence: make(map[*conn]presenceEntry)}
 		h.rooms[projectID] = r
 	} else if _, resub := r.subs[c]; !resub && len(c.subs) >= maxSubscriptions {
 		return nil, errTooManySubscriptions

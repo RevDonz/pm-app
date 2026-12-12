@@ -1306,6 +1306,29 @@ func (q *Queries) PageHasLiveChildren(ctx context.Context, arg PageHasLiveChildr
 	return exists, err
 }
 
+const pageInProject = `-- name: PageInProject :one
+SELECT EXISTS (
+    SELECT 1 FROM pages p
+    WHERE p.id = $1 AND p.project_id = $2 AND p.deleted_at IS NULL
+      AND pm_can_view_project(p.project_id, $3)
+)::boolean AS ok
+`
+
+type PageInProjectParams struct {
+	PageID    uuid.UUID `json:"page_id"`
+	ProjectID uuid.UUID `json:"project_id"`
+	UserID    uuid.UUID `json:"user_id"`
+}
+
+// Whether a presence message may name this page: live, in this project, and
+// visible to this user. One answer for every other case.
+func (q *Queries) PageInProject(ctx context.Context, arg PageInProjectParams) (bool, error) {
+	row := q.db.QueryRow(ctx, pageInProject, arg.PageID, arg.ProjectID, arg.UserID)
+	var ok bool
+	err := row.Scan(&ok)
+	return ok, err
+}
+
 const prevSiblingSortKey = `-- name: PrevSiblingSortKey :one
 SELECT sort_key FROM pages
 WHERE project_id = $1 AND deleted_at IS NULL
