@@ -22,7 +22,7 @@ const maxPresenceUsers = 50
 type presenceEntry struct{ item, page *uuid.UUID }
 
 func (a presenceEntry) equal(b presenceEntry) bool {
-	return equalID(a.item, b.item) && equalID(a.page, b.page)
+	return compareID(a.item, b.item) == 0 && compareID(a.page, b.page) == 0
 }
 
 // setPresence records which item and page c has open in the project and
@@ -56,13 +56,17 @@ func (h *Hub) setPresence(c *conn, projectID uuid.UUID, itemID, pageID *uuid.UUI
 	return ""
 }
 
-// subscribed reports whether c has a subscription to the project, pending or
-// live.
-func (h *Hub) subscribed(c *conn, projectID uuid.UUID) bool {
+// presencePage reports whether c has a subscription to the project, pending
+// or live, and the page recorded for it there (nil: none). That page passed
+// its check when it was recorded, and its deletion would have removed it.
+func (h *Hub) presencePage(c *conn, projectID uuid.UUID) (page *uuid.UUID, subscribed bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	r := h.rooms[projectID]
-	return r != nil && r.subs[c] != nil
+	if r == nil || r.subs[c] == nil {
+		return nil, false
+	}
+	return r.presence[c].page, true
 }
 
 // presencePagesLocked keeps the room's presence free of deleted pages. The
@@ -88,13 +92,6 @@ func (h *Hub) presencePagesLocked(projectID uuid.UUID, r *room, e events.Event) 
 			h.schedulePresenceLocked(projectID, r)
 		}
 	}
-}
-
-func equalID(a, b *uuid.UUID) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
 }
 
 // removePresenceLocked drops c's presence in the room and broadcasts the
@@ -169,7 +166,7 @@ func presenceUsers(r *room) []presenceUser {
 		return compareID(a.PageID, b.PageID)
 	})
 	users = slices.CompactFunc(users, func(a, b presenceUser) bool {
-		return a.UserID == b.UserID && equalID(a.ItemID, b.ItemID) && equalID(a.PageID, b.PageID)
+		return a.UserID == b.UserID && compareID(a.ItemID, b.ItemID) == 0 && compareID(a.PageID, b.PageID) == 0
 	})
 	return users[:min(len(users), maxPresenceUsers)]
 }

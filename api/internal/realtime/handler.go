@@ -262,15 +262,23 @@ func (s *session) handle(ctx context.Context, b []byte) {
 				s.c.send(errMsg(errBadRequest, projectID))
 				return
 			}
-			if !s.hub.subscribed(s.c, projectID) {
+			recorded, subscribed := s.hub.presencePage(s.c, projectID)
+			if !subscribed {
 				s.c.send(errMsg(errNotSubscribed, projectID))
 				return
 			}
-			if !s.mayName(ctx, projectID, id) {
-				s.c.send(errMsg(errBadRequest, projectID))
-				return
-			}
 			page = &id
+			if compareID(recorded, page) != 0 {
+				switch ok, err := s.mayName(ctx, projectID, id); {
+				case err != nil:
+					// Unknown: say that they left what they had open, rather
+					// than refuse and keep showing the old item and page.
+					page = nil
+				case !ok:
+					s.c.send(errMsg(errBadRequest, projectID))
+					return
+				}
+			}
 		}
 		if code := s.hub.setPresence(s.c, projectID, item, page); code != "" {
 			s.c.send(errMsg(code, projectID))
@@ -280,17 +288,16 @@ func (s *session) handle(ctx context.Context, b []byte) {
 
 // mayName reports whether presence may name the page: live, in the project,
 // and visible to the user (the subscription may still be pending, so this
-// must not tell an outsider which pages exist). A failed check is logged and
-// counts as no: presence is lossy, and error internal would end the
-// subscription.
-func (s *session) mayName(ctx context.Context, projectID, pageID uuid.UUID) bool {
+// must not tell an outsider which pages exist). An error means that the check
+// failed or took too long; it is logged.
+func (s *session) mayName(ctx context.Context, projectID, pageID uuid.UUID) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, pageLookupTimeout)
 	defer cancel()
 	ok, err := dbq.New(s.pool).PageInProject(ctx, dbq.PageInProjectParams{PageID: pageID, ProjectID: projectID, UserID: s.c.userID})
 	if err != nil && !errors.Is(ctx.Err(), context.Canceled) {
 		slog.Warn("realtime: presence page check", "project_id", projectID, "err", err)
 	}
-	return err == nil && ok
+	return ok, err
 }
 
 // snapshot is what a subscribe reads in one REPEATABLE READ transaction, so a

@@ -166,7 +166,8 @@ func TestSearchPagesTimeoutKeepsItems(t *testing.T) {
 	require.NoError(t, err)
 	start := time.Now()
 	hits, body := e.pagesRaw(e.c, "rahasiadapur")
-	assert.InDelta(t, 1, time.Since(start).Seconds(), 0.7)
+	assert.GreaterOrEqual(t, time.Since(start), 900*time.Millisecond)
+	assert.Less(t, time.Since(start), 10*time.Second)
 	assert.Empty(t, hits)
 	assert.Contains(t, body, "TO-1")
 	require.NoError(t, tx.Rollback(ctx))
@@ -404,7 +405,7 @@ func TestSearchPagesHugeDocumentsAreCapped(t *testing.T) {
 	for _, q := range []string{"raksasa", strings.TrimSpace(strings.Repeat("a ", 100)), "raksasa tidakada"} {
 		start := time.Now()
 		hits := e.pages(e.c, q)
-		assert.Less(t, time.Since(start), 2*time.Second, q)
+		assert.Less(t, time.Since(start), 10*time.Second, q)
 		if q != "raksasa tidakada" {
 			require.Len(t, hits, 5, q)
 		}

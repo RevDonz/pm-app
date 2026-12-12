@@ -1292,6 +1292,44 @@ func TestPresencePageIDValidated(t *testing.T) {
 	presenceOf(t, b, aID, func(_, pg *uuid.UUID) bool { return pg == nil }, never...)
 }
 
+// When the page check itself fails or takes too long, the entry is recorded
+// without a page, so nobody keeps showing what the user had open before. The
+// page already recorded for the connection is not checked again.
+func TestPresencePageCheckFails(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	aID, admin := e.user("admin")
+	p := e.project(admin, false)
+	page, next := e.page(p), e.page(p)
+	a := e.dial(admin)
+	a.subscribe(p, nil)
+	a.expectSubscribed(p)
+	item := func() uuid.UUID { return uuid.Must(uuid.NewV7()) }
+	first, second, third, fourth := item(), item(), item(), item()
+	a.send(map[string]any{"type": "presence", "project_id": p, "item_id": first, "page_id": page})
+	presenceOf(t, a, aID, func(i, pg *uuid.UUID) bool { return is(first)(i) && is(page)(pg) })
+
+	ctx := context.Background()
+	_, err := e.pool.Exec(ctx, `ALTER TABLE pages RENAME TO pages_away`)
+	require.NoError(t, err)
+	a.send(map[string]any{"type": "presence", "project_id": p, "item_id": second, "page_id": page})
+	presenceOf(t, a, aID, func(i, pg *uuid.UUID) bool { return is(second)(i) && is(page)(pg) })
+	a.send(map[string]any{"type": "presence", "project_id": p, "item_id": third, "page_id": next})
+	presenceOf(t, a, aID, func(i, pg *uuid.UUID) bool { return is(third)(i) && pg == nil }, next)
+
+	_, err = e.pool.Exec(ctx, `ALTER TABLE pages_away RENAME TO pages`)
+	require.NoError(t, err)
+	a.send(map[string]any{"type": "presence", "project_id": p, "item_id": third, "page_id": next})
+	presenceOf(t, a, aID, func(_, pg *uuid.UUID) bool { return is(next)(pg) })
+	tx, err := e.pool.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	_, err = tx.Exec(ctx, `LOCK TABLE pages IN ACCESS EXCLUSIVE MODE`)
+	require.NoError(t, err)
+	a.send(map[string]any{"type": "presence", "project_id": p, "item_id": fourth, "page_id": page})
+	presenceOf(t, a, aID, func(i, pg *uuid.UUID) bool { return is(fourth)(i) && pg == nil }, page)
+}
+
 // A Fase 2 tab sends no page_id and keeps working; its entry has page_id
 // null.
 func TestPresenceWithoutPageID(t *testing.T) {
