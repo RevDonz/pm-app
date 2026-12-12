@@ -5,15 +5,14 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiErrorText, newMutationId } from "@/lib/api";
 import { focusMain } from "@/lib/focusMain";
-import { createPage, deletePage, dropPosition, pageTitle, pageTrashKey, patchPage, setNewPage, siblingsOf } from "@/lib/pages";
+import { deletePage, dropPosition, pageTitle, pageTrashKey, patchPage, siblingsOf } from "@/lib/pages";
 import { between } from "@/lib/rank";
 import { showSnackbar } from "@/lib/snackbar";
 import { patchPage as pagePatch, removePage, type ProjectSync } from "@/lib/sync/ProjectSync";
 import type { PageMeta } from "@/lib/types";
+import { pagesWritable, useCreatePage } from "./useCreatePage";
 import { usePageRestore } from "./usePageRestore";
 
-const RESYNCING = "Halaman sedang disinkronkan, coba lagi.";
-const CREATE_FAILED = "Halaman tidak bisa dibuat. Coba lagi.";
 const MOVE_FAILED = (p: PageMeta) => `"${pageTitle(p)}" tidak bisa dipindah. Coba lagi.`;
 const DELETE_FAILED = (p: PageMeta) => `"${pageTitle(p)}" tidak bisa dihapus. Coba lagi.`;
 
@@ -60,9 +59,7 @@ function keyBetween(prev: PageMeta | undefined, next: PageMeta | undefined): str
 export function usePageActions({ sync, projectId, base, openId, onShow }: { sync: ProjectSync; projectId: string; base: string; openId: string | null; onShow: (parentId: string) => void }) {
   const router = useRouter();
   const qc = useQueryClient();
-  const [creating, setCreating] = useState(false);
   const [announcement, setAnnouncement] = useState("");
-  const busy = useRef(false);
   const deleting = useRef(new Set<string>());
   const moves = useRef<Promise<void>>(Promise.resolve());
   const latest = useRef({ openId, onShow, router, alive: true });
@@ -77,35 +74,15 @@ export function usePageActions({ sync, projectId, base, openId, onShow }: { sync
     };
   }, []);
 
-  const live = useCallback(() => {
-    if (!sync.getState().resyncing) return true;
-    showSnackbar({ text: RESYNCING });
-    return false;
-  }, [sync]);
+  const live = useCallback(() => pagesWritable(sync), [sync]);
 
+  const { create: createAndOpen, creating } = useCreatePage({ sync, projectId, base });
   const create = useCallback(
     async (parent: PageMeta | null) => {
-      if (busy.current || !live()) return;
-      busy.current = true;
-      setCreating(true);
-      const cmid = newMutationId();
-      const from = window.location.pathname;
-      try {
-        const page = await createPage(projectId, parent ? { title: "", parent_id: parent.id } : { title: "" }, cmid);
-        sync.confirm(cmid, { page });
-        if (parent) latest.current.onShow(parent.id);
-        // Only when they are still where they asked for it.
-        if (!latest.current.alive || window.location.pathname !== from) return;
-        setNewPage(page.id);
-        latest.current.router.push(`${base}/${page.id}`);
-      } catch (err) {
-        showSnackbar({ text: apiErrorText(err, CREATE_FAILED) });
-      } finally {
-        busy.current = false;
-        setCreating(false);
-      }
+      const page = await createAndOpen(parent);
+      if (page && parent) latest.current.onShow(parent.id);
     },
-    [base, live, projectId, sync],
+    [createAndOpen],
   );
 
   /** Shows `fields` at once and sends `body` after the moves before it. */

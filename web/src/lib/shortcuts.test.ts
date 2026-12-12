@@ -156,6 +156,7 @@ describe("sequences", () => {
     expect(seq("c")).toEqual({ kind: "command", id: "go-cycles" });
     expect(seq("m")).toEqual({ kind: "command", id: "go-modules" });
     expect(seq("t")).toEqual({ kind: "command", id: "go-intake" });
+    expect(seq("h")).toEqual({ kind: "command", id: "go-pages" });
     expect(seq("i")).toEqual({ kind: "command", id: "go-inbox" });
     // G N: swallowed, so the quick add does not take focus as well.
     expect(seq("n")).toEqual({ kind: "swallow" });
@@ -357,7 +358,7 @@ describe("layout navigation", () => {
     const { buildCommands, commandHref } = await import("@/components/palette/commands");
     const { CHORDS } = await import("./shortcuts");
     const { ENABLED_LAYOUTS, isEnabledLayout, LAYOUT_META, LAYOUTS } = await import("./layouts");
-    const cmds = buildCommands({ projectKey: "BIL", fase2: true, task: null, shortcutsHelp: false });
+    const cmds = buildCommands({ projectKey: "BIL", fase2: true, fase3: false, task: null, shortcutsHelp: false });
     const daftar = cmds.find((c) => c.id === "go-list")!;
     expect(daftar).toMatchObject({ label: "Ke Daftar", keys: ["G", "L"], keywords: "list baris" });
     for (const l of LAYOUTS) {

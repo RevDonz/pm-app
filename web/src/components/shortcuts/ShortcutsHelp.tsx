@@ -42,13 +42,14 @@ function groups(mac: boolean): { title: string; hint?: string; rows: Row[] }[] {
       ],
     },
     {
-      // §5.1 order: the layouts (as they exist, R15), Siklus, Modul, Intake, (Halaman, Analitik,) Arsip, Inbox.
+      // §5.1 order: the layouts (as they exist, R15), Siklus, Modul, Intake, Halaman, (Analitik,) Arsip, Inbox.
       title: "Navigasi (G lalu …)",
       rows: [
         ...ENABLED_LAYOUTS.map((l) => ({ steps: g(LAYOUT_META[l].chordKey.toUpperCase()), what: `Ke ${LAYOUT_META[l].label}` })),
         { steps: g("C"), what: "Ke Siklus" },
         { steps: g("M"), what: "Ke Modul" },
         { steps: g("T"), what: "Ke Intake" },
+        { steps: g("H"), what: "Ke Halaman" },
         { steps: g("A"), what: "Ke Arsip" },
         { steps: g("I"), what: "Buka Inbox" },
       ],

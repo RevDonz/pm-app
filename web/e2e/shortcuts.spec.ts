@@ -162,6 +162,22 @@ test("G then A goes to the archive and A is not also 'Tugaskan ke'; G then B com
   await expect(todoQuickAdd(a)).toBeVisible();
 });
 
+test("G then H goes to Halaman; 'Halaman baru' in the palette makes a page and opens it with the focus in it", async ({ a, project }) => {
+  await board(a, project);
+  await a.keyboard.press("g");
+  await a.keyboard.press("h");
+  await expect(a).toHaveURL(new RegExp(`/p/${project.key}/pages$`));
+  await expect(a.getByText(/^Belum ada halaman/)).toBeVisible();
+
+  await board(a, project);
+  await a.keyboard.press("Control+k");
+  await a.keyboard.type("halaman baru");
+  await expect(palette(a).getByRole("option", { name: "Halaman baru", exact: true })).toHaveAttribute("aria-selected", "true");
+  await a.keyboard.press("Enter");
+  await expect(a).toHaveURL(new RegExp(`/p/${project.key}/pages/[0-9a-f-]{36}$`));
+  await expect(a.locator("main :focus")).toHaveCount(1);
+});
+
 test("/ focuses the filter search, or opens the palette on a page without one", async ({ a, project }) => {
   await board(a, project);
   await a.keyboard.press("/");

@@ -1,11 +1,11 @@
 "use client";
 
-import { Mail } from "lucide-react";
+import { FileText, Mail } from "lucide-react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
-import { formatWhen, groupByItem, mergeLive, notificationText } from "@/lib/inbox";
+import { formatWhen, groupByTarget, mergeLive, notificationText } from "@/lib/inbox";
 import { notificationStore, useNotifications } from "@/lib/sync/notifications";
 import type { Notification, UnreadCount } from "@/lib/types";
 import { Button } from "@/components/ui/Button";
@@ -63,7 +63,7 @@ export default function InboxPage() {
   }
 
   const all = useMemo(() => mergeLive(list, live), [list, live]);
-  const groups = useMemo(() => groupByItem(all), [all]);
+  const groups = useMemo(() => groupByTarget(all), [all]);
   const isUnread = (n: Notification) => n.read_at === null && !readIds.has(n.id);
   const unread = all.filter(isUnread).length;
 
@@ -143,7 +143,14 @@ export default function InboxPage() {
           {groups.map((g) => (
             <li key={g.id} className="overflow-hidden rounded-card border border-border bg-surface">
               <h2 className="flex flex-wrap items-baseline gap-x-2 border-b border-border px-4 py-2 text-sm">
-                <span className="font-semibold text-muted">{g.itemKey}</span>
+                {g.target === "page" ? (
+                  <span className="self-center">
+                    <FileText aria-hidden className="size-4 text-muted" />
+                    <span className="sr-only">Halaman </span>
+                  </span>
+                ) : (
+                  <span className="font-semibold text-muted">{g.itemKey}</span>
+                )}
                 <span className="min-w-0 flex-1 truncate font-semibold">{g.title}</span>
               </h2>
               <ul>
@@ -153,7 +160,7 @@ export default function InboxPage() {
                   return (
                     <li key={n.id} className="border-b border-border last:border-b-0">
                       <Link
-                        href={`/p/${encodeURIComponent(n.project_key)}?item=${encodeURIComponent(n.item_key)}`}
+                        href={g.href}
                         onClick={() => open(n)}
                         className={cn(
                           "flex min-h-11 items-start gap-3 px-4 py-3 hover:bg-bg",
