@@ -241,6 +241,17 @@ function putVersioned<T extends { id: string; version: number }>(m: Map<string, 
   return true;
 }
 
+/** Tombstone of an entity that a snapshot no longer had: the version at which it left is unknown, so it is above every version. */
+const GONE = Number.MAX_SAFE_INTEGER;
+
+/**
+ * An event after the snapshot puts the entity on a list (again): its GONE
+ * tombstone ends. A tombstone with a real version stays and is compared.
+ */
+function returned(tombstones: Map<string, number>, id: string): void {
+  if (tombstones.get(id) === GONE) tombstones.delete(id);
+}
+
 /** A page without the "fields" list that page.updated adds to the metadata. */
 function pageMeta(p: PageMeta & { fields?: string[] }): PageMeta {
   const { fields: _drop, ...meta } = p;
@@ -284,9 +295,9 @@ export class ProjectSync {
   private subscribedSeq: number | null = null;
   private buffer: SyncEvent[] = [];
   private pending: Pending[] = [];
-  // Highest version at which an entity was deleted (items: also those a reload
-  // found missing, at the version last known). Kept across reloads so a late
-  // HTTP response cannot bring a deleted item back.
+  // Highest version at which an entity was deleted (items and pages: GONE for
+  // those a reload found missing). Kept across reloads so a late HTTP response
+  // cannot bring a deleted item back.
   private deletedItems = new Map<string, number>();
   private deletedComments = new Map<string, number>();
   /** Like deletedItems, for pages. */
@@ -386,17 +397,19 @@ export class ProjectSync {
 
   setSnapshot(s: Snapshot): void {
     if (this._status === "forbidden") return;
-    // Items we knew that the snapshot no longer has were deleted meanwhile:
-    // remember the version we knew, so only a strictly newer response revives one.
+    // Items we knew that the snapshot no longer has left meanwhile, at a version
+    // we do not know: no HTTP response may bring one back (GONE). Or the item is
+    // newer than the snapshot (our own create, whose response came first). Both
+    // are settled by the event that puts it on a list, see returned().
     // Known residual gap: an item created and deleted elsewhere before this
     // snapshot, which this client never held, leaves no tombstone, so a late
     // create response can add it back until the next reload.
     // The same for intake requests (declined, deleted, or accepted and then
-    // archived meanwhile): every move bumps the version, so a later return passes.
+    // archived meanwhile).
     const intake = s.intake ?? [];
     const inSnapshot = new Set([...s.items, ...intake].map((it) => it.id));
-    for (const [id, it] of [...this.base.items, ...this.base.intake]) {
-      if (!inSnapshot.has(id)) this.deletedItems.set(id, Math.max(it.version, this.deletedItems.get(id) ?? 0));
+    for (const id of [...this.base.items.keys(), ...this.base.intake.keys()]) {
+      if (!inSnapshot.has(id)) this.deletedItems.set(id, GONE);
     }
     // The snapshot is the truth for the items it holds: an item it has is not
     // deleted, even at a version below its tombstone (after a DB restore from
@@ -405,8 +418,8 @@ export class ProjectSync {
     // Pages likewise. An api without pages (rolled back to Fase 2) deleted none of them.
     if (s.pages) {
       const live = new Set(s.pages.map((p) => p.id));
-      for (const [id, p] of this.base.pages) {
-        if (!live.has(id)) this.deletedPages.set(id, Math.max(p.version, this.deletedPages.get(id) ?? 0));
+      for (const id of this.base.pages.keys()) {
+        if (!live.has(id)) this.deletedPages.set(id, GONE);
       }
       for (const id of live) this.deletedPages.delete(id);
     }
@@ -689,8 +702,10 @@ export class ProjectSync {
   private applyToBase(e: SyncEvent): boolean {
     const b = this.base;
     switch (e.type) {
-      case "item.created":
-      case "item.updated":
+      case "item.created": // new, unarchived, or an accepted request
+        returned(this.deletedItems, (e.payload as Item).id);
+        return this.putItem(e.payload as Item);
+      case "item.updated": // was on the board already: never brings an item back
         return this.putItem(e.payload as Item);
       case "item.deleted": {
         // Archived: off the board, relations stay (an archived task can still block or be linked).
@@ -706,7 +721,8 @@ export class ProjectSync {
         return true;
       }
       case "intake.created":
-      case "intake.updated":
+      case "intake.updated": // also a declined request (on no list) that is reopened
+        returned(this.deletedItems, (e.payload as Item).id);
         return this.putIntake(e.payload as Item);
       case "intake.deleted": {
         const id = (e.payload as { id: string }).id;
@@ -758,16 +774,21 @@ export class ProjectSync {
       case "view.deleted":
         return b.views.delete((e.payload as { id: string }).id);
       case "page.created":
-      case "page.updated":
       case "page.restored":
+        returned(this.deletedPages, (e.payload as PageMeta).id);
+        return this.putPage(e.payload as PageMeta);
+      case "page.updated":
         return this.putPage(e.payload as PageMeta);
       case "page.deleted": {
-        // One event per page: its sub-pages follow with their own.
+        // Its sub-pages go with it. Each has its own event right behind this one
+        // (with the version for its tombstone); taking them out now keeps them
+        // from showing at the top level in between.
         const id = (e.payload as { id: string }).id;
         const v = e.version ?? 0;
         const held = b.pages.get(id);
         if (held && v <= held.version) return false;
         b.pages.delete(id);
+        for (const [pid, p] of b.pages) if (p.parent_id === id) b.pages.delete(pid);
         this.deletedPages.set(id, Math.max(v, this.deletedPages.get(id) ?? 0));
         return true;
       }

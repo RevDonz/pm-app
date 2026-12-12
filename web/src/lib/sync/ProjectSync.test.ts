@@ -503,7 +503,7 @@ describe("ProjectSync", () => {
     expect(s.pendingCount).toBe(0);
   });
 
-  test("after a reload, a stale confirm does not resurrect an item deleted elsewhere", () => {
+  test("after a reload, no response resurrects an item deleted elsewhere; item.created brings it back, item.updated does not", () => {
     const s = ready([item("i1", { version: 2 }), item("i2")]);
     s.applyOptimistic("m1", patchItem("i1", { title: "b" }));
     s.beginResync();
@@ -511,9 +511,35 @@ describe("ProjectSync", () => {
     s.confirm("m1", { item: item("i1", { title: "b", version: 2 }) });
     expect(s.getState().items.has("i1")).toBe(false);
     expect(s.pendingCount).toBe(0);
-    // A response that is newer than anything the snapshot knew is still taken.
+    // Nor one above the version this tab knew: an own move that reached the server before the delete.
     s.confirm("m2", { item: item("i1", { title: "c", version: 3 }) });
-    expect(s.getState().items.get("i1")?.version).toBe(3);
+    s.onEvent(itemEv(21, "item.updated", item("i1", { version: 3 })));
+    expect(s.getState().items.has("i1")).toBe(false);
+    s.onEvent(itemEv(22, "item.created", item("i1", { version: 5 }))); // it was archived, and is restored
+    expect(s.getState().items.get("i1")?.version).toBe(5);
+  });
+
+  test("an intake request missing from a snapshot (declined elsewhere) comes back when it is reopened", () => {
+    const s = new ProjectSync(P, ME);
+    const req = (version: number) => item("n1", { intake_state: "pending", version });
+    s.setSnapshot({ ...snapshot(10), protocol: 3, intake: [req(1)] });
+    s.beginResync();
+    s.setSnapshot({ ...snapshot(20), protocol: 3, intake: [] });
+    s.confirm("late", { item: req(2) });
+    expect(s.getState().intake.size).toBe(0);
+    s.onEvent(ev(21, "intake.updated", req(4), { entity_id: "n1", version: 4 }));
+    expect(s.getState().intake.get("n1")?.version).toBe(4);
+  });
+
+  test("an own new task survives an older snapshot that lands after its create response", () => {
+    const s = ready([item("i1")]);
+    s.beginResync();
+    s.confirm("m1", { item: item("n1", { version: 1 }) }); // the response beats the snapshot, which was read before the create
+    s.onEvent(itemEv(21, "item.created", item("n1", { version: 1 }), { client_mutation_id: "m1", actor_user_id: ME }));
+    s.setSnapshot(snapshot(20, [item("i1")]));
+    expect(s.getState().items.has("n1")).toBe(true);
+    s.onEvent(itemEv(22, "item.updated", item("n1", { version: 2, title: "v2" })));
+    expect(s.getState().items.get("n1")?.title).toBe("v2");
   });
 
   test("a stale create response cannot bring back an item that an event deleted before the reload", () => {
@@ -1034,6 +1060,53 @@ describe("protocol 4: pages", () => {
     expect(s.getState().pages.get("pg2")?.title).toBe("v5");
     s.onEvent(pageEv(32, "page.restored", page("pg1", { version: 5 })));
     expect(s.getState().pages.has("pg1")).toBe(true);
+  });
+
+  test("an own new page survives an older snapshot that lands after its create response", () => {
+    const s = ready4();
+    s.beginResync();
+    s.confirm("m1", { page: page("pg2") }); // the response beats the snapshot, which was read before the create
+    s.onEvent(pageEv(21, "page.created", page("pg2"), undefined, { client_mutation_id: "m1", actor_user_id: ME }));
+    s.setSnapshot(snap4(20, [page("pg1")]));
+    expect([...s.getState().pages.keys()]).toEqual(["pg1", "pg2"]);
+    s.onEvent(pageEv(22, "page.updated", page("pg2", { title: "v2", version: 2 }), ["title"]));
+    expect(s.getState().pages.get("pg2")?.title).toBe("v2");
+    // Also when the event arrives live, after the snapshot.
+    s.beginResync();
+    s.confirm("m2", { page: page("pg3") });
+    s.setSnapshot(snap4(22, [page("pg1"), page("pg2", { version: 2 })]));
+    expect(s.getState().pages.has("pg3")).toBe(false);
+    s.onEvent(pageEv(23, "page.created", page("pg3")));
+    expect(s.getState().pages.has("pg3")).toBe(true);
+  });
+
+  test("a page deleted elsewhere during a reload stays gone whatever version a late own response or page.updated has; page.restored brings it back", () => {
+    const s = ready4([page("pg1", { version: 3 })]);
+    s.applyOptimistic("m1", patchPage("pg1", { title: "x" }));
+    s.beginResync();
+    s.setSnapshot(snap4(30, [])); // saves took it to v7, the own PATCH to v8, the delete to v9
+    s.confirm("m1", { page: page("pg1", { title: "x", version: 8 }) });
+    expect(s.getState().pages.size).toBe(0);
+    s.onEvent(pageEv(31, "page.updated", page("pg1", { version: 8 }), ["title"]));
+    expect(s.getState().pages.size).toBe(0);
+    s.onEvent(pageEv(32, "page.restored", page("pg1", { version: 10 })));
+    expect(s.getState().pages.get("pg1")?.version).toBe(10);
+    // Back under the normal version rule.
+    s.onEvent(pageEv(33, "page.updated", page("pg1", { title: "v11", version: 11 }), ["title"]));
+    expect(s.getState().pages.get("pg1")?.title).toBe("v11");
+  });
+
+  test("page.deleted takes the sub-pages out at once, without a tombstone", () => {
+    const s = ready4([page("pg1"), page("pg2", { parent_id: "pg1", version: 4 }), page("pg3")]);
+    s.onEvent(pageGone(11, "pg1", 1)); // stale: nothing goes
+    expect(s.getState().pages.size).toBe(3);
+    s.onEvent(pageGone(12, "pg1", 2));
+    expect([...s.getState().pages.keys()]).toEqual(["pg3"]);
+    s.confirm("m1", { page: page("pg2", { version: 4 }) }); // no tombstone until its own event
+    expect(s.getState().pages.has("pg2")).toBe(true);
+    s.onEvent(pageGone(13, "pg2", 5));
+    s.confirm("m2", { page: page("pg2", { version: 5 }) });
+    expect([...s.getState().pages.keys()]).toEqual(["pg3"]);
   });
 
   test("state.pages keeps its identity until a page changes: other events, stale ones, other patches and reloads reuse the Map", () => {
