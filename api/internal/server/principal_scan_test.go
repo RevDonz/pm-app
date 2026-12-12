@@ -1,10 +1,16 @@
 package server_test
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/scanner"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,65 +21,458 @@ import (
 // The token id given to pm_principal_project_ids decides whether a token's
 // project boundary applies. It must come from exactly one place,
 // access.TokenID(user) (nil only for a session): a NULL literal in SQL, or a
-// sqlc TokenID field set from anything else, would silently turn a token
-// request into a session-wide read.
-var (
-	principalCall = regexp.MustCompile(`(?is)pm_principal_project_ids\s*\(\s*([^,()]+(?:\([^()]*\))?)\s*,\s*([^()]+?(?:\([^()]*\))?)\s*\)`)
-	nullArg       = regexp.MustCompile(`(?i)^\s*null\s*(::\s*uuid)?\s*$`)
-	tokenIDField  = regexp.MustCompile(`\bTokenID:\s*([^\n]*)`)
-)
+// sqlc param whose TokenID is set from anything else (or left out), would
+// silently turn a token request into the owner's full view.
+//
+// SQL is checked in .sql query files (comments stripped) and in the string
+// literals of Go files: every call's argument list is parsed with balanced
+// parentheses and quotes, and its second argument, after removing outer
+// parentheses, ::casts and CAST(… AS …), must not be NULL. Go is checked
+// with go/parser: every composite literal (and var declaration, new()) of a
+// dbq type that has a TokenID field must set TokenID: access.TokenID(…), and
+// no code may assign .TokenID from anything else.
 
-// principalViolations reports the problems of one source file's text.
-func principalViolations(name, text string) []string {
-	var out []string
-	for _, m := range principalCall.FindAllStringSubmatch(text, -1) {
-		if nullArg.MatchString(m[2]) {
-			out = append(out, name+": pm_principal_project_ids called with a NULL token literal: "+strings.TrimSpace(m[0]))
+const principalFn = "pm_principal_project_ids"
+
+// sqlCall is one call found in SQL text: its raw arguments.
+type sqlCall struct{ args []string }
+
+// sqlCalls finds every pm_principal_project_ids(...) call in sql (case
+// insensitive) and splits its balanced argument list on top-level commas.
+// A name not followed by "(" (a mention in prose) is not a call. An
+// unbalanced list is reported with ok=false.
+func sqlCalls(sql string) (calls []sqlCall, ok bool) {
+	lower := strings.ToLower(sql)
+	for i := 0; ; {
+		j := strings.Index(lower[i:], principalFn)
+		if j < 0 {
+			return calls, true
+		}
+		k := i + j + len(principalFn)
+		for k < len(sql) && strings.ContainsRune(" \t\r\n", rune(sql[k])) {
+			k++
+		}
+		if k >= len(sql) || sql[k] != '(' {
+			i = k
+			continue
+		}
+		args, end, balanced := splitArgs(sql, k)
+		if !balanced {
+			return calls, false
+		}
+		calls = append(calls, sqlCall{args: args})
+		i = end
+	}
+}
+
+// splitArgs reads the parenthesised list opening at sql[open] and returns its
+// top-level comma-separated arguments and the index after the closing ')'.
+func splitArgs(sql string, open int) (args []string, end int, ok bool) {
+	depth, start := 0, open+1
+	var quote byte
+	for i := open; i < len(sql); i++ {
+		c := sql[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return append(args, strings.TrimSpace(sql[start:i])), i + 1, true
+			}
+		case ',':
+			if depth == 1 {
+				args = append(args, strings.TrimSpace(sql[start:i]))
+				start = i + 1
+			}
 		}
 	}
-	if strings.HasSuffix(name, ".go") {
-		for _, m := range tokenIDField.FindAllStringSubmatch(text, -1) {
-			if !strings.HasPrefix(strings.TrimSpace(m[1]), "access.TokenID(") {
-				out = append(out, name+": TokenID set from something other than access.TokenID(user): "+strings.TrimSpace(m[0]))
+	return nil, len(sql), false
+}
+
+var (
+	trailingCast = regexp.MustCompile(`(?is)^(.*?)\s*::\s*[a-z_][a-z0-9_ ]*(\[\])*\s*$`)
+	castCall     = regexp.MustCompile(`(?is)^cast\s*\((.*)\s+as\s+[a-z_][a-z0-9_ ]*(\[\])*\s*\)$`)
+	blockComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
+)
+
+// normaliseArg strips what cannot change a value's NULL-ness: outer
+// parentheses, ::type casts and CAST(x AS type), repeatedly.
+func normaliseArg(a string) string {
+	for {
+		before := a
+		a = strings.TrimSpace(a)
+		if m := trailingCast.FindStringSubmatch(a); m != nil {
+			a = m[1]
+		}
+		if m := castCall.FindStringSubmatch(a); m != nil {
+			a = m[1]
+		}
+		if strings.HasPrefix(a, "(") {
+			if _, end, ok := splitArgs(a, 0); ok && end == len(a) {
+				a = a[1 : len(a)-1]
 			}
+		}
+		if a == before {
+			return a
+		}
+	}
+}
+
+// sqlViolations reports NULL token arguments and malformed calls in sql.
+func sqlViolations(name, sql string) []string {
+	calls, ok := sqlCalls(sql)
+	var out []string
+	if !ok {
+		out = append(out, name+": unbalanced "+principalFn+" call")
+	}
+	for _, c := range calls {
+		switch {
+		case len(c.args) != 2:
+			out = append(out, name+": "+principalFn+" with "+strconv.Itoa(len(c.args))+" arguments")
+		case strings.EqualFold(normaliseArg(c.args[1]), "NULL"):
+			out = append(out, name+": "+principalFn+" called with a NULL token: "+c.args[1])
 		}
 	}
 	return out
 }
 
-func TestPrincipalScannerBites(t *testing.T) {
-	for _, bad := range []string{
-		`SELECT 1 FROM pm_principal_project_ids($1, NULL)`,
-		`SELECT 1 FROM pm_principal_project_ids(sqlc.arg(user_id), null::uuid)`,
-		`SELECT 1 FROM pm_principal_project_ids(
-		     $1,
-		     NULL :: uuid)`,
-	} {
-		assert.NotEmpty(t, principalViolations("x.sql", bad), bad)
+// stripSQLComments removes /* */ blocks and -- line comments (outside quotes).
+func stripSQLComments(sql string) string {
+	sql = blockComment.ReplaceAllString(sql, " ")
+	var b strings.Builder
+	for _, line := range strings.Split(sql, "\n") {
+		var quote byte
+		cut := len(line)
+	scan:
+		for i := 0; i < len(line); i++ {
+			c := line[i]
+			switch {
+			case quote != 0:
+				if c == quote {
+					quote = 0
+				}
+			case c == '\'' || c == '"':
+				quote = c
+			case c == '-' && i+1 < len(line) && line[i+1] == '-':
+				cut = i
+				break scan
+			}
+		}
+		b.WriteString(line[:cut])
+		b.WriteByte('\n')
 	}
-	for _, bad := range []string{
-		"q.ListX(ctx, dbq.ListXParams{UserID: u.ID, TokenID: nil})",
-		"p := dbq.P{\n\tTokenID: &u.Token.ID,\n}",
-		"p := dbq.P{TokenID: tokenID}",
-	} {
-		assert.NotEmpty(t, principalViolations("x.go", bad), bad)
-	}
-	for _, good := range []string{
-		`SELECT 1 FROM pm_principal_project_ids($1, $2)`,
-		`SELECT 1 FROM pm_principal_project_ids(sqlc.arg(user_id), sqlc.narg(token_id)::uuid)`,
-		"q.ListX(ctx, dbq.ListXParams{UserID: u.ID, TokenID: access.TokenID(u)})",
-	} {
-		assert.Empty(t, principalViolations("x.go", good), good)
+	return b.String()
+}
+
+// goStringLiterals returns the values of every string literal in src (the
+// SQL a Go file can carry); comments are not literals, so prose is ignored.
+func goStringLiterals(src []byte) []string {
+	var s scanner.Scanner
+	fset := token.NewFileSet()
+	s.Init(fset.AddFile("", fset.Base(), len(src)), src, nil, 0)
+	var out []string
+	for {
+		_, tok, lit := s.Scan()
+		if tok == token.EOF {
+			return out
+		}
+		if tok == token.STRING {
+			if v, err := strconv.Unquote(lit); err == nil {
+				out = append(out, v)
+			}
+		}
 	}
 }
 
+// goViolations parses one Go file and reports principal dbq params (types in
+// tokenTypes) whose TokenID does not come from access.TokenID(…) — set from
+// anything else, left out, positional, zero-valued, new()'d — and, in a file
+// that uses such a type, assignments to .TokenID from anything else.
+func goViolations(name string, src []byte, tokenTypes map[string]bool) []string {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, name, src, 0)
+	if err != nil {
+		return []string{name + ": " + err.Error()}
+	}
+	dbqName, accessName := "", ""
+	for _, imp := range f.Imports {
+		path, _ := strconv.Unquote(imp.Path.Value)
+		local := filepath.Base(path)
+		if imp.Name != nil {
+			local = imp.Name.Name
+		}
+		switch path {
+		case "pmapp/internal/db/dbq":
+			dbqName = local
+		case "pmapp/internal/access":
+			accessName = local
+		}
+	}
+	var out []string
+	report := func(n ast.Node, msg string) {
+		out = append(out, fset.Position(n.Pos()).String()+": "+msg)
+	}
+	isTokenType := func(e ast.Expr) bool {
+		if st, ok := e.(*ast.StarExpr); ok {
+			e = st.X
+		}
+		sel, ok := e.(*ast.SelectorExpr)
+		if !ok || dbqName == "" {
+			return false
+		}
+		id, ok := sel.X.(*ast.Ident)
+		return ok && id.Name == dbqName && tokenTypes[sel.Sel.Name]
+	}
+	isAccessTokenID := func(e ast.Expr) bool {
+		call, ok := e.(*ast.CallExpr)
+		if !ok || accessName == "" {
+			return false
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return false
+		}
+		id, ok := sel.X.(*ast.Ident)
+		return ok && id.Name == accessName && sel.Sel.Name == "TokenID"
+	}
+	// .TokenID assignments are checked in files that use a principal params
+	// type (without go/types the receiver's type is unknown; other structs
+	// with a TokenID field, such as the token-project rows, live elsewhere).
+	usesTokenType := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		if e, ok := n.(ast.Expr); ok && isTokenType(e) {
+			usesTokenType = true
+		}
+		return !usesTokenType
+	})
+	checkLit := func(lit *ast.CompositeLit) {
+		for _, el := range lit.Elts {
+			kv, ok := el.(*ast.KeyValueExpr)
+			if !ok {
+				report(lit, "positional dbq params literal with a TokenID field")
+				return
+			}
+			if k, ok := kv.Key.(*ast.Ident); ok && k.Name == "TokenID" {
+				if !isAccessTokenID(kv.Value) {
+					report(kv, "TokenID set from something other than access.TokenID(user)")
+				}
+				return
+			}
+		}
+		report(lit, "dbq params literal without TokenID (a nil token id would be a session)")
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CompositeLit:
+			if isTokenType(n.Type) {
+				checkLit(n)
+			}
+			var elem ast.Expr // []dbq.X{{…}} / map[k]dbq.X{k: {…}}: elided element types
+			switch t := n.Type.(type) {
+			case *ast.ArrayType:
+				elem = t.Elt
+			case *ast.MapType:
+				elem = t.Value
+			}
+			if elem != nil && isTokenType(elem) {
+				for _, el := range n.Elts {
+					if kv, ok := el.(*ast.KeyValueExpr); ok {
+						el = kv.Value
+					}
+					if u, ok := el.(*ast.UnaryExpr); ok {
+						el = u.X
+					}
+					if inner, ok := el.(*ast.CompositeLit); ok && inner.Type == nil {
+						checkLit(inner)
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			if n.Type != nil && isTokenType(n.Type) && len(n.Values) == 0 {
+				report(n, "zero-value dbq params with a TokenID field")
+			}
+		case *ast.CallExpr:
+			if id, ok := n.Fun.(*ast.Ident); ok && id.Name == "new" && len(n.Args) == 1 && isTokenType(n.Args[0]) {
+				report(n, "new() of dbq params with a TokenID field")
+			}
+		case *ast.AssignStmt:
+			for i, lhs := range n.Lhs {
+				sel, ok := lhs.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "TokenID" || !usesTokenType {
+					continue
+				}
+				if len(n.Rhs) != len(n.Lhs) || !isAccessTokenID(n.Rhs[i]) {
+					report(n, ".TokenID assigned from something other than access.TokenID(user)")
+				}
+			}
+		}
+		return true
+	})
+	return out
+}
+
+var sqlcQueryName = regexp.MustCompile(`--\s*name:\s*(\w+)`)
+
+// dbqPrincipalParams finds, in the generated dbq code, the Params structs of
+// the queries whose SQL calls pm_principal_project_ids. Each must have a
+// TokenID field (the sqlc param must be named token_id); a query that does
+// not is reported in missing. Other dbq types with a TokenID field (the
+// api_token_projects row, token management params) are not principal params
+// and are not restricted.
+func dbqPrincipalParams(t *testing.T, dir string) (types map[string]bool, missing []string) {
+	t.Helper()
+	fset := token.NewFileSet()
+	withTokenID := map[string]bool{}
+	var queries []string
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, filepath.Join(dir, e.Name()), nil, 0)
+		require.NoError(t, err)
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.TypeSpec:
+				if st, ok := n.Type.(*ast.StructType); ok {
+					for _, fld := range st.Fields.List {
+						for _, id := range fld.Names {
+							if id.Name == "TokenID" {
+								withTokenID[n.Name.Name] = true
+							}
+						}
+					}
+				}
+				return false
+			case *ast.ValueSpec:
+				for _, v := range n.Values {
+					lit, ok := v.(*ast.BasicLit)
+					if !ok || lit.Kind != token.STRING {
+						continue
+					}
+					sql, err := strconv.Unquote(lit.Value)
+					if err != nil || !strings.Contains(strings.ToLower(sql), principalFn) {
+						continue
+					}
+					if m := sqlcQueryName.FindStringSubmatch(sql); m != nil {
+						queries = append(queries, m[1])
+					}
+				}
+			}
+			return true
+		})
+	}
+	types = map[string]bool{}
+	for _, q := range queries {
+		if withTokenID[q+"Params"] {
+			types[q+"Params"] = true
+		} else {
+			missing = append(missing, "dbq query "+q+" calls "+principalFn+" but has no TokenID param (name it token_id)")
+		}
+	}
+	return types, missing
+}
+
+func TestPrincipalScannerBites(t *testing.T) {
+	for _, good := range []string{
+		`SELECT 1 FROM pm_principal_project_ids($1, $2)`,
+		`SELECT 1 FROM pm_principal_project_ids(sqlc.arg(user_id), sqlc.narg(token_id)::uuid)`,
+		`SELECT 1 FROM pm_principal_project_ids(sqlc.arg(user_id)::uuid, CAST(sqlc.narg(token_id) AS uuid))`,
+		`WHERE p.id IN (SELECT v.project_id FROM PM_PRINCIPAL_PROJECT_IDS ( $1 , ($2)::uuid ) v)`,
+	} {
+		calls, ok := sqlCalls(good)
+		require.True(t, ok, good)
+		require.Len(t, calls, 1, "exactly one call parsed: %s", good)
+		assert.Len(t, calls[0].args, 2, good)
+		assert.Empty(t, sqlViolations("x.sql", good), good)
+	}
+	for _, bad := range []string{
+		`SELECT 1 FROM pm_principal_project_ids($1, NULL)`,
+		`SELECT 1 FROM pm_principal_project_ids(sqlc.arg(x)::uuid, NULL)`,
+		`SELECT 1 FROM pm_principal_project_ids(sqlc.arg(user_id), null::uuid)`,
+		`SELECT 1 FROM pm_principal_project_ids($1, CAST(NULL AS uuid))`,
+		`SELECT 1 FROM pm_principal_project_ids($1, (NULL)::uuid)`,
+		`SELECT 1 FROM pm_principal_project_ids($1, ((CAST((NULL) AS uuid))))`,
+		"SELECT 1 FROM pm_principal_project_ids(\n\t$1,\n\tNULL :: uuid\n)",
+		`SELECT 1 FROM pm_principal_project_ids($1)`,
+		`SELECT 1 FROM pm_principal_project_ids($1, $2, $3)`,
+		`SELECT 1 FROM pm_principal_project_ids($1, $2`,
+	} {
+		assert.NotEmpty(t, sqlViolations("x.sql", bad), bad)
+	}
+	// SQL inside Go string literals is found; Go comments are prose.
+	src := []byte("package x\n// pm_principal_project_ids(uuid, uuid) is documented here\nconst q = `SELECT 1 FROM pm_principal_project_ids($1, NULL)`\n")
+	var got []string
+	for _, lit := range goStringLiterals(src) {
+		got = append(got, sqlViolations("x.go", lit)...)
+	}
+	assert.Len(t, got, 1)
+	assert.Contains(t, stripSQLComments("-- pm_principal_project_ids($1, NULL)\nSELECT '--x'"), "SELECT '--x'")
+	assert.NotContains(t, stripSQLComments("-- pm_principal_project_ids($1, NULL)\nSELECT 1"), "NULL")
+
+	types := map[string]bool{"ListXParams": true}
+	head := "package x\nimport (\n\t\"pmapp/internal/access\"\n\t\"pmapp/internal/db/dbq\"\n)\nfunc f(u any) {\n"
+	for _, bad := range []string{
+		`_ = dbq.ListXParams{UserID: u.ID, TokenID: nil}`,
+		`_ = dbq.ListXParams{UserID: u.ID}`,
+		`_ = &dbq.ListXParams{TokenID: &id}`,
+		`_ = dbq.ListXParams{u.ID, nil}`,
+		"p := dbq.ListXParams{UserID: u.ID, TokenID: access.TokenID(u)}\n\tp.TokenID = nil",
+		`var p dbq.ListXParams; _ = p`,
+		`_ = new(dbq.ListXParams)`,
+		`_ = []dbq.ListXParams{{UserID: u.ID}}`,
+	} {
+		assert.NotEmpty(t, goViolations("x.go", []byte(head+"\t"+bad+"\n}\n"), types), bad)
+	}
+	for _, good := range []string{
+		`_ = dbq.ListXParams{UserID: u.ID, TokenID: access.TokenID(u)}`,
+		`_ = []dbq.ListXParams{{UserID: u.ID, TokenID: access.TokenID(u)}}`,
+		`_ = dbq.OtherParams{UserID: u.ID}`,
+	} {
+		assert.Empty(t, goViolations("x.go", []byte(head+"\t"+good+"\n}\n"), types), good)
+	}
+	// .TokenID assignments outside files using principal params are not restricted
+	other := "package x\nimport \"pmapp/internal/db/dbq\"\nfunc f() { var p dbq.InsertCParams; p.TokenID = 1; _ = p }\n"
+	assert.Empty(t, goViolations("x.go", []byte(other), types))
+	// an aliased import is followed
+	aliased := "package x\nimport (\n\tq \"pmapp/internal/db/dbq\"\n)\nfunc f() { _ = q.ListXParams{} }\n"
+	assert.NotEmpty(t, goViolations("x.go", []byte(aliased), types))
+	// The dbq parser restricts exactly the params of principal queries.
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "q.go"), []byte("package dbq\n"+
+		"const listA = `-- name: ListA :many\nSELECT 1 FROM pm_principal_project_ids($1, $2)`\n"+
+		"type ListAParams struct{ UserID int; TokenID *int }\n"+
+		"const listB = `-- name: ListB :many\nSELECT 1 FROM pm_principal_project_ids($1, $2)`\n"+
+		"type ListBParams struct{ UserID int; Column2 *int }\n"+
+		"const insertC = `-- name: InsertC :exec\nINSERT INTO api_token_projects VALUES ($1, $2)`\n"+
+		"type InsertCParams struct{ TokenID int; ProjectID int }\n"+
+		"type ApiTokenProject struct{ TokenID int; ProjectID int }\n"), 0o600))
+	params, missing := dbqPrincipalParams(t, dir)
+	assert.Equal(t, map[string]bool{"ListAParams": true}, params)
+	require.Len(t, missing, 1)
+	assert.Contains(t, missing[0], "ListB")
+}
+
 // TestPrincipalTokenIDOnlyFromAccess scans the api's own code: SQL query
-// files and non-test Go files (inline SQL and sqlc params). Tests may pass
-// NULL on purpose (the session form); the function's definition lives in a
-// migration; package access and the generated dbq code are the source.
+// files and non-test Go files. Tests may pass NULL on purpose (the session
+// form); the function's definition lives in a migration; package access and
+// the generated dbq code are the source.
 func TestPrincipalTokenIDOnlyFromAccess(t *testing.T) {
 	root, err := filepath.Abs("..") // api/internal
 	require.NoError(t, err)
+	tokenTypes, missing := dbqPrincipalParams(t, filepath.Join(root, "db", "dbq"))
+	t.Logf("dbq principal params: %v", sortedKeys(tokenTypes))
+	assert.Empty(t, missing)
 	skipDirs := map[string]bool{
 		filepath.Join(root, "db", "migrations"): true,
 		filepath.Join(root, "db", "dbq"):        true,
@@ -92,18 +491,39 @@ func TestPrincipalTokenIDOnlyFromAccess(t *testing.T) {
 			}
 			return nil
 		}
-		if strings.HasSuffix(path, "_test.go") || !(strings.HasSuffix(path, ".go") || strings.HasSuffix(path, ".sql")) {
-			return nil
-		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		scanned++
 		rel, _ := filepath.Rel(root, path)
-		violations = append(violations, principalViolations(rel, string(b))...)
+		switch {
+		case strings.HasSuffix(path, "_test.go"):
+			return nil
+		case strings.HasSuffix(path, ".sql"):
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			scanned++
+			violations = append(violations, sqlViolations(rel, stripSQLComments(string(b)))...)
+		case strings.HasSuffix(path, ".go"):
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			scanned++
+			for _, lit := range goStringLiterals(b) {
+				violations = append(violations, sqlViolations(rel, lit)...)
+			}
+			violations = append(violations, goViolations(rel, b, tokenTypes)...)
+		}
 		return nil
 	}))
 	assert.Greater(t, scanned, 100)
 	assert.Empty(t, violations)
+}
+
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

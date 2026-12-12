@@ -66,22 +66,47 @@ func (s *Store) RecordUse(tokenID uuid.UUID, ip string) {
 	}
 }
 
-// RunUsage writes queued uses until ctx ends. Run exactly one per process
-// (main's workers errgroup). A failed write is logged with the token id only.
+const (
+	// usageWriteTimeout bounds one last-use write.
+	usageWriteTimeout = 5 * time.Second
+	// usageDrainTimeout bounds the final writes after RunUsage is stopped.
+	usageDrainTimeout = 2 * time.Second
+)
+
+// RunUsage writes queued uses until ctx ends, then writes what is still
+// queued within usageDrainTimeout (main closes the pool only after the
+// workers return). A write never runs on ctx itself, so stopping does not
+// abort one in flight. Run exactly one per process (main's workers
+// errgroup). A failed write is logged with the token id only.
 func (s *Store) RunUsage(ctx context.Context) {
 	q := dbq.New(s.pool)
+	write := func(wctx context.Context, use tokenUse) {
+		var ip *netip.Addr
+		if a, err := netip.ParseAddr(use.ip); err == nil {
+			ip = &a
+		}
+		if err := q.TouchTokenUsage(wctx, dbq.TouchTokenUsageParams{ID: use.id, Ip: ip}); err != nil {
+			slog.Warn("token last-use write failed", "token_id", use.id, "err", err)
+		}
+	}
 	for {
 		select {
-		case <-ctx.Done():
-			return
 		case use := <-s.usage.queue:
-			var ip *netip.Addr
-			if a, err := netip.ParseAddr(use.ip); err == nil {
-				ip = &a
+			wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageWriteTimeout)
+			write(wctx, use)
+			cancel()
+		case <-ctx.Done():
+			drainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageDrainTimeout)
+			defer cancel()
+			for drainCtx.Err() == nil {
+				select {
+				case use := <-s.usage.queue:
+					write(drainCtx, use)
+				default:
+					return
+				}
 			}
-			if err := q.TouchTokenUsage(ctx, dbq.TouchTokenUsageParams{ID: use.id, Ip: ip}); err != nil && ctx.Err() == nil {
-				slog.Warn("token last-use write failed", "token_id", use.id, "err", err)
-			}
+			return
 		}
 	}
 }

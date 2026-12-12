@@ -192,3 +192,32 @@ func TestAPITokensSchemaIntegrity(t *testing.T) {
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT reloptions FROM pg_class WHERE relname = 'api_tokens'`).Scan(&opts))
 	assert.Contains(t, opts, "fillfactor=80", "room for HOT last_used updates")
 }
+
+// RunUsage writes what is still queued when it is stopped (a bounded drain),
+// so the last uses before a restart are not lost.
+func TestRunUsageDrainsOnShutdown(t *testing.T) {
+	f := setup(t)
+	owner := f.user("drain", "member")
+	raws := []string{
+		testutil.InsertAPIToken(t, f.pool, owner, testutil.TokenOpts{}),
+		testutil.InsertAPIToken(t, f.pool, owner, testutil.TokenOpts{}),
+	}
+	for _, raw := range raws {
+		u, err := f.store.LookupToken(context.Background(), raw)
+		require.NoError(t, err)
+		f.store.RecordUse(u.Token.ID, "192.0.2.10")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // stopped before it ever ran
+	done := make(chan struct{})
+	go func() { f.store.RunUsage(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunUsage did not return after its context ended")
+	}
+	var n int
+	require.NoError(t, f.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM api_tokens WHERE last_used_at IS NOT NULL AND host(last_used_ip) = '192.0.2.10'`).Scan(&n))
+	assert.Equal(t, 2, n)
+}

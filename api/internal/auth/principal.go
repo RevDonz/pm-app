@@ -1,13 +1,16 @@
 package auth
 
 import (
+	"container/list"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,9 +21,17 @@ import (
 
 // Limits of the token branch (spec §5.8.2, G34, G80), per process.
 const (
-	InvalidTokenPerMinutePerIP = 30   // 401 invalid_token answers per client IP
+	// InvalidTokenPerMinutePerIP bounds the lookups that find no live token
+	// (unknown, revoked or expired) per client IP; IPv6 clients are keyed by
+	// their /64.
+	InvalidTokenPerMinutePerIP = 30
 	TokenRequestsPerMinute     = 600  // requests per token
 	UserTokenRequestsPerMinute = 1200 // requests per user over all their tokens
+
+	// knownTokenTTL and knownTokenCap bound the set of tokens validated
+	// recently: while an IP is limited, only those still get a lookup.
+	knownTokenTTL = 10 * time.Minute
+	knownTokenCap = 10000
 )
 
 // TokenLookup resolves personal API tokens (apitokens.Store).
@@ -51,6 +62,12 @@ func ErrTokenProjectForbidden() *httpx.Error {
 	return &httpx.Error{Status: http.StatusForbidden, Code: "token_project_forbidden", Message: "Token ini tidak berlaku untuk proyek ini."}
 }
 
+// writeUnauthorized answers a 401 token error with the RFC 6750 challenge.
+func writeUnauthorized(w http.ResponseWriter, e *httpx.Error) {
+	w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+	httpx.WriteError(w, e)
+}
+
 func errInvalidToken() *httpx.Error {
 	return &httpx.Error{Status: http.StatusUnauthorized, Code: "invalid_token", Message: "Token tidak valid atau sudah dicabut."}
 }
@@ -67,15 +84,30 @@ func writeRateLimited(w http.ResponseWriter, wait time.Duration) {
 	httpx.WriteError(w, &httpx.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "Terlalu banyak permintaan. Coba lagi sebentar lagi."})
 }
 
-// bearerToken reports whether the Authorization header uses the Bearer
-// scheme (case-insensitive) and returns its value. Any other scheme (Basic
-// from an office proxy, …) or no header at all is "no token".
-func bearerToken(h string) (raw string, ok bool) {
-	scheme, val, _ := strings.Cut(h, " ")
+// BearerToken reports whether an Authorization header value uses the Bearer
+// scheme (case-insensitive) and returns the credentials after it (one or
+// more spaces or tabs, RFC 7235). Any other scheme (Basic from an office
+// proxy, …) or an empty header is "no token". Principal and the /ws handler
+// share it, so both read the header the same way.
+func BearerToken(h string) (raw string, ok bool) {
+	scheme, val := h, ""
+	if i := strings.IndexAny(h, " \t"); i >= 0 {
+		scheme, val = h[:i], strings.TrimLeft(h[i:], " \t")
+	}
 	if !strings.EqualFold(scheme, "Bearer") {
 		return "", false
 	}
-	return strings.TrimLeft(val, " "), true
+	return val, true
+}
+
+// ipLimitKey is the per-IP limiter key: the address, or its /64 for IPv6
+// (one client usually owns a whole /64).
+func ipLimitKey(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil || !a.Is6() || a.Is4In6() {
+		return ip
+	}
+	return netip.PrefixFrom(a, 64).Masked().String()
 }
 
 // Principal is the root middleware of /api (spec §5.8.2). It replaces
@@ -86,52 +118,62 @@ func bearerToken(h string) (raw string, ok bool) {
 // bad_origin), and the session cookie is read later by RequireUser.
 //
 // With a Bearer header the cookie is never read: the Cookie header is
-// removed, so no code downstream can fall back to a session. The value must
-// pass the token format and checksum before any lookup, then resolve to a
-// live token (401 invalid_token / token_expired). invalid_token answers are
-// limited per client IP (a limited IP gets 429 without a lookup), live
-// tokens per token and per user (429 + Retry-After). A read token may only
-// GET/HEAD (403 token_read_only). The Origin check is skipped only here, after
-// the token proved valid. The owner is placed in the context with role member
-// and its Token grant; RequireUser then binds the request to the token route
-// table. Neither the header nor the token is ever logged.
+// removed, so no code downstream can fall back to a session. A value that
+// fails the token format or checksum is 401 invalid_token without a lookup
+// (and is not counted: it costs nothing). A lookup that finds no live token
+// is 401 invalid_token / token_expired and counts toward the client IP's
+// limit (IPv6: its /64); a limited IP gets 429 without a lookup, except for
+// tokens validated in the last 10 minutes, so one broken script behind a
+// shared NAT does not lock out the working ones. Those still get their
+// lookup, so a revocation applies at once. Live tokens are limited per token
+// and per user (429 + Retry-After). A read token may only GET/HEAD (403
+// token_read_only). The Origin check is skipped only here, after the token
+// proved valid. The owner is placed in the context with role member and its
+// Token grant; RequireUser then binds the request to the token route table.
+// Neither the header nor the token is ever logged.
 func Principal(tokens TokenLookup, baseURL string, trusted []netip.Prefix) func(http.Handler) http.Handler {
 	origin := httpx.RequireOrigin(baseURL)
 	invalidPerIP := httpx.NewRateLimiter(InvalidTokenPerMinutePerIP)
+	known := newKnownTokens(knownTokenCap, knownTokenTTL)
 	perToken := httpx.NewRateLimiter(TokenRequestsPerMinute)
 	perUser := httpx.NewRateLimiter(UserTokenRequestsPerMinute)
 	return func(next http.Handler) http.Handler {
 		sessionPath := origin(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			raw, ok := bearerToken(r.Header.Get("Authorization"))
+			raw, ok := BearerToken(r.Header.Get("Authorization"))
 			if !ok {
 				sessionPath.ServeHTTP(w, r)
 				return
 			}
 			r.Header.Del("Cookie") // never mixed with a session, whatever happens next
+			if !token.ValidAPI(raw) {
+				writeUnauthorized(w, errInvalidToken()) // no lookup, so not counted
+				return
+			}
 			ip := httpx.ClientIP(r, trusted)
-			if limited, wait := invalidPerIP.Exceeded(ip); limited {
+			ipKey := ipLimitKey(ip)
+			digest := sha256.Sum256([]byte(raw))
+			if limited, wait := invalidPerIP.Exceeded(ipKey); limited && !known.has(digest) {
 				writeRateLimited(w, wait)
 				return
 			}
-			refuse := func() {
-				if ok, wait := invalidPerIP.Reserve(ip); !ok {
+			// refuse answers a lookup that found no live token: the token is
+			// forgotten, and the miss counts toward the IP's limit.
+			refuse := func(e *httpx.Error) {
+				known.drop(digest)
+				if ok, wait := invalidPerIP.Reserve(ipKey); !ok {
 					writeRateLimited(w, wait)
 					return
 				}
-				httpx.WriteError(w, errInvalidToken())
-			}
-			if !token.ValidAPI(raw) {
-				refuse()
-				return
+				writeUnauthorized(w, e)
 			}
 			u, err := tokens.LookupToken(r.Context(), raw)
 			switch {
 			case errors.Is(err, ErrTokenInvalid):
-				refuse()
+				refuse(errInvalidToken())
 				return
 			case errors.Is(err, ErrTokenExpired):
-				httpx.WriteError(w, errTokenExpired())
+				refuse(errTokenExpired())
 				return
 			case err != nil:
 				slog.Error("token lookup failed", "err", err)
@@ -142,6 +184,7 @@ func Principal(tokens TokenLookup, baseURL string, trusted []netip.Prefix) func(
 				httpx.WriteError(w, internalError())
 				return
 			}
+			known.add(digest)
 			u.Role = "member" // G80, whatever the lookup returned
 			if ok, wait := perToken.Reserve(u.Token.ID.String()); !ok {
 				writeRateLimited(w, wait)
@@ -172,4 +215,65 @@ func NoToken(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// knownTokens is a bounded LRU of SHA-256 digests of tokens a lookup found
+// live within ttl. It only decides whether a request from a limited IP gets
+// a lookup at all; the lookup still decides the request.
+type knownTokens struct {
+	mu    sync.Mutex
+	cap   int
+	ttl   time.Duration
+	now   func() time.Time
+	order *list.List // front = most recently validated
+	byKey map[[sha256.Size]byte]*list.Element
+}
+
+type knownToken struct {
+	digest [sha256.Size]byte
+	at     time.Time
+}
+
+func newKnownTokens(capacity int, ttl time.Duration) *knownTokens {
+	return &knownTokens{cap: capacity, ttl: ttl, now: time.Now, order: list.New(), byKey: make(map[[sha256.Size]byte]*list.Element)}
+}
+
+func (k *knownTokens) has(d [sha256.Size]byte) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	el, ok := k.byKey[d]
+	if !ok {
+		return false
+	}
+	if k.now().Sub(el.Value.(*knownToken).at) >= k.ttl {
+		k.order.Remove(el)
+		delete(k.byKey, d)
+		return false
+	}
+	return true
+}
+
+func (k *knownTokens) add(d [sha256.Size]byte) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if el, ok := k.byKey[d]; ok {
+		el.Value.(*knownToken).at = k.now()
+		k.order.MoveToFront(el)
+		return
+	}
+	k.byKey[d] = k.order.PushFront(&knownToken{digest: d, at: k.now()})
+	for k.order.Len() > k.cap {
+		oldest := k.order.Back()
+		k.order.Remove(oldest)
+		delete(k.byKey, oldest.Value.(*knownToken).digest)
+	}
+}
+
+func (k *knownTokens) drop(d [sha256.Size]byte) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if el, ok := k.byKey[d]; ok {
+		k.order.Remove(el)
+		delete(k.byKey, d)
+	}
 }

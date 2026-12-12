@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -577,6 +578,7 @@ func TestCreateUserPasswordLengthCountsCharacters(t *testing.T) {
 type fakeTokens struct {
 	mu      sync.Mutex
 	users   map[string]auth.User
+	expired map[string]bool
 	lookups int
 	used    []uuid.UUID
 }
@@ -585,6 +587,9 @@ func (f *fakeTokens) LookupToken(_ context.Context, raw string) (auth.User, erro
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lookups++
+	if f.expired[raw] {
+		return auth.User{}, auth.ErrTokenExpired
+	}
 	u, ok := f.users[raw]
 	if !ok {
 		return auth.User{}, auth.ErrTokenInvalid
@@ -613,7 +618,12 @@ func errCode(t *testing.T, rec *httptest.ResponseRecorder) string {
 }
 
 func serve(h http.Handler, method, path string, hdr ...string) *httptest.ResponseRecorder {
+	return serveFrom(h, "192.0.2.1", method, path, hdr...)
+}
+
+func serveFrom(h http.Handler, ip, method, path string, hdr ...string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, nil)
+	req.RemoteAddr = net.JoinHostPort(ip, "4000")
 	for i := 0; i+1 < len(hdr); i += 2 {
 		req.Header.Set(hdr[i], hdr[i+1])
 	}
@@ -756,17 +766,102 @@ func TestPrincipalBearerScheme(t *testing.T) {
 		assert.Equal(t, http.StatusNoContent, serve(h, "POST", "/", "Authorization", authz, "Origin", baseURL).Code, authz)
 	}
 	assert.Equal(t, 3, f.lookups, "no lookup for other schemes")
-	// RFC 7235: one or more spaces after the scheme.
+	// RFC 7235: one or more spaces (or tabs) after the scheme.
 	assert.Equal(t, http.StatusNoContent, serve(h, "GET", "/", "Authorization", "Bearer   "+good).Code)
-	assert.Equal(t, 4, f.lookups)
+	assert.Equal(t, http.StatusNoContent, serve(h, "GET", "/", "Authorization", "Bearer\t"+good).Code)
+	assert.Equal(t, 5, f.lookups)
 
 	// A malformed Bearer value is refused without a lookup.
 	for _, authz := range []string{"Bearer", "Bearer ", "Bearer pm_x", "Bearer " + good + "x", "Bearer " + good[:51], "Bearer pm_" + good} {
 		rec := serve(h, "GET", "/", "Authorization", authz)
 		assert.Equal(t, http.StatusUnauthorized, rec.Code, authz)
 		assert.Equal(t, "invalid_token", errCode(t, rec), authz)
+		assert.Equal(t, `Bearer error="invalid_token"`, rec.Header().Get("WWW-Authenticate"), authz)
 	}
-	assert.Equal(t, 4, f.lookups)
+	assert.Equal(t, 5, f.lookups)
+}
+
+// AppSec M-1 (shared NAT): only database misses count toward the per-IP
+// limit; a malformed value is refused without a lookup and never counted.
+func TestPrincipalMalformedNotCountedAgainstIP(t *testing.T) {
+	f := &fakeTokens{users: map[string]auth.User{}}
+	h, _ := principalProbe(f)
+	for i := range 3 * auth.InvalidTokenPerMinutePerIP {
+		rec := serve(h, "GET", "/", "Authorization", "Bearer pm_garbage")
+		require.Equal(t, http.StatusUnauthorized, rec.Code, "attempt %d", i+1)
+	}
+	assert.Zero(t, f.lookups)
+	miss, _ := token.NewAPI()
+	assert.Equal(t, http.StatusUnauthorized, serve(h, "GET", "/", "Authorization", "Bearer "+miss).Code, "the IP is not limited")
+}
+
+// While an IP is limited, only tokens validated recently from anywhere get a
+// lookup; the lookup still decides (revocation stays immediate).
+func TestPrincipalLimitedIPStillServesKnownTokens(t *testing.T) {
+	good, _ := token.NewAPI()
+	fresh, _ := token.NewAPI()
+	f := &fakeTokens{users: map[string]auth.User{good: tokenUser(auth.ScopeRead), fresh: tokenUser(auth.ScopeRead)}}
+	h, _ := principalProbe(f)
+	const nat = "198.51.100.20"
+	require.Equal(t, http.StatusNoContent, serveFrom(h, nat, "GET", "/", "Authorization", "Bearer "+good).Code)
+
+	// A cron with a revoked token behind the same NAT.
+	revoked, _ := token.NewAPI()
+	for range auth.InvalidTokenPerMinutePerIP {
+		require.Equal(t, http.StatusUnauthorized, serveFrom(h, nat, "GET", "/", "Authorization", "Bearer "+revoked).Code)
+	}
+	rec := serveFrom(h, nat, "GET", "/", "Authorization", "Bearer "+revoked)
+	require.Equal(t, http.StatusTooManyRequests, rec.Code)
+	lookups := f.lookups
+
+	// The known token is still served from the limited IP, with a lookup.
+	assert.Equal(t, http.StatusNoContent, serveFrom(h, nat, "GET", "/", "Authorization", "Bearer "+good).Code)
+	assert.Equal(t, lookups+1, f.lookups)
+	// A valid token not seen recently waits, without a lookup.
+	assert.Equal(t, http.StatusTooManyRequests, serveFrom(h, nat, "GET", "/", "Authorization", "Bearer "+fresh).Code)
+	assert.Equal(t, lookups+1, f.lookups)
+	// ...but works from elsewhere, and is then known.
+	assert.Equal(t, http.StatusNoContent, serveFrom(h, "203.0.113.5", "GET", "/", "Authorization", "Bearer "+fresh).Code)
+	assert.Equal(t, http.StatusNoContent, serveFrom(h, nat, "GET", "/", "Authorization", "Bearer "+fresh).Code)
+
+	// Revoking the known token takes effect at once and forgets it.
+	f.mu.Lock()
+	delete(f.users, good)
+	f.mu.Unlock()
+	rec = serveFrom(h, nat, "GET", "/", "Authorization", "Bearer "+good)
+	assert.Contains(t, []int{http.StatusUnauthorized, http.StatusTooManyRequests}, rec.Code)
+	before := f.lookups
+	assert.Equal(t, http.StatusTooManyRequests, serveFrom(h, nat, "GET", "/", "Authorization", "Bearer "+good).Code)
+	assert.Equal(t, before, f.lookups, "a forgotten token gets no lookup from a limited IP")
+}
+
+func TestPrincipalExpiredCountsAgainstIP(t *testing.T) {
+	old, _ := token.NewAPI()
+	f := &fakeTokens{users: map[string]auth.User{}, expired: map[string]bool{old: true}}
+	h, _ := principalProbe(f)
+	for range auth.InvalidTokenPerMinutePerIP {
+		rec := serve(h, "GET", "/", "Authorization", "Bearer "+old)
+		require.Equal(t, http.StatusUnauthorized, rec.Code)
+		require.Equal(t, "token_expired", errCode(t, rec))
+		assert.Equal(t, `Bearer error="invalid_token"`, rec.Header().Get("WWW-Authenticate"))
+	}
+	rec := serve(h, "GET", "/", "Authorization", "Bearer "+old)
+	assert.Equal(t, http.StatusTooManyRequests, rec.Code)
+	assert.NotEmpty(t, rec.Header().Get("Retry-After"))
+}
+
+func TestPrincipalIPv6LimitedPerSlash64(t *testing.T) {
+	f := &fakeTokens{users: map[string]auth.User{}}
+	h, _ := principalProbe(f)
+	for i := range auth.InvalidTokenPerMinutePerIP {
+		miss, _ := token.NewAPI()
+		ip := fmt.Sprintf("2001:db8:1:2::%x", i+1) // every address of one /64
+		require.Equal(t, http.StatusUnauthorized, serveFrom(h, ip, "GET", "/", "Authorization", "Bearer "+miss).Code)
+	}
+	miss, _ := token.NewAPI()
+	assert.Equal(t, http.StatusTooManyRequests, serveFrom(h, "2001:db8:1:2:ffff::1", "GET", "/", "Authorization", "Bearer "+miss).Code)
+	assert.Equal(t, http.StatusUnauthorized, serveFrom(h, "2001:db8:1:3::1", "GET", "/", "Authorization", "Bearer "+miss).Code, "another /64")
+	assert.Equal(t, http.StatusUnauthorized, serveFrom(h, "192.0.2.77", "GET", "/", "Authorization", "Bearer "+miss).Code)
 }
 
 func TestPrincipalReadScopeOnlyReads(t *testing.T) {

@@ -40,7 +40,7 @@ func Handler(hub *Hub, sessions *auth.Sessions, pool *pgxpool.Pool, baseURL stri
 		// /ws takes only the session cookie (spec §5.8.2). An Authorization
 		// Bearer header is refused before the cookie is read, so a token is
 		// never mixed with a session here either.
-		if scheme, _, _ := strings.Cut(r.Header.Get("Authorization"), " "); strings.EqualFold(scheme, "Bearer") {
+		if _, bearer := auth.BearerToken(r.Header.Get("Authorization")); bearer {
 			httpx.WriteError(w, &httpx.Error{Status: http.StatusUnauthorized, Code: "unauthenticated", Message: "Silakan masuk terlebih dahulu"})
 			return
 		}

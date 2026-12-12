@@ -107,19 +107,22 @@ func code(t *testing.T, rec *httptest.ResponseRecorder) string {
 
 func TestEveryRouteOutsideTableRejectsToken(t *testing.T) {
 	e := newTokenEnv(t)
-	raw := e.token(e.UID, testutil.TokenOpts{})
-	checked := 0
-	for _, rt := range walk(t, e.H) {
-		if inTable(rt) {
-			continue
+	for _, scope := range []string{auth.ScopeWrite, auth.ScopeRead} {
+		raw := e.token(e.UID, testutil.TokenOpts{Scope: scope})
+		checked := 0
+		for _, rt := range walk(t, e.H) {
+			if inTable(rt) {
+				continue
+			}
+			checked++
+			rec := e.DoToken(rt.method, e.fill(rt.pattern), "{}", raw)
+			c := code(t, rec)
+			ok := rec.Code == http.StatusUnauthorized ||
+				(rec.Code == http.StatusForbidden && (c == "token_not_allowed" || (scope == auth.ScopeRead && c == "token_read_only")))
+			assert.True(t, ok, "%s token, %s %s: %d %s", scope, rt.method, rt.pattern, rec.Code, rec.Body.String())
 		}
-		checked++
-		rec := e.DoToken(rt.method, e.fill(rt.pattern), "{}", raw)
-		ok := rec.Code == http.StatusUnauthorized ||
-			(rec.Code == http.StatusForbidden && code(t, rec) == "token_not_allowed")
-		assert.True(t, ok, "%s %s: %d %s", rt.method, rt.pattern, rec.Code, rec.Body.String())
+		assert.Greater(t, checked, 40)
 	}
-	assert.Greater(t, checked, 40)
 }
 
 func TestTableEntriesAreRegisteredRoutes(t *testing.T) {
@@ -320,9 +323,10 @@ func TestInvalidTokenRateLimitedPerIP(t *testing.T) {
 	secs, err := strconv.Atoi(rec.Header().Get("Retry-After"))
 	require.NoError(t, err)
 	assert.Positive(t, secs)
-	// a malformed value from the same IP is limited too (no lookup either way)
+	// a malformed value costs no lookup and is neither limited nor counted
 	rec = requestFrom(e.H, "198.51.100.7", "GET", "/api/projects", "Bearer pm_x")
-	assert.Equal(t, http.StatusTooManyRequests, rec.Code)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.Equal(t, `Bearer error="invalid_token"`, rec.Header().Get("WWW-Authenticate"))
 	// another IP is not
 	rec = requestFrom(e.H, "198.51.100.8", "GET", "/api/projects", "Bearer "+bad)
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
@@ -333,6 +337,35 @@ func TestInvalidTokenRateLimitedPerIP(t *testing.T) {
 	rec = httptest.NewRecorder()
 	e.H.ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusOK, rec.Code)
+}
+
+// AppSec M-1: behind one NAT, a cron that keeps using a revoked token fills
+// the IP's invalid_token budget; a valid token used recently from that IP
+// keeps working (it still gets its lookup, so a revocation would apply).
+func TestRevokedTokenCronDoesNotLockOutValidToken(t *testing.T) {
+	e := newTokenEnv(t)
+	const nat = "198.51.100.30"
+	valid := e.token(e.UID, testutil.TokenOpts{})
+	require.Equal(t, http.StatusOK, requestFrom(e.H, nat, "GET", "/api/projects", "Bearer "+valid).Code)
+
+	revoked := e.token(e.UID, testutil.TokenOpts{})
+	e.Exec(`UPDATE api_tokens SET revoked_at = now(), revoke_reason = 'user' WHERE token_hash = $1`, token.Hash(revoked))
+	for i := range auth.InvalidTokenPerMinutePerIP {
+		rec := requestFrom(e.H, nat, "GET", "/api/projects", "Bearer "+revoked)
+		require.Equal(t, http.StatusUnauthorized, rec.Code, "cron run %d", i+1)
+	}
+	require.Equal(t, http.StatusTooManyRequests, requestFrom(e.H, nat, "GET", "/api/projects", "Bearer "+revoked).Code)
+
+	rec := requestFrom(e.H, nat, "GET", "/api/projects", "Bearer "+valid)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = requestFrom(e.H, nat, "POST", "/api/items/"+e.Item.String()+"/comments", "Bearer "+valid)
+	assert.NotEqual(t, http.StatusTooManyRequests, rec.Code)
+
+	// Revoking the valid token applies at once, from the limited IP too.
+	e.Exec(`UPDATE api_tokens SET revoked_at = now(), revoke_reason = 'user' WHERE token_hash = $1`, token.Hash(valid))
+	rec = requestFrom(e.H, nat, "GET", "/api/projects", "Bearer "+valid)
+	assert.Contains(t, []int{http.StatusUnauthorized, http.StatusTooManyRequests}, rec.Code)
+	assert.NotEqual(t, http.StatusOK, rec.Code)
 }
 
 func TestTokenRateLimits(t *testing.T) {
@@ -377,6 +410,7 @@ func TestTokenErrorCodes(t *testing.T) {
 	rec := e.DoToken("GET", "/api/projects", "", expired)
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
 	assert.Equal(t, apienv.APIErr{Code: "token_expired", Message: "Token sudah kedaluwarsa. Buat token baru di Pengaturan."}, apienv.ErrOf(t, rec))
+	assert.Equal(t, `Bearer error="invalid_token"`, rec.Header().Get("WWW-Authenticate"))
 
 	revoked := e.token(e.UID, testutil.TokenOpts{})
 	e.Exec(`UPDATE api_tokens SET revoked_at = now(), revoke_reason = 'user' WHERE token_hash = $1`, token.Hash(revoked))
@@ -398,7 +432,7 @@ func TestWebsocketRejectsBearer(t *testing.T) {
 	e := newTokenEnv(t)
 	h := server.New(server.Deps{Pool: e.Pool, BaseURL: apienv.BaseURL, Hub: realtime.NewHub(e.Pool)})
 	raw := e.token(e.UID, testutil.TokenOpts{})
-	for _, authz := range []string{"Bearer " + raw, "bearer pm_garbage"} {
+	for _, authz := range []string{"Bearer " + raw, "bearer pm_garbage", "Bearer\t" + raw} {
 		req := httptest.NewRequest("GET", "/ws", nil)
 		req.Header.Set("Origin", apienv.BaseURL)
 		req.Header.Set("Authorization", authz)
