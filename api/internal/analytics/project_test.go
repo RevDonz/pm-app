@@ -391,9 +391,12 @@ func TestAnalyticsProjectConcurrencyCapAndTimeout(t *testing.T) {
 }
 
 // TestAnalyticsHistoryThinningIsLossless: ListAnalyticsHistory returns only
-// the rows into done/cancelled and their immediate predecessors. Compute on
-// them equals Compute on every raw non-reassign row, for random histories
-// with reassign rows, rows sharing one timestamp and rows on the range edges.
+// the rows into done/cancelled in the range and their immediate predecessors
+// (also from before the range). Compute on them equals Compute on every raw
+// non-reassign row of the item set, for random histories with reassign rows, rows sharing one
+// timestamp and rows on the range edges, of board, archived, pending and
+// deleted items (the query returns the last two kinds' rows; Compute must
+// ignore them).
 func TestAnalyticsHistoryThinningIsLossless(t *testing.T) {
 	e := newEnv(t)
 	p := e.project("THN", "Tipis", false)
@@ -403,18 +406,26 @@ func TestAnalyticsHistoryThinningIsLossless(t *testing.T) {
 	names := []string{"backlog", "unstarted", "started", "review", "done", "done2", "cancelled"}
 	times := []time.Time{fromT.Add(-48 * time.Hour), fromT.Add(-time.Second), fromT, fromT.Add(time.Hour), fromT.Add(30 * time.Hour),
 		fromT.Add(30 * time.Hour), fromT.Add(100 * time.Hour), toT.Add(-time.Second), toT, toT.Add(time.Hour)}
-	for range 60 {
-		it := e.item(p, "started", fromT.Add(-72*time.Hour), "")
+	for i := range 60 {
+		set := []string{"", "", "", "archived_at = now()", "intake_state = 'pending'", "deleted_at = now()"}[i%6]
+		it := e.item(p, "started", fromT.Add(-72*time.Hour), set)
 		at := rnd.Perm(len(times))[:2+rnd.IntN(len(times)-2)]
 		sort.Ints(at)
-		for _, i := range at {
+		for _, j := range at {
 			src := "move"
 			if rnd.IntN(5) == 0 {
 				src = "reassign"
 			}
-			e.hist(p, it, names[rnd.IntN(len(names))], src, times[i])
+			e.hist(p, it, names[rnd.IntN(len(names))], src, times[j])
 		}
 	}
+	// The row after a done shares its timestamp: the done's predecessor is the
+	// "started" row, not the later "review" one.
+	tie := e.item(p, "review", fromT.Add(-72*time.Hour), "")
+	e.hist(p, tie, "done", "move", fromT.Add(time.Hour))
+	e.hist(p, tie, "started", "move", fromT.Add(2*time.Hour))
+	e.hist(p, tie, "done", "move", fromT.Add(30*time.Hour))
+	e.hist(p, tie, "review", "move", fromT.Add(30*time.Hour))
 	q := dbq.New(e.pool)
 	its, err := items.LoadProjectForAnalytics(ctx, q, p)
 	require.NoError(t, err)
@@ -439,13 +450,11 @@ func TestAnalyticsHistoryThinningIsLossless(t *testing.T) {
 			in.Ctx.Category[s.ID] = s.Category
 		}
 		full := in
-		full.History = toRows(`SELECT id, item_id, to_category, at FROM item_status_history
-			WHERE project_id = $1 AND source <> 'reassign' AND at >= $2 AND at < $3`, p, rg.From, rg.End())
-		full.Predecessors = toRows(`SELECT DISTINCT ON (item_id) id, item_id, to_category, at FROM item_status_history
-			WHERE project_id = $1 AND source <> 'reassign' AND at < $2 ORDER BY item_id, at DESC, id DESC`, p, rg.From)
+		full.History = toRows(`SELECT h.id, h.item_id, h.to_category, h.at FROM item_status_history h JOIN work_items w ON w.id = h.item_id
+			WHERE h.project_id = $1 AND h.source <> 'reassign' AND h.at < $2
+			  AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted')`, p, rg.End())
 		thin := in
 		thin.History = toRows(dbq.ListAnalyticsHistorySQL, p, rg.From, rg.End())
-		thin.Predecessors = toRows(dbq.ListAnalyticsPredecessorsSQL, p, rg.From)
 		want, got := analytics.Compute(full), analytics.Compute(thin)
 		assert.Equal(t, want.CreatedVsDone, got.CreatedVsDone)
 		assert.Equal(t, want.Totals, got.Totals)

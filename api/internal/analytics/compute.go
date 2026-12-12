@@ -50,22 +50,23 @@ type HistoryRow struct {
 //   - Statuses (in project order) and Labels of the project; Users maps
 //     every assignee to their name (former members and deactivated users
 //     included).
-//   - History: the items' non-reassign rows with At in [Range.From,
-//     Range.End()); Predecessors: per item at most its last non-reassign row
-//     before Range.From. Rows of items not in Items are ignored.
+//   - History: the items' non-reassign rows with At before Range.End(), or
+//     only those the G11 rule needs (ListAnalyticsHistory): each row into done
+//     or cancelled in the range and the row just before it, wherever that
+//     lies. A row before Range.From is only ever a predecessor. Rows of items
+//     not in Items are ignored.
 //   - Today: the WIB date (overdue). Spec and Ctx: the filter and what
 //     filter.Match needs.
 type Input struct {
-	Items        []items.DTO
-	Statuses     []StatusInfo
-	Labels       []LabelInfo
-	Users        map[uuid.UUID]string
-	History      []HistoryRow
-	Predecessors []HistoryRow
-	Range        Range
-	Today        time.Time
-	Spec         filter.Spec
-	Ctx          filter.Ctx
+	Items    []items.DTO
+	Statuses []StatusInfo
+	Labels   []LabelInfo
+	Users    map[uuid.UUID]string
+	History  []HistoryRow
+	Range    Range
+	Today    time.Time
+	Spec     filter.Spec
+	Ctx      filter.Ctx
 }
 
 // Totals is the "totals" object: open and overdue now, created, done and
@@ -237,13 +238,7 @@ func Compute(in Input) Report {
 		}
 	}
 
-	// G11: each kept item's rows in (at, id) order, after its predecessor.
-	prev := make(map[uuid.UUID]string, len(in.Predecessors))
-	for _, r := range in.Predecessors {
-		if kept[r.ItemID] != nil {
-			prev[r.ItemID] = r.Category
-		}
-	}
+	// G11: LAG over each kept item's rows in (at, id) order.
 	rows := make([]HistoryRow, 0, len(in.History))
 	for _, r := range in.History {
 		if kept[r.ItemID] != nil {
@@ -260,6 +255,7 @@ func Compute(in Input) Report {
 		}
 		return bytes.Compare(a.ID[:], b.ID[:]) < 0
 	})
+	prev := make(map[uuid.UUID]string, len(rows))
 	for _, r := range rows {
 		before := prev[r.ItemID]
 		prev[r.ItemID] = r.Category
@@ -268,7 +264,7 @@ func Compute(in Input) Report {
 		}
 		j := BucketIndex(in.Range, r.At)
 		if j < 0 {
-			continue
+			continue // before the range: only a predecessor
 		}
 		if r.Category == "done" {
 			out.CreatedVsDone[j].Done++

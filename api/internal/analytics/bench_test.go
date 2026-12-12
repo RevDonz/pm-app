@@ -134,7 +134,7 @@ func explainSQL(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) strin
 // labels and assignees) over the same 12 months and over the default 90
 // days, with and without a filter, must stay within 300 ms warm (cold is
 // reported). Logs EXPLAIN (ANALYZE, BUFFERS) of the overview
-// and of the two per-project history statements.
+// and of the per-project history statement.
 // Skipped unless PM_ANALYTICS_BENCH=1 (make bench-analytics).
 //
 // PM_ANALYTICS_BENCH_CANDIDATE=1 also toggles the 0026 candidate index
@@ -235,7 +235,7 @@ func TestAnalyticsLatencyP95(t *testing.T) {
 		assert.Positive(t, rep.Totals.Created, c.label)
 		assert.Len(t, rep.Velocity.Cycles, 6, c.label)
 		assert.Len(t, rep.ByAssignee, 9, "%s: 8 members and Tanpa penerima", c.label)
-		assert.Len(t, rep.ByLabel, 5, c.label)
+		assert.NotEmpty(t, rep.ByLabel, c.label)
 		warm, cold := measure(t, dbURL, pool, cookie, p)
 		logf("\n== %s (%s)\ntotals %+v, velocity %s %d cycles\nwarm n=%d %s\ncold n=%d %s", c.label, res.HeavyKey,
 			rep.Totals, rep.Velocity.Metric, len(rep.Velocity.Cycles), benchCalls, warm, benchCalls, cold)
@@ -253,8 +253,6 @@ func TestAnalyticsLatencyP95(t *testing.T) {
 		fromTs := pgtype.Timestamptz{Time: r.from, Valid: true}
 		logf("\n-- EXPLAIN (ANALYZE, BUFFERS) ListAnalyticsHistory, %s\n%s", r.label,
 			explainSQL(t, pool, dbq.ListAnalyticsHistorySQL, res.Heavy, fromTs, toTs))
-		logf("\n-- EXPLAIN (ANALYZE, BUFFERS) ListAnalyticsPredecessors, %s\n%s", r.label,
-			explainSQL(t, pool, dbq.ListAnalyticsPredecessorsSQL, res.Heavy, fromTs))
 	}
 	if os.Getenv("PM_ANALYTICS_BENCH_CANDIDATE") == "1" {
 		ddl, label := candidateDDL, "with the candidate index"

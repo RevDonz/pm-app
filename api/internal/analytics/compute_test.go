@@ -1,10 +1,8 @@
 package analytics_test
 
 import (
-	"bytes"
 	"encoding/json"
 	"os"
-	"sort"
 	"testing"
 	"time"
 
@@ -71,44 +69,25 @@ func (p *pure) hist(item uuid.UUID, st, source string, at time.Time) {
 	p.rows = append(p.rows, pureRow{analytics.HistoryRow{ID: newID(), ItemID: item, Category: p.category(st), At: at}, source == "reassign"})
 }
 
-// split is what the two SQL queries return for r: the non-reassign rows in
-// [From, End) and each item's last non-reassign row before From.
-func (p *pure) split(r analytics.Range) (hist, pred []analytics.HistoryRow) {
-	last := map[uuid.UUID]analytics.HistoryRow{}
-	rows := append([]pureRow(nil), p.rows...)
-	sort.SliceStable(rows, func(i, j int) bool {
-		a, b := rows[i].row, rows[j].row
-		if !a.At.Equal(b.At) {
-			return a.At.Before(b.At)
-		}
-		return bytes.Compare(a.ID[:], b.ID[:]) < 0
-	})
-	for _, x := range rows {
-		if x.reassign {
-			continue
-		}
-		switch {
-		case x.row.At.Before(r.From):
-			last[x.row.ItemID] = x.row
-		case x.row.At.Before(r.End()):
-			hist = append(hist, x.row)
+// history is every non-reassign row before r.End(), in fixture order
+// (Compute sorts).
+func (p *pure) history(r analytics.Range) []analytics.HistoryRow {
+	var out []analytics.HistoryRow
+	for _, x := range p.rows {
+		if !x.reassign && x.row.At.Before(r.End()) {
+			out = append(out, x.row)
 		}
 	}
-	for _, v := range last {
-		pred = append(pred, v)
-	}
-	return hist, pred
+	return out
 }
 
 func (p *pure) input(r analytics.Range, today time.Time, spec filter.Spec) analytics.Input {
-	hist, pred := p.split(r)
 	cat := map[uuid.UUID]string{}
 	for _, s := range p.statuses {
 		cat[s.ID] = s.Category
 	}
 	return analytics.Input{Items: p.items, Statuses: p.statuses, Users: map[uuid.UUID]string{},
-		History: hist, Predecessors: pred, Range: r, Today: today, Spec: spec,
-		Ctx: filter.Ctx{Today: today, Category: cat}}
+		History: p.history(r), Range: r, Today: today, Spec: spec, Ctx: filter.Ctx{Today: today, Category: cat}}
 }
 
 func wibDate(s string) time.Time {
@@ -207,7 +186,7 @@ func TestComputeDoneDefinitions(t *testing.T) {
 	narrow := analytics.Compute(p.input(dayRange("2026-12-02", "2026-12-02"), today, emptySpec))
 	assert.Equal(t, 2, narrow.Totals.Done)
 	assert.Equal(t, 1, narrow.Totals.Cancelled, "x")
-	// A range starting at 3 Dec reads k's cancelled row as the predecessor.
+	// A range starting at 4 Dec reads k's cancelled row of 3 Dec as the predecessor.
 	late := analytics.Compute(p.input(dayRange("2026-12-04", "2026-12-04"), today, emptySpec))
 	assert.Equal(t, 2, late.Totals.Done, "b (prev started) and k (prev cancelled)")
 }
@@ -251,14 +230,13 @@ func TestComputeFilterIgnoresArchiveRule(t *testing.T) {
 	task := p.item("done", d("2026-12-02"))
 	p.hist(task, "unstarted", "create", d("2026-12-02"))
 	p.hist(task, "done", "move", d("2026-12-03"))
-	openBug := p.item("started", d("2026-12-04"), func(x *items.DTO) { x.Type = "bug" })
+	p.item("started", d("2026-12-04"), func(x *items.DTO) { x.Type = "bug" })
 
 	spec, err := filter.Parse([]byte(`{"v":1,"filters":{"type":["bug"],"intake_states":["pending"]}}`))
 	require.NoError(t, err)
 	r := analytics.Compute(p.input(dayRange("2026-12-01", "2026-12-10"), wibDate("2026-12-12"), spec))
 	assert.Equal(t, analytics.Totals{Open: 1, Created: 2, Done: 1}, r.Totals, "the archived bug and the open bug; intake_states ignored")
 	assert.Equal(t, []analytics.CategoryCount{{Category: "started", Count: 1}}, r.ByCategory)
-	_ = openBug
 
 	all := analytics.Compute(p.input(dayRange("2026-12-01", "2026-12-10"), wibDate("2026-12-12"), emptySpec))
 	assert.Equal(t, analytics.Totals{Open: 1, Created: 3, Done: 2}, all.Totals)
@@ -274,7 +252,27 @@ type parityVector struct {
 		CurrentCycleID *string           `json:"current_cycle_id"`
 		Category       map[string]string `json:"category"`
 	} `json:"ctx"`
-	Want *bool `json:"want"`
+}
+
+// decode reads the vector's item, spec and context.
+func (c parityVector) decode(t *testing.T) (items.DTO, filter.Spec, filter.Ctx) {
+	t.Helper()
+	var item items.DTO
+	require.NoError(t, json.Unmarshal(c.Item, &item), c.Name)
+	spec, err := filter.Decode(c.Spec)
+	require.NoError(t, err, c.Name)
+	ctx := filter.Ctx{Today: wibDate(c.Ctx.Today), Category: map[uuid.UUID]string{}}
+	if c.Ctx.MeID != "" {
+		ctx.MeID = uuid.MustParse(c.Ctx.MeID)
+	}
+	if c.Ctx.CurrentCycleID != nil {
+		id := uuid.MustParse(*c.Ctx.CurrentCycleID)
+		ctx.CurrentCycleID = &id
+	}
+	for k, v := range c.Ctx.Category {
+		ctx.Category[uuid.MustParse(k)] = v
+	}
+	return item, spec, ctx
 }
 
 // TestComputeFilterParityWithBoard: for every shared filter vector whose
@@ -287,26 +285,12 @@ func TestComputeFilterParityWithBoard(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &cases))
 	checked := 0
 	for _, c := range cases {
-		var item items.DTO
-		require.NoError(t, json.Unmarshal(c.Item, &item), c.Name)
+		item, spec, ctx := c.decode(t)
 		if item.ArchivedAt != nil || (item.IntakeState != nil && *item.IntakeState != "accepted") {
 			continue // not on the board
 		}
-		spec, err := filter.Decode(c.Spec)
-		require.NoError(t, err, c.Name)
-		today := wibDate(c.Ctx.Today)
-		ctx := filter.Ctx{Today: today, Category: map[uuid.UUID]string{}}
-		if c.Ctx.MeID != "" {
-			ctx.MeID = uuid.MustParse(c.Ctx.MeID)
-		}
-		if c.Ctx.CurrentCycleID != nil {
-			id := uuid.MustParse(*c.Ctx.CurrentCycleID)
-			ctx.CurrentCycleID = &id
-		}
 		var statuses []analytics.StatusInfo
-		for k, v := range c.Ctx.Category {
-			id := uuid.MustParse(k)
-			ctx.Category[id] = v
+		for id, v := range ctx.Category {
 			statuses = append(statuses, analytics.StatusInfo{ID: id, Name: v, Category: v})
 		}
 		if ctx.Category[item.StatusID] == "" {
@@ -316,7 +300,7 @@ func TestComputeFilterParityWithBoard(t *testing.T) {
 		board.Filters.IntakeStates = nil
 		want := filter.Match(item, board, ctx)
 		r := analytics.Compute(analytics.Input{Items: []items.DTO{item}, Statuses: statuses, Users: map[uuid.UUID]string{},
-			Range: dayRange(c.Ctx.Today, c.Ctx.Today), Today: today, Spec: spec, Ctx: ctx})
+			Range: dayRange(c.Ctx.Today, c.Ctx.Today), Today: ctx.Today, Spec: spec, Ctx: ctx})
 		total := 0
 		for _, bc := range r.ByCategory {
 			total += bc.Count

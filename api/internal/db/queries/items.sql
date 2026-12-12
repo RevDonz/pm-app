@@ -49,55 +49,30 @@ ORDER BY sort_key, id;
 -- name: ListAnalyticsItems :many
 -- The analytics item set (spec §5.5, G15): not deleted and not in intake
 -- (intake_state NULL or 'accepted'), archived items included (the historical
--- series count them). Exactly the lean Row columns of ListProjectItems, in
--- no particular order (analytics never depends on it; the sort costs).
-SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
-       status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
-       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
-       archived_at, unarchived_at, intake_state, intake_snoozed_until,
-       start_date, estimate_points, parent_id, cycle_id
+-- series count them), in no particular order. Only the columns filter.Match
+-- and analytics.Compute read: on 10 000 items the cost is the transfer and
+-- decoding, so a column added here must be needed by one of them.
+SELECT id, number, type, title, status_id, priority, due_date, start_date, requester_email,
+       created_at, archived_at, estimate_points, cycle_id
 FROM work_items
 WHERE project_id = $1 AND deleted_at IS NULL AND (intake_state IS NULL OR intake_state = 'accepted');
 
--- The children of the analytics item set (items.LoadProjectForAnalytics),
--- read by project with a join instead of item_id = ANY(<every id>): on a
--- 10 000-item project each ANY read cost ~50-80 ms (3a T7 benchmark). Each
--- returns what its item_id = ANY counterpart returns for those items.
+-- The children of the analytics item set that filter.Match and
+-- analytics.Compute read (items.LoadProjectForAnalytics), by project with a
+-- join instead of item_id = ANY(<every id>), which cost 50-80 ms per read on
+-- 10 000 items. Unordered: both only test membership or count.
 
 -- name: ListAnalyticsAssignees :many
 SELECT a.item_id, a.user_id FROM work_item_assignees a JOIN work_items w ON w.id = a.item_id
-WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
-ORDER BY a.item_id, a.user_id;
+WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted');
 
 -- name: ListAnalyticsLabels :many
 SELECT l.item_id, l.label_id FROM work_item_labels l JOIN work_items w ON w.id = l.item_id
-WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
-ORDER BY l.item_id, l.label_id;
+WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted');
 
 -- name: ListAnalyticsModules :many
 SELECT m.item_id, m.module_id FROM work_item_modules m JOIN work_items w ON w.id = m.item_id
-WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
-ORDER BY m.item_id, m.module_id;
-
--- name: ListAnalyticsConfirmations :many
-SELECT DISTINCT ON (c.item_id) c.id, c.item_id, c.round, c.status, c.expires_at, c.note
-FROM confirmations c JOIN work_items w ON w.id = c.item_id
-WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
-ORDER BY c.item_id, c.round DESC;
-
--- name: ListAnalyticsRequesterEmails :many
-SELECT DISTINCT ON (e.item_id) e.item_id, e.id AS outbox_id, e.kind, e.status,
-       COALESCE(e.sent_at, e.created_at)::timestamptz AS updated_at
-FROM email_outbox e JOIN work_items w ON w.id = e.item_id
-WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
-  AND e.kind IN ('awaiting_confirmation', 'developer_reply', 'cancelled')
-ORDER BY e.item_id, e.created_at DESC, e.id DESC;
-
--- name: ListAnalyticsAttachmentCounts :many
-SELECT a.item_id, count(*)::int AS n
-FROM attachments a JOIN work_items w ON w.id = a.item_id
-WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
-GROUP BY a.item_id;
+WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted');
 
 -- name: GetItemDescription :one
 SELECT description FROM work_items WHERE id = $1;

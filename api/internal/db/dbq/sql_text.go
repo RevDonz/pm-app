@@ -5,9 +5,6 @@ package dbq
 // benchmark run it with EXPLAIN. Not generated; `make sqlc` leaves it alone.
 const AnalyticsOverviewSQL = analyticsOverview
 
-// ListAnalyticsHistorySQL and ListAnalyticsPredecessorsSQL are the texts of
-// the project analytics' history reads, for the latency benchmark's EXPLAIN.
-const (
-	ListAnalyticsHistorySQL      = listAnalyticsHistory
-	ListAnalyticsPredecessorsSQL = listAnalyticsPredecessors
-)
+// ListAnalyticsHistorySQL is the text of the project analytics' history
+// read, for the latency benchmark's EXPLAIN and the losslessness test.
+const ListAnalyticsHistorySQL = listAnalyticsHistory

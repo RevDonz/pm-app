@@ -72,27 +72,24 @@ ORDER BY open DESC, vis.name, vis.id;
 
 -- name: ListAnalyticsHistory :many
 -- GET /api/projects/{id}/analytics (spec §5.5, G11): the project's status
--- history rows with at in [from_t, to_t), without 'reassign' rows (never
--- counted and never a predecessor), of the analytics item set (not deleted,
--- not in intake; archived included). Only the rows Compute's LAG rule can
--- use: the rows into done or cancelled (hit) and, for each, the row just
--- before it in the range (pred; itself left out when it is a hit). Between a
--- hit and its pred the item has no other row, so Go's LAG over the returned
--- rows finds the same predecessor as over all of them; a predecessor before
--- from_t comes from ListAnalyticsPredecessors. Unordered: Go sorts.
--- Served by item_status_history_project_at_idx and ..._item_at_idx (0008).
+-- history rows Compute's LAG rule needs for [from_t, to_t), without
+-- 'reassign' rows (never counted and never a predecessor): the rows into
+-- done or cancelled in the range (hit) and, for each, the item's row just
+-- before it (pred), which may lie before from_t; a pred that is itself a hit
+-- is not repeated. Between a hit and its pred the item has no other row, so
+-- Go's LAG over the returned rows finds the same predecessor as over the
+-- whole history. Deleted and intake items are not filtered out here: Compute
+-- ignores rows of items outside its item set, and the join cost more than
+-- their rows. Unordered: Go sorts. Served by
+-- item_status_history_project_at_idx and ..._item_at_idx (0008).
 WITH hit AS (
     SELECT h.id, h.item_id, h.to_category, h.at
     FROM item_status_history h
-    JOIN work_items w ON w.id = h.item_id
     WHERE h.project_id = sqlc.arg(project_id)::uuid
       AND h.at >= sqlc.arg(from_t)::timestamptz
       AND h.at < sqlc.arg(to_t)::timestamptz
       AND h.source <> 'reassign'
       AND h.to_category IN ('done', 'cancelled')
-      AND w.project_id = sqlc.arg(project_id)::uuid
-      AND w.deleted_at IS NULL
-      AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
 )
 SELECT hit.id, hit.item_id, hit.to_category, hit.at FROM hit
 UNION ALL
@@ -102,29 +99,13 @@ CROSS JOIN LATERAL (
     SELECT s.id, s.item_id, s.to_category, s.at
     FROM item_status_history s
     WHERE s.item_id = hit.item_id
-      AND s.at >= sqlc.arg(from_t)::timestamptz
       AND s.at <= hit.at
       AND (s.at < hit.at OR s.id < hit.id)
       AND s.source <> 'reassign'
     ORDER BY s.at DESC, s.id DESC
     LIMIT 1
 ) pred
-WHERE pred.to_category NOT IN ('done', 'cancelled');
-
--- name: ListAnalyticsPredecessors :many
--- One predecessor per item of the analytics item set: its last non-reassign
--- history row before from_t (the LAG of its first row in the range). Served
--- by item_status_history_item_at_idx (0008).
-SELECT DISTINCT ON (h.item_id) h.id, h.item_id, h.to_category, h.at
-FROM item_status_history h
-WHERE h.item_id IN (
-        SELECT w.id FROM work_items w
-        WHERE w.project_id = sqlc.arg(project_id)::uuid
-          AND w.deleted_at IS NULL
-          AND (w.intake_state IS NULL OR w.intake_state = 'accepted'))
-  AND h.at < sqlc.arg(from_t)::timestamptz
-  AND h.source <> 'reassign'
-ORDER BY h.item_id, h.at DESC, h.id DESC;
+WHERE pred.to_category NOT IN ('done', 'cancelled') OR pred.at < sqlc.arg(from_t)::timestamptz;
 
 -- name: AnalyticsUserNames :many
 -- Names of the given users whatever their state (by_assignee keeps former

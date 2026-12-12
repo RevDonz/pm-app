@@ -16,7 +16,7 @@ import (
 // need, without the description doc (HasDescription and DescriptionRev stand
 // in for it). Later tasks append their columns here AND to every lean query
 // (GetItem, ListProjectItems, LockItemLean, ListChildrenForUpdate,
-// ListProjectIntake, ListAnalyticsItems, ListDeclinedIntake, archive's ListArchivedItems,
+// ListProjectIntake, ListDeclinedIntake, archive's ListArchivedItems,
 // LockArchivableInStatus, LockAutoArchiveCandidates and
 // LockReconcileCandidates, search's ListSearchItems, workflow's ListItemsInStatusForUpdate, and cycles'
 // ListCycleLiveItems and LockCarryOverItems), which must select exactly
@@ -67,9 +67,6 @@ func rowFromList(r dbq.ListProjectItemsRow) Row       { return Row(r) }
 func rowFromLockLean(r dbq.LockItemLeanRow) Row       { return Row(r) }
 func rowFromIntake(r dbq.ListProjectIntakeRow) Row    { return Row(r) }
 func rowFromChild(r dbq.ListChildrenForUpdateRow) Row { return Row(r) }
-
-// rowFromAnalytics converts ListAnalyticsItems (3a T7) the same way.
-func rowFromAnalytics(r dbq.ListAnalyticsItemsRow) Row { return Row(r) }
 
 // GetRow reads the lean row of a live item without locking it (archived and
 // intake items included). ErrNotFound when the item does not exist or is

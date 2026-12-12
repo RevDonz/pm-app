@@ -15,11 +15,10 @@ import (
 func TestLeanItemQueriesHaveNoDescription(t *testing.T) {
 	token := regexp.MustCompile(`[A-Za-z0-9_]+`)
 	for name, q := range map[string]string{
-		"listProjectItems":   listProjectItems,
-		"getItem":            getItem,
-		"lockItemLean":       lockItemLean,
-		"listProjectIntake":  listProjectIntake,
-		"listAnalyticsItems": listAnalyticsItems,
+		"listProjectItems":  listProjectItems,
+		"getItem":           getItem,
+		"lockItemLean":      lockItemLean,
+		"listProjectIntake": listProjectIntake,
 	} {
 		t.Run(name, func(t *testing.T) {
 			sel := strings.ReplaceAll(q, "(description_text <> '')", "")

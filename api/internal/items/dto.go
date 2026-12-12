@@ -220,10 +220,14 @@ func LoadProject(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([]DT
 
 // LoadProjectForAnalytics returns the analytics item set of the project
 // (spec §5.5, G15): not deleted and not in intake, archived items included,
-// in no particular order. The DTOs are exactly LoadProject's (lean: no
-// description); the children are read per project (ListAnalytics*) rather
-// than per item id, which on a 10 000-item project is what keeps the
-// analytics p95 budget. The caller checked the project is visible.
+// in no particular order. The DTOs are partial, for filter.Match and
+// analytics.Compute only: never send one to a client. Filled are ID,
+// ProjectID, Number, Key, Type, Title, StatusID, Priority, DueDate, StartDate,
+// CreatedAt, ArchivedAt, EstimatePoints, CycleID, AssigneeIDs, LabelIDs,
+// ModuleIDs (ids in no particular order) and Requester with its Email only
+// (nil without one); the rest is zero, IntakeState included
+// (analytics' lean_test.go pins both halves). The caller checked the project
+// is visible to the user.
 func LoadProjectForAnalytics(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([]DTO, error) {
 	rows, err := q.ListAnalyticsItems(ctx, projectID)
 	if err != nil {
@@ -236,15 +240,58 @@ func LoadProjectForAnalytics(ctx context.Context, q *dbq.Queries, projectID uuid
 	if err != nil {
 		return nil, fmt.Errorf("items: load project key: %w", err)
 	}
-	lean := make([]Row, len(rows))
+	out := make([]DTO, len(rows))
+	byID := make(map[uuid.UUID]*DTO, len(rows))
 	for i, r := range rows {
-		lean[i] = rowFromAnalytics(r)
+		d := DTO{ID: r.ID, ProjectID: projectID, Number: r.Number, Key: fmt.Sprintf("%s-%d", key, r.Number),
+			Type: r.Type, Title: r.Title, StatusID: r.StatusID, Priority: r.Priority,
+			AssigneeIDs: []uuid.UUID{}, LabelIDs: []uuid.UUID{}, CreatedAt: r.CreatedAt.Time,
+			EstimatePoints: r.EstimatePoints, CycleID: r.CycleID}
+		if r.DueDate.Valid {
+			s := r.DueDate.Time.Format(time.DateOnly)
+			d.DueDate = &s
+		}
+		if r.StartDate.Valid {
+			s := r.StartDate.Time.Format(time.DateOnly)
+			d.StartDate = &s
+		}
+		if r.ArchivedAt.Valid {
+			d.ArchivedAt = &r.ArchivedAt.Time
+		}
+		if email := strOr(r.RequesterEmail); email != "" {
+			d.Requester = &Requester{Email: email}
+		}
+		out[i] = d
+		byID[r.ID] = &out[i]
 	}
-	ch, err := loadAnalyticsChildren(ctx, q, projectID, lean)
+	as, err := q.ListAnalyticsAssignees(ctx, projectID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("items: load assignees: %w", err)
 	}
-	return build(key, lean, ch), nil
+	for _, a := range as {
+		if d := byID[a.ItemID]; d != nil {
+			d.AssigneeIDs = append(d.AssigneeIDs, a.UserID)
+		}
+	}
+	ls, err := q.ListAnalyticsLabels(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("items: load labels: %w", err)
+	}
+	for _, l := range ls {
+		if d := byID[l.ItemID]; d != nil {
+			d.LabelIDs = append(d.LabelIDs, l.LabelID)
+		}
+	}
+	ms, err := q.ListAnalyticsModules(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("items: load modules: %w", err)
+	}
+	for _, m := range ms {
+		if d := byID[m.ItemID]; d != nil {
+			d.ModuleIDs = append(d.ModuleIDs, m.ModuleID)
+		}
+	}
+	return out, nil
 }
 
 // LoadProjectAny is LoadProject typed for projects.ItemLoader (the snapshot's
@@ -309,144 +356,68 @@ func LoadRows(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, rows []R
 	return assemble(ctx, q, key, rows)
 }
 
-// children are the batched child reads of a set of rows: what assemble
-// adds to the lean rows.
-type children struct {
-	assignees, labels, modules map[uuid.UUID][]uuid.UUID
-	confs                      map[uuid.UUID]*Confirmation
-	emails                     map[uuid.UUID]*LastEmail
-	attachments                map[uuid.UUID]int
-	parents                    map[uuid.UUID]bool // live parent ids
-}
-
-func newChildren() children {
-	return children{assignees: map[uuid.UUID][]uuid.UUID{}, labels: map[uuid.UUID][]uuid.UUID{}, modules: map[uuid.UUID][]uuid.UUID{},
-		confs: map[uuid.UUID]*Confirmation{}, emails: map[uuid.UUID]*LastEmail{}, attachments: map[uuid.UUID]int{}}
-}
-
 func assemble(ctx context.Context, q *dbq.Queries, key string, rows []Row) ([]DTO, error) {
-	ch, err := loadChildren(ctx, q, rows)
-	if err != nil {
-		return nil, err
-	}
-	return build(key, rows, ch), nil
-}
-
-// loadChildren reads the children of rows by item id (item_id = ANY).
-func loadChildren(ctx context.Context, q *dbq.Queries, rows []Row) (children, error) {
-	ch := newChildren()
 	ids := make([]uuid.UUID, len(rows))
 	for i, r := range rows {
 		ids[i] = r.ID
 	}
+	assignees := map[uuid.UUID][]uuid.UUID{}
 	as, err := q.ListItemAssignees(ctx, ids)
 	if err != nil {
-		return ch, fmt.Errorf("items: load assignees: %w", err)
+		return nil, fmt.Errorf("items: load assignees: %w", err)
 	}
 	for _, a := range as {
-		ch.assignees[a.ItemID] = append(ch.assignees[a.ItemID], a.UserID)
+		assignees[a.ItemID] = append(assignees[a.ItemID], a.UserID)
 	}
+	labels := map[uuid.UUID][]uuid.UUID{}
 	ls, err := q.ListItemLabels(ctx, ids)
 	if err != nil {
-		return ch, fmt.Errorf("items: load labels: %w", err)
+		return nil, fmt.Errorf("items: load labels: %w", err)
 	}
 	for _, l := range ls {
-		ch.labels[l.ItemID] = append(ch.labels[l.ItemID], l.LabelID)
+		labels[l.ItemID] = append(labels[l.ItemID], l.LabelID)
 	}
+	modules := map[uuid.UUID][]uuid.UUID{}
 	ms, err := q.ListItemModules(ctx, ids)
 	if err != nil {
-		return ch, fmt.Errorf("items: load modules: %w", err)
+		return nil, fmt.Errorf("items: load modules: %w", err)
 	}
 	for _, m := range ms {
-		ch.modules[m.ItemID] = append(ch.modules[m.ItemID], m.ModuleID)
+		modules[m.ItemID] = append(modules[m.ItemID], m.ModuleID)
 	}
+	confs := map[uuid.UUID]*Confirmation{}
 	cs, err := q.ListLatestConfirmations(ctx, ids)
 	if err != nil {
-		return ch, fmt.Errorf("items: load confirmations: %w", err)
+		return nil, fmt.Errorf("items: load confirmations: %w", err)
 	}
 	for _, c := range cs {
-		ch.confs[c.ItemID] = &Confirmation{ID: c.ID, Round: c.Round, Status: c.Status, ExpiresAt: c.ExpiresAt.Time, Note: c.Note}
+		confs[c.ItemID] = &Confirmation{ID: c.ID, Round: c.Round, Status: c.Status, ExpiresAt: c.ExpiresAt.Time, Note: c.Note}
 	}
+	emails := map[uuid.UUID]*LastEmail{}
 	es, err := q.ListLastRequesterEmails(ctx, ids)
 	if err != nil {
-		return ch, fmt.Errorf("items: load last emails: %w", err)
+		return nil, fmt.Errorf("items: load last emails: %w", err)
 	}
 	for _, e := range es {
 		if e.ItemID != nil {
-			ch.emails[*e.ItemID] = &LastEmail{OutboxID: e.OutboxID, Kind: e.Kind, Status: e.Status, UpdatedAt: e.UpdatedAt.Time}
+			emails[*e.ItemID] = &LastEmail{OutboxID: e.OutboxID, Kind: e.Kind, Status: e.Status, UpdatedAt: e.UpdatedAt.Time}
 		}
 	}
-	if ch.parents, err = liveParents(ctx, q, rows); err != nil {
-		return ch, err
+
+	parents, err := liveParents(ctx, q, rows)
+	if err != nil {
+		return nil, err
 	}
+
+	attachments := map[uuid.UUID]int{}
 	acs, err := q.ListAttachmentCounts(ctx, ids)
 	if err != nil {
-		return ch, fmt.Errorf("items: load attachment counts: %w", err)
+		return nil, fmt.Errorf("items: load attachment counts: %w", err)
 	}
 	for _, a := range acs {
-		ch.attachments[a.ItemID] = int(a.N)
+		attachments[a.ItemID] = int(a.N)
 	}
-	return ch, nil
-}
 
-// loadAnalyticsChildren reads the same children for the analytics item set
-// of projectID (rows are that set), by project instead of by item id.
-func loadAnalyticsChildren(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, rows []Row) (children, error) {
-	ch := newChildren()
-	as, err := q.ListAnalyticsAssignees(ctx, projectID)
-	if err != nil {
-		return ch, fmt.Errorf("items: load assignees: %w", err)
-	}
-	for _, a := range as {
-		ch.assignees[a.ItemID] = append(ch.assignees[a.ItemID], a.UserID)
-	}
-	ls, err := q.ListAnalyticsLabels(ctx, projectID)
-	if err != nil {
-		return ch, fmt.Errorf("items: load labels: %w", err)
-	}
-	for _, l := range ls {
-		ch.labels[l.ItemID] = append(ch.labels[l.ItemID], l.LabelID)
-	}
-	ms, err := q.ListAnalyticsModules(ctx, projectID)
-	if err != nil {
-		return ch, fmt.Errorf("items: load modules: %w", err)
-	}
-	for _, m := range ms {
-		ch.modules[m.ItemID] = append(ch.modules[m.ItemID], m.ModuleID)
-	}
-	cs, err := q.ListAnalyticsConfirmations(ctx, projectID)
-	if err != nil {
-		return ch, fmt.Errorf("items: load confirmations: %w", err)
-	}
-	for _, c := range cs {
-		ch.confs[c.ItemID] = &Confirmation{ID: c.ID, Round: c.Round, Status: c.Status, ExpiresAt: c.ExpiresAt.Time, Note: c.Note}
-	}
-	es, err := q.ListAnalyticsRequesterEmails(ctx, projectID)
-	if err != nil {
-		return ch, fmt.Errorf("items: load last emails: %w", err)
-	}
-	for _, e := range es {
-		if e.ItemID != nil {
-			ch.emails[*e.ItemID] = &LastEmail{OutboxID: e.OutboxID, Kind: e.Kind, Status: e.Status, UpdatedAt: e.UpdatedAt.Time}
-		}
-	}
-	if ch.parents, err = liveParents(ctx, q, rows); err != nil {
-		return ch, err
-	}
-	acs, err := q.ListAnalyticsAttachmentCounts(ctx, projectID)
-	if err != nil {
-		return ch, fmt.Errorf("items: load attachment counts: %w", err)
-	}
-	for _, a := range acs {
-		ch.attachments[a.ItemID] = int(a.N)
-	}
-	return ch, nil
-}
-
-// build turns lean rows and their children into DTOs, in row order.
-func build(key string, rows []Row, ch children) []DTO {
-	assignees, labels, modules, confs, emails, attachments, parents :=
-		ch.assignees, ch.labels, ch.modules, ch.confs, ch.emails, ch.attachments, ch.parents
 	out := make([]DTO, len(rows))
 	for i, r := range rows {
 		d := DTO{
@@ -488,7 +459,7 @@ func build(key string, rows []Row, ch children) []DTO {
 		}
 		out[i] = d
 	}
-	return out
+	return out, nil
 }
 
 func orEmpty(s []uuid.UUID) []uuid.UUID {

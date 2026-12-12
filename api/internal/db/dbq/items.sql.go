@@ -492,13 +492,12 @@ const listAnalyticsAssignees = `-- name: ListAnalyticsAssignees :many
 
 SELECT a.item_id, a.user_id FROM work_item_assignees a JOIN work_items w ON w.id = a.item_id
 WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
-ORDER BY a.item_id, a.user_id
 `
 
-// The children of the analytics item set (items.LoadProjectForAnalytics),
-// read by project with a join instead of item_id = ANY(<every id>): on a
-// 10 000-item project each ANY read cost ~50-80 ms (3a T7 benchmark). Each
-// returns what its item_id = ANY counterpart returns for those items.
+// The children of the analytics item set that filter.Match and
+// analytics.Compute read (items.LoadProjectForAnalytics), by project with a
+// join instead of item_id = ANY(<every id>), which cost 50-80 ms per read on
+// 10 000 items. Unordered: both only test membership or count.
 func (q *Queries) ListAnalyticsAssignees(ctx context.Context, projectID uuid.UUID) ([]WorkItemAssignee, error) {
 	rows, err := q.db.Query(ctx, listAnalyticsAssignees, projectID)
 	if err != nil {
@@ -519,128 +518,34 @@ func (q *Queries) ListAnalyticsAssignees(ctx context.Context, projectID uuid.UUI
 	return items, nil
 }
 
-const listAnalyticsAttachmentCounts = `-- name: ListAnalyticsAttachmentCounts :many
-SELECT a.item_id, count(*)::int AS n
-FROM attachments a JOIN work_items w ON w.id = a.item_id
-WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
-GROUP BY a.item_id
-`
-
-type ListAnalyticsAttachmentCountsRow struct {
-	ItemID uuid.UUID `json:"item_id"`
-	N      int32     `json:"n"`
-}
-
-func (q *Queries) ListAnalyticsAttachmentCounts(ctx context.Context, projectID uuid.UUID) ([]ListAnalyticsAttachmentCountsRow, error) {
-	rows, err := q.db.Query(ctx, listAnalyticsAttachmentCounts, projectID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListAnalyticsAttachmentCountsRow
-	for rows.Next() {
-		var i ListAnalyticsAttachmentCountsRow
-		if err := rows.Scan(&i.ItemID, &i.N); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listAnalyticsConfirmations = `-- name: ListAnalyticsConfirmations :many
-SELECT DISTINCT ON (c.item_id) c.id, c.item_id, c.round, c.status, c.expires_at, c.note
-FROM confirmations c JOIN work_items w ON w.id = c.item_id
-WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
-ORDER BY c.item_id, c.round DESC
-`
-
-type ListAnalyticsConfirmationsRow struct {
-	ID        uuid.UUID          `json:"id"`
-	ItemID    uuid.UUID          `json:"item_id"`
-	Round     int32              `json:"round"`
-	Status    string             `json:"status"`
-	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
-	Note      *string            `json:"note"`
-}
-
-func (q *Queries) ListAnalyticsConfirmations(ctx context.Context, projectID uuid.UUID) ([]ListAnalyticsConfirmationsRow, error) {
-	rows, err := q.db.Query(ctx, listAnalyticsConfirmations, projectID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListAnalyticsConfirmationsRow
-	for rows.Next() {
-		var i ListAnalyticsConfirmationsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.ItemID,
-			&i.Round,
-			&i.Status,
-			&i.ExpiresAt,
-			&i.Note,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listAnalyticsItems = `-- name: ListAnalyticsItems :many
-SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
-       status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,
-       bug_severity, bug_app_version, bug_environment, bug_steps, version, created_at, updated_at,
-       archived_at, unarchived_at, intake_state, intake_snoozed_until,
-       start_date, estimate_points, parent_id, cycle_id
+SELECT id, number, type, title, status_id, priority, due_date, start_date, requester_email,
+       created_at, archived_at, estimate_points, cycle_id
 FROM work_items
 WHERE project_id = $1 AND deleted_at IS NULL AND (intake_state IS NULL OR intake_state = 'accepted')
 `
 
 type ListAnalyticsItemsRow struct {
-	ID                 uuid.UUID          `json:"id"`
-	ProjectID          uuid.UUID          `json:"project_id"`
-	Number             int32              `json:"number"`
-	Type               string             `json:"type"`
-	Title              string             `json:"title"`
-	HasDescription     bool               `json:"has_description"`
-	DescriptionRev     int32              `json:"description_rev"`
-	StatusID           uuid.UUID          `json:"status_id"`
-	Priority           string             `json:"priority"`
-	SortKey            string             `json:"sort_key"`
-	DueDate            pgtype.Date        `json:"due_date"`
-	CreatedBy          uuid.UUID          `json:"created_by"`
-	RequesterName      *string            `json:"requester_name"`
-	RequesterEmail     *string            `json:"requester_email"`
-	CompletionNote     *string            `json:"completion_note"`
-	BugSeverity        *string            `json:"bug_severity"`
-	BugAppVersion      *string            `json:"bug_app_version"`
-	BugEnvironment     *string            `json:"bug_environment"`
-	BugSteps           *string            `json:"bug_steps"`
-	Version            int64              `json:"version"`
-	CreatedAt          pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
-	ArchivedAt         pgtype.Timestamptz `json:"archived_at"`
-	UnarchivedAt       pgtype.Timestamptz `json:"unarchived_at"`
-	IntakeState        *string            `json:"intake_state"`
-	IntakeSnoozedUntil pgtype.Date        `json:"intake_snoozed_until"`
-	StartDate          pgtype.Date        `json:"start_date"`
-	EstimatePoints     *int16             `json:"estimate_points"`
-	ParentID           *uuid.UUID         `json:"parent_id"`
-	CycleID            *uuid.UUID         `json:"cycle_id"`
+	ID             uuid.UUID          `json:"id"`
+	Number         int32              `json:"number"`
+	Type           string             `json:"type"`
+	Title          string             `json:"title"`
+	StatusID       uuid.UUID          `json:"status_id"`
+	Priority       string             `json:"priority"`
+	DueDate        pgtype.Date        `json:"due_date"`
+	StartDate      pgtype.Date        `json:"start_date"`
+	RequesterEmail *string            `json:"requester_email"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	ArchivedAt     pgtype.Timestamptz `json:"archived_at"`
+	EstimatePoints *int16             `json:"estimate_points"`
+	CycleID        *uuid.UUID         `json:"cycle_id"`
 }
 
 // The analytics item set (spec §5.5, G15): not deleted and not in intake
 // (intake_state NULL or 'accepted'), archived items included (the historical
-// series count them). Exactly the lean Row columns of ListProjectItems, in
-// no particular order (analytics never depends on it; the sort costs).
+// series count them), in no particular order. Only the columns filter.Match
+// and analytics.Compute read: on 10 000 items the cost is the transfer and
+// decoding, so a column added here must be needed by one of them.
 func (q *Queries) ListAnalyticsItems(ctx context.Context, projectID uuid.UUID) ([]ListAnalyticsItemsRow, error) {
 	rows, err := q.db.Query(ctx, listAnalyticsItems, projectID)
 	if err != nil {
@@ -652,34 +557,17 @@ func (q *Queries) ListAnalyticsItems(ctx context.Context, projectID uuid.UUID) (
 		var i ListAnalyticsItemsRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.ProjectID,
 			&i.Number,
 			&i.Type,
 			&i.Title,
-			&i.HasDescription,
-			&i.DescriptionRev,
 			&i.StatusID,
 			&i.Priority,
-			&i.SortKey,
 			&i.DueDate,
-			&i.CreatedBy,
-			&i.RequesterName,
-			&i.RequesterEmail,
-			&i.CompletionNote,
-			&i.BugSeverity,
-			&i.BugAppVersion,
-			&i.BugEnvironment,
-			&i.BugSteps,
-			&i.Version,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.ArchivedAt,
-			&i.UnarchivedAt,
-			&i.IntakeState,
-			&i.IntakeSnoozedUntil,
 			&i.StartDate,
+			&i.RequesterEmail,
+			&i.CreatedAt,
+			&i.ArchivedAt,
 			&i.EstimatePoints,
-			&i.ParentID,
 			&i.CycleID,
 		); err != nil {
 			return nil, err
@@ -695,7 +583,6 @@ func (q *Queries) ListAnalyticsItems(ctx context.Context, projectID uuid.UUID) (
 const listAnalyticsLabels = `-- name: ListAnalyticsLabels :many
 SELECT l.item_id, l.label_id FROM work_item_labels l JOIN work_items w ON w.id = l.item_id
 WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
-ORDER BY l.item_id, l.label_id
 `
 
 func (q *Queries) ListAnalyticsLabels(ctx context.Context, projectID uuid.UUID) ([]WorkItemLabel, error) {
@@ -721,7 +608,6 @@ func (q *Queries) ListAnalyticsLabels(ctx context.Context, projectID uuid.UUID) 
 const listAnalyticsModules = `-- name: ListAnalyticsModules :many
 SELECT m.item_id, m.module_id FROM work_item_modules m JOIN work_items w ON w.id = m.item_id
 WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
-ORDER BY m.item_id, m.module_id
 `
 
 func (q *Queries) ListAnalyticsModules(ctx context.Context, projectID uuid.UUID) ([]WorkItemModule, error) {
@@ -734,49 +620,6 @@ func (q *Queries) ListAnalyticsModules(ctx context.Context, projectID uuid.UUID)
 	for rows.Next() {
 		var i WorkItemModule
 		if err := rows.Scan(&i.ItemID, &i.ModuleID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listAnalyticsRequesterEmails = `-- name: ListAnalyticsRequesterEmails :many
-SELECT DISTINCT ON (e.item_id) e.item_id, e.id AS outbox_id, e.kind, e.status,
-       COALESCE(e.sent_at, e.created_at)::timestamptz AS updated_at
-FROM email_outbox e JOIN work_items w ON w.id = e.item_id
-WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
-  AND e.kind IN ('awaiting_confirmation', 'developer_reply', 'cancelled')
-ORDER BY e.item_id, e.created_at DESC, e.id DESC
-`
-
-type ListAnalyticsRequesterEmailsRow struct {
-	ItemID    *uuid.UUID         `json:"item_id"`
-	OutboxID  uuid.UUID          `json:"outbox_id"`
-	Kind      string             `json:"kind"`
-	Status    string             `json:"status"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
-}
-
-func (q *Queries) ListAnalyticsRequesterEmails(ctx context.Context, projectID uuid.UUID) ([]ListAnalyticsRequesterEmailsRow, error) {
-	rows, err := q.db.Query(ctx, listAnalyticsRequesterEmails, projectID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListAnalyticsRequesterEmailsRow
-	for rows.Next() {
-		var i ListAnalyticsRequesterEmailsRow
-		if err := rows.Scan(
-			&i.ItemID,
-			&i.OutboxID,
-			&i.Kind,
-			&i.Status,
-			&i.UpdatedAt,
-		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

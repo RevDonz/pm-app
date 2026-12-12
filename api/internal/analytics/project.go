@@ -92,11 +92,6 @@ func LoadReport(ctx context.Context, q *dbq.Queries, user auth.User, projectID u
 	if err != nil {
 		return Report{}, fmt.Errorf("analytics: history: %w", err)
 	}
-	pred, err := q.ListAnalyticsPredecessors(ctx, dbq.ListAnalyticsPredecessorsParams{ProjectID: projectID,
-		FromT: pgtype.Timestamptz{Time: r.From, Valid: true}})
-	if err != nil {
-		return Report{}, fmt.Errorf("analytics: predecessors: %w", err)
-	}
 
 	in := Input{Items: its, Range: r, Today: today, Spec: spec, Users: map[uuid.UUID]string{},
 		Ctx: filter.Ctx{MeID: user.ID, Today: today, Category: make(map[uuid.UUID]string, len(sts))}}
@@ -118,10 +113,6 @@ func LoadReport(ctx context.Context, q *dbq.Queries, user auth.User, projectID u
 	in.History = make([]HistoryRow, len(hist))
 	for i, h := range hist {
 		in.History[i] = HistoryRow{ID: h.ID, ItemID: h.ItemID, Category: h.ToCategory, At: h.At.Time}
-	}
-	in.Predecessors = make([]HistoryRow, len(pred))
-	for i, h := range pred {
-		in.Predecessors[i] = HistoryRow{ID: h.ID, ItemID: h.ItemID, Category: h.ToCategory, At: h.At.Time}
 	}
 	seen := map[uuid.UUID]bool{}
 	var ids []uuid.UUID
