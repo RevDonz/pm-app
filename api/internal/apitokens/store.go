@@ -16,12 +16,13 @@ import (
 	"pmapp/internal/token"
 )
 
-// Store reads and writes api_tokens.
+// Store reads and writes api_tokens. It is the auth.TokenLookup of the api.
 type Store struct {
-	pool *pgxpool.Pool
+	pool  *pgxpool.Pool
+	usage *usageState
 }
 
-func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool, usage: newUsageState()} }
 
 // Fingerprint is the pw_fingerprint of a token made while the owner's
 // password_hash was passwordHash: SHA-256 of the hash string's bytes, equal to

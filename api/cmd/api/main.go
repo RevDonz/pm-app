@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
+	"pmapp/internal/apitokens"
 	"pmapp/internal/archive"
 	"pmapp/internal/auth"
 	"pmapp/internal/config"
@@ -247,6 +248,15 @@ func serve() error {
 		return nil
 	})
 
+	// Personal API tokens: one store resolves Bearer requests and queues their
+	// last use; one writer drains the queue until stopWork (after the HTTP
+	// server and the hub shut down).
+	tokens := apitokens.NewStore(pool)
+	workers.Go(func() error {
+		tokens.RunUsage(workCtx)
+		return nil
+	})
+
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: server.New(server.Deps{
@@ -263,6 +273,7 @@ func serve() error {
 			SessionDisconnector: hub,
 			Hub:                 hub,
 			Store:               store,
+			Tokens:              tokens,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

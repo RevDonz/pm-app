@@ -83,6 +83,7 @@ func NonNilKinds(s []string) []string { return nonNil(s) }
 type Sessions struct {
 	pool         *pgxpool.Pool
 	cookieSecure bool
+	tokenPolicy  *TokenPolicy // nil: every token principal is refused (WithTokenPolicy)
 }
 
 func NewSessions(pool *pgxpool.Pool) *Sessions { return &Sessions{pool: pool} }

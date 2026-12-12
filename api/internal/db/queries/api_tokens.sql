@@ -14,3 +14,13 @@ WHERE t.token_hash = $1
   AND t.revoked_at IS NULL
   AND t.pw_fingerprint = sha256(convert_to(u.password_hash, 'UTF8'))
 GROUP BY u.id, t.id;
+
+-- name: TouchTokenUsage :exec
+-- Async last-use bookkeeping (spec §5.8.2). Throttled here too, so a token is
+-- written at most once a minute even across processes; the row lives on
+-- fillfactor-80 pages and neither column is indexed, so this stays a HOT
+-- update.
+UPDATE api_tokens
+SET last_used_at = now(), last_used_ip = sqlc.narg(ip)::inet
+WHERE id = sqlc.arg(id)
+  AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute');

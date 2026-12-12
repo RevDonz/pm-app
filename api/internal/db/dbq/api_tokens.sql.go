@@ -7,6 +7,7 @@ package dbq
 
 import (
 	"context"
+	"net/netip"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -65,4 +66,25 @@ func (q *Queries) GetTokenPrincipal(ctx context.Context, tokenHash []byte) (GetT
 		&i.ProjectIds,
 	)
 	return i, err
+}
+
+const touchTokenUsage = `-- name: TouchTokenUsage :exec
+UPDATE api_tokens
+SET last_used_at = now(), last_used_ip = $1::inet
+WHERE id = $2
+  AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')
+`
+
+type TouchTokenUsageParams struct {
+	Ip *netip.Addr `json:"ip"`
+	ID uuid.UUID   `json:"id"`
+}
+
+// Async last-use bookkeeping (spec §5.8.2). Throttled here too, so a token is
+// written at most once a minute even across processes; the row lives on
+// fillfactor-80 pages and neither column is indexed, so this stays a HOT
+// update.
+func (q *Queries) TouchTokenUsage(ctx context.Context, arg TouchTokenUsageParams) error {
+	_, err := q.db.Exec(ctx, touchTokenUsage, arg.Ip, arg.ID)
+	return err
 }

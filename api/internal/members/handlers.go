@@ -50,10 +50,14 @@ func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, renderer *mail.Ren
 
 // Mount registers the routes on r (the /api router).
 func (h *Handlers) Mount(r chi.Router) {
-	r.Get("/invites/{token}", h.getInvite)
-	r.Post("/invites/{token}/accept", h.acceptInvite)
-	r.Post("/auth/password-reset", h.requestReset)
-	r.Post("/auth/password-reset/{token}", h.consumeReset)
+	// Public (no session): closed to API tokens.
+	r.Group(func(r chi.Router) {
+		r.Use(auth.NoToken)
+		r.Get("/invites/{token}", h.getInvite)
+		r.Post("/invites/{token}/accept", h.acceptInvite)
+		r.Post("/auth/password-reset", h.requestReset)
+		r.Post("/auth/password-reset/{token}", h.consumeReset)
+	})
 
 	r.Group(func(r chi.Router) {
 		r.Use(auth.RequireUser(h.sessions))

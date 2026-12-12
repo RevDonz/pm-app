@@ -230,8 +230,13 @@ func RequireWriteAllowArchived(ctx context.Context, tx pgx.Tx, user auth.User, p
 // (archive, restore, settings, membership) like RequireWrite — first
 // statement, project lock, 404 when missing or hidden (admins get no bypass
 // for private projects) — then 403 forbidden for a non-admin. An archived
-// project is allowed.
+// project is allowed. A token principal is refused first with 403
+// token_not_allowed (spec §5.8.2, check order step 1: uniform, before any
+// read), as a second layer behind the token route table.
 func RequireAdminProject(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) *httpx.Error {
+	if user.Token != nil {
+		return auth.TokenNotAllowed("")
+	}
 	if _, e := lockVisible(ctx, tx, user, projectID); e != nil {
 		return e
 	}

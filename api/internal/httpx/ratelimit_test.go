@@ -67,3 +67,23 @@ func TestWindowLimiterRetryAfter(t *testing.T) {
 	ok, _ = rl.Reserve("u")
 	assert.True(t, ok)
 }
+
+func TestRateLimiterExceededDoesNotRecord(t *testing.T) {
+	now := time.Unix(1000, 0)
+	rl := NewRateLimiter(2)
+	rl.now = func() time.Time { return now }
+	for range 5 {
+		limited, _ := rl.Exceeded("k")
+		assert.False(t, limited, "peeking never counts")
+	}
+	assert.Zero(t, rl.size(), "a peek at an unknown key stores nothing")
+	assert.True(t, rl.Allow("k"))
+	now = now.Add(10 * time.Second)
+	assert.True(t, rl.Allow("k"))
+	limited, wait := rl.Exceeded("k")
+	assert.True(t, limited)
+	assert.Equal(t, 50*time.Second, wait, "until the oldest hit leaves the window")
+	now = now.Add(51 * time.Second)
+	limited, _ = rl.Exceeded("k")
+	assert.False(t, limited)
+}

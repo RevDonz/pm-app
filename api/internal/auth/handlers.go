@@ -58,8 +58,10 @@ func NewHandlers(pool *pgxpool.Pool, sessions *Sessions, trusted []netip.Prefix)
 
 // Mount registers POST /auth/login, POST /auth/logout and GET /me on r (the /api router).
 func (h *Handlers) Mount(r chi.Router) {
-	r.Post("/auth/login", h.login)
-	r.Post("/auth/logout", h.logout)
+	// Public (no session): closed to API tokens, so they never run without
+	// the Origin check.
+	r.With(NoToken).Post("/auth/login", h.login)
+	r.With(NoToken).Post("/auth/logout", h.logout)
 	r.With(RequireUser(h.sessions)).Get("/me", h.me)
 }
 

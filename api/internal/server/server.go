@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/apitokens"
 	"pmapp/internal/archive"
 	"pmapp/internal/attachments"
 	"pmapp/internal/auth"
@@ -62,6 +63,10 @@ type Deps struct {
 	// ViewsPublisher receives the personal saved-view frames
 	// (views_changed); nil uses Hub (none without a hub). Tests set a fake.
 	ViewsPublisher views.UserPublisher
+	// Tokens resolves personal API tokens (Bearer). nil: apitokens.NewStore(Pool),
+	// whose last-use writes then stay queued (main passes the store whose
+	// RunUsage runs in its workers).
+	Tokens auth.TokenLookup
 }
 
 func New(deps Deps) http.Handler {
@@ -72,7 +77,14 @@ func New(deps Deps) http.Handler {
 	r.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteError(w, &httpx.Error{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "Metode tidak diizinkan"})
 	})
-	sessions := auth.NewSessions(deps.Pool).SetCookieSecure(deps.CookieSecure)
+	// The one Sessions instance every handler gets: the token route table is
+	// set on it before any Mount (3c F-8), so RequireUser everywhere enforces it.
+	sessions := auth.NewSessions(deps.Pool).SetCookieSecure(deps.CookieSecure).
+		WithTokenPolicy(auth.NewTokenPolicy(TokenRoutes))
+	tokens := deps.Tokens
+	if tokens == nil {
+		tokens = apitokens.NewStore(deps.Pool)
+	}
 	authH := auth.NewHandlers(deps.Pool, sessions, deps.TrustedProxies).WithSessionDisconnector(deps.SessionDisconnector)
 	renderer := deps.Mail
 	if renderer == nil {
@@ -139,11 +151,14 @@ func New(deps Deps) http.Handler {
 		r.Method(http.MethodGet, "/ws", realtime.Handler(deps.Hub, sessions, deps.Pool, deps.BaseURL))
 	}
 	r.Route("/api", func(r chi.Router) {
-		// Every mutating /api request must come from BASE_URL. Later routes mount here and inherit it.
+		// The principal (spec §5.8.2): a Bearer token, checked and bound to
+		// TokenRoutes, or else exactly the old rule — every mutating /api
+		// request must come from BASE_URL, and the session cookie is read by
+		// RequireUser. Later routes mount here and inherit it.
 		// requester.Headers first: the public page's no-referrer/no-store
 		// headers must be on its 403s too.
-		r.Use(requester.Headers, httpx.RequireOrigin(deps.BaseURL))
-		r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		r.Use(requester.Headers, auth.Principal(tokens, deps.BaseURL, deps.TrustedProxies))
+		r.With(auth.NoToken).Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 			httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		})
 		authH.Mount(r)

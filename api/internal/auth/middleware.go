@@ -30,10 +30,24 @@ func internalError() *httpx.Error {
 	return &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan pada server"}
 }
 
-// RequireUser resolves the pm_session cookie and rejects with 401 when it is not valid.
+// RequireUser authenticates a route group. A token principal (placed by
+// Principal) is bound to the token route table: chi's matched route pattern
+// plus method must be in s's TokenPolicy (else 403 token_not_allowed) with a
+// scope the token has (else 403 token_read_only). Chi runs group middleware
+// after the route matched, so the pattern is complete here. Any other request
+// resolves the pm_session cookie and is rejected with 401 when it is not
+// valid; a user already in the context without a token grant is ignored.
 func RequireUser(s *Sessions) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if u, ok := UserFrom(r.Context()); ok && u.Token != nil {
+				if e := s.tokenPolicy.authorize(u.Token, r); e != nil {
+					httpx.WriteError(w, e)
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
 			c, err := r.Cookie(CookieName)
 			if err != nil {
 				httpx.WriteError(w, unauthenticated())
@@ -57,12 +71,17 @@ func RequireUser(s *Sessions) func(http.Handler) http.Handler {
 	}
 }
 
-// RequireAdmin must run after RequireUser.
+// RequireAdmin must run after RequireUser. A token principal is refused with
+// 403 token_not_allowed, even when its owner is an admin.
 func RequireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, ok := UserFrom(r.Context())
 		if !ok {
 			httpx.WriteError(w, unauthenticated())
+			return
+		}
+		if u.Token != nil { // second layer: admin routes are never in the token table
+			httpx.WriteError(w, TokenNotAllowed(""))
 			return
 		}
 		if u.Role != "admin" {

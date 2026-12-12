@@ -37,6 +37,13 @@ func Handler(hub *Hub, sessions *auth.Sessions, pool *pgxpool.Pool, baseURL stri
 			httpx.WriteError(w, &httpx.Error{Status: http.StatusForbidden, Code: "bad_origin", Message: "Permintaan ditolak"})
 			return
 		}
+		// /ws takes only the session cookie (spec §5.8.2). An Authorization
+		// Bearer header is refused before the cookie is read, so a token is
+		// never mixed with a session here either.
+		if scheme, _, _ := strings.Cut(r.Header.Get("Authorization"), " "); strings.EqualFold(scheme, "Bearer") {
+			httpx.WriteError(w, &httpx.Error{Status: http.StatusUnauthorized, Code: "unauthenticated", Message: "Silakan masuk terlebih dahulu"})
+			return
+		}
 		var raw string
 		if ck, err := r.Cookie(auth.CookieName); err == nil {
 			raw = ck.Value

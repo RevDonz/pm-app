@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -20,8 +21,10 @@ import (
 
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
+	"pmapp/internal/httpx"
 	"pmapp/internal/server"
 	"pmapp/internal/testutil"
+	"pmapp/internal/token"
 )
 
 const baseURL = "http://localhost:8780"
@@ -568,4 +571,223 @@ func TestCreateUserPasswordLengthCountsCharacters(t *testing.T) {
 	}
 	assert.ErrorIs(t, create("a@x.test", "ééééééé"), auth.ErrPasswordTooShort)
 	assert.NoError(t, create("b@x.test", "éééééééé"))
+}
+
+// fakeTokens is an auth.TokenLookup that never touches a database.
+type fakeTokens struct {
+	mu      sync.Mutex
+	users   map[string]auth.User
+	lookups int
+	used    []uuid.UUID
+}
+
+func (f *fakeTokens) LookupToken(_ context.Context, raw string) (auth.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lookups++
+	u, ok := f.users[raw]
+	if !ok {
+		return auth.User{}, auth.ErrTokenInvalid
+	}
+	return u, nil
+}
+
+func (f *fakeTokens) RecordUse(id uuid.UUID, _ string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.used = append(f.used, id)
+}
+
+func tokenUser(scope string) auth.User {
+	return auth.User{ID: uuid.Must(uuid.NewV7()), Name: "Skrip", Role: "member",
+		Token: &auth.TokenGrant{ID: uuid.Must(uuid.NewV7()), Scope: scope, AllProjects: true}}
+}
+
+func errCode(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	var b struct {
+		Error struct{ Code, Message string } `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &b), rec.Body.String())
+	return b.Error.Code
+}
+
+func serve(h http.Handler, method, path string, hdr ...string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, nil)
+	for i := 0; i+1 < len(hdr); i += 2 {
+		req.Header.Set(hdr[i], hdr[i+1])
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestTokenPolicyLookup(t *testing.T) {
+	p := auth.NewTokenPolicy([]auth.TokenRoute{
+		{Method: "GET", Pattern: "/api/items/{id}", Scope: auth.ScopeRead},
+		{Method: "PATCH", Pattern: "/api/items/{id}", Scope: auth.ScopeWrite},
+	})
+	s, ok := p.Lookup("GET", "/api/items/{id}")
+	assert.True(t, ok)
+	assert.Equal(t, auth.ScopeRead, s)
+	s, ok = p.Lookup("PATCH", "/api/items/{id}")
+	assert.True(t, ok)
+	assert.Equal(t, auth.ScopeWrite, s)
+	_, ok = p.Lookup("DELETE", "/api/items/{id}")
+	assert.False(t, ok)
+	_, ok = p.Lookup("GET", "/api/items/{id}/")
+	assert.False(t, ok, "exact pattern only")
+	var nilPolicy *auth.TokenPolicy
+	_, ok = nilPolicy.Lookup("GET", "/api/items/{id}")
+	assert.False(t, ok, "a nil policy allows nothing")
+	assert.Panics(t, func() { auth.NewTokenPolicy([]auth.TokenRoute{{Method: "GET", Pattern: "/x", Scope: "admin"}}) })
+	assert.Panics(t, func() {
+		auth.NewTokenPolicy([]auth.TokenRoute{{Method: "GET", Pattern: "/x", Scope: "read"}, {Method: "GET", Pattern: "/x", Scope: "write"}})
+	})
+}
+
+// tokenRouter mounts RequireUser(s) on a chi router whose requests carry
+// principal u (as auth.Principal would place it).
+func tokenRouter(s *auth.Sessions, u auth.User) http.Handler {
+	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUser(r.Context(), u)))
+		})
+	})
+	r.Group(func(r chi.Router) {
+		r.Use(auth.RequireUser(s))
+		ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+		r.Get("/api/items/{id}", ok)
+		r.Patch("/api/items/{id}", ok)
+		r.Get("/api/users", ok)
+		r.With(auth.RequireAdmin).Post("/api/admin", ok)
+	})
+	return r
+}
+
+func TestRequireUserTokenBranch(t *testing.T) {
+	policy := auth.NewTokenPolicy([]auth.TokenRoute{
+		{Method: "GET", Pattern: "/api/items/{id}", Scope: auth.ScopeRead},
+		{Method: "PATCH", Pattern: "/api/items/{id}", Scope: auth.ScopeWrite},
+		{Method: "POST", Pattern: "/api/admin", Scope: auth.ScopeWrite},
+	})
+	s := auth.NewSessions(nil).WithTokenPolicy(policy) // the token branch never reads the pool
+	w := tokenRouter(s, tokenUser(auth.ScopeWrite))
+	r := tokenRouter(s, tokenUser(auth.ScopeRead))
+
+	assert.Equal(t, http.StatusNoContent, serve(w, "GET", "/api/items/1").Code)
+	assert.Equal(t, http.StatusNoContent, serve(w, "PATCH", "/api/items/1").Code)
+	assert.Equal(t, http.StatusNoContent, serve(r, "GET", "/api/items/1").Code)
+
+	rec := serve(r, "PATCH", "/api/items/1")
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "token_read_only", errCode(t, rec))
+
+	rec = serve(w, "GET", "/api/users")
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "token_not_allowed", errCode(t, rec))
+
+	// Even a table entry cannot open an admin route: RequireAdmin refuses tokens.
+	rec = serve(w, "POST", "/api/admin")
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "token_not_allowed", errCode(t, rec))
+
+	// No policy (sessions built without WithTokenPolicy): every token is refused.
+	bare := tokenRouter(auth.NewSessions(nil), tokenUser(auth.ScopeWrite))
+	rec = serve(bare, "GET", "/api/items/1")
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "token_not_allowed", errCode(t, rec))
+
+	// A user in context without a token is not trusted: the cookie path runs (no cookie → 401).
+	sess := tokenRouter(s, auth.User{ID: uuid.Must(uuid.NewV7()), Role: "admin"})
+	assert.Equal(t, http.StatusUnauthorized, serve(sess, "GET", "/api/items/1").Code)
+}
+
+func TestNoTokenRejectsTokenPrincipal(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	h := auth.NoToken(ok)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil).WithContext(auth.WithUser(context.Background(), tokenUser(auth.ScopeWrite))))
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "token_not_allowed", errCode(t, rec))
+	assert.Equal(t, http.StatusNoContent, serve(h, "GET", "/").Code)
+}
+
+func TestTokenErrorConstructors(t *testing.T) {
+	assert.Equal(t, &httpx.Error{Status: 403, Code: "token_not_allowed", Message: "Endpoint ini tidak tersedia lewat token API."}, auth.TokenNotAllowed(""))
+	assert.Equal(t, "Lain.", auth.TokenNotAllowed("Lain.").Message)
+	assert.Equal(t, &httpx.Error{Status: 403, Code: "token_read_only", Message: "Token ini hanya boleh membaca."}, auth.ErrTokenReadOnly())
+	assert.Equal(t, &httpx.Error{Status: 403, Code: "token_project_forbidden", Message: "Token ini tidak berlaku untuk proyek ini."}, auth.ErrTokenProjectForbidden())
+}
+
+func principalProbe(tokens auth.TokenLookup) (http.Handler, *auth.User) {
+	var got auth.User
+	h := auth.Principal(tokens, baseURL, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, _ = auth.UserFrom(r.Context())
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	return h, &got
+}
+
+func TestPrincipalBearerScheme(t *testing.T) {
+	good, _ := token.NewAPI()
+	u := tokenUser(auth.ScopeWrite)
+	f := &fakeTokens{users: map[string]auth.User{good: u}}
+	h, got := principalProbe(f)
+
+	for _, scheme := range []string{"Bearer", "bearer", "BeArEr"} {
+		*got = auth.User{}
+		rec := serve(h, "POST", "/", "Authorization", scheme+" "+good) // no Origin: a valid token skips it
+		require.Equal(t, http.StatusNoContent, rec.Code, scheme)
+		assert.Equal(t, u.Token.ID, got.Token.ID)
+	}
+	assert.Equal(t, 3, f.lookups)
+	assert.Len(t, f.used, 3, "RecordUse per request; the store throttles writes")
+
+	// Other schemes are ignored: handled as if there was no header (Origin rules apply).
+	for _, authz := range []string{"Basic dXNlcjpwYXNz", "Negotiate abc", "Bearerpm_x", ""} {
+		*got = auth.User{}
+		assert.Equal(t, http.StatusNoContent, serve(h, "GET", "/", "Authorization", authz).Code, authz)
+		assert.Nil(t, got.Token)
+		rec := serve(h, "POST", "/", "Authorization", authz)
+		assert.Equal(t, http.StatusForbidden, rec.Code, authz)
+		assert.Equal(t, "bad_origin", errCode(t, rec))
+		assert.Equal(t, http.StatusNoContent, serve(h, "POST", "/", "Authorization", authz, "Origin", baseURL).Code, authz)
+	}
+	assert.Equal(t, 3, f.lookups, "no lookup for other schemes")
+	// RFC 7235: one or more spaces after the scheme.
+	assert.Equal(t, http.StatusNoContent, serve(h, "GET", "/", "Authorization", "Bearer   "+good).Code)
+	assert.Equal(t, 4, f.lookups)
+
+	// A malformed Bearer value is refused without a lookup.
+	for _, authz := range []string{"Bearer", "Bearer ", "Bearer pm_x", "Bearer " + good + "x", "Bearer " + good[:51], "Bearer pm_" + good} {
+		rec := serve(h, "GET", "/", "Authorization", authz)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, authz)
+		assert.Equal(t, "invalid_token", errCode(t, rec), authz)
+	}
+	assert.Equal(t, 4, f.lookups)
+}
+
+func TestPrincipalReadScopeOnlyReads(t *testing.T) {
+	raw, _ := token.NewAPI()
+	f := &fakeTokens{users: map[string]auth.User{raw: tokenUser(auth.ScopeRead)}}
+	h, _ := principalProbe(f)
+	assert.Equal(t, http.StatusNoContent, serve(h, "GET", "/", "Authorization", "Bearer "+raw).Code)
+	assert.Equal(t, http.StatusNoContent, serve(h, "HEAD", "/", "Authorization", "Bearer "+raw).Code)
+	for _, m := range []string{"POST", "PATCH", "PUT", "DELETE", "OPTIONS"} {
+		rec := serve(h, m, "/", "Authorization", "Bearer "+raw, "Origin", baseURL)
+		assert.Equal(t, http.StatusForbidden, rec.Code, m)
+		assert.Equal(t, "token_read_only", errCode(t, rec), m)
+	}
+}
+
+func TestRequireAdminRejectsToken(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	u := tokenUser(auth.ScopeWrite)
+	u.Role = "admin"
+	rec := httptest.NewRecorder()
+	auth.RequireAdmin(ok).ServeHTTP(rec, httptest.NewRequest("POST", "/", nil).WithContext(auth.WithUser(context.Background(), u)))
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "token_not_allowed", errCode(t, rec))
 }
