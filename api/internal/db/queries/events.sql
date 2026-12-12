@@ -4,11 +4,11 @@
 UPDATE projects SET event_seq = event_seq + 1 WHERE id = $1 RETURNING event_seq;
 
 -- name: InsertProjectEvent :exec
-INSERT INTO project_events (project_id, seq, type, entity_id, version, client_mutation_id, actor_user_id, payload)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
+INSERT INTO project_events (project_id, seq, type, entity_id, version, client_mutation_id, actor_user_id, payload, actor_kind, actor_via)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10);
 
 -- name: LoadProjectEventsSince :many
-SELECT project_id, seq, type, entity_id, version, client_mutation_id, actor_user_id, payload, created_at
+SELECT project_id, seq, type, entity_id, version, client_mutation_id, actor_user_id, payload, created_at, actor_kind, actor_via
 FROM project_events
 WHERE project_id = sqlc.arg(project_id) AND seq > sqlc.arg(since)
 ORDER BY seq

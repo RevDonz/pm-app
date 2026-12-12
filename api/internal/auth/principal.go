@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"pmapp/internal/events"
 	"pmapp/internal/httpx"
 	"pmapp/internal/token"
 )
@@ -130,6 +131,7 @@ func ipLimitKey(ip string) string {
 // token_read_only). The Origin check is skipped only here, after the token
 // proved valid. The owner is placed in the context with role member and its
 // Token grant; RequireUser then binds the request to the token route table.
+// Events the request writes are marked as made through the API (G62).
 // Neither the header nor the token is ever logged.
 func Principal(tokens TokenLookup, baseURL string, trusted []netip.Prefix) func(http.Handler) http.Handler {
 	origin := httpx.RequireOrigin(baseURL)
@@ -207,7 +209,7 @@ func Principal(tokens TokenLookup, baseURL string, trusted []netip.Prefix) func(
 				httpx.WriteError(w, ErrTokenReadOnly())
 				return
 			}
-			next.ServeHTTP(w, r.WithContext(WithUser(r.Context(), u)))
+			next.ServeHTTP(w, r.WithContext(events.WithActorVia(WithUser(r.Context(), u), events.ViaAPI)))
 		})
 	}
 }

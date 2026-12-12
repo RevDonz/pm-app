@@ -1,6 +1,7 @@
 package events
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,6 +38,10 @@ var emptyPayload = json.RawMessage(`{}`)
 // Emit should be the last statement of the transaction (after the mutation's
 // own row locks) to keep the project-row lock short.
 //
+// actor_kind is e.ActorKind, else the context's (WithActorKind), else member
+// when ActorUserID is set and system when not; actor_via is e.ActorVia, else
+// the context's (WithActorVia), else NULL.
+//
 // Emit does not wake the Dispatcher. Use EmitAndNotify, or register
 // db.OnCommit(ctx, dispatcher.Notify) with the WithTx ctx yourself.
 func Emit(ctx context.Context, tx pgx.Tx, e Event) (int64, error) {
@@ -55,6 +60,8 @@ func Emit(ctx context.Context, tx pgx.Tx, e Event) (int64, error) {
 	if len(payload) == 0 {
 		payload = emptyPayload
 	}
+	kind := cmp.Or(e.ActorKind, ctxString(ctx, actorKindKey{}), derivedActorKind(e.ActorUserID))
+	via := cmp.Or(e.ActorVia, ctxString(ctx, actorViaKey{}))
 	err = q.InsertProjectEvent(ctx, dbq.InsertProjectEventParams{
 		ProjectID:        e.ProjectID,
 		Seq:              seq,
@@ -64,6 +71,8 @@ func Emit(ctx context.Context, tx pgx.Tx, e Event) (int64, error) {
 		ClientMutationID: nilIfZero(e.ClientMutationID),
 		ActorUserID:      e.ActorUserID,
 		Payload:          payload,
+		ActorKind:        &kind,
+		ActorVia:         nilIfZero(via),
 	})
 	if err != nil {
 		return 0, fmt.Errorf("events: insert: %w", err)
@@ -83,6 +92,39 @@ func EmitAndNotify(ctx context.Context, tx pgx.Tx, d *Dispatcher, e Event) (int6
 		db.OnCommit(ctx, d.Notify)
 	}
 	return seq, nil
+}
+
+type (
+	actorKindKey struct{}
+	actorViaKey  struct{}
+)
+
+// WithActorKind makes every event emitted under ctx carry kind (ActorMember,
+// ActorRequester or ActorSystem) unless the event names its own. The public
+// requester routes set it: their events have no ActorUserID and would
+// otherwise read as the system's.
+func WithActorKind(ctx context.Context, kind string) context.Context {
+	return context.WithValue(ctx, actorKindKey{}, kind)
+}
+
+// WithActorVia makes every event emitted under ctx carry via (ViaAPI).
+// auth.Principal sets it for requests with a personal API token.
+func WithActorVia(ctx context.Context, via string) context.Context {
+	return context.WithValue(ctx, actorViaKey{}, via)
+}
+
+func ctxString(ctx context.Context, key any) string {
+	s, _ := ctx.Value(key).(string)
+	return s
+}
+
+// derivedActorKind is the kind of an event that names none, also for rows
+// stored without one (before 0029, or by a Fase 2 image).
+func derivedActorKind(actor *uuid.UUID) string {
+	if actor != nil {
+		return ActorMember
+	}
+	return ActorSystem
 }
 
 // LoadSince returns up to limit events of the project with seq > since, in
@@ -111,6 +153,8 @@ func LoadSince(ctx context.Context, q dbq.DBTX, projectID uuid.UUID, since int64
 			ActorUserID:      r.ActorUserID,
 			Payload:          json.RawMessage(r.Payload),
 			CreatedAt:        r.CreatedAt.Time,
+			ActorKind:        cmp.Or(zeroIfNil(r.ActorKind), derivedActorKind(r.ActorUserID)),
+			ActorVia:         zeroIfNil(r.ActorVia),
 		}
 	}
 	return out, nil

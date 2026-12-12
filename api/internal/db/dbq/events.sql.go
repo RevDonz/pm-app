@@ -38,8 +38,8 @@ func (q *Queries) BumpProjectEventSeq(ctx context.Context, id uuid.UUID) (int64,
 }
 
 const insertProjectEvent = `-- name: InsertProjectEvent :exec
-INSERT INTO project_events (project_id, seq, type, entity_id, version, client_mutation_id, actor_user_id, payload)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO project_events (project_id, seq, type, entity_id, version, client_mutation_id, actor_user_id, payload, actor_kind, actor_via)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 `
 
 type InsertProjectEventParams struct {
@@ -51,6 +51,8 @@ type InsertProjectEventParams struct {
 	ClientMutationID *string    `json:"client_mutation_id"`
 	ActorUserID      *uuid.UUID `json:"actor_user_id"`
 	Payload          []byte     `json:"payload"`
+	ActorKind        *string    `json:"actor_kind"`
+	ActorVia         *string    `json:"actor_via"`
 }
 
 func (q *Queries) InsertProjectEvent(ctx context.Context, arg InsertProjectEventParams) error {
@@ -63,6 +65,8 @@ func (q *Queries) InsertProjectEvent(ctx context.Context, arg InsertProjectEvent
 		arg.ClientMutationID,
 		arg.ActorUserID,
 		arg.Payload,
+		arg.ActorKind,
+		arg.ActorVia,
 	)
 	return err
 }
@@ -129,7 +133,7 @@ func (q *Queries) ListProjectEventSeqs(ctx context.Context) ([]ListProjectEventS
 }
 
 const loadProjectEventsSince = `-- name: LoadProjectEventsSince :many
-SELECT project_id, seq, type, entity_id, version, client_mutation_id, actor_user_id, payload, created_at
+SELECT project_id, seq, type, entity_id, version, client_mutation_id, actor_user_id, payload, created_at, actor_kind, actor_via
 FROM project_events
 WHERE project_id = $1 AND seq > $2
 ORDER BY seq
@@ -161,6 +165,8 @@ func (q *Queries) LoadProjectEventsSince(ctx context.Context, arg LoadProjectEve
 			&i.ActorUserID,
 			&i.Payload,
 			&i.CreatedAt,
+			&i.ActorKind,
+			&i.ActorVia,
 		); err != nil {
 			return nil, err
 		}

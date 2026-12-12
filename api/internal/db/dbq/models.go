@@ -245,6 +245,8 @@ type ProjectEvent struct {
 	ActorUserID      *uuid.UUID         `json:"actor_user_id"`
 	Payload          []byte             `json:"payload"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	ActorKind        *string            `json:"actor_kind"`
+	ActorVia         *string            `json:"actor_via"`
 }
 
 type ProjectMember struct {
@@ -307,6 +309,51 @@ type User struct {
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 	DeactivatedAt      pgtype.Timestamptz `json:"deactivated_at"`
 	EmailNotifyKinds   []string           `json:"email_notify_kinds"`
+}
+
+type Webhook struct {
+	ID              uuid.UUID          `json:"id"`
+	ProjectID       uuid.UUID          `json:"project_id"`
+	OwnerUserID     uuid.UUID          `json:"owner_user_id"`
+	Url             string             `json:"url"`
+	Description     *string            `json:"description"`
+	Secret          string             `json:"secret"`
+	PrevSecret      *string            `json:"prev_secret"`
+	PrevSecretUntil pgtype.Timestamptz `json:"prev_secret_until"`
+	EventTypes      []string           `json:"event_types"`
+	State           string             `json:"state"`
+	PausedReason    *string            `json:"paused_reason"`
+	LastSeq         int64              `json:"last_seq"`
+	Attempt         int32              `json:"attempt"`
+	NextAttemptAt   pgtype.Timestamptz `json:"next_attempt_at"`
+	FailingSince    pgtype.Timestamptz `json:"failing_since"`
+	LastStatus      *int32             `json:"last_status"`
+	LastError       *string            `json:"last_error"`
+	LastDeliveredAt pgtype.Timestamptz `json:"last_delivered_at"`
+	LastRoundAt     pgtype.Timestamptz `json:"last_round_at"`
+	AvgDurationMs   *int32             `json:"avg_duration_ms"`
+	GapFromSeq      *int64             `json:"gap_from_seq"`
+	GapToSeq        *int64             `json:"gap_to_seq"`
+	GapReason       *string            `json:"gap_reason"`
+	GapAt           pgtype.Timestamptz `json:"gap_at"`
+	GapNotified     bool               `json:"gap_notified"`
+	Version         int64              `json:"version"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
+type WebhookDelivery struct {
+	ID         uuid.UUID          `json:"id"`
+	WebhookID  uuid.UUID          `json:"webhook_id"`
+	DeliveryID string             `json:"delivery_id"`
+	Seq        *int64             `json:"seq"`
+	EventType  string             `json:"event_type"`
+	Attempt    int32              `json:"attempt"`
+	Status     *int32             `json:"status"`
+	ErrorKind  *string            `json:"error_kind"`
+	Error      *string            `json:"error"`
+	DurationMs int32              `json:"duration_ms"`
+	At         pgtype.Timestamptz `json:"at"`
 }
 
 type WorkItem struct {
