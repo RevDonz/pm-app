@@ -72,6 +72,35 @@ func (q *Queries) GetRelationProjectID(ctx context.Context, id uuid.UUID) (uuid.
 	return project_id, err
 }
 
+const insertImportedRelations = `-- name: InsertImportedRelations :exec
+INSERT INTO item_relations (id, project_id, from_item_id, to_item_id, kind, created_by)
+SELECT unnest($1::uuid[]), $2::uuid, unnest($3::uuid[]),
+       unnest($4::uuid[]), unnest($5::text[]), $6::uuid
+`
+
+type InsertImportedRelationsParams struct {
+	Ids         []uuid.UUID `json:"ids"`
+	ProjectID   uuid.UUID   `json:"project_id"`
+	FromItemIds []uuid.UUID `json:"from_item_ids"`
+	ToItemIds   []uuid.UUID `json:"to_item_ids"`
+	Kinds       []string    `json:"kinds"`
+	CreatedBy   uuid.UUID   `json:"created_by"`
+}
+
+// InsertRelation for many links of an import in one statement; the
+// arrays run in parallel.
+func (q *Queries) InsertImportedRelations(ctx context.Context, arg InsertImportedRelationsParams) error {
+	_, err := q.db.Exec(ctx, insertImportedRelations,
+		arg.Ids,
+		arg.ProjectID,
+		arg.FromItemIds,
+		arg.ToItemIds,
+		arg.Kinds,
+		arg.CreatedBy,
+	)
+	return err
+}
+
 const insertRelation = `-- name: InsertRelation :one
 INSERT INTO item_relations (id, project_id, from_item_id, to_item_id, kind, created_by)
 VALUES ($1, $2, $3, $4, $5, $6)

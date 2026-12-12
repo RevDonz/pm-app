@@ -70,10 +70,14 @@ const maxIgnoredNamed = 30
 
 // Preview describes what importing f into the project would do. It runs in
 // the caller's read transaction, checks the user can view the project
-// (projects.Require; admin is checked by the route) and writes nothing.
+// (projects.Require) and is still an admin (the route checked before the
+// upload), and writes nothing.
 func Preview(ctx context.Context, q *dbq.Queries, user auth.User, projectID uuid.UUID, f File) (PreviewResult, error) {
 	if e := projects.Require(ctx, q, user, projectID); e != nil {
 		return PreviewResult{}, e
+	}
+	if err := requireAdminNow(ctx, q, user); err != nil {
+		return PreviewResult{}, err
 	}
 	p := PreviewResult{Source: f.Source, Issues: len(f.Issues), Statuses: []PreviewStatus{}, People: []PreviewPerson{},
 		Labels: []PreviewName{}, Modules: []PreviewName{}, Cycles: []PreviewCycle{}, Notes: append([]string{}, f.Notes...)}
@@ -144,10 +148,35 @@ func Preview(ctx context.Context, q *dbq.Queries, user auth.User, projectID uuid
 	if p.Warnings == nil {
 		p.Warnings = []csvx.Warning{}
 	}
+	if note := wontDoNote(f.Issues, known, sts); note != "" {
+		p.Notes = append(p.Notes, note)
+	}
 	if note := ignoredNote(f.Ignored); note != "" {
 		p.Notes = append(p.Notes, note)
 	}
 	return p, nil
+}
+
+// wontDoNote says how many new issues their resolution (Issue.WontDo) sends
+// to the project's first cancelled status although their status name means
+// done: the mapping table does not show it, since it maps names. Empty when
+// there are none, or no cancelled status (the import then keeps the mapping
+// and warns). (plan)
+func wontDoNote(issues []Issue, known map[string]bool, sts []projectStatus) string {
+	cancelled := firstOfCategory(sts, "cancelled")
+	if cancelled == nil {
+		return ""
+	}
+	n := 0
+	for _, is := range issues {
+		if _, dup := known[is.Ref]; !dup && is.WontDo && baseCategory(is) == "done" {
+			n++
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d issue selesai dengan resolusi tidak dikerjakan (mis. Won't Fix atau Duplicate) akan masuk ke status %s.", n, cancelled.name)
 }
 
 // baseCategory is the category an issue's status name suggests: a Won't

@@ -21,6 +21,12 @@ UPDATE cycles SET name = $2, goal = $3, start_date = $4, end_date = $5,
 WHERE id = $1
 RETURNING id, project_id, name, goal, start_date, end_date, version, created_at;
 
+-- name: BumpCycleVersions :execrows
+-- An import attached items to these cycles with backdated history
+-- (cycles.Touch).
+UPDATE cycles SET version = version + 1, updated_at = now()
+WHERE project_id = sqlc.arg(project_id) AND id = ANY(sqlc.arg(ids)::uuid[]);
+
 -- name: OverlappingCycle :many
 -- The first other cycle of the project whose dates intersect [start, end]
 -- (both inclusive); empty when none. The caller holds the project lock.
@@ -42,6 +48,18 @@ FROM cycles WHERE project_id = $1 ORDER BY start_date, id;
 INSERT INTO item_scope_history (id, project_id, item_id, cycle_id, estimate_points, removed, actor_user_id, source, at)
 VALUES (sqlc.arg(id), sqlc.arg(project_id), sqlc.arg(item_id), sqlc.narg(cycle_id), sqlc.narg(estimate_points),
         sqlc.arg(removed), sqlc.narg(actor_user_id), sqlc.arg(source), COALESCE(sqlc.narg(at)::timestamptz, now()));
+
+-- name: InsertImportedScopeHistory :exec
+-- InsertScopeHistory for many items of an import in one statement
+-- (items.ImportBatch). The arrays run in parallel; -1 in estimate_points
+-- and NULL in ats stand for NULL and now().
+INSERT INTO item_scope_history (id, project_id, item_id, cycle_id, estimate_points, removed, actor_user_id, source, at)
+SELECT h.id, sqlc.arg(project_id)::uuid, h.item_id, h.cycle_id, NULLIF(h.estimate_points, -1), false,
+       sqlc.arg(actor_user_id)::uuid, sqlc.arg(source)::text, COALESCE(h.at, now())
+FROM (SELECT unnest(sqlc.arg(ids)::uuid[]) AS id, unnest(sqlc.arg(item_ids)::uuid[]) AS item_id,
+             unnest(sqlc.arg(cycle_ids)::uuid[]) AS cycle_id,
+             unnest(sqlc.arg(estimate_points)::smallint[]) AS estimate_points,
+             unnest(sqlc.arg(ats)::timestamptz[]) AS at) h;
 
 -- name: DeleteCycle :exec
 -- The caller detached every item first (work_items.cycle_id has no ON DELETE).

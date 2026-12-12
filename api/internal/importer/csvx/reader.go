@@ -639,6 +639,19 @@ func (w *Warnings) Add(row int, code, message string) {
 	w.dropped++
 }
 
+// Merge adds o's warnings after w's, under the same cap: what o keeps beyond
+// MaxWarnings, and what it had dropped, counts in the summary. A nil o has
+// none.
+func (w *Warnings) Merge(o *Warnings) {
+	if o == nil {
+		return
+	}
+	for _, x := range o.list {
+		w.Add(x.Row, x.Code, x.Message)
+	}
+	w.dropped += o.dropped
+}
+
 // List returns the kept warnings, followed by one summary "…dan {n}
 // peringatan lain." when more were added. A nil *Warnings has none.
 func (w *Warnings) List() []Warning {

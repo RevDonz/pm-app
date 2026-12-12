@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -268,7 +269,7 @@ func TestArchiveImportedKeepsTime(t *testing.T) {
 	activitiesBefore := e.count(`SELECT count(*) FROM activities WHERE project_id = $1`, e.p.ID)
 
 	require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return archive.ArchiveImported(ctx, tx, it.ID, archivedAt)
+		return archive.ArchiveImported(ctx, tx, []archive.ImportedArchive{{ItemID: it.ID, At: archivedAt}})
 	}))
 	var got time.Time
 	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT archived_at FROM work_items WHERE id = $1`, it.ID).Scan(&got))
@@ -278,13 +279,13 @@ func TestArchiveImportedKeepsTime(t *testing.T) {
 
 	// Already archived, or an item in an open status: refused, nothing written.
 	err = db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return archive.ArchiveImported(ctx, tx, it.ID, time.Now())
+		return archive.ArchiveImported(ctx, tx, []archive.ImportedArchive{{ItemID: it.ID, At: time.Now()}})
 	})
 	require.Error(t, err)
 	open, err := e.insert(items.InsertInput{CreatedAt: &created, ImportSource: "linear", ImportRef: "ENG-3"})
 	require.NoError(t, err)
 	err = db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return archive.ArchiveImported(ctx, tx, open.ID, archivedAt)
+		return archive.ArchiveImported(ctx, tx, []archive.ImportedArchive{{ItemID: open.ID, At: archivedAt}})
 	})
 	require.Error(t, err, "Reconcile would restore an archived open item")
 	assert.Equal(t, 0, e.count(`SELECT count(*) FROM work_items WHERE id = $1 AND archived_at IS NOT NULL`, open.ID))
@@ -435,7 +436,7 @@ func TestArchiveImportedClampsTime(t *testing.T) {
 		it, err := e.insert(items.InsertInput{StatusID: &done, CreatedAt: &created})
 		require.NoError(t, err)
 		require.NoError(t, db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return archive.ArchiveImported(ctx, tx, it.ID, at)
+			return archive.ArchiveImported(ctx, tx, []archive.ImportedArchive{{ItemID: it.ID, At: at}})
 		}))
 		var got time.Time
 		require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT archived_at FROM work_items WHERE id = $1`, it.ID).Scan(&got))
@@ -510,4 +511,152 @@ func TestImportedResolvedWithoutCreatedKeepsResolution(t *testing.T) {
 	require.Len(t, h, 2)
 	assert.True(t, resolved.Equal(h[1].At), "done at the original resolution: %s", h[1].At)
 	assert.Equal(t, done, h[1].To)
+}
+
+// ImportBatch.Insert must store exactly what Insert stores for the same
+// import: every input shape goes through both, into two projects, and every
+// column of every table they write is compared, but the ids and the insert
+// time.
+func TestImportBatchStoresWhatInsertStores(t *testing.T) {
+	e := newImportEnv(t)
+	ctx := context.Background()
+	rina := e.user("rina@x.test", "Rina", "member")
+	other := e.project(e.c, "BAT", false)
+	day := func(d int) *time.Time { x := time.Date(2026, 1, d, 2, 0, 0, 0, time.UTC); return &x }
+	points := func(n int16) *int16 { return &n }
+	future := time.Now().Add(48 * time.Hour)
+	doc := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Halo 'dunia' {\\} \"x\""}]}]}`)
+
+	inputs := func(p project) []items.InsertInput {
+		id := func() uuid.UUID { return uuid.Must(uuid.NewV7()) }
+		label, label2, module, cycle := id(), id(), id(), id()
+		exec := func(q string, args ...any) {
+			_, err := e.pool.Exec(ctx, q, args...)
+			require.NoError(t, err)
+		}
+		exec(`INSERT INTO labels (id, project_id, name, color) VALUES ($1, $3, 'a', '#fff'), ($2, $3, 'b', '#fff')`, label, label2, p.ID)
+		exec(`INSERT INTO modules (id, project_id, name, created_by) VALUES ($1, $2, 'm', $3)`, module, p.ID, e.admin)
+		exec(`INSERT INTO cycles (id, project_id, name, start_date, end_date, created_by) VALUES ($1, $2, 'c', '2026-01-01', '2026-01-14', $3)`, cycle, p.ID, e.admin)
+		st := func(c string) *uuid.UUID { s := e.statusID(p, c); return &s }
+		in := []items.InsertInput{
+			{Title: "minimal"},
+			{Title: "terbuka", StatusID: st("started"), CreatedAt: day(5), Priority: "high", Type: "bug"},
+			{Title: "selesai", StatusID: st("done"), CreatedAt: day(5), ResolvedAt: day(9), ImportSource: "jira", ImportRef: " abc-1 ",
+				AssigneeIDs: []uuid.UUID{rina, e.admin, rina}, LabelIDs: []uuid.UUID{label, label2, label}, ModuleIDs: []uuid.UUID{module},
+				DueDate: day(20), StartDate: day(6), EstimatePoints: points(0), CycleID: &cycle, Description: doc},
+			{Title: "batal tanpa tanggal selesai", StatusID: st("cancelled"), CreatedAt: day(5), CycleID: &cycle, EstimatePoints: points(100)},
+			{Title: "selesai tanpa dibuat", StatusID: st("done"), ResolvedAt: day(9)},
+			{Title: "selesai sebelum dibuat", StatusID: st("done"), CreatedAt: day(9), ResolvedAt: day(5)},
+			{Title: "masa depan", StatusID: st("done"), CreatedAt: &future, ResolvedAt: &future},
+			{Title: "intake", Intake: true, CreatedAt: day(5)},
+		}
+		for i := range in {
+			in[i].ProjectID, in[i].CreatedBy, in[i].Imported, in[i].SkipEvent = p.ID, e.admin, true, true
+			in[i].SortKey = string(rune('a' + i))
+		}
+		return in
+	}
+	child := func(p project, parent uuid.UUID) items.InsertInput {
+		return items.InsertInput{ProjectID: p.ID, CreatedBy: e.admin, Imported: true, SkipEvent: true, SortKey: "z",
+			Title: "anak", ParentID: &parent}
+	}
+
+	require.NoError(t, db.WithTx(ctx, e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var first uuid.UUID
+		for i, in := range append(inputs(e.p), items.InsertInput{}) {
+			if in.Title == "" {
+				in = child(e.p, first)
+			}
+			it, err := items.Insert(ctx, tx, in)
+			require.NoError(t, err, "%d %s", i, in.Title)
+			if i == 0 {
+				first = it.ID
+			}
+		}
+		return nil
+	}))
+	require.NoError(t, db.WithTx(ctx, e.pool, func(ctx context.Context, tx pgx.Tx) error {
+		in := inputs(other)
+		b, err := items.NewImportBatch(ctx, tx, other.ID, e.admin, len(in)+1)
+		require.NoError(t, err)
+		ids, err := b.Insert(ctx, in)
+		require.NoError(t, err)
+		require.Len(t, ids, len(in))
+		_, err = b.Insert(ctx, []items.InsertInput{child(other, ids[0])})
+		require.NoError(t, err)
+		_, err = b.Insert(ctx, []items.InsertInput{child(other, ids[0])})
+		require.Error(t, err, "no reserved number left")
+		return nil
+	}))
+
+	// Times written "now" differ between the two transactions: shown as such.
+	const at = `CASE WHEN %[1]s > now() - interval '1 hour' THEN 'now' ELSE %[1]s::text END`
+	dump := func(p project, what, q string) []string {
+		q = strings.ReplaceAll(q, "{w.created_at}", fmt.Sprintf(at, "w.created_at"))
+		q = strings.ReplaceAll(q, "{h.at}", fmt.Sprintf(at, "h.at"))
+		rows, err := e.pool.Query(ctx, q, p.ID)
+		require.NoError(t, err, what)
+		out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		require.NoError(t, err, what)
+		return out
+	}
+	for what, q := range map[string]string{
+		"items": `SELECT (to_jsonb(w) - 'id' - 'project_id' - 'status_id' - 'cycle_id' - 'parent_id' - 'created_at' - 'updated_at')::text
+			|| ' ' || s.name || ' ' || (w.cycle_id IS NOT NULL) || ' ' || coalesce(pa.title, '-') || ' ' || {w.created_at}
+			|| ' ' || (w.updated_at > now() - interval '1 hour')
+			FROM work_items w JOIN statuses s ON s.id = w.status_id LEFT JOIN work_items pa ON pa.id = w.parent_id
+			WHERE w.project_id = $1 ORDER BY w.number`,
+		"history": `SELECT concat_ws(' ', w.title, coalesce(f.name, '-'), h.to_status_name, h.to_category, h.actor_user_id, h.source, {h.at})
+			FROM item_status_history h JOIN work_items w ON w.id = h.item_id LEFT JOIN statuses f ON f.id = h.from_status_id
+			WHERE h.project_id = $1 ORDER BY w.number, h.id`,
+		"scope": `SELECT concat_ws(' ', w.title, h.cycle_id = w.cycle_id, h.estimate_points, h.removed, h.actor_user_id, h.source, {h.at})
+			FROM item_scope_history h JOIN work_items w ON w.id = h.item_id WHERE h.project_id = $1 ORDER BY w.number`,
+		"assignees": `SELECT w.title || a.user_id FROM work_item_assignees a JOIN work_items w ON w.id = a.item_id WHERE w.project_id = $1 ORDER BY 1`,
+		"followers": `SELECT w.title || a.user_id FROM work_item_followers a JOIN work_items w ON w.id = a.item_id WHERE w.project_id = $1 ORDER BY 1`,
+		"labels":    `SELECT w.title || l.name FROM work_item_labels x JOIN labels l ON l.id = x.label_id JOIN work_items w ON w.id = x.item_id WHERE w.project_id = $1 ORDER BY 1`,
+		"modules":   `SELECT w.title || l.name FROM work_item_modules x JOIN modules l ON l.id = x.module_id JOIN work_items w ON w.id = x.item_id WHERE w.project_id = $1 ORDER BY 1`,
+		"activities": `SELECT concat_ws(' ', w.title, a.actor_user_id, a.actor_label, a.kind, coalesce(a.data::text, 'NULL'))
+			FROM activities a JOIN work_items w ON w.id = a.item_id WHERE a.project_id = $1 ORDER BY w.number`,
+		"sequence": `SELECT item_seq::text FROM projects WHERE id = $1`,
+	} {
+		want, got := dump(e.p, what, q), dump(other, what, q)
+		assert.NotEmpty(t, want, what)
+		assert.Equal(t, want, got, what)
+	}
+	assert.Equal(t, 9, e.count(`SELECT count(*) FROM work_items WHERE project_id = $1 AND version = 1`, other.ID))
+	assert.Zero(t, e.count(`SELECT count(*) FROM project_events WHERE project_id = $1 AND type LIKE 'item.%'`, other.ID))
+}
+
+// Inputs an importer must not send are refused before anything is written.
+func TestImportBatchRefuses(t *testing.T) {
+	e := newImportEnv(t)
+	ok := items.InsertInput{ProjectID: e.p.ID, CreatedBy: e.admin, Imported: true, SkipEvent: true, SortKey: "a", Title: "x"}
+	for name, change := range map[string]func(*items.InsertInput){
+		"not imported":  func(in *items.InsertInput) { in.Imported = false },
+		"with event":    func(in *items.InsertInput) { in.SkipEvent = false },
+		"other project": func(in *items.InsertInput) { in.ProjectID = uuid.New() },
+		"other creator": func(in *items.InsertInput) { in.CreatedBy = uuid.New() },
+		"no sort key":   func(in *items.InsertInput) { in.SortKey = "" },
+		"requester":     func(in *items.InsertInput) { in.RequesterEmail = "a@b.test" },
+		"invalid ref":   func(in *items.InsertInput) { in.ImportSource, in.ImportRef = "jira", "a b" },
+		"status of another project": func(in *items.InsertInput) {
+			s, at := uuid.New(), time.Now().Add(-time.Hour)
+			in.StatusID, in.CreatedAt = &s, &at
+		},
+		"intake with a status": func(in *items.InsertInput) { s := e.statusID(e.p, "done"); in.StatusID, in.Intake = &s, true },
+		"invalid description":  func(in *items.InsertInput) { in.Description = json.RawMessage(`{"type":"x"}`) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := ok
+			change(&in)
+			err := db.WithTx(context.Background(), e.pool, func(ctx context.Context, tx pgx.Tx) error {
+				b, err := items.NewImportBatch(ctx, tx, e.p.ID, e.admin, 2)
+				require.NoError(t, err)
+				_, err = b.Insert(ctx, []items.InsertInput{ok, in})
+				return err
+			})
+			require.Error(t, err)
+		})
+	}
+	assert.Zero(t, e.count(`SELECT count(*) FROM work_items`))
 }

@@ -12,6 +12,26 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const bumpCycleVersions = `-- name: BumpCycleVersions :execrows
+UPDATE cycles SET version = version + 1, updated_at = now()
+WHERE project_id = $1 AND id = ANY($2::uuid[])
+`
+
+type BumpCycleVersionsParams struct {
+	ProjectID uuid.UUID   `json:"project_id"`
+	Ids       []uuid.UUID `json:"ids"`
+}
+
+// An import attached items to these cycles with backdated history
+// (cycles.Touch).
+func (q *Queries) BumpCycleVersions(ctx context.Context, arg BumpCycleVersionsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, bumpCycleVersions, arg.ProjectID, arg.Ids)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const countProjectCycles = `-- name: CountProjectCycles :one
 SELECT count(*)::int AS n FROM cycles WHERE project_id = $1
 `
@@ -166,6 +186,44 @@ func (q *Queries) InsertCycle(ctx context.Context, arg InsertCycleParams) (Inser
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const insertImportedScopeHistory = `-- name: InsertImportedScopeHistory :exec
+INSERT INTO item_scope_history (id, project_id, item_id, cycle_id, estimate_points, removed, actor_user_id, source, at)
+SELECT h.id, $1::uuid, h.item_id, h.cycle_id, NULLIF(h.estimate_points, -1), false,
+       $2::uuid, $3::text, COALESCE(h.at, now())
+FROM (SELECT unnest($4::uuid[]) AS id, unnest($5::uuid[]) AS item_id,
+             unnest($6::uuid[]) AS cycle_id,
+             unnest($7::smallint[]) AS estimate_points,
+             unnest($8::timestamptz[]) AS at) h
+`
+
+type InsertImportedScopeHistoryParams struct {
+	ProjectID      uuid.UUID            `json:"project_id"`
+	ActorUserID    uuid.UUID            `json:"actor_user_id"`
+	Source         string               `json:"source"`
+	Ids            []uuid.UUID          `json:"ids"`
+	ItemIds        []uuid.UUID          `json:"item_ids"`
+	CycleIds       []uuid.UUID          `json:"cycle_ids"`
+	EstimatePoints []int16              `json:"estimate_points"`
+	Ats            []pgtype.Timestamptz `json:"ats"`
+}
+
+// InsertScopeHistory for many items of an import in one statement
+// (items.ImportBatch). The arrays run in parallel; -1 in estimate_points
+// and NULL in ats stand for NULL and now().
+func (q *Queries) InsertImportedScopeHistory(ctx context.Context, arg InsertImportedScopeHistoryParams) error {
+	_, err := q.db.Exec(ctx, insertImportedScopeHistory,
+		arg.ProjectID,
+		arg.ActorUserID,
+		arg.Source,
+		arg.Ids,
+		arg.ItemIds,
+		arg.CycleIds,
+		arg.EstimatePoints,
+		arg.Ats,
+	)
+	return err
 }
 
 const insertScopeHistory = `-- name: InsertScopeHistory :exec

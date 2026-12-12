@@ -22,8 +22,9 @@ import (
 	"pmapp/internal/richtext"
 )
 
-// InsertInput is the input of Insert, the single insert path shared by the
-// create handler and the importers (Trello, Jira, Linear).
+// InsertInput is the input of Insert, the insert path shared by the create
+// handler and the Trello importer, and of ImportBatch.Insert, the same path
+// (prepareInsert) for many items of the CSV importers.
 type InsertInput struct {
 	ProjectID        uuid.UUID
 	Type, Title      string
@@ -46,13 +47,6 @@ type InsertInput struct {
 	Imported         bool   // activity "imported", and no activity.created event
 	SkipEvent        bool   // do not emit item.created
 	ClientMutationID string // echoed in item.created
-	// LeanResult (importers, with SkipEvent): Insert returns a DTO with only
-	// ID, ProjectID and StatusID, without loading the stored item (about ten
-	// queries less per item).
-	LeanResult bool
-	// ActorName is the creator's name for the activity label when the caller
-	// knows it; empty looks it up.
-	ActorName string
 
 	// Importers only (Insert refuses them without Imported), spec §5.10.1.
 	// CreatedAt is the original creation time (G46): work_items.created_at
@@ -144,19 +138,140 @@ func ImportedRefs(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, sour
 // projects.RequireWrite (the project row lock serialises number allocation and
 // sort keys). It allocates the number, applies defaults, records the initial
 // status in item_status_history (source create, or import; an import with
-// original dates may write two rows, recordInitialStatus), records the
+// original dates may write two rows, initialStatuses), records the
 // scope (source create) when the item is created in a cycle, adds the
 // creator and assignees as followers, logs activity and emits item.created, or
 // intake.created for an Intake request. Input values are assumed validated by
 // the caller, except that the requester email is normalized and a default
 // status, priority, type and sort key are filled in.
 func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
-	ref, err := checkImport(in)
+	q := dbq.New(tx)
+	p, err := prepareInsert(ctx, queryStatuses{q: q, projectID: in.ProjectID}, in, time.Now())
 	if err != nil {
 		return DTO{}, err
 	}
+	if p.row.SortKey == "" {
+		max, err := q.MaxItemSortKey(ctx, in.ProjectID)
+		if err != nil {
+			return DTO{}, err
+		}
+		if p.row.SortKey, err = rank.After(max); err != nil {
+			return DTO{}, fmt.Errorf("items: next sort key: %w", err)
+		}
+	}
+	num, err := q.NextItemNumber(ctx, in.ProjectID)
+	if err != nil {
+		return DTO{}, fmt.Errorf("items: next number: %w", err)
+	}
+	p.row.Number = int32(num.ItemSeq)
+	id := p.row.ID
+	if err := q.InsertItem(ctx, p.row); err != nil {
+		return DTO{}, fmt.Errorf("items: insert: %w", err)
+	}
+	for _, c := range p.history {
+		if err := RecordStatus(ctx, tx, c); err != nil {
+			return DTO{}, err
+		}
+	}
+	if p.scope != nil {
+		if err := RecordScope(ctx, tx, *p.scope); err != nil {
+			return DTO{}, err
+		}
+	}
+	for _, uid := range p.assignees {
+		if err := q.InsertItemAssignee(ctx, dbq.InsertItemAssigneeParams{ItemID: id, UserID: uid}); err != nil {
+			return DTO{}, err
+		}
+	}
+	for _, lid := range p.labels {
+		if err := q.InsertItemLabel(ctx, dbq.InsertItemLabelParams{ItemID: id, LabelID: lid}); err != nil {
+			return DTO{}, err
+		}
+	}
+	for _, mid := range p.modules {
+		if err := q.InsertItemModule(ctx, dbq.InsertItemModuleParams{ItemID: id, ModuleID: mid}); err != nil {
+			return DTO{}, err
+		}
+	}
+	for _, uid := range p.followers {
+		if err := Follow(ctx, tx, id, uid); err != nil {
+			return DTO{}, err
+		}
+	}
+	item, err := Load(ctx, q, id)
+	if err != nil {
+		return DTO{}, err
+	}
+	if !in.SkipEvent {
+		if err := EmitItemChange(ctx, tx, nil, item, &in.CreatedBy, in.ClientMutationID); err != nil {
+			return DTO{}, err
+		}
+	}
+	label, err := q.GetUserName(ctx, in.CreatedBy)
+	if err != nil {
+		return DTO{}, err
+	}
+	kind := "created"
+	var data any
+	if in.Imported {
+		kind = KindImported
+	} else {
+		// The initial status, in the shape of status_changed's from/to.
+		st, err := q.GetStatus(ctx, p.row.StatusID)
+		if err != nil {
+			return DTO{}, fmt.Errorf("items: initial status: %w", err)
+		}
+		data = map[string]any{"status": map[string]any{"id": st.ID, "name": st.Name, "category": st.Category}}
+	}
+	if err := logActivity(ctx, tx, in.ProjectID, &id, &in.CreatedBy, label, kind, data, !in.Imported); err != nil {
+		return DTO{}, err
+	}
+	return item, nil
+}
+
+// statusSource is what prepareInsert reads of the project's statuses: from
+// the database per call (queryStatuses, Insert) or from one read per import
+// (cachedStatuses, ImportBatch). byCategory is the first status of the
+// category (projects.StatusByCategory); both answer pgx.ErrNoRows for none.
+type statusSource interface {
+	category(ctx context.Context, statusID uuid.UUID) (string, error)
+	byCategory(ctx context.Context, category string) (uuid.UUID, error)
+}
+
+type queryStatuses struct {
+	q         *dbq.Queries
+	projectID uuid.UUID
+}
+
+func (s queryStatuses) category(ctx context.Context, id uuid.UUID) (string, error) {
+	st, err := s.q.GetStatus(ctx, id)
+	return st.Category, err
+}
+
+func (s queryStatuses) byCategory(ctx context.Context, category string) (uuid.UUID, error) {
+	st, err := projects.StatusByCategory(ctx, s.q, s.projectID, category)
+	return st.ID, err
+}
+
+// preparedInsert is everything Insert and ImportBatch.Insert write for one
+// item, but the sort key (empty: the caller allocates it), the number and
+// the activity. row.ID is set, and history and scope name it.
+type preparedInsert struct {
+	row                                   dbq.InsertItemParams
+	history                               []StatusChange // in order; one or two rows
+	scope                                 *ScopeChange   // nil: not in a cycle
+	assignees, labels, modules, followers []uuid.UUID
+}
+
+// prepareInsert validates in and applies every rule of an insert (see
+// Insert) without writing anything.
+func prepareInsert(ctx context.Context, statuses statusSource, in InsertInput, now time.Time) (preparedInsert, error) {
+	var p preparedInsert
+	ref, err := checkImport(in)
+	if err != nil {
+		return p, err
+	}
 	in.ImportRef = ref
-	now := time.Now()
 	createdAt, resolvedAt := pastOrNil(in.CreatedAt, now), pastOrNil(in.ResolvedAt, now)
 	if createdAt == nil && resolvedAt != nil {
 		// Never drop an original resolution: it stands in for the missing
@@ -166,10 +281,9 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 	if createdAt != nil && resolvedAt != nil && resolvedAt.Before(*createdAt) {
 		resolvedAt = createdAt
 	}
-	q := dbq.New(tx)
 	email, err := NormalizeRequesterEmail(in.RequesterEmail)
 	if err != nil {
-		return DTO{}, err
+		return p, err
 	}
 	if in.Type == "" {
 		in.Type = "task"
@@ -181,41 +295,31 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 	var intakeState *string
 	if in.Intake {
 		if statusID != nil {
-			return DTO{}, errors.New("items: an intake request takes no status_id")
+			return p, errors.New("items: an intake request takes no status_id")
 		}
 		if in.CycleID != nil {
-			return DTO{}, ErrItemInIntake()
+			return p, ErrItemInIntake()
 		}
-		st, err := intakeStatus(ctx, q, in.ProjectID)
+		st, err := intakeStatus(ctx, statuses)
 		if err != nil {
-			return DTO{}, err
+			return p, err
 		}
 		statusID = &st
 		pending := IntakePending
 		intakeState = &pending
 	}
 	if statusID == nil {
-		st, err := projects.StatusByCategory(ctx, q, in.ProjectID, "unstarted")
+		st, err := statuses.byCategory(ctx, "unstarted")
 		if err != nil {
-			return DTO{}, fmt.Errorf("items: default status: %w", err)
+			return p, fmt.Errorf("items: default status: %w", err)
 		}
-		statusID = &st.ID
-	}
-	sortKey := in.SortKey
-	if sortKey == "" {
-		max, err := q.MaxItemSortKey(ctx, in.ProjectID)
-		if err != nil {
-			return DTO{}, err
-		}
-		if sortKey, err = rank.After(max); err != nil {
-			return DTO{}, fmt.Errorf("items: next sort key: %w", err)
-		}
+		statusID = &st
 	}
 	var desc []byte
 	var descText string
 	if len(in.Description) > 0 {
 		if err := richtext.ValidateDoc(in.Description); err != nil {
-			return DTO{}, errInvalidDescription()
+			return p, errInvalidDescription()
 		}
 		desc, descText = in.Description, richtext.PlainText(in.Description)
 	}
@@ -236,97 +340,37 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 	if in.ClientMutationID != "" && !in.Imported {
 		createMutationID = &in.ClientMutationID
 	}
-	num, err := q.NextItemNumber(ctx, in.ProjectID)
-	if err != nil {
-		return DTO{}, fmt.Errorf("items: next number: %w", err)
-	}
 	id, err := uuid.NewV7()
 	if err != nil {
-		return DTO{}, err
+		return p, err
 	}
-	if err := q.InsertItem(ctx, dbq.InsertItemParams{
-		ID: id, ProjectID: in.ProjectID, Number: int32(num.ItemSeq), Type: in.Type, Title: in.Title,
-		Description: desc, DescriptionText: descText, StatusID: *statusID, Priority: in.Priority, SortKey: sortKey,
+	p.row = dbq.InsertItemParams{
+		ID: id, ProjectID: in.ProjectID, Type: in.Type, Title: in.Title,
+		Description: desc, DescriptionText: descText, StatusID: *statusID, Priority: in.Priority, SortKey: in.SortKey,
 		DueDate: dateOf(in.DueDate), CreatedBy: in.CreatedBy, RequesterName: name, RequesterEmail: emailPtr,
 		CreateMutationID: createMutationID, IntakeState: intakeState,
 		StartDate: dateOf(in.StartDate), EstimatePoints: in.EstimatePoints, ParentID: in.ParentID,
 		CycleID: in.CycleID, ImportSource: strOrNil(in.ImportSource), ImportRef: strOrNil(in.ImportRef),
 		CreatedAt: tsOf(createdAt),
-	}); err != nil {
-		return DTO{}, fmt.Errorf("items: insert: %w", err)
 	}
 	source := SourceCreate
 	if in.Imported {
 		source = SourceImport
 	}
-	if err := recordInitialStatus(ctx, tx, q, StatusChange{
+	if p.history, err = initialStatuses(ctx, statuses, StatusChange{
 		ProjectID: in.ProjectID, ItemID: id, To: *statusID, ActorUserID: &in.CreatedBy, Source: source, At: createdAt,
 	}, resolvedAt); err != nil {
-		return DTO{}, err
+		return p, err
 	}
 	if in.CycleID != nil {
-		if err := RecordScope(ctx, tx, ScopeChange{
+		p.scope = &ScopeChange{
 			ProjectID: in.ProjectID, ItemID: id, CycleID: in.CycleID, EstimatePoints: in.EstimatePoints,
 			ActorUserID: &in.CreatedBy, Source: ScopeCreate, At: createdAt,
-		}); err != nil {
-			return DTO{}, err
 		}
 	}
-	assignees := uniqueIDs(in.AssigneeIDs)
-	for _, uid := range assignees {
-		if err := q.InsertItemAssignee(ctx, dbq.InsertItemAssigneeParams{ItemID: id, UserID: uid}); err != nil {
-			return DTO{}, err
-		}
-	}
-	labels := uniqueIDs(in.LabelIDs)
-	for _, lid := range labels {
-		if err := q.InsertItemLabel(ctx, dbq.InsertItemLabelParams{ItemID: id, LabelID: lid}); err != nil {
-			return DTO{}, err
-		}
-	}
-	for _, mid := range uniqueIDs(in.ModuleIDs) {
-		if err := q.InsertItemModule(ctx, dbq.InsertItemModuleParams{ItemID: id, ModuleID: mid}); err != nil {
-			return DTO{}, err
-		}
-	}
-	for _, uid := range append([]uuid.UUID{in.CreatedBy}, assignees...) {
-		if err := Follow(ctx, tx, id, uid); err != nil {
-			return DTO{}, err
-		}
-	}
-	var item DTO
-	if in.LeanResult && in.SkipEvent {
-		item = DTO{ID: id, ProjectID: in.ProjectID, StatusID: *statusID}
-	} else if item, err = Load(ctx, q, id); err != nil {
-		return DTO{}, err
-	}
-	if !in.SkipEvent {
-		if err := EmitItemChange(ctx, tx, nil, item, &in.CreatedBy, in.ClientMutationID); err != nil {
-			return DTO{}, err
-		}
-	}
-	label := in.ActorName
-	if label == "" {
-		if label, err = q.GetUserName(ctx, in.CreatedBy); err != nil {
-			return DTO{}, err
-		}
-	}
-	kind := "created"
-	var data any
-	if in.Imported {
-		kind = "imported"
-	} else {
-		// The initial status, in the shape of status_changed's from/to.
-		st, err := q.GetStatus(ctx, *statusID)
-		if err != nil {
-			return DTO{}, fmt.Errorf("items: initial status: %w", err)
-		}
-		data = map[string]any{"status": map[string]any{"id": st.ID, "name": st.Name, "category": st.Category}}
-	}
-	if err := logActivity(ctx, tx, in.ProjectID, &id, &in.CreatedBy, label, kind, data, !in.Imported); err != nil {
-		return DTO{}, err
-	}
-	return item, nil
+	p.assignees, p.labels, p.modules = uniqueIDs(in.AssigneeIDs), uniqueIDs(in.LabelIDs), uniqueIDs(in.ModuleIDs)
+	p.followers = append([]uuid.UUID{in.CreatedBy}, p.assignees...)
+	return p, nil
 }
 
 // importOpenCategories are where an imported closed task starts (G46): the
@@ -335,7 +379,7 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 // awaiting_confirmation: imports keep out of the requester flow (§5.10.1).
 var importOpenCategories = []string{"unstarted", "backlog", "started", "review"}
 
-// recordInitialStatus writes the status history of a new item: one row at
+// initialStatuses is the status history of a new item: one row at
 // c.At (nil: now()). An import with an original creation time (c.At set,
 // G46) whose target is done or cancelled gets two rows instead: the
 // project's first open status (importOpenCategories) at c.At, then the
@@ -346,38 +390,35 @@ var importOpenCategories = []string{"unstarted", "backlog", "started", "review"}
 // at resolvedAt: before it the task has no state, and it is still counted
 // on the right day; writing the closed target at c.At instead would finish
 // the task on its creation day.
-func recordInitialStatus(ctx context.Context, tx pgx.Tx, q *dbq.Queries, c StatusChange, resolvedAt *time.Time) error {
+func initialStatuses(ctx context.Context, statuses statusSource, c StatusChange, resolvedAt *time.Time) ([]StatusChange, error) {
 	if c.At == nil {
-		return RecordStatus(ctx, tx, c)
+		return []StatusChange{c}, nil
 	}
-	target, err := q.GetStatus(ctx, c.To)
+	target, err := statuses.category(ctx, c.To)
 	if err != nil {
-		return fmt.Errorf("items: initial status: %w", err)
+		return nil, fmt.Errorf("items: initial status: %w", err)
 	}
-	if !projects.IsClosedCategory(target.Category) {
-		return RecordStatus(ctx, tx, c)
+	if !projects.IsClosedCategory(target) {
+		return []StatusChange{c}, nil
 	}
-	var open dbq.Status
+	var open uuid.UUID
 	err = pgx.ErrNoRows
 	for _, cat := range importOpenCategories {
-		if open, err = projects.StatusByCategory(ctx, q, c.ProjectID, cat); !errors.Is(err, pgx.ErrNoRows) {
+		if open, err = statuses.byCategory(ctx, cat); !errors.Is(err, pgx.ErrNoRows) {
 			break
 		}
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		c.At = resolvedAt
-		return RecordStatus(ctx, tx, c)
+		return []StatusChange{c}, nil
 	}
 	if err != nil {
-		return fmt.Errorf("items: first open status: %w", err)
+		return nil, fmt.Errorf("items: first open status: %w", err)
 	}
 	first := c
-	first.To = open.ID
-	if err := RecordStatus(ctx, tx, first); err != nil {
-		return err
-	}
-	c.From, c.At = &open.ID, resolvedAt
-	return RecordStatus(ctx, tx, c)
+	first.To = open
+	c.From, c.At = &open, resolvedAt
+	return []StatusChange{first, c}, nil
 }
 
 func strOrNil(s string) *string {
@@ -389,15 +430,15 @@ func strOrNil(s string) *string {
 
 // intakeStatus is where a new intake request waits: the first backlog
 // status of the project, else the first unstarted one.
-func intakeStatus(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) (uuid.UUID, error) {
-	st, err := projects.StatusByCategory(ctx, q, projectID, "backlog")
+func intakeStatus(ctx context.Context, statuses statusSource) (uuid.UUID, error) {
+	st, err := statuses.byCategory(ctx, "backlog")
 	if errors.Is(err, pgx.ErrNoRows) {
-		st, err = projects.StatusByCategory(ctx, q, projectID, "unstarted")
+		st, err = statuses.byCategory(ctx, "unstarted")
 	}
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("items: intake status: %w", err)
 	}
-	return st.ID, nil
+	return st, nil
 }
 
 func errInvalidDescription() *httpx.Error {

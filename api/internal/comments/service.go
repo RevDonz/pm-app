@@ -417,73 +417,84 @@ type ImportedInput struct {
 	CreatedAt    time.Time
 }
 
-// InsertImported stores a comment with its original timestamp. It emits no
+// InsertImported stores a comment with its original timestamp (a time after
+// the import counts as the import's). It emits no
 // event and sends no notification: importers end with one project.resync. The
 // caller's tx must have started with projects.RequireWrite. It reports false
 // when the text is empty and nothing was stored.
 func InsertImported(ctx context.Context, tx pgx.Tx, in ImportedInput) (bool, error) {
-	p, ok, err := importedParams(in)
-	if err != nil || !ok {
-		return false, err
-	}
-	if err := dbq.New(tx).InsertImportedComment(ctx, p); err != nil {
-		return false, fmt.Errorf("comments: insert imported: %w", err)
-	}
-	return true, nil
+	n, err := InsertImportedBatch(ctx, tx, []ImportedInput{in})
+	return n == 1, err
 }
 
-// InsertImportedBatch is InsertImported for many comments in one database
-// round trip (the CSV import, up to 20,000 comments). It returns how many
-// were stored; comments with empty text are skipped.
+// Bounds of one InsertImportedBatch statement: rows, and bytes of bodies
+// (a body is at most richtext.MaxDocBytes, and one over the bound ends the
+// statement), so an import's memory stays small.
+const (
+	importedBatchRows  = 1000
+	importedBatchBytes = 4 << 20
+)
+
+// InsertImportedBatch is InsertImported for many comments (the CSV import,
+// up to 20,000), in a few statements. It returns how many were stored;
+// comments with empty text are skipped.
 func InsertImportedBatch(ctx context.Context, tx pgx.Tx, ins []ImportedInput) (int, error) {
-	params := make([]dbq.InsertImportedCommentsParams, 0, len(ins))
+	q := dbq.New(tx)
+	stored, size := 0, 0
+	var p dbq.InsertImportedCommentsParams
+	flush := func() error {
+		if len(p.Ids) == 0 {
+			return nil
+		}
+		if err := q.InsertImportedComments(ctx, p); err != nil {
+			return fmt.Errorf("comments: insert imported: %w", err)
+		}
+		stored += len(p.Ids)
+		p, size = dbq.InsertImportedCommentsParams{}, 0
+		return nil
+	}
 	for _, in := range ins {
-		p, ok, err := importedParams(in)
+		n, err := addImported(&p, in)
 		if err != nil {
 			return 0, err
 		}
-		if ok {
-			params = append(params, dbq.InsertImportedCommentsParams(p))
+		if size += n; size >= importedBatchBytes || len(p.Ids) >= importedBatchRows {
+			if err := flush(); err != nil {
+				return 0, err
+			}
 		}
 	}
-	if len(params) == 0 {
-		return 0, nil
+	if err := flush(); err != nil {
+		return 0, err
 	}
-	var first error
-	dbq.New(tx).InsertImportedComments(ctx, params).Exec(func(_ int, err error) {
-		if err != nil && first == nil {
-			first = err
-		}
-	})
-	if first != nil {
-		return 0, fmt.Errorf("comments: insert imported batch: %w", first)
-	}
-	return len(params), nil
+	return stored, nil
 }
 
-// importedParams builds the row of an imported comment; ok is false when
-// the text is empty.
-func importedParams(in ImportedInput) (p dbq.InsertImportedCommentParams, ok bool, err error) {
+// addImported appends the row of an imported comment to p and returns the
+// size of its body; nothing is added when the text is empty.
+func addImported(p *dbq.InsertImportedCommentsParams, in ImportedInput) (int, error) {
 	body := richtext.DocFromText(in.Text)
 	if body == nil {
-		return p, false, nil
+		return 0, nil
 	}
 	if err := richtext.ValidateDoc(body); err != nil {
-		return p, false, fmt.Errorf("comments: imported body: %w", err)
+		return 0, fmt.Errorf("comments: imported body: %w", err)
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
-		return p, false, err
+		return 0, err
 	}
-	kind := "system"
-	var label *string
+	kind, author, label := "system", uuid.Nil, in.AuthorLabel
 	if in.AuthorUserID != nil {
-		kind = "member"
-	} else {
-		label = &in.AuthorLabel
+		kind, author, label = "member", *in.AuthorUserID, ""
 	}
-	return dbq.InsertImportedCommentParams{
-		ID: id, ItemID: in.ItemID, Kind: kind, AuthorUserID: in.AuthorUserID, AuthorLabel: label,
-		Body: body, BodyText: strings.TrimSpace(richtext.PlainText(body)), CreatedAt: pgtype.Timestamptz{Time: in.CreatedAt, Valid: true},
-	}, true, nil
+	p.Ids = append(p.Ids, id)
+	p.ItemIds = append(p.ItemIds, in.ItemID)
+	p.Kinds = append(p.Kinds, kind)
+	p.AuthorUserIds = append(p.AuthorUserIds, author)
+	p.AuthorLabels = append(p.AuthorLabels, label)
+	p.Bodies = append(p.Bodies, body)
+	p.BodyTexts = append(p.BodyTexts, strings.TrimSpace(richtext.PlainText(body)))
+	p.CreatedAts = append(p.CreatedAts, pgtype.Timestamptz{Time: in.CreatedAt, Valid: true})
+	return len(body), nil
 }
