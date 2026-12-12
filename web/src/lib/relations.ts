@@ -5,7 +5,7 @@
 // marked a duplicate): the caller resolves it through the lookup cache (F10)
 // and passes it in `items` with the board items.
 
-import { ApiError, apiErrorText, apiFetch, newMutationId, RESYNC_MESSAGE } from "./api";
+import { ApiError, apiErrorText, apiFetch, newMutationId, RESYNC_MESSAGE, WRITE_TIMEOUT_MS } from "./api";
 import { compareInstant } from "./instant";
 import type { Patch, ProjectSync } from "./sync/ProjectSync";
 import type { Item, Relation, RelationKind } from "./types";
@@ -145,7 +145,7 @@ export function removeRelationPatch(id: string): Patch {
   };
 }
 
-export const RELATION_TIMEOUT_MS = 15_000;
+export const RELATION_TIMEOUT_MS = WRITE_TIMEOUT_MS;
 export const ADD_FAILED = "Gagal menambah relasi. Coba lagi.";
 export const REMOVE_FAILED = "Gagal menghapus relasi. Coba lagi.";
 

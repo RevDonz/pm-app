@@ -5,7 +5,7 @@
 // echo; archive-page DTOs live in TanStack (["archived", projectId, q]), never
 // in ProjectSync.
 
-import { apiErrorText, apiFetch, newMutationId, RESYNC_MESSAGE } from "./api";
+import { apiErrorText, apiFetch, newMutationId, RESYNC_MESSAGE, WRITE_TIMEOUT_MS } from "./api";
 import { showSnackbar } from "./snackbar";
 import { removeItem, type ProjectSync } from "./sync/ProjectSync";
 import type { Item, StatusCategory } from "./types";
@@ -16,7 +16,7 @@ export const ARCHIVE_OPEN_SUBTASKS = "Sub-task belum selesai.";
 /** item_in_intake (spec §5.5); the task menu shows no Arsipkan for an intake request at all. */
 export const ARCHIVE_IN_INTAKE = "Terima task ini dulu dari Intake.";
 
-export const ARCHIVE_TIMEOUT_MS = 15_000;
+export const ARCHIVE_TIMEOUT_MS = WRITE_TIMEOUT_MS;
 export const ARCHIVE_FAILED = "Gagal mengarsipkan task";
 export const UNARCHIVE_FAILED = "Gagal memulihkan task";
 
