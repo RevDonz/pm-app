@@ -605,11 +605,14 @@ func (b builder) comment() (any, error) {
 	if in.Kind == "system" {
 		return nil, errSkip
 	}
-	// The comment's own time, not only the event's: an edit after the item was
-	// accepted must not send a text of its Intake period.
+	// An edit is judged by the comment's own time: after the item was accepted
+	// it must not send a text of its Intake period. The edit's seq says nothing
+	// about whether the comment or the accept was first when the two raced
+	// (see ListWebhookItemRefs), so an accept up to a minute before the comment
+	// holds it back too.
 	at := b.e.CreatedAt
 	if in.CreatedAt.Before(at) {
-		at = in.CreatedAt
+		at = in.CreatedAt.Add(-time.Minute)
 	}
 	keys, err := b.boardItemsAt(at, in.ItemID)
 	if err != nil {

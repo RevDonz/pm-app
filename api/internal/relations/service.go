@@ -252,9 +252,9 @@ func logBoth(ctx context.Context, tx pgx.Tx, q *dbq.Queries, r DTO, actor items.
 // Remove deletes a relation under the caller's project lock, logs
 // relation_removed on both items and emits relation.deleted {"id",
 // "from_item_id","to_item_id"}: the row is gone, and webhooks must know whose
-// relation it was (clients read only the id). A missing
-// relation is ErrNotFound. Allowed even when an end is archived: it is cleanup,
-// and only NEW relations from an archived item are refused (ruling F5).
+// relation it was (clients read only the id). A missing relation is
+// ErrNotFound. Allowed even when an end is archived: it is cleanup, and only
+// NEW relations from an archived item are refused (ruling F5).
 func Remove(ctx context.Context, tx pgx.Tx, id uuid.UUID, actor items.Actor, cmid string) error {
 	q := dbq.New(tx)
 	row, err := q.DeleteRelation(ctx, id)

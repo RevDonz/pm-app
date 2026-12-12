@@ -439,7 +439,10 @@ func TestPublicValuesMatchEvent(t *testing.T) {
 
 		switch name {
 		case "item":
-			assert.Equal(t, in["status_id"], dig(t, out, "status", "id"), at)
+			var name, category string
+			require.NoError(t, e.Pool.QueryRow(t.Context(), `SELECT name, category FROM statuses WHERE id = $1`, in["status_id"]).Scan(&name, &category), at)
+			require.NotEqual(t, name, category)
+			assert.Equal(t, map[string]any{"id": in["status_id"], "name": name, "category": category}, out["status"], at)
 			assert.Equal(t, in["assignee_ids"], idsOf(out["assignees"]), at)
 			assert.Equal(t, in["label_ids"], idsOf(out["labels"]), at)
 			assert.Equal(t, in["requester"] != nil, out["has_requester"], at)
@@ -854,6 +857,13 @@ func TestIntakePeriodEventsNeverSent(t *testing.T) {
 			e.Exec(`UPDATE activities SET created_at = $2::timestamptz - interval '1 second' WHERE item_id = $1 AND kind = 'intake_accepted'`, id, triage.CreatedAt)
 			e.Exec(`UPDATE project_events SET created_at = $3::timestamptz - interval '1 second' WHERE project_id = $1 AND seq = $2`, e.P.ID, created[0].Seq, triage.CreatedAt)
 			assert.Nil(t, e.build(hook, nil, triage), "accept waited for the comment")
+			// Its edit comes after the accept by seq; the comment's own time
+			// cannot tell, so edits of comments from that minute stay back.
+			edited := apienv.OfType(e.Events(), events.CommentUpdated)
+			assert.Nil(t, e.build(hook, nil, edited[len(edited)-1]), "an edit of that comment")
+			// A comment written later than that is forwarded when edited.
+			e.Exec(`UPDATE activities SET created_at = $2::timestamptz - interval '61 seconds' WHERE item_id = $1 AND kind = 'intake_accepted'`, id, triage.CreatedAt)
+			assert.NotNil(t, e.build(hook, nil, edited[len(edited)-1]), "an edit of a board comment")
 		})
 	}
 }
