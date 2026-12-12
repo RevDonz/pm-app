@@ -416,7 +416,7 @@ func TestSearchCommentSnippetVisibility(t *testing.T) {
 		for _, q := range []string{"sandi", "bocor", "kata sandi", "sand"} {
 			rec := e.get(c, "/api/search?"+url.Values{"q": {q}}.Encode())
 			require.Equal(t, 200, rec.Code)
-			assert.JSONEq(t, `{"results":[]}`, rec.Body.String(), "user %s q %q", user, q)
+			assert.JSONEq(t, `{"results":[],"pages":[]}`, rec.Body.String(), "user %s q %q", user, q)
 			assert.NotContains(t, rec.Body.String(), "bocor")
 		}
 	}

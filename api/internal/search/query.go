@@ -160,6 +160,7 @@ ORDER BY m.is_key DESC, m.title_prefix DESC, m.rank DESC, m.updated_at DESC, m.i
 
 // params are the validated inputs of one search.
 type params struct {
+	q         string
 	esc       string
 	tsq       string
 	key       *string
@@ -174,6 +175,7 @@ type params struct {
 // validated), the optional project, the scope and the limit (1..MaxLimit).
 func newParams(q string, projectID *uuid.UUID, scope Scope, limit int) params {
 	p := params{
+		q:         q,
 		esc:       escapeLike(q),
 		tsq:       searchTSQuery(q),
 		trigram:   wordRunes(q) >= trigramMinWordRunes,

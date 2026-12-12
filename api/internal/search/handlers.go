@@ -1,4 +1,4 @@
-// Package search serves cross-project full-text search (GET /api/search)
+// Package search serves cross-project full-text search of items and pages (GET /api/search)
 // and key lookup (GET /api/items/lookup), spec §5.10. Visibility is decided
 // inside the SQL of both, through pm_visible_project_ids, never after it.
 package search
@@ -100,7 +100,8 @@ func (h *Handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 
 // searchResponse is the body of GET /api/search.
 type searchResponse struct {
-	Results []Result `json:"results"`
+	Results []Result  `json:"results"`
+	Pages   []PageHit `json:"pages"` // never null
 }
 
 // parseRequest validates the query string of GET /api/search.
@@ -142,7 +143,8 @@ func parseRequest(r *http.Request) (q string, projectID *uuid.UUID, scope Scope,
 
 // search serves GET /api/search?q=&project_id=&scope=&limit=: items of the
 // projects the user can see matching q by key, words, title substring or a
-// comment, ranked. project_id narrows; an invisible one yields no results.
+// comment, ranked, and at most PageLimit of their pages matching by title or
+// content. project_id narrows; an invisible one yields no results.
 func (h *Handlers) search(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	if !h.searchLimiter.Allow(user.ID.String()) {
@@ -158,7 +160,10 @@ func (h *Handlers) search(w http.ResponseWriter, r *http.Request) {
 	var out searchResponse
 	err := h.readTx(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		out.Results, err = run(ctx, tx, user.ID, p)
+		if out.Results, err = run(ctx, tx, user.ID, p); err != nil {
+			return err
+		}
+		out.Pages, err = runPages(ctx, tx, user.ID, p)
 		return err
 	})
 	if err != nil {
