@@ -34,6 +34,7 @@ import (
 	"pmapp/internal/realtime"
 	"pmapp/internal/server"
 	"pmapp/internal/storage"
+	"pmapp/internal/webhooks"
 	"pmapp/internal/workflow"
 )
 
@@ -271,6 +272,14 @@ func serve() error {
 		store = ds
 		slog.Info("attachments enabled", "dir", cfg.UploadDir)
 	}
+	allow, err := webhooks.ParseAllowHosts(cfg.WebhookAllow, cfg.WebhookAllowBroad)
+	if err != nil {
+		return err
+	}
+	webhookGuard := webhooks.NewGuard(allow, cfg.WebhookTestLoopback)
+	if cfg.WebhookTestLoopback {
+		slog.Warn("WEBHOOK_TEST_LOOPBACK=1: webhooks may reach loopback addresses (dev and E2E only)")
+	}
 	if err := db.Migrate(cfg.DatabaseURL); err != nil {
 		return err
 	}
@@ -283,7 +292,8 @@ func serve() error {
 	defer pool.Close()
 
 	hub := realtime.NewHub(pool)
-	dispatcher := events.NewDispatcher(pool, hub)
+	webhookNotifier := webhooks.NewNotifier(pool)
+	dispatcher := events.NewDispatcher(pool, events.MultiPublisher{hub, webhookNotifier})
 	// The start snapshot must precede serving: an event committed before it is
 	// treated as already sent, so a client accepted earlier could miss it.
 	if err := dispatcher.Start(ctx); err != nil {
@@ -343,6 +353,12 @@ func serve() error {
 		return nil
 	})
 
+	// Webhooks: the notifier keeps the set of projects with an active webhook.
+	workers.Go(func() error {
+		webhookNotifier.Run(workCtx)
+		return nil
+	})
+
 	// Personal API tokens: one store resolves Bearer requests and queues their
 	// last use; one writer drains the queue until stopWork (after the HTTP
 	// server and the hub shut down).
@@ -369,6 +385,8 @@ func serve() error {
 			Hub:                 hub,
 			Store:               store,
 			Tokens:              tokens,
+			WebhookGuard:        webhookGuard,
+			WebhookNotifier:     webhookNotifier,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

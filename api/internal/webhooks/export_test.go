@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/netip"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // ErrBlocked is the error the dial-time check returns.
@@ -106,3 +108,6 @@ func (g *Guard) DialForTest(ctx context.Context, rawURL, addr string) (net.Conn,
 
 // Classify maps a client error to a Result.
 func Classify(err error) Result { return classify(err) }
+
+// HasActive reports whether the notifier's set has the project.
+func (n *Notifier) HasActive(projectID uuid.UUID) bool { return n.hasActive(projectID) }

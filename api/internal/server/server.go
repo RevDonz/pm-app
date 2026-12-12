@@ -37,6 +37,7 @@ import (
 	"pmapp/internal/statuses"
 	"pmapp/internal/storage"
 	"pmapp/internal/views"
+	"pmapp/internal/webhooks"
 	"pmapp/internal/workflow"
 )
 
@@ -67,6 +68,10 @@ type Deps struct {
 	// whose last-use writes then stay queued (main passes the store whose
 	// RunUsage runs in its workers).
 	Tokens auth.TokenLookup
+	// WebhookGuard checks webhook URLs (nil: a guard without an allowlist);
+	// WebhookNotifier reloads after a webhook change (nil: none). main wires both.
+	WebhookGuard    *webhooks.Guard
+	WebhookNotifier *webhooks.Notifier
 }
 
 func New(deps Deps) http.Handler {
@@ -181,6 +186,8 @@ func New(deps Deps) http.Handler {
 		views.NewHandlers(deps.Pool, sessions, deps.Dispatcher, viewsPub).Mount(r)
 		attachmentsH.Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
+		// Webhook management: session only, not in TokenRoutes.
+		webhooks.NewHandlers(deps.Pool, sessions, deps.WebhookGuard, deps.WebhookNotifier).Mount(r)
 		requesterH.Mount(r) // public: no session
 	})
 	return r
