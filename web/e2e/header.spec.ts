@@ -48,7 +48,7 @@ test("one settings icon; the view toggle is the last toolbar control", async ({ 
     await expect(a.getByRole("link", { name: "Pengaturan proyek" })).toHaveCount(1);
 
     // Row 2: the five tabs, underlined, 40 px high; Task is current.
-    await expect(tabs(a).getByRole("link")).toHaveText(["Task", "Siklus", "Modul", "Intake", "Arsip"]);
+    await expect(tabs(a).getByRole("link")).toHaveText(["Task", "Siklus", "Modul", "Intake", "Analitik", "Arsip"]);
     await expect(tabs(a).getByRole("link", { name: "Task" })).toHaveAttribute("aria-current", "page");
     expect((await tabs(a).getByRole("list").boundingBox())!.height).toBe(40);
 
@@ -90,7 +90,7 @@ test.describe("phone", () => {
     try {
       await p.goto(`/p/${project.key}`);
       const list = tabs(p).getByRole("list");
-      await expect(tabs(p).getByRole("link")).toHaveCount(5);
+      await expect(tabs(p).getByRole("link")).toHaveCount(6);
       expect((await list.boundingBox())!.height).toBe(44);
       for (const link of await tabs(p).getByRole("link").all()) expect((await link.boundingBox())!.height).toBe(44);
 

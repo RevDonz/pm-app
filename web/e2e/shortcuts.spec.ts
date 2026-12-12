@@ -202,6 +202,19 @@ test("the ? overlay passes axe", async ({ a, project }) => {
   await expect(a.getByRole("switch", { name: "Pintasan satu tombol" })).toBeChecked();
 });
 
+test("Ctrl+K over the ? overlay: Esc closes the palette first, then the overlay", async ({ a, project }) => {
+  await board(a, project);
+  await a.keyboard.press("?");
+  await expect(help(a)).toBeVisible();
+  await a.keyboard.press("Control+k");
+  await expect(palette(a)).toBeVisible();
+  await a.keyboard.press("Escape");
+  await expect(palette(a)).toHaveCount(0);
+  await expect(help(a)).toBeVisible();
+  await a.keyboard.press("Escape");
+  await expect(help(a)).toHaveCount(0);
+});
+
 test("N on a cycle page with a task open: the panel closes, then the cycle's quick add (or, in an ended cycle, the board's) gets focus", async ({ a, project }) => {
   const res = await a.request.post(`/api/projects/${project.id}/cycles`, {
     headers: { Origin: ORIGIN },

@@ -35,7 +35,7 @@ export const LAYOUT_META: Record<Layout, LayoutMeta> = {
  * the task page's `layouts` map (tsc fails without it, the map is keyed by EnabledLayout). A URL or saved view
  * asking for another one shows the default layout.
  */
-export const ENABLED_LAYOUTS = ["board", "list"] as const satisfies readonly Layout[];
+export const ENABLED_LAYOUTS = ["board", "list", "spreadsheet"] as const satisfies readonly Layout[];
 export type EnabledLayout = (typeof ENABLED_LAYOUTS)[number];
 
 export function isEnabledLayout(l: Layout): l is EnabledLayout {

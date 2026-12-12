@@ -272,16 +272,16 @@ export function filterItems(items: Map<string, Item>, spec: FilterSpecV1, ctx: M
 }
 
 /**
- * Same ids pointing at the same item objects, in the same order. Lets the page
- * keep the previous filtered Map when a keystroke does not change the result,
- * so the board's columns and cards do not re-render.
+ * Same ids pointing at the same objects, in the same order. Lets a screen keep
+ * the previous Map (lib/useSameMap) when a keystroke or an event does not
+ * change it, so the board's columns and cards do not re-render.
  */
-export function sameEntries(a: Map<string, Item>, b: Map<string, Item>): boolean {
+export function sameEntries<V>(a: ReadonlyMap<string, V>, b: ReadonlyMap<string, V>): boolean {
   if (a === b) return true;
   if (a.size !== b.size) return false;
   const ib = b.entries();
   for (const [id, it] of a) {
-    const next = ib.next().value as [string, Item];
+    const next = ib.next().value as [string, V];
     if (next[0] !== id || next[1] !== it) return false;
   }
   return true;

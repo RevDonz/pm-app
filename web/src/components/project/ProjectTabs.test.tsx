@@ -37,10 +37,18 @@ const names = (links: HTMLAnchorElement[]) => links.map((a) => a.getAttribute("a
 const current = (links: HTMLAnchorElement[]) => links.filter((a) => a.getAttribute("aria-current") === "page").map((a) => a.textContent);
 
 describe("ProjectTabs", () => {
-  test("tabs link to /p/KEY, /cycles, /modules, /intake, /archive with aria-current on the active one", () => {
+  test("ProjectTabs: Task · Siklus · Modul · Intake · Analitik · Arsip; placeholder 6 pills; error state shows Analitik", () => {
+    expect(names(render("/p/BIL"))).toEqual(["Task", "Siklus", "Modul", "Intake", "Analitik", "Arsip"]);
+    expect(current(render("/p/BIL/analytics"))).toEqual(["Analitik"]);
+    expect(tabRowFor({ project: null, status: "error", fase2: false })).toBe("all");
+    act(() => root.render(<ProjectTabsPlaceholder />));
+    expect(host.querySelectorAll("span")).toHaveLength(6);
+  });
+
+  test("tabs link to /p/KEY, /cycles, /modules, /intake, /analytics, /archive with aria-current on the active one", () => {
     let links = render("/p/BIL");
-    expect(names(links)).toEqual(["Task", "Siklus", "Modul", "Intake", "Arsip"]);
-    expect(links.map((a) => a.getAttribute("href"))).toEqual(["/p/BIL", "/p/BIL/cycles", "/p/BIL/modules", "/p/BIL/intake", "/p/BIL/archive"]);
+    expect(names(links)).toEqual(["Task", "Siklus", "Modul", "Intake", "Analitik", "Arsip"]);
+    expect(links.map((a) => a.getAttribute("href"))).toEqual(["/p/BIL", "/p/BIL/cycles", "/p/BIL/modules", "/p/BIL/intake", "/p/BIL/analytics", "/p/BIL/archive"]);
     expect(current(links)).toEqual(["Task"]);
     expect(host.querySelector("nav")?.getAttribute("aria-label")).toBe("Bagian proyek");
 
@@ -78,7 +86,7 @@ describe("ProjectTabs", () => {
     expect(current(links)).toEqual(["Task"]);
   });
 
-  test("tabRowFor: a placeholder while the snapshot loads; then five tabs on protocol 3, only Task below it or without access", () => {
+  test("tabRowFor: a placeholder while the snapshot loads; then every tab on protocol 3, only Task below it or without access", () => {
     expect(tabRowFor({ project: null, status: "loading", fase2: false })).toBe("placeholder");
     expect(tabRowFor({ project: {}, status: "ready", fase2: true })).toBe("all");
     expect(tabRowFor({ project: {}, status: "ready", fase2: false })).toBe("task");

@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDown, ArrowUp, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, X } from "lucide-react";
 import Link from "next/link";
 import { useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { compareInstant } from "@/lib/instant";
@@ -132,19 +132,23 @@ export function ListSortControl({ sort, onSortChange, compact = false }: { sort:
       <label htmlFor={id} className={cn("text-sm font-semibold text-muted", compact && "max-xl:sr-only")}>
         Urutkan
       </label>
-      <select
-        id={id}
-        value={sort?.key ?? ""}
-        onChange={(e) => onSortChange(e.target.value ? { key: e.target.value as SortKey, dir: "asc" } : null)}
-        className={cn("rounded-control border border-border bg-surface px-3", compact ? "min-h-9 text-sm" : "min-h-11 text-base")}
-      >
-        <option value="">Urutan papan</option>
-        {options.map((o) => (
-          <option key={o.key} value={o.key}>
-            {o.label}
-          </option>
-        ))}
-      </select>
+      <span className="relative inline-flex">
+        {/* Without the visible word "Urutkan" (below 1280 px) the icon says what the select is. */}
+        {compact && <ArrowUpDown aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted xl:hidden" />}
+        <select
+          id={id}
+          value={sort?.key ?? ""}
+          onChange={(e) => onSortChange(e.target.value ? { key: e.target.value as SortKey, dir: "asc" } : null)}
+          className={cn("rounded-control border border-border bg-surface px-3", compact ? "min-h-9 text-sm max-xl:pl-8 max-xl:pr-2" : "min-h-11 text-base")}
+        >
+          <option value="">Urutan papan</option>
+          {options.map((o) => (
+            <option key={o.key} value={o.key}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </span>
       {sort && (
         <button
           type="button"

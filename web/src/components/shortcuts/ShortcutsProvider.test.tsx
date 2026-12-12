@@ -133,3 +133,11 @@ test("the overlay's Navigasi group lists the enabled layouts first, then the pro
   expect(rows.slice(0, ENABLED_LAYOUTS.length)).toEqual(ENABLED_LAYOUTS.map((l) => `Ke ${LAYOUT_META[l].label}=Glalu${LAYOUT_META[l].chordKey.toUpperCase()}`));
   expect(rows.at(-1)).toBe("Buka Inbox=GlaluI");
 });
+
+test("the overlay's Tabel group (§5.1)", () => {
+  act(() => root.render(<ShortcutsProvider>{null}</ShortcutsProvider>));
+  act(() => void capture("?"));
+  const sheet = [...help()!.querySelectorAll("section")].find((s) => s.querySelector("h3")?.textContent === "Tabel")!;
+  const rows = [...sheet.querySelectorAll("dl > div")].map((r) => `${r.querySelector("dt")!.textContent}=${r.querySelector("dd")!.textContent}`);
+  expect(rows).toEqual(["Pindah sel=Panah", "Ubah sel=EnteratauF2", "Batal=Esc", "Ke awal atau akhir tabel=CtrlHomeatauCtrlEnd"]);
+});

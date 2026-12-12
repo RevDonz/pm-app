@@ -14,7 +14,7 @@ export interface WorkflowDialogRequest {
 export type OpenDialog = (req: WorkflowDialogRequest) => Promise<MoveExtras | null>;
 
 /**
- * The board's drop interceptor (also used by the list view and "Pindahkan ke…").
+ * The dialog a move needs, or null when it goes as is (also asked by the Tabel, which opens no next cell under a dialog).
  * Decides by the target category and the item's own state:
  *  - to awaiting_confirmation, or to done with a requester email, from anywhere
  *    but awaiting: the "Kirim konfirmasi ke pemohon" dialog;
@@ -22,21 +22,26 @@ export type OpenDialog = (req: WorkflowDialogRequest) => Promise<MoveExtras | nu
  *    (the server would answer 422 confirmation_pending);
  *  - to cancelled with a requester email: the cancel dialog (notify or not);
  *  - a drop in the item's own column (a reorder), and anything else, moves as is.
- * A cancelled dialog (null) cancels the move.
+ */
+export function workflowDialogFor(item: Item, status: Status, from: StatusCategory | undefined): WorkflowDialogKind | null {
+  // A drop inside the item's own column is a plain reorder: never a dialog.
+  if (status.id === item.status_id) return null;
+  const hasEmail = !!item.requester?.email;
+  const awaitingNow = from === "awaiting_confirmation";
+  const to = status.category;
+  if (to === "awaiting_confirmation" && !awaitingNow) return "awaiting";
+  if (to === "done" && hasEmail) return awaitingNow ? "close_without_confirmation" : "awaiting";
+  if (to === "cancelled" && hasEmail) return "cancel";
+  return null;
+}
+
+/**
+ * The board's drop interceptor (also used by the list view and "Pindahkan ke…"): opens the dialog
+ * workflowDialogFor names. A cancelled dialog (null) cancels the move.
  */
 export function dialogDropInterceptor(openDialog: OpenDialog, categoryOf: (item: Item) => StatusCategory | undefined): DropInterceptor {
   return async (item, status) => {
-    // A drop inside the item's own column is a plain reorder: never a dialog.
-    if (status.id === item.status_id) return {};
-    const hasEmail = !!item.requester?.email;
-    const awaitingNow = categoryOf(item) === "awaiting_confirmation";
-    const to = status.category;
-
-    if (to === "awaiting_confirmation" && !awaitingNow) return openDialog({ kind: "awaiting", item, status });
-    if (to === "done" && hasEmail) {
-      return openDialog({ kind: awaitingNow ? "close_without_confirmation" : "awaiting", item, status });
-    }
-    if (to === "cancelled" && hasEmail) return openDialog({ kind: "cancel", item, status });
-    return {};
+    const kind = workflowDialogFor(item, status, categoryOf(item));
+    return kind ? openDialog({ kind, item, status }) : {};
   };
 }
