@@ -182,6 +182,24 @@ describe("collab load and save through the api", () => {
     expect(r.go.stores[0]!.outcome?.kind).toBe("ok");
   });
 
+  test("afterUnloadDocument without a stash never drops a dirty saver: it is retained from the saver's own document", async () => {
+    const r = await running();
+    const c = pageClaims(r.go, Date.now());
+    const p = open(r, c);
+    expect(await p.outcome).toBe("synced");
+    r.go.storeDown = true;
+    p.doc.getText("t").insert(0, "no stash");
+    await waitFor(() => r.collab.hocuspocus.documents.get(`page:${c.pid}`)?.getText("t").toString() === "no stash");
+    // afterUnloadDocument with no beforeUnloadDocument stash (e.g. cleared by a racing connect).
+    await r.collab.hocuspocus.hooks("afterUnloadDocument", { instance: r.collab.hocuspocus, documentName: `page:${c.pid}` });
+    expect(r.collab.registry.retainedDoc(c.pid)?.getText("t").toString()).toBe("no stash");
+    expect(r.collab.registry.dirtyCount()).toBe(1);
+    p.destroy();
+    r.go.storeDown = false;
+    await r.collab.registry.flushAll(5_000);
+    expect(r.go.text(c.pid)).toBe("no stash");
+  });
+
   test("410 → connections closed 4410, document dropped without saving", async () => {
     const r = await running();
     const a = pageClaims(r.go, Date.now());

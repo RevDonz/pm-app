@@ -83,8 +83,8 @@ export class DocSaver {
   private lastEditor: { id: string; seq: number } | null = null;
   private seq = 0;
   private wake: (() => void) | null = null;
-  /** flush() calls waiting: backoff sleeps are capped at FLUSH_MAX_SLEEP_MS. */
-  private flushing = 0;
+  /** Until this instant (a flush's deadline) backoff sleeps are capped at FLUSH_MAX_SLEEP_MS. */
+  private flushUntil = 0;
   private noGrantStreak = 0;
 
   constructor(o: DocSaverOptions) {
@@ -113,6 +113,11 @@ export class DocSaver {
     return this._gone;
   }
 
+  /** The Y.Doc the saver currently follows (Hocuspocus's document, or a retained copy). */
+  get document(): Y.Doc {
+    return this.doc;
+  }
+
   get unsavedBytes(): number {
     return this.pendingBytes;
   }
@@ -137,21 +142,30 @@ export class DocSaver {
 
   /**
    * Stores now, without waiting for the debounce, and resolves once nothing is
-   * unsaved or the saver cannot store any more (full, gone, stopped). A backoff
-   * sleep in progress is cut short once; the store stays single-flight.
+   * unsaved, the saver cannot store any more (full, gone, stopped), or
+   * `timeoutMs` has passed (default 20 s, the SIGTERM window). Until that
+   * deadline backoff sleeps are capped at 1 s and a sleep in progress is cut
+   * short; after it the normal backoff resumes, so a flush that gave up never
+   * turns into a retry storm. The store stays single-flight throughout.
    */
-  async flush(): Promise<void> {
-    this.flushing += 1;
+  async flush(timeoutMs = 20_000): Promise<void> {
+    const until = Date.now() + timeoutMs;
+    this.flushUntil = Math.max(this.flushUntil, until);
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<"timeout">((r) => {
+      timer = setTimeout(() => r("timeout"), timeoutMs);
+      timer.unref?.();
+    });
     try {
       for (;;) {
         this.kick();
         this.wakeUp();
         const run = this.running;
         if (!run) return;
-        await run;
+        if ((await Promise.race([run, deadline])) === "timeout") return;
       }
     } finally {
-      this.flushing -= 1;
+      clearTimeout(timer);
     }
   }
 
@@ -206,7 +220,7 @@ export class DocSaver {
   }
 
   private async sleep(ms: number): Promise<void> {
-    const wait = this.flushing > 0 ? Math.min(ms, FLUSH_MAX_SLEEP_MS) : ms;
+    const wait = Date.now() < this.flushUntil ? Math.min(ms, FLUSH_MAX_SLEEP_MS) : ms;
     await Promise.race([this.sleepFn(wait), new Promise<void>((r) => (this.wake = r))]);
     this.wake = null;
   }

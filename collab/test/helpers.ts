@@ -6,7 +6,7 @@ import * as Y from "yjs";
 import type { ApiClient } from "../src/api.js";
 import { FakeGo } from "./fakeApi.js";
 import { loadConfig, type Config } from "../src/config.js";
-import { createCollab, type Collab } from "../src/server.js";
+import { createCollab, type Collab, type CollabDeps } from "../src/server.js";
 import { setLogSink } from "../src/log.js";
 
 export const BASE_URL = "http://localhost:8780";
@@ -79,7 +79,7 @@ export type Running = { collab: Collab; port: number; url: string; cfg: Config; 
 /** Starts collab on random ports; the api is a FakeGo unless `deps.api` is given. */
 export async function startCollab(
   cfg: Config = testConfig(),
-  deps: { api?: ApiClient; now?: () => number } = {},
+  deps: Partial<CollabDeps> = {},
 ): Promise<Running> {
   const api = deps.api ?? new FakeGo();
   const collab = createCollab(cfg, { ...deps, api });
@@ -177,4 +177,67 @@ export async function waitFor(fn: () => boolean, timeoutMs = 3_000): Promise<voi
     if (Date.now() > end) throw new Error("waitFor: timed out");
     await sleep(10);
   }
+}
+
+// ---- Raw protocol clients (for limit tests that a provider would not trigger) ----
+
+export function varUint(n: number): number[] {
+  const out: number[] = [];
+  do {
+    out.push((n & 0x7f) | (n > 0x7f ? 0x80 : 0));
+    n = Math.floor(n / 128);
+  } while (n > 0);
+  return out;
+}
+
+export function varBytes(b: Uint8Array | number[]): number[] {
+  return [...varUint(b.length), ...b];
+}
+
+/** A Hocuspocus frame: varString(name), varUint(type), then `rest`. */
+export function frame(name: string, type: number, rest: Uint8Array | number[] = []): Buffer {
+  return Buffer.from([...varBytes(Buffer.from(name, "utf8")), ...varUint(type), ...rest]);
+}
+
+/** Auth (2) / Token (0) / varString(token). */
+export function authFrame(name: string, token: string): Buffer {
+  return frame(name, 2, [0, ...varBytes(Buffer.from(token, "utf8"))]);
+}
+
+/** Sync (0) / Update (2) / varUint8Array(update). */
+export function updateFrame(name: string, update: Uint8Array): Buffer {
+  return frame(name, 0, [2, ...varBytes(update)]);
+}
+
+export type RawClient = {
+  ws: WebSocket;
+  closed: Promise<{ code: number; reason: string }>;
+  received: Buffer[];
+  send(b: Buffer): void;
+};
+
+/** A raw `ws` client with the right Origin (or the given one). Resolves once open (or closed). */
+export function rawClient(url: string, origin = BASE_URL): Promise<RawClient> {
+  return new Promise((resolve) => {
+    const ws = new WebSocket(url, { origin });
+    const received: Buffer[] = [];
+    const closed = new Promise<{ code: number; reason: string }>((r) =>
+      ws.on("close", (code, reason) => r({ code, reason: reason.toString() })),
+    );
+    const client: RawClient = { ws, closed, received, send: (b) => ws.send(b) };
+    ws.on("message", (d) => received.push(Buffer.from(d as Buffer)));
+    ws.on("error", () => {});
+    ws.on("open", () => resolve(client));
+    ws.on("unexpected-response", () => resolve(client));
+    closed.then(() => resolve(client));
+  });
+}
+
+/** A raw client authenticated on `page:<pid>` (waits for the server's first answer). */
+export async function authedRaw(url: string, c: TestClaims, secret: Buffer): Promise<RawClient> {
+  const client = await rawClient(url);
+  client.send(authFrame(`page:${c.pid}`, makeToken(c, secret)));
+  const end = Date.now() + 3_000;
+  while (client.received.length === 0 && Date.now() < end) await sleep(5);
+  return client;
 }

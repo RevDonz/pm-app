@@ -222,7 +222,7 @@ describe("admission", () => {
     const injected = `page:00000000-0000-0000-0000-000000000000\n{"level":"error","msg":"INJECTED"}`;
     expect(await rawSession(r.url, [frame(injected, 0, [0, 0])])).toBe(4400);
     expect(await rawSession(r.url, [frame("page:not-a-uuid", 0, [0, 0])])).toBe(4400);
-    expect(await rawSession(r.url, [frame("x".repeat(100_000), 0, [0, 0])])).toBe(4400);
+    expect(await rawSession(r.url, [frame("x".repeat(60_000), 0, [0, 0])])).toBe(4400); // under the 64 KiB pre-auth cap
     expect(await rawSession(r.url, [Buffer.from([0xff, 0xff, 0xff])])).toBe(4400); // truncated varUint
     expect(await rawSession(r.url, [frame("page:\u0000", 2, [0])])).toBe(4400);
     for (const line of [...logs.lines, ...consoleLines]) expect(line).not.toContain("INJECTED");
@@ -233,7 +233,8 @@ describe("admission", () => {
   test("pre-auth limits: 5 s auth timeout, ≤ 8 messages / 64 KiB queued, ≤ 2 pending documents", async () => {
     const r = await running();
     const cfg = r.collab.hocuspocus.configuration;
-    expect([cfg.authenticationTimeout, cfg.maxUnauthenticatedQueueSize]).toEqual([5_000, 64 * 1024]);
+    // Hocuspocus's own timeout is a backstop 1 s behind collab's 5 s timer (limits.test checks the 5 s and the 4401).
+    expect([cfg.authenticationTimeout, cfg.maxUnauthenticatedQueueSize]).toEqual([6_000, 64 * 1024]);
     expect([cfg.maxUnauthenticatedQueueMessages, cfg.maxPendingDocuments]).toEqual([8, 2]);
     const name = `page:${claims(Date.now()).pid}`;
     const sync = () => frame(name, 0, [0, 0]);
@@ -242,7 +243,8 @@ describe("admission", () => {
     expect(nine).not.toBe(1000);
     // A third pending document on one socket: torn down too.
     const names = [0, 1, 2].map(() => `page:${claims(Date.now()).pid}`);
-    expect(await rawSession(r.url, names.map((n) => frame(n, 0, [0, 0])))).not.toBe(1000);
+    // Hocuspocus's own reset (4205) before authentication is reported as 4429 (P12).
+    expect(await rawSession(r.url, names.map((n) => frame(n, 0, [0, 0])))).toBe(4429);
   });
 
   test("a refused upgrade logs the client IP from X-Forwarded-For when the peer is a trusted proxy", async () => {

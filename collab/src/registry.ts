@@ -6,6 +6,8 @@ type Entry = {
   projectId: string;
   /** collab's own copy of a document Hocuspocus has unloaded while it was unsaved. */
   retained: Y.Doc | null;
+  /** Encoded size of the retained copy (memory budget). */
+  retainedBytes: number;
 };
 
 /**
@@ -25,7 +27,7 @@ export class DocRegistry {
 
   /** Registers the saver of a loaded (active) page. */
   track(pageId: string, saver: DocSaver, projectId: string): void {
-    this.entries.set(pageId, { saver, projectId, retained: null });
+    this.entries.set(pageId, { saver, projectId, retained: null, retainedBytes: 0 });
   }
 
   pageIds(): string[] {
@@ -57,10 +59,11 @@ export class DocRegistry {
       return;
     }
     const copy = new Y.Doc();
-    Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc), DB_ORIGIN);
+    const state = Y.encodeStateAsUpdate(doc);
+    Y.applyUpdate(copy, state, DB_ORIGIN);
     saver.rebind(copy);
     const projectId = this.entries.get(pageId)?.projectId ?? "";
-    this.entries.set(pageId, { saver, projectId, retained: copy });
+    this.entries.set(pageId, { saver, projectId, retained: copy, retainedBytes: state.byteLength });
     saver.markDirty(); // nobody is connected: no debounce to wait for
   }
 
@@ -75,6 +78,7 @@ export class DocRegistry {
     Y.applyUpdate(doc, Y.encodeStateAsUpdate(e.retained), "registry");
     e.saver.rebind(doc);
     e.retained = null;
+    e.retainedBytes = 0;
     // A saver sleeping in backoff (api down, no grant) tries again now.
     e.saver.retryNow();
     return e.saver;
@@ -107,6 +111,35 @@ export class DocRegistry {
   }
 
   /**
+   * The memory budget of the global gate (MAX_UNSAVED_BYTES): unsaved changes of
+   * every dirty page plus the full state of every retained copy (a retained copy
+   * is a whole document kept only because it is unsaved).
+   */
+  budgetBytes(): number {
+    let n = 0;
+    for (const e of this.entries.values()) {
+      if (e.saver.dirty) n += e.saver.unsavedBytes;
+      n += e.retainedBytes;
+    }
+    return n;
+  }
+
+  /** Stores the given pages' dirty changes now, waiting at most timeoutMs (the re-check). */
+  async flushPages(pageIds: string[], timeoutMs: number): Promise<void> {
+    const savers = pageIds.map((id) => this.entries.get(id)?.saver).filter((s): s is DocSaver => !!s && s.dirty);
+    if (savers.length === 0) return;
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, timeoutMs);
+    });
+    try {
+      await Promise.race([Promise.all(savers.map((s) => s.flush(timeoutMs))), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
    * Stores every dirty page now (no debounce; each saver stays single-flight)
    * until all are clean, or until `timeoutMs` has passed (SIGTERM: 20 s).
    */
@@ -116,11 +149,13 @@ export class DocRegistry {
     const timeout = new Promise<void>((resolve) => {
       timer = setTimeout(resolve, timeoutMs);
     });
+    const until = Date.now() + timeoutMs;
     const work = (async () => {
       while (!cancelled) {
         const dirty = [...this.entries.values()].filter((e) => e.saver.dirty);
-        if (dirty.length === 0) return;
-        await Promise.all(dirty.map((e) => e.saver.flush()));
+        const left = until - Date.now();
+        if (dirty.length === 0 || left <= 0) return;
+        await Promise.all(dirty.map((e) => e.saver.flush(left)));
       }
     })();
     try {

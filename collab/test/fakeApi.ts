@@ -186,8 +186,17 @@ export class FakeGo implements ApiClient {
     return { kind: "ok", contentRev: page.rev, emitted: false };
   }
 
+  /** Every check call, as received. */
+  readonly checks: CheckPair[][] = [];
+  /** Overrides the mode per pair (default: write when the page has a grant, else none). */
+  checkMode: ((p: CheckPair) => CheckResult["mode"]) | null = null;
+
   async check(pairs: CheckPair[]): Promise<CheckResult[]> {
-    return pairs.map((p) => ({ ...p, mode: this.pages.get(p.pageId)?.grant ? "write" : "none" }));
+    this.checks.push(pairs.map((p) => ({ ...p })));
+    return pairs.map((p) => ({
+      ...p,
+      mode: this.checkMode ? this.checkMode(p) : this.pages.get(p.pageId)?.grant ? "write" : "none",
+    }));
   }
 }
 
