@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 
@@ -44,7 +45,13 @@ const (
 	importMemory     = 128 << 20
 	importMemoryWait = 2 * time.Second
 	previewPerMinute = 10
+	importPerMinute  = 5
 )
+
+// uploadDeadline bounds reading one request body: the upload holds the
+// process's import slot and memory share, so a stalled client must not keep
+// them. (A var for the tests.)
+var uploadDeadline = 2 * time.Minute
 
 // importSem lets one import or preview run per process (G83).
 var importSem = semaphore.NewWeighted(1)
@@ -55,11 +62,12 @@ const (
 	MsgNotCSV         = "Kirim berkas sebagai text/csv."                         // (plan)
 	MsgNotMultipart   = "Kirim berkas dan pemetaan sebagai multipart/form-data." // (plan)
 	MsgRateLimited    = "Terlalu banyak permintaan. Coba lagi sebentar lagi."
-	MsgTooManyComment = "Berkas terlalu besar (maksimal 20000 komentar)." // (plan)
-	MsgTooManyStatus  = "Berkas terlalu besar (maksimal 200 status)."     // (plan)
-	MsgTooManyPeople  = "Berkas terlalu besar (maksimal 1000 orang)."     // (plan)
-	MsgTooManyLabels  = "Berkas terlalu besar (maksimal 1000 label)."     // (plan)
-	MsgMissingCSV     = "Berkas CSV tidak ditemukan di permintaan."       // (plan)
+	MsgTooManyComment = "Berkas terlalu besar (maksimal 20000 komentar)."                        // (plan)
+	MsgTooManyStatus  = "Berkas terlalu besar (maksimal 200 status)."                            // (plan)
+	MsgTooManyPeople  = "Berkas terlalu besar (maksimal 1000 orang)."                            // (plan)
+	MsgTooManyLabels  = "Berkas terlalu besar (maksimal 1000 label)."                            // (plan)
+	MsgMissingCSV     = "Berkas CSV tidak ditemukan di permintaan."                              // (plan)
+	MsgUploadTimeout  = "Unggahan terlalu lama (maks. 2 menit). Periksa koneksi lalu coba lagi." // (plan)
 )
 
 func errBusy() *httpx.Error {
@@ -74,6 +82,12 @@ func errTooLarge() *httpx.Error {
 	return &httpx.Error{Status: http.StatusRequestEntityTooLarge, Code: "payload_too_large", Message: csvx.MsgFileTooLarge}
 }
 
+// errUploadTimeout is 400, not 408: browsers may resend a request answered
+// 408 on their own.
+func errUploadTimeout() *httpx.Error {
+	return &httpx.Error{Status: http.StatusBadRequest, Code: "upload_timeout", Message: MsgUploadTimeout}
+}
+
 func importTooLarge(msg string) *httpx.Error {
 	return &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "import_too_large", Message: msg}
 }
@@ -85,13 +99,14 @@ type Handlers struct {
 	dispatcher *events.Dispatcher // may be nil
 	sources    []Source
 	previews   *httpx.RateLimiter
+	imports    *httpx.RateLimiter
 }
 
 // NewHandlers serves the given sources (the parsers live in importer/jira
 // and importer/linear, which import this package).
 func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, d *events.Dispatcher, sources ...Source) *Handlers {
 	return &Handlers{pool: pool, sessions: sessions, dispatcher: d, sources: sources,
-		previews: httpx.NewRateLimiter(previewPerMinute)}
+		previews: httpx.NewRateLimiter(previewPerMinute), imports: httpx.NewRateLimiter(importPerMinute)}
 }
 
 // Mount registers, admin only, for each source:
@@ -119,6 +134,31 @@ func acquire(ctx context.Context) (release func(), e *httpx.Error) {
 		return nil, errBusy()
 	}
 	return func() { free(); importSem.Release(1) }, nil
+}
+
+// allow counts the request against the user's limit; beyond it, it answers
+// 429 rate_limited with Retry-After and returns false.
+func allow(w http.ResponseWriter, l *httpx.RateLimiter, user auth.User) bool {
+	ok, retry := l.Reserve(user.ID.String())
+	if !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds()+0.5)))
+		httpx.WriteError(w, &httpx.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: MsgRateLimited})
+	}
+	return ok
+}
+
+// boundUpload starts the body's read deadline (uploadDeadline); done clears
+// it once the body was read, before the transaction: it must not cut an
+// import that runs longer.
+func boundUpload(w http.ResponseWriter) (done func()) {
+	rc := http.NewResponseController(w)
+	set := func(t time.Time) {
+		if err := rc.SetReadDeadline(t); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			slog.Warn("csvimport: set read deadline", "err", err)
+		}
+	}
+	set(time.Now().Add(uploadDeadline))
+	return func() { set(time.Time{}) }
 }
 
 // lenReader gives csvx.Read a capacity hint (the request's Content-Length,
@@ -171,9 +211,7 @@ func (h *Handlers) preview(s Source) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if allowed, retry := h.previews.Reserve(user.ID.String()); !allowed {
-			w.Header().Set("Retry-After", strconv.Itoa(int(retry.Seconds()+0.5)))
-			httpx.WriteError(w, &httpx.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: MsgRateLimited})
+		if !allow(w, h.previews, user) {
 			return
 		}
 		release, e := acquire(r.Context())
@@ -182,12 +220,14 @@ func (h *Handlers) preview(s Source) http.HandlerFunc {
 			return
 		}
 		defer release()
+		uploaded := boundUpload(w)
 		body := http.MaxBytesReader(w, r.Body, csvx.MaxBodyBytes)
 		f, e := parse(s, sized(body, r.ContentLength))
 		if e != nil {
 			httpx.WriteError(w, e)
 			return
 		}
+		uploaded()
 		var res PreviewResult
 		err := db.WithTxIso(r.Context(), h.pool, pgx.RepeatableRead, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
@@ -208,12 +248,16 @@ func (h *Handlers) importFile(s Source) http.HandlerFunc {
 			httpx.WriteError(w, errUnsupported(MsgNotMultipart))
 			return
 		}
+		if !allow(w, h.imports, user) {
+			return
+		}
 		release, e := acquire(r.Context())
 		if e != nil {
 			httpx.WriteError(w, e)
 			return
 		}
 		defer release()
+		uploaded := boundUpload(w)
 		r.Body = http.MaxBytesReader(w, r.Body, csvx.MaxBodyBytes)
 		mr, err := r.MultipartReader()
 		if err != nil {
@@ -243,9 +287,9 @@ func (h *Handlers) importFile(s Source) http.HandlerFunc {
 				file, e := parse(s, sized(part, r.ContentLength))
 				if e != nil {
 					parseError = e
-					// A too-large body ends the request; a bad file is
+					// A too-large or stalled body ends the request; a bad file is
 					// reported once the mapping was read (or not).
-					if e.Status == http.StatusRequestEntityTooLarge {
+					if e.Status == http.StatusRequestEntityTooLarge || e.Code == errUploadTimeout().Code {
 						httpx.WriteError(w, e)
 						return
 					}
@@ -266,6 +310,7 @@ func (h *Handlers) importFile(s Source) http.HandlerFunc {
 				}
 			}
 		}
+		uploaded()
 		switch {
 		case parseError != nil:
 			httpx.WriteError(w, parseError)
@@ -311,6 +356,9 @@ func bodyError(err error) *httpx.Error {
 	var mb *http.MaxBytesError
 	if errors.As(err, &mb) {
 		return errTooLarge()
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return errUploadTimeout()
 	}
 	return httpx.ErrInvalidJSON()
 }
