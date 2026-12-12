@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/analytics"
 	"pmapp/internal/archive"
 	"pmapp/internal/attachments"
 	"pmapp/internal/auth"
@@ -123,10 +124,12 @@ func New(deps Deps) http.Handler {
 	workflowH := workflow.NewHandlers(deps.Pool, sessions, wf)
 	intakeH := intake.NewHandlers(deps.Pool, sessions, wf, commentsSvc, deps.Dispatcher)
 	cyclesH := cycles.NewHandlers(deps.Pool, sessions, deps.Dispatcher)
+	analyticsH := analytics.NewHandlers(deps.Pool, sessions)
 	if deps.Now != nil {
 		intakeH.WithClock(deps.Now)
 		itemsH.WithClock(deps.Now)
 		cyclesH.WithClock(deps.Now)
+		analyticsH.WithClock(deps.Now)
 	}
 	viewsPub := deps.ViewsPublisher
 	if viewsPub == nil && deps.Hub != nil {
@@ -159,6 +162,7 @@ func New(deps Deps) http.Handler {
 		statuses.NewHandlers(deps.Pool, sessions, wf, deps.Dispatcher).Mount(r)
 		relations.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		cyclesH.Mount(r)
+		analyticsH.Mount(r)
 		modules.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		views.NewHandlers(deps.Pool, sessions, deps.Dispatcher, viewsPub).Mount(r)
 		attachmentsH.Mount(r)
