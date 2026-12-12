@@ -30,6 +30,11 @@ import (
 //   - 0026 (3a T5, R3) holds the overview index only if EXPLAIN on the fase3
 //     seed asked for it; the index exists iff the up file creates it, and
 //     down drops it.
+//   - 0027 (3b, Pages) adds its rows here when it merges.
+//   - 0028 (tokens) and 0029 (webhooks, who acted on an event) add tables and
+//     nullable columns: down drops them with their rows and keeps every Fase
+//     2 row, events written with a kind included.
+//   - 0030 adds the import source and ref; down keeps the imported tasks.
 func TestFase3MigrationsOnLiveData(t *testing.T) {
 	url := testutil.NewEmptyDBURL(t)
 	fase2 := versionBefore(t, 24)
@@ -108,12 +113,55 @@ func TestFase3MigrationsOnLiveData(t *testing.T) {
 	require.True(t, errors.As(err, &pgErr), "%v", err)
 	assert.Equal(t, "23514", pgErr.Code, "check_violation")
 	assert.Equal(t, "saved_views_layout_check", pgErr.ConstraintName)
+
+	// 0028-0030: one row of everything Fase 3 stores.
+	tok, hook, imported := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	require.NoError(t, exec(`INSERT INTO api_tokens (id, user_id, name, token_hash, token_prefix, pw_fingerprint, scope, all_projects, expires_at)
+		VALUES ($1, $2, 'skrip', sha256('t'), 'pm_abcdef', sha256('x'), 'read', false, now() + interval '30 days')`, tok, on))
+	require.NoError(t, exec(`INSERT INTO api_token_projects (token_id, project_id) VALUES ($1, $2)`, tok, p))
+	require.NoError(t, exec(`INSERT INTO webhooks (id, project_id, owner_user_id, url, secret, state, last_seq)
+		VALUES ($1, $2, $3, 'https://x.test/h', 's', 'active', 2)`, hook, p, on))
+	require.NoError(t, exec(`INSERT INTO webhook_deliveries (id, webhook_id, delivery_id, seq, event_type, attempt, duration_ms)
+		VALUES ($1, $2, 'd', 2, 'view.created', 1, 5)`, uuid.Must(uuid.NewV7()), hook))
+	require.NoError(t, exec(`INSERT INTO project_events (project_id, seq, type, entity_id, version, actor_user_id, payload, actor_kind, actor_via)
+		VALUES ($1, 3, 'item.updated', $2, 2, $3, '{"title":"Satu"}', 'member', 'api')`, p, it1, on))
+	require.NoError(t, exec(`INSERT INTO work_items (id, project_id, number, type, title, status_id, priority, sort_key, created_by, import_source, import_ref)
+		VALUES ($1, $2, 3, 'task', 'Dari Jira', $3, 'none', 'a2', $4, 'jira', 'ABC-1')`, imported, p, s, on))
 	after := counts()
 	assert.Equal(t, before["saved_views"]+3, after["saved_views"])
+	assert.Equal(t, before["work_items"]+1, after["work_items"])
+	assert.Equal(t, before["project_events"]+1, after["project_events"])
+	// content is every Fase 2 column of the tasks and events that 0029 and
+	// 0030 alter.
+	content := func() string {
+		t.Helper()
+		var h string
+		require.NoError(t, conn.QueryRow(ctx, `SELECT md5(
+			(SELECT string_agg(concat_ws('|', id, number, type, title, status_id, priority, sort_key, created_by, created_at, updated_at, version), E'\n' ORDER BY id) FROM work_items) ||
+			(SELECT string_agg(concat_ws('|', project_id, seq, type, entity_id, version, client_mutation_id, actor_user_id, payload, created_at), E'\n' ORDER BY project_id, seq) FROM project_events))`).Scan(&h))
+		return h
+	}
+	fase3Content := content()
+	fase3Tables := func() int {
+		t.Helper()
+		return one(`SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('api_tokens', 'api_token_projects', 'webhooks', 'webhook_deliveries')`)
+	}
+	fase3Columns := func() int {
+		t.Helper()
+		return one(`SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public'
+			AND (table_name, column_name) IN (('project_events', 'actor_kind'), ('project_events', 'actor_via'), ('work_items', 'import_source'), ('work_items', 'import_ref'))`)
+	}
+	principalFn := func() int {
+		t.Helper()
+		return one(`SELECT count(*) FROM pg_proc WHERE proname = 'pm_principal_project_ids'`)
+	}
+	assert.Equal(t, []int{4, 4, 1}, []int{fase3Tables(), fase3Columns(), principalFn()})
 
 	// Down to Fase 2.
 	require.NoError(t, db.MigrateTo(url, fase2))
 	assert.Equal(t, after, counts(), "down keeps every row")
+	assert.Equal(t, fase3Content, content(), "down changes no task and no event")
+	assert.Equal(t, []int{0, 0, 0}, []int{fase3Tables(), fase3Columns(), principalFn()}, "0028-0030 down leave nothing")
 	layoutOf := func(id uuid.UUID) string {
 		t.Helper()
 		var l string
@@ -155,6 +203,10 @@ func TestFase3MigrationsOnLiveData(t *testing.T) {
 	// Up again.
 	require.NoError(t, db.Migrate(url))
 	assert.Equal(t, after, counts(), "up again keeps every row")
+	assert.Equal(t, fase3Content, content(), "up again changes no task and no event")
+	assert.Equal(t, []int{4, 4, 1}, []int{fase3Tables(), fase3Columns(), principalFn()})
+	assert.Zero(t, one(`SELECT count(*) FROM api_tokens`)+one(`SELECT count(*) FROM webhooks`), "tokens and webhooks do not survive a down")
+	assert.Equal(t, 1, one(`SELECT count(*) FROM work_items WHERE id = $1 AND import_ref IS NULL`, imported), "the task stays, its ref does not")
 	assert.Zero(t, one(`SELECT count(*) FROM information_schema.columns WHERE table_name='users' AND column_name='email_notifications'`))
 	require.NoError(t, exec(`UPDATE saved_views SET layout='gantt' WHERE id=$1`, list))
 
