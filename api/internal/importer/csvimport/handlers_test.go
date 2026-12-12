@@ -732,7 +732,9 @@ func TestImportBudget(t *testing.T) {
 				assert.Equal(t, csvx.MaxIssues-1, e.count(`SELECT count(*) FROM item_relations`))
 			}
 			assert.Less(t, previewDur, 5*time.Second)
-			assert.Less(t, importDur, 60*time.Second)
+			// The spec's budget is 60 s; measured 6–10 s on the shared host. A
+			// row-by-row regression (35–57 s) must fail here.
+			assert.Less(t, importDur, 30*time.Second)
 		})
 	}
 }
