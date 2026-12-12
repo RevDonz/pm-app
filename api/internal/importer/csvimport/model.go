@@ -4,9 +4,23 @@
 package csvimport
 
 import (
+	"errors"
 	"time"
 
 	"pmapp/internal/importer/csvx"
+)
+
+// Limit errors of the parsers (spec §5.10.1), mapped by the runner (T11) to
+// 422 import_too_large with the message beside each. (plan)
+var (
+	// ErrTooManyComments: "Berkas terlalu besar (maksimal 20000 komentar)."
+	ErrTooManyComments = errors.New("csvimport: too many comments")
+	// ErrTooManyStatuses: "Berkas terlalu besar (maksimal 200 status)."
+	ErrTooManyStatuses = errors.New("csvimport: too many statuses")
+	// ErrTooManyPeople: "Berkas terlalu besar (maksimal 1000 orang)."
+	ErrTooManyPeople = errors.New("csvimport: too many people")
+	// ErrTooManyLabels: "Berkas terlalu besar (maksimal 1000 label)."
+	ErrTooManyLabels = errors.New("csvimport: too many labels")
 )
 
 // Sources of a File (work_items.import_source).

@@ -497,7 +497,7 @@ func (t *Table) bound(line int, col string, a, b uint32) (uint32, uint32) {
 		b = uint32(cut)
 		what := "Isi sel"
 		if col != "" {
-			what = "Isi kolom " + safeName(col)
+			what = "Isi kolom " + SafeName(col)
 		}
 		t.Warnings.Add(line, "cell_truncated", what+" terlalu panjang dan dipotong.")
 	}
@@ -522,10 +522,10 @@ func headerName(s string) string {
 	}, s))
 }
 
-// safeName is a column name fit to echo in a warning: control, format and
+// SafeName is a column name fit to echo in a warning or a preview: control, format and
 // separator characters replaced by '?', at most maxNameRunes runes. Cell
 // contents are never echoed.
-func safeName(s string) string {
+func SafeName(s string) string {
 	var b strings.Builder
 	n := 0
 	for _, r := range s {

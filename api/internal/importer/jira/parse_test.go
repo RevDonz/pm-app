@@ -1,0 +1,382 @@
+package jira
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"pmapp/internal/importer/csvimport"
+	"pmapp/internal/importer/csvx"
+	"pmapp/internal/wib"
+)
+
+func table(t *testing.T, csv string) *csvx.Table {
+	t.Helper()
+	tb, err := csvx.Read(strings.NewReader(csv))
+	require.NoError(t, err)
+	return tb
+}
+
+func parse(t *testing.T, csv string) csvimport.File {
+	t.Helper()
+	f, err := Parse(table(t, csv))
+	require.NoError(t, err)
+	return f
+}
+
+func fixture(t *testing.T) csvimport.File {
+	t.Helper()
+	b, err := os.ReadFile("testdata/jira-all-fields.csv")
+	require.NoError(t, err)
+	return parse(t, string(b))
+}
+
+func byRef(f csvimport.File) map[string]csvimport.Issue {
+	out := map[string]csvimport.Issue{}
+	for _, is := range f.Issues {
+		out[is.Ref] = is
+	}
+	return out
+}
+
+func date(y int, m time.Month, d int) *time.Time {
+	t := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	return &t
+}
+
+func codes(f csvimport.File) []string {
+	var out []string
+	for _, w := range f.Warnings.List() {
+		out = append(out, w.Code)
+	}
+	return out
+}
+
+func TestJiraFixtureMapsEveryRow(t *testing.T) {
+	f := fixture(t)
+	assert.Equal(t, csvimport.SourceJira, f.Source)
+	is := byRef(f)
+	require.Len(t, f.Issues, 12, "13 rows, the Epic is a module")
+	pts := func(n int16) *int16 { return &n }
+	type want struct {
+		Type, Title, Status, Suggest, Priority string
+		Labels, Modules                        []string
+		Parent                                 string
+		Start, Due                             *time.Time
+		Estimate                               *int16
+		Comments                               int
+		Links                                  []csvimport.Link
+	}
+	cases := map[string]want{
+		"ABC-2": {Type: "feature", Title: "Checkout baru", Status: "In Progress", Suggest: "started", Priority: "high",
+			Labels: []string{"frontend", "ux"}, Modules: []string{"Web", "API", "Pembayaran"},
+			Start: date(2026, 1, 5), Due: date(2026, 1, 20), Estimate: pts(4), Comments: 3,
+			Links: []csvimport.Link{{Kind: "blocks", ToRef: "ABC-4"}}},
+		"ABC-3":  {Type: "task", Title: "Integrasi bank", Status: "To Do", Suggest: "unstarted", Priority: "medium", Modules: []string{"Pembayaran"}},
+		"ABC-4":  {Type: "bug", Title: "Tombol bayar mati", Status: "Done", Suggest: "cancelled", Priority: "urgent"},
+		"ABC-5":  {Type: "task", Title: "Validasi form", Status: "To Do", Suggest: "unstarted", Priority: "low", Parent: "ABC-2"},
+		"ABC-6":  {Type: "bug", Title: "Perbaiki tampilan", Status: "Done", Suggest: "done", Priority: "medium"},
+		"ABC-7":  {Type: "feature", Title: "Percepat halaman", Status: "To Do", Suggest: "unstarted", Priority: "low", Due: date(2026, 2, 1)},
+		"ABC-8":  {Type: "feature", Title: "Ekspor laporan", Status: "To Do", Suggest: "unstarted", Priority: "high", Links: []csvimport.Link{{Kind: "relates_to", ToRef: "ABC-9"}}},
+		"ABC-9":  {Type: "task", Title: "Bersihkan log", Status: "To Do", Suggest: "unstarted", Priority: "low", Labels: []string{"backend"}},
+		"ABC-10": {Type: "feature", Title: "Login SSO", Status: "Selected for Development", Suggest: "unstarted", Priority: "urgent"},
+		"ABC-11": {Type: "task", Title: "Review kode", Status: "Code Review", Suggest: "started", Priority: "low"},
+		"ABC-12": {Type: "task", Title: "Cek browser", Status: "To Do", Suggest: "unstarted", Priority: "none"},
+		"ABC-13": {Type: "feature", Title: "Tulis dokumentasi", Status: "Backlog", Suggest: "unstarted", Priority: "medium"},
+	}
+	for ref, w := range cases {
+		got, ok := is[ref]
+		require.True(t, ok, ref)
+		assert.Equal(t, w.Type, got.Type, ref)
+		assert.Equal(t, w.Title, got.Title, ref)
+		assert.Equal(t, w.Status, got.Status, ref)
+		assert.Equal(t, w.Suggest, got.SuggestCategory, ref)
+		assert.Equal(t, w.Priority, got.Priority, ref)
+		assert.Equal(t, w.Labels, got.Labels, ref)
+		assert.Equal(t, w.Modules, got.Modules, ref)
+		assert.Equal(t, w.Parent, got.ParentRef, ref)
+		assert.Equal(t, w.Start, got.StartDate, ref)
+		assert.Equal(t, w.Due, got.DueDate, ref)
+		assert.Equal(t, w.Estimate, got.Estimate, ref)
+		assert.Len(t, got.Comments, w.Comments, ref)
+		assert.Equal(t, w.Links, got.Links, ref)
+		assert.Positive(t, got.Line, ref)
+	}
+	// Assignee key = account id; people carry the CSV names.
+	assert.Equal(t, "fake-acc-rina", is["ABC-2"].AssigneeKey)
+	people := map[string]csvimport.Person{}
+	for _, p := range f.People {
+		people[p.Key] = p
+	}
+	assert.Equal(t, "Rina Contoh", people["fake-acc-rina"].Name)
+	assert.Equal(t, 2, people["fake-acc-rina"].Count, "one assignment, one comment")
+	assert.Equal(t, "fake-acc-zed", people["fake-acc-zed"].Name, "an unknown account id names itself")
+	// Created/Resolved are instants; ResolvedAt in WIB.
+	require.NotNil(t, is["ABC-4"].ResolvedAt)
+	assert.True(t, time.Date(2026, 12, 12, 9, 15, 0, 0, wib.Loc).Equal(*is["ABC-4"].ResolvedAt))
+	assert.True(t, time.Date(2026, 1, 8, 16, 30, 0, 0, wib.Loc).Equal(*is["ABC-6"].ResolvedAt), "the zone in the value wins")
+	assert.True(t, time.Date(2026, 1, 7, 10, 0, 0, 0, wib.Loc).Equal(*is["ABC-6"].CreatedAt))
+	// Ignored: Watchers and Attachment (Updated is empty everywhere).
+	assert.Equal(t, map[string]int{"Watchers": 1, "Attachment": 1}, f.Ignored)
+	// Environment is appended to the description.
+	assert.Contains(t, is["ABC-12"].Description, "Langkah 1\n\nEnvironment: Chrome 120\n\n— Diimpor dari Jira ABC-12")
+}
+
+func TestJiraEpicBecomesModule(t *testing.T) {
+	f := fixture(t)
+	is := byRef(f)
+	_, epic := is["ABC-1"]
+	assert.False(t, epic, "the Epic row is not an issue")
+	assert.Contains(t, is["ABC-2"].Modules, "Pembayaran")
+	assert.Contains(t, is["ABC-3"].Modules, "Pembayaran")
+	assert.Empty(t, is["ABC-2"].ParentRef, "an Epic parent is a module, not a parent")
+	assert.Empty(t, is["ABC-5"].Modules, "a sub-task does not inherit the epic")
+}
+
+func TestJiraDoneWontFixSuggestsCancelled(t *testing.T) {
+	f := parse(t, "Summary,Issue key,Status,Status Category,Resolution\n"+
+		"a,A-1,Done,Done,Won't Fix\nb,A-2,Done,Done,Duplicate\nc,A-3,Closed,Done,Fixed\nd,A-4,Selesai,,Won't Do\ne,A-5,In Review,,\n")
+	is := byRef(f)
+	assert.Equal(t, "cancelled", is["A-1"].SuggestCategory)
+	assert.Equal(t, "cancelled", is["A-2"].SuggestCategory)
+	assert.Equal(t, "done", is["A-3"].SuggestCategory)
+	assert.Equal(t, "cancelled", is["A-4"].SuggestCategory, "no Status Category column value: name heuristic, then the resolution")
+	assert.Equal(t, "review", is["A-5"].SuggestCategory)
+}
+
+func TestJiraIndonesianMonths(t *testing.T) {
+	f := parse(t, "Summary,Issue key,Created,Due Date\na,A-1,12/Des/26 9:15 AM,03/Mei/26\nb,A-2,1/agu/26 1:00 PM,31/Okt/26\n")
+	is := byRef(f)
+	assert.True(t, time.Date(2026, 12, 12, 9, 15, 0, 0, wib.Loc).Equal(*is["A-1"].CreatedAt))
+	assert.Equal(t, date(2026, 5, 3), is["A-1"].DueDate)
+	assert.True(t, time.Date(2026, 8, 1, 13, 0, 0, 0, wib.Loc).Equal(*is["A-2"].CreatedAt))
+	assert.Equal(t, date(2026, 10, 31), is["A-2"].DueDate)
+	assert.Empty(t, f.Warnings.List())
+}
+
+func TestJiraUnparsableDateWarns(t *testing.T) {
+	f := parse(t, "Summary,Issue key,Due Date\na,A-1,kemarin\n")
+	assert.Nil(t, f.Issues[0].DueDate)
+	ws := f.Warnings.List()
+	require.Len(t, ws, 1)
+	assert.Equal(t, "invalid_date", ws[0].Code)
+	assert.Equal(t, 2, ws[0].Row)
+	assert.Contains(t, ws[0].Message, "Due Date")
+	assert.NotContains(t, ws[0].Message, "kemarin", "cell content is never echoed")
+}
+
+func TestJiraStoryPoints(t *testing.T) {
+	f := parse(t, "Summary,Issue key,Custom field (Story Points),Custom field (Story point estimate)\n"+
+		"a,A-1,3.5,\nb,A-2,150,\nc,A-3,,2\nd,A-4,\"2,4\",\ne,A-5,banyak,\nf,A-6,-1,\n")
+	is := byRef(f)
+	assert.Equal(t, int16(4), *is["A-1"].Estimate)
+	assert.Nil(t, is["A-2"].Estimate)
+	assert.Equal(t, int16(2), *is["A-3"].Estimate, "the newer column name")
+	assert.Equal(t, int16(2), *is["A-4"].Estimate, "decimal comma")
+	assert.Nil(t, is["A-5"].Estimate)
+	assert.Nil(t, is["A-6"].Estimate)
+	assert.Equal(t, []string{"invalid_estimate", "invalid_estimate", "invalid_estimate"}, codes(f))
+}
+
+func TestJiraStartAfterDueDropsStart(t *testing.T) {
+	f := fixture(t)
+	is := byRef(f)
+	assert.Nil(t, is["ABC-7"].StartDate)
+	assert.Equal(t, date(2026, 2, 1), is["ABC-7"].DueDate)
+	assert.Contains(t, codes(f), "start_after_due")
+}
+
+func TestJiraComments(t *testing.T) {
+	f := parse(t, "Summary,Issue key,Assignee,Assignee Id,Comment,Comment\n"+
+		"a,A-1,Rina,5b10ac8d,\"12/Dec/26 10:00 AM;5b10ac8d;Halo\nlagi\",tanpa format\n")
+	c := f.Issues[0].Comments
+	require.Len(t, c, 2)
+	assert.Equal(t, "5b10ac8d", c[0].AuthorKey)
+	assert.Equal(t, "Rina", c[0].AuthorName)
+	assert.Equal(t, "Halo\nlagi", c[0].Text)
+	assert.True(t, time.Date(2026, 12, 12, 10, 0, 0, 0, wib.Loc).Equal(c[0].At))
+	assert.Equal(t, "", c[1].AuthorKey, "no date;id;text shape: text only")
+	assert.Equal(t, "tanpa format", c[1].Text)
+	assert.Equal(t, []string{"comment_format"}, codes(f))
+
+	// The per-issue cap: a Jira CSV row cannot hold 1001 comments (500
+	// columns), so the cap is exercised on the comment list directly.
+	many := make([]csvimport.Comment, csvx.MaxCommentsPerIssue+1)
+	var w csvx.Warnings
+	kept := capComments(many, &w, 7)
+	assert.Len(t, kept, csvx.MaxCommentsPerIssue)
+	ws := w.List()
+	require.Len(t, ws, 1)
+	assert.Equal(t, "too_many_comments", ws[0].Code)
+	assert.Equal(t, 7, ws[0].Row)
+}
+
+func TestJiraLinkOutsideFileWarns(t *testing.T) {
+	f := fixture(t)
+	is := byRef(f)
+	assert.Equal(t, []csvimport.Link{{Kind: "blocks", ToRef: "ABC-4"}}, is["ABC-2"].Links, "outward and inward Blocks are one link")
+	assert.Empty(t, is["ABC-4"].Links, "the link to ABC-99 is dropped")
+	assert.Contains(t, codes(f), "link_outside_file")
+	for _, w := range f.Warnings.List() {
+		assert.NotContains(t, w.Message, "ABC-99")
+	}
+
+	// Inward links, duplicates and a two-way cycle.
+	f = parse(t, "Summary,Issue key,Inward issue link (Blocks),Outward issue link (Blocks),Outward issue link (Duplicate),Inward issue link (Duplicate)\n"+
+		"a,A-1,A-2,,A-3,\nb,A-2,,A-1,,\nc,A-3,,,,\nd,A-4,,A-4,,A-3\n")
+	is = byRef(f)
+	assert.Equal(t, []csvimport.Link{{Kind: "duplicate_of", ToRef: "A-3"}}, is["A-1"].Links)
+	assert.Equal(t, []csvimport.Link{{Kind: "blocks", ToRef: "A-1"}}, is["A-2"].Links, "inward on A-1 and outward on A-2 are the same link")
+	assert.Equal(t, []csvimport.Link{{Kind: "duplicate_of", ToRef: "A-4"}}, is["A-3"].Links, "inward Duplicate")
+	assert.Empty(t, is["A-4"].Links, "a self link is dropped")
+
+	f = parse(t, "Summary,Issue key,Outward issue link (Blocks)\na,A-1,A-2\nb,A-2,A-1\n")
+	is = byRef(f)
+	assert.Len(t, is["A-1"].Links, 1)
+	assert.Empty(t, is["A-2"].Links, "the second direction of a two-way cycle is skipped")
+	assert.Equal(t, []string{"link_cycle"}, codes(f))
+}
+
+func TestJiraSprintWarnedOnce(t *testing.T) {
+	f := parse(t, "Summary,Issue key,Sprint,Sprint\na,A-1,S1,S2\nb,A-2,S2,\nc,A-3,,\n")
+	assert.Equal(t, []string{"sprint_ignored"}, codes(f))
+	assert.Zero(t, f.Warnings.List()[0].Row, "a file-level warning")
+	f = parse(t, "Summary,Issue key,Sprint\na,A-1,\n")
+	assert.Empty(t, codes(f), "an empty Sprint column is not worth a warning")
+}
+
+func TestJiraClosingParagraph(t *testing.T) {
+	f := parse(t, "Summary,Issue key,Reporter,Created,Description\n"+
+		"a,ABC-1,Rina,03/Dec/26 10:00 PM,Isi\nb,ABC-2,,,\nc,abc-3,,2026-12-03,\n")
+	is := byRef(f)
+	assert.Equal(t, "Isi\n\n— Diimpor dari Jira ABC-1 · dilaporkan oleh Rina · dibuat 3 Des 2026", is["ABC-1"].Description)
+	assert.True(t, strings.HasSuffix(is["ABC-1"].Description, "— Diimpor dari Jira ABC-1 · dilaporkan oleh Rina · dibuat 3 Des 2026"))
+	assert.Equal(t, "— Diimpor dari Jira ABC-2", is["ABC-2"].Description)
+	assert.Equal(t, "— Diimpor dari Jira ABC-3 · dibuat 3 Des 2026", is["ABC-3"].Description, "keys are normalised")
+}
+
+func TestJiraNotJira(t *testing.T) {
+	b, err := os.ReadFile("testdata/jira-not-jira.csv")
+	require.NoError(t, err)
+	_, err = Parse(table(t, string(b)))
+	assert.ErrorIs(t, err, ErrNotJira)
+	_, err = Parse(table(t, "Summary,Key\na,b\n"))
+	assert.ErrorIs(t, err, ErrNotJira)
+
+	// The other fixtures fail in the reader.
+	b, err = os.ReadFile("testdata/jira-latin1.csv")
+	require.NoError(t, err)
+	_, err = csvx.Read(strings.NewReader(string(b)))
+	assert.ErrorIs(t, err, csvx.ErrNotUTF8)
+	b, err = os.ReadFile("testdata/jira-long-cell.csv")
+	require.NoError(t, err)
+	f := parse(t, string(b))
+	assert.LessOrEqual(t, len(f.Issues[0].Description), csvx.MaxCellBytes+200)
+	assert.Equal(t, "cell_truncated", f.Warnings.List()[0].Code)
+}
+
+func TestJiraRowsWithBadKeysSkipped(t *testing.T) {
+	f := parse(t, "Summary,Issue key\na,A-1\nb,\nc,A 2\nd,a-1\ne,A-3\n")
+	assert.Len(t, f.Issues, 2)
+	assert.Equal(t, []string{"invalid_key", "invalid_key", "duplicate_key"}, codes(f))
+	for _, w := range f.Warnings.List() {
+		assert.NotContains(t, w.Message, "A 2")
+	}
+	assert.Equal(t, "(tanpa judul)", parse(t, "Summary,Issue key\n ,A-1\n").Issues[0].Title)
+	long := strings.Repeat("é", 301)
+	assert.Equal(t, 300, len([]rune(parse(t, "Summary,Issue key\n"+long+",A-1\n").Issues[0].Title)))
+}
+
+func TestJiraParentRules(t *testing.T) {
+	f := parse(t, "Summary,Issue key,Issue id,Issue Type,Parent,Parent id\n"+
+		"Epik,E-1,1,Epic,,\nInduk,A-1,2,Story,E-1,\nAnak,A-2,3,Sub-task,,2\nCucu,A-3,4,Sub-task,A-2,\nYatim,A-4,5,Task,999,\n")
+	is := byRef(f)
+	assert.Equal(t, []string{"Epik"}, is["A-1"].Modules, "a parent given by key")
+	assert.Equal(t, "A-1", is["A-2"].ParentRef, "a parent given by issue id")
+	assert.Empty(t, is["A-3"].ParentRef, "one level: a grandchild is detached")
+	assert.Empty(t, is["A-4"].ParentRef)
+	assert.ElementsMatch(t, []string{"parent_nested", "parent_missing"}, codes(f))
+}
+
+func TestJiraClosedWithoutCreatedKeepsResolution(t *testing.T) {
+	f := parse(t, "Summary,Issue key,Resolved\na,A-1,2026-02-01\n")
+	require.NotNil(t, f.Issues[0].CreatedAt, "NormalizeDates ran")
+	assert.Equal(t, []string{"created_from_resolved"}, codes(f))
+}
+
+func TestJiraLimitsGenerated(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("Summary,Issue key\n")
+	for i := 1; i <= csvx.MaxIssues+1; i++ {
+		fmt.Fprintf(&b, "t,A-%d\n", i)
+	}
+	_, err := csvx.Read(strings.NewReader(b.String()))
+	assert.ErrorIs(t, err, csvx.ErrTooManyIssues)
+
+	// 41 issues x 490 comments = 20090 > 20000 (a row holds < 500 columns).
+	const perIssue = 490
+	b.Reset()
+	b.WriteString("Summary,Issue key" + strings.Repeat(",Comment", perIssue) + "\n")
+	for i := 1; i <= 41; i++ {
+		fmt.Fprintf(&b, "t,A-%d", i)
+		for range perIssue {
+			b.WriteString(",01/Jan/26 9:00 AM;x;k")
+		}
+		b.WriteString("\n")
+	}
+	_, err = Parse(table(t, b.String()))
+	assert.True(t, errors.Is(err, csvimport.ErrTooManyComments), "%v", err)
+
+	// Distinct statuses, labels and people are bounded too.
+	b.Reset()
+	b.WriteString("Summary,Issue key,Status\n")
+	for i := 1; i <= csvx.MaxStatuses+1; i++ {
+		fmt.Fprintf(&b, "t,A-%d,S%d\n", i, i)
+	}
+	_, err = Parse(table(t, b.String()))
+	assert.ErrorIs(t, err, csvimport.ErrTooManyStatuses)
+	b.Reset()
+	b.WriteString("Summary,Issue key,Labels\n")
+	for i := 1; i <= csvx.MaxLabels+1; i++ {
+		fmt.Fprintf(&b, "t,A-%d,L%d\n", i, i)
+	}
+	_, err = Parse(table(t, b.String()))
+	assert.ErrorIs(t, err, csvimport.ErrTooManyLabels)
+	b.Reset()
+	b.WriteString("Summary,Issue key,Assignee\n")
+	for i := 1; i <= csvx.MaxPeople+1; i++ {
+		fmt.Fprintf(&b, "t,A-%d,P%d\n", i, i)
+	}
+	_, err = Parse(table(t, b.String()))
+	assert.ErrorIs(t, err, csvimport.ErrTooManyPeople)
+}
+
+// FuzzJiraParse: any table the reader accepts parses without panicking, and
+// every issue has a valid key and a title.
+func FuzzJiraParse(f *testing.F) {
+	b, err := os.ReadFile("testdata/jira-all-fields.csv")
+	require.NoError(f, err)
+	f.Add(b)
+	f.Add([]byte("Summary,Issue key,Parent,Outward issue link (Blocks),Comment\na,A-1,A-1,A-1,;;\nb,A-2,A-1,A-1,x;y\n"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		tb, err := csvx.Read(strings.NewReader(string(data)))
+		if err != nil {
+			return
+		}
+		file, err := Parse(tb)
+		if err != nil {
+			return
+		}
+		for _, is := range file.Issues {
+			if is.Ref == "" || is.Title == "" || is.ParentRef == is.Ref {
+				t.Fatalf("issue %+v", is)
+			}
+		}
+	})
+}
