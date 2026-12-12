@@ -1,6 +1,7 @@
 import { expect, test as base, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { ADMIN_STATE_FILE, createItem, createProject, live, ORIGIN, snapshot, statusNamed, type StorageState, type TestProject } from "./helpers";
+import { ENABLED_LAYOUTS, LAYOUT_META, LAYOUTS } from "../src/lib/layouts";
+import { ADMIN_STATE_FILE, createItem, createProject, expectNoPageOverflow, live, ORIGIN, snapshot, statusNamed, type StorageState, type TestProject } from "./helpers";
 
 // Layouts (spec §5.1, plan R15): the switcher, view= in the URL, saved views keep their layout, and the
 // toolbar keeps its rows. T9/T11/T13 extend this file as Tabel, Kalender and Gantt land.
@@ -47,7 +48,7 @@ test("the switcher keeps the filter and writes view=", async ({ a, project }) =>
   await live(a);
   await expect(count(a)).toHaveText("Menampilkan 2 dari 3 task");
   // Pre-flight 3a F-3: the page offers only the layouts built so far (R15).
-  await expect(switcher(a).getByRole("link")).toHaveText(["Papan", "Daftar"]);
+  await expect(switcher(a).getByRole("link")).toHaveText(ENABLED_LAYOUTS.map((l) => LAYOUT_META[l].label));
   await expect(switcher(a).getByRole("link", { name: "Papan" })).toHaveAttribute("aria-current", "page");
 
   await switcher(a).getByRole("link", { name: "Daftar" }).click();
@@ -63,10 +64,13 @@ test("the switcher keeps the filter and writes view=", async ({ a, project }) =>
   await expect(count(a)).toHaveText("Menampilkan 2 dari 3 task");
 
   // A layout that is not built yet shows the default one; the URL keeps what it asked for.
-  await a.goto(`/p/${project.key}?view=gantt&type=bug`);
-  await expect(switcher(a).getByRole("link", { name: "Papan" })).toHaveAttribute("aria-current", "page");
-  await expect(a.getByRole("region", { name: /To Do/ }).first()).toBeVisible();
-  await expect(count(a)).toHaveText("Menampilkan 2 dari 3 task");
+  const missing = LAYOUTS.find((l) => !(ENABLED_LAYOUTS as readonly string[]).includes(l));
+  if (missing) {
+    await a.goto(`/p/${project.key}?view=${missing}&type=bug`);
+    await expect(switcher(a).getByRole("link", { name: "Papan" })).toHaveAttribute("aria-current", "page");
+    await expect(a.getByRole("region", { name: /To Do/ }).first()).toBeVisible();
+    await expect(count(a)).toHaveText("Menampilkan 2 dari 3 task");
+  }
 });
 
 test("a saved view keeps its layout and reopening it restores it", async ({ a, project }) => {
@@ -105,39 +109,42 @@ test("a saved view keeps its layout and reopening it restores it", async ({ a, p
 });
 
 test("768 and 1280 px: the toolbar has no extra row", async ({ a, project }) => {
-  // Spec §5.1 "Toolbar per tata letak": Fase 2's rows stay — at most 2 lines at 1280 and 3 at 768 (where the
-  // sidebar leaves ~490 px) — and [layout controls] [count] [switcher] share one line at the right edge.
-  // A filter that shows chips at both widths (Tenggat is never inline), in Papan and in Daftar (its sort).
-  const maxRows: Record<number, number> = { 768: 3, 1280: 2 };
-  for (const width of [768, 1280]) {
+  // Spec §5.1 "Toolbar per tata letak", with all five layouts in the switcher (window.__pmOfferedLayouts,
+  // lib/layouts.ts; `next dev` only): never a fourth line at 768–1279, two lines at 1280. Every line of
+  // controls counts, also the ones the chips wrap onto inside their own list.
+  test.skip(!!process.env.E2E_PROD_BUILD, "the five-layout override exists under next dev only");
+  await a.addInitScript((all) => (window.__pmOfferedLayouts = all), [...LAYOUTS]);
+  const maxRows: Record<number, number> = { 768: 3, 1024: 3, 1280: 2 };
+  for (const width of [768, 1024, 1280]) {
     await a.setViewportSize({ width, height: 900 });
     for (const view of ["board", "list"]) {
-      await a.goto(`/p/${project.key}?view=${view}&type=bug&due=overdue`);
+      await a.goto(`/p/${project.key}?view=${view}&type=bug&due=overdue${view === "list" ? "&sort=-due" : ""}`);
       await expect(toolbar(a).getByRole("button", { name: "Hapus filter", exact: true })).toBeVisible();
-      await expect(switcher(a)).toBeVisible();
-      // Lines of the toolbar's wrapping row: its top-level items, grouped where they overlap vertically
-      // (the chip list may wrap inside its own item; that is still one toolbar line).
+      await expect(switcher(a).getByRole("link")).toHaveCount(LAYOUTS.length);
       const rows = await toolbar(a).evaluate((el) => {
-        const row = el.firstElementChild as HTMLElement;
-        const boxes = [...row.children]
+        // The most controls that do not overlap vertically, one under the other: each line the chips wrap onto
+        // counts, and the right-hand group centred beside two lines of chips is not a line of its own.
+        const boxes = [...el.querySelectorAll<HTMLElement>("a, button, input, select, [data-testid='filter-count']")]
+          .filter((c) => c.offsetParent !== null)
           .map((c) => c.getBoundingClientRect())
-          .filter((r) => r.height > 0)
-          .sort((x, y) => x.top - y.top);
-        let lines = 0;
+          .sort((x, y) => x.bottom - y.bottom);
+        let rows = 0;
         let bottom = -Infinity;
         for (const r of boxes) {
-          if (r.top >= bottom - 2) {
-            lines++;
-            bottom = r.bottom;
-          } else bottom = Math.max(bottom, r.bottom);
+          if (r.top < bottom - 1) continue;
+          rows++;
+          bottom = r.bottom;
         }
-        return lines;
+        return rows;
       });
-      expect(rows, `${width}px ${view}: rows of the toolbar`).toBeLessThanOrEqual(maxRows[width]);
+      console.log(`layouts: ${width}px ${view}: ${rows} toolbar rows with five layouts`);
+      expect.soft(rows, `${width}px ${view}: rows of the toolbar`).toBeLessThanOrEqual(maxRows[width]);
+      // [layout controls] [count] [switcher] share one line, inside the page.
       const c = (await count(a).boundingBox())!;
       const s = (await switcher(a).boundingBox())!;
       expect(Math.abs(c.y + c.height / 2 - (s.y + s.height / 2)), `${width}px ${view}: count and switcher on one line`).toBeLessThan(8);
       expect(c.x + c.width).toBeLessThanOrEqual(s.x + 1);
+      await expectNoPageOverflow(a);
     }
   }
 });

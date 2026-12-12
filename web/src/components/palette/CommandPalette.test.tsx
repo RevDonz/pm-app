@@ -3,6 +3,7 @@ import { act, useReducer } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { INITIAL_PALETTE, paletteReducer } from "@/lib/palette";
+import { ENABLED_LAYOUTS, LAYOUT_META } from "@/lib/layouts";
 import type { Item, Project, SearchResult } from "@/lib/types";
 import { ARCHIVE_IN_INTAKE, ARCHIVE_NOT_CLOSED, ARCHIVE_OPEN_SUBTASKS } from "@/lib/archive";
 import { taskArchiveBlockReason, buildCommands, hideShortcutHints, keysText, levelOptions } from "./commands";
@@ -288,13 +289,14 @@ test("commands: task ones only with a panel open; 'Arsipkan task' only when arch
   const done = { ...item(1, "Selesai"), status_id: "done" };
   const ids = (task: Parameters<typeof buildCommands>[0]["task"], fase2 = true) => buildCommands({ projectKey: "BIL", fase2, task, shortcutsHelp: false }).map((c) => c.id);
 
+  const goLayouts = ENABLED_LAYOUTS.map((l) => LAYOUT_META[l].command);
   expect(ids(null)).not.toContain("status");
-  expect(ids(null)).toEqual(["new-task", "go-board", "go-list", "go-cycles", "go-modules", "go-intake", "go-archive", "go-inbox", "theme"]);
-  expect(ids(null, false)).toEqual(["new-task", "go-board", "go-list", "go-inbox", "theme"]);
+  expect(ids(null)).toEqual(["new-task", ...goLayouts, "go-cycles", "go-modules", "go-intake", "go-archive", "go-inbox", "theme"]);
+  expect(ids(null, false)).toEqual(["new-task", ...goLayouts, "go-inbox", "theme"]);
   expect(buildCommands({ projectKey: null, fase2: true, task: null, shortcutsHelp: true }).map((c) => c.id)).toEqual(["go-inbox", "theme", "shortcuts"]);
   // An archived project has no quick add: no "Buat task baru" (N would close the panel for nothing).
   expect(buildCommands({ projectKey: "BIL", fase2: true, task: null, shortcutsHelp: false, projectArchived: true }).map((c) => c.id)).toEqual([
-    "go-board", "go-list", "go-cycles", "go-modules", "go-intake", "go-archive", "go-inbox", "theme",
+    ...goLayouts, "go-cycles", "go-modules", "go-intake", "go-archive", "go-inbox", "theme",
   ]);
 
   const withTask = ids({ item: done, statuses: [...statuses], items: [done] });

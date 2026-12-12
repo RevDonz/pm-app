@@ -7,7 +7,7 @@
 
 "use client";
 
-import { ENABLED_LAYOUTS, isLayout, type Layout } from "./layouts";
+import { isEnabledLayout, isLayout, type EnabledLayout, type Layout } from "./layouts";
 import { useQuery } from "@tanstack/react-query";
 import { apiFetch, newMutationId } from "./api";
 import {
@@ -115,9 +115,9 @@ export function layoutOf(current: Pick<URLSearchParams, "get">, defaultLayout: L
 }
 
 /** The layout the page renders: the asked one when it is enabled yet (R15), else the default. */
-export function shownLayout(current: Pick<URLSearchParams, "get">, defaultLayout: Layout): Layout {
+export function shownLayout(current: Pick<URLSearchParams, "get">, defaultLayout: EnabledLayout): EnabledLayout {
   const l = layoutOf(current, defaultLayout);
-  return ENABLED_LAYOUTS.includes(l) ? l : defaultLayout;
+  return isEnabledLayout(l) ? l : defaultLayout;
 }
 
 /**

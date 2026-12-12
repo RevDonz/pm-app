@@ -1,6 +1,6 @@
 "use client";
 
-import type { Layout } from "@/lib/layouts";
+import { isEnabledLayout, type EnabledLayout } from "@/lib/layouts";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError } from "@/lib/api";
@@ -12,6 +12,7 @@ import {
   deleteView,
   filterBytes,
   isViewModified,
+  layoutOf,
   shownLayout,
   MAX_VIEW_FILTER_BYTES,
   MAX_VIEWS,
@@ -36,7 +37,7 @@ export interface SavedViewsSource {
   /** The signed-in user: personal views are cached per user. */
   meId: string;
   /** The layout a URL without `view=` shows (Daftar on phones, Papan above). */
-  defaultLayout: Layout;
+  defaultLayout: EnabledLayout;
   /** The project is archived: shared views are read-only (409 project_archived), personal ones stay writable. */
   archived: boolean;
   /** The api speaks protocol 3 (saved views exist). */
@@ -222,13 +223,16 @@ export function useSavedViews(src: SavedViewsSource) {
   const saveChanges = useCallback(async () => {
     if (!active) return;
     const d = draft();
-    const v = await patchView(active.id, { filter: d.filter, layout: d.layout, sort: d.sort });
+    // The URL asks for a layout this build does not have yet: the page shows a fallback nobody picked, so the
+    // view keeps its own layout.
+    const layout = isEnabledLayout(layoutOf(current(), defaultLayout)) ? d.layout : active.layout;
+    const v = await patchView(active.id, { filter: d.filter, layout, sort: d.sort });
     remember(v);
     if (v.scope === "personal") refreshPersonal();
     // The URL now matches the saved view (ids the project no longer knows were left out of it).
     writeUrl(pathname, viewToSearch(v, current()), false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, draft, pathname]);
+  }, [active, draft, pathname, defaultLayout]);
 
   const revert = useCallback(() => {
     if (active) writeUrl(pathname, viewToSearch(active, current()), false);

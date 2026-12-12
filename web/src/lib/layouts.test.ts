@@ -1,6 +1,6 @@
 import { CalendarDays, GanttChartSquare, List, SquareKanban, Table2 } from "lucide-react";
 import { expect, test } from "vitest";
-import { CAL_PARAM, ENABLED_LAYOUTS, GZ_PARAM, isLayout, LAYOUT_META, LAYOUTS } from "./layouts";
+import { CAL_PARAM, ENABLED_LAYOUTS, GZ_PARAM, isEnabledLayout, isLayout, LAYOUT_META, LAYOUTS } from "./layouts";
 
 test("the five layouts in §5.1 order, with label, icon, G key, command and palette keywords", () => {
   expect(LAYOUTS).toEqual(["board", "list", "spreadsheet", "calendar", "gantt"]);
@@ -13,8 +13,9 @@ test("the five layouts in §5.1 order, with label, icon, G key, command and pale
   ]);
 });
 
-test("only Papan and Daftar are enabled until their layouts land (R15); cal= and gz= are the layout params", () => {
-  expect(ENABLED_LAYOUTS).toEqual(["board", "list"]);
+test("the enabled layouts are registry layouts in its order, Papan and Daftar always (R15); cal= and gz= are the layout params", () => {
+  expect(LAYOUTS.filter(isEnabledLayout)).toEqual([...ENABLED_LAYOUTS]);
+  expect(ENABLED_LAYOUTS.slice(0, 2)).toEqual(["board", "list"]);
   expect(CAL_PARAM).toBe("cal");
   expect(GZ_PARAM).toBe("gz");
 });

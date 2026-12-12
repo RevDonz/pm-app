@@ -1,6 +1,7 @@
 import { expect, test as base, type BrowserContext, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { ADMIN_STATE_FILE, createItem, createMember, createProject, expectNoPageOverflow, live, ORIGIN, type E2EUser, type StorageState, type TestProject } from "./helpers";
+import { ENABLED_LAYOUTS, LAYOUT_META } from "../src/lib/layouts";
 
 // Project header (spec §5.4), archived projects and the two new settings sections (spec §5.3).
 // A is the admin (cookies from global-setup), B a member invited through Mailpit.
@@ -59,7 +60,7 @@ test("one settings icon; the view toggle is the last toolbar control", async ({ 
       const controls = [...el.querySelectorAll<HTMLElement>("a, button, input, select")].filter((c) => c.offsetParent !== null);
       return controls.at(-1)?.textContent;
     });
-    expect(last).toBe("Daftar");
+    expect(last).toBe(LAYOUT_META[ENABLED_LAYOUTS[ENABLED_LAYOUTS.length - 1]].label);
     const bar = (await toolbar.boundingBox())!;
     const box = (await toggle.boundingBox())!;
     expect(Math.abs(box.x + box.width - (bar.x + bar.width)), `${width}px: the toggle ends at the toolbar's right edge`).toBeLessThanOrEqual(1);

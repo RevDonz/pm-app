@@ -2,6 +2,7 @@
 
 import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useContext, useState } from "react";
+import { isTempItem } from "@/components/board/useCreateItem";
 import { ApiError, apiFetch, newMutationId, RESYNC_MESSAGE } from "@/lib/api";
 import { cancelLookups, lookupItem, patchLookups } from "@/lib/lookup";
 import { patchItem, type ProjectSync } from "@/lib/sync/ProjectSync";
@@ -58,11 +59,13 @@ export type PatchOutcome = { ok: true } | { ok: false; message: string; code?: s
 /**
  * Optimistic last-write-wins PATCH of item fields, shared by the panel (useItemPatch) and the layouts
  * (useItemPatcher): applyOptimistic(cmid) → PATCH with the same mutation id → confirm(cmid, {item}), or
- * rollback. Refused while the project resyncs. A task the store does not hold (a declined request, read
+ * rollback. Refused while the project resyncs, and for a task still being created (a temp id: the api does
+ * not know it yet). A task the store does not hold (a declined request, read
  * through the lookup cache) gets the same treatment on its lookup copy.
  */
 export async function saveItemPatch(sync: ProjectSync, qc: QueryClient | undefined, itemId: string, patch: ItemPatch): Promise<PatchOutcome> {
   const { body, optimistic } = patch;
+  if (isTempItem({ id: itemId })) return { ok: false, message: FAILED_MESSAGE, code: "temp_item" };
   if (sync.getState().resyncing) return { ok: false, message: RESYNC_MESSAGE, code: "resyncing" };
   const cmid = newMutationId();
   sync.applyOptimistic(cmid, patchItem(itemId, optimistic));
@@ -165,6 +168,9 @@ export function useItemPatch(sync: ProjectSync, itemId: string) {
  * The layouts' writes (Tabel cells, Kalender and Gantt drags; spec §5.1 "Hook tulis bersama"): any task of
  * the project, one field at a time, through the same path as the panel. Status never goes through here
  * (useMoveItem + useWorkflowDialogs).
+ *
+ * It does not know about read-only tasks: callers gate on itemReadOnly(item, projectArchived) (lib/readOnly)
+ * and offer no edit there (the api would answer 409 item_archived / project_archived). Temp ids are refused here.
  */
 export function useItemPatcher(sync: ProjectSync): (itemId: string, patch: ItemPatch) => Promise<PatchOutcome> {
   const qc = useContext(QueryClientContext);

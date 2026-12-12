@@ -2,7 +2,7 @@
 
 import { X } from "lucide-react";
 import { usePathname, useSearchParams } from "next/navigation";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Board } from "@/components/board/Board";
 import { BoardSkeleton } from "@/components/board/BoardSkeleton";
 import { useCreateItem } from "@/components/board/useCreateItem";
@@ -29,7 +29,7 @@ import {
   type FilterUpdate,
   type MatchCtx,
 } from "@/lib/filter";
-import { ENABLED_LAYOUTS, type Layout } from "@/lib/layouts";
+import { offeredLayouts, type EnabledLayout, type Layout } from "@/lib/layouts";
 import { shownLayout } from "@/lib/views";
 import { useLookupInvalidation } from "@/lib/lookup";
 import { flashRemote } from "@/lib/remoteFlash";
@@ -72,7 +72,7 @@ function ProjectScreen() {
   const pathname = usePathname();
   const narrow = useMediaQuery("(max-width: 767px)");
   // Any of the five layouts in the URL; one not built yet shows the default (R15).
-  const defaultLayout: Layout = narrow ? "list" : "board";
+  const defaultLayout: EnabledLayout = narrow ? "list" : "board";
   const view = shownLayout(search, defaultLayout);
   const workflow = useWorkflowDialogs(sync, state.statuses);
   const content = useRef<HTMLDivElement>(null);
@@ -285,7 +285,56 @@ function ProjectScreen() {
   const boardFills = view === "board";
   const loaded = state.project !== null;
   // The toolbar's last control (spec §5.1): the layout switcher, offering the layouts built so far.
-  const viewToggle = <LayoutSwitcher layout={view} hrefFor={(v) => hrefWith({ view: v })} onPick={pickView} enabled={ENABLED_LAYOUTS} phoneReadOnlyGantt />;
+  const viewToggle = <LayoutSwitcher layout={view} hrefFor={(v) => hrefWith({ view: v })} onPick={pickView} enabled={offeredLayouts()} phoneReadOnlyGantt />;
+
+  // One branch per enabled layout: adding a value to ENABLED_LAYOUTS without its branch here fails tsc.
+  const layouts: Record<EnabledLayout, () => ReactNode> = {
+    list: () => (
+      <ListView
+        project={project}
+        sync={sync}
+        resyncing={state.resyncing}
+        statuses={state.statuses}
+        items={visible}
+        members={state.members}
+        hrefFor={itemHref}
+        onOpen={openItem}
+        onQuickAdd={createItem}
+        quickAddDisabled={state.resyncing}
+        readOnly={archived}
+        dropInterceptor={workflow.interceptor}
+        sort={sort}
+        onSortChange={setSort}
+        filtered={filtered}
+        noMatches={noMatches}
+        createdNotice={createdNotice?.node}
+        meta={meta}
+        modules={state.fase2 ? state.modules : undefined}
+      />
+    ),
+    board: () => (
+      <Board
+        project={project}
+        sync={sync}
+        resyncing={state.resyncing}
+        statuses={state.statuses}
+        items={visible}
+        members={state.members}
+        hrefFor={itemHref}
+        onOpen={openItem}
+        onQuickAdd={createItem}
+        quickAddDisabled={state.resyncing}
+        readOnly={archived}
+        dropInterceptor={workflow.interceptor}
+        filtered={filtered}
+        noMatches={noMatches}
+        createdNotice={createdNotice}
+        meta={meta}
+        filterKey={filterKey}
+        archiveFrom={state.fase2 ? state.items : undefined}
+      />
+    ),
+  };
 
   return (
     <div data-fills={boardFills || undefined} className={cn("flex flex-col gap-4", boardFills && "md:min-h-0 md:flex-1")}>
@@ -301,9 +350,8 @@ function ProjectScreen() {
           trailing={viewToggle}
           {...filterSources}
           leading={state.fase2 ? <ViewsMenu views={views} /> : undefined}
-        >
-          {view === "list" && <ListSortControl sort={sort} onSortChange={setSort} compact />}
-        </FilterBar>
+          layoutControls={view === "list" ? <ListSortControl sort={sort} onSortChange={setSort} compact /> : undefined}
+        />
       )}
       {loaded && narrow && (
         <PhoneFilterBar
@@ -346,50 +394,7 @@ function ProjectScreen() {
         )
       ) : (
         <div ref={content} aria-busy={state.resyncing || undefined} className={cn("transition-opacity duration-150 ease-out", boardFills && "md:flex md:min-h-0 md:flex-1 md:flex-col", state.resyncing && "opacity-60")}>
-          {view === "list" ? (
-            <ListView
-              project={project}
-              sync={sync}
-              resyncing={state.resyncing}
-              statuses={state.statuses}
-              items={visible}
-              members={state.members}
-              hrefFor={itemHref}
-              onOpen={openItem}
-              onQuickAdd={createItem}
-              quickAddDisabled={state.resyncing}
-              readOnly={archived}
-              dropInterceptor={workflow.interceptor}
-              sort={sort}
-              onSortChange={setSort}
-              filtered={filtered}
-              noMatches={noMatches}
-              createdNotice={createdNotice?.node}
-              meta={meta}
-              modules={state.fase2 ? state.modules : undefined}
-            />
-          ) : (
-            <Board
-              project={project}
-              sync={sync}
-              resyncing={state.resyncing}
-              statuses={state.statuses}
-              items={visible}
-              members={state.members}
-              hrefFor={itemHref}
-              onOpen={openItem}
-              onQuickAdd={createItem}
-              quickAddDisabled={state.resyncing}
-              readOnly={archived}
-              dropInterceptor={workflow.interceptor}
-              filtered={filtered}
-              noMatches={noMatches}
-              createdNotice={createdNotice}
-              meta={meta}
-              filterKey={filterKey}
-              archiveFrom={state.fase2 ? state.items : undefined}
-            />
-          )}
+          {layouts[view]()}
         </div>
       )}
       {/* Always mounted, so the hidden quick-add notice is announced when its text appears. */}

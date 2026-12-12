@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { cn } from "@/components/ui/cn";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { LAYOUT_META, type Layout } from "@/lib/layouts";
+import { useSingleKeyShortcuts } from "@/lib/shortcuts";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 
 /** The tooltip's name of a layout: Tabel says what it is ("Tabel (Spreadsheet)"). */
@@ -21,7 +22,7 @@ export interface LayoutSwitcherProps {
   hrefFor: (l: Layout) => string;
   /** A plain click calls this instead of navigating (the page writes the URL at once, so a filter typed right after keeps it). */
   onPick?: (l: Layout) => void;
-  /** The layouts to offer, in order (the page passes ENABLED_LAYOUTS). */
+  /** The layouts to offer, in order (the page passes offeredLayouts()). */
   enabled: readonly Layout[];
   /** Phones: Gantt reads "Gantt (hanya lihat)". */
   phoneReadOnlyGantt?: boolean;
@@ -29,13 +30,15 @@ export interface LayoutSwitcherProps {
 
 /**
  * Tata letak (spec §5.1, `nav aria-label="Tata letak"`):
- * - ≥ 1280 px: a segmented control of links, icon + word;
- * - 768–1279 px: icons only, the word as the accessible name and a tooltip "{label} · G lalu {KEY}";
+ * - ≥ 1440 px: a segmented control of links, icon + word;
+ * - 768–1439 px: icons only (five words would take a third toolbar row at 1280), the word as the accessible
+ *   name and a tooltip "{label} · G lalu {KEY}" (without the keys when "Pintasan satu tombol" is off);
  * - < 768 px: one 44 px button with the active layout's icon, opening the "Tata letak" menu of checkable items.
  */
 export function LayoutSwitcher({ layout, hrefFor, onPick, enabled, phoneReadOnlyGantt = true }: LayoutSwitcherProps) {
   const phone = useMediaQuery("(max-width: 767px)");
-  const wide = useMediaQuery("(min-width: 1280px)");
+  const wide = useMediaQuery("(min-width: 1440px)");
+  const [oneKey] = useSingleKeyShortcuts();
   const router = useRouter();
 
   if (phone) {
@@ -51,7 +54,8 @@ export function LayoutSwitcher({ layout, hrefFor, onPick, enabled, phoneReadOnly
             <Active aria-hidden className="size-5" />
           </Menu.Trigger>
           <Menu.Portal>
-            <Menu.Content align="end" sideOffset={4} aria-label="Tata letak" className="z-[60] min-w-56 rounded-card border border-border bg-surface p-1 shadow-card">
+            <Menu.Content align="end" sideOffset={4} aria-label="Tata letak" aria-labelledby={undefined} className="z-[60] min-w-56 rounded-card border border-border bg-surface p-1 shadow-card">
+              <Menu.Label className="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-muted">Tata letak</Menu.Label>
               <Menu.RadioGroup value={layout} onValueChange={(v) => pick(v as Layout)}>
                 {enabled.map((l) => {
                   const { label, Icon } = LAYOUT_META[l];
@@ -98,7 +102,7 @@ export function LayoutSwitcher({ layout, hrefFor, onPick, enabled, phoneReadOnly
             className={cn(
               "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-control text-sm font-semibold",
               wide ? "px-3" : "min-w-8 px-2",
-              layout === l ? "bg-accent/15 text-accent-text" : "text-muted hover:text-text",
+              layout === l ? "bg-accent/15 text-accent-text ring-1 ring-inset ring-accent" : "text-muted hover:text-text",
             )}
           >
             <Icon aria-hidden className="size-4" />
@@ -108,7 +112,7 @@ export function LayoutSwitcher({ layout, hrefFor, onPick, enabled, phoneReadOnly
         return wide ? (
           link
         ) : (
-          <Tooltip key={l} content={`${TOOLTIP_NAME[l] ?? label} · G lalu ${chordKey.toUpperCase()}`} side="bottom">
+          <Tooltip key={l} content={`${TOOLTIP_NAME[l] ?? label}${oneKey ? ` · G lalu ${chordKey.toUpperCase()}` : ""}`} side="bottom">
             {link}
           </Tooltip>
         );

@@ -332,3 +332,30 @@ test("FilterBar without Fase 2 (api protocol < 3): only the 1.1 fields", () => {
   expect(host.querySelector('button[aria-label^="Tipe"]')).not.toBeNull();
 });
 
+
+test("FilterBar: below 1280 the count shows '12 dari 340' and still reads the whole sentence; wide shows all of it", () => {
+  const countEl = () => host.querySelector('[data-testid="filter-count"]')!;
+  const seen = () => [...countEl().childNodes].filter((n) => !(n instanceof Element && n.classList.contains("sr-only"))).map((n) => n.textContent).join("");
+  render(EMPTY_FILTER, 12);
+  expect(seen()).toBe("Menampilkan 12 dari 340 task");
+  act(() => root.unmount());
+  root = createRoot(host);
+  wide = false;
+  render(EMPTY_FILTER, 12);
+  expect(seen()).toBe("12 dari 340");
+  expect(countEl().textContent).toBe("Menampilkan 12 dari 340 task");
+});
+
+test("FilterBar: the right-hand group is [layout controls] [count] [switcher], also without a switcher", () => {
+  const draw = (trailing?: React.ReactNode) =>
+    act(() =>
+      root.render(
+        <FilterBar spec={EMPTY_FILTER} onChange={() => {}} members={[]} labels={LABELS} meId="me-id" shown={1} total={2} trailing={trailing} layoutControls={<button type="button">Kolom</button>} />,
+      ),
+    );
+  draw(<nav>Tata letak</nav>);
+  const group = () => host.querySelector('[data-testid="filter-count"]')!.parentElement!;
+  expect([...group().children].map((c) => c.textContent)).toEqual(["Kolom", "Menampilkan 1 dari 2 task", "Tata letak"]);
+  draw();
+  expect([...group().children].map((c) => c.textContent)).toEqual(["Kolom", "Menampilkan 1 dari 2 task"]);
+});

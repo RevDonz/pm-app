@@ -329,4 +329,17 @@ describe("useItemPatcher", () => {
     expect(out).toEqual({ ok: false, message: RESYNC_MESSAGE, code: "resyncing" });
     expect(mocks.apiFetch).not.toHaveBeenCalled();
   });
+
+  test("useItemPatcher: a task still being created (temp id) is refused: nothing optimistic, no request", async () => {
+    const sync = setup();
+    mountPatcher(sync);
+    const applied = vi.spyOn(sync, "applyOptimistic");
+    let out!: PatchOutcome;
+    await act(async () => {
+      out = await patcher("tmp-1", { field: "title", body: { title: "Baru" }, optimistic: { title: "Baru" } });
+    });
+    expect(out).toEqual({ ok: false, message: FAILED_MESSAGE, code: "temp_item" });
+    expect(applied).not.toHaveBeenCalled();
+    expect(mocks.apiFetch).not.toHaveBeenCalled();
+  });
 });

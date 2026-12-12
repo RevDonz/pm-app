@@ -229,7 +229,7 @@ export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown, n
             <MoreHorizontal aria-hidden className="size-5" />
           </Menu.Trigger>
           <Menu.Portal>
-            <Menu.Content align="end" sideOffset={4} aria-label="Lainnya" className="z-[60] min-w-56 rounded-card border border-border bg-surface p-1 shadow-card">
+            <Menu.Content align="end" sideOffset={4} aria-label="Lainnya" aria-labelledby={undefined} className="z-[60] min-w-56 rounded-card border border-border bg-surface p-1 shadow-card">
               {more}
             </Menu.Content>
           </Menu.Portal>
