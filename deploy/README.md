@@ -61,12 +61,12 @@ Bila salah satu kosong, **setiap** perintah `$DC` berhenti dengan pesan `isi ...
 ## Membuat admin pertama
 
 ```bash
-$DC exec api \
-  /api admin create --email kamu@perusahaan.co.id --name "Nama Kamu" --password 'password-kuat-min-8'
+read -rs -p 'Password baru (min. 8 karakter): ' P; echo      # tidak tampil di layar
+printf '%s' "$P" | $DC exec -T api /api admin create --email kamu@perusahaan.co.id --name "Nama Kamu" --password-stdin; unset P
 ```
 
 Setelah itu login di `BASE_URL`, lalu undang anggota tim dari aplikasi.
-Password ini muncul di riwayat shell. Aplikasi belum punya menu ganti password: untuk menggantinya pakai **Lupa password** di halaman login (butuh SMTP yang berfungsi) atau perintah `admin reset-password` (lihat [Operator](#operator)). Buat **minimal dua admin** supaya satu akun yang terkunci tidak mengunci semua orang.
+Dengan `--password-stdin` password tidak masuk riwayat shell dan tidak terlihat di `ps`; jangan memakai `--password '...'` di server yang akunnya dipakai bersama. (`read -p` butuh bash.) Aplikasi belum punya menu ganti password: untuk menggantinya pakai **Lupa password** di halaman login (butuh SMTP yang berfungsi) atau perintah `admin reset-password` (lihat [Operator](#operator)). Buat **minimal dua admin** supaya satu akun yang terkunci tidak mengunci semua orang.
 
 ## Konfigurasi SMTP
 
@@ -363,7 +363,17 @@ Satu checklist untuk semuanya, dari Fase 2 (database `0023`) **atau** dari rilis
 
 > **Jangan pernah menambahkan `-v` atau `--volumes` pada `down`.** `down` menghapus container dan jaringan saja. Database (`pm-app_pgdata`), lampiran (`pm-app_uploads`), dan sertifikat ada di volume bernama dan tetap ada. `down -v` menghapus semuanya tanpa bertanya.
 
-Ikuti **berurutan**, di folder repo, di luar jam sibuk, dengan `$DC` yang benar untuk server ini. Langkah 1-7 dikerjakan selagi situs tetap berjalan. Bila harus mengulang, mulai lagi dari langkah 1: aman, titik rollback yang sudah ada tidak ditimpa.
+Ikuti **berurutan**, di folder repo, di luar jam sibuk, dengan `$DC` yang benar untuk server ini. Langkah 1-7 dikerjakan selagi situs tetap berjalan.
+
+**Bila harus mengulang:** selama `down` (langkah 8) belum dijalankan, mulai lagi dari langkah 1. **Sesudah `down`, ulangi dari langkah 8, bukan dari 1:** database mungkin sudah dimigrasi, jadi backup baru bukan lagi backup pra-update.
+
+**Bila batal sesudah langkah 6** (belum `down`), situs masih menjalankan versi lama dan `down` tidak perlu. Kembalikan saja kode dan tag image, supaya perintah `$DC` berikutnya tidak memasang versi baru:
+
+```bash
+git checkout "$(cat ../pm-app-pra-fase-3.commit)"
+docker tag pm-app-api:pra-fase-3 pm-app-api:latest
+docker tag pm-app-web:pra-fase-3 pm-app-web:latest
+```
 
 1. **Simpan titik rollback:** commit dan image dari container yang **sedang berjalan**.
    ```bash
@@ -377,7 +387,8 @@ Ikuti **berurutan**, di folder repo, di luar jam sibuk, dengan `$DC` yang benar 
    fi
    ```
    - Saat pertama kali: pastikan commit itu memang versi yang sedang berjalan (`git log -1`). Bila folder repo sudah terlanjur di-checkout ke versi baru, isi file itu dengan commit yang lama.
-   - `SUDAH ADA` saat mengulang update yang gagal: benar, lanjutkan ke langkah 2.
+   - `SUDAH ADA` dengan nomor commit, saat mengulang update yang gagal: benar, lanjutkan ke langkah 2.
+   - `SUDAH ADA (commit ?)`: titik ini tidak bisa dipakai untuk rollback. Hapus dengan perintah di bawah, lalu ulangi langkah 1 (hanya selama versi lama masih berjalan).
    - Hapus hanya dengan sengaja: setelah Fase 3 berjalan baik (mis. dua minggu), atau bila titik itu sisa update lama dan versi yang berjalan sekarang lebih baru: `rm ../pm-app-pra-fase-3.commit; docker rmi pm-app-api:pra-fase-3 pm-app-web:pra-fase-3`.
 2. **Periksa ruang disk.** Sisa minimal **5 GB + ukuran database + ukuran uploads** (backup ditambah tiga image baru). Postgres memakai disk yang sama: disk penuh menghentikan database. Bila kurang, berhenti di sini.
    ```bash
@@ -392,7 +403,7 @@ Ikuti **berurutan**, di folder repo, di luar jam sibuk, dengan `$DC` yang benar 
    docker network inspect $(docker network ls -q) --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}' | grep -E ' 172\.30\.'
    ip route | grep -E '^172\.(30|16\.0\.0/12)'     # hanya 172.30.80.0/24
    ```
-5. **Backup** ke folder tersendiri: `BACKUP_DIR=backups/pra-fase-3 deploy/backup.sh`. Harus berakhir dengan `backup ok: ...`.
+5. **Backup** ke folder tersendiri: `BACKUP_DIR="backups/pra-fase-3/$(date +%F-%H%M)" deploy/backup.sh`. Harus berakhir dengan `backup ok: ...`. Foldernya baru untuk tiap percobaan; catat namanya.
 6. **Ambil kode baru dan bangun image** (situs lama tetap berjalan; butuh beberapa menit):
    ```bash
    git fetch && git checkout <tag-atau-commit-Fase-3>
@@ -516,7 +527,7 @@ deploy/smoke.sh https://pm.example.co.id
 
 ## Backup harian
 
-`deploy/backup.sh` (umask 077; folder `backups/` mode 700, file 600, karena dump berisi hash password dan token) membuat `backups/pm-YYYY-MM-DD.dump` (pg_dump format custom) dan `backups/uploads-YYYY-MM-DD.tgz` (volume uploads), lalu menghapus file yang lebih tua dari 14 hari. Keluar dengan status non-nol bila ada langkah yang gagal. Env opsional: `COMPOSE_PROJECT` (default `pm-app`), `COMPOSE_FILE`, `ENV_FILE`, `BACKUP_DIR` (path relatif diubah jadi absolut), `RETENTION_DAYS`.
+`deploy/backup.sh` (umask 077; folder `backups/` mode 700, file 600, karena dump berisi hash password dan token) membuat `backups/pm-YYYY-MM-DD.dump` (pg_dump format custom) dan `backups/uploads-YYYY-MM-DD.tgz` (volume uploads), lalu menghapus file yang lebih tua dari 14 hari. Keluar dengan status non-nol bila ada langkah yang gagal. Backup yang sudah ada **tidak pernah ditimpa**: menjalankannya dua kali sehari ke folder yang sama gagal dengan `already exists`. Cron harian tidak terpengaruh selama backup manual memakai folder sendiri: `BACKUP_DIR="backups/manual/$(date +%F-%H%M)" deploy/backup.sh` (folder seperti ini tidak ikut dibersihkan setelah 14 hari; hapus sendiri). Env opsional: `COMPOSE_PROJECT` (default `pm-app`), `COMPOSE_FILE`, `ENV_FILE`, `BACKUP_DIR` (path relatif diubah jadi absolut), `RETENTION_DAYS`.
 
 `backup.sh` memakai `compose.prod.yml` saja (`COMPOSE_FILE` di sini berarti **satu** path), dan itu aman untuk kedua varian: skrip hanya menjalankan `exec` ke container `db` yang sudah berjalan (tidak membuat ulang container) dan membaca volume `pm-app_uploads`. Jangan mengisi `COMPOSE_FILE` dengan dua path berpemisah `:` untuk skrip ini.
 
@@ -570,6 +581,7 @@ $DC stop web collab api
 # 2. Cabut semua sesi, tautan reset password, dan undangan yang belum dipakai: semua orang harus login lagi
 $DC exec -T db psql -U pm -d pm -v ON_ERROR_STOP=1 -c "DELETE FROM sessions" -c "DELETE FROM password_resets" -c "DELETE FROM invites WHERE accepted_at IS NULL"
 # 3. Password database: di Postgres dulu, baru di .env (bila Postgres menolak, .env tidak berubah)
+chmod 600 .env
 [ -z "$(tail -c1 .env)" ] || echo >> .env
 P=$(openssl rand -hex 24)
 printf "ALTER USER pm PASSWORD '%s';\n" "$P" | $DC exec -T db psql -U pm -d pm -v ON_ERROR_STOP=1 -q &&
@@ -581,7 +593,8 @@ unset P
 5. **SMTP:** buat password baru di penyedia email, isi `SMTP_PASSWORD` di `.env`, lalu cabut yang lama di penyedia.
 6. **Ganti password akun yang terdampak, admin lebih dulu**, selagi aplikasi masih mati, satu kali per akun. Bila dump bocor, itu berarti semua akun; minimal ganti semua admin sekarang, lalu minta yang lain memakai **Lupa password** segera setelah situs hidup.
    ```bash
-   $DC run --rm --no-deps api admin reset-password --email orang@perusahaan.co.id --password 'password-baru-min-8'
+   read -rs -p 'Password baru (min. 8 karakter): ' P; echo
+   printf '%s' "$P" | $DC run --rm --no-deps -T api admin reset-password --email orang@perusahaan.co.id --password-stdin; unset P
    ```
 7. **Nyalakan:** `$DC up -d`. Container `db` ikut dibuat ulang karena env-nya berubah; datanya tetap di volume. Cek dengan `$DC ps` dan `deploy/smoke.sh`.
 
@@ -594,8 +607,11 @@ Perintah darurat dijalankan di container api (`exec` saat api berjalan, `run --r
 **Reset password** (mis. admin lupa password dan SMTP belum jalan). Mengganti password dan mencabut semua sesi user itu; WebSocket yang masih terbuka putus pada pemeriksaan sesi berikutnya (≤ 5 menit). User yang dinonaktifkan harus diaktifkan dulu.
 
 ```bash
-$DC exec api /api admin reset-password --email orang@perusahaan.co.id --password 'password-baru-min-8'
+read -rs -p 'Password baru (min. 8 karakter): ' P; echo
+printf '%s' "$P" | $DC exec -T api /api admin reset-password --email orang@perusahaan.co.id --password-stdin; unset P
 ```
+
+Image sebelum 3b (juga setelah rollback) belum mengenal `--password-stdin`. Di sana pakai `--password "$P"`: tetap tidak masuk riwayat shell, tetapi sebentar terlihat di `ps`.
 
 **Aktifkan lagi user yang dinonaktifkan.** Keanggotaan proyeknya tetap tersimpan selama nonaktif, jadi ia langsung melihat proyeknya lagi. Undangan lama yang ia kirim tetap kedaluwarsa.
 

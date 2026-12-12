@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -39,13 +40,13 @@ import (
 )
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	if err := run(os.Args[1:], os.Stdin); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string) error {
+func run(args []string, stdin io.Reader) error {
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
@@ -57,9 +58,9 @@ func run(args []string) error {
 	case args[0] == "healthcheck":
 		return healthcheckCmd()
 	case args[0] == "admin" && len(args) > 1 && args[1] == "create":
-		return adminCreate(args[2:])
+		return adminCreate(args[2:], stdin)
 	case args[0] == "admin" && len(args) > 1 && args[1] == "reset-password":
-		return adminResetPassword(args[2:])
+		return adminResetPassword(args[2:], stdin)
 	case args[0] == "admin" && len(args) > 1 && args[1] == "reactivate":
 		return adminReactivate(args[2:])
 	case args[0] == "admin" && len(args) > 1 && args[1] == "after-restore":
@@ -81,17 +82,60 @@ func openPool(ctx context.Context) (*pgxpool.Pool, error) {
 	return db.Open(ctx, cfg.DatabaseURL)
 }
 
+// maxPasswordBytes bounds what --password-stdin reads.
+const maxPasswordBytes = 4096
+
+// passwordFlags is the flag set of an admin command that takes a password:
+// --password, or --password-stdin, which keeps it out of the shell history and
+// the process list of a shared account. After Parse, read returns it. From
+// stdin one trailing newline is dropped; everything else counts.
+func passwordFlags(name string) (fs *flag.FlagSet, read func(stdin io.Reader) (string, error)) {
+	fs = flag.NewFlagSet(name, flag.ContinueOnError)
+	password := fs.String("password", "", "password (min 8 characters); visible in the shell history and in ps")
+	fromStdin := fs.Bool("password-stdin", false, "read the password from standard input")
+	return fs, func(stdin io.Reader) (string, error) {
+		given := false
+		fs.Visit(func(f *flag.Flag) { given = given || f.Name == "password" })
+		switch {
+		case *fromStdin && given:
+			return "", errors.New("use --password or --password-stdin, not both")
+		case !*fromStdin && *password == "":
+			return "", errors.New("a password is required: --password-stdin (or --password PASSWORD)")
+		case !*fromStdin:
+			return *password, nil
+		}
+		b, err := io.ReadAll(io.LimitReader(stdin, maxPasswordBytes+1))
+		if err != nil {
+			return "", fmt.Errorf("read the password from standard input: %w", err)
+		}
+		if len(b) > maxPasswordBytes {
+			return "", errors.New("the password on standard input is too long")
+		}
+		pw, cut := strings.CutSuffix(string(b), "\n")
+		if cut {
+			pw = strings.TrimSuffix(pw, "\r")
+		}
+		if pw == "" {
+			return "", errors.New("the password on standard input is empty")
+		}
+		return pw, nil
+	}
+}
+
 // adminResetPassword sets a user's password and revokes all their sessions:
 // the recovery path when nobody can log in (no SMTP for "Lupa password").
-func adminResetPassword(args []string) error {
-	fs := flag.NewFlagSet("admin reset-password", flag.ContinueOnError)
+func adminResetPassword(args []string, stdin io.Reader) error {
+	fs, readPassword := passwordFlags("admin reset-password")
 	email := fs.String("email", "", "user email")
-	password := fs.String("password", "", "new password (min 8 characters)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *email == "" || *password == "" {
-		return errors.New("usage: api admin reset-password --email EMAIL --password PASSWORD")
+	if *email == "" {
+		return errors.New("usage: api admin reset-password --email EMAIL --password-stdin")
+	}
+	password, err := readPassword(stdin)
+	if err != nil {
+		return err
 	}
 	ctx := context.Background()
 	pool, err := openPool(ctx)
@@ -99,7 +143,7 @@ func adminResetPassword(args []string) error {
 		return err
 	}
 	defer pool.Close()
-	if err := members.AdminResetPassword(ctx, pool, *email, *password); err != nil {
+	if err := members.AdminResetPassword(ctx, pool, *email, password); err != nil {
 		return err
 	}
 	fmt.Println("password updated; all sessions of", *email, "were revoked")
@@ -376,16 +420,19 @@ func migrateCmd() error {
 	return nil
 }
 
-func adminCreate(args []string) error {
-	fs := flag.NewFlagSet("admin create", flag.ContinueOnError)
+func adminCreate(args []string, stdin io.Reader) error {
+	fs, readPassword := passwordFlags("admin create")
 	email := fs.String("email", "", "admin email")
 	name := fs.String("name", "", "display name")
-	password := fs.String("password", "", "password (min 8 characters)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *email == "" || *name == "" || *password == "" {
-		return errors.New("usage: api admin create --email EMAIL --name NAME --password PASSWORD")
+	if *email == "" || *name == "" {
+		return errors.New("usage: api admin create --email EMAIL --name NAME --password-stdin")
+	}
+	password, err := readPassword(stdin)
+	if err != nil {
+		return err
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -400,7 +447,7 @@ func adminCreate(args []string) error {
 	var id uuid.UUID
 	err = db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		id, err = auth.CreateUser(ctx, tx, auth.NewUser{Email: *email, Name: *name, Password: *password, Role: "admin"})
+		id, err = auth.CreateUser(ctx, tx, auth.NewUser{Email: *email, Name: *name, Password: password, Role: "admin"})
 		return err
 	})
 	if err != nil {
