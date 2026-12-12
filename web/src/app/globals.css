@@ -102,3 +102,8 @@ body {
     animation: none;
   }
 }
+
+/* Gantt (components/gantt): the flashed left cell touches its neighbours, so the outline sits inside it. */
+[data-gantt-cell].remote-flash {
+  outline-offset: -2px;
+}

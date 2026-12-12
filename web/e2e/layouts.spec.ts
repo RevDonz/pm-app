@@ -20,7 +20,8 @@ const test = base.extend<{ project: TestProject; a: Page }>({
     ] as const) {
       const it = await createItem(ctx.request, project.id, title, statusNamed(snap, "To Do").id);
       if (type === "bug") {
-        const res = await ctx.request.patch(`/api/items/${it.id}`, { headers: { Origin: ORIGIN }, data: { type: "bug" } });
+        // Long overdue: matches due=overdue, and gives Gantt a bar.
+        const res = await ctx.request.patch(`/api/items/${it.id}`, { headers: { Origin: ORIGIN }, data: { type: "bug", due_date: "2026-01-05" } });
         expect(res.status(), await res.text()).toBe(200);
       }
     }
@@ -117,7 +118,7 @@ test("768 and 1280 px: the toolbar has no extra row", async ({ a, project }) => 
   const maxRows: Record<number, number> = { 768: 3, 1024: 3, 1280: 2 };
   for (const width of [768, 1024, 1280]) {
     await a.setViewportSize({ width, height: 900 });
-    for (const view of ["board", "list", "spreadsheet"]) {
+    for (const view of ["board", "list", "spreadsheet", "gantt"]) {
       await a.goto(`/p/${project.key}?view=${view}&type=bug&due=overdue${view === "board" ? "" : "&sort=-due"}`);
       await expect(toolbar(a).getByRole("button", { name: "Hapus filter", exact: true })).toBeVisible();
       await expect(switcher(a).getByRole("link")).toHaveCount(LAYOUTS.length);
@@ -145,6 +146,14 @@ test("768 and 1280 px: the toolbar has no extra row", async ({ a, project }) => 
       expect(Math.abs(c.y + c.height / 2 - (s.y + s.height / 2)), `${width}px ${view}: count and switcher on one line`).toBeLessThan(8);
       expect(c.x + c.width).toBeLessThanOrEqual(s.x + 1);
       await expectNoPageOverflow(a);
+      if (view !== "gantt") continue;
+      // Gantt adds nothing to the toolbar: "Hari ini" and Skala share the quick add's line above the timeline (§5.1).
+      const add = (await a.locator("main [data-quick-add]").boundingBox())!;
+      for (const control of [a.getByRole("button", { name: "Hari ini" }), a.getByRole("radiogroup", { name: "Skala" })]) {
+        const b = (await control.boundingBox())!;
+        expect(Math.abs(add.y + add.height / 2 - (b.y + b.height / 2)), `${width}px: Gantt controls on the quick add's line`).toBeLessThan(8);
+        expect(b.x).toBeGreaterThanOrEqual(add.x + add.width);
+      }
     }
   }
 });

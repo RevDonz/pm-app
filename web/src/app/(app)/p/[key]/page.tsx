@@ -14,6 +14,8 @@ import { HiddenCreatedNotice, hiddenCreatedText } from "@/components/board/Hidde
 import { FilterBar, NoFilterMatches } from "@/components/filter/FilterBar";
 import { PhoneFilterBar } from "@/components/filter/FilterSheet";
 import { listSortFromSearch, ListSortControl, ListView, nextSortSearch, type ListSortUpdate } from "@/components/list/ListView";
+import { GanttSkeleton } from "@/components/gantt/GanttSkeleton";
+import { GanttView } from "@/components/gantt/GanttView";
 import { useRouteArchived, useRouteProject } from "@/components/project/routeProject";
 import { ColumnsMenu, ColumnsSheet } from "@/components/sheet/ColumnsMenu";
 import { SheetSkeleton } from "@/components/sheet/SheetSkeleton";
@@ -33,7 +35,8 @@ import {
   type FilterUpdate,
   type MatchCtx,
 } from "@/lib/filter";
-import { offeredLayouts, type EnabledLayout, type Layout } from "@/lib/layouts";
+import { ganttZoomOf, type GanttZoom } from "@/lib/gantt";
+import { GZ_PARAM, offeredLayouts, type EnabledLayout, type Layout } from "@/lib/layouts";
 import { shownLayout } from "@/lib/views";
 import { useLookupInvalidation } from "@/lib/lookup";
 import { flashRemote } from "@/lib/remoteFlash";
@@ -180,6 +183,16 @@ function ProjectScreen() {
     },
     [pathname],
   );
+  // Gantt's scale (gz=), written like the view.
+  const zoom = ganttZoomOf(search);
+  const pickZoom = useCallback(
+    (z: GanttZoom) => {
+      const q = new URLSearchParams(window.location.search);
+      q.set(GZ_PARAM, z);
+      window.history.replaceState(null, "", `${pathname}?${searchString(q)}`);
+    },
+    [pathname],
+  );
   const noMatches = <NoFilterMatches onClear={clearFilter} />;
   // A filter that leaves nothing out of a project that has tasks: "no match", not "no task yet".
   const filtered = filterActive && state.items.size > 0;
@@ -285,10 +298,10 @@ function ProjectScreen() {
       </p>
     );
   }
-  // Board and Tabel: from md up the page takes the rest of one viewport (the layout sizes itself to it when a
-  // child is data-fills), so the row scrolls sideways at the window bottom and columns (Tabel: the rows) scroll
+  // Board, Tabel and Gantt: from md up the page takes the rest of one viewport (the layout sizes itself to it when a
+  // child is data-fills), so the row scrolls sideways at the window bottom and columns (Tabel, Gantt: the rows) scroll
   // inside. Below md the board is the single-column tab view and scrolls normally; Tabel limits its own height.
-  const fills = view === "board" || view === "spreadsheet";
+  const fills = view === "board" || view === "spreadsheet" || view === "gantt";
   const loaded = state.project !== null;
   // The toolbar's last control (spec §5.1): the layout switcher, offering the layouts built so far.
   const viewToggle = <LayoutSwitcher layout={view} hrefFor={(v) => hrefWith({ view: v })} onPick={pickView} enabled={offeredLayouts()} phoneReadOnlyGantt />;
@@ -370,6 +383,27 @@ function ProjectScreen() {
         meta={meta}
       />
     ),
+    gantt: () => (
+      <GanttView
+        project={project}
+        statuses={state.statuses}
+        items={visible}
+        allItems={state.items}
+        relations={state.relations}
+        members={state.members}
+        meta={meta}
+        zoom={zoom}
+        onZoomChange={pickZoom}
+        hrefFor={itemHref}
+        onOpen={openItem}
+        onQuickAdd={createItem}
+        quickAddDisabled={state.resyncing}
+        readOnly={archived}
+        filtered={filtered}
+        noMatches={noMatches}
+        createdNotice={createdNotice?.node}
+      />
+    ),
   };
 
   return (
@@ -441,6 +475,8 @@ function ProjectScreen() {
           <LoadFailed className="mx-auto w-full max-w-md" title={TASKS_LOAD_FAILED} hint={TASKS_LOAD_FAILED_HINT} onRetry={() => retryProject(project.id)} />
         ) : view === "spreadsheet" ? (
           <SheetSkeleton columns={sheetColumns.columns} readOnly={archived} />
+        ) : view === "gantt" ? (
+          <GanttSkeleton readOnly={archived} />
         ) : (
           <BoardSkeleton />
         )
