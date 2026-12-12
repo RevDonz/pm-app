@@ -42,7 +42,9 @@ type Handlers struct {
 	disconnect  SessionDisconnector
 }
 
-// SessionDisconnector closes the live connections (websockets) of one session.
+// SessionDisconnector closes the live connections of one session (websockets
+// and, through collab.Fanout, its collab connections). It must not block: the
+// logout request calls it.
 type SessionDisconnector interface{ DisconnectSession(sessionID uuid.UUID) }
 
 // WithSessionDisconnector makes logout close the logged-out session's sockets.

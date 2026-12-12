@@ -134,6 +134,15 @@ DELETE FROM collab_grants WHERE id IN (
     SELECT g.id FROM collab_grants g WHERE g.page_id = ANY(sqlc.arg(page_ids)::uuid[]) ORDER BY g.id FOR UPDATE
 );
 
+-- name: DeleteCollabGrantsOfRemovedMember :exec
+-- The user's grants in a project they can no longer view; none while it is
+-- public. After the project lock, in id order.
+DELETE FROM collab_grants WHERE id IN (
+    SELECT g.id FROM collab_grants g
+    WHERE g.project_id = sqlc.arg(project_id) AND g.user_id = sqlc.arg(user_id) AND NOT pm_can_view_project(g.project_id, g.user_id)
+    ORDER BY g.id FOR UPDATE
+);
+
 -- name: LockPageAny :one
 -- Locks one page row, live or in the trash (restore), after the project lock.
 SELECT id, parent_id, sort_key, deleted_at, delete_batch FROM pages WHERE id = $1 FOR NO KEY UPDATE;

@@ -47,7 +47,7 @@ type Deps struct {
 	CookieSecure   bool
 	TrustedProxies []netip.Prefix
 	Mail           *mail.Renderer       // nil: a renderer with the default app name is built
-	Disconnector   members.Disconnector // nil: no-op; main wires the realtime hub
+	Disconnector   members.Disconnector // nil: no-op; main wires collab.Fanout
 	// SessionDisconnector closes one session's sockets on logout (nil: no-op).
 	SessionDisconnector auth.SessionDisconnector
 	Dispatcher          *events.Dispatcher   // nil: events are stored but not pushed; main wires it

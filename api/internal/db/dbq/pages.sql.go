@@ -106,6 +106,26 @@ func (q *Queries) DeleteCollabGrantsForPages(ctx context.Context, pageIds []uuid
 	return err
 }
 
+const deleteCollabGrantsOfRemovedMember = `-- name: DeleteCollabGrantsOfRemovedMember :exec
+DELETE FROM collab_grants WHERE id IN (
+    SELECT g.id FROM collab_grants g
+    WHERE g.project_id = $1 AND g.user_id = $2 AND NOT pm_can_view_project(g.project_id, g.user_id)
+    ORDER BY g.id FOR UPDATE
+)
+`
+
+type DeleteCollabGrantsOfRemovedMemberParams struct {
+	ProjectID uuid.UUID `json:"project_id"`
+	UserID    uuid.UUID `json:"user_id"`
+}
+
+// The user's grants in a project they can no longer view; none while it is
+// public. After the project lock, in id order.
+func (q *Queries) DeleteCollabGrantsOfRemovedMember(ctx context.Context, arg DeleteCollabGrantsOfRemovedMemberParams) error {
+	_, err := q.db.Exec(ctx, deleteCollabGrantsOfRemovedMember, arg.ProjectID, arg.UserID)
+	return err
+}
+
 const deleteExpiredCollabGrants = `-- name: DeleteExpiredCollabGrants :execrows
 DELETE FROM collab_grants WHERE id IN (
     SELECT g.id FROM collab_grants g WHERE g.expires_at < now() ORDER BY g.id FOR UPDATE SKIP LOCKED

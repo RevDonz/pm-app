@@ -17,7 +17,7 @@ func clearEnv(t *testing.T) {
 	for _, k := range []string{
 		"DATABASE_URL", "HTTP_ADDR", "BASE_URL", "APP_NAME", "SMTP_HOST", "SMTP_PORT",
 		"SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM", "COOKIE_SECURE", "UPLOAD_DIR", "TRUSTED_PROXIES",
-		"INTERNAL_HTTP_ADDR", "COLLAB_INTERNAL_URL", "COLLAB_TOKEN_SECRET", "COLLAB_TO_API_SECRET", "API_TO_COLLAB_SECRET",
+		"INTERNAL_HTTP_ADDR", "COLLAB_INTERNAL_URL", "COLLAB_TOKEN_SECRET", "COLLAB_TO_API_SECRET", "API_TO_COLLAB_SECRET", "COLLAB_NOTIFY",
 	} {
 		t.Setenv(k, "")
 	}
@@ -295,4 +295,34 @@ func TestCollabInternalURLNormalised(t *testing.T) {
 	c, err := config.Load()
 	require.NoError(t, err)
 	assert.Equal(t, "http://collab.local:8784", c.CollabInternalURL)
+}
+
+// COLLAB_NOTIFY=off is for the E2E run that proves the 60 s re-check works
+// alone (P23); a real deployment must not lose the pushes by accident.
+func TestCollabNotifyOffOnlyOnLocalhost(t *testing.T) {
+	load := func(baseURL, notify string) (config.Config, error) {
+		clearEnv(t)
+		collabEnv(t)
+		t.Setenv("BASE_URL", baseURL)
+		t.Setenv("COLLAB_NOTIFY", notify)
+		return config.Load()
+	}
+	c, err := load("https://pm.example.co.id", "")
+	require.NoError(t, err)
+	assert.False(t, c.CollabNotifyOff)
+	for _, u := range []string{"http://localhost:8780", "http://127.0.0.1:8780", "http://localhost"} {
+		c, err := load(u, "off")
+		require.NoError(t, err, u)
+		assert.True(t, c.CollabNotifyOff, u)
+	}
+	for _, u := range []string{"https://pm.example.co.id", "http://pm.example.co.id", "http://localhost.example.co.id", "http://127.0.0.1.example.co.id:8780", "https://localhost:8780"} {
+		_, err := load(u, "off")
+		if assert.Error(t, err, u) {
+			assert.Contains(t, err.Error(), "COLLAB_NOTIFY", u)
+		}
+	}
+	_, err = load("http://localhost:8780", "false")
+	if assert.Error(t, err, "a typo must not pass for either") {
+		assert.Contains(t, err.Error(), "COLLAB_NOTIFY")
+	}
 }

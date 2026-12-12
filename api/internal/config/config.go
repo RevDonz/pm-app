@@ -41,6 +41,9 @@ type Config struct {
 	CollabTokenSecret string
 	CollabToAPISecret string
 	APIToCollabSecret string
+	// CollabNotifyOff (COLLAB_NOTIFY=off) stops the Go → collab pushes, so a
+	// test can show that collab's 60 s re-check works alone (P23). Dev only.
+	CollabNotifyOff bool
 }
 
 // minCollabSecret is the shortest accepted collab secret, in bytes.
@@ -116,6 +119,16 @@ func Load() (Config, error) {
 	}
 	c.TrustedProxies = proxies
 	errs = append(errs, c.checkCollab()...)
+	switch os.Getenv("COLLAB_NOTIFY") {
+	case "":
+	case "off":
+		if !localBaseURL(c) {
+			errs = append(errs, errors.New("COLLAB_NOTIFY=off is for tests: it needs a BASE_URL on http://localhost or http://127.0.0.1"))
+		}
+		c.CollabNotifyOff = true
+	default:
+		errs = append(errs, errors.New("COLLAB_NOTIFY must be empty or off"))
+	}
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
 	}
@@ -157,6 +170,13 @@ func normalizeBaseURL(raw string) (string, error) {
 		host += ":" + port
 	}
 	return scheme + "://" + host, nil
+}
+
+// localBaseURL reports whether the app is served to this machine only, over
+// plain http: the gate of settings that only a test may use.
+func localBaseURL(c Config) bool {
+	u, err := url.Parse(c.BaseURL)
+	return err == nil && u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1")
 }
 
 func getenv(key, def string) string {

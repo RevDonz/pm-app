@@ -23,6 +23,7 @@ import (
 
 	"pmapp/internal/archive"
 	"pmapp/internal/auth"
+	"pmapp/internal/collab"
 	"pmapp/internal/config"
 	"pmapp/internal/db"
 	"pmapp/internal/events"
@@ -189,7 +190,20 @@ func serve() error {
 	defer pool.Close()
 
 	hub := realtime.NewHub(pool)
-	dispatcher := events.NewDispatcher(pool, hub)
+	// With collab enabled, revocations and page deletes go to the collab
+	// server too (§5.6.4). The pushes are best effort and never block.
+	publishers := events.MultiPublisher{hub}
+	disconnectors := collab.Fanout{hub}
+	var collabNotifier *collab.Notifier
+	if cfg.CollabEnabled() {
+		collabNotifier = collab.NewNotifier(cfg.CollabInternalURL, []byte(cfg.APIToCollabSecret), collab.NotifierOptions{Off: cfg.CollabNotifyOff})
+		publishers = append(publishers, collabNotifier)
+		disconnectors = append(disconnectors, collabNotifier)
+		if cfg.CollabNotifyOff {
+			slog.Warn("COLLAB_NOTIFY=off: revoked access ends only at collab's 60 s re-check")
+		}
+	}
+	dispatcher := events.NewDispatcher(pool, publishers)
 	// The start snapshot must precede serving: an event committed before it is
 	// treated as already sent, so a client accepted earlier could miss it.
 	if err := dispatcher.Start(ctx); err != nil {
@@ -211,6 +225,13 @@ func serve() error {
 		stopWork()
 		_ = workers.Wait() // before pool.Close (deferred above)
 	}()
+
+	if collabNotifier != nil {
+		workers.Go(func() error {
+			collabNotifier.Run(workCtx)
+			return nil
+		})
+	}
 
 	// Roll forward after a rollback window (spec §5.0.6): archived items the
 	// Fase 1.1 api moved out of Selesai/Dibatalkan go back to the board. It
@@ -261,8 +282,8 @@ func serve() error {
 			Notify:              notifier,
 			Dispatcher:          dispatcher,
 			Broadcaster:         hub,
-			Disconnector:        hub,
-			SessionDisconnector: hub,
+			Disconnector:        disconnectors,
+			SessionDisconnector: disconnectors,
 			Hub:                 hub,
 			Store:               store,
 			Collab:              pages.CollabConfig{TokenSecret: []byte(cfg.CollabTokenSecret), Enabled: cfg.CollabEnabled()},

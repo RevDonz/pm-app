@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"pmapp/internal/auth"
+	"pmapp/internal/collab"
 	"pmapp/internal/db"
 	"pmapp/internal/server"
 	"pmapp/internal/testutil"
@@ -331,14 +332,18 @@ func TestLogoutRevokesAndClearsCookie(t *testing.T) {
 }
 
 type fakeSessionDisc struct {
-	mu  sync.Mutex
-	ids []uuid.UUID
+	mu   sync.Mutex
+	ids  []uuid.UUID
+	then func() // may be nil
 }
 
 func (f *fakeSessionDisc) DisconnectSession(id uuid.UUID) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.ids = append(f.ids, id)
+	if f.then != nil {
+		f.then()
+	}
 }
 
 func TestLogoutCallsSessionDisconnector(t *testing.T) {
@@ -371,6 +376,87 @@ func TestLogoutCallsSessionDisconnector(t *testing.T) {
 	assert.Equal(t, []uuid.UUID{id}, disc.ids)
 	logout(&http.Cookie{Name: auth.CookieName, Value: raw}) // already revoked: no row, no call
 	assert.Len(t, disc.ids, 1)
+}
+
+func (f *fakeSessionDisc) DisconnectUser(uuid.UUID) {}
+
+// addGrant gives a session a live collab grant on a new page.
+func addGrant(t *testing.T, pool *pgxpool.Pool, user, session uuid.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	project, page := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	_, err := pool.Exec(ctx, `INSERT INTO projects (id, key, name, created_by) VALUES ($1, $2, 'P', $3)`, project, "K"+strings.ToUpper(project.String()[28:]), user)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO pages (id, project_id, sort_key) VALUES ($1, $2, 'a')`, page, project)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO collab_grants (id, page_id, project_id, user_id, session_id, mode, expires_at)
+		VALUES ($1, $2, $3, $4, $5, 'write', now() + interval '12 hours')`, uuid.Must(uuid.NewV7()), page, project, user, session)
+	require.NoError(t, err)
+}
+
+func grantSessions(t *testing.T, pool *pgxpool.Pool) []uuid.UUID {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `SELECT session_id FROM collab_grants ORDER BY id`)
+	require.NoError(t, err)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	require.NoError(t, err)
+	return ids
+}
+
+// Logout takes the session's collab grants with it, in one transaction and
+// before anybody is told; the user's other sessions keep theirs.
+func TestLogoutDeletesSessionGrants(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	uid := newUser(t, pool, "a@x.test", "Ani", "rahasia123")
+	hub, notifier := &fakeSessionDisc{}, &fakeSessionDisc{}
+	var left []uuid.UUID
+	notifier.then = func() { left = grantSessions(t, pool) }
+	h := server.New(server.Deps{Pool: pool, BaseURL: baseURL, SessionDisconnector: collab.Fanout{hub, notifier}})
+	sessions, ctx := auth.NewSessions(pool), context.Background()
+	open := func() (string, uuid.UUID) {
+		raw, err := sessions.Create(ctx, uid)
+		require.NoError(t, err)
+		id, err := sessions.SessionID(ctx, raw)
+		require.NoError(t, err)
+		return raw, id
+	}
+	raw, id := open()
+	_, other := open()
+	addGrant(t, pool, uid, id)
+	addGrant(t, pool, uid, other)
+	addGrant(t, pool, uid, id)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	req.Header.Set("Origin", baseURL)
+	req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: raw})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusNoContent, rec.Code)
+	assert.Equal(t, []uuid.UUID{other}, left, "gone before collab is told")
+	assert.Equal(t, []uuid.UUID{id}, hub.ids)
+	assert.Equal(t, []uuid.UUID{id}, notifier.ids)
+}
+
+// If the grants cannot be deleted the session stays too: never a revoked
+// session whose grants live on.
+func TestRevokeIsAtomic(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	uid := newUser(t, pool, "a@x.test", "Ani", "rahasia123")
+	sessions, ctx := auth.NewSessions(pool), context.Background()
+	raw, err := sessions.Create(ctx, uid)
+	require.NoError(t, err)
+	id, err := sessions.SessionID(ctx, raw)
+	require.NoError(t, err)
+	addGrant(t, pool, uid, id)
+	_, err = pool.Exec(ctx, `CREATE FUNCTION test_boom() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'boom'; END $$`)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `CREATE TRIGGER test_boom BEFORE DELETE ON collab_grants FOR EACH ROW EXECUTE FUNCTION test_boom()`)
+	require.NoError(t, err)
+	got, err := sessions.Revoke(ctx, raw)
+	assert.Error(t, err)
+	assert.Equal(t, uuid.Nil, got)
+	_, err = sessions.SessionID(ctx, raw)
+	assert.NoError(t, err)
 }
 
 func TestMeUnauthenticated(t *testing.T) {

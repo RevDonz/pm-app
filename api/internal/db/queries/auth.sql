@@ -31,3 +31,18 @@ DELETE FROM sessions WHERE token_hash = $1 RETURNING id;
 
 -- name: DeleteSessionsForUser :exec
 DELETE FROM sessions WHERE user_id = $1;
+
+-- name: DeleteCollabGrantsForSession :exec
+-- After the session row, as a statement of its own: the delete of that row
+-- waited for a token being issued (LockLiveSession), and only a later
+-- statement sees the grant it wrote. Locked in id order like every writer of
+-- several grants, so they cannot deadlock on each other.
+DELETE FROM collab_grants WHERE id IN (
+    SELECT g.id FROM collab_grants g WHERE g.session_id = $1 ORDER BY g.id FOR UPDATE
+);
+
+-- name: DeleteCollabGrantsForUser :exec
+-- After the user's session rows; see DeleteCollabGrantsForSession.
+DELETE FROM collab_grants WHERE id IN (
+    SELECT g.id FROM collab_grants g WHERE g.user_id = $1 ORDER BY g.id FOR UPDATE
+);
