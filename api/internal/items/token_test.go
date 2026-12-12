@@ -1,13 +1,20 @@
 package items_test
 
 import (
+	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"pmapp/internal/auth"
+	"pmapp/internal/server"
 	"pmapp/internal/testutil"
 	"pmapp/internal/testutil/apienv"
 )
@@ -72,38 +79,123 @@ func TestTokenRequesterFieldsOnHiddenItemIs404(t *testing.T) {
 	}
 }
 
+// Every activity a token can cause carries the label "{Name} (API)" (G36).
+// The test drives every write route of server.TokenRoutes and requires each
+// activity kind those routes can log, so a new write route or kind has to be
+// added here.
 func TestTokenActivityLabelSaysAPI(t *testing.T) {
 	e, budi, tok := tokenSetup(t)
-	it := e.Create("Judul lama")
-	rec := e.DoToken("PATCH", "/api/items/"+it.ID.String(), `{"title":"Judul baru"}`, tok)
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	last := apienv.LastActivity(e.Activities(it.ID))
-	require.NotNil(t, last.ActorLabel)
-	assert.Equal(t, "Budi (API)", *last.ActorLabel)
-	assert.Equal(t, budi, *last.ActorUserID)
+	project := "/api/projects/" + e.P.ID.String()
+	used := map[string]bool{}
+	id := func(rec *httptest.ResponseRecorder) uuid.UUID {
+		t.Helper()
+		var out struct{ ID uuid.UUID }
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+		require.NotEqual(t, uuid.Nil, out.ID, rec.Body.String())
+		return out.ID
+	}
+	call := func(method, pattern, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		used[method+" "+pattern] = true
+		rec := e.DoToken(method, path, body, tok)
+		require.Less(t, rec.Code, 300, "%s %s: %s", method, body, rec.Body.String())
+		return rec
+	}
+	create := func(body string) uuid.UUID {
+		t.Helper()
+		return id(call("POST", "/api/projects/{id}/items", project+"/items", body))
+	}
+	patch := func(item uuid.UUID, body string) {
+		t.Helper()
+		call("PATCH", "/api/items/{id}", "/api/items/"+item.String(), body)
+	}
+	move := func(item uuid.UUID, category, extra string) {
+		t.Helper()
+		call("POST", "/api/items/{id}/move", "/api/items/"+item.String()+"/move", fmt.Sprintf(`{"status_id":%q%s}`, e.Status(category), extra))
+	}
+	var label, module uuid.UUID
+	require.NoError(t, e.Pool.QueryRow(t.Context(), `INSERT INTO labels (id, project_id, name, color)
+		VALUES (gen_random_uuid(), $1, 'uji', '#123456') RETURNING id`, e.P.ID).Scan(&label))
+	require.NoError(t, e.Pool.QueryRow(t.Context(), `INSERT INTO modules (id, project_id, name, created_by)
+		VALUES (gen_random_uuid(), $1, 'Modul', $2) RETURNING id`, e.P.ID, e.UID).Scan(&module))
 
-	rec = e.DoToken("POST", "/api/items/"+it.ID.String()+"/comments",
-		`{"body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"dari skrip"}]}]}}`, tok)
-	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-	var label string
-	require.NoError(t, e.Pool.QueryRow(t.Context(), `SELECT author_label FROM comments WHERE item_id = $1`, it.ID).Scan(&label))
-	assert.Equal(t, "Budi", label, "a comment through a token is the owner's comment")
-	assert.Equal(t, "Budi (API)", *apienv.LastActivity(e.Activities(it.ID)).ActorLabel)
+	// Creation: a task, a sub-task (also with an assignee, whose notification
+	// carries the label) and an intake request.
+	task := create(`{"title":"Dari API"}`)
+	sub := create(fmt.Sprintf(`{"title":"Sub-task","parent_id":%q,"assignee_ids":[%q]}`, task, e.UID))
+	request := create(`{"title":"Permintaan","intake":true}`)
+	for name, item := range map[string]uuid.UUID{"task": task, "sub-task": sub, "intake request": request} {
+		acts := e.Activities(item)
+		require.Len(t, acts, 1, name)
+		assert.Equal(t, "created", acts[0].Kind, name)
+		assert.Equal(t, "Budi (API)", *acts[0].ActorLabel, name)
+	}
 
-	created := e.DoToken("POST", "/api/projects/"+e.P.ID.String()+"/items", `{"title":"Dari API"}`, tok)
-	require.Equal(t, http.StatusCreated, created.Code)
+	patch(sub, `{"title":"Judul baru","type":"bug","priority":"high","start_date":"2026-12-01","due_date":"2026-12-20","estimate_points":3}`)
+	patch(sub, fmt.Sprintf(`{"parent_id":null,"assignee_ids":[%q],"label_ids":[%q],"module_ids":[%q]}`, budi, label, module))
+	patch(sub, `{"assignee_ids":[],"label_ids":[],"module_ids":[]}`)
+	move(task, "started", "")
+	withRequester := e.CreateIn(e.P, `{"title":"Ada pemohon","requester_email":"sari@kantor.id"}`)
+	move(withRequester.ID, "done", `,"close_without_confirmation_reason":"selesai di telepon"`)
+	call("POST", "/api/items/{id}/comments", "/api/items/"+task.String()+"/comments",
+		`{"body":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"dari skrip"}]}]}}`)
+	rec := call("POST", "/api/items/{id}/relations", "/api/items/"+task.String()+"/relations",
+		fmt.Sprintf(`{"item_id":%q,"kind":"blocks"}`, sub))
+	var added struct {
+		Relation struct{ ID uuid.UUID }
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &added))
+	call("DELETE", "/api/relations/{id}", "/api/relations/"+added.Relation.ID.String(), "")
+
+	for _, r := range server.TokenRoutes {
+		if r.Scope == auth.ScopeWrite {
+			assert.True(t, used[r.Method+" "+r.Pattern], "write route %s %s is not exercised here", r.Method, r.Pattern)
+		}
+	}
+	labels := func(q string) map[string][]string { // kind -> the labels of Budi's rows
+		t.Helper()
+		rows, err := e.Pool.Query(t.Context(), q, budi)
+		require.NoError(t, err)
+		defer rows.Close()
+		out := map[string][]string{}
+		for rows.Next() {
+			var kind, l string
+			require.NoError(t, rows.Scan(&kind, &l))
+			out[kind] = append(out[kind], l)
+		}
+		require.NoError(t, rows.Err())
+		return out
+	}
+	byKind := labels(`SELECT kind, coalesce(actor_label, '') FROM activities WHERE actor_user_id = $1`)
+	assert.ElementsMatch(t, []string{"created", "title_changed", "type_changed", "priority_changed", "start_changed", "due_changed",
+		"estimate_changed", "parent_changed", "assignee_added", "assignee_removed", "label_added", "label_removed", "module_added",
+		"module_removed", "status_changed", "closed_without_confirmation", "comment_added", "relation_added", "relation_removed"},
+		slices.Collect(maps.Keys(byKind)), "every activity kind a token can cause")
+	notified := labels(`SELECT kind, coalesce(actor_label, '') FROM notifications WHERE actor_user_id = $1`)
+	assert.NotEmpty(t, notified)
+	for what, m := range map[string]map[string][]string{"activity": byKind, "notification": notified} {
+		for kind, ls := range m {
+			for _, l := range ls {
+				assert.Equal(t, "Budi (API)", l, "%s %s", what, kind)
+			}
+		}
+	}
+
+	// The comment itself is the owner's.
+	var author string
+	require.NoError(t, e.Pool.QueryRow(t.Context(), `SELECT author_label FROM comments WHERE item_id = $1`, task).Scan(&author))
+	assert.Equal(t, "Budi", author, "a comment through a token is the owner's comment")
+
+	// Every event but the admin's own names the owner, and a session of the
+	// same user keeps the plain name.
 	for _, ev := range e.Events() {
 		if ev.ActorUserID != nil && *ev.ActorUserID != e.UID {
 			assert.Equal(t, budi, *ev.ActorUserID, "event %s", ev.Type)
 		}
 	}
-	var budiEvents int
-	for _, ev := range e.Events() {
-		if ev.ActorUserID != nil && *ev.ActorUserID == budi {
-			budiEvents++
-		}
-	}
-	assert.GreaterOrEqual(t, budiEvents, 3, "PATCH, comment and create are the owner's events")
+	rec = e.Do("POST", project+"/items", `{"title":"Dari aplikasi"}`, e.Login("budi@x.test"))
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	assert.Equal(t, "Budi", *apienv.LastActivity(e.Activities(id(rec))).ActorLabel)
 }
 
 // encoding/json matches field names case-insensitively, with Unicode

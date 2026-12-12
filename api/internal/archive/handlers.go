@@ -117,7 +117,7 @@ func (h *Handlers) itemAction(w http.ResponseWriter, r *http.Request,
 		if _, err := mutation.RequireItemWrite(ctx, tx, user, itemID, mutation.RequireWrite); err != nil {
 			return err
 		}
-		actor := items.Actor{UserID: &user.ID, Label: user.Name, Kind: "member"}
+		actor := items.Actor{UserID: &user.ID, Label: user.ActorLabel(), Kind: "member"}
 		ver, err := fn(ctx, tx, actor, itemID, cmid)
 		if err != nil {
 			return err
@@ -158,7 +158,7 @@ func (h *Handlers) archiveClosed(w http.ResponseWriter, r *http.Request) {
 		if e := mutation.RequireWrite(ctx, tx, user, pid); e != nil {
 			return e
 		}
-		actor := items.Actor{UserID: &user.ID, Label: user.Name, Kind: "member"}
+		actor := items.Actor{UserID: &user.ID, Label: user.ActorLabel(), Kind: "member"}
 		var err error
 		out, err = ArchiveColumn(ctx, tx, actor, pid, *req.StatusID, cmid)
 		return err

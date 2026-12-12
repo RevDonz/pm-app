@@ -131,7 +131,7 @@ func (h *Handlers) accept(w http.ResponseWriter, r *http.Request) {
 		ver, err := h.wf.AcceptIntake(ctx, tx, workflow.AcceptInput{
 			ItemID: itemID, StatusID: *req.StatusID, AssignToMe: req.AssignToMe, CycleID: req.CycleID,
 			Today:            wib.Today(h.now()),
-			Actor:            items.Actor{UserID: &user.ID, Label: user.Name, Kind: "member"},
+			Actor:            items.Actor{UserID: &user.ID, Label: user.ActorLabel(), Kind: "member"},
 			ClientMutationID: cmid,
 		})
 		if err != nil {
@@ -219,7 +219,7 @@ func (h *Handlers) actWith(w http.ResponseWriter, r *http.Request, user auth.Use
 }
 
 func memberActor(user auth.User) items.Actor {
-	return items.Actor{UserID: &user.ID, Label: user.Name, Kind: "member"}
+	return items.Actor{UserID: &user.ID, Label: user.ActorLabel(), Kind: "member"}
 }
 
 type declineReq struct {
@@ -340,7 +340,7 @@ func (h *Handlers) duplicate(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return 0, err
 		}
-		if err := items.LogActivity(ctx, tx, pid, &itemID, actor.UserID, user.Name, KindIntakeDuplicate,
+		if err := items.LogActivity(ctx, tx, pid, &itemID, actor.UserID, actor.Label, KindIntakeDuplicate,
 			map[string]any{"item": map[string]any{"id": ref.ID, "key": ref.Key}}); err != nil {
 			return 0, err
 		}

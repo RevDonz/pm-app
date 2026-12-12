@@ -159,7 +159,7 @@ func prepareCreate(req createReq, user auth.User, pid uuid.UUID, cmid string) (I
 	if req.Intake && req.StatusID != nil {
 		return in, unprocessable("invalid_status", "Status tidak valid")
 	}
-	in = InsertInput{ProjectID: pid, CreatedBy: user.ID, StatusID: req.StatusID, SortKey: req.SortKey, ClientMutationID: cmid,
+	in = InsertInput{ProjectID: pid, CreatedBy: user.ID, ActorLabel: user.ActorLabel(), StatusID: req.StatusID, SortKey: req.SortKey, ClientMutationID: cmid,
 		Type: req.Type, Priority: req.Priority, Intake: req.Intake}
 	if in.Title, e = normalizeTitle(req.Title); e != nil {
 		return in, e

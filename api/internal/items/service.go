@@ -43,6 +43,7 @@ type InsertInput struct {
 	RequesterEmail   string
 	SortKey          string
 	CreatedBy        uuid.UUID
+	ActorLabel       string // label of the created activity (auth.User.ActorLabel); "" is the creator's name (importers)
 	Intake           bool   // an intake request (spec §5.5): pending, in the first backlog (else unstarted) status; StatusID must be nil
 	Imported         bool   // activity "imported", and no activity.created event
 	SkipEvent        bool   // do not emit item.created
@@ -207,9 +208,11 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 			return DTO{}, err
 		}
 	}
-	label, err := q.GetUserName(ctx, in.CreatedBy)
-	if err != nil {
-		return DTO{}, err
+	label := in.ActorLabel
+	if label == "" {
+		if label, err = q.GetUserName(ctx, in.CreatedBy); err != nil {
+			return DTO{}, err
+		}
 	}
 	kind := "created"
 	var data any
