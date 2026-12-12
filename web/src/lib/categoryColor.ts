@@ -16,6 +16,21 @@ export const CATEGORY_TOKEN: Record<StatusCategory, string> = {
   cancelled: "var(--cat-cancelled)",
 };
 
+/**
+ * Text on a category colour (Kalender chips, legends with a coloured background): the category at 15 %
+ * behind --text, never white on a full fill (tokens.test.ts checks >= 4.5:1 for exactly these classes).
+ * Literal strings so Tailwind generates them.
+ */
+export const CATEGORY_TINT_CLASS: Record<StatusCategory, string> = {
+  backlog: "bg-cat-backlog/15 text-text",
+  unstarted: "bg-cat-unstarted/15 text-text",
+  started: "bg-cat-started/15 text-text",
+  review: "bg-cat-review/15 text-text",
+  awaiting_confirmation: "bg-cat-awaiting/15 text-text",
+  done: "bg-cat-done/15 text-text",
+  cancelled: "bg-cat-cancelled/15 text-text",
+};
+
 /** Opacity of a closed category's fill (Selesai, Dibatalkan). */
 export const MUTED_CATEGORY_OPACITY = 0.55;
 

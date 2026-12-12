@@ -44,10 +44,23 @@ test("LoadFailed: role alert, title, hint, 'Coba lagi' calls onRetry", () => {
   expect(host.querySelector('[role="alert"]')!.textContent).toBe("Siklus tidak bisa dimuat.Coba lagi");
 });
 
+test("LoadFailed: `level` sets the title's heading level (h2 by default)", () => {
+  act(() => root.render(<LoadFailed level={4} title="Status tidak bisa dimuat." onRetry={() => {}} />));
+  expect(host.querySelector("h4")?.textContent).toBe("Status tidak bisa dimuat.");
+  expect(host.querySelector("h2")).toBeNull();
+  act(() => root.render(<LoadFailed level={3} title="Siklus tidak bisa dimuat." onRetry={() => {}} />));
+  expect(host.querySelector("h3")?.textContent).toBe("Siklus tidak bisa dimuat.");
+  act(() => root.render(<LoadFailed title="Task tidak bisa dimuat." onRetry={() => {}} />));
+  expect(host.querySelector("h2")?.textContent).toBe("Task tidak bisa dimuat.");
+});
+
 test("EmptyState renders icon, text and the optional action", () => {
   act(() => root.render(<EmptyState icon={Inbox} text="Belum ada task bertenggat bulan ini." action={<button type="button">Tambah task</button>} />));
   const frame = host.firstElementChild as HTMLElement;
   expect(frame.className).toContain("border-dashed");
+  expect(frame.className.split(" ")).toContain("border-border-strong");
+  expect(frame.className.split(" ")).not.toContain("border-border");
+  expect(frame.hasAttribute("role")).toBe(false);
   const icon = frame.querySelector("svg")!;
   expect(icon.getAttribute("aria-hidden")).toBe("true");
   expect(icon.getAttribute("class")).toContain("size-6");
@@ -57,11 +70,16 @@ test("EmptyState renders icon, text and the optional action", () => {
 
   act(() => root.render(<EmptyState icon={Inbox} text="Kosong." />));
   expect(host.querySelector("button")).toBeNull();
+  // An async result (a list that just loaded empty) is announced.
+  act(() => root.render(<EmptyState icon={Inbox} text="Arsip kosong." role="status" />));
+  expect((host.firstElementChild as HTMLElement).getAttribute("role")).toBe("status");
 });
 
 test("Skeleton: muted pulse that stops for reduced motion, hidden from assistive tech", () => {
   act(() => root.render(<Skeleton className="h-4 w-24" />));
   const s = host.firstElementChild as HTMLElement;
   for (const c of ["bg-muted/20", "animate-pulse", "motion-reduce:animate-none", "h-4", "w-24"]) expect(s.className).toContain(c);
+  // No default radius: cn() does not merge Tailwind classes, so the caller's rounded-* must be the only one.
+  expect(s.className).not.toMatch(/\brounded/);
   expect(s.getAttribute("aria-hidden")).toBe("true");
 });

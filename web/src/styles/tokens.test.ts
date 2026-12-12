@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test } from "vitest";
+import { CATEGORY_TINT_CLASS } from "../lib/categoryColor";
 
 const css = readFileSync(path.resolve(import.meta.dirname, "tokens.css"), "utf8");
 
@@ -125,4 +126,26 @@ test("--surface-muted is #f1f1f7 light and #181925 dark; --chart-grid is var(--b
   for (const sel of THEMES) expect(block(sel)["--chart-grid"], sel).toBe("var(--border)");
   expect(css).toMatch(/--color-surface-muted:\s*var\(--surface-muted\);/);
   expect(css).toMatch(/--color-chart-grid:\s*var\(--chart-grid\);/);
+});
+
+test("text on a category fill: --text on the shipped tint (bg-cat-*/N) is >= 4.5:1 on --surface and --surface-muted", () => {
+  // The only text-on-category pairing in the app (lib/categoryColor.ts CATEGORY_TINT_CLASS); never white on a fill.
+  for (const sel of THEMES) {
+    const t = block(sel);
+    for (const [category, cls] of Object.entries(CATEGORY_TINT_CLASS)) {
+      const m = /\bbg-cat-([a-z]+)\/(\d+)\b/.exec(cls);
+      expect(m, `${category}: ${cls}`).not.toBeNull();
+      expect(cls.split(/\s+/), `${category}: ${cls}`).toContain("text-text");
+      const fill = rgb(t[`--cat-${m![1]}`]);
+      for (const under of ["--surface", "--surface-muted"]) {
+        const tint = over(fill, Number(m![2]) / 100, rgb(t[under]));
+        expect(contrast(rgb(t["--text"]), tint), `${sel} ${category} on ${under}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  }
+});
+
+test("light --cat-done and --chart-2 are #197a41", () => {
+  expect(block(THEMES[0])["--cat-done"]).toBe("#197a41");
+  expect(block(THEMES[0])["--chart-2"]).toBe("#197a41");
 });
