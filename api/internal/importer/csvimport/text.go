@@ -2,10 +2,13 @@ package csvimport
 
 import (
 	"fmt"
+	"net/mail"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
+	"pmapp/internal/importer/csvx"
 	"pmapp/internal/wib"
 )
 
@@ -66,6 +69,31 @@ func Closing(sourceName, ref, reporter string, created *time.Time) string {
 		parts = append(parts, "dibuat "+IndonesianDate(*created))
 	}
 	return strings.Join(parts, " · ")
+}
+
+// Reporter is a reporter or creator cell as named in the closing paragraph,
+// which every project viewer reads: never an address. A display name
+// ("Budi <b@x.id>") is used when there is one; otherwise every token holding
+// "@" is cut to its local part ("Budi budi@x.id;" → "Budi budi").
+func Reporter(v string) string {
+	if v == "" {
+		return ""
+	}
+	if a, err := mail.ParseAddress(v); err == nil && strings.TrimSpace(a.Name) != "" {
+		v = a.Name
+	}
+	if !strings.Contains(v, "@") {
+		return csvx.CleanName(v, MaxNameRunes)
+	}
+	tokens := strings.FieldsFunc(v, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune(";,<>()\"'", r)
+	})
+	for i, tk := range tokens {
+		if at := strings.IndexByte(tk, '@'); at >= 0 {
+			tokens[i] = tk[:at]
+		}
+	}
+	return csvx.CleanName(strings.Join(tokens, " "), MaxNameRunes)
 }
 
 // CategoryByName guesses a status category from a status name (English and

@@ -604,3 +604,29 @@ func TestJiraDuplicateStatusSuggestsCancelled(t *testing.T) {
 	assert.Equal(t, "cancelled", is["A-1"].SuggestCategory)
 	assert.Equal(t, "cancelled", is["A-2"].SuggestCategory)
 }
+
+// The closing paragraph is read by every project viewer: a reporter (or
+// creator) given as an address is cut to the name, as in the Linear parser.
+func TestJiraReporterNeverAnAddress(t *testing.T) {
+	for in, want := range map[string]string{
+		"budi@x.id":          "budi",
+		"Budi <budi@x.id>":   "Budi",
+		"Budi (budi@x.id)":   "Budi budi",
+		"Rina D'Angelo (PM)": "Rina D'Angelo (PM)",
+	} {
+		for _, col := range []string{"Reporter", "Creator"} {
+			d := parse(t, "Summary,Issue key,"+col+"\na,A-1,\""+in+"\"\n").Issues[0].Description
+			assert.Equal(t, "— Diimpor dari Jira A-1 · dilaporkan oleh "+want, d, "%s %s", col, in)
+		}
+	}
+}
+
+// An Epic's module name is cleaned like a component's: no line breaks, bidi
+// or zero-width characters; nothing left falls back to the key.
+func TestJiraEpicNameCleaned(t *testing.T) {
+	f := parse(t, "Summary,Issue key,Issue Type,Parent\n"+
+		"\"Bayar\n‮lunas​\",A-1,Epic,\n​,A-2,Epic,\na,A-3,Task,A-1\nb,A-4,Task,A-2\n")
+	is := byRef(f)
+	assert.Equal(t, []string{"Bayar lunas"}, is["A-3"].Modules)
+	assert.Equal(t, []string{"A-2"}, is["A-4"].Modules)
+}

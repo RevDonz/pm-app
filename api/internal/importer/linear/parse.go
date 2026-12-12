@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
 
 	"pmapp/internal/importer/csvimport"
 	"pmapp/internal/importer/csvx"
@@ -208,7 +207,7 @@ func Parse(t *csvx.Table) (csvimport.File, error) {
 		}
 
 		desc := r.Get(colDescription)
-		closing := csvimport.Closing("Linear", x.ref, reporter(r.Get(colCreator)), is.CreatedAt)
+		closing := csvimport.Closing("Linear", x.ref, csvimport.Reporter(r.Get(colCreator)), is.CreatedAt)
 		if desc != "" {
 			is.Description = desc + "\n\n" + closing
 		} else {
@@ -400,28 +399,6 @@ func personOf(v string) csvimport.Person {
 	}
 	n := name(v)
 	return csvimport.Person{Key: n, Name: n}
-}
-
-// reporter is the Creator as named in the closing paragraph, which every
-// project viewer reads: never an address. A display name ("Budi <b@x.id>")
-// is used when there is one; otherwise every token holding "@" is cut to
-// its local part ("Budi budi@x.id;" → "Budi budi").
-func reporter(v string) string {
-	if v == "" {
-		return ""
-	}
-	if a, err := mail.ParseAddress(v); err == nil && strings.TrimSpace(a.Name) != "" {
-		v = a.Name
-	}
-	tokens := strings.FieldsFunc(v, func(r rune) bool {
-		return unicode.IsSpace(r) || strings.ContainsRune(";,<>()\"'", r)
-	})
-	for i, tk := range tokens {
-		if at := strings.IndexByte(tk, '@'); at >= 0 {
-			tokens[i] = tk[:at]
-		}
-	}
-	return name(strings.Join(tokens, " "))
 }
 
 func suggest(status string) string {

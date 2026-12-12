@@ -144,7 +144,7 @@ func Parse(t *csvx.Table) (csvimport.File, error) {
 			idToKey[id] = ref
 		}
 		if x.epic {
-			name := cut(r.Get(colSummary), maxModuleRunes)
+			name := csvx.CleanName(r.Get(colSummary), maxModuleRunes)
 			if name == "" {
 				name = ref
 			}
@@ -466,10 +466,7 @@ func description(ref string, r csvx.Row, created *time.Time) string {
 	if env := r.Get(colEnvironment); env != "" {
 		paras = append(paras, "Environment: "+env)
 	}
-	reporter := r.Get(colReporter)
-	if reporter == "" {
-		reporter = r.Get(colCreator)
-	}
+	reporter := csvimport.Reporter(firstOf(r, colReporter, colCreator))
 	return strings.Join(append(paras, csvimport.Closing("Jira", ref, reporter, created)), "\n\n")
 }
 
@@ -544,8 +541,6 @@ func suggest(status, category, resolution string) string {
 }
 
 func title(v string) string { return csvimport.Title(v) }
-
-func cut(s string, n int) string { return csvimport.Cut(s, n) }
 
 func instant(w *csvx.Warnings, r csvx.Row, col string) *time.Time {
 	return csvimport.Instant(w, r, col, parseTime)
