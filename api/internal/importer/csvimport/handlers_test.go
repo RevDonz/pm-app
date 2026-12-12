@@ -521,30 +521,65 @@ func TestPreviewRateLimit(t *testing.T) {
 	assert.NotEmpty(t, rec.Header().Get("Retry-After"))
 }
 
+// budgetCSV is a Jira export at both limits: 5000 issues and 20000
+// comments. The realistic shape is a migrated project: every issue done
+// (two history rows), with 3 labels, a module, an assignee and a link to the
+// next issue. The small one has open issues with a label and a module.
+func budgetCSV(realistic bool) string {
+	var b strings.Builder
+	b.WriteString("Summary,Issue key,Issue Type,Priority,Created,Description,Component/s,Comment,Comment,Comment,Comment,Status")
+	if realistic {
+		b.WriteString(",Resolved,Assignee,Assignee Id,Labels,Labels,Labels,Outward issue link (Blocks)\n")
+	} else {
+		b.WriteString(",Labels\n")
+	}
+	for i := 1; i <= csvx.MaxIssues; i++ {
+		fmt.Fprintf(&b, "Task %d,BIG-%d,Task,Medium,02/Jan/26 3:04 PM,Deskripsi %d,m%d", i, i, i, i%40)
+		for j := 0; j < 4; j++ {
+			fmt.Fprintf(&b, ",03/Jan/26 10:00 AM;acc-%d;Komentar %d", j, j)
+		}
+		if !realistic {
+			fmt.Fprintf(&b, ",To Do,l%d\n", i%50)
+			continue
+		}
+		link := ""
+		if i < csvx.MaxIssues {
+			link = fmt.Sprintf("BIG-%d", i+1)
+		}
+		fmt.Fprintf(&b, ",Done,05/Jan/26 4:00 PM,Rina Contoh,acc-1,l%d,l%d,l%d,%s\n", i%50, (i+1)%50, (i+2)%50, link)
+	}
+	return b.String()
+}
+
 func TestImportBudget(t *testing.T) {
 	if os.Getenv("PM_IMPORT_BENCH") != "1" {
 		t.Skip("PM_IMPORT_BENCH=1 runs the 5000-issue / 20000-comment budget")
 	}
-	e := newEnv(t)
-	var b strings.Builder
-	b.WriteString("Summary,Issue key,Issue Type,Status,Priority,Labels,Component/s,Created,Description,Comment,Comment,Comment,Comment\n")
-	for i := 1; i <= csvx.MaxIssues; i++ {
-		fmt.Fprintf(&b, "Task %d,BIG-%d,Task,To Do,Medium,l%d,m%d,02/Jan/26 3:04 PM,Deskripsi %d", i, i, i%50, i%40, i)
-		for j := 0; j < 4; j++ {
-			fmt.Fprintf(&b, ",03/Jan/26 10:00 AM;acc-%d;Komentar %d", j, j)
-		}
-		b.WriteString("\n")
+	for _, shape := range []struct {
+		name      string
+		realistic bool
+	}{{"realistic", true}, {"small", false}} {
+		t.Run(shape.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.User("rina@x.test", "Rina Contoh", "member")
+			csv := budgetCSV(shape.realistic)
+			start := time.Now()
+			p := e.mustPreview("jira", csv)
+			previewDur := time.Since(start)
+			start = time.Now()
+			r := e.mustImport("jira", csv, suggested(p))
+			importDur := time.Since(start)
+			t.Logf("preview %s, import %s (%d issues, %d comments)", previewDur, importDur, r.ImportedItems, r.ImportedComments)
+			assert.Equal(t, csvx.MaxIssues, r.ImportedItems)
+			assert.Equal(t, csvx.MaxComments, r.ImportedComments)
+			if shape.realistic {
+				assert.Equal(t, 2*csvx.MaxIssues, e.count(`SELECT count(*) FROM item_status_history WHERE project_id=$1`, e.P.ID))
+				assert.Equal(t, 3*csvx.MaxIssues, e.count(`SELECT count(*) FROM work_item_labels`))
+				assert.Equal(t, csvx.MaxIssues, e.count(`SELECT count(*) FROM work_item_assignees`))
+				assert.Equal(t, csvx.MaxIssues-1, e.count(`SELECT count(*) FROM item_relations`))
+			}
+			assert.Less(t, previewDur, 5*time.Second)
+			assert.Less(t, importDur, 60*time.Second)
+		})
 	}
-	csv := b.String()
-	start := time.Now()
-	p := e.mustPreview("jira", csv)
-	previewDur := time.Since(start)
-	start = time.Now()
-	r := e.mustImport("jira", csv, suggested(p))
-	importDur := time.Since(start)
-	t.Logf("preview %s, import %s (%d issues, %d comments)", previewDur, importDur, r.ImportedItems, r.ImportedComments)
-	assert.Equal(t, csvx.MaxIssues, r.ImportedItems)
-	assert.Equal(t, csvx.MaxComments, r.ImportedComments)
-	assert.Less(t, previewDur, 5*time.Second)
-	assert.Less(t, importDur, 60*time.Second)
 }
