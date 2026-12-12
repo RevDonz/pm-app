@@ -160,6 +160,20 @@ describe("states", () => {
     expect(host.textContent).not.toContain("Pilih halaman di kiri");
   });
 
+  test("access taken away with a page open: the page stays (its text may exist only there); the list says why", () => {
+    h.segment = "a";
+    render();
+    load([page("a")]);
+    const child = host.querySelector("[data-child]");
+    act(() => sync.markForbidden());
+    expect(host.querySelector("[data-child]")).toBe(child);
+    expect(host.querySelector('aside [role="alert"]')!.textContent).toBe("Anda tidak lagi punya akses ke proyek ini");
+    h.segment = null;
+    render();
+    expect(host.querySelector("[data-child]")).toBeNull();
+    expect(host.querySelector('[role="alert"]')!.textContent).toBe("Anda tidak lagi punya akses ke proyek ini");
+  });
+
   test("an api without pages (protocol 3): 'Halaman belum tersedia.'", () => {
     render();
     load([], { pages: undefined, protocol: 3 });

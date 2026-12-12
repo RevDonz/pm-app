@@ -2,6 +2,7 @@
 // app shows about its connection or an update. Pure; SystemBar.tsx feeds it
 // the socket status, when it last left "open" and the clock.
 
+import { isPageEditor } from "@/lib/pages";
 import type { SocketStatus } from "@/lib/sync/socket";
 
 export type SysMessage = "offline" | "outdated" | "failing" | "reconnecting";
@@ -67,6 +68,5 @@ export function showDelay(status: SocketStatus, everOpened: boolean): number {
  * is not saved yet (G93).
  */
 export function sysMessageOn(pathname: string | null, msg: SysMessage | null): SysMessage | null {
-  const editor = /^\/p\/[^/]+\/pages\/(?!trash\/?$)[^/]+\/?$/.test(pathname ?? "");
-  return editor && (msg === "reconnecting" || msg === "failing") ? null : msg;
+  return isPageEditor(pathname) && (msg === "reconnecting" || msg === "failing") ? null : msg;
 }

@@ -28,12 +28,30 @@ export async function createPage(projectId: string, body: { title?: string; pare
 
 /** `parent_id: null` moves the page to the top level; a new parent without a position puts it last there. */
 export async function patchPage(id: string, body: { title?: string; parent_id?: string | null } & PagePosition, mutationId = newMutationId()): Promise<PageMeta> {
-  return (await apiFetch<{ page: PageMeta }>(pagePath(id), { method: "PATCH", json: body, mutationId, timeoutMs: WRITE_TIMEOUT_MS })).page;
+  // keepalive: a title typed just before the tab closes still goes out.
+  return (await apiFetch<{ page: PageMeta }>(pagePath(id), { method: "PATCH", json: body, mutationId, timeoutMs: WRITE_TIMEOUT_MS, keepalive: true })).page;
+}
+
+/** The deletes made in this tab, by mutation id, until then (ms): their events can come a moment after the answer. */
+const deletesHere = new Map<string, number>();
+const DELETE_ECHO_MS = 10_000;
+
+/** Was this delete (without an id: some delete, a moment ago) made in this tab? Then the open page is being left anyway. */
+export function deletedHere(mutationId?: string | null): boolean {
+  for (const [id, until] of deletesHere) if (until < Date.now()) deletesHere.delete(id);
+  return mutationId === undefined ? deletesHere.size > 0 : mutationId !== null && deletesHere.has(mutationId);
 }
 
 /** To the trash, with its sub-pages (creator or admin). */
 export async function deletePage(id: string, mutationId = newMutationId()): Promise<void> {
-  await apiFetch<void>(pagePath(id), { method: "DELETE", mutationId, timeoutMs: WRITE_TIMEOUT_MS });
+  deletesHere.set(mutationId, Infinity);
+  try {
+    await apiFetch<void>(pagePath(id), { method: "DELETE", mutationId, timeoutMs: WRITE_TIMEOUT_MS });
+    deletesHere.set(mutationId, Date.now() + DELETE_ECHO_MS);
+  } catch (err) {
+    deletesHere.delete(mutationId);
+    throw err;
+  }
 }
 
 /** Restores everything deleted together with it; `moved_to_top`: its parent is still in the trash. */
@@ -169,6 +187,11 @@ export function keepOpenBy(prev: Map<string, Member[]>, next: Map<string, Member
     out.set(id, equal ? old : people);
   }
   return same ? prev : out;
+}
+
+/** /p/[key]/pages/[id], an open page (not the list, not the trash). */
+export function isPageEditor(pathname: string | null): boolean {
+  return /^\/p\/[^/]+\/pages\/(?!trash\/?$)[^/]+\/?$/.test(pathname ?? "");
 }
 
 // --- a page just made here: its screen puts the focus in the title

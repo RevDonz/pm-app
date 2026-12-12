@@ -74,3 +74,12 @@ body {
 .page-indent .page-indent .page-indent .page-indent .page-indent .page-indent .page-indent .page-indent {
   margin-left: calc(-1 * var(--page-indent));
 }
+
+/* The hint in an empty page (TipTap's Placeholder puts the text in the attribute). */
+.page-text p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: var(--muted);
+  pointer-events: none;
+}

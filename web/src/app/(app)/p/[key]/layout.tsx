@@ -9,6 +9,7 @@ import { activeTab } from "@/components/project/ProjectTabs";
 import { RouteProjectContext, routeKey, useProjectByKey } from "@/components/project/routeProject";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
+import { isPageEditor } from "@/lib/pages";
 import { useProject } from "@/lib/sync/useProject";
 import type { Project } from "@/lib/types";
 
@@ -29,7 +30,7 @@ export default function ProjectLayout({ children }: { children: React.ReactNode 
   const params = useParams<{ key: string }>();
   const pathname = usePathname();
   const key = routeKey(params.key);
-  const lookup = useProjectByKey(key);
+  const lookup = useProjectByKey(key, isPageEditor(pathname));
 
   switch (lookup.status) {
     case "pending":

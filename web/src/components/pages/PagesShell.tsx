@@ -144,13 +144,13 @@ export function PagesShell({ children }: { children: ReactNode }) {
     [create, shift, reorder, remove],
   );
 
-  if (state.status === "forbidden") {
-    return (
-      <p role="alert" className="mx-auto mt-16 max-w-md text-center text-lg font-semibold text-danger">
-        Anda tidak lagi punya akses ke proyek ini
-      </p>
-    );
-  }
+  const forbidden = state.status === "forbidden" && (
+    <p role="alert" className="mx-auto mt-16 max-w-md text-center text-lg font-semibold text-danger">
+      Anda tidak lagi punya akses ke proyek ini
+    </p>
+  );
+  // An open page stays: what was typed in it exists only there (its AccessRevokedDialog leads out).
+  if (forbidden && !(loaded && openId !== null && openId !== "trash")) return forbidden;
   // An api older than protocol 4 has no pages (the tab is hidden too).
   if (loaded && !state.fase3) {
     return (
@@ -169,7 +169,7 @@ export function PagesShell({ children }: { children: ReactNode }) {
   const loadFailed = <LoadFailed title="Halaman tidak bisa dimuat." onRetry={() => retryProject(project.id)} />;
   const newButton = archived ? undefined : <NewPageButton onCreate={() => void create(null)} busy={creating} />;
 
-  const list = (
+  const list = forbidden || (
     <div data-pages-list="" className="flex min-w-0 flex-col gap-3">
       <header className="flex flex-col gap-1">
         <div className="flex min-h-11 items-center justify-between gap-2 md:min-h-9">
