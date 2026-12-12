@@ -364,6 +364,12 @@ func TestNormalizeImportRef(t *testing.T) {
 		"invalid utf8": "ABC-\xff",
 		"201 runes":    strings.Repeat("A", 201),
 		"3 KB":         strings.Repeat("x", 3<<10),
+		"bidi":         "ABC\u202e-1",
+		"zero width":   "ABC\u200b-1",
+		"only zw":      "\u200b",
+		"bom":          "\ufeffABC-1",
+		"line sep":     "ABC\u2028-1",
+		"para sep":     "ABC\u2029-1",
 	}
 	for name, in := range bad {
 		_, err := items.NormalizeImportRef("jira", in)
@@ -462,4 +468,32 @@ func TestImportedCycleScopeAtCreatedAt(t *testing.T) {
 	assert.Equal(t, map[string][2]int{
 		"2026-01-05": {1, 1}, "2026-01-06": {1, 1}, "2026-01-07": {1, 0}, "2026-01-08": {1, 0}, "2026-01-09": {1, 0},
 	}, got)
+}
+
+func TestInsertSourceWithEmptyOrInvalidRef422(t *testing.T) {
+	// T7 review carry-over: a source with an empty or invalid ref is the
+	// client's data (a row), never a 500.
+	e := newImportEnv(t)
+	for _, ref := range []string{"", "\u200b", "A\u2028B"} {
+		_, err := e.insert(items.InsertInput{ImportSource: "linear", ImportRef: ref})
+		var he *httpx.Error
+		require.ErrorAs(t, err, &he, "%q", ref)
+		assert.Equal(t, "invalid_import_ref", he.Code)
+	}
+	assert.Equal(t, 0, e.count(`SELECT count(*) FROM work_items WHERE project_id = $1`, e.p.ID))
+}
+
+func TestImportedResolvedWithoutCreatedKeepsResolution(t *testing.T) {
+	// A ResolvedAt without CreatedAt is never dropped: the resolution time
+	// stands in for the creation (csvimport.File.FillMissingCreated warns).
+	e := newImportEnv(t)
+	resolved := time.Date(2026, 2, 1, 9, 0, 0, 0, time.UTC)
+	done := e.statusID(e.p, "done")
+	it, err := e.insert(items.InsertInput{StatusID: &done, ResolvedAt: &resolved})
+	require.NoError(t, err)
+	assert.True(t, resolved.Equal(it.CreatedAt), "created_at %s", it.CreatedAt)
+	h := e.statusHistory(it.ID)
+	require.Len(t, h, 2)
+	assert.True(t, resolved.Equal(h[1].At), "done at the original resolution: %s", h[1].At)
+	assert.Equal(t, done, h[1].To)
 }

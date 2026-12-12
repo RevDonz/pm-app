@@ -51,8 +51,9 @@ type InsertInput struct {
 	// CreatedAt is the original creation time (G46): work_items.created_at
 	// and the first history row; nil is now. ResolvedAt is the original
 	// done/cancelled time, read only with CreatedAt and a done or cancelled
-	// target; nil is now. A time after now counts as nil, and a ResolvedAt
-	// before CreatedAt as CreatedAt, so the history stays in order.
+	// target; nil is now. A time after now counts as nil, a ResolvedAt
+	// without CreatedAt stands in for it (never dropped), and a ResolvedAt
+	// before CreatedAt counts as CreatedAt, so the history stays in order.
 	// updated_at is always the insert time.
 	CreatedAt  *time.Time
 	ResolvedAt *time.Time
@@ -70,19 +71,30 @@ type InsertInput struct {
 // migration 0030).
 var importSources = map[string]bool{"jira": true, "linear": true, "trello": true}
 
-// checkImport refuses import fields on a non-import insert and half an
-// import pair; these are programming errors, not client input.
-func checkImport(in InsertInput) error {
+// checkImport validates the import fields and returns the normalised ref.
+// Import fields on a non-import insert, an unknown source and a ref without
+// a source are programming errors (plain errors, 500). A source with an
+// empty or invalid ref is the file's data: 422 invalid_import_ref
+// (ErrImportRef), checked before anything else about the pair so such a row
+// never becomes a 500.
+func checkImport(in InsertInput) (string, error) {
 	if !in.Imported && (in.CreatedAt != nil || in.ResolvedAt != nil || in.ImportSource != "" || in.ImportRef != "") {
-		return errors.New("items: import fields on a non-import insert")
+		return "", errors.New("items: import fields on a non-import insert")
 	}
-	if (in.ImportSource == "") != (in.ImportRef == "") {
-		return errors.New("items: import_source and import_ref go together")
+	if in.ImportSource == "" {
+		if in.ImportRef != "" {
+			return "", errors.New("items: import_ref without import_source")
+		}
+		return "", nil
 	}
-	if in.ImportSource != "" && !importSources[in.ImportSource] {
-		return fmt.Errorf("items: unknown import source %q", in.ImportSource)
+	if !importSources[in.ImportSource] {
+		return "", fmt.Errorf("items: unknown import source %q", in.ImportSource)
 	}
-	return nil
+	ref, err := NormalizeImportRef(in.ImportSource, in.ImportRef)
+	if err != nil {
+		return "", ErrImportRef()
+	}
+	return ref, nil
 }
 
 // pastOrNil is *t when it is not after now, else nil (now).
@@ -132,18 +144,18 @@ func ImportedRefs(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, sour
 // the caller, except that the requester email is normalized and a default
 // status, priority, type and sort key are filled in.
 func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
-	if err := checkImport(in); err != nil {
+	ref, err := checkImport(in)
+	if err != nil {
 		return DTO{}, err
 	}
-	if in.ImportRef != "" {
-		ref, err := NormalizeImportRef(in.ImportSource, in.ImportRef)
-		if err != nil {
-			return DTO{}, ErrImportRef()
-		}
-		in.ImportRef = ref
-	}
+	in.ImportRef = ref
 	now := time.Now()
 	createdAt, resolvedAt := pastOrNil(in.CreatedAt, now), pastOrNil(in.ResolvedAt, now)
+	if createdAt == nil && resolvedAt != nil {
+		// Never drop an original resolution: it stands in for the missing
+		// creation (csvimport.File.FillMissingCreated warns about it).
+		createdAt = resolvedAt
+	}
 	if createdAt != nil && resolvedAt != nil && resolvedAt.Before(*createdAt) {
 		resolvedAt = createdAt
 	}

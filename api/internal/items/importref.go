@@ -25,7 +25,10 @@ const MsgInvalidImportRef = "Kunci impor tidak valid."
 func ErrImportRef() *httpx.Error { return unprocessable("invalid_import_ref", MsgInvalidImportRef) }
 
 // NormalizeImportRef is the stored form of a source's key (G51): spaces
-// trimmed; valid UTF-8 without control characters (NUL included); 1 to
+// trimmed; valid UTF-8 without control characters (NUL included), format
+// characters (Unicode Cf: bidi overrides, zero-width characters, BOM) or
+// line/paragraph separators (U+2028, U+2029), since refs are shown and
+// exported later and must look like what they are; 1 to
 // MaxImportRefRunes characters; Jira and Linear keys upper-cased ("abc-1"
 // and "ABC-1" are one issue there), Trello card ids kept as they are.
 // Importers normalise every ref before ImportedRefs and Insert, so the
@@ -44,7 +47,7 @@ func NormalizeImportRef(source, ref string) (string, error) {
 		return "", ErrInvalidImportRef
 	}
 	for _, r := range ref {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return "", ErrInvalidImportRef
 		}
 	}
