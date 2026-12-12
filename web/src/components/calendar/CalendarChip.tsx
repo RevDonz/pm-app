@@ -10,6 +10,9 @@ import { CATEGORY_TINT_CLASS, isHatchedCategory, isMutedCategory } from "@/lib/c
 import { CATEGORY_LABEL } from "@/lib/statuses";
 import type { Item, StatusCategory } from "@/lib/types";
 
+/** "cell": one line in a day of the month grid; "narrow": two lines in a day too narrow for that; "list": the day's popover; "row": a 44 px row on phones. */
+export type ChipSize = "cell" | "narrow" | "list" | "row";
+
 export interface CalendarChipProps {
   item: Item;
   category: StatusCategory;
@@ -17,47 +20,76 @@ export interface CalendarChipProps {
   /** The task's URL (?item=KEY); a plain click calls onOpen instead. */
   href: string;
   onOpen: (item: Item) => void;
-  /** "cell": one line in a day of the month grid; "list": the day's popover; "row": a 44 px row on phones. */
-  size?: "cell" | "list" | "row";
+  size?: ChipSize;
   tabIndex?: number;
 }
 
-const SIZE = {
-  // 768–1023 px: a day is some 65 px wide. The key comes first there: less padding, the emoji for screen readers only.
-  cell: "h-[22px] gap-1 rounded-[6px] px-1 text-xs max-lg:gap-0.5 max-lg:px-0.5 max-lg:tracking-tight",
-  list: "min-h-8 gap-1.5 rounded-control px-2 text-sm",
-  row: "min-h-11 gap-2 rounded-control px-3 text-base",
+const SIZE: Record<ChipSize, string> = {
+  cell: "h-[22px] items-center gap-1 rounded-[6px] px-1 text-xs",
+  narrow: "h-[34px] flex-col items-start rounded-[6px] px-1 text-xs leading-4",
+  list: "min-h-8 items-center gap-1.5 rounded-control px-2 text-sm",
+  row: "min-h-11 items-center gap-2 rounded-control px-3 text-base",
 };
+
+/** "BIL-142 Judul · Review · Lewat tenggat" */
+const chipTitle = (it: Item, category: StatusCategory, overdue: boolean) => `${it.key} ${it.title} · ${CATEGORY_LABEL[category]}${overdue ? " · Lewat tenggat" : ""}`;
 
 /**
  * A task on its due date (spec §5.3): type emoji, key and title on its category's tint. Closed work is muted
- * with a ✓ (Dibatalkan also struck through); a late task has the danger border and icon. Screen readers get
- * the words.
+ * with a ✓ (Dibatalkan also struck through); a late task has the danger border and icon. The category is also
+ * said in words: the tooltip and screen readers everywhere, on the chip itself where there is room.
  */
 export const CalendarChip = memo(function CalendarChip({ item, category, overdue, href, onOpen, size = "cell", tabIndex }: CalendarChipProps) {
   const closed = isMutedCategory(category);
   const temp = isTempItem(item);
   const Mark = closed ? Check : overdue ? AlertCircle : null;
   const glyph = TYPE_GLYPH[item.type];
+  const roomy = size === "list" || size === "row";
   const className = cn(
-    "flex w-full min-w-0 items-center border",
+    "flex w-full min-w-0 border",
     SIZE[size],
     closed ? "border-border bg-surface text-muted" : CATEGORY_TINT_CLASS[category],
     !closed && (overdue ? "border-danger" : "border-transparent"),
   );
+  const mark = Mark && <Mark aria-hidden className={cn("size-3 shrink-0", overdue && "text-danger")} />;
+  const emoji = glyph && (
+    <span aria-hidden className="shrink-0">
+      {glyph}
+    </span>
+  );
+  const type = glyph && <span className="sr-only">{TYPE_NAME[item.type]} </span>;
+  const key = <span className="font-semibold">{item.key}</span>;
+  const title = <span className={cn(isHatchedCategory(category) && "line-through")}>{item.title}</span>;
+  const state = (roomy ? "" : `, ${CATEGORY_LABEL[category].toLowerCase()}`) + (overdue ? ", lewat tenggat" : "");
   const body = (
     <>
-      {Mark && <Mark aria-hidden className={cn("size-3 shrink-0", overdue && "text-danger")} />}
-      {glyph && (
-        <span aria-hidden className={cn("shrink-0", size === "cell" && "max-lg:hidden")}>
-          {glyph}
-        </span>
+      {size === "narrow" ? (
+        <>
+          <span className="max-w-full truncate font-semibold">{item.key}</span>
+          <span className="flex w-full min-w-0 items-center gap-0.5">
+            {mark}
+            {type}
+            <span className="min-w-0 truncate">{title}</span>
+          </span>
+        </>
+      ) : (
+        <>
+          {mark}
+          {emoji}
+          <span className="min-w-0 truncate">
+            {type}
+            {key} {title}
+          </span>
+        </>
       )}
-      <span className="min-w-0 truncate">
-        {glyph && <span className="sr-only">{TYPE_NAME[item.type]} </span>}
-        <span className="font-semibold">{item.key}</span> <span className={cn(isHatchedCategory(category) && "line-through")}>{item.title}</span>
-      </span>
-      {(closed || overdue) && <span className="sr-only">, {closed ? CATEGORY_LABEL[category].toLowerCase() : "lewat tenggat"}</span>}
+      {roomy && (
+        <>
+          <span className="sr-only">, </span>
+          {/* Not --muted on a tint: below 4.5:1 in light. */}
+          <span className={cn("ml-auto shrink-0 text-xs", closed ? "text-muted" : "text-text/75")}>{CATEGORY_LABEL[category]}</span>
+        </>
+      )}
+      {state && <span className="sr-only">{state}</span>}
     </>
   );
   return (
@@ -72,7 +104,7 @@ export const CalendarChip = memo(function CalendarChip({ item, category, overdue
           scroll={false}
           prefetch={false}
           draggable={false}
-          title={`${item.key} ${item.title}`}
+          title={chipTitle(item, category, overdue)}
           tabIndex={tabIndex}
           onNavigate={(e) => {
             e.preventDefault();

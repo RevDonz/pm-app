@@ -24,14 +24,23 @@ export interface QuickAddProps {
   className?: string;
   /** Default "+ Tambah task…". */
   placeholder?: string;
+  /** What the input starts with (a draft kept by the caller). */
+  defaultText?: string;
+  /** Every text the input holds, the first one and the empty one after a create included. */
+  onTextChange?: (text: string) => void;
 }
 
 /**
  * One-line task entry. Enter submits and the input keeps focus for the next
  * entry; "@" offers the project's members (arrow keys + Enter or Tab to pick).
  */
-export function QuickAdd({ label, members, onSubmit, disabled = false, inputRef, className, placeholder = "+ Tambah task…" }: QuickAddProps) {
-  const [text, setText] = useState("");
+export function QuickAdd({ label, members, onSubmit, disabled = false, inputRef, className, placeholder = "+ Tambah task…", defaultText = "", onTextChange }: QuickAddProps) {
+  const [text, setText] = useState(defaultText);
+  const textChanged = useRef(onTextChange);
+  useEffect(() => {
+    textChanged.current = onTextChange;
+  });
+  useEffect(() => textChanged.current?.(text), [text]);
   const [error, setError] = useState<string | null>(null);
   /** Highlighted suggestion; -1 until the arrow keys are used (then Enter still submits). */
   const [active, setActive] = useState(-1);

@@ -38,8 +38,13 @@ const grid = (p: Page) => p.getByRole("grid", { name: /^Kalender / });
 const day = (p: Page, date: string) => grid(p).locator(`[data-cal-day="${date}"]`);
 const title = (p: Page) => p.locator("[data-month-nav]").getByRole("heading", { level: 2 });
 const param = (p: Page, name: string) => new URL(p.url()).searchParams.get(name);
-/** The cell's and "+1 lainnya"'s names are the spec's own wording ("Sel, 22 Des, 3 task", "1 task lain pada …"), longer than what they show. */
-const axe = (p: Page, scope: string) => new AxeBuilder({ page: p }).include(scope).disableRules(["label-content-name-mismatch"]).analyze();
+/** The violations in `scope`. A day is a grid cell, not a control: its name ("Sel, 22 Des, 3 task") does not repeat the chips in it. */
+async function axe(p: Page, scope: string): Promise<string[]> {
+  const found = await new AxeBuilder({ page: p }).include(scope).analyze();
+  return found.violations.flatMap((v) =>
+    v.nodes.filter((n) => !(v.id === "label-content-name-mismatch" && /^<div[^>]* data-cal-day=/.test(n.html))).map((n) => `${v.id}: ${n.html.slice(0, 200)}`),
+  );
+}
 const focusedDay = (p: Page) => p.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.calDay ?? null);
 
 async function seed(p: Page, project: TestProject, list: { title: string; due?: string; status?: string; patch?: Record<string, unknown> }[]) {
@@ -194,7 +199,7 @@ test("keyboard: the arrows walk the days into the next month, Enter lists a day,
   await expect.poll(() => focusedDay(a)).toBe(`${shiftMonth(next, 3)}-${addDays(last, 3).slice(8)}`);
   // "+1 lainnya" opens the same list; a task in it opens, and the focus comes back to the day's button.
   await a.getByRole("button", { name: "Hari ini" }).click();
-  const more = a.getByRole("button", { name: `1 task lain pada ${formatWeekdayDayMonth(d(10))}` });
+  const more = a.getByRole("button", { name: `+1 lainnya pada ${formatWeekdayDayMonth(d(10))}` });
   await expect(more).toHaveText("+1 lainnya");
   await more.click();
   await list.getByRole("link", { name: /Tugas 4/ }).click();
@@ -249,7 +254,13 @@ test("a view saved as Kalender reopens as Kalender", async ({ a, project }) => {
   await expect(day(a, d(10)).getByRole("link", { name: /Bug kasir/ })).toBeVisible();
 });
 
-test("768, 1024 and 1280 px: the month header is one line and the grid fits; axe in light and dark", async ({ a, project }) => {
+test("768, 1024 and 1280 px: the month header is one line and the grid fits; axe in light and dark", async ({ a }) => {
+  // A key as long as real ones ("BIL-12"), not the E2E projects' nine characters.
+  const key = "B" + Math.random().toString(36).slice(2, 4).toUpperCase();
+  const made = await a.request.post("/api/projects", { headers: H, data: { name: `Papan ${key}`, key, emoji: "🧪", is_private: false } });
+  expect(made.status(), await made.text()).toBe(201);
+  const body = await made.json();
+  const project: TestProject = { id: body.id ?? body.project?.id, key, name: `Papan ${key}` };
   await seed(a, project, [
     { title: "Judul task yang panjang sekali sampai tidak muat di satu sel", due: d(10), patch: { type: "bug", priority: "urgent" } },
     ...[1, 2, 3].map((n) => ({ title: `Tugas ${n}`, due: d(10) })),
@@ -268,10 +279,15 @@ test("768, 1024 and 1280 px: the month header is one line and the grid fits; axe
     // Every week has the same height, with or without tasks.
     const heights = await grid(a).locator('[role="row"]').evaluateAll((rows) => rows.slice(1).map((r) => Math.round(r.getBoundingClientRect().height)));
     expect(Math.max(...heights) - Math.min(...heights), `${width}px: ${heights}`).toBeLessThanOrEqual(1);
+    if (width === 768) {
+      // Two lines there: the whole key, without an ellipsis.
+      const keys = await grid(a).locator("[data-item-id] a > :first-child").evaluateAll((els) => els.map((e) => [e.textContent, e.scrollWidth - e.clientWidth]));
+      expect(keys.length).toBeGreaterThan(4);
+      expect(keys.filter(([, over]) => Number(over) > 0)).toEqual([]);
+    }
     for (const theme of ["light", "dark"]) {
       await a.evaluate((t) => (document.documentElement.dataset.theme = t), theme);
-      const found = await axe(a, 'section[aria-label="Kalender"]');
-      expect(found.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.html.slice(0, 160)).join(" | ")}`), `${width}px ${theme}`).toEqual([]);
+      expect(await axe(a, 'section[aria-label="Kalender"]'), `${width}px ${theme}`).toEqual([]);
     }
   }
 });
@@ -335,8 +351,7 @@ test("390px agenda with sticky day headers", async ({ browser, project }) => {
   await expect(p.getByText("Tidak ada task bertenggat bulan ini.")).toBeVisible();
   for (const theme of ["light", "dark"]) {
     await p.evaluate((t) => (document.documentElement.dataset.theme = t), theme);
-    const found = await axe(p, "main");
-    expect(found.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.html.slice(0, 160)).join(" | ")}`), theme).toEqual([]);
+    expect(await axe(p, "main"), theme).toEqual([]);
   }
   await ctx.close();
 });

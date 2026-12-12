@@ -13,6 +13,9 @@ import { CalendarChip } from "./CalendarChip";
 import { MonthNav, type MonthChange } from "./MonthNav";
 import { NoDueList } from "./NoDueList";
 
+/** A filter that matches tasks, none of them due in this month (grid and agenda). */
+export const NO_MATCH_THIS_MONTH = "Tidak ada task yang cocok di bulan ini.";
+
 export interface AgendaViewProps {
   month: string;
   today: string;
@@ -21,6 +24,8 @@ export interface AgendaViewProps {
   categoryOf: (it: Item) => StatusCategory;
   hrefFor: (it: Item) => string;
   onOpen: (it: Item) => void;
+  /** `items` is a filtered subset of the project. */
+  filtered: boolean;
   /** Instead of the days: NoFilterMatches, EmptyProject. */
   notice?: ReactNode;
 }
@@ -29,7 +34,7 @@ export interface AgendaViewProps {
  * Kalender on phones (spec §5.3): the month and its weeks on top, then the days that have tasks, each under a
  * sticky header. Nothing is dragged here; a due date changes in the task panel.
  */
-export function AgendaView({ month, today, onMonthChange, items, categoryOf, hrefFor, onOpen, notice }: AgendaViewProps) {
+export function AgendaView({ month, today, onMonthChange, items, categoryOf, hrefFor, onOpen, filtered, notice }: AgendaViewProps) {
   const days = useMemo(() => agendaDays(items.values(), month, categoryOf), [items, month, categoryOf]);
   const noDue = useMemo(() => [...items.values()].filter((it) => !it.due_date), [items]);
   const count = useMemo(() => new Map(days.map((d) => [d.date, d.items.length])), [days]);
@@ -106,7 +111,12 @@ export function AgendaView({ month, today, onMonthChange, items, categoryOf, hre
                 </>
               );
               const box = "flex min-h-14 min-w-0 flex-col items-center justify-center gap-0.5 rounded-control";
-              if (monthOf(date) !== month) return <span key={date} />;
+              if (monthOf(date) !== month)
+                return (
+                  <span key={date} aria-hidden className={cn(box, "justify-start pt-1.5")}>
+                    <span className="text-xs text-muted">{WEEKDAYS[i][0]}</span>
+                  </span>
+                );
               return n > 0 ? (
                 <button key={date} type="button" aria-label={dayCellLabel(date, n)} aria-current={date === today ? "date" : undefined} onClick={() => goTo(date)} className={cn(box, "outline-offset-[-2px]! active:bg-bg")}>
                   {face}
@@ -128,7 +138,7 @@ export function AgendaView({ month, today, onMonthChange, items, categoryOf, hre
 
       {notice ??
         (days.length === 0 ? (
-          <EmptyState role="status" icon={CalendarDays} text="Tidak ada task bertenggat bulan ini." />
+          <EmptyState role="status" icon={CalendarDays} text={filtered ? NO_MATCH_THIS_MONTH : "Tidak ada task bertenggat bulan ini."} />
         ) : (
           days.map(({ date, items: list }) => (
             <section key={date} data-agenda-day={date} aria-labelledby={`agenda-${date}`}>

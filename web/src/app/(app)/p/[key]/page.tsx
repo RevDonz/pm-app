@@ -224,12 +224,13 @@ function ProjectScreen() {
     },
     [pathname],
   );
-  // Card links leave out the search text, so typing in the search box does not
-  // change every card's href (and re-render it). A plain click opens the card from
+  // Card links leave out the search text and the open task, so typing in the search box or opening
+  // a task does not change every card's href (and re-render it). A plain click opens the card from
   // the live URL instead (openItem), which keeps the whole filter.
   const linkKey = useMemo(() => {
     const q = new URLSearchParams(searchKey);
     q.delete("q");
+    q.delete("item");
     return searchString(q);
   }, [searchKey]);
   const itemHref = useCallback(

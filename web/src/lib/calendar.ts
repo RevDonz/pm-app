@@ -56,10 +56,11 @@ export function monthGrid(month: string): string[] {
   return Array.from({ length: 42 }, (_, i) => addDays(first, i - sinceMonday));
 }
 
-/** Inside one day (plan R18): work still open first, then Mendesak → Tidak ada, then the task number. */
+/** Inside one day (plan R18): work still open first, then Mendesak → Tidak ada, then the task number (one still being created has none: last). */
 export function compareInDay(categoryOf: CategoryOf): (a: Item, b: Item) => number {
   const closed = (it: Item) => Number(isMutedCategory(categoryOf(it)));
-  return (a, b) => closed(a) - closed(b) || PRIORITY_RANK[b.priority] - PRIORITY_RANK[a.priority] || a.number - b.number;
+  const number = (it: Item) => it.number || Number.MAX_SAFE_INTEGER;
+  return (a, b) => closed(a) - closed(b) || PRIORITY_RANK[b.priority] - PRIORITY_RANK[a.priority] || number(a) - number(b);
 }
 
 /** The tasks due on each of `dates` (the due date only, G5); a day without any has no entry. */

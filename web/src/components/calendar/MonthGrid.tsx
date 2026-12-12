@@ -3,7 +3,10 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
 import { cn } from "@/components/ui/cn";
 import { chipsByDay, monthGrid, monthOf, monthTitle, sameDayIn, shiftMonth, WEEKDAYS } from "@/lib/calendar";
+import { parseQuickAdd } from "@/lib/quickadd";
+import { showSnackbar } from "@/lib/snackbar";
 import type { Item, Member, StatusCategory } from "@/lib/types";
+import { useMediaQuery } from "@/lib/useMediaQuery";
 import { addDays } from "@/lib/wib";
 import { DayCell, type DayMode } from "./DayCell";
 import { DayPopover } from "./DayPopover";
@@ -37,6 +40,15 @@ function dayMove(date: string, key: string): string | null {
   }
 }
 
+interface OpenDay {
+  date: string;
+  mode: DayMode;
+  /** The quick add starts with this text. */
+  draft: string;
+  /** Its day is not on screen yet. */
+  wait: boolean;
+}
+
 export interface MonthGridProps {
   month: string;
   today: string;
@@ -60,6 +72,7 @@ export interface MonthGridProps {
  * date whatever changes in the cells.
  */
 export function MonthGrid({ month, today, onMonthChange, items, categoryOf, hrefFor, onOpen, members, onAdd, addDisabled, targetName, readOnly, notice }: MonthGridProps) {
+  const narrow = useMediaQuery("(max-width: 1023px)");
   const dates = useMemo(() => monthGrid(month), [month]);
   const days = useStableDays(useMemo(() => chipsByDay(items.values(), dates, categoryOf), [items, dates, categoryOf]));
 
@@ -80,12 +93,14 @@ export function MonthGrid({ month, today, onMonthChange, items, categoryOf, href
     if (scroll) el?.scrollIntoView?.({ block: "nearest" });
   }, []);
 
+  const scrollToToday = () => grid.current?.querySelector(`[data-cal-day="${today}"]`)?.scrollIntoView?.({ block: "nearest" });
+
   useLayoutEffect(() => {
     // The month of `active` arrives with the URL, a render or two later: until then the old day keeps the focus.
     const arrived = stop === active;
-    if (showToday.current && arrived) {
+    if (showToday.current && monthOf(today) === month) {
       showToday.current = false;
-      grid.current?.querySelector(`[data-cal-day="${stop}"]`)?.scrollIntoView?.({ block: "nearest" });
+      scrollToToday();
     }
     const move = moveFocus.current && arrived;
     if (move) moveFocus.current = false;
@@ -122,19 +137,51 @@ export function MonthGrid({ month, today, onMonthChange, items, categoryOf, href
     if (!dates.includes(next) || e.key === "PageUp" || e.key === "PageDown") onMonthChange(() => monthOf(next));
   }
   function goToday() {
-    showToday.current = true;
+    // Already this month: nothing would render again, so now; otherwise with the month.
+    if (monthOf(today) === month) scrollToToday();
+    else showToday.current = true;
     setActive(today);
     onMonthChange(null);
   }
 
   // --- the popover of one day: its tasks, or its quick add
-  const [open, setOpen] = useState<{ date: string; mode: DayMode } | null>(null);
+  const [open, setOpen] = useState<OpenDay | null>(null);
+  /** What each day's quick add was left with, and what is on its way to the server. */
+  const drafts = useRef(new Map<string, string>());
+  const sending = useRef(new Map<string, string>());
   const opener = useRef<HTMLElement | null>(null);
   const onDay = useCallback((date: string, mode: DayMode, from: HTMLElement) => {
     opener.current = from;
-    setOpen((o) => (o?.date === date && o.mode === mode ? null : { date, mode }));
+    const left = drafts.current.get(date) ?? "";
+    const draft = left.trim() === sending.current.get(date) ? "" : left;
+    setOpen((o) => (o?.date === date && o.mode === mode ? null : { date, mode, draft, wait: false }));
   }, [setOpen]);
   const close = useCallback(() => setOpen(null), [setOpen]);
+  const onDraft = useCallback((date: string, text: string) => void drafts.current.set(date, text), []);
+  async function add(text: string, date: string) {
+    sending.current.set(date, text);
+    const error = await onAdd(text, date);
+    if (sending.current.get(date) === text) sending.current.delete(date);
+    if (!error && drafts.current.get(date)?.trim() === text) drafts.current.delete(date);
+    return error;
+  }
+  function onLateFailure(date: string, text: string, message: string) {
+    showSnackbar({
+      text: `"${parseQuickAdd(text, { members }).title}" belum dibuat: ${message}`,
+      action: {
+        label: "Buka lagi",
+        run: () => {
+          const wait = !grid.current?.querySelector(`[data-cal-day="${date}"]`);
+          opener.current = null;
+          setOpen({ date, mode: "add", draft: text, wait });
+          if (wait) onMonthChange(() => monthOf(date));
+        },
+      },
+    });
+  }
+  // A popover reopened on another month waits for its day; one to add closes when the project is archived.
+  if (open?.wait && dates.includes(open.date)) setOpen({ ...open, wait: false });
+  if (readOnly && open?.mode === "add") setOpen(null);
   const openItems = useMemo(() => {
     if (!open) return NO_ITEMS;
     // The day may have left the grid while its popover is open.
@@ -143,7 +190,14 @@ export function MonthGrid({ month, today, onMonthChange, items, categoryOf, href
 
   return (
     <section aria-label="Kalender" className="flex flex-col gap-3">
-      <MonthNav month={month} onMonthChange={onMonthChange} onToday={goToday} />
+      <MonthNav
+        month={month}
+        onMonthChange={(update) => {
+          showToday.current = false; // "Hari ini" was not answered yet, and is no longer wanted
+          onMonthChange(update);
+        }}
+        onToday={goToday}
+      />
       {notice}
       <div
         ref={grid}
@@ -172,6 +226,7 @@ export function MonthGrid({ month, today, onMonthChange, items, categoryOf, href
                 today={today}
                 inMonth={monthOf(date) === month}
                 weekend={i > 4}
+                narrow={narrow}
                 stop={date === stop}
                 open={open?.date === date ? open.mode : null}
                 readOnly={readOnly}
@@ -184,7 +239,7 @@ export function MonthGrid({ month, today, onMonthChange, items, categoryOf, href
           </div>
         ))}
       </div>
-      {open && (
+      {open && !open.wait && (
         <DayPopover
           key={`${open.date} ${open.mode}`}
           day={open}
@@ -194,7 +249,10 @@ export function MonthGrid({ month, today, onMonthChange, items, categoryOf, href
           hrefFor={hrefFor}
           onOpen={onOpen}
           members={members}
-          onAdd={onAdd}
+          onAdd={add}
+          draft={open.draft}
+          onDraft={onDraft}
+          onLateFailure={onLateFailure}
           addDisabled={addDisabled}
           targetName={targetName}
           opener={opener}

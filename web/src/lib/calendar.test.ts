@@ -73,6 +73,11 @@ test("chipsByDay places by due date only; start date ignored; order R18", () => 
   expect([...by.keys()].sort()).toEqual(["2026-12-20", "2026-12-22", "2027-01-10"]);
 });
 
+test("a task still being created sorts after its equals, where its number will put it", () => {
+  const list = [item(0, { id: "tmp-1", due_date: "2026-12-22" }), item(7, { due_date: "2026-12-22" }), item(5, { due_date: "2026-12-22" }), item(8, { due_date: "2026-12-22", status_id: "done" })];
+  expect(keys(chipsByDay(list, ["2026-12-22"], categoryOf).get("2026-12-22"))).toEqual([5, 7, 0, 8]);
+});
+
 test("isOverdue: due before today and not closed (as the Terlambat filter)", () => {
   const late = item(1, { due_date: "2026-12-11" });
   expect(isOverdue(late, TODAY, "started")).toBe(true);

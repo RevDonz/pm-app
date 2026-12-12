@@ -9,7 +9,7 @@ import { monthOf } from "@/lib/calendar";
 import type { Item, Member, Project, Status, StatusCategory } from "@/lib/types";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import { useSameMap } from "@/lib/useSameMap";
-import { AgendaView } from "./AgendaView";
+import { AgendaView, NO_MATCH_THIS_MONTH } from "./AgendaView";
 import { MonthGrid } from "./MonthGrid";
 import type { MonthChange } from "./MonthNav";
 
@@ -88,7 +88,7 @@ export function CalendarView({
       )}
       {createdNotice}
       {narrow ? (
-        <AgendaView {...shared} notice={nothing ?? undefined} />
+        <AgendaView {...shared} filtered={filtered} notice={nothing ?? undefined} />
       ) : (
         <MonthGrid
           {...shared}
@@ -99,9 +99,9 @@ export function CalendarView({
           readOnly={readOnly}
           notice={
             nothing ??
-            (!filtered && !monthHasTask ? (
+            (!monthHasTask ? (
               <p role="status" className="rounded-control border border-border bg-surface px-3 py-2 text-sm text-muted">
-                Tidak ada task bertenggat di bulan ini.
+                {filtered ? NO_MATCH_THIS_MONTH : "Tidak ada task bertenggat di bulan ini."}
               </p>
             ) : null)
           }

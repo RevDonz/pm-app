@@ -22,7 +22,7 @@ export function CalendarSkeleton({ readOnly = false }: { readOnly?: boolean }) {
         </div>
         <div className="grid grid-cols-7">
           {Array.from({ length: 42 }, (_, i) => (
-            <div key={i} className={cn("flex flex-col gap-0.5 border-border p-1 max-lg:px-0.5", CELL_HEIGHT, i % 7 < 6 && "border-r", i < 35 && "border-b", i % 7 > 4 ? "bg-surface-muted" : "bg-surface")}>
+            <div key={i} className={cn("flex flex-col gap-0.5 border-border p-1", CELL_HEIGHT, i % 7 < 6 && "border-r", i < 35 && "border-b", i % 7 > 4 ? "bg-surface-muted" : "bg-surface")}>
               <Skeleton className="m-0.5 size-5 rounded-full" />
               {Array.from({ length: CHIPS[i] ?? 0 }, (_, j) => (
                 <Skeleton key={j} className="h-[22px] rounded-[6px]" />

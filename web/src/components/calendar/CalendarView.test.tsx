@@ -1,6 +1,7 @@
 import { act, useEffect, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { dismissSnackbar, getSnackbar } from "@/lib/snackbar";
 import { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Member, Project, Status, StatusCategory } from "@/lib/types";
 import { CalendarView, type CalendarViewProps } from "./CalendarView";
@@ -56,6 +57,8 @@ const mapOf = (list: Item[]) => new Map(list.map((i) => [i.id, i]));
 let host: HTMLDivElement;
 let root: Root;
 let narrow = false;
+/** 768–1023 px. */
+let tablet = false;
 let props: CalendarViewProps;
 let month = "2026-12";
 /** The month the URL was last given; null: `cal=` removed. */
@@ -66,13 +69,14 @@ const onOpen = vi.fn();
 const onQuickAdd = vi.fn<CalendarViewProps["onQuickAdd"]>(async () => null);
 
 beforeEach(() => {
-  narrow = false;
+  narrow = tablet = false;
+  dismissSnackbar();
   late = false;
   month = "2026-12";
   written = undefined;
   onOpen.mockClear();
   onQuickAdd.mockClear();
-  window.matchMedia = (() => ({ matches: narrow, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
+  window.matchMedia = ((q: string) => ({ matches: /max-width: 767px/.test(q) ? narrow : /max-width: 1023px/.test(q) ? narrow || tablet : false, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -160,10 +164,10 @@ test("the month grid: six rows of seven labelled days, Monday first, weekends sh
   expect(host.querySelector("h2")!.textContent).toBe("Desember 2026");
 });
 
-test("4 tasks on a day: 3 chips and '+1 lainnya' labelled '1 task lain pada Sel, 22 Des'", async () => {
+test("4 tasks on a day: 3 chips and '+1 lainnya' named '+1 lainnya pada Sel, 22 Des'", async () => {
   render([item(1, "2026-12-22"), item(2, "2026-12-22", { priority: "urgent" }), item(3, "2026-12-22", { status_id: "done" }), item(4, "2026-12-22")]);
   expect(chips("2026-12-22").map((c) => c.dataset.itemId)).toEqual(["i2", "i1", "i4"]);
-  const more = button("1 task lain pada Sel, 22 Des", day("2026-12-22"))!;
+  const more = button("+1 lainnya pada Sel, 22 Des", day("2026-12-22"))!;
   expect(more.textContent).toBe("+1 lainnya");
   await click(more);
   expect(more.getAttribute("aria-expanded")).toBe("true");
@@ -354,6 +358,7 @@ test("the bar for a month without due tasks, not with a filter; NoFilterMatches;
   expect(host.textContent).toContain(bar);
   rerender({ filtered: true });
   expect(host.textContent).not.toContain(bar);
+  expect(host.textContent).toContain("Tidak ada task yang cocok di bulan ini.");
   rerender({ filtered: false, items: mapOf([item(1, "2026-12-05")]) });
   expect(host.textContent).not.toContain(bar);
   rerender({ items: new Map() });
@@ -398,6 +403,137 @@ test("an event about no shown task renders no day and no chip; one changed task 
   expect(rendered.days.sort()).toEqual([TODAY, "2026-12-16", "2026-12-16", "2026-12-17"]);
 });
 
+test("a chip says its category in words, not only by its tint", async () => {
+  render([item(1, "2026-12-09", { status_id: "doing" }), item(2, "2026-12-22", { status_id: "done" })]);
+  const late1 = chips("2026-12-09")[0].querySelector("a")!;
+  expect(late1.title).toBe("BIL-1 Task 1 · Sedang dikerjakan · Lewat tenggat");
+  expect(late1.textContent).toContain(", sedang dikerjakan, lewat tenggat");
+  const done = chips("2026-12-22")[0].querySelector("a")!;
+  expect(done.title).toBe("BIL-2 Task 2 · Selesai");
+  expect(done.textContent).toContain(", selesai");
+  // In the day's list there is room for the word itself.
+  focus(day("2026-12-09"));
+  press("Enter");
+  const word = [...dialog()!.querySelectorAll("a span")].find((s) => s.textContent === "Sedang dikerjakan");
+  expect(word).toBeDefined();
+  expect(word!.className).not.toContain("sr-only");
+});
+
+test("768 px: two chips of two lines, the whole key on the first", () => {
+  tablet = true;
+  render([1, 2, 3, 4].map((n) => item(n, "2026-12-22")));
+  expect(chips("2026-12-22")).toHaveLength(2);
+  expect(button("+2 lainnya pada Sel, 22 Des", day("2026-12-22"))).toBeDefined();
+  const a = chips("2026-12-22")[0].querySelector("a")!;
+  expect(a.className).toContain("h-[34px]");
+  expect(a.firstElementChild!.textContent).toBe("BIL-1");
+});
+
+const enter = (el: HTMLElement) => el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+const tick = () => act(async () => await new Promise((r) => setTimeout(r, 20)));
+const closePopover = async () => {
+  act(() => void document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+  await tick();
+};
+const plus = (date: string, name: string) => button(`Tambah task bertenggat ${name}`, day(date));
+
+test("a create that fails after the popover closed is told, and brings the day and the text back", async () => {
+  let answer: (error: string | null) => void = () => {};
+  onQuickAdd.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+  render([]);
+  await click(plus("2026-12-22", "Sel, 22 Des"));
+  type(dialog()!.querySelector("input")!, "Kirim faktur !bug");
+  await act(async () => void enter(dialog()!.querySelector("input")!));
+  await closePopover();
+  // On its way: opening the day again does not offer the same text a second time.
+  await click(plus("2026-12-22", "Sel, 22 Des"));
+  expect(dialog()!.querySelector("input")!.value).toBe("");
+  await closePopover();
+  act(() => setMonth("2027-03"));
+  await act(async () => answer("Tidak dapat terhubung ke server"));
+  const snack = getSnackbar()!;
+  expect(snack.text).toContain("Kirim faktur");
+  expect(snack.text).toContain("Tidak dapat terhubung ke server");
+  expect(snack.action!.label).toBe("Buka lagi");
+  await act(async () => snack.action!.run());
+  await tick();
+  expect(host.querySelector("h2")!.textContent).toBe("Desember 2026");
+  const input = dialog()!.querySelector("input")!;
+  expect(input.getAttribute("aria-label")).toBe("Tambah task bertenggat Sel, 22 Des");
+  expect(input.value).toBe("Kirim faktur !bug");
+});
+
+test("a create that fails with the popover open says so in the popover only", async () => {
+  onQuickAdd.mockImplementationOnce(async () => "Judul terlalu panjang");
+  render([]);
+  await click(plus("2026-12-22", "Sel, 22 Des"));
+  type(dialog()!.querySelector("input")!, "Panjang");
+  await act(async () => void enter(dialog()!.querySelector("input")!));
+  expect(dialog()!.textContent).toContain("Judul terlalu panjang");
+  expect(getSnackbar()).toBeNull();
+});
+
+test("unsent text stays with its day through a stray click; a sent one does not come back", async () => {
+  render([]);
+  await click(plus("2026-12-22", "Sel, 22 Des"));
+  type(dialog()!.querySelector("input")!, "Belum selesai");
+  await closePopover();
+  await click(plus("2026-12-23", "Rab, 23 Des"));
+  expect(dialog()!.querySelector("input")!.value).toBe("");
+  await closePopover();
+  await click(plus("2026-12-22", "Sel, 22 Des"));
+  expect(dialog()!.querySelector("input")!.value).toBe("Belum selesai");
+  await act(async () => void enter(dialog()!.querySelector("input")!));
+  await closePopover();
+  await click(plus("2026-12-22", "Sel, 22 Des"));
+  expect(dialog()!.querySelector("input")!.value).toBe("");
+});
+
+test("the project is archived while a day's quick add is open: it closes, the focus goes to the grid", async () => {
+  render([]);
+  await click(plus("2026-12-22", "Sel, 22 Des"));
+  rerender({ readOnly: true });
+  await tick();
+  expect(dialog()).toBeNull();
+  expect(focusedDay()).toBe("2026-12-22");
+});
+
+test("Hari ini scrolls to today every time, and nothing else ever does", async () => {
+  const scrolled: (string | undefined)[] = [];
+  Element.prototype.scrollIntoView = function (this: HTMLElement) {
+    scrolled.push(this.dataset.calDay);
+  };
+  try {
+    render([item(1, "2026-12-22")]);
+    await click(button("Hari ini"));
+    await click(button("Hari ini"));
+    expect(scrolled).toEqual([TODAY, TODAY]);
+    rerender({ items: mapOf([item(1, "2026-12-23", { version: 2 })]) });
+    expect(scrolled).toHaveLength(2);
+    // From another month: once, when its month is on screen.
+    late = true;
+    await click(button("Bulan berikutnya"));
+    act(settleMonth);
+    await click(button("Hari ini"));
+    expect(scrolled).toHaveLength(2);
+    act(settleMonth);
+    expect(scrolled).toEqual([TODAY, TODAY, TODAY]);
+    rerender({ items: new Map() });
+    expect(scrolled).toHaveLength(3);
+    // Asked for, then left again before it arrived: no jump later.
+    await click(button("Bulan berikutnya"));
+    act(settleMonth);
+    await click(button("Hari ini"));
+    await click(button("Bulan berikutnya"));
+    act(settleMonth);
+    await click(button("Bulan sebelumnya"));
+    act(settleMonth);
+    expect(scrolled).toHaveLength(3);
+  } finally {
+    delete (Element.prototype as Partial<Element>).scrollIntoView;
+  }
+});
+
 // --- phones
 
 test("agenda: the month's days that have tasks, as headers with 44 px rows; no grid, no +", () => {
@@ -416,6 +552,8 @@ test("agenda: the month's days that have tasks, as headers with 44 px rows; no g
   // The week strip: the days with tasks jump to their header.
   const strip = host.querySelector<HTMLElement>('[role="group"][aria-label="Pilih hari"]')!;
   expect([...strip.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Kam, 3 Des, 1 task", "Sel, 22 Des, 2 task"]);
+  // December begins on a Tuesday: the Monday before it keeps its name, without a day.
+  expect(strip.firstElementChild!.firstElementChild!.textContent).toBe("Sen");
   act(() => strip.querySelectorAll("button")[1].click());
   expect(document.activeElement).toBe(days[1].querySelector("h3"));
 });
@@ -424,6 +562,9 @@ test("agenda: an empty month, and 'Tanpa tenggat (n)' opens the list; a tap open
   narrow = true;
   render([item(1, null, { title: "Ide lama" }), item(2, null, { priority: "urgent" })]);
   expect(host.textContent).toContain("Tidak ada task bertenggat bulan ini.");
+  rerender({ filtered: true });
+  expect(host.textContent).toContain("Tidak ada task yang cocok di bulan ini.");
+  rerender({ filtered: false });
   const trigger = button("Tanpa tenggat (2)")!;
   await click(trigger);
   const rows = [...dialog()!.querySelectorAll<HTMLElement>("[data-item-id]")];

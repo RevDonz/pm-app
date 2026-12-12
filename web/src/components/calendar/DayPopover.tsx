@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { QuickAdd } from "@/components/board/QuickAdd";
 import { Popover } from "@/components/ui/Popover";
 import { isOverdue } from "@/lib/calendar";
@@ -21,6 +21,11 @@ export interface DayPopoverProps {
   /** Creates a task due on the popover's own date, the one the user saw. */
   onAdd: (text: string, date: string) => Promise<string | null>;
   addDisabled: boolean;
+  /** The text this day's quick add was left with. */
+  draft: string;
+  onDraft: (date: string, text: string) => void;
+  /** A create that failed after the popover was closed: nothing here can show it any more. */
+  onLateFailure: (date: string, text: string, message: string) => void;
   /** The status a new task gets, for the hint. */
   targetName?: string;
   /** The day or button it was opened from: pressing it again closes the popover. */
@@ -35,7 +40,7 @@ export interface DayPopoverProps {
  * whose tasks are due that day ("+"). It belongs to a date, not to a cell: a remote change, another month or
  * a new WIB day under it changes neither the date nor what is typed. Render it with `key` date + mode.
  */
-export function DayPopover({ day: { date, mode }, items, today, categoryOf, hrefFor, onOpen, members, onAdd, addDisabled, targetName, opener, onClose, returnFocus }: DayPopoverProps) {
+export function DayPopover({ day: { date, mode }, items, today, categoryOf, hrefFor, onOpen, members, onAdd, addDisabled, draft, onDraft, onLateFailure, targetName, opener, onClose, returnFocus }: DayPopoverProps) {
   const name = formatWeekdayDayMonth(date);
   const anchorTo = useCallback(() => document.querySelector(`[role="grid"] [data-cal-day="${date}"]`), [date]);
   /** A task chosen here opens once the popover has given the focus back: the task panel returns to the day. */
@@ -47,6 +52,17 @@ export function DayPopover({ day: { date, mode }, items, today, categoryOf, href
     },
     [onClose],
   );
+
+  const shown = useRef(false);
+  useEffect(() => {
+    shown.current = true;
+    return () => void (shown.current = false);
+  }, []);
+  async function add(text: string) {
+    const error = await onAdd(text, date);
+    if (error && !shown.current) onLateFailure(date, text, error);
+    return error;
+  }
 
   // A task that had the focus may leave the day, and a reload of the project disables the input for a moment:
   // the focus stays in the popover, and comes back to the input.
@@ -100,7 +116,7 @@ export function DayPopover({ day: { date, mode }, items, today, categoryOf, href
         </p>
         {mode === "add" ? (
           <>
-            <QuickAdd label={`Tambah task bertenggat ${name}`} placeholder="Tambah task… (Enter)" members={members} disabled={addDisabled} onSubmit={(text) => onAdd(text, date)} />
+            <QuickAdd label={`Tambah task bertenggat ${name}`} placeholder="Tambah task… (Enter)" members={members} disabled={addDisabled} onSubmit={add} defaultText={draft} onTextChange={(text) => onDraft(date, text)} />
             {targetName && <p className="mt-1.5 text-xs text-muted">Masuk ke {targetName} dengan tenggat {name}.</p>}
           </>
         ) : items.length === 0 ? (
