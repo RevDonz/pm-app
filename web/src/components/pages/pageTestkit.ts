@@ -28,7 +28,7 @@ const longRunes = "https://contoh.co.id/" + "é".repeat(2048 - "https://contoh.c
 export const GO_KEPT = [
   "http://contoh.co.id", "https://contoh.co.id/a?b=c#d", "HTTPS://CONTOH.CO.ID", "HtTp://x.y", "mailto:tim@contoh.co.id",
   "MAILTO:a@b.c", long, longRunes, "https://contoh.co.id:8443/x",
-  "https://contoh.co.id", "http://a.b:8080/x?y=1#z", "mailto:a@b.c", "MaIlTo:a@b.c", "https://a.b/%22%3C%3E",
+  "https://contoh.co.id", "https://a.b/@nama?x=a@b#c@d", "http://a.b:8080/x?y=1#z", "mailto:a@b.c", "MaIlTo:a@b.c", "https://a.b/%22%3C%3E",
   "https://a.b/" + "x".repeat(2048 - "https://a.b/".length),
 ];
 export const GO_REMOVED = [
@@ -41,6 +41,8 @@ export const GO_REMOVED = [
   "https://x.y/a>b", "https://x.y/`a`", `mailto:a@b.c"`,
   "javascript:alert(1)", 'https://a.b/"x', "https://a.b/'x", "https://a.b/<x", "https://a.b/>x", "https://a.b/`x", "https:///x",
   "https://a.b/\\x", "https://a.b/ x", "\x00https://a.b", "https://a.b/\x7f", "tel:123", "https://a.b/" + "x".repeat(2049 - "https://a.b/".length),
+  // User info: the name in front of the @ is not where the link goes.
+  "https://u@a.b/", "https://u:p@a.b", "https://contoh.co.id@jahat.example", "https://@a.b", "http://a@b@c.d/x", "https://ü@a.b", "https://\u202eu@a.b",
 ];
 
 const ATTRS: Record<string, string[]> = {

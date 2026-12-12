@@ -9,10 +9,11 @@
 //     functions below it (headingLevel, listStart, codeLanguage, mentionId, isAllowedPageHref).
 //   - never use TipTap's HTMLAttributes argument, and never put an unchecked value where an array could
 //     become markup (the third element of a DOM spec).
+// Shapes that would crash y-tiptap or the tab are removed before it sees them: pageGuard.ts.
 // The node, mark and value rules are those of api/internal/richtext/pagedoc.go; pageSchema.test.tsx compares them.
 
 import type { HocuspocusProvider } from "@hocuspocus/provider";
-import type { AnyExtension, Attributes } from "@tiptap/core";
+import { Extension, getSchema, type AnyExtension, type Attributes } from "@tiptap/core";
 import Collaboration, { isChangeOrigin } from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import Link from "@tiptap/extension-link";
@@ -23,9 +24,12 @@ import type { DOMOutputSpec, Mark, Node as PMNode } from "@tiptap/pm/model";
 import { Plugin } from "@tiptap/pm/state";
 import { DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
-import { yCursorPlugin, yCursorPluginKey } from "@tiptap/y-tiptap";
+import { yCursorPlugin, yCursorPluginKey, ySyncPluginKey } from "@tiptap/y-tiptap";
 import type * as Y from "yjs";
 import type { Member } from "@/lib/types";
+import { fitsSchema, guardPage, PAGE_FIELD, prunePage } from "./pageGuard";
+
+export { MAX_PAGE_DEPTH } from "./pageGuard";
 
 export const UNKNOWN_MEMBER = "Anggota tidak dikenal";
 
@@ -41,7 +45,8 @@ const MAIL_HREF = /^mailto:[^/?#][^?#]*(?:\?[^#]*)?(?:#(.*))?$/i;
 
 /**
  * May `href` be a link in a page? http(s) with a host, or mailto with an address, at most 2,048 characters.
- * The same answers as SafePageHref in api/internal/richtext/pagedoc.go, or stricter.
+ * No user info: in https://bank.example@other.example the link goes to other.example. The same answers as
+ * SafePageHref in api/internal/richtext/pagedoc.go, or stricter.
  */
 export function isAllowedPageHref(href: string): boolean {
   if (typeof href !== "string" || href.length > 2 * MAX_HREF || HREF_FORBIDDEN.test(href) || [...href].length > MAX_HREF) return false;
@@ -51,7 +56,7 @@ export function isAllowedPageHref(href: string): boolean {
     return mail !== null && !BAD_ESCAPE.test(mail[1] ?? "");
   }
   const [, authority, path, fragment = ""] = web;
-  if (/[%{}]/.test(authority) || BAD_ESCAPE.test(path) || BAD_ESCAPE.test(fragment)) return false;
+  if (/[%{}@]/.test(authority) || BAD_ESCAPE.test(path) || BAD_ESCAPE.test(fragment)) return false;
   try {
     return new URL(href).hostname !== ""; // host and port
   } catch {
@@ -99,7 +104,10 @@ const CELL_BLOCKS = "p, div, ul, ol, pre, blockquote, table, h1, h2, h3, h4, h5,
 const PARAGRAPH_TAGS = [{ tag: "p" }, { tag: "td, th", getAttrs: (e: HTMLElement) => (e.querySelector(CELL_BLOCKS) ? false : null) }];
 
 const taskLabel = (n: PMNode) => (n.textContent.trim() ? `Tugas: ${n.textContent.trim().slice(0, 100)}` : "Tugas kosong");
-const TASK_ITEM = { "data-type": "taskItem", class: "flex items-start gap-2 [&>div]:min-w-0 [&>div]:flex-1 [&>label]:mt-1" };
+/** The checkbox stands in the padding, so `page-indent` can take that indentation back. */
+const TASK_ITEM = { "data-type": "taskItem", class: "relative pl-6 [&>label]:absolute [&>label]:top-1 [&>label]:left-0" };
+// `page-indent` with --page-indent, the indentation of the block: globals.css takes it back from the eighth
+// level on. Without a limit the text of a deeply nested block gets one character per line.
 
 function shapes(nameOf: (id: string | null) => string): Record<string, Shape> {
   return {
@@ -113,16 +121,16 @@ function shapes(nameOf: (id: string | null) => string): Record<string, Shape> {
         return [`h${level}`, { class: ["mt-4 mb-1 text-xl font-bold", "mt-3 mb-1 text-lg font-bold", "mt-2 mb-1 text-base font-bold"][level - 1] }, 0];
       },
     },
-    bulletList: { html: () => ["ul", { class: "my-1 list-disc pl-5" }, 0] },
+    bulletList: { html: () => ["ul", { class: "page-indent my-1 list-disc pl-5 [--page-indent:1.25rem]" }, 0] },
     orderedList: {
       attributes: { start: { default: 1, rendered: false, parseHTML: (e) => listStart(Number(e.getAttribute("start") ?? 1)) } },
       html: (n) => {
         const start = listStart(n.attrs.start);
-        return ["ol", { class: "my-1 list-decimal pl-5", ...(start === 1 ? {} : { start }) }, 0];
+        return ["ol", { class: "page-indent my-1 list-decimal pl-5 [--page-indent:1.25rem]", ...(start === 1 ? {} : { start }) }, 0];
       },
     },
     listItem: { html: () => ["li", 0] },
-    taskList: { html: () => ["ul", { class: "my-1", "data-type": "taskList" }, 0] },
+    taskList: { html: () => ["ul", { class: "page-indent my-1 [--page-indent:1.5rem]", "data-type": "taskList" }, 0] },
     taskItem: {
       attributes: {
         checked: {
@@ -142,7 +150,7 @@ function shapes(nameOf: (id: string | null) => string): Record<string, Shape> {
         ];
       },
     },
-    blockquote: { html: () => ["blockquote", { class: "my-1 border-l-4 border-border pl-3" }, 0] },
+    blockquote: { html: () => ["blockquote", { class: "page-indent my-1 border-l-4 border-border pl-3 [--page-indent:1rem]" }, 0] },
     codeBlock: {
       attributes: {
         language: {
@@ -201,7 +209,18 @@ export interface PageExtensionOptions {
   /** The project's members now; names are never taken from the document or from awareness. */
   members: () => Map<string, Member>;
   placeholder?: string;
-  collaboration?: { document: Y.Doc; provider: HocuspocusProvider; user: { id: string; name: string; color: string } };
+  collaboration?: {
+    document: Y.Doc;
+    provider: HocuspocusProvider;
+    user: { id: string; name: string; color: string };
+    /**
+     * The page has content that this schema does not know or allow: an old tab during a deploy, or simultaneous
+     * edits that collab has not repaired yet. The editor has locked itself and no longer shows all of the page.
+     * Take it away (not in this call, it comes from inside Yjs), show the read-only copy, and make a new editor
+     * once pageFits() says yes.
+     */
+    onMisfit: (error: Error) => void;
+  };
 }
 
 /**
@@ -239,11 +258,45 @@ export function pageExtensions({ members, placeholder, collaboration }: PageExte
     ...(placeholder ? [Placeholder.configure({ placeholder })] : []),
     ...(collaboration
       ? [
-          Collaboration.configure({ document: collaboration.document, field: "default", provider: collaboration.provider }),
+          PageGuard.configure(collaboration),
+          Collaboration.configure({ document: collaboration.document, field: PAGE_FIELD, provider: collaboration.provider }),
           pageCaret(nameOf, (id) => safeColor(memberOf(id)?.avatar_color)).configure({ provider: collaboration.provider, user: collaboration.user }),
         ]
       : []),
   ];
+}
+
+type GuardOptions = Pick<NonNullable<PageExtensionOptions["collaboration"]>, "document" | "provider" | "onMisfit">;
+
+const PageGuard = Extension.create<GuardOptions>({
+  name: "pageGuard",
+  priority: 2000, // before Collaboration (1000): its view binds the editor to the document
+  onBeforeCreate() {
+    // y-tiptap's default deletes what does not fit from the shared document, text included. Here and not in the
+    // editor's options, so that no editor can forget it.
+    this.editor.options.enableContentCheck = true;
+    this.editor.options.onContentError = ({ editor, error }) => {
+      // The same event reports a bad insertContent() call, which is no misfit of the page.
+      const locked = ySyncPluginKey.getState(editor.state)?.binding?.invalidContentError || editor.storage.collaboration.isDisabled;
+      if (locked) this.options.onMisfit(error);
+    };
+  },
+  addProseMirrorPlugins() {
+    const { document, provider } = this.options;
+    return [
+      new Plugin({
+        view: () => {
+          prunePage(document, provider);
+          return { destroy: guardPage(document, provider) };
+        },
+      }),
+    ];
+  },
+});
+
+/** After onMisfit: would a new editor show and edit the whole page now? Only looks; costs a walk of the page. */
+export function pageFits(document: Y.Doc): boolean {
+  return fitsSchema(document, getSchema(pageExtensions({ members: () => new Map() })));
 }
 
 const PageLink = Link.extend({
@@ -321,7 +374,9 @@ function pageCaret(nameOf: (id: unknown) => string, colorOf: (id: unknown) => st
     addProseMirrorPlugins() {
       const carets = yCursorPlugin(this.options.provider.awareness, {
         awarenessStateFilter: (mine, theirs, state) => {
-          const cursor = (state as { cursor?: { anchor?: unknown; head?: unknown } | null } | null)?.cursor;
+          const { cursor, user } = (state ?? {}) as { cursor?: { anchor?: unknown; head?: unknown } | null; user?: { name?: unknown; color?: unknown } | null };
+          // y-tiptap reads both as text, though nothing here shows them.
+          if (![user?.name ?? "", user?.color ?? ""].every((v) => typeof v === "string")) return false;
           return mine !== theirs && typeof cursor === "object" && cursor !== null && isCursorPosition(cursor.anchor) && isCursorPosition(cursor.head);
         },
         // Of the awareness user only the id counts: collab checks it against the connection, name and colour not.

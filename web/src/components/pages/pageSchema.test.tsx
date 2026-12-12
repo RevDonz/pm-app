@@ -1,9 +1,11 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import { Editor, getSchema } from "@tiptap/core";
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from "y-protocols/awareness";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import * as Y from "yjs";
-import { isAllowedPageHref, pageExtensions } from "./pageSchema";
+import { isAllowedPageHref, MAX_PAGE_DEPTH, pageExtensions, pageFits } from "./pageSchema";
 import { BUDI, EVIL, evilAttrs, expectSafeDom, GO_KEPT, GO_REMOVED, goFile, member, members, SARI, STRANGER } from "./pageTestkit";
 
 const ME = SARI;
@@ -35,13 +37,15 @@ function txt(s: string, marks: Attrs = {}): Y.XmlText {
 
 function mount(document_: Y.Doc, m = members, over: Partial<ConstructorParameters<typeof Editor>[0]> = {}) {
   const awareness = new Awareness(document_);
+  const provider = { awareness } as unknown as HocuspocusProvider;
+  const onMisfit = vi.fn<(error: Error) => void>();
   const host = document.createElement("div");
   document.body.append(host);
   const editor = new Editor({
     element: host,
     extensions: pageExtensions({
       members: () => m, placeholder: "Mulai menulis…",
-      collaboration: { document: document_, provider: { awareness } as unknown as HocuspocusProvider, user: { id: ME, name: "Sari", color: "#047857" } },
+      collaboration: { document: document_, provider, user: { id: ME, name: "Sari", color: "#047857" }, onMisfit },
     }),
     ...over,
   });
@@ -50,7 +54,7 @@ function mount(document_: Y.Doc, m = members, over: Partial<ConstructorParameter
     awareness.destroy();
     host.remove();
   });
-  return { editor, awareness, host };
+  return { editor, awareness, host, provider, onMisfit };
 }
 /** jsdom has no ClipboardEvent. */
 const paste = (editor: Editor, html: string) => editor.view.pasteHTML(html, new Event("paste") as ClipboardEvent);
@@ -115,7 +119,7 @@ describe("the schema", () => {
     // The limits that both sides write down.
     expect(go).toContain("maxLinkHref = 2048");
     expect(go).toContain("maxListStart = 100000");
-    expect(go).toContain("MaxPageDocDepth = 64");
+    expect(go).toContain(`MaxPageDocDepth = ${MAX_PAGE_DEPTH}`);
     expect(go).toContain("`^[a-z0-9+#-]{1,20}$`");
   });
 
@@ -136,10 +140,10 @@ describe("isAllowedPageHref", () => {
   });
 
   test("and on what url.Parse refuses and browsers repair", () => {
-    for (const h of ["https://a.b/%zz", "https://a.b/#%g1", "https://%41.b/", "https://a.b:8x/", "https://[::1", "mailto:/a@b.c", "mailto:?subject=x", "mailto:#x", "https://\ud800.b", "https://a.b/\ud800", "https:/a.b", "https://?x", "https://#x", "https://@", "https://a{b}.c"]) {
+    for (const h of ["https://a.b/%zz", "https://a.b/#%g1", "https://%41.b/", "https://a.b:8x/", "https://[::1", "mailto:/a@b.c", "mailto:?subject=x", "mailto:#x", "https://\ud800.b", "https://a.b/\ud800", "https:/a.b", "https://?x", "https://#x", "https://a{b}.c"]) {
       expect(isAllowedPageHref(h), JSON.stringify(h)).toBe(false);
     }
-    for (const h of ["https://[::1]:8080/x", "https://a.b?x=%zz", "https://u@a.b/", "https://bücher.example/ß", "mailto:a@b.c?subject=Halo%20tim", "https://a.b/%C3%A9#bagian-2"]) {
+    for (const h of ["https://[::1]:8080/x", "https://a.b?x=%zz", "https://bücher.example/ß", "mailto:a@b.c?subject=Halo%20tim", "https://a.b/%C3%A9#bagian-2"]) {
       expect(isAllowedPageHref(h), JSON.stringify(h)).toBe(true);
     }
     for (const h of [null, undefined, 7, {}, ["https://a.b"]]) expect(isAllowedPageHref(h as unknown as string)).toBe(false);
@@ -202,6 +206,183 @@ describe("a colleague's raw Yjs update", () => {
   });
 });
 
+// AppSec's documents (review of T21): shapes that our editor never makes and that stop y-tiptap or the tab.
+describe("documents no normal client can make", () => {
+  type Build = (f: Y.XmlFragment) => void;
+  const p = (...kids: unknown[]) => el("paragraph", {}, ...(kids as Kid[]));
+  /** `levels` quotes around a paragraph, put in place from the outside in: Yjs' own building is recursive. */
+  const deep = (levels: number, size = 1): Build => (f) => {
+    let at: Y.XmlFragment = f;
+    for (let i = 0; i < levels; i++) {
+      const q = el("blockquote");
+      at.push([q]);
+      at = q;
+    }
+    at.push([p(txt("x".repeat(size)))]);
+  };
+  const map = () => new Y.Map([["a", 1]]);
+  const shapes: Record<string, Build> = {
+    "text at the root": (f) => f.push([txt("x")]),
+    "a map at the root": (f) => f.push([map() as unknown as Kid]),
+    "a hook at the root": (f) => f.push([new Y.XmlHook("a") as unknown as Kid]),
+    "a plain value at the root": (f) => f.push([7, "x", { a: 1 }] as unknown as Kid[]),
+    "an element named text": (f) => f.push([p(el("text", {}, txt("z"))), el("text"), el("codeBlock", {}, el("text"))]),
+    "an element named doc": (f) => f.push([el("doc", {}, p(txt("x")))]),
+    "a map in a paragraph": (f) => f.push([p(map(), txt("x"))]),
+    "a hook in a paragraph": (f) => f.push([p(new Y.XmlHook("paragraph"), txt("x"))]),
+    "a fragment in a paragraph": (f) => f.push([p(new Y.XmlFragment(), txt("x"))]),
+    "attribute values that are not plain": (f) =>
+      f.push([
+        el("heading", { level: { toString: 1, valueOf: 1 } }, txt("a")), el("heading", { level: map() }, txt("b")), el("heading", { level: BigInt(10) }, txt("c")),
+        el("heading", { level: Infinity }, txt("d")), el("codeBlock", { language: ["js"] }, txt("e")), el("orderedList", { start: { toString: 1 } }, el("listItem", {}, p(txt("f")))),
+        el("taskList", {}, el("taskItem", { checked: { toString: null } }, p(txt("g")))), p(el("mention", { id: { toLowerCase: 1 } })),
+      ]),
+    "300 quotes around 900 KB": deep(300, 900_000),
+    "20,000 quotes": deep(20_000),
+  };
+  /** Every item still in the page, with its level; the document is level 1. */
+  function survey(doc: Y.Doc) {
+    const seen: { level: number; type: unknown }[] = [];
+    const next: [Y.XmlFragment, number][] = [[doc.getXmlFragment("default"), 1]];
+    for (let at = next.pop(); at; at = next.pop()) {
+      for (const kid of at[0].toArray() as unknown[]) {
+        seen.push({ level: at[1] + 1, type: kid });
+        if (kid instanceof Y.XmlElement) next.push([kid, at[1] + 1]);
+      }
+    }
+    return seen;
+  }
+  function server(build: Build) {
+    const from = new Y.Doc();
+    from.getXmlFragment("default").push([p(txt("awal"))]);
+    from.transact(() => build(from.getXmlFragment("default")));
+    return Y.encodeStateAsUpdate(from);
+  }
+
+  test.each(Object.entries(shapes))("%s: on load and live, the page opens, shows the rest and goes on", (_name, build) => {
+    for (const live of [false, true]) {
+      const doc = new Y.Doc();
+      const state = server(build);
+      if (!live) Y.applyUpdate(doc, state, "remote");
+      const { editor, host, provider } = mount(doc);
+      const sent: unknown[] = [];
+      doc.on("update", (_u: Uint8Array, origin: unknown) => void (origin !== provider && sent.push(origin)));
+      if (live) Y.applyUpdate(doc, state, provider);
+      expect(host.textContent).toContain("awal");
+      expectSafeDom(editor.view.dom);
+      for (const { level, type } of survey(doc)) {
+        expect(level).toBeLessThanOrEqual(MAX_PAGE_DEPTH);
+        expect(type instanceof Y.XmlElement || type instanceof Y.XmlText).toBe(true);
+      }
+      expect(sent).toEqual([]); // the repair is collab's: this client only looks away, it does not edit the page
+      // Not receive(): another Yjs document without this guard overflows on deleting so many levels.
+      const colleague = new Y.Doc();
+      Y.applyUpdate(colleague, state);
+      const known = Y.encodeStateVector(colleague);
+      colleague.getXmlFragment("default").push([p(txt("sesudah"))]);
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(colleague, known), provider);
+      expect(host.textContent).toContain("sesudah");
+      const before = doc.getXmlFragment("default").length;
+      editor.commands.insertContentAt(1, "L");
+      expect(host.textContent).toContain("Lawal");
+      expect(doc.getXmlFragment("default").length).toBe(before);
+    }
+  });
+
+  test("level 64 is the deepest, as in Go; what is there stays", () => {
+    // Document 1, quotes 2…62, paragraph 63, its text 64.
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, server(deep(61)), "remote");
+    expect(mount(doc).host.querySelectorAll("blockquote")).toHaveLength(61);
+    expect(Math.max(...survey(doc).map((s) => s.level))).toBe(64);
+    const over = new Y.Doc();
+    Y.applyUpdate(over, server(deep(62)), "remote");
+    mount(over);
+    expect(Math.max(...survey(over).map((s) => s.level))).toBeLessThanOrEqual(64);
+    expect(over.getXmlFragment("default").toString()).not.toContain("x");
+  });
+
+  test("a node made deep by several small updates is caught at the one that goes too far", () => {
+    const doc = new Y.Doc();
+    const { provider } = mount(doc);
+    const from = new Y.Doc();
+    let at: Y.XmlFragment = from.getXmlFragment("default");
+    for (let i = 0; i < 80; i++) {
+      const before = Y.encodeStateVector(from);
+      const q = el("blockquote", {}, p(txt(String(i))));
+      at.push([q]);
+      at = q;
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(from, before), provider);
+    }
+    expect(Math.max(...survey(doc).map((s) => s.level))).toBe(64);
+  });
+
+  test("an ordinary page and ordinary typing are left alone: not one deletion, and no transaction of its own", () => {
+    const doc = new Y.Doc();
+    const { provider } = mount(doc);
+    let transactions = 0;
+    doc.on("afterTransaction", () => void transactions++);
+    const from = new Y.Doc();
+    from.getXmlFragment("default").push([el("heading", { level: 2 }, txt("judul")), el("taskList", {}, el("taskItem", { checked: true }, p(txt("a", { bold: {} }))))]);
+    const state = Y.encodeStateAsUpdate(from);
+    Y.applyUpdate(doc, state, provider);
+    expect(transactions).toBe(1);
+    expect(Y.encodeStateAsUpdate(doc)).toEqual(state);
+  });
+});
+
+describe("content that does not fit the schema (an old tab during a deploy)", () => {
+  const table = () => el("table", {}, el("paragraph", {}, txt("sel")));
+
+  test("stays in the shared document; the editor is told, locks, and writes nothing", () => {
+    for (const live of [false, true]) {
+      const doc = new Y.Doc();
+      receive(doc, el("paragraph", {}, txt("awal")));
+      if (!live) receive(doc, table());
+      const { editor, onMisfit } = mount(doc);
+      if (live) receive(doc, table());
+      expect(onMisfit).toHaveBeenCalledTimes(1);
+      expect(onMisfit.mock.calls[0][0]).toBeInstanceOf(Error);
+      expect(editor.isEditable).toBe(false);
+      const before = doc.getXmlFragment("default").toString();
+      expect(before).toContain("<table><paragraph>sel</paragraph></table>");
+      editor.commands.insertContentAt(1, "x");
+      expect(doc.getXmlFragment("default").toString()).toBe(before);
+      expect(pageFits(doc)).toBe(false);
+    }
+  });
+
+  test("pageFits: true again once collab has repaired it, and only looks", () => {
+    const doc = new Y.Doc();
+    expect(pageFits(doc)).toBe(true); // a new page
+    receive(doc, el("paragraph", {}, txt("awal")), table());
+    const state = Y.encodeStateAsUpdate(doc);
+    expect(pageFits(doc)).toBe(false);
+    expect(Y.encodeStateAsUpdate(doc)).toEqual(state);
+    const f = doc.getXmlFragment("default");
+    doc.transact(() => {
+      f.delete(1, 1);
+      f.insert(1, [el("paragraph", {}, txt("sel"))]);
+    }, "remote");
+    expect(pageFits(doc)).toBe(true);
+    const { editor, host, onMisfit } = mount(doc);
+    expect(onMisfit).not.toHaveBeenCalled();
+    expect(editor.isEditable).toBe(true);
+    expect(host.textContent).toBe("awalsel");
+  });
+});
+
+test("indentation stops growing at the eighth level", () => {
+  // Without the limit 1.9 MB of text, 61 quotes deep, has no width left: one character per line, 10 s of layout
+  // (Chromium). jsdom has no layout; what can be checked here is that every indenting block is counted.
+  const doc = new Y.Doc();
+  const { host } = mount(doc);
+  receive(doc, el("blockquote", {}, el("bulletList", {}, el("listItem", {}, el("paragraph"), el("orderedList", {}, el("listItem", {}, el("paragraph"), el("taskList", {}, el("taskItem", {}, el("paragraph")))))))));
+  for (const b of host.querySelectorAll("blockquote, ul, ol")) expect(b.classList.contains("page-indent")).toBe(true);
+  const css = readFileSync(path.resolve(import.meta.dirname, "../../app/globals.css"), "utf8");
+  expect(css).toMatch(/(?:\.page-indent ){8}\{\s*margin-left: calc\(-1 \* var\(--page-indent\)\);/);
+});
+
 describe("carets", () => {
   const cursorIn = (doc: Y.Doc) => {
     const at = (i: number) => Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex((doc.getXmlFragment("default").get(0) as Y.XmlElement).get(0) as Y.XmlText, i));
@@ -254,18 +435,30 @@ describe("carets", () => {
     receiveAwareness(awareness, { user: { id: BUDI, name: "x", color: "#ff0000" }, cursor: cursorIn(doc) });
     await drawn();
     expect([...caret()].map((c) => c.textContent)).toContain("Budi Santoso");
+  });
 
-    // A well-formed position that points at a type no page has: no carets then, but the text goes on.
-    const map = new Y.Map();
-    const from = new Y.Doc();
-    Y.applyUpdate(from, Y.encodeStateAsUpdate(doc));
-    (from.getXmlFragment("default").get(0) as Y.XmlElement).insert(1, [map as unknown as Y.XmlText]);
-    Y.applyUpdate(doc, Y.encodeStateAsUpdate(from), "remote");
-    const at = { type: { client: map._item!.id.client, clock: map._item!.id.clock } };
-    receiveAwareness(awareness, { user: { id: BUDI, name: "x", color: "#ff0000" }, cursor: { anchor: at, head: at } });
+  test("a name or colour that is not text costs only that one caret", async () => {
+    const { doc, awareness, caret } = opened();
+    receiveAwareness(awareness, { user: { id: BUDI, name: "x", color: "#ff0000" }, cursor: cursorIn(doc) });
+    for (const user of [{ id: STRANGER, name: "x", color: { toString: 1 } }, { id: STRANGER, name: "x", color: { toString: null } }, { id: STRANGER, name: ["x"], color: "#ff0000" }, { id: STRANGER, name: { a: 1 }, color: 7 }]) {
+      receiveAwareness(awareness, { user, cursor: cursorIn(doc) });
+    }
     await drawn();
-    receive(doc, el("paragraph", {}, txt("baris tiga")));
-    expect(host.textContent).toContain("baris tiga");
+    expect([...caret()].map((c) => c.textContent)).toEqual(["Budi Santoso"]);
+  });
+
+  test("whatever else fails while drawing carets, the text goes on", async () => {
+    const doc = new Y.Doc();
+    const broken = new Map(members);
+    broken.get = () => {
+      throw new Error("x");
+    };
+    const { awareness, host } = mount(doc, broken);
+    receive(doc, el("paragraph", {}, txt("halo tim")));
+    receiveAwareness(awareness, { user: { id: BUDI, name: "x", color: "#ff0000" }, cursor: cursorIn(doc) });
+    await drawn();
+    receive(doc, el("paragraph", {}, txt("baris dua")));
+    expect(host.textContent).toContain("baris dua");
   });
 });
 

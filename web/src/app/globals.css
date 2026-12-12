@@ -66,3 +66,11 @@ body {
     color-mix(in srgb, var(--surface) 55%, transparent) 3px 5px
   );
 }
+
+/*
+ * Page text (components/pages/pageSchema.ts): from the eighth nested list or quote on, a block gives its own
+ * indentation back, so the text keeps a readable width on a phone.
+ */
+.page-indent .page-indent .page-indent .page-indent .page-indent .page-indent .page-indent .page-indent {
+  margin-left: calc(-1 * var(--page-indent));
+}

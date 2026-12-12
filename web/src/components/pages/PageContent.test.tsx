@@ -118,6 +118,17 @@ test("input that is no document renders its text, or nothing", () => {
   expect(box.textContent).toBe("atas");
 });
 
+test("the text of a misfit block is kept down to the deepest level Go stores, 64", () => {
+  // The document is level 1, the box level 2, so `boxes` boxes put the text at level boxes + 2.
+  const boxed = (boxes: number) => {
+    let inner: unknown = t(`level ${boxes + 2}`);
+    for (let i = 0; i < boxes; i++) inner = { type: "kotak", content: [inner] };
+    return inner;
+  };
+  show(doc(boxed(62), boxed(63)));
+  expect(texts("p")).toEqual(["level 64"]);
+});
+
 test("numbers and flags are the normaliser's: level 1–3, start 1–100000, checked only for true, plain language names", () => {
   const h = (level: unknown) => ({ type: "heading", attrs: { level }, content: [t("x")] });
   show(doc(h(1), h(2), h(3), h(7), h(0), h("2"), h(2.9), h(null), h(Number.NaN)));

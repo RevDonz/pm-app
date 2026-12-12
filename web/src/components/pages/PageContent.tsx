@@ -4,10 +4,7 @@ import { getSchema } from "@tiptap/core";
 import { DOMSerializer, type Node as PMNode, type Schema } from "@tiptap/pm/model";
 import { useLayoutEffect, useRef } from "react";
 import type { Json, Member } from "@/lib/types";
-import { pageExtensions } from "./pageSchema";
-
-/** The Go normaliser stores nothing deeper (MaxPageDocDepth). */
-const MAX_DEPTH = 64;
+import { MAX_PAGE_DEPTH, pageExtensions } from "./pageSchema";
 
 /**
  * Read-only page content: the same schema and markup as the editor, without an editor. Never put it (or this
@@ -60,7 +57,7 @@ function plainBlocks(part: unknown, schema: Schema): PMNode[] {
   };
   const walk = (v: unknown, depth: number) => {
     const n = asNode(v);
-    if (!n || depth > MAX_DEPTH) return;
+    if (!n || depth > MAX_PAGE_DEPTH) return;
     if (n.type === "text") {
       if (typeof n.text === "string" && n.text) line.push(schema.text(n.text));
     } else if (n.type === "hardBreak") {
