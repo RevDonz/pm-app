@@ -245,9 +245,12 @@ func inlinePrincipalArgs(src []byte, n int) bool {
 	return len(principalArgBuilders(src, n)) > 0
 }
 
-// principalArgBuilders names the functions of src whose body builds such a
-// []any{x.ID, …, access.TokenID(…) at $n} list: the only argument builders
-// allowed for the file's principal SQL.
+// principalArgBuilders names the functions declared in src whose body builds
+// a []any{p.ID, …, access.TokenID(p) at $n} list, with p one of the
+// function's own parameters (the same principal on both sides): the only
+// argument builders allowed for the file's principal SQL. A method is named
+// ".name", a plain function "name", so a call is matched to the kind of
+// declaration it can resolve to.
 func principalArgBuilders(src []byte, n int) []string {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "", src, 0)
@@ -257,14 +260,25 @@ func principalArgBuilders(src []byte, n int) []string {
 	var builders []string
 	for _, d := range f.Decls {
 		fd, ok := d.(*ast.FuncDecl)
-		if ok && fd.Body != nil && buildsPrincipalArgs(f, fd.Body, n) {
-			builders = append(builders, fd.Name.Name)
+		if !ok || fd.Body == nil || !buildsPrincipalArgs(f, fd, n) {
+			continue
 		}
+		name := fd.Name.Name
+		if fd.Recv != nil {
+			name = "." + name
+		}
+		builders = append(builders, name)
 	}
 	return builders
 }
 
-func buildsPrincipalArgs(f *ast.File, body ast.Node, n int) bool {
+func buildsPrincipalArgs(f *ast.File, fd *ast.FuncDecl, n int) bool {
+	params := map[string]bool{}
+	for _, fl := range fd.Type.Params.List {
+		for _, id := range fl.Names {
+			params[id.Name] = true
+		}
+	}
 	accessName := ""
 	for _, imp := range f.Imports {
 		if path, _ := strconv.Unquote(imp.Path.Value); path == "pmapp/internal/access" {
@@ -275,7 +289,7 @@ func buildsPrincipalArgs(f *ast.File, body ast.Node, n int) bool {
 		}
 	}
 	found := false
-	ast.Inspect(body, func(node ast.Node) bool {
+	ast.Inspect(fd.Body, func(node ast.Node) bool {
 		lit, ok := node.(*ast.CompositeLit)
 		if !ok || found || len(lit.Elts) < n {
 			return !found
@@ -293,15 +307,21 @@ func buildsPrincipalArgs(f *ast.File, body ast.Node, n int) bool {
 		if !ok || first.Sel.Name != "ID" {
 			return true
 		}
+		principal, ok := first.X.(*ast.Ident)
+		if !ok || !params[principal.Name] {
+			return true
+		}
 		call, ok := lit.Elts[n-1].(*ast.CallExpr)
-		if !ok {
+		if !ok || len(call.Args) != 1 {
 			return true
 		}
 		sel, ok := call.Fun.(*ast.SelectorExpr)
 		if !ok {
 			return true
 		}
-		if id, ok := sel.X.(*ast.Ident); ok && accessName != "" && id.Name == accessName && sel.Sel.Name == "TokenID" {
+		arg, ok := call.Args[0].(*ast.Ident)
+		if id, ok2 := sel.X.(*ast.Ident); ok && ok2 && accessName != "" && id.Name == accessName && sel.Sel.Name == "TokenID" &&
+			arg.Name == principal.Name {
 			found = true
 		}
 		return !found
@@ -486,8 +506,12 @@ func principalSQLConsts(files []*ast.File) map[string]bool {
 	return out
 }
 
-// isBuilderCall reports whether e is builder(…) or x.builder(…) for one of builders.
-func isBuilderCall(e ast.Expr, builders map[string]bool) bool {
+// isBuilderCall reports whether e calls one of the package's own builders:
+// name(…) for a package-level function, or v.name(…) for a method, where v
+// is not an imported package (pkg.name(…) would be another package's code).
+// Without go/types this resolves by declaration kind and scope, not by
+// object; the builders are the package's own declarations.
+func isBuilderCall(e ast.Expr, builders map[string]bool, imports map[string]bool) bool {
 	call, ok := e.(*ast.CallExpr)
 	if !ok {
 		return false
@@ -496,7 +520,8 @@ func isBuilderCall(e ast.Expr, builders map[string]bool) bool {
 	case *ast.Ident:
 		return builders[fn.Name]
 	case *ast.SelectorExpr:
-		return builders[fn.Sel.Name]
+		x, ok := fn.X.(*ast.Ident)
+		return builders["."+fn.Sel.Name] && (!ok || !imports[x.Name])
 	}
 	return false
 }
@@ -521,6 +546,15 @@ func inlineCallSiteViolations(dir string, srcs map[string][]byte, builders map[s
 	consts := principalSQLConsts(files)
 	var out []string
 	for _, f := range files {
+		imports := map[string]bool{}
+		for _, imp := range f.Imports {
+			path, _ := strconv.Unquote(imp.Path.Value)
+			local := filepath.Base(path)
+			if imp.Name != nil {
+				local = imp.Name.Name
+			}
+			imports[local] = true
+		}
 		ast.Inspect(f, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
@@ -533,10 +567,10 @@ func inlineCallSiteViolations(dir string, srcs map[string][]byte, builders map[s
 				}
 				rest := call.Args[i+1:]
 				okArgs := len(rest) == 1 && call.Ellipsis.IsValid()
-				if okArgs && !isBuilderCall(rest[0], builders) {
+				if okArgs && !isBuilderCall(rest[0], builders, imports) {
 					okArgs = false
 					if app, ok := rest[0].(*ast.CallExpr); ok && app.Ellipsis.IsValid() && len(app.Args) == 2 {
-						if fn, ok := app.Fun.(*ast.Ident); ok && fn.Name == "append" && isBuilderCall(app.Args[1], builders) {
+						if fn, ok := app.Fun.(*ast.Ident); ok && fn.Name == "append" && isBuilderCall(app.Args[1], builders, imports) {
 							okArgs = true
 						}
 					}
@@ -679,11 +713,20 @@ func TestPrincipalScannerBites(t *testing.T) {
 			builders[b] = true
 		}
 	}
-	assert.Equal(t, map[string]bool{"lookupArgs": true, "args": true}, builders)
+	assert.Equal(t, map[string]bool{"lookupArgs": true, ".args": true}, builders)
+	// The ID and the token id must come from the same parameter.
+	for _, bad := range []string{
+		"func lookupArgs(u, v U) []any { return []any{v.ID, access.TokenID(u)} }\n",
+		"func lookupArgs(u U) []any { return []any{other.ID, access.TokenID(u)} }\n",
+		"func lookupArgs(u U) []any { return []any{u.ID, access.TokenID(other)} }\n",
+	} {
+		src := "package search\nimport \"pmapp/internal/access\"\n" + bad
+		assert.Empty(t, principalArgBuilders([]byte(src), 2), bad)
+	}
 	check := func(body string) []string {
 		return inlineCallSiteViolations("search", map[string][]byte{
 			"q.go": []byte(pkgSrc),
-			"h.go": []byte("package search\nfunc h() {\n" + body + "\n}\n"),
+			"h.go": []byte("package search\nimport \"example.com/fake\"\nvar _ = fake.X\nfunc h() {\n" + body + "\n}\n"),
 		}, builders)
 	}
 	for _, good := range []string{
@@ -699,6 +742,9 @@ func TestPrincipalScannerBites(t *testing.T) {
 		"tx.Query(ctx, searchSQL, append([]any{mode}, other(u)...)...)",
 		"tx.Query(ctx, searchSQL, append(p.args(u), nil)...)",
 		"tx.Query(ctx, from, u.ID, 1, nil)",
+		"tx.QueryRow(ctx, lookupSQL, other.lookupArgs(u)...)", // a method call cannot reach the plain function
+		"tx.QueryRow(ctx, lookupSQL, fake.args(u)...)",        // fake is an imported package
+		"tx.Query(ctx, searchSQL, args(u)...)",                // args is a method, not a package function
 	} {
 		assert.NotEmpty(t, check(bad), bad)
 	}

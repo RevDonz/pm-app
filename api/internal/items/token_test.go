@@ -105,3 +105,40 @@ func TestTokenActivityLabelSaysAPI(t *testing.T) {
 	}
 	assert.GreaterOrEqual(t, budiEvents, 3, "PATCH, comment and create are the owner's events")
 }
+
+// encoding/json matches field names case-insensitively, with Unicode
+// folding (ſ U+017F folds to s, K U+212A to k): every spelling the decoder
+// maps onto requester_name/requester_email is refused for a token, and served
+// for a session exactly as before.
+func TestTokenRequesterFieldCaseVariantsForbidden(t *testing.T) {
+	e, _, tok := tokenSetup(t)
+	it := e.Create("Sudah ada")
+	createPath := "/api/projects/" + e.P.ID.String() + "/items"
+	patchPath := "/api/items/" + it.ID.String()
+	variants := []string{
+		`"Requester_Email":"a@b.co"`, `"REQUESTER_NAME":"X"`, "\"requeſter_email\":\"a@b.co\"",
+		`"Requester_Email":null`, "\"REQUEſTER_NAME\":\"\"",
+	}
+	items0 := e.Count(`SELECT count(*) FROM work_items`)
+	version0 := e.Load(it.ID).Version
+	for _, v := range variants {
+		for _, c := range []struct{ method, path, body string }{
+			{"POST", createPath, `{"title":"Baru",` + v + `}`},
+			{"PATCH", patchPath, `{"title":"Ubah",` + v + `}`},
+			{"PATCH", patchPath, `{` + v + `}`},
+		} {
+			rec := e.DoToken(c.method, c.path, c.body, tok)
+			require.Equal(t, http.StatusForbidden, rec.Code, "%s %s: %s", c.method, c.body, rec.Body.String())
+			assert.Equal(t, apienv.APIErr{Code: "token_not_allowed", Message: msgRequesterData}, apienv.ErrOf(t, rec), c.body)
+		}
+	}
+	assert.Equal(t, items0, e.Count(`SELECT count(*) FROM work_items`))
+	assert.Equal(t, version0, e.Load(it.ID).Version)
+
+	// Sessions: the same spellings keep working as in Fase 2.
+	rec := e.Do("POST", createPath, `{"title":"Sesi","Requester_Email":"sari@kantor.id","REQUESTER_NAME":"Sari"}`, e.C)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	rec = e.Do("PATCH", patchPath, "{\"requeſter_name\":\"Sari\",\"requester_email\":\"sari@kantor.id\"}", e.C)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, 2, e.Count(`SELECT count(*) FROM work_items WHERE requester_email = 'sari@kantor.id'`))
+}

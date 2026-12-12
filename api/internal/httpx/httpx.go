@@ -32,22 +32,19 @@ func WriteError(w http.ResponseWriter, e *Error) {
 	})
 }
 
-// DecodeJSON reads a single JSON value (max 1 MiB, unknown fields rejected) into dst.
+// DecodeJSON reads a single JSON value (max 1 MiB, unknown fields rejected)
+// into dst: ReadBody, then DecodeJSONBytes, so every handler has one
+// semantics for 413 payload_too_large and 400 invalid_json.
 func DecodeJSON(r *http.Request, dst any) *Error {
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBodyBytes))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		var tooBig *http.MaxBytesError
-		if errors.As(err, &tooBig) {
-			return ErrPayloadTooLarge()
-		}
-		return ErrInvalidJSON()
+	b, e := ReadBody(r)
+	if e != nil {
+		return e
 	}
-	return nil
+	return DecodeJSONBytes(b, dst)
 }
 
-// ReadBody reads the request body (max 1 MiB, as DecodeJSON), so a handler
-// can both decode it (DecodeJSONBytes) and inspect its keys (TopLevelKeys).
+// ReadBody reads the request body (max 1 MiB): 413 payload_too_large beyond
+// it, 400 invalid_json when it cannot be read.
 func ReadBody(r *http.Request) ([]byte, *Error) {
 	b, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, maxBodyBytes))
 	if err != nil {
@@ -60,8 +57,9 @@ func ReadBody(r *http.Request) ([]byte, *Error) {
 	return b, nil
 }
 
-// DecodeJSONBytes is DecodeJSON on a body already read by ReadBody: a single
-// JSON value, unknown fields rejected.
+// DecodeJSONBytes decodes a body read by ReadBody: a single JSON value,
+// unknown fields rejected. Field names match case-insensitively (encoding/json),
+// so a rule about a field must look at what was decoded, never at raw keys.
 func DecodeJSONBytes(b []byte, dst any) *Error {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
@@ -69,21 +67,6 @@ func DecodeJSONBytes(b []byte, dst any) *Error {
 		return ErrInvalidJSON()
 	}
 	return nil
-}
-
-// TopLevelKeys returns the keys of the JSON object body, whatever their
-// values (null and "" included), so a rule can refuse a field's mere
-// presence. A body that is not a JSON object is 400 invalid_json.
-func TopLevelKeys(body []byte) (map[string]bool, *Error) {
-	var obj map[string]json.RawMessage
-	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&obj); err != nil || obj == nil {
-		return nil, ErrInvalidJSON()
-	}
-	keys := make(map[string]bool, len(obj))
-	for k := range obj {
-		keys[k] = true
-	}
-	return keys, nil
 }
 
 // ErrPayloadTooLarge is 413 payload_too_large: a body over the endpoint's

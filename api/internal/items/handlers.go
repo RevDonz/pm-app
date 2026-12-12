@@ -2,6 +2,7 @@ package items
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -214,20 +215,34 @@ func (h *Handlers) prepareCreate(raw []byte, user auth.User, pid uuid.UUID, cmid
 // msgTokenRequesterData is the G61 refusal of requester fields by token.
 const msgTokenRequesterData = "Data pemohon hanya bisa diubah lewat aplikasi."
 
-// tokenRequesterFields refuses (G61) a token request whose body has the key
-// requester_name or requester_email, whatever its value (null and "" too):
-// requester data, and the emails it leads to, change only through the app.
+// errTokenRequesterData is the G61 refusal: requester data, and the emails
+// it leads to, change only through the app.
+func errTokenRequesterData() *httpx.Error { return auth.TokenNotAllowed(msgTokenRequesterData) }
+
+// createRequesterFields is decoded from a create body with the same tags as
+// createReq, so encoding/json matches exactly the keys it would map onto
+// RequesterName/RequesterEmail: case-insensitively, with Unicode folding
+// ("Requester_Email", "REQUESTER_NAME", "requeſter_email"). A field is
+// non-nil whenever such a key is present, null included.
+type createRequesterFields struct {
+	RequesterName  json.RawMessage `json:"requester_name"`
+	RequesterEmail json.RawMessage `json:"requester_email"`
+}
+
+// tokenRequesterFieldsOnCreate refuses (G61) a token create whose body has
+// any key the decoder maps to a requester field, whatever its value. The
+// decision follows what the decoder populates, never an exact key match.
 // Called after the visibility checks, so the refusal is no existence oracle.
-func tokenRequesterFields(user auth.User, raw []byte) *httpx.Error {
+func tokenRequesterFieldsOnCreate(user auth.User, raw []byte) *httpx.Error {
 	if user.Token == nil {
 		return nil
 	}
-	keys, e := httpx.TopLevelKeys(raw)
-	if e != nil {
-		return e
+	var f createRequesterFields
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return httpx.ErrInvalidJSON()
 	}
-	if keys["requester_name"] || keys["requester_email"] {
-		return auth.TokenNotAllowed(msgTokenRequesterData)
+	if f.RequesterName != nil || f.RequesterEmail != nil {
+		return errTokenRequesterData()
 	}
 	return nil
 }
@@ -263,7 +278,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		if readErr != nil {
 			return readErr
 		}
-		if e := tokenRequesterFields(user, raw); e != nil {
+		if e := tokenRequesterFieldsOnCreate(user, raw); e != nil {
 			return e
 		}
 		if prepErr != nil {
@@ -464,10 +479,7 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 	// principal: a hidden item answers exactly like a missing one, whatever
 	// the body (no existence oracle; spec §5.8.4 check order).
 	var req patchReq
-	raw, bodyErr := httpx.ReadBody(r)
-	if bodyErr == nil {
-		bodyErr = httpx.DecodeJSONBytes(raw, &req)
-	}
+	bodyErr := httpx.DecodeJSON(r, &req)
 	// A PATCH that carried description answers with the full DTO (the
 	// client's editor needs the stored doc and its new rev); any other PATCH
 	// answers lean.
@@ -487,8 +499,10 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 		if bodyErr != nil {
 			return bodyErr
 		}
-		if e := tokenRequesterFields(user, raw); e != nil {
-			return e
+		// G61, from what the decoder populated (Opt.Set is true for any key
+		// it mapped onto the field, null included, whatever its spelling).
+		if user.Token != nil && (req.RequesterName.Set || req.RequesterEmail.Set) {
+			return errTokenRequesterData()
 		}
 		if req.StatusID != nil {
 			return unprocessable("use_move", "Ubah status lewat pemindahan kartu (move)")

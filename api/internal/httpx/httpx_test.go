@@ -46,12 +46,29 @@ func TestDecodeJSON(t *testing.T) {
 	assert.Equal(t, "payload_too_large", e.Code)
 }
 
-func TestTopLevelKeys(t *testing.T) {
-	keys, e := httpx.TopLevelKeys([]byte(`{"title":"x","requester_email":null,"nested":{"requester_name":"y"},"requester_name":""}`))
-	assert.Nil(t, e)
-	assert.Equal(t, map[string]bool{"title": true, "requester_email": true, "nested": true, "requester_name": true}, keys)
-	for _, bad := range []string{``, `[]`, `"x"`, `null`, `{`, `1`} {
-		_, e := httpx.TopLevelKeys([]byte(bad))
-		assert.NotNil(t, e, bad)
+// One semantics: DecodeJSON is ReadBody + DecodeJSONBytes, so 413 and 400
+// are decided the same way wherever a handler reads its body.
+func TestDecodeJSONIsReadBodyThenDecode(t *testing.T) {
+	type v struct {
+		A int `json:"a"`
 	}
+	req := func(body string) *http.Request {
+		return httptest.NewRequest("POST", "/", strings.NewReader(body))
+	}
+	for _, body := range []string{
+		`{"a":1}`, `{"a":1} trailing`, `{`, `{"b":1}`, `[]`, ``,
+		`{"a":1}` + strings.Repeat(" ", 1<<20), // a valid value inside an oversized body
+		strings.Repeat("x", 1<<20+1),
+	} {
+		var x, y v
+		e1 := httpx.DecodeJSON(req(body), &x)
+		raw, e2 := httpx.ReadBody(req(body))
+		if e2 == nil {
+			e2 = httpx.DecodeJSONBytes(raw, &y)
+		}
+		assert.Equal(t, e2, e1, "%.20q", body)
+		assert.Equal(t, y, x, "%.20q", body)
+	}
+	assert.Equal(t, "payload_too_large", httpx.DecodeJSON(req(`{"a":1}`+strings.Repeat(" ", 1<<20)), &struct{ A int }{}).Code,
+		"the whole body is bounded, not just the first value")
 }

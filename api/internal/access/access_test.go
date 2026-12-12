@@ -342,6 +342,34 @@ func TestHiddenItemWritesAnswerLikeMissingWhateverTheBody(t *testing.T) {
 		assert.Equal(t, m, h, "%s %s: bad mutation id", rt.method, rt.suffix)
 	}
 
+	// Bodies over the 1 MiB limit (413 when the item is writable) answer
+	// like any other body: a hidden item is a missing one.
+	big := `{"title":"` + strings.Repeat("a", 1<<20+16) + `"}`
+	for _, rt := range routes {
+		for name, tok := range map[string]string{"session": "", "token": raw} {
+			h := send(rt.method, "/api/items/"+hidden.ID.String()+rt.suffix, big, tok)
+			m := send(rt.method, "/api/items/"+missing+rt.suffix, big, tok)
+			assert.Equal(t, http.StatusNotFound, h.Status, "%s %s %s: big body", name, rt.method, rt.suffix)
+			assert.Equal(t, m, h, "%s %s %s: big body", name, rt.method, rt.suffix)
+		}
+	}
+
+	// Create in a project: a hidden project answers like a missing one,
+	// whatever the body (invalid, a validation error, oversized, requester
+	// fields through a token).
+	missingProject := uuid.Must(uuid.NewV7()).String()
+	for _, body := range append(bodies, big, `{"title":"x","requester_email":"a@b.co"}`, `{"title":"x","type":"nope"}`) {
+		for name, tok := range map[string]string{"session": "", "token": raw} {
+			h := send("POST", "/api/projects/"+f.Priv.ID.String()+"/items", body, tok)
+			m := send("POST", "/api/projects/"+missingProject+"/items", body, tok)
+			assert.Equal(t, http.StatusNotFound, h.Status, "%s create body %.40s: %s", name, body, h.Body)
+			assert.Equal(t, m, h, "%s create body %.40s", name, body)
+		}
+	}
+	// The writable project still gets the precise answer.
+	assert.Equal(t, http.StatusRequestEntityTooLarge, send("POST", "/api/projects/"+f.P.ID.String()+"/items", big, "").Status)
+	assert.Equal(t, http.StatusBadRequest, send("POST", "/api/projects/"+f.P.ID.String()+"/items", `{`, "").Status)
+
 	// A token limited to A gets 403 on B's item, whatever the body.
 	itemB := f.CreateIn(f.B, `{"title":"Di B"}`)
 	_, tokA := f.principal(f.UID, testutil.TokenOpts{ProjectIDs: []uuid.UUID{f.P.ID}})
