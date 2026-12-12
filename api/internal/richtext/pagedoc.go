@@ -7,13 +7,16 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/netip"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"golang.org/x/net/idna"
 )
 
 // Limits of a page document (spec §5.6.8, G22, G70).
@@ -407,20 +410,23 @@ func normalizeMarks(v any) []any {
 }
 
 // SafePageHref reports whether href may stay a link in a page document:
-// http or https with a host name, or mailto with an address; at most 2,048
-// characters; no whitespace, C0/C1 control characters, DEL or backslash
-// anywhere (browsers strip some of them inside a scheme, "java\tscript:")
-// and none of " ' < > ` (not valid unescaped in a URI, RFC 3986, and the
-// usual attribute breakers); the scheme compared case-insensitively.
-// Everything else (javascript:, data:, vbscript:, relative and
-// protocol-relative URLs, entity-encoded schemes) is unsafe.
+// http or https with a host name and nothing before it (see safeAuthority),
+// or mailto with an address; at most 2,048 characters; no whitespace, line
+// separators, C0/C1 control characters, DEL or backslash anywhere (browsers
+// strip some of them inside a scheme, "java\tscript:") and none of " ' < > `
+// (not valid unescaped in a URI, RFC 3986, and the usual attribute breakers);
+// the scheme compared case-insensitively. Everything else (javascript:,
+// data:, vbscript:, relative and protocol-relative URLs, entity-encoded
+// schemes) is unsafe. It refuses whatever the web's isAllowedPageHref refuses
+// (web/src/components/pages/pageSchema.ts), so a stored link is one that the
+// web shows.
 func SafePageHref(href string) bool {
 	if href == "" || !utf8.ValidString(href) || utf8.RuneCountInString(href) > maxLinkHref {
 		return false
 	}
 	for _, c := range href {
 		switch {
-		case c <= 0x20, c == 0x7f, c >= 0x80 && c <= 0x9f:
+		case c <= 0x20, c == 0x7f, c >= 0x80 && c <= 0x9f, c == 0x2028, c == 0x2029:
 			return false
 		case c == '\\', c == '"', c == '\'', c == '<', c == '>', c == '`':
 			return false
@@ -432,11 +438,89 @@ func SafePageHref(href string) bool {
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "http", "https":
-		return u.Hostname() != ""
+		return safeAuthority(href, u)
 	case "mailto":
 		return u.Opaque != ""
 	}
 	return false
+}
+
+// hostNames maps and checks a host name as browsers do (UTS 46,
+// non-transitional, without the DNS rules on hyphens and lengths).
+var hostNames = idna.New(idna.MapForLookup(), idna.Transitional(false), idna.BidiRule(), idna.CheckJoiners(true),
+	idna.StrictDomainName(false), idna.CheckHyphens(false), idna.VerifyDNSLength(false))
+
+// safeAuthority reports whether the authority of u (parsed from href) is a
+// host that a browser opens, with or without a port. User info is refused:
+// https://bank.co.id@evil.example goes to evil.example. So are escapes in the
+// host, a port over 65535, a number that is not a whole IPv4 address
+// (https://2130706433 is 127.0.0.1), and names longer than DNS allows, whose
+// encoding would take quadratic time.
+func safeAuthority(href string, u *url.URL) bool {
+	_, authority, ok := strings.Cut(href, "://")
+	if !ok {
+		return false
+	}
+	if i := strings.IndexAny(authority, "/?#"); i >= 0 {
+		authority = authority[:i]
+	}
+	if strings.ContainsAny(authority, "@%") {
+		return false
+	}
+	if p := u.Port(); p != "" {
+		if _, err := strconv.ParseUint(p, 10, 16); err != nil {
+			return false
+		}
+	}
+	if strings.HasPrefix(authority, "[") {
+		a, err := netip.ParseAddr(u.Hostname())
+		return err == nil && a.Is6()
+	}
+	if utf8.RuneCountInString(u.Hostname()) > 253 {
+		return false
+	}
+	// An "xn--" label must be ASCII and encode a name beyond ASCII: idna would
+	// silently decode "xn--bank-" to "bank", browsers refuse it.
+	beyondASCII := func(s string) bool { return strings.ContainsFunc(s, func(r rune) bool { return r > unicode.MaxASCII }) }
+	for label := range strings.SplitSeq(strings.ToLower(u.Hostname()), ".") {
+		if utf8.RuneCountInString(label) > 63 {
+			return false
+		}
+		if strings.Contains(label, "xn--") {
+			name, err := hostNames.ToUnicode(label)
+			if err != nil || beyondASCII(label) || !beyondASCII(name) {
+				return false
+			}
+		}
+	}
+	host, err := hostNames.ToASCII(u.Hostname())
+	if err != nil || len(host) > 254 { // 253 and the final dot
+		return false
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if len(label) > 63 {
+			return false
+		}
+	}
+	// Once more: the rules on writing direction then see the mapped letters.
+	if again, err := hostNames.ToASCII(host); err != nil || again != host {
+		return false
+	}
+	for _, c := range []byte(host) {
+		if !('a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '-' || c == '.' || c == '_') {
+			return false
+		}
+	}
+	host = strings.TrimSuffix(host, ".")
+	last := host[strings.LastIndexByte(host, '.')+1:]
+	if last == "" {
+		return false
+	}
+	if strings.Trim(last, "0123456789") == "" || strings.HasPrefix(last, "0x") && strings.Trim(last[2:], "0123456789abcdef") == "" {
+		a, err := netip.ParseAddr(host)
+		return err == nil && a.Is4()
+	}
+	return true
 }
 
 // TruncateUTF8 returns the longest prefix of s of at most maxBytes bytes that

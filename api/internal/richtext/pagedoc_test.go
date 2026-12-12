@@ -404,6 +404,35 @@ func TestPageDocTooLarge(t *testing.T) {
 	assert.NotErrorIs(t, err, richtext.ErrPageDocTooLarge)
 }
 
+// The authority of a link, and everything the web's isAllowedPageHref
+// refuses (its own table in pageSchema.test.tsx holds the same cases).
+func TestSafePageHrefAuthority(t *testing.T) {
+	for _, href := range []string{
+		"https://contoh.co.id/@budi", "https://contoh.co.id/a?b=c@d", "https://contoh.co.id?x=a@b", "https://contoh.co.id/#a@b", "mailto:a@b.c?subject=Halo%20tim",
+		"http://localhost:8780/p/HAL", "https://[::1]:8080/x", "http://172.30.81.2:8790", "https://contoh.co.id.", "https://contoh.co.id:/x",
+		"https://bücher.example/ß", "https://日本.example", "https://xn--bcher-kva.example", "https://sub_domain.contoh.co.id", "https://a--b.example",
+		"https://1a.example", "https://a.b?x=%zz", "https://a.b/%C3%A9#bagian-2", "https://a.b:65535", "https://3com.example",
+	} {
+		assert.True(t, richtext.SafePageHref(href), "%q", href)
+	}
+	for _, href := range []string{
+		// Not the place it looks like.
+		"https://bank.co.id@evil.example", "https://bank.co.id@evil.example/login", "https://bank.co.id:443@evil.example", "https://u@a.b/", "http://u:p@a.b",
+		"HTTPS://BANK.CO.ID@evil.example", "https://@a.b", "https://@", "https://a@b@c.d", "https://bank.co.id%40evil.example", "https://bank.co.id%2F@evil.example",
+		// What url.Parse refuses and browsers repair, and the other way round.
+		"https://a.b/%zz", "https://a.b/#%g1", "https://%41.b/", "https://%C3%A9.b", "https://a.b:8x/", "https://[::1", "mailto:/a@b.c", "mailto:?subject=x", "mailto:#x",
+		"https://a.b/#x\u2028y", "https://a.b/\u2029", "https:/a.b", "https://?x", "https://#x", "https://a{b}.c", "https://a|b.c", "https://a^b.c", "https://a.b:65536", "https://a.b:99999/",
+		// Numbers that are another address than they look like, or none.
+		"http://2130706433", "http://0x7f000001", "http://0x7f.1", "http://127.1", "http://0177.0.0.1", "http://1.2.3.256", "http://1.2.3.4.5", "http://a.b.999",
+		"http://[1.2.3.4]", "http://[::1%25eth0]/", "http://[g::1]",
+		// Names that are none.
+		"https://" + strings.Repeat("a", 64) + ".id", "https://" + strings.Repeat("a.", 127) + "id",
+		"https://xn--/", "https://xn--a", "https://xn--xn--", "https://xn--..x", "https://xn--bank-", "https://xn--\u0627-", "https://a\u2135b.co", "https://\u00ad/", "https://a\uFF0Fb.c", "https://a\uFF20b.c", "https://.", "https://a\u200db.c",
+	} {
+		assert.False(t, richtext.SafePageHref(href), "%q", href)
+	}
+}
+
 // A fixed table for the href rule, independent of the fuzz oracle.
 func TestSafePageHref(t *testing.T) {
 	for href, want := range map[string]bool{
@@ -487,7 +516,7 @@ func safeHref(h string) bool {
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "http", "https":
-		return u.Hostname() != ""
+		return u.Hostname() != "" && u.User == nil
 	case "mailto":
 		return u.Opaque != ""
 	}
