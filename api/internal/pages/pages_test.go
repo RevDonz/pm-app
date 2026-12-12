@@ -510,3 +510,68 @@ func TestPageListHiddenProject(t *testing.T) {
 		assert.Equal(t, "project_not_found", errOf(t, rec).Code)
 	}
 }
+
+func TestPageTitleDropsFormatAndSeparators(t *testing.T) {
+	e := newEnv(t)
+	// U+2028/U+2029 become spaces; bidi and other format characters (Cf) are
+	// dropped, except the zero-width joiner that emoji sequences need.
+	p := e.create(j(map[string]string{"title": "a\u2028b\u2029c \u202Eevil\u202C \u2066x\u2069 \uFEFFd\u00AD"}))
+	assert.Equal(t, "a b c evil x d", p.Title)
+	family := "👩\u200D👩\u200D👧"
+	assert.Equal(t, family, e.create(j(map[string]string{"title": family})).Title)
+	assert.Equal(t, "", e.create(j(map[string]string{"title": "\u200B\u202E"})).Title)
+}
+
+func TestPatchDeletedPageInArchivedProject(t *testing.T) {
+	e := newEnv(t)
+	p := e.create(`{"title":"Dihapus"}`)
+	e.exec(`UPDATE pages SET deleted_at = now() WHERE id = $1`, p.ID)
+	e.exec(`UPDATE projects SET archived_at = now() WHERE id = $1`, e.pid)
+	for _, rec := range []*httptest.ResponseRecorder{e.do("GET", "/api/pages/"+p.ID.String(), "", e.c), e.patch(p.ID, `{"title":"x"}`)} {
+		require.Equal(t, 404, rec.Code, rec.Body.String())
+		assert.JSONEq(t, `{"error":{"code":"page_not_found","message":"Halaman tidak ditemukan."}}`, rec.Body.String())
+	}
+}
+
+func TestRepeatedPositionPatchIsNoop(t *testing.T) {
+	e := newEnv(t)
+	a, b, c := e.create(`{"title":"A"}`), e.create(`{"title":"B"}`), e.create(`{"title":"C"}`)
+	// before_id only, same parent: the first PATCH moves c before a, the
+	// repeat changes nothing.
+	before := `{"before_id":"` + a.ID.String() + `"}`
+	require.Equal(t, 200, e.patch(c.ID, before).Code)
+	moved := e.get(c.ID)
+	assert.Less(t, moved.SortKey, a.SortKey)
+	n := len(e.pageEvents())
+	rec := e.patch(c.ID, before)
+	require.Equal(t, 200, rec.Code)
+	assert.Equal(t, moved.SortKey, e.get(c.ID).SortKey)
+	assert.Equal(t, moved.Version, e.get(c.ID).Version)
+	assert.Equal(t, n, len(e.pageEvents()))
+
+	// Both anchors with another sibling between them: b already lies
+	// between c and the last page, so re-sending them is a no-op.
+	d := e.create(`{"title":"D"}`)
+	both := `{"after_id":"` + c.ID.String() + `","before_id":"` + d.ID.String() + `"}`
+	cur := e.get(b.ID)
+	rec = e.patch(b.ID, both)
+	require.Equal(t, 200, rec.Code)
+	assert.Equal(t, cur.SortKey, e.get(b.ID).SortKey)
+	assert.Equal(t, cur.Version, e.get(b.ID).Version)
+	assert.Equal(t, n+1, len(e.pageEvents()), "only d's page.created")
+}
+
+func TestParentChangeAppendsAfterLastChild(t *testing.T) {
+	e := newEnv(t)
+	parent := e.create(`{"title":"Induk"}`)
+	c1 := e.create(`{"parent_id":"` + parent.ID.String() + `"}`)
+	c2 := e.create(`{"parent_id":"` + parent.ID.String() + `"}`)
+	p := e.create(`{"title":"Pindah"}`)
+	rec := e.patch(p.ID, `{"parent_id":"`+parent.ID.String()+`"}`)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	moved := e.get(p.ID)
+	require.NotNil(t, moved.ParentID)
+	assert.Equal(t, parent.ID, *moved.ParentID)
+	assert.Less(t, c1.SortKey, c2.SortKey)
+	assert.Less(t, c2.SortKey, moved.SortKey, "after the new parent's last child")
+}

@@ -24,8 +24,8 @@ import (
 //
 // self is the page being moved (nil on create): it is never its own
 // neighbour, and when it already sits under parentID inside the requested
-// bounds its current key is kept, so re-sending the same position changes
-// nothing. Anything else is 422 invalid_position. The caller holds the
+// bounds (for both anchors: anywhere between them) its current key is kept,
+// so re-sending the same position changes nothing. Anything else is 422 invalid_position. The caller holds the
 // project lock, so the siblings cannot move meanwhile.
 func resolvePosition(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, parentID, afterID, beforeID, self *uuid.UUID) (string, error) {
 	except := uuid.Nil
@@ -62,14 +62,6 @@ func resolvePosition(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, p
 		if lo >= hi {
 			return "", errInvalidPosition()
 		}
-		next, err := noRow(q.NextSiblingSortKey(ctx, dbq.NextSiblingSortKeyParams{
-			ProjectID: projectID, ParentID: parentID, ExceptID: except, AfterKey: lo}))
-		if err != nil {
-			return "", err
-		}
-		if next != "" && next < hi {
-			hi = next
-		}
 	case afterID != nil:
 		if lo, err = sibling(*afterID); err != nil {
 			return "", err
@@ -92,6 +84,7 @@ func resolvePosition(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, p
 			return "", err
 		}
 	}
+	// Already inside the requested bounds under this parent: keep the key.
 	if self != nil {
 		cur, err := noRow(q.GetSiblingSortKey(ctx, dbq.GetSiblingSortKeyParams{ID: *self, ProjectID: projectID, ParentID: parentID}))
 		if err != nil {
@@ -99,6 +92,18 @@ func resolvePosition(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, p
 		}
 		if cur != "" && cur > lo && (hi == "" || cur < hi) {
 			return cur, nil
+		}
+	}
+	// Both anchors with siblings between them: go right after after_id, so
+	// the new key never equals a sibling's.
+	if afterID != nil && beforeID != nil {
+		next, err := noRow(q.NextSiblingSortKey(ctx, dbq.NextSiblingSortKeyParams{
+			ProjectID: projectID, ParentID: parentID, ExceptID: except, AfterKey: lo}))
+		if err != nil {
+			return "", err
+		}
+		if next != "" && next < hi {
+			hi = next
 		}
 	}
 	key, err := rank.Between(lo, hi)

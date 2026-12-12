@@ -132,6 +132,11 @@ func notFoundErr() *httpx.Error {
 	return &httpx.Error{Status: http.StatusNotFound, Code: "project_not_found", Message: "Proyek tidak ditemukan"}
 }
 
+// ErrProjectNotFound is 404 project_not_found, byte-identical to what
+// RequireWrite answers for a missing or hidden project, for handlers that
+// refuse before the transaction (an unparsable project id).
+func ErrProjectNotFound() *httpx.Error { return notFoundErr() }
+
 func internalErr() *httpx.Error {
 	return &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan pada server"}
 }
@@ -199,16 +204,31 @@ func ErrItemNotFound() *httpx.Error {
 // the item's project id.
 func RequireItemWrite(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID,
 	require func(context.Context, pgx.Tx, auth.User, uuid.UUID) *httpx.Error) (uuid.UUID, error) {
-	pid, err := dbq.New(tx).GetItemProjectID(ctx, itemID)
+	return RequireEntityWrite(ctx, tx, user, func(q *dbq.Queries) (uuid.UUID, error) {
+		return q.GetItemProjectID(ctx, itemID)
+	}, ErrItemNotFound, require)
+}
+
+// RequireEntityWrite is the write prologue of one project-owned entity
+// (item, page, ...): resolve reads the entity's project with a plain read
+// (pgx.ErrNoRows = the entity is missing; project_id must be immutable so
+// the read cannot go stale), then require (RequireWrite or a variant) takes
+// the project lock and authorises. A missing entity and a hidden project
+// both answer notFound(), so an entity of a private project reads like an
+// unknown one; other refusals (409 project_archived) pass through; a DB
+// error is returned as is. The caller locks the entity row afterwards.
+func RequireEntityWrite(ctx context.Context, tx pgx.Tx, user auth.User, resolve func(*dbq.Queries) (uuid.UUID, error),
+	notFound func() *httpx.Error, require func(context.Context, pgx.Tx, auth.User, uuid.UUID) *httpx.Error) (uuid.UUID, error) {
+	pid, err := resolve(dbq.New(tx))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, ErrItemNotFound()
+		return uuid.Nil, notFound()
 	}
 	if err != nil {
 		return uuid.Nil, err
 	}
 	if e := require(ctx, tx, user, pid); e != nil {
 		if e.Status == http.StatusNotFound {
-			return uuid.Nil, ErrItemNotFound()
+			return uuid.Nil, notFound()
 		}
 		return uuid.Nil, e
 	}

@@ -62,25 +62,21 @@ func tsPtr(t pgtype.Timestamptz) *time.Time {
 	return &v
 }
 
-// toMeta converts a metadata row. InsertPageRow and UpdatePageMetaRow have
-// the same fields and convert to ListProjectPagesRow directly.
-func toMeta(r dbq.ListProjectPagesRow) Meta {
+// metaRow is every sqlc row that carries exactly the page metadata columns
+// (pages.sql selects them in one order), so one conversion serves them all.
+type metaRow interface {
+	dbq.ListProjectPagesRow | dbq.GetPageMetaRow | dbq.LockPageRow | dbq.InsertPageRow | dbq.UpdatePageMetaRow
+}
+
+// toMeta converts a metadata row: the one place that copies its fields.
+func toMeta[R metaRow](row R) Meta {
+	r := dbq.ListProjectPagesRow(row)
 	return Meta{
 		ID: r.ID, ProjectID: r.ProjectID, ParentID: r.ParentID, Title: r.Title, SortKey: r.SortKey,
 		Version: r.Version, ContentRev: r.ContentRev, HasContent: r.HasContent,
 		CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt.Time, UpdatedBy: r.UpdatedBy, UpdatedAt: r.UpdatedAt.Time,
 		ContentUpdatedBy: r.ContentUpdatedBy, ContentUpdatedAt: tsPtr(r.ContentUpdatedAt),
 	}
-}
-
-// lockedMeta converts a LockPage row (which also carries deleted_at).
-func lockedMeta(r dbq.LockPageRow) Meta {
-	return toMeta(dbq.ListProjectPagesRow{
-		ID: r.ID, ProjectID: r.ProjectID, ParentID: r.ParentID, Title: r.Title, SortKey: r.SortKey,
-		Version: r.Version, ContentRev: r.ContentRev, HasContent: r.HasContent,
-		CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt, UpdatedBy: r.UpdatedBy, UpdatedAt: r.UpdatedAt,
-		ContentUpdatedBy: r.ContentUpdatedBy, ContentUpdatedAt: r.ContentUpdatedAt,
-	})
 }
 
 // LoadProjectAny returns the live pages of a project: the snapshot's pages
@@ -97,13 +93,23 @@ func LoadProjectAny(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([
 	return out, nil
 }
 
-// NormalizeTitle makes a title one line (control characters such as NUL,
-// tab and line breaks become spaces), trims it and checks MaxTitleChars
-// runes. The empty title is allowed (shown as "Tanpa judul").
+// zwj is the zero-width joiner, the one format character a title keeps:
+// emoji sequences (family, profession, flag) need it.
+const zwj = '\u200D'
+
+// NormalizeTitle makes a title one plain line: control characters (NUL, tab,
+// line breaks) and the Unicode line and paragraph separators (U+2028,
+// U+2029) become spaces; format characters (Cf: bidi overrides and
+// isolates, zero-width space, BOM, soft hyphen, tags) are dropped, except
+// the zero-width joiner. Then it trims and checks MaxTitleChars runes. The
+// empty title is allowed (shown as "Tanpa judul").
 func NormalizeTitle(s string) (string, *httpx.Error) {
 	t := strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		switch {
+		case unicode.IsControl(r), unicode.In(r, unicode.Zl, unicode.Zp):
 			return ' '
+		case r != zwj && unicode.Is(unicode.Cf, r):
+			return -1
 		}
 		return r
 	}, s))

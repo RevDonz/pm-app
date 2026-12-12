@@ -54,7 +54,7 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	pid, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
-		httpx.WriteError(w, projectNotFound())
+		httpx.WriteError(w, mutation.ErrProjectNotFound())
 		return
 	}
 	out := []Meta{}
@@ -90,7 +90,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	pid, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
-		httpx.WriteError(w, projectNotFound())
+		httpx.WriteError(w, mutation.ErrProjectNotFound())
 		return
 	}
 	cmid, e := mutation.ID(r)
@@ -145,7 +145,7 @@ func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
 	err = db.WithTxIso(r.Context(), h.pool, pgx.RepeatableRead, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
 		row, err := q.GetPageMeta(ctx, id)
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && row.DeletedAt.Valid) {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrPageNotFound()
 		}
 		if err != nil {
@@ -165,12 +165,7 @@ func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		out = getResp{Page: toMeta(dbq.ListProjectPagesRow{
-			ID: row.ID, ProjectID: row.ProjectID, ParentID: row.ParentID, Title: row.Title, SortKey: row.SortKey,
-			Version: row.Version, ContentRev: row.ContentRev, HasContent: row.HasContent,
-			CreatedBy: row.CreatedBy, CreatedAt: row.CreatedAt, UpdatedBy: row.UpdatedBy, UpdatedAt: row.UpdatedAt,
-			ContentUpdatedBy: row.ContentUpdatedBy, ContentUpdatedAt: row.ContentUpdatedAt,
-		}), Content: content, Mode: ModeWrite}
+		out = getResp{Page: toMeta(row), Content: content, Mode: ModeWrite}
 		if p.ArchivedAt.Valid {
 			out.Mode = ModeRead
 		}
@@ -218,7 +213,7 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 	}
 	var out Meta
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
-		if err := h.requirePageWrite(ctx, tx, user, id); err != nil {
+		if _, err := requirePageWrite(ctx, tx, user, id); err != nil {
 			return err
 		}
 		out, err = Update(ctx, tx, id, p, user.ID, cmid)
@@ -229,24 +224,12 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"page": out})
 }
 
-// requirePageWrite resolves the page's project with a plain read (project_id
-// never changes), then authorises with mutation.RequireWrite, which takes
-// the project lock first; the caller locks the page row after it. A missing
-// page and a hidden project are both 404 page_not_found; 409
-// project_archived passes through.
-func (h *Handlers) requirePageWrite(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID) error {
-	pid, err := dbq.New(tx).GetPageProjectID(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrPageNotFound()
-	}
-	if err != nil {
-		return err
-	}
-	if e := mutation.RequireWrite(ctx, tx, user, pid); e != nil {
-		if e.Status == http.StatusNotFound {
-			return ErrPageNotFound()
-		}
-		return e
-	}
-	return nil
+// requirePageWrite is the write prologue of one live page (see
+// mutation.RequireEntityWrite): a missing or deleted page and a hidden
+// project are all 404 page_not_found; 409 project_archived passes through.
+// It returns the page's project id; the caller locks the page row next.
+func requirePageWrite(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID) (uuid.UUID, error) {
+	return mutation.RequireEntityWrite(ctx, tx, user, func(q *dbq.Queries) (uuid.UUID, error) {
+		return q.GetLivePageProjectID(ctx, id)
+	}, ErrPageNotFound, mutation.RequireWrite)
 }

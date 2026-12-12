@@ -106,7 +106,7 @@ func Create(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in CreateInput,
 	if err != nil {
 		return Meta{}, fmt.Errorf("pages: insert: %w", err)
 	}
-	m := toMeta(dbq.ListProjectPagesRow(r))
+	m := toMeta(r)
 	return m, emit(ctx, tx, events.PageCreated, m, m, actor, cmid)
 }
 
@@ -117,7 +117,7 @@ func Create(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in CreateInput,
 func Update(ctx context.Context, tx pgx.Tx, id uuid.UUID, p Patch, actor uuid.UUID, cmid string) (Meta, error) {
 	q := dbq.New(tx)
 	cur, err := q.LockPage(ctx, id)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && cur.DeletedAt.Valid) {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return Meta{}, ErrPageNotFound()
 	}
 	if err != nil {
@@ -153,12 +153,12 @@ func Update(ctx context.Context, tx pgx.Tx, id uuid.UUID, p Patch, actor uuid.UU
 		fields = append(fields, FieldOrder)
 	}
 	if len(fields) == 0 {
-		return lockedMeta(cur), nil
+		return toMeta(cur), nil
 	}
 	r, err := q.UpdatePageMeta(ctx, dbq.UpdatePageMetaParams{ID: id, Title: title, ParentID: parent, SortKey: key, UpdatedBy: &actor})
 	if err != nil {
 		return Meta{}, fmt.Errorf("pages: update: %w", err)
 	}
-	m := toMeta(dbq.ListProjectPagesRow(r))
+	m := toMeta(r)
 	return m, emit(ctx, tx, events.PageUpdated, m, UpdatedPayload{Meta: m, Fields: fields}, actor, cmid)
 }

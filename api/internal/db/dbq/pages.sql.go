@@ -47,6 +47,21 @@ func (q *Queries) GetLivePageParent(ctx context.Context, arg GetLivePageParentPa
 	return i, err
 }
 
+const getLivePageProjectID = `-- name: GetLivePageProjectID :one
+SELECT project_id FROM pages WHERE id = $1 AND deleted_at IS NULL
+`
+
+// The project of a live page, for the write prologue (project_id never
+// changes, so this plain read cannot go stale before the project lock; a
+// deletion meanwhile is caught by LockPage). No row: missing or deleted, so
+// a deleted page is 404 even in an archived project, like GET.
+func (q *Queries) GetLivePageProjectID(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getLivePageProjectID, id)
+	var project_id uuid.UUID
+	err := row.Scan(&project_id)
+	return project_id, err
+}
+
 const getPageContent = `-- name: GetPageContent :one
 SELECT content FROM pages WHERE id = $1
 `
@@ -61,9 +76,9 @@ func (q *Queries) GetPageContent(ctx context.Context, id uuid.UUID) ([]byte, err
 
 const getPageMeta = `-- name: GetPageMeta :one
 SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
-       created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at, deleted_at
+       created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
 FROM pages
-WHERE id = $1
+WHERE id = $1 AND deleted_at IS NULL
 `
 
 type GetPageMetaRow struct {
@@ -81,10 +96,10 @@ type GetPageMetaRow struct {
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 	ContentUpdatedBy *uuid.UUID         `json:"content_updated_by"`
 	ContentUpdatedAt pgtype.Timestamptz `json:"content_updated_at"`
-	DeletedAt        pgtype.Timestamptz `json:"deleted_at"`
 }
 
-// One page by id, deleted or not (the caller decides): GET /api/pages/{id}.
+// One live page by id: GET /api/pages/{id}. No row: missing or deleted.
+// Same columns as ListProjectPages, so pages.toMeta converts every row.
 func (q *Queries) GetPageMeta(ctx context.Context, id uuid.UUID) (GetPageMetaRow, error) {
 	row := q.db.QueryRow(ctx, getPageMeta, id)
 	var i GetPageMetaRow
@@ -103,22 +118,8 @@ func (q *Queries) GetPageMeta(ctx context.Context, id uuid.UUID) (GetPageMetaRow
 		&i.UpdatedAt,
 		&i.ContentUpdatedBy,
 		&i.ContentUpdatedAt,
-		&i.DeletedAt,
 	)
 	return i, err
-}
-
-const getPageProjectID = `-- name: GetPageProjectID :one
-SELECT project_id FROM pages WHERE id = $1
-`
-
-// The project of a page, for the write prologue (project_id never changes,
-// so this plain read cannot go stale before the project lock).
-func (q *Queries) GetPageProjectID(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, getPageProjectID, id)
-	var project_id uuid.UUID
-	err := row.Scan(&project_id)
-	return project_id, err
 }
 
 const getSiblingSortKey = `-- name: GetSiblingSortKey :one
@@ -298,9 +299,9 @@ func (q *Queries) ListProjectPages(ctx context.Context, projectID uuid.UUID) ([]
 
 const lockPage = `-- name: LockPage :one
 SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
-       created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at, deleted_at
+       created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
 FROM pages
-WHERE id = $1
+WHERE id = $1 AND deleted_at IS NULL
 FOR NO KEY UPDATE
 `
 
@@ -319,10 +320,10 @@ type LockPageRow struct {
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 	ContentUpdatedBy *uuid.UUID         `json:"content_updated_by"`
 	ContentUpdatedAt pgtype.Timestamptz `json:"content_updated_at"`
-	DeletedAt        pgtype.Timestamptz `json:"deleted_at"`
 }
 
-// Locks one page row after the project lock (lock order: project, then page).
+// Locks one live page row after the project lock (lock order: project, then
+// page). No row: missing or deleted.
 func (q *Queries) LockPage(ctx context.Context, id uuid.UUID) (LockPageRow, error) {
 	row := q.db.QueryRow(ctx, lockPage, id)
 	var i LockPageRow
@@ -341,7 +342,6 @@ func (q *Queries) LockPage(ctx context.Context, id uuid.UUID) (LockPageRow, erro
 		&i.UpdatedAt,
 		&i.ContentUpdatedBy,
 		&i.ContentUpdatedAt,
-		&i.DeletedAt,
 	)
 	return i, err
 }

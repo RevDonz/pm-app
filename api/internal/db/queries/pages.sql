@@ -14,27 +14,31 @@ WHERE project_id = $1 AND deleted_at IS NULL
 ORDER BY parent_id NULLS FIRST, sort_key, id;
 
 -- name: GetPageMeta :one
--- One page by id, deleted or not (the caller decides): GET /api/pages/{id}.
+-- One live page by id: GET /api/pages/{id}. No row: missing or deleted.
+-- Same columns as ListProjectPages, so pages.toMeta converts every row.
 SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
-       created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at, deleted_at
+       created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
 FROM pages
-WHERE id = $1;
+WHERE id = $1 AND deleted_at IS NULL;
 
 -- name: GetPageContent :one
 -- The normalised ProseMirror JSON of one page (NULL = never edited).
 SELECT content FROM pages WHERE id = $1;
 
--- name: GetPageProjectID :one
--- The project of a page, for the write prologue (project_id never changes,
--- so this plain read cannot go stale before the project lock).
-SELECT project_id FROM pages WHERE id = $1;
+-- name: GetLivePageProjectID :one
+-- The project of a live page, for the write prologue (project_id never
+-- changes, so this plain read cannot go stale before the project lock; a
+-- deletion meanwhile is caught by LockPage). No row: missing or deleted, so
+-- a deleted page is 404 even in an archived project, like GET.
+SELECT project_id FROM pages WHERE id = $1 AND deleted_at IS NULL;
 
 -- name: LockPage :one
--- Locks one page row after the project lock (lock order: project, then page).
+-- Locks one live page row after the project lock (lock order: project, then
+-- page). No row: missing or deleted.
 SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
-       created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at, deleted_at
+       created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
 FROM pages
-WHERE id = $1
+WHERE id = $1 AND deleted_at IS NULL
 FOR NO KEY UPDATE;
 
 -- name: CountLiveProjectPages :one

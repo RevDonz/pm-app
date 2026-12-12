@@ -18,7 +18,7 @@ func (m MultiPublisher) PublishProject(projectID uuid.UUID, e Event) {
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
-					slog.Error("events: publisher panic", "member", i, "type", e.Type)
+					slog.Error("events: publisher panic", "member", i, "type", e.Type, "panic", r)
 				}
 			}()
 			p.PublishProject(projectID, e)
@@ -37,7 +37,7 @@ func (m MultiPublisher) PublishUser(userID uuid.UUID, msg any) {
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
-					slog.Error("events: publisher panic", "member", i, "type", typ)
+					slog.Error("events: publisher panic", "member", i, "type", typ, "panic", r)
 				}
 			}()
 			p.PublishUser(userID, msg)

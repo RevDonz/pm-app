@@ -53,7 +53,3 @@ func errInvalidPosition() *httpx.Error {
 func errTooManyPages() *httpx.Error {
 	return &httpx.Error{Status: http.StatusConflict, Code: "too_many_pages", Message: "Maksimal 1000 halaman per proyek."}
 }
-
-func projectNotFound() *httpx.Error {
-	return &httpx.Error{Status: http.StatusNotFound, Code: "project_not_found", Message: "Proyek tidak ditemukan"}
-}
