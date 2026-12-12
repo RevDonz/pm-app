@@ -126,7 +126,10 @@ export class DocRegistry {
 
   /** Stores the given pages' dirty changes now, waiting at most timeoutMs (the re-check). */
   async flushPages(pageIds: string[], timeoutMs: number): Promise<void> {
-    const savers = pageIds.map((id) => this.entries.get(id)?.saver).filter((s): s is DocSaver => !!s && s.dirty);
+    // A saver waiting out a failure or no-grant backoff is left alone (no extra load on a sick api).
+    const savers = pageIds
+      .map((id) => this.entries.get(id)?.saver)
+      .filter((s): s is DocSaver => !!s && s.dirty && !s.backingOff);
     if (savers.length === 0) return;
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<void>((resolve) => {

@@ -86,7 +86,7 @@ describe("Rechecker", () => {
     );
   });
 
-  test("runOnce(projectId) collects that project only, stores its dirty pages (≤ 3 s) before check, and survives a failing check", async () => {
+  test("runOnce(projectId) collects that project only; Go-triggered (flushFirst false) checks before it flushes, periodic flushes first; a failing check is survived", async () => {
     const order: string[] = [];
     const p = randomUUID();
     const mine = triples(3, { projectId: p });
@@ -109,8 +109,14 @@ describe("Rechecker", () => {
         flushed.push([pageIds, timeoutMs]);
       },
     });
-    await rc.runOnce(p);
+    await rc.runOnce(p); // a project run defaults to check first: the grant is already gone
     expect(asked).toBe(p);
+    expect(order).toEqual(["check", "flush"]);
+    order.length = 0;
+    await rc.runOnce(); // the periodic run stores first
+    expect(order).toEqual(["flush", "check"]);
+    order.length = 0;
+    await rc.runOnce(p, { flushFirst: true });
     expect(order).toEqual(["flush", "check"]);
     expect(RECHECK_FLUSH_MS).toBe(3_000);
     expect(flushed[0]![1]).toBe(3_000);

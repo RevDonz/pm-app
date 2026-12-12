@@ -60,17 +60,29 @@ export class Rechecker {
     this.timer = null;
   }
 
-  async runOnce(projectId?: string): Promise<void> {
+  /**
+   * `flushFirst` (default: true for the periodic run, false for a Go-triggered
+   * project run). Periodic: store pending changes, then check. Go-triggered: the
+   * grant is already gone, so check and close first (a store now would only get
+   * no_grant), then flush — those changes stay retained for a new grant.
+   */
+  async runOnce(projectId?: string, o: { flushFirst?: boolean } = {}): Promise<void> {
+    const flushFirst = o.flushFirst ?? projectId === undefined;
     const triples = this.o.collect(projectId);
     if (triples.length === 0) return;
     const pageIds = [...new Set(triples.map((t) => t.pageId))];
+    if (flushFirst) await this.flush(pageIds);
+    for (let i = 0; i < triples.length; i += MAX_CHECK_PAIRS) {
+      await this.checkBatch(triples.slice(i, i + MAX_CHECK_PAIRS));
+    }
+    if (!flushFirst) await this.flush(pageIds);
+  }
+
+  private async flush(pageIds: string[]): Promise<void> {
     try {
       await this.o.flush?.(pageIds, RECHECK_FLUSH_MS);
     } catch (err) {
       log.warn("collab recheck flush failed", { error: err instanceof Error ? err : String(err) });
-    }
-    for (let i = 0; i < triples.length; i += MAX_CHECK_PAIRS) {
-      await this.checkBatch(triples.slice(i, i + MAX_CHECK_PAIRS));
     }
   }
 

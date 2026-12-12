@@ -135,7 +135,7 @@ describe("limits", () => {
     expect(await open(r, pageClaims(r.go, Date.now())).outcome).toBe("synced");
 
     // The process: 500 sockets in all (pre-auth ones count too), the 501st is closed 4503.
-    const r2 = await running(testConfig(), { limits: { preauthPerIp: 10_000 } });
+    const r2 = await running(testConfig(), { limits: { preauthPerIp: 10_000, preauthGlobal: 10_000 } });
     const sockets = await Promise.all(Array.from({ length: MAX_CONN_PER_PROCESS }, () => raw(r2)));
     await sleep(100);
     expect(sockets.filter((s) => s.ws.readyState === s.ws.OPEN)).toHaveLength(500);
@@ -210,7 +210,9 @@ describe("limits", () => {
     ta.insert(ta.length, chunk); // would pass 2 MiB
     await waitFor(() => pa.stateless.includes('{"type":"page_full"}'), 5_000);
     expect(serverText(r, a)?.length).toBe(1_800_000);
-    expect(r.collab.registry.get(a.pid)!.full).toBe(true);
+    // The gate refuses new updates, but saving the accepted text goes on (CR C1):
+    // only Go's 413 stops the saver.
+    expect(r.collab.registry.get(a.pid)!.full).toBe(false);
     // Another connection's small update is refused too.
     const fullCount = () => pb.stateless.filter((x) => x === '{"type":"page_full"}').length;
     const before = fullCount(); // pb may already know (marking full is broadcast)
@@ -219,6 +221,8 @@ describe("limits", () => {
     await sleep(200);
     expect(serverText(r, a)?.startsWith("small")).toBe(false);
     expect(serverText(r, a)?.length).toBe(1_800_000);
+    await r.collab.registry.flushAll(10_000);
+    expect(r.go.text(a.pid).length).toBe(1_800_000); // Go received every accepted character
   }, 20_000);
 
   test("a read-only connection cannot fill a page: its updates never count toward the 2 MiB gate", async () => {

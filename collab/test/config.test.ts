@@ -102,6 +102,10 @@ describe("loadConfig", () => {
     refusal(testEnv({ BIND: "[::]", NODE_ENV: "production" }));
     refusal(testEnv({ BIND: "localhost" }));
     refusal(testEnv({ PORT: "8783", INTERNAL_PORT: "8783" }));
+    // Outside loopback the listeners need different addresses (AppSec L3).
+    refusal(testEnv({ BIND: "172.30.82.3", INTERNAL_BIND: "172.30.82.3", NODE_ENV: "production" }));
+    expect(loadConfig(testEnv({ BIND: "172.30.82.3", INTERNAL_BIND: "172.30.81.3" })).bind).toBe("172.30.82.3");
+    expect(loadConfig(testEnv({ BIND: "127.0.0.1", INTERNAL_BIND: "127.0.0.1" })).bind).toBe("127.0.0.1");
     refusal(testEnv({ PORT: undefined, INTERNAL_PORT: "1234" })); // default PORT 1234
   });
 });

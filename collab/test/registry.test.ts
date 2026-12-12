@@ -346,6 +346,25 @@ describe("DocRegistry", () => {
     expect(go.text(pageId)).toBe("zz");
   });
 
+  test("flushPages leaves a saver in failure backoff alone (no extra load on a sick api)", async () => {
+    const go = new FakeGo();
+    const { pageId, projectId } = go.addPage();
+    const reg = new DocRegistry();
+    const doc = new Y.Doc();
+    const saver = new DocSaver({ pageId, doc, api: go, broadcast: () => {}, close: () => {}, sleep: () => new Promise<void>(() => {}) });
+    reg.track(pageId, saver, projectId);
+    go.storeDown = true;
+    doc.getText("t").insert(0, "x");
+    saver.markDirty();
+    await go.storesReached(1);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(saver.backingOff).toBe(true);
+    const started = Date.now();
+    await reg.flushPages([pageId], 3_000);
+    expect(Date.now() - started).toBeLessThan(100);
+    expect(go.stores).toHaveLength(1); // not woken
+  });
+
   test("flushAll stores every dirty document and gives up after timeoutMs", async () => {
     const go = new FakeGo();
     const reg = new DocRegistry();

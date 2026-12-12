@@ -85,6 +85,19 @@ export function isUnspecifiedIp(text: string): boolean {
   return a !== null && a.every((b) => b === 0);
 }
 
+/**
+ * The key for per-IP limits: the IPv4 address itself, or the IPv6 /64 (one host
+ * usually owns a whole /64, so per-address limits would be trivial to evade).
+ */
+export function rateKey(ip: string): string {
+  const a = parseAddr(ip, true);
+  if (!a) return ip;
+  if (a.length === 4) return formatAddr(a);
+  const prefix = new Uint8Array(16);
+  prefix.set(a.subarray(0, 8));
+  return `${formatAddr(prefix)}/64`;
+}
+
 /** Parses an IPv4 or IPv6 literal (zone stripped). With `unmap`, ::ffff:a.b.c.d becomes IPv4. */
 function parseAddr(text: string, unmap: boolean): Addr | null {
   const s = text.includes("%") ? text.slice(0, text.indexOf("%")) : text;

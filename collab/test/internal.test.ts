@@ -98,7 +98,7 @@ describe("internal endpoints", () => {
     expect(new Set(sent.map((p) => `${p.userId}/${p.sessionId}`)).size).toBe(4);
   });
 
-  test("recheck stores the project's dirty pages before it asks check", async () => {
+  test("the periodic re-check stores dirty pages before it asks check; a Go-triggered one checks and closes first, then flushes", async () => {
     const r = await running();
     const c = pageClaims(r.go, Date.now());
     const p = open(r, c);
@@ -111,9 +111,30 @@ describe("internal endpoints", () => {
       storedBeforeCheck = r.go.text(c.pid) === "typed before the removal";
       return "none";
     };
-    expect((await post(r, "/internal/recheck", { project_id: c.prj }, bearer(r))).status).toBe(202);
+    await r.collab.rechecker.runOnce(); // the 60 s loop's run
     await waitFor(() => p.closeCodes.includes(4403), 5_000);
     expect(storedBeforeCheck).toBe(true);
+
+    // Go-triggered: check first (grant already gone in Go), close, then flush —
+    // the store then meets no_grant and the text stays retained for a new grant.
+    const c2 = pageClaims(r.go, Date.now());
+    const p2 = open(r, c2);
+    expect(await p2.outcome).toBe("synced");
+    p2.doc.getText("t").insert(0, "typed before logout");
+    await waitFor(() => r.collab.hocuspocus.documents.get(`page:${c2.pid}`)?.getText("t").length === 19);
+    const storesBefore = r.go.stores.length;
+    let storedAtCheck = -1;
+    r.go.checkMode = () => {
+      storedAtCheck = r.go.stores.length;
+      r.go.pages.get(c2.pid)!.grant = false; // what Go already did
+      return "none";
+    };
+    expect((await post(r, "/internal/recheck", { project_id: c2.prj }, bearer(r))).status).toBe(202);
+    await waitFor(() => p2.closeCodes.includes(4403), 5_000);
+    expect(storedAtCheck).toBe(storesBefore); // nothing stored before the check
+    await waitFor(() => r.go.stores.some((s) => s.req.pageId === c2.pid && s.outcome?.kind === "no_grant"), 5_000);
+    await waitFor(() => r.collab.registry.retainedDoc(c2.pid) !== null, 5_000);
+    expect(r.collab.registry.retainedDoc(c2.pid)!.getText("t").toString()).toBe("typed before logout");
   });
 
   test("disconnect by user_id and by session_id close only those connections with 4403", async () => {

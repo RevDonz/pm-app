@@ -51,6 +51,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const bind = parseBind(env.BIND, "BIND", "127.0.0.1", env.NODE_ENV === "production", problems);
   // The internal (Go → collab) listener: never a wildcard, in any environment.
   const internalBind = parseBind(env.INTERNAL_BIND, "INTERNAL_BIND", "127.0.0.1", false, problems);
+  // Outside loopback the two listeners must sit on different addresses (networks):
+  // the internal one must never be reachable where the WebSocket port is (AppSec L3).
+  if (bind === internalBind && !isLoopbackIp(bind)) {
+    problems.push("INTERNAL_BIND must differ from BIND (except on loopback)");
+  }
 
   const apiInternalUrl = parseOrigin(env.API_INTERNAL_URL, "API_INTERNAL_URL", problems);
   const baseUrl = parseOrigin(env.BASE_URL, "BASE_URL", problems);
@@ -95,6 +100,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     collabToApiSecret: toApi!,
     apiToCollabSecret: toCollab!,
   };
+}
+
+function isLoopbackIp(ip: string): boolean {
+  return ip.startsWith("127.") || ip === "::1";
 }
 
 function parseBind(

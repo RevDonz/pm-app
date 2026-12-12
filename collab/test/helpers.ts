@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import net from "node:net";
 import type { AddressInfo } from "node:net";
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
 import WebSocket from "ws";
@@ -217,9 +218,9 @@ export type RawClient = {
 };
 
 /** A raw `ws` client with the right Origin (or the given one). Resolves once open (or closed). */
-export function rawClient(url: string, origin = BASE_URL): Promise<RawClient> {
+export function rawClient(url: string, origin = BASE_URL, headers: Record<string, string> = {}): Promise<RawClient> {
   return new Promise((resolve) => {
-    const ws = new WebSocket(url, { origin });
+    const ws = new WebSocket(url, { origin, headers });
     const received: Buffer[] = [];
     const closed = new Promise<{ code: number; reason: string }>((r) =>
       ws.on("close", (code, reason) => r({ code, reason: reason.toString() })),
@@ -240,4 +241,55 @@ export async function authedRaw(url: string, c: TestClaims, secret: Buffer): Pro
   const end = Date.now() + 3_000;
   while (client.received.length === 0 && Date.now() < end) await sleep(5);
   return client;
+}
+
+/**
+ * A WebSocket client at the TCP level that never answers a close frame (a
+ * misbehaving client). `ended` resolves with the time the server cut the TCP
+ * connection; `send` writes a masked binary frame.
+ */
+export async function ignoringSocket(
+  port: number,
+  origin = BASE_URL,
+): Promise<{ socket: net.Socket; received: Buffer; ended: Promise<number>; send(payload: Buffer): void }> {
+  const socket = net.connect(port, "127.0.0.1");
+  const ended = new Promise<number>((r) => socket.on("close", () => r(Date.now())));
+  socket.on("error", () => {});
+  const state = { received: Buffer.alloc(0) };
+  socket.on("data", (d: Buffer) => (state.received = Buffer.concat([state.received, d])));
+  await new Promise<void>((r) => socket.once("connect", () => r()));
+  socket.write(
+    [
+      "GET /collab HTTP/1.1",
+      `Host: 127.0.0.1:${port}`,
+      "Connection: Upgrade",
+      "Upgrade: websocket",
+      "Sec-WebSocket-Version: 13",
+      `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}`,
+      `Origin: ${origin}`,
+      "",
+      "",
+    ].join("\r\n"),
+  );
+  const end = Date.now() + 3_000;
+  while (!state.received.toString("latin1").includes("\r\n\r\n") && Date.now() < end) await sleep(5);
+  return {
+    socket,
+    get received() {
+      return state.received;
+    },
+    ended,
+    send(payload: Buffer) {
+      const mask = randomBytes(4);
+      const len = payload.length;
+      const head =
+        len < 126
+          ? Buffer.from([0x82, 0x80 | len])
+          : len < 65_536
+            ? Buffer.from([0x82, 0x80 | 126, len >> 8, len & 0xff])
+            : Buffer.concat([Buffer.from([0x82, 0x80 | 127]), (() => { const b = Buffer.alloc(8); b.writeBigUInt64BE(BigInt(len)); return b; })()]);
+      const body = Buffer.from(payload.map((b, i) => b ^ mask[i % 4]!));
+      socket.write(Buffer.concat([head, mask, body]));
+    },
+  };
 }

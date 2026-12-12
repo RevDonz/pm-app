@@ -1,4 +1,5 @@
 import http from "node:http";
+import v8 from "node:v8";
 import type { AddressInfo, Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { Hocuspocus, type WebSocketLike } from "@hocuspocus/server";
@@ -6,17 +7,26 @@ import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import * as Y from "yjs";
 import type { ApiClient, LoadResult } from "./api.js";
 import { filterAwareness } from "./awareness.js";
-import { clientIp } from "./clientip.js";
+import { clientIp, rateKey } from "./clientip.js";
 import type { Config } from "./config.js";
 import { createInternalServer, type Controls, type InternalServer } from "./internal.js";
 import { JtiCache } from "./jti.js";
-import { CLOSE, DEFAULT_LIMITS, MAX_MESSAGE_BYTES, WindowCounter, type Limits } from "./limits.js";
+import {
+  CLOSE,
+  CLOSE_GRACE_MS,
+  DEFAULT_LIMITS,
+  MAX_MESSAGE_BYTES,
+  REVOCATION_WINDOW_MS,
+  SIZE_MEASURE_INTERVAL_MS,
+  WindowCounter,
+  type Limits,
+} from "./limits.js";
 import { log } from "./log.js";
 import { Rechecker, type Triple } from "./recheck.js";
 import { DocRegistry } from "./registry.js";
 import { DB_ORIGIN, DocSaver } from "./saver.js";
 import { encodeStateless } from "./stateless.js";
-import { TokenError, verifyToken } from "./token.js";
+import { TokenError, verifyToken, type Claims } from "./token.js";
 
 export { MAX_MESSAGE_BYTES };
 
@@ -45,6 +55,10 @@ const MAX_NAME_BYTES = 64;
 const HP_RESET_CONNECTION = 4205;
 const HP_CONNECTION_TIMEOUT = 4408;
 const PAGE_FULL = encodeStateless({ type: "page_full" });
+/** A Go token's lifetime: its issue time is exp − 60 s. */
+const TOKEN_LIFETIME_MS = 60_000;
+/** exp has whole seconds: a token issued up to 1 s after a revocation is still checked. */
+const REVOCATION_SLACK_MS = 1_000;
 
 /** The connection context set by onAuthenticate. */
 export type CollabContext = {
@@ -84,6 +98,8 @@ export type CollabDeps = {
   limits?: Partial<Limits>;
   /** V8 heap in use (tests); process.memoryUsage().heapUsed by default. */
   heapUsed?: () => number;
+  /** V8 heap limit (tests); v8.getHeapStatistics().heap_size_limit by default. */
+  heapSizeLimit?: number;
 };
 
 /** Per-socket state: admission, budgets, identity. */
@@ -94,6 +110,14 @@ type Sock = {
   socketId: string | null;
   /** At least one document authenticated on this socket. */
   authed: boolean;
+  /** Key for per-IP limits (IPv6 grouped by /64). */
+  ipKey: string;
+  /** Documents authenticated on this socket (per-user document cap). */
+  docs: Set<string>;
+  /** Close sent: nothing it still sends is processed, and it no longer counts. */
+  closing: boolean;
+  /** Its slots (pre-auth, per user, per process) have been given back. */
+  released: boolean;
   userId: string | null;
   sessionId: string | null;
   preMessages: number;
@@ -115,13 +139,28 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
   const now = deps.now ?? Date.now;
   const lim: Limits = { ...DEFAULT_LIMITS, ...deps.limits };
   const heapUsed = deps.heapUsed ?? (() => process.memoryUsage().heapUsed);
+  const heapSizeLimit = deps.heapSizeLimit ?? v8.getHeapStatistics().heap_size_limit;
+  if (lim.maxHeapUsedBytes >= heapSizeLimit) {
+    // A gate above the real limit would never fire before an OOM.
+    throw new Error(`heap gate ${lim.maxHeapUsedBytes} must be below the V8 heap limit ${heapSizeLimit}`);
+  }
   const jti = new JtiCache();
   const registry = new DocRegistry();
   const sockByRequest = new WeakMap<Request, Sock>();
   const sockBySocketId = new Map<string, Sock>();
   const socks = new Set<Sock>();
   const preauthByIp = new Map<string, number>();
+  let preauthTotal = 0;
   const socksByUser = new Map<string, Set<Sock>>();
+  // Open documents per user: docName → number of the user's sockets on it.
+  const docsByUser = new Map<string, Map<string, number>>();
+  // New documents admitted by onAuthenticate whose load has not started yet.
+  const reserved = new Map<string, NodeJS.Timeout>();
+  // Pages the pre-apply gate closed to new updates (the saver keeps storing).
+  const gateFull = new Set<string>();
+  const lastMeasure = new Map<string, number>();
+  // Recent revocations (AppSec M2): a token issued before one is checked with Go first.
+  const revoked = { project: new Map<string, number>(), session: new Map<string, number>(), user: new Map<string, number>() };
   // Estimated encoded state size per loaded page, for the pre-apply size gate.
   const docBytes = new Map<string, number>();
   // Documents Hocuspocus is unloading, kept from beforeUnloadDocument to afterUnloadDocument.
@@ -130,9 +169,70 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
   const docName = (pageId: string) => `page:${pageId}`;
   const pageIdOf = (documentName: string) => documentName.slice("page:".length);
 
-  function closeSock(sock: Sock, code: number, reason: string): void {
-    if (sock.closed) return;
+  /**
+   * Closes a socket: from now on nothing it sends is processed and it no longer
+   * counts against any limit; a client that ignores the close handshake is cut
+   * after CLOSE_GRACE_MS.
+   */
+  function closeSock(sock: Sock, code: number | undefined, reason: string | undefined): void {
+    if (sock.closed || sock.closing) return;
+    sock.closing = true;
+    release(sock);
     sock.ws.close(code, reason);
+    setTimeout(() => sock.ws.terminate(), CLOSE_GRACE_MS).unref();
+  }
+
+  /** Gives the socket's slots back (once). */
+  function release(sock: Sock): void {
+    if (sock.released) return;
+    sock.released = true;
+    socks.delete(sock);
+    if (sock.preTimer) clearTimeout(sock.preTimer);
+    if (!sock.authed) {
+      releasePreauth(sock.ipKey);
+      return;
+    }
+    if (sock.userId) {
+      const set = socksByUser.get(sock.userId);
+      set?.delete(sock);
+      if (set && set.size === 0) socksByUser.delete(sock.userId);
+      const docs = docsByUser.get(sock.userId);
+      for (const d of sock.docs) {
+        const n = (docs?.get(d) ?? 1) - 1;
+        if (n <= 0) docs?.delete(d);
+        else docs?.set(d, n);
+      }
+      if (docs && docs.size === 0) docsByUser.delete(sock.userId);
+    }
+  }
+
+  function noteRevocation(kind: keyof typeof revoked, id: string): void {
+    const t = Date.now();
+    for (const map of Object.values(revoked)) {
+      for (const [k, at] of map) if (t - at > REVOCATION_WINDOW_MS) map.delete(k);
+    }
+    revoked[kind].set(id, t);
+  }
+
+  /** True when a revocation that may concern this token happened after it was issued. */
+  function revokedSinceIssue(c: Claims): boolean {
+    const issuedAt = c.exp * 1000 - TOKEN_LIFETIME_MS;
+    const t = Date.now();
+    for (const [map, id] of [
+      [revoked.project, c.prj],
+      [revoked.session, c.sid],
+      [revoked.user, c.uid],
+    ] as const) {
+      const at = map.get(id);
+      if (at !== undefined && t - at <= REVOCATION_WINDOW_MS && issuedAt <= at + REVOCATION_SLACK_MS) return true;
+    }
+    return false;
+  }
+
+  function unreserve(name: string): void {
+    const timer = reserved.get(name);
+    if (timer) clearTimeout(timer);
+    reserved.delete(name);
   }
 
   /** Closes every socket that has a connection to the page, with a code (4410 …). */
@@ -167,7 +267,15 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
   /** Refuses the connection: the reason reaches the provider (P12), then the socket closes with the code. */
   function refuse(sock: Sock | undefined, code: number, why: string): never {
     log.warn("collab connection refused", { code, reason: why, ip: sock?.ip ?? "" });
-    if (sock) setImmediate(() => closeSock(sock, code, ""));
+    // The reason goes out first (Hocuspocus sends it when the hook throws), then the close.
+    if (sock) {
+      sock.closing = true;
+      release(sock);
+      setImmediate(() => {
+        sock.ws.close(code, "");
+        setTimeout(() => sock.ws.terminate(), CLOSE_GRACE_MS).unref();
+      });
+    }
     throw { reason: String(code) };
   }
 
@@ -194,7 +302,7 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
         // No `message`: Hocuspocus prints errors that have one.
         throw { reason: AUTH_REFUSED_REASON };
       }
-      if (!sock || sock.closed) throw { reason: AUTH_REFUSED_REASON };
+      if (!sock || sock.closed || sock.closing) throw { reason: AUTH_REFUSED_REASON };
       // One socket carries one user and one session.
       if ((sock.userId && sock.userId !== claims.uid) || (sock.sessionId && sock.sessionId !== claims.sid)) {
         refuse(sock, CLOSE.UNAUTHORIZED, "identity_changed");
@@ -203,21 +311,61 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       if (!sock.authed && (socksByUser.get(claims.uid)?.size ?? 0) >= lim.maxConnPerUser) {
         refuse(sock, CLOSE.RATE_LIMITED, "per_user");
       }
-      // G77 global gate: documents in memory (retained ones included), unsaved
-      // budget, heap. Joining a document already in memory adds no document.
+      // Plan addition (AppSec L2): at most 20 distinct documents per user.
+      const userDocs = docsByUser.get(claims.uid);
+      if (!userDocs?.has(documentName) && (userDocs?.size ?? 0) >= lim.maxDocsPerUser) refuse(sock, CLOSE.RATE_LIMITED, "docs_per_user");
+      // G77 global gate: documents in memory (retained and reserved ones included),
+      // unsaved budget, heap. Joining a document already in memory adds none.
       const inMemory =
-        hocuspocus.documents.has(documentName) || hocuspocus.loadingDocuments.has(documentName) || registry.get(claims.pid) !== undefined;
-      if (!inMemory && registry.size + hocuspocus.loadingDocuments.size >= lim.maxDocs) refuse(sock, CLOSE.BUSY, "max_docs");
+        hocuspocus.documents.has(documentName) ||
+        hocuspocus.loadingDocuments.has(documentName) ||
+        reserved.has(documentName) ||
+        registry.get(claims.pid) !== undefined;
+      if (!inMemory && registry.size + hocuspocus.loadingDocuments.size + reserved.size >= lim.maxDocs) refuse(sock, CLOSE.BUSY, "max_docs");
       if (registry.budgetBytes() > lim.maxUnsavedBytes) refuse(sock, CLOSE.BUSY, "max_unsaved");
       if (heapUsed() > lim.maxHeapUsedBytes) refuse(sock, CLOSE.BUSY, "max_heap");
+      // Reserve the document slot before anything is awaited, so concurrent
+      // authentications cannot pass the gate together (CR M6).
+      if (!inMemory) {
+        reserved.set(
+          documentName,
+          setTimeout(() => reserved.delete(documentName), 10_000).unref(),
+        );
+      }
+      // AppSec M2: a token issued before a recent revocation (recheck, disconnect)
+      // is checked with Go first; Go may have deleted the grant it came with.
+      if (revokedSinceIssue(claims)) {
+        let mode: "write" | "read" | "none";
+        try {
+          const [res] = await deps.api.check([{ pageId: claims.pid, userId: claims.uid, sessionId: claims.sid }]);
+          mode = res?.mode ?? "none";
+        } catch {
+          if (!inMemory) unreserve(documentName);
+          refuse(sock, CLOSE.BUSY, "revocation_check_failed");
+        }
+        if (mode === "none" || (mode === "read" && claims.m === "w")) {
+          if (!inMemory) unreserve(documentName);
+          refuse(sock, CLOSE.FORBIDDEN, "revoked");
+        }
+        if (sock.closed || sock.closing) {
+          if (!inMemory) unreserve(documentName);
+          throw { reason: AUTH_REFUSED_REASON };
+        }
+      }
 
       if (!sock.authed) {
         sock.authed = true;
         if (sock.preTimer) clearTimeout(sock.preTimer);
-        releasePreauth(sock.ip);
+        releasePreauth(sock.ipKey);
         let set = socksByUser.get(claims.uid);
         if (!set) socksByUser.set(claims.uid, (set = new Set()));
         set.add(sock);
+      }
+      if (!sock.docs.has(documentName)) {
+        sock.docs.add(documentName);
+        let docs = docsByUser.get(claims.uid);
+        if (!docs) docsByUser.set(claims.uid, (docs = new Map()));
+        docs.set(documentName, (docs.get(documentName) ?? 0) + 1);
       }
       sock.userId = claims.uid;
       sock.sessionId = claims.sid;
@@ -246,6 +394,8 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       if (!pageId || documentName !== docName(pageId)) throw { reason: AUTH_REFUSED_REASON };
       // A new document for this name: any stash of an earlier, aborted unload is stale.
       unloading.delete(documentName);
+      // Hocuspocus now lists it as loading; the reservation has done its job.
+      unreserve(documentName);
       // Captured before the load: the retained copy may be stored and dropped while
       // the load is in flight, and the DB state the load returns may predate that store.
       const retained = registry.retainedDoc(pageId);
@@ -351,6 +501,8 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       unloading.delete(documentName);
       const pageId = pageIdOf(documentName);
       docBytes.delete(pageId);
+      gateFull.delete(pageId);
+      lastMeasure.delete(pageId);
       const saver = registry.get(pageId);
       if (!saver || registry.retainedDoc(pageId)) return;
       if (saver.dirty) registry.retain(pageId, doc ?? saver.document, saver);
@@ -384,32 +536,38 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     wss.handleUpgrade(req, socket, head, (ws) => attach(ws, req, ip));
   });
 
-  function releasePreauth(ip: string): void {
-    const n = (preauthByIp.get(ip) ?? 1) - 1;
-    if (n <= 0) preauthByIp.delete(ip);
-    else preauthByIp.set(ip, n);
+  function releasePreauth(key: string): void {
+    const n = (preauthByIp.get(key) ?? 1) - 1;
+    if (n <= 0) preauthByIp.delete(key);
+    else preauthByIp.set(key, n);
+    preauthTotal = Math.max(0, preauthTotal - 1);
   }
 
   function attach(ws: WebSocket, req: http.IncomingMessage, ip: string): void {
     ws.on("error", (err: Error) => log.warn("collab socket error", { error: err, ip }));
-    // G77: per process (every socket counts, pre-auth ones too), then per IP before auth.
-    if (wss.clients.size > lim.maxConnPerProcess) {
-      log.warn("collab connection refused", { code: CLOSE.BUSY, reason: "per_process", ip });
-      ws.close(CLOSE.BUSY, "");
-      return;
-    }
-    if ((preauthByIp.get(ip) ?? 0) >= lim.preauthPerIp) {
-      log.warn("collab connection refused", { code: CLOSE.RATE_LIMITED, reason: "preauth_per_ip", ip });
-      ws.close(CLOSE.RATE_LIMITED, "");
-      return;
-    }
-    preauthByIp.set(ip, (preauthByIp.get(ip) ?? 0) + 1);
+    const ipKey = rateKey(ip);
+    const reject = (code: number, why: string) => {
+      log.warn("collab connection refused", { code, reason: why, ip });
+      ws.close(code, "");
+      setTimeout(() => ws.terminate(), CLOSE_GRACE_MS).unref();
+    };
+    // G77: per process (accepted sockets that are not closing, pre-auth ones
+    // included), then before authentication per IP (IPv6 per /64) and in all.
+    if (socks.size >= lim.maxConnPerProcess) return reject(CLOSE.BUSY, "per_process");
+    if ((preauthByIp.get(ipKey) ?? 0) >= lim.preauthPerIp) return reject(CLOSE.RATE_LIMITED, "preauth_per_ip");
+    if (preauthTotal >= lim.preauthGlobal) return reject(CLOSE.RATE_LIMITED, "preauth_global");
+    preauthByIp.set(ipKey, (preauthByIp.get(ipKey) ?? 0) + 1);
+    preauthTotal += 1;
 
     const sock: Sock = {
       ws,
       ip,
       socketId: null,
       authed: false,
+      ipKey,
+      docs: new Set(),
+      closing: false,
+      released: false,
       userId: null,
       sessionId: null,
       preMessages: 0,
@@ -448,7 +606,7 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     // Hocuspocus closes with its own codes; map them to P12.
     const like: WebSocketLike = {
       send: (data) => ws.send(data as Uint8Array),
-      close: (code?: number, reason?: string) => ws.close(mapHocuspocusClose(code, sock.authed), reason),
+      close: (code?: number, reason?: string) => closeSock(sock, mapHocuspocusClose(code, sock.authed), reason),
       get readyState() {
         return ws.readyState;
       },
@@ -456,7 +614,8 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     const conn = hocuspocus.handleConnection(like, request, {} as CollabContext);
 
     ws.on("message", (data: RawData, isBinary: boolean) => {
-      if (sock.closed) return;
+      // A socket we are closing is not listened to any more (CR I2).
+      if (sock.closed || sock.closing) return;
       if (!isBinary) return closeSock(sock, 1003, "binary only");
       const bytes = toBytes(data);
       const t = Date.now();
@@ -495,14 +654,7 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     ws.on("pong", () => conn.touch());
     ws.on("close", (code: number, reason: Buffer) => {
       sock.closed = true;
-      socks.delete(sock);
-      if (sock.preTimer) clearTimeout(sock.preTimer);
-      if (!sock.authed) releasePreauth(ip);
-      else if (sock.userId) {
-        const set = socksByUser.get(sock.userId);
-        set?.delete(sock);
-        if (set && set.size === 0) socksByUser.delete(sock.userId);
-      }
+      release(sock);
       if (sock.socketId) sockBySocketId.delete(sock.socketId);
       conn.handleClose({ code, reason: reason.toString("utf8") });
     });
@@ -510,9 +662,12 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
 
   /**
    * G22 pre-apply gate: an update that would take the document past 2 MiB is not
-   * applied; the document is marked full (every later update from any connection
-   * is refused) and its connections get `page_full`. Read-only connections are
-   * left to Hocuspocus (it never applies their updates), so they cannot fill a page.
+   * applied. The page is then closed to new updates from any connection (they
+   * get `page_full`), but the saver keeps storing the ≤ 2 MiB state it has: only
+   * Go's 413 stops saving (CR C1). Read-only connections are left to Hocuspocus
+   * (it never applies their updates), so they cannot fill a page. The exact size
+   * is measured at most once per second per page; in between an update whose
+   * estimate is over is refused without closing the page (CR M3 / AppSec M3).
    */
   function admitUpdate(sock: Sock, name: string, update: Uint8Array): boolean {
     const doc = hocuspocus.documents.get(name);
@@ -522,24 +677,41 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     if (!doc || !saver) return true;
     const own = doc.getConnections().find((c) => c.socketId === sock.socketId);
     if (!own || own.readOnly) return true;
-    if (saver.full) {
+    if (saver.full || gateFull.has(pageId)) {
       own.sendStateless(PAGE_FULL);
       return false;
     }
     let size = docBytes.get(pageId) ?? 0;
     if (size + update.byteLength > lim.maxDocStateBytes) {
-      // The estimate only grows; measure before refusing.
+      const t = Date.now();
+      if (t - (lastMeasure.get(pageId) ?? -Infinity) < SIZE_MEASURE_INTERVAL_MS) {
+        own.sendStateless(PAGE_FULL);
+        return false;
+      }
+      lastMeasure.set(pageId, t);
       const current = Y.encodeStateAsUpdate(doc);
       size = current.byteLength;
+      docBytes.set(pageId, size);
       if (size + update.byteLength > lim.maxDocStateBytes && Y.mergeUpdates([current, update]).byteLength > lim.maxDocStateBytes) {
-        saver.markFull();
-        docBytes.set(pageId, size);
+        gateFull.add(pageId);
         log.warn("collab page full", { pageId, bytes: size });
         doc.broadcastStateless(PAGE_FULL);
         return false;
       }
     }
     docBytes.set(pageId, size + update.byteLength);
+    // Apply it here, with Hocuspocus's own connection origin (same broadcast,
+    // attribution and store hooks), so a failure is seen: y-protocols swallows
+    // apply errors. An update that decoded but fails to integrate closes the
+    // socket 4400 (CR I3: accepted residual risk — a writer can change the
+    // document anyway). The message Hocuspocus then handles re-applies nothing.
+    try {
+      Y.applyUpdate(doc, update, { source: "connection", connection: own });
+    } catch {
+      log.warn("collab message refused", { reason: "update_failed", ip: sock.ip });
+      closeSock(sock, CLOSE.MALFORMED, "malformed update");
+      return false;
+    }
     return true;
   }
 
@@ -602,7 +774,8 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       try {
         do {
           state.again = false;
-          await rechecker.runOnce(projectId);
+          // Go-triggered: the grant is already gone → check and close first, then flush.
+          await rechecker.runOnce(projectId, { flushFirst: false });
         } while (state.again);
       } finally {
         projectRechecks.delete(projectId);
@@ -611,10 +784,15 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
   }
 
   const controls: Controls = {
-    recheck: recheckProject,
+    recheck(projectId) {
+      noteRevocation("project", projectId);
+      recheckProject(projectId);
+    },
     disconnect(by) {
+      if ("userId" in by) noteRevocation("user", by.userId);
+      else noteRevocation("session", by.sessionId);
       let n = 0;
-      for (const s of socks) {
+      for (const s of [...socks]) {
         if (!s.authed) continue;
         if ("userId" in by ? s.userId === by.userId : s.sessionId === by.sessionId) {
           closeSock(s, CLOSE.FORBIDDEN, "");
@@ -628,6 +806,8 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       // The page is deleted: drop it without saving, then close its connections.
       registry.drop(pageId);
       docBytes.delete(pageId);
+      gateFull.delete(pageId);
+      lastMeasure.delete(pageId);
       const n = closePage(pageId, CLOSE.PAGE_DELETED, actorUserId);
       log.info("collab evict", { pageId, sockets: n });
       return n;

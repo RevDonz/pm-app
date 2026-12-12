@@ -103,9 +103,14 @@ export class DocSaver {
     return !this._gone && !this.stopped && !this._full && (this.pending || this.running !== null);
   }
 
-  /** True after a 413 (or T16's pre-apply size gate): nothing more is stored. */
+  /** True after Go's 413: nothing more is stored. (The pre-apply gate does not set it.) */
   get full(): boolean {
     return this._full;
+  }
+
+  /** True while the saver waits out a failure or no-grant backoff. */
+  get backingOff(): boolean {
+    return this.failures > 0 || this.noGrantStreak > 0;
   }
 
   /** True after a 410: the page is deleted; nothing more is stored. */
@@ -134,7 +139,7 @@ export class DocSaver {
     this.lastEditor = { id: userId, seq: this.seq };
   }
 
-  /** Marks the document full (413 or the pre-apply size gate); stores stop. */
+  /** Marks the document full (Go answered 413): it cannot be stored any more; stores stop. */
   markFull(): void {
     this._full = true;
     this.wakeUp();

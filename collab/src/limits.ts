@@ -1,3 +1,5 @@
+import v8 from "node:v8";
+
 /**
  * Resource limits (§5.6.7, G77) and the close codes collab → web (plan ruling
  * P12). The values are the spec's; `Limits` lets tests shrink a budget while
@@ -8,7 +10,11 @@ export const PREAUTH_TIMEOUT_MS = 5_000;
 export const PREAUTH_MAX_MESSAGES = 8;
 export const PREAUTH_MAX_BYTES = 64 * 1024;
 export const PREAUTH_PER_IP = 20;
+/** Plan addition (AppSec M4): pre-auth sockets in the whole process (IPv6 per-IP keys are /64). */
+export const PREAUTH_GLOBAL = 100;
 export const MAX_CONN_PER_USER = 10;
+/** Plan addition (AppSec L2): distinct documents one user may have open at once. */
+export const MAX_DOCS_PER_USER = 20;
 export const MAX_CONN_PER_PROCESS = 500;
 export const MAX_MSG_PER_SEC = 30;
 export const MAX_BYTES_PER_MIN = 4 * 1024 * 1024;
@@ -23,12 +29,24 @@ export const MAX_DOCS = 300;
 /** Unsaved changes plus the state of every retained copy. */
 export const MAX_UNSAVED_BYTES = 128 * 1024 * 1024;
 /**
- * Plan addition (T16): V8 heap in use above which new connections are refused.
- * 300 documents × 2 MiB do not fit `mem_limit: 512m` (a Y.Doc takes ≈ 1.2× its
- * encoded size when typed, up to ≈ 13× for adversarial edit patterns), so the
- * document count alone cannot keep the process alive; this gate does.
+ * Plan addition (T16): new connections are refused once the V8 heap in use passes
+ * this share of the heap limit. 300 documents × 2 MiB do not fit `mem_limit:
+ * 512m` (a Y.Doc takes ≈ 1.2× its encoded size when typed, up to ≈ 13× for
+ * adversarial edit patterns), so the document count alone cannot keep the
+ * process alive. Derived from `v8.getHeapStatistics().heap_size_limit` (set it
+ * with `--max-old-space-size`, e.g. 384 under mem_limit 512m), never a constant
+ * that could sit above the real limit.
  */
-export const MAX_HEAP_USED_BYTES = 320 * 1024 * 1024;
+export const HEAP_GATE_RATIO = 0.7;
+export function heapGateBytes(heapSizeLimit = v8.getHeapStatistics().heap_size_limit): number {
+  return Math.floor(heapSizeLimit * HEAP_GATE_RATIO);
+}
+/** The size gate measures a document exactly at most this often. */
+export const SIZE_MEASURE_INTERVAL_MS = 1_000;
+/** A rejected or closing socket that ignores the close handshake is cut after this. */
+export const CLOSE_GRACE_MS = 1_000;
+/** Revocations (recheck / disconnect) are remembered this long: a token lives ≤ 65 s. */
+export const REVOCATION_WINDOW_MS = 65_000;
 
 /** Close codes (P12 table). */
 export const CLOSE = Object.freeze({
@@ -47,7 +65,9 @@ export type Limits = {
   preauthMaxMessages: number;
   preauthMaxBytes: number;
   preauthPerIp: number;
+  preauthGlobal: number;
   maxConnPerUser: number;
+  maxDocsPerUser: number;
   maxConnPerProcess: number;
   maxMsgPerSec: number;
   maxBytesPerMin: number;
@@ -64,7 +84,9 @@ export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
   preauthMaxMessages: PREAUTH_MAX_MESSAGES,
   preauthMaxBytes: PREAUTH_MAX_BYTES,
   preauthPerIp: PREAUTH_PER_IP,
+  preauthGlobal: PREAUTH_GLOBAL,
   maxConnPerUser: MAX_CONN_PER_USER,
+  maxDocsPerUser: MAX_DOCS_PER_USER,
   maxConnPerProcess: MAX_CONN_PER_PROCESS,
   maxMsgPerSec: MAX_MSG_PER_SEC,
   maxBytesPerMin: MAX_BYTES_PER_MIN,
@@ -73,7 +95,7 @@ export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
   awarenessPerSec: AWARENESS_PER_SEC,
   maxDocs: MAX_DOCS,
   maxUnsavedBytes: MAX_UNSAVED_BYTES,
-  maxHeapUsedBytes: MAX_HEAP_USED_BYTES,
+  maxHeapUsedBytes: heapGateBytes(),
 });
 
 /**
