@@ -41,6 +41,8 @@ type SeedReport struct {
 	// Saves and Events (page.updated) include the first save of every page.
 	Saves, Events int
 	// RevisionsBytes is pg_total_relation_size('page_revisions') afterwards.
+	// Likely a lower bound for real pages of this length: the seed has some
+	// hundred words, so Postgres compresses its texts better than prose.
 	RevisionsBytes int64
 	// WALBytes is what the server's write-ahead log grew by during the editing
 	// sessions, a VACUUM of pages after each day included. The log belongs to

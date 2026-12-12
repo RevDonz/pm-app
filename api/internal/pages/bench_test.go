@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -51,9 +52,7 @@ func TestPagesSeedShape(t *testing.T) {
 	assert.Equal(t, 2, e.countRows(`SELECT count(*) FROM pages WHERE content_rev = 37`))
 	assert.Equal(t, 2, e.countRows(`SELECT count(*) FROM pages WHERE parent_id IS NOT NULL`))
 	assert.InDelta(t, 100<<10, e.countRows(`SELECT sum(octet_length(content_text)) FROM pages`), 5<<10)
-	// Two for each busy page at the start of the second day: yesterday's last
-	// state, dated yesterday, so ten seconds later the hourly one is due again.
-	assert.Equal(t, 2*2, e.countRows(`SELECT count(*) FROM page_revisions`))
+	assert.Equal(t, 2, e.countRows(`SELECT count(*) FROM page_revisions`), "one for each busy page, at the start of the second day")
 	assert.Zero(t, e.countRows(`SELECT count(*) FROM collab_grants`))
 	assert.Equal(t, before, e.countRows(`SELECT count(*) FROM sessions`))
 
@@ -74,6 +73,10 @@ type explainTx struct {
 	t    *testing.T
 	plan string
 }
+
+// updatedRow: the statement changed exactly one row, so the plan measured a
+// save and not a miss.
+var updatedRow = regexp.MustCompile(`(?m)^Update on pages .*\(actual time=\S+ rows=1(\.00)? loops=1\)`)
 
 type noRow struct{}
 
@@ -150,6 +153,7 @@ func TestStoreExplainUnder100ms(t *testing.T) {
 				Now: pgtype.Timestamptz{Time: time.Now(), Valid: true}, Emits: true})
 			require.NoError(t, tx.Commit(ctx)) // committed, so dead rows gather as they do in use
 			e.exec(`UPDATE pages SET content_rev = $2 WHERE id = $1`, e.page.ID, rev+1)
+			require.Regexp(t, updatedRow, x.plan)
 			_, after, ok := strings.Cut(x.plan, "Execution Time: ")
 			require.True(t, ok, x.plan)
 			var v float64
@@ -233,14 +237,14 @@ func TestThirtyDaySimulationReport(t *testing.T) {
 	t.Logf(`30 days of 5 pages, one editor-hour a day each, a save every 10 s (%s of work)
 saves %d, page.updated %d (%.2f a minute and page while somebody types)
 busy pages at the end: state %d KiB, text %d KiB; ydoc_state storage %q (e = EXTERNAL)
-page_revisions %d bytes = %s in %d revisions (%d KiB each)
+page_revisions %d bytes = %s in %d revisions (%d KiB each); likely a lower bound: the seed's small vocabulary compresses better than prose
 WAL %d bytes = %.0f MiB per editor-hour, %.0f KiB a save (whole server: an upper bound)
 pages with TOAST and indexes: %s`,
 		time.Since(start).Round(time.Second), rep.Saves, rep.Events, float64(rep.Events-200)/(editorHours*60),
 		busyState>>10, busyText>>10, storage, rep.RevisionsBytes, size("page_revisions"), revisions, int(rep.RevisionsBytes)/max(1, revisions)>>10,
 		rep.WALBytes, float64(rep.WALBytes)/editorHours/(1<<20), float64(rep.WALBytes)/float64(rep.Saves-200)/(1<<10), size("pages"))
 	assert.Equal(t, 200+5*30*360, rep.Saves)
-	assert.Equal(t, 5*29*2, revisions, "two at the start of every further day (see TestPagesSeedShape)")
+	assert.Equal(t, 5*29, revisions, "one at the start of every further day")
 
 	t.Run("WAL of one save", func(t *testing.T) { reportSaveWAL(t, e) })
 	t.Run("search p95 under 100 ms", func(t *testing.T) { searchP95(t, e) })

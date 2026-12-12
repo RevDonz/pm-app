@@ -220,6 +220,7 @@ type Page struct {
 	UpdatedAt            pgtype.Timestamptz `json:"updated_at"`
 	ContentUpdatedAt     pgtype.Timestamptz `json:"content_updated_at"`
 	LastContentEventAt   pgtype.Timestamptz `json:"last_content_event_at"`
+	LastHourlyRevisionAt pgtype.Timestamptz `json:"last_hourly_revision_at"`
 	LastShrinkRevisionAt pgtype.Timestamptz `json:"last_shrink_revision_at"`
 	DeletedAt            pgtype.Timestamptz `json:"deleted_at"`
 	DeletedBy            *uuid.UUID         `json:"deleted_by"`

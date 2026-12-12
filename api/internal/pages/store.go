@@ -35,7 +35,7 @@ const (
 	// page in this interval (G69).
 	ContentEventInterval = 60 * time.Second
 	// RevisionInterval: a save keeps the old document as a revision when the
-	// newest hourly revision is older than this (§5.6.1).
+	// last hourly revision was taken longer ago than this (§5.6.1).
 	RevisionInterval = time.Hour
 	// ShrinkRevisionInterval: a save that cuts the text by more than half
 	// keeps the old document too, but at most once per page in this interval.
@@ -402,10 +402,7 @@ func store(ctx context.Context, tx pgx.Tx, req StoreRequest, in *prepared, d Sto
 	text := richtext.TruncateUTF8(fillMentions(in.text, names), richtext.MaxPageTextBytes)
 	now := d.now() // after the lock waits, so successive saves keep their order
 	emits := eventDue(page, now)
-	rev, err := revisionDue(ctx, q, page, len(text), now)
-	if err != nil {
-		return StoreResult{}, err
-	}
+	rev := revisionDue(page, len(text), now)
 	if (emits || rev != noRevision) && !hasProject {
 		return StoreResult{}, errNeedsProject
 	}
@@ -430,7 +427,7 @@ func store(ctx context.Context, tx pgx.Tx, req StoreRequest, in *prepared, d Sto
 	row, err := q.UpdatePageContent(ctx, dbq.UpdatePageContentParams{
 		ID: page.ID, BaseRev: req.BaseRev, YdocState: in.state, ContentSha256: in.sum[:], Content: in.content, ContentText: text,
 		Editors: editors, LastEditorID: last, Now: pgtype.Timestamptz{Time: now, Valid: true},
-		Emits: emits, Shrinks: rev == shrinkRevision,
+		Emits: emits, Hourly: rev == hourlyRevision, Shrinks: rev == shrinkRevision,
 	})
 	if err != nil {
 		return StoreResult{}, fmt.Errorf("pages: save content: %w", err)
@@ -559,28 +556,30 @@ const (
 )
 
 // revisionDue says whether this save first copies the document it replaces
-// (§5.6.1): hourly when the newest hourly revision is older than
-// RevisionInterval (a page without one counts from its creation), else as a
-// shrink revision when the save cuts content_text (to newLen bytes) by more
+// (§5.6.1): hourly when the last hourly revision was taken more than
+// RevisionInterval ago (a page without one counts from its creation), else as
+// a shrink revision when the save cuts content_text (to newLen bytes) by more
 // than half and the last of those was taken ShrinkRevisionInterval ago. A
 // page never saved has nothing to keep.
-func revisionDue(ctx context.Context, q *dbq.Queries, page dbq.LockPageForStoreRow, newLen int, now time.Time) (revisionKind, error) {
+//
+// What counts is when a revision was taken, not its created_at: the first
+// save of a day keeps yesterday's last document, dated yesterday, and the
+// next hourly one is due an hour after that save.
+func revisionDue(page dbq.LockPageForStoreRow, newLen int, now time.Time) revisionKind {
 	if !page.HasContent {
-		return noRevision, nil
+		return noRevision
 	}
-	last, err := q.LastHourlyRevisionAt(ctx, page.ID)
-	if errors.Is(err, pgx.ErrNoRows) {
+	last := page.LastHourlyRevisionAt
+	if !last.Valid {
 		last = page.CreatedAt
-	} else if err != nil {
-		return noRevision, fmt.Errorf("pages: last revision: %w", err)
 	}
 	if now.Sub(last.Time) > RevisionInterval {
-		return hourlyRevision, nil
+		return hourlyRevision
 	}
 	if newLen*2 < int(page.TextBytes) && (!page.LastShrinkRevisionAt.Valid || now.Sub(page.LastShrinkRevisionAt.Time) >= ShrinkRevisionInterval) {
-		return shrinkRevision, nil
+		return shrinkRevision
 	}
-	return noRevision, nil
+	return noRevision
 }
 
 // keepRevision copies the page's document and prunes the revisions of the

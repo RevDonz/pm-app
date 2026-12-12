@@ -300,7 +300,7 @@ const getPageForStore = `-- name: GetPageForStore :one
 SELECT p.id, p.project_id, pr.key AS project_key, p.title, (p.deleted_at IS NOT NULL)::boolean AS deleted,
        p.content_rev, p.content_sha256, (p.ydoc_state IS NOT NULL)::boolean AS has_content,
        octet_length(p.content_text)::int AS text_bytes, p.created_at, p.editors_since_revision,
-       p.last_content_event_at, p.last_shrink_revision_at
+       p.last_content_event_at, p.last_hourly_revision_at, p.last_shrink_revision_at
 FROM pages p
 JOIN projects pr ON pr.id = p.project_id
 WHERE p.id = $1
@@ -319,6 +319,7 @@ type GetPageForStoreRow struct {
 	CreatedAt            pgtype.Timestamptz `json:"created_at"`
 	EditorsSinceRevision []uuid.UUID        `json:"editors_since_revision"`
 	LastContentEventAt   pgtype.Timestamptz `json:"last_content_event_at"`
+	LastHourlyRevisionAt pgtype.Timestamptz `json:"last_hourly_revision_at"`
 	LastShrinkRevisionAt pgtype.Timestamptz `json:"last_shrink_revision_at"`
 }
 
@@ -343,6 +344,7 @@ func (q *Queries) GetPageForStore(ctx context.Context, id uuid.UUID) (GetPageFor
 		&i.CreatedAt,
 		&i.EditorsSinceRevision,
 		&i.LastContentEventAt,
+		&i.LastHourlyRevisionAt,
 		&i.LastShrinkRevisionAt,
 	)
 	return i, err
@@ -551,19 +553,6 @@ type InsertPageRevisionParams struct {
 func (q *Queries) InsertPageRevision(ctx context.Context, arg InsertPageRevisionParams) error {
 	_, err := q.db.Exec(ctx, insertPageRevision, arg.ID, arg.Shrink, arg.PageID)
 	return err
-}
-
-const lastHourlyRevisionAt = `-- name: LastHourlyRevisionAt :one
-SELECT created_at FROM page_revisions WHERE page_id = $1 AND NOT shrink ORDER BY created_at DESC LIMIT 1
-`
-
-// When the state of the newest hourly revision was saved; shrink revisions
-// do not count. No row: none yet.
-func (q *Queries) LastHourlyRevisionAt(ctx context.Context, pageID uuid.UUID) (pgtype.Timestamptz, error) {
-	row := q.db.QueryRow(ctx, lastHourlyRevisionAt, pageID)
-	var created_at pgtype.Timestamptz
-	err := row.Scan(&created_at)
-	return created_at, err
 }
 
 const lastSiblingSortKey = `-- name: LastSiblingSortKey :one
@@ -1163,7 +1152,7 @@ const lockPageForStore = `-- name: LockPageForStore :one
 SELECT p.id, p.project_id, pr.key AS project_key, p.title, (p.deleted_at IS NOT NULL)::boolean AS deleted,
        p.content_rev, p.content_sha256, (p.ydoc_state IS NOT NULL)::boolean AS has_content,
        octet_length(p.content_text)::int AS text_bytes, p.created_at, p.editors_since_revision,
-       p.last_content_event_at, p.last_shrink_revision_at
+       p.last_content_event_at, p.last_hourly_revision_at, p.last_shrink_revision_at
 FROM pages p
 JOIN projects pr ON pr.id = p.project_id
 WHERE p.id = $1
@@ -1183,6 +1172,7 @@ type LockPageForStoreRow struct {
 	CreatedAt            pgtype.Timestamptz `json:"created_at"`
 	EditorsSinceRevision []uuid.UUID        `json:"editors_since_revision"`
 	LastContentEventAt   pgtype.Timestamptz `json:"last_content_event_at"`
+	LastHourlyRevisionAt pgtype.Timestamptz `json:"last_hourly_revision_at"`
 	LastShrinkRevisionAt pgtype.Timestamptz `json:"last_shrink_revision_at"`
 }
 
@@ -1204,6 +1194,7 @@ func (q *Queries) LockPageForStore(ctx context.Context, id uuid.UUID) (LockPageF
 		&i.CreatedAt,
 		&i.EditorsSinceRevision,
 		&i.LastContentEventAt,
+		&i.LastHourlyRevisionAt,
 		&i.LastShrinkRevisionAt,
 	)
 	return i, err
@@ -1628,8 +1619,9 @@ SET ydoc_state = $1::bytea, content_sha256 = $2::bytea,
     content_updated_by = COALESCE($6::uuid, content_updated_by),
     content_updated_at = $7::timestamptz,
     last_content_event_at = CASE WHEN $8::boolean THEN $7::timestamptz ELSE last_content_event_at END,
-    last_shrink_revision_at = CASE WHEN $9::boolean THEN $7::timestamptz ELSE last_shrink_revision_at END
-WHERE id = $10 AND content_rev = $11::bigint AND deleted_at IS NULL
+    last_hourly_revision_at = CASE WHEN $9::boolean THEN $7::timestamptz ELSE last_hourly_revision_at END,
+    last_shrink_revision_at = CASE WHEN $10::boolean THEN $7::timestamptz ELSE last_shrink_revision_at END
+WHERE id = $11 AND content_rev = $12::bigint AND deleted_at IS NULL
 RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
           created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
 `
@@ -1643,6 +1635,7 @@ type UpdatePageContentParams struct {
 	LastEditorID  *uuid.UUID         `json:"last_editor_id"`
 	Now           pgtype.Timestamptz `json:"now"`
 	Emits         bool               `json:"emits"`
+	Hourly        bool               `json:"hourly"`
 	Shrinks       bool               `json:"shrinks"`
 	ID            uuid.UUID          `json:"id"`
 	BaseRev       int64              `json:"base_rev"`
@@ -1679,6 +1672,7 @@ func (q *Queries) UpdatePageContent(ctx context.Context, arg UpdatePageContentPa
 		arg.LastEditorID,
 		arg.Now,
 		arg.Emits,
+		arg.Hourly,
 		arg.Shrinks,
 		arg.ID,
 		arg.BaseRev,

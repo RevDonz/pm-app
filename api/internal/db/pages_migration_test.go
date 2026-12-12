@@ -131,8 +131,8 @@ func TestPagesMigrationOnLiveData(t *testing.T) {
 	assert.Equal(t, 1, count(`SELECT count(*) FROM pg_attribute WHERE attrelid = 'pages'::regclass AND attname = 'ydoc_state' AND attstorage = 'e'`), "STORAGE EXTERNAL")
 	assert.Equal(t, 1, count(`SELECT count(*) FROM pg_class c JOIN pg_class tt ON tt.oid = c.reltoastrelid WHERE c.oid = 'pages'::regclass
 		AND c.reloptions = '{autovacuum_vacuum_scale_factor=0.02}' AND tt.reloptions = '{autovacuum_vacuum_scale_factor=0.02}'`))
-	assert.Equal(t, 3, count(`SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND (table_name, column_name) IN
-		(('pages', 'last_content_event_at'), ('pages', 'last_shrink_revision_at'), ('page_revisions', 'shrink'))`))
+	assert.Equal(t, 4, count(`SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND (table_name, column_name) IN
+		(('pages', 'last_content_event_at'), ('pages', 'last_hourly_revision_at'), ('pages', 'last_shrink_revision_at'), ('page_revisions', 'shrink'))`))
 
 	page, pn := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	require.NoError(t, exec(`INSERT INTO pages (id, project_id, title, sort_key, created_by) VALUES ($1, $2, 'Rapat', 'a0', $3)`, page, p, u))

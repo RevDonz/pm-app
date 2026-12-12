@@ -522,9 +522,49 @@ func TestStoreRevisionKeepsOldState(t *testing.T) {
 	assert.Equal(t, []uuid.UUID{budi}, e.row().editors, "reset to this save's editors")
 
 	e.storeAt(t0.Add(62*time.Minute), e.req(3, "isi keempat"))
-	assert.Len(t, e.revisions(), 1, "the last revision (the state of minute 30) is under an hour old")
-	e.storeAt(t0.Add(91*time.Minute), e.req(4, "isi kelima"))
-	assert.Len(t, e.revisions(), 2)
+	e.storeAt(t0.Add(121*time.Minute), e.req(4, "isi kelima"))
+	assert.Len(t, e.revisions(), 1, "the last one was taken in minute 61, though it holds minute 30")
+	e.storeAt(t0.Add(122*time.Minute), e.req(5, "isi keenam"))
+	revs = e.revisions()
+	require.Len(t, revs, 2)
+	assert.Equal(t, "isi kelima", revs[1].text)
+}
+
+// A session takes one revision when it starts, the last document of the
+// session before, and then one an hour.
+func TestStoreOneRevisionPerSessionStart(t *testing.T) {
+	e := newStoreEnv(t)
+	t0 := time.Now().Truncate(time.Microsecond)
+	rev := int64(0)
+	save := func(at time.Time) {
+		e.storeAt(at, e.req(rev, fmt.Sprint("simpan ", rev)))
+		rev++
+	}
+	texts := func() (out []string) {
+		for _, r := range e.revisions() {
+			out = append(out, r.text)
+		}
+		return out
+	}
+	e.exec(`UPDATE pages SET created_at = $2 WHERE id = $1`, e.page.ID, t0)
+	for m := range 3 { // a short first session: simpan 0 to 2
+		save(t0.Add(time.Duration(m) * time.Minute))
+	}
+	assert.Empty(t, texts())
+	day2 := t0.Add(24 * time.Hour)
+	for s := range 7 { // simpan 3 to 9, ten seconds apart
+		save(day2.Add(time.Duration(s) * 10 * time.Second))
+	}
+	assert.Equal(t, []string{"simpan 2"}, texts(), "one, not one per save of the first minutes")
+	save(day2.Add(time.Hour)) // simpan 10
+	assert.Len(t, texts(), 1, "not yet more than an hour")
+	save(day2.Add(time.Hour + 10*time.Second)) // simpan 11
+	assert.Equal(t, []string{"simpan 2", "simpan 10"}, texts())
+	// A page edited once a day keeps one revision a day.
+	for d := 2; d <= 6; d++ {
+		save(t0.Add(time.Duration(d) * 24 * time.Hour)) // simpan 12 to 16
+	}
+	assert.Equal(t, []string{"simpan 2", "simpan 10", "simpan 11", "simpan 12", "simpan 13", "simpan 14", "simpan 15"}, texts())
 }
 
 func TestStoreRevisionOnBigShrink(t *testing.T) {

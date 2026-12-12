@@ -384,7 +384,7 @@ DELETE FROM collab_grants WHERE id = ANY(sqlc.arg(ids)::uuid[]);
 SELECT p.id, p.project_id, pr.key AS project_key, p.title, (p.deleted_at IS NOT NULL)::boolean AS deleted,
        p.content_rev, p.content_sha256, (p.ydoc_state IS NOT NULL)::boolean AS has_content,
        octet_length(p.content_text)::int AS text_bytes, p.created_at, p.editors_since_revision,
-       p.last_content_event_at, p.last_shrink_revision_at
+       p.last_content_event_at, p.last_hourly_revision_at, p.last_shrink_revision_at
 FROM pages p
 JOIN projects pr ON pr.id = p.project_id
 WHERE p.id = $1;
@@ -395,7 +395,7 @@ WHERE p.id = $1;
 SELECT p.id, p.project_id, pr.key AS project_key, p.title, (p.deleted_at IS NOT NULL)::boolean AS deleted,
        p.content_rev, p.content_sha256, (p.ydoc_state IS NOT NULL)::boolean AS has_content,
        octet_length(p.content_text)::int AS text_bytes, p.created_at, p.editors_since_revision,
-       p.last_content_event_at, p.last_shrink_revision_at
+       p.last_content_event_at, p.last_hourly_revision_at, p.last_shrink_revision_at
 FROM pages p
 JOIN projects pr ON pr.id = p.project_id
 WHERE p.id = $1
@@ -414,11 +414,6 @@ JOIN sessions s ON s.id = g.session_id AND s.user_id = g.user_id
 JOIN users u ON u.id = g.user_id
 WHERE g.page_id = $1 AND g.mode = 'write' AND g.expires_at > now() AND s.expires_at > now()
   AND u.deactivated_at IS NULL AND pm_can_view_project(p.project_id, g.user_id);
-
--- name: LastHourlyRevisionAt :one
--- When the state of the newest hourly revision was saved; shrink revisions
--- do not count. No row: none yet.
-SELECT created_at FROM page_revisions WHERE page_id = $1 AND NOT shrink ORDER BY created_at DESC LIMIT 1;
 
 -- name: InsertPageRevision :exec
 -- Copies the page's current document, before the save that replaces it, as a
@@ -471,6 +466,7 @@ SET ydoc_state = sqlc.arg(ydoc_state)::bytea, content_sha256 = sqlc.arg(content_
     content_updated_by = COALESCE(sqlc.narg(last_editor_id)::uuid, content_updated_by),
     content_updated_at = sqlc.arg(now)::timestamptz,
     last_content_event_at = CASE WHEN sqlc.arg(emits)::boolean THEN sqlc.arg(now)::timestamptz ELSE last_content_event_at END,
+    last_hourly_revision_at = CASE WHEN sqlc.arg(hourly)::boolean THEN sqlc.arg(now)::timestamptz ELSE last_hourly_revision_at END,
     last_shrink_revision_at = CASE WHEN sqlc.arg(shrinks)::boolean THEN sqlc.arg(now)::timestamptz ELSE last_shrink_revision_at END
 WHERE id = sqlc.arg(id) AND content_rev = sqlc.arg(base_rev)::bigint AND deleted_at IS NULL
 RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
