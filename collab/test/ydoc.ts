@@ -1,7 +1,8 @@
-import { Schema } from "prosemirror-model";
+import { Schema } from "@tiptap/pm/model";
 import * as Y from "yjs";
 import { pageContent } from "../src/content.js";
-import { PageRepair, type RepairResult } from "../src/repair.js";
+import { inspectUpdate } from "../src/gate.js";
+import { applyAndFill, normalizePage } from "../src/repair.js";
 
 /** The editor's schema (TipTap's content expressions for the nodes of pageSchema.ts). */
 export const schema = new Schema({
@@ -48,7 +49,7 @@ export function copyOf(doc: Y.Doc): Y.Doc {
   Y.applyUpdate(c, Y.encodeStateAsUpdate(doc));
   return c;
 }
-export const json = (doc: Y.Doc) => pageContent(doc).content;
+export const json = (doc: Y.Doc) => pageContent(doc);
 
 /** Every visible character below the page, whatever holds it. */
 export function chars(doc: Y.Doc): string {
@@ -102,38 +103,29 @@ export function misfit(doc: Y.Doc): string | null {
   }
 }
 
-/** What server.ts does with a page: apply, repair in the same turn, hand out both as one update. */
+/** What server.ts does with a page: the gate, then the update and what it left empty, handed out as one. */
 export class Room {
-  readonly repair: PageRepair;
-  readonly total: RepairResult = { fixed: 0, moved: 0, rescued: 0, bytes: 0 };
-  constructor(readonly doc: Y.Doc) {
-    this.repair = new PageRepair(doc);
-  }
+  /** Nodes inserted where something had become empty. */
+  filled = 0;
+  refused: string[] = [];
+  constructor(readonly doc: Y.Doc) {}
   load(): this {
-    this.add(this.repair.load("load"));
+    this.filled += normalizePage(this.doc, "load").filled;
     return this;
   }
-  /** Returns the broadcast, or null when the update was refused. */
+  /** Returns the broadcast; null when the update was refused or has to wait. */
   apply(update: Uint8Array): Uint8Array | null {
-    const all = this.repair.prepare(Y.decodeUpdate(update));
-    if (!all) return null;
+    const verdict = inspectUpdate(this.doc, Y.decodeUpdate(update));
+    if (verdict.kind !== "ok") {
+      this.refused.push(verdict.kind === "gap" ? "gap" : verdict.reason);
+      return null;
+    }
     const out: Uint8Array[] = [];
     const collect = (u: Uint8Array) => out.push(u);
     this.doc.on("update", collect);
-    for (const part of this.repair.parts(update, all)) {
-      const prepared = this.repair.prepare(Y.decodeUpdate(part))!;
-      const transactions: Y.Transaction[] = [];
-      const note = (t: Y.Transaction) => transactions.push(t);
-      this.doc.on("afterTransaction", note);
-      Y.applyUpdate(this.doc, part, "client");
-      this.doc.off("afterTransaction", note);
-      this.add(this.repair.after(prepared, transactions));
-    }
+    this.filled += applyAndFill(this.doc, update, verdict.created, "client");
     this.doc.off("update", collect);
     return out.length > 0 ? Y.mergeUpdates(out) : new Uint8Array([0, 0]);
-  }
-  private add(r: RepairResult): void {
-    for (const k of ["fixed", "moved", "rescued", "bytes"] as const) this.total[k] += r[k];
   }
 }
 
@@ -150,22 +142,25 @@ export function random(seed: number): { int(n: number): number; pick<T>(list: re
   return { int: (n) => Math.floor(next() * n), pick: (list) => list[Math.floor(next() * list.length)]!, chance: (q) => next() < q };
 }
 
-/** What the web does to protect a browser, after every remote change (T21): nodes past level 64 are cut off, for everyone. */
-export function prune(doc: Y.Doc): void {
-  const cut = (t: Y.XmlFragment, depth: number) => {
-    for (let i = t.length - 1; i >= 0; i--) {
-      const k: unknown = t.get(i);
-      if (!(k instanceof Y.XmlElement)) continue;
-      if (depth >= 64) t.delete(i, 1);
-      else cut(k, depth + 1);
-    }
-  };
-  doc.transact(() => cut(page(doc), 1), "prune");
+/** The page's first text, as an editor has it after a click; an empty page gets a paragraph with one. */
+export function textIn(doc: Y.Doc): Y.XmlText {
+  const root = page(doc);
+  if (root.length === 0) doc.transact(() => root.insert(0, [p(new Y.XmlText())]));
+  return (root.get(0) as Y.XmlElement).get(0) as Y.XmlText;
+}
+/** All text of a page; undefined without a document. */
+export function pageText(doc: Y.Doc): string;
+export function pageText(doc: Y.Doc | null | undefined): string | undefined;
+export function pageText(doc: Y.Doc | null | undefined): string | undefined {
+  return doc ? chars(doc) : undefined;
 }
 
-/** The last paragraph inside the first block. */
-export function innermost(doc: Y.Doc): Y.XmlElement {
-  let e = page(doc).get(0) as Y.XmlElement;
-  while (e.nodeName !== "paragraph") e = e.get(e.length - 1) as Y.XmlElement;
-  return e;
+/** Changes a document in one transaction and returns that change as an update. */
+export function edit(doc: Y.Doc, change: (root: Y.XmlFragment) => void): Uint8Array {
+  const updates: Uint8Array[] = [];
+  const note = (u: Uint8Array) => updates.push(u);
+  doc.on("update", note);
+  doc.transact(() => change(page(doc)));
+  doc.off("update", note);
+  return updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates);
 }

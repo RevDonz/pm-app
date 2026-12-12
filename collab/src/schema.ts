@@ -43,14 +43,11 @@ const MARKS = new Set(MARK_NAMES);
 
 /** Go's MaxPageDocDepth: the longest node path, the doc and the text included. */
 export const MAX_DEPTH = 64;
-/** Go's maxPageDocNodes is 200,000 objects; new nodes are refused a little earlier. */
-export const MAX_NODES = 190_000;
 
 /** The rule of an element by name; null for an unknown one (and for an element that calls itself "doc"). */
 export function ruleOf(name: string): NodeRule | null {
   return name !== "doc" && Object.hasOwn(NODES, name) ? NODES[name]! : null;
 }
-export const DOC_RULE = NODES.doc as NodeRule;
 
 /**
  * An element by the name of something that is no element in Yjs. ProseMirror
@@ -61,14 +58,31 @@ export function isReserved(name: string): boolean {
   return name === "doc" || name === "text";
 }
 
-export function isItem(name: string): boolean {
-  return ITEMS.has(name);
+/** The name of a Y.XmlText here (no element can have it: `text` is a node name in ProseMirror). */
+export const TEXT = "#text";
+
+/**
+ * May `child` ever stand in `parent` ("doc" or a node's name)? Only the kind of
+ * the child counts; that something must be there or come first is another matter.
+ */
+export function mayHold(parent: string, child: string): boolean {
+  const rule = Object.hasOwn(NODES, parent) ? NODES[parent]! : null;
+  const own = ruleOf(child);
+  if (!rule || rule.kind === "leaf" || (child !== TEXT && !own)) return false;
+  if (rule.kind === "list") return child === rule.item;
+  const inline = own === null || (own.kind === "leaf" && own.inline);
+  if (rule.kind === "text") return inline && !(rule.code && own);
+  return !inline && !ITEMS.has(child);
 }
 
-/** y-tiptap stores a mark that can overlap itself as `name--<8 characters of a hash>`. */
-export function markName(attribute: string): string {
-  return /^(.*)--[a-zA-Z0-9+/=]{8}$/s.exec(attribute)?.[1] ?? attribute;
+/** Levels below a node that it needs so that somebody can type in it: a list holds an item, a paragraph and its text. */
+const BELOW = { list: 3, blocks: 2, text: 1, leaf: 0 } as const;
+/** Is there room for this node at `level` (the doc is 1)? */
+export function hasRoom(name: string, level: number): boolean {
+  const rule = ruleOf(name);
+  return level + (rule ? BELOW[rule.kind] : 0) <= MAX_DEPTH;
 }
+
 export function isMark(name: string): boolean {
   return MARKS.has(name);
 }

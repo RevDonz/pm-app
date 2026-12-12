@@ -1,4 +1,6 @@
 import * as Y from "yjs";
+import { log } from "./log.js";
+import { REJECTED_KEEP_MS } from "./limits.js";
 import { DB_ORIGIN, type DocSaver } from "./saver.js";
 
 type Entry = {
@@ -8,6 +10,8 @@ type Entry = {
   retained: Y.Doc | null;
   /** Encoded size of the retained copy (memory budget). */
   retainedBytes: number;
+  /** Gives a retained page up that Go keeps refusing. */
+  timer?: NodeJS.Timeout;
 };
 
 /**
@@ -20,6 +24,8 @@ type Entry = {
  */
 export class DocRegistry {
   private readonly entries = new Map<string, Entry>();
+
+  constructor(private readonly rejectedKeepMs = REJECTED_KEEP_MS) {}
 
   get size(): number {
     return this.entries.size;
@@ -63,7 +69,14 @@ export class DocRegistry {
     Y.applyUpdate(copy, state, DB_ORIGIN);
     saver.rebind(copy);
     const projectId = this.entries.get(pageId)?.projectId ?? "";
-    this.entries.set(pageId, { saver, projectId, retained: copy, retainedBytes: state.byteLength });
+    const entry: Entry = { saver, projectId, retained: copy, retainedBytes: state.byteLength };
+    this.entries.set(pageId, entry);
+    entry.timer = setInterval(() => {
+      // Only a page Go refuses as it is: nobody changes it, so no try can succeed.
+      if (!saver.rejected) return;
+      log.error("collab gave up a page that the api refuses", { pageId, bytes: state.byteLength });
+      this.drop(pageId);
+    }, this.rejectedKeepMs).unref();
     saver.markDirty(); // nobody is connected: no debounce to wait for
   }
 
@@ -77,6 +90,7 @@ export class DocRegistry {
     // Not DB_ORIGIN: these are unsaved changes (the saver is still dirty for them).
     Y.applyUpdate(doc, Y.encodeStateAsUpdate(e.retained), "registry");
     e.saver.rebind(doc);
+    clearInterval(e.timer);
     e.retained = null;
     e.retainedBytes = 0;
     // A saver sleeping in backoff (api down, no grant) tries again now.
@@ -95,6 +109,7 @@ export class DocRegistry {
     const e = this.entries.get(pageId);
     if (!e) return;
     this.entries.delete(pageId);
+    clearInterval(e.timer);
     e.saver.stop();
   }
 

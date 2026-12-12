@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { describe, expect, test } from "vitest";
-import { MARK_NAMES, MAX_DEPTH, MAX_NODES, NODE_NAMES, ruleOf } from "../src/schema.js";
+import { MARK_NAMES, MAX_DEPTH, NODE_NAMES, ruleOf } from "../src/schema.js";
 
 // The other two copies of the schema; in lane Y alone they are not in the tree yet.
 // PAGEDOC_GO and PAGE_SCHEMA_TS point the test at another checkout.
@@ -22,7 +22,7 @@ describe("the page schema is the same in collab, Go and the web", () => {
     for (const name of map("leafNodes").keys()) if (name !== "text") expect(ruleOf(name)!.kind, name).toBe("leaf");
     expect(sorted([...map("plainMarks").keys(), "link"])).toEqual(sorted(MARK_NAMES));
     expect(Number(go!.match(/MaxPageDocDepth = (\d+)/)![1])).toBe(MAX_DEPTH);
-    expect(Number(go!.match(/maxPageDocNodes = (\d+)/)![1])).toBeGreaterThan(MAX_NODES);
+    expect(Number(go!.match(/maxPageDocNodes = (\d+)/)![1])).toBe(200_000); // gate.test.ts: so many do not fit in 2 MiB
   });
 
   test.skipIf(!web)("the web's pageSchema.ts: names and attributes", () => {

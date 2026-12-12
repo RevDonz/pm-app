@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as Y from "yjs";
 import { CheckError, type ApiClient, type CheckFailure, type CheckPair, type CheckResult, type LoadResult, type StoreOutcome, type StoreRequest } from "../src/api.js";
+import { pageText, textIn } from "./ydoc.js";
 
 /** One page as the Go api holds it. */
 export type FakePage = {
@@ -57,7 +58,7 @@ export class FakeGo implements ApiClient {
     const pageId = o.pageId ?? randomUUID();
     const projectId = o.projectId ?? randomUUID();
     const doc = new Y.Doc();
-    if (o.text) doc.getText("t").insert(0, o.text);
+    textIn(doc).insert(0, o.text ?? "");
     this.pages.set(pageId, {
       projectId,
       rev: o.text ? 1 : 0,
@@ -273,7 +274,7 @@ function goAccepts(content: unknown): boolean {
 export function textOf(state: Uint8Array): string {
   const doc = new Y.Doc();
   if (state.byteLength > 0) Y.applyUpdate(doc, state);
-  return doc.getText("t").toString();
+  return pageText(doc);
 }
 
 /** True when `outer` already contains everything in `inner` (inserts and deletes). */

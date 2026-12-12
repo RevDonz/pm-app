@@ -8,6 +8,7 @@ import { waitFor } from "./helpers.js"; // also installs the quiet log sink
 
 /** Waits until the saver has nothing unsaved (without flush(), which caps backoff sleeps). */
 const settle = (saver: DocSaver) => waitFor(() => !saver.dirty, 10_000);
+import { textIn } from "./ydoc.js";
 
 const RETRY: StoreOutcome = { kind: "retry", status: 503 };
 
@@ -18,6 +19,7 @@ function setup(o: { text?: string; go?: FakeGo; pageId?: string; onSleep?: (ms: 
   const doc = new Y.Doc();
   const page = go.pages.get(pageId)!;
   Y.applyUpdate(doc, page.state, DB_ORIGIN); // as onLoadDocument does
+  const text = textIn(doc);
   const sent: StatelessMsg[] = [];
   const closes: Array<[number, string]> = [];
   const sleeps: number[] = [];
@@ -35,7 +37,6 @@ function setup(o: { text?: string; go?: FakeGo; pageId?: string; onSleep?: (ms: 
     },
   });
   saver.baseRev = page.rev;
-  const text = doc.getText("t");
   const edit = (s: string, user?: string) => {
     if (user) saver.noteEditor(user);
     text.insert(text.length, s);
@@ -110,7 +111,7 @@ describe("DocSaver", () => {
 
   test("409 stale_store → DB state applied, stored again at once with the new base_rev; text from both sides present", async () => {
     const s = setup({ text: "base " });
-    s.go.storeFromElsewhere(s.pageId, (d) => d.getText("t").insert(0, "theirs ")); // rev 2 elsewhere
+    s.go.storeFromElsewhere(s.pageId, (d) => textIn(d).insert(0, "theirs ")); // rev 2 elsewhere
     s.edit("mine", "u1");
     s.saver.markDirty();
     await s.saver.flush();
@@ -292,13 +293,13 @@ describe("DocSaver", () => {
     // A DB merge (another process's edit) makes nothing dirty and attributes nobody.
     const other = new Y.Doc();
     Y.applyUpdate(other, s.go.pages.get(s.pageId)!.state);
-    other.getText("t").insert(0, "elsewhere ");
+    textIn(other).insert(0, "elsewhere ");
     Y.applyUpdate(s.doc, Y.encodeStateAsUpdate(other), DB_ORIGIN);
     expect(s.saver.dirty).toBe(false);
     expect(s.saver.unsavedBytes).toBe(0);
 
     // A 409 merge keeps the attribution of the pending change only.
-    s.go.storeFromElsewhere(s.pageId, (d) => d.getText("t").insert(0, ">"));
+    s.go.storeFromElsewhere(s.pageId, (d) => textIn(d).insert(0, ">"));
     s.edit("3", "u3");
     s.saver.markDirty();
     await s.saver.flush();
@@ -417,12 +418,7 @@ describe("DocSaver", () => {
 
   test("content is yDocToProsemirrorJSON of the 'default' fragment at the attempt's start", async () => {
     const s = setup();
-    const frag = s.doc.getXmlFragment("default");
-    const p = new Y.XmlElement("paragraph");
-    const text = new Y.XmlText();
-    text.insert(0, "hello");
-    p.insert(0, [text]);
-    frag.insert(0, [p]);
+    s.edit("hello");
     s.saver.markDirty();
     await settle(s.saver);
     expect(s.go.stores[0]!.req.content).toEqual({
@@ -517,7 +513,7 @@ describe("DocSaver", () => {
       const pending: Promise<void>[] = [];
       for (let step = 0; step < 60; step++) {
         const i = rnd() < 0.5 ? 0 : 1;
-        const t = docs[i]!.getText("t");
+        const t = textIn(docs[i]!);
         const r = rnd();
         if (r < 0.45) t.insert(Math.floor(rnd() * (t.length + 1)), `${i}.${step} `);
         else if (r < 0.6 && t.length > 2) t.delete(Math.floor(rnd() * (t.length - 1)), 1);

@@ -88,6 +88,8 @@ export class DocSaver {
   /** Until this instant (a flush's deadline) backoff sleeps are capped at FLUSH_MAX_SLEEP_MS. */
   private flushUntil = 0;
   private noGrantStreak = 0;
+  /** Changes were given up (no grant): the document holds more than the database until a store succeeds. */
+  private gaveUp = false;
   /** Go refused (422) the document as it was at this change: not sent again until it changes. */
   private rejectedAt: number | null = null;
 
@@ -105,6 +107,11 @@ export class DocSaver {
     // A full document's changes cannot be stored any more: not dirty (it would
     // otherwise be retained and flushed forever).
     return !this._gone && !this.stopped && !this._full && (this.pending || this.running !== null);
+  }
+
+  /** True while the database has everything that is in the document. */
+  get saved(): boolean {
+    return !this.pending && !this.running && !this._full && !this._gone && !this.stopped && !this.gaveUp;
   }
 
   /** True after Go's 413: nothing more is stored. (The pre-apply gate does not set it.) */
@@ -255,7 +262,7 @@ export class DocSaver {
       let content: unknown;
       try {
         state = Y.encodeStateAsUpdate(this.doc);
-        content = pageContent(this.doc).content;
+        content = pageContent(this.doc);
       } catch (err) {
         // The document itself is the problem: trying the same again cannot help.
         log.error("collab page cannot be converted", { pageId: this.pageId, error: err instanceof Error ? err : String(err) });
@@ -273,6 +280,7 @@ export class DocSaver {
       switch (outcome.kind) {
         case "ok": {
           this.baseRev = outcome.contentRev;
+          this.gaveUp = false;
           this.failures = 0;
           this.staleStreak = 0;
           this.noGrantStreak = 0;
@@ -334,6 +342,7 @@ export class DocSaver {
             });
             this.noGrantStreak = 0;
             this.pendingBytes = 0;
+            this.gaveUp = true;
             break;
           }
           this.pending = true;

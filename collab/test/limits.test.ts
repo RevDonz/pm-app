@@ -17,6 +17,15 @@ import {
   PREAUTH_PER_IP,
   PREAUTH_TIMEOUT_MS,
   WindowCounter,
+  WorkBudget,
+  CLOSE_UPDATE,
+  MAX_UPDATE_MS,
+  MAX_LOAD_MS,
+  MAX_WORK_MS_PER_MIN,
+  REJECTED_KEEP_MS,
+  GAP_MAX_MESSAGES,
+  GAP_MAX_BYTES,
+  GAP_MAX_MS,
 } from "../src/limits.js";
 import {
   authFrame,
@@ -37,6 +46,8 @@ import {
   type TestClaims,
   type TestProvider,
 } from "./helpers.js";
+import { pageText, textIn } from "./ydoc.js";
+import { ranOut, withDeadline } from "../src/deadline.js";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
@@ -67,9 +78,37 @@ async function authed(r: Running, c: TestClaims): Promise<RawClient> {
   return client;
 }
 
-const serverText = (r: Running, c: TestClaims) => r.collab.hocuspocus.documents.get(`page:${c.pid}`)?.getText("t").toString();
+const serverText = (r: Running, c: TestClaims) => pageText(r.collab.hocuspocus.documents.get(`page:${c.pid}`));
 
 describe("limits", () => {
+  test("a person's work runs off over a minute; once it is spent nothing is done until then", () => {
+    const work = new WorkBudget(6_000); // 100 ms run off per second
+    work.add("a", 5_900, 0);
+    expect(work.spent("a", 0)).toBe(false);
+    work.add("a", 4_000, 0); // the last piece may go over
+    expect(work.spent("a", 0)).toBe(true);
+    expect(work.spent("b", 0)).toBe(false);
+    expect(work.spent("a", 38_000)).toBe(true);
+    expect(work.spent("a", 39_100)).toBe(false);
+  });
+
+  test("a deadline stops a loop without end, passes results and errors on, and works again afterwards", () => {
+    let error: unknown;
+    const start = Date.now();
+    try {
+      withDeadline(50, () => {
+        for (;;);
+      });
+    } catch (err) {
+      error = err;
+    }
+    expect(ranOut(error)).toBe(true);
+    expect(Date.now() - start).toBeLessThan(2_000);
+    expect(withDeadline(1_000, () => 42)).toBe(42);
+    expect(() => withDeadline(1_000, () => { throw new Error("mine"); })).toThrow("mine");
+    expect(ranOut(new Error("mine"))).toBe(false);
+  });
+
   test("the limit constants are the spec's values", () => {
     // PREAUTH_PER_IP: the spec's 20, lowered to 5 by controller ruling (AppSec N1).
     expect([PREAUTH_TIMEOUT_MS, PREAUTH_MAX_MESSAGES, PREAUTH_MAX_BYTES, PREAUTH_PER_IP]).toEqual([5_000, 8, 64 * 1024, 5]);
@@ -77,6 +116,15 @@ describe("limits", () => {
     expect([MAX_MESSAGE_BYTES, MAX_DOC_STATE_BYTES, AWARENESS_MAX_BYTES, AWARENESS_PER_SEC]).toEqual([1024 * 1024, 2 * 1024 * 1024, 4 * 1024, 5]);
     expect([MAX_DOCS, MAX_UNSAVED_BYTES]).toEqual([300, 128 * 1024 * 1024]);
     expect(CLOSE).toMatchObject({ MALFORMED: 4400, UNAUTHORIZED: 4401, FORBIDDEN: 4403, LOAD_REFUSED: 4404, PAGE_DELETED: 4410, RATE_LIMITED: 4429, BUSY: 4503, TOO_BIG: 1009 });
+    expect(CLOSE_UPDATE).toEqual({
+      malformed: { code: 4400, reason: "malformed" },
+      hostile: { code: 4400, reason: "refused" },
+      schema: { code: 4406, reason: "schema" },
+      resync: { code: 4409, reason: "resync" },
+      work: { code: 4429, reason: "work" },
+    });
+    expect([MAX_UPDATE_MS, MAX_LOAD_MS, MAX_WORK_MS_PER_MIN, REJECTED_KEEP_MS]).toEqual([4_000, 5_000, 10_000, 3_600_000]);
+    expect([GAP_MAX_MESSAGES, GAP_MAX_BYTES, GAP_MAX_MS]).toEqual([64, 256 * 1024, 10_000]);
     const w = new WindowCounter(1_000, 3);
     expect([w.hit(0), w.hit(10), w.hit(20), w.hit(30)]).toEqual([true, true, true, false]);
     expect(w.hit(1_011)).toBe(true); // the first two hits left the window
@@ -186,7 +234,7 @@ describe("limits", () => {
     const c = pageClaims(r.go, Date.now());
     const client = await authed(r, c);
     const doc = new Y.Doc();
-    doc.getText("t").insert(0, "x".repeat(MAX_MESSAGE_BYTES));
+    textIn(doc).insert(0, "x".repeat(MAX_MESSAGE_BYTES));
     const update = Y.encodeStateAsUpdate(doc);
     client.send(updateFrame(`page:${c.pid}`, update));
     expect((await client.closed).code).toBe(1009);
@@ -203,7 +251,7 @@ describe("limits", () => {
     const pb = open(r, b);
     expect(await pa.outcome).toBe("synced");
     expect(await pb.outcome).toBe("synced");
-    const ta = pa.doc.getText("t");
+    const ta = textIn(pa.doc);
     const chunk = "a".repeat(900_000);
     ta.insert(0, chunk);
     await waitFor(() => serverText(r, a)?.length === 900_000, 5_000);
@@ -218,7 +266,7 @@ describe("limits", () => {
     // Another connection's small update is refused too.
     const fullCount = () => pb.stateless.filter((x) => x === '{"type":"page_full"}').length;
     const before = fullCount(); // pb may already know (marking full is broadcast)
-    pb.doc.getText("t").insert(0, "small");
+    textIn(pb.doc).insert(0, "small");
     await waitFor(() => fullCount() > before, 5_000);
     await sleep(200);
     expect(serverText(r, a)?.startsWith("small")).toBe(false);
@@ -233,18 +281,18 @@ describe("limits", () => {
     const writer = open(r, w);
     expect(await writer.outcome).toBe("synced");
     // The writer fills ~1.2 MB: a reader's 900 KB would cross 2 MiB if it counted.
-    writer.doc.getText("t").insert(0, "w".repeat(600_000)); // two messages: each under the 1 MiB frame limit
+    textIn(writer.doc).insert(0, "w".repeat(600_000)); // two messages: each under the 1 MiB frame limit
     await waitFor(() => serverText(r, w)?.length === 600_000, 5_000);
-    writer.doc.getText("t").insert(0, "w".repeat(600_000));
+    textIn(writer.doc).insert(0, "w".repeat(600_000));
     await waitFor(() => serverText(r, w)?.length === 1_200_000, 5_000);
     const reader = await authed(r, pageClaims(r.go, Date.now(), { pid: w.pid, prj: w.prj, m: "r" }));
     const d = new Y.Doc();
-    d.getText("t").insert(0, "r".repeat(900_000));
+    textIn(d).insert(0, "r".repeat(900_000));
     reader.send(updateFrame(`page:${w.pid}`, Y.encodeStateAsUpdate(d)));
     await sleep(300);
     expect(r.collab.registry.get(w.pid)!.full).toBe(false);
     expect(serverText(r, w)?.length).toBe(1_200_000); // and Hocuspocus did not apply it either
-    writer.doc.getText("t").insert(0, "still writable ");
+    textIn(writer.doc).insert(0, "still writable ");
     await waitFor(() => serverText(r, w)?.startsWith("still writable ") === true);
   });
 
@@ -253,7 +301,7 @@ describe("limits", () => {
     const c = pageClaims(r.go, Date.now());
     const good = open(r, c);
     expect(await good.outcome).toBe("synced");
-    good.doc.getText("t").insert(0, "intact");
+    textIn(good.doc).insert(0, "intact");
     await waitFor(() => serverText(r, c) === "intact");
     const before = Y.encodeStateAsUpdate(r.collab.hocuspocus.documents.get(`page:${c.pid}`)!);
     const evil = await authed(r, pageClaims(r.go, Date.now(), { pid: c.pid, prj: c.prj }));
@@ -265,7 +313,7 @@ describe("limits", () => {
     expect(serverText(r, c)).toBe("intact");
     expect(Buffer.from(Y.encodeStateAsUpdate(r.collab.hocuspocus.documents.get(`page:${c.pid}`)!)).equals(Buffer.from(before))).toBe(true);
     // The honest connection is unaffected.
-    good.doc.getText("t").insert(6, "!");
+    textIn(good.doc).insert(6, "!");
     await waitFor(() => serverText(r, c) === "intact!");
   });
 
@@ -287,17 +335,17 @@ describe("limits", () => {
     expect(await open(r, pageClaims(r.go, Date.now(), { pid: d1.pid, prj: d1.prj })).outcome).toBe("synced");
     // A retained (unloaded but unsaved) document still counts.
     r.go.storeDown = true;
-    p2.doc.getText("t").insert(0, "unsaved");
+    textIn(p2.doc).insert(0, "unsaved");
     await waitFor(() => serverText(r, d2) === "unsaved");
     p2.destroy();
     await waitFor(() => r.collab.hocuspocus.documents.size === 1, 5_000);
     expect(r.collab.registry.size).toBe(2);
     expect(await open(r, pageClaims(r.go, Date.now())).outcome).toEqual({ failed: "4503" });
     // Unsaved bytes over the budget: every new connection is refused, existing ones keep editing.
-    p1.doc.getText("t").insert(0, "y".repeat(70 * 1024));
+    textIn(p1.doc).insert(0, "y".repeat(70 * 1024));
     await waitFor(() => serverText(r, d1)?.length === 70 * 1024, 5_000);
     expect(await open(r, pageClaims(r.go, Date.now(), { pid: d1.pid, prj: d1.prj })).outcome).toEqual({ failed: "4503" });
-    p1.doc.getText("t").insert(0, "still editing ");
+    textIn(p1.doc).insert(0, "still editing ");
     await waitFor(() => serverText(r, d1)?.startsWith("still editing ") === true);
     // The process is still up and recovers once the api is back.
     r.go.storeDown = false;

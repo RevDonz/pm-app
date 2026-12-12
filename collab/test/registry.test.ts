@@ -13,7 +13,9 @@ import {
   type Running,
   type TestClaims,
   type TestProvider,
+  captureLogs,
 } from "./helpers.js";
+import { pageText, textIn } from "./ydoc.js";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
@@ -45,7 +47,7 @@ describe("collab load and save through the api", () => {
     const wrongPrj = claims(Date.now(), { pid: real.pageId }); // prj is random
     const p1 = open(r, wrongPrj);
     expect(await p1.outcome).toEqual({ failed: "4401" });
-    expect(p1.doc.getText("t").toString()).toBe(""); // nothing of the page reached the client
+    expect(pageText(p1.doc)).toBe(""); // nothing of the page reached the client
 
     // Go said yes to the connect check, then changed its mind before the load
     // (otherwise the check already refuses: connect.test).
@@ -76,7 +78,7 @@ describe("collab load and save through the api", () => {
     const ok = claims(Date.now(), { pid: real.pageId, prj: real.projectId });
     const p2 = open(r, ok);
     expect(await p2.outcome).toBe("synced");
-    await waitFor(() => p2.doc.getText("t").toString() === "secret");
+    await waitFor(() => pageText(p2.doc) === "secret");
   });
 
   test("200 → saved {content_rev} to every connection of the document", async () => {
@@ -87,13 +89,13 @@ describe("collab load and save through the api", () => {
     const pb = open(r, b);
     expect(await pa.outcome).toBe("synced");
     expect(await pb.outcome).toBe("synced");
-    pa.doc.getText("t").insert(0, "hello");
+    textIn(pa.doc).insert(0, "hello");
     await waitFor(() => r.go.stores.length === 1, 5_000); // after the 2 s debounce
     for (const p of [pa, pb]) await waitFor(() => p.stateless.includes('{"type":"saved","content_rev":1}'));
     expect(r.go.text(a.pid)).toBe("hello");
     expect(r.go.stores[0]!.req).toMatchObject({ pageId: a.pid, baseRev: 0, editorIds: [a.uid], lastEditorId: a.uid });
     // content is yDocToProsemirrorJSON(doc, "default") of the state at the attempt's start.
-    expect(r.go.stores[0]!.req.content).toEqual({ type: "doc", content: [] });
+    expect(r.go.stores[0]!.req.content).toEqual({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "hello" }] }] });
   });
 
   test("a 409 merge on a live document reaches every client and attributes only the editor", async () => {
@@ -104,8 +106,8 @@ describe("collab load and save through the api", () => {
     const pb = open(r, b);
     expect(await pa.outcome).toBe("synced");
     expect(await pb.outcome).toBe("synced");
-    r.go.storeFromElsewhere(a.pid, (d) => d.getText("t").insert(0, "elsewhere ")); // another process, rev 1
-    pa.doc.getText("t").insert(0, "mine");
+    r.go.storeFromElsewhere(a.pid, (d) => textIn(d).insert(0, "elsewhere ")); // another process, rev 1
+    textIn(pa.doc).insert(0, "mine");
     await waitFor(() => r.go.stores.some((s) => s.outcome?.kind === "ok"), 5_000);
     expect(r.go.stores.map((s) => [s.outcome?.kind, s.req.editorIds, s.req.lastEditorId])).toEqual([
       ["stale", [a.uid], a.uid],
@@ -113,9 +115,9 @@ describe("collab load and save through the api", () => {
     ]);
     // The DB merge was broadcast: both clients converge on both sides' text.
     for (const p of [pa, pb]) {
-      await waitFor(() => /elsewhere/.test(p.doc.getText("t").toString()) && /mine/.test(p.doc.getText("t").toString()));
+      await waitFor(() => /elsewhere/.test(pageText(p.doc)) && /mine/.test(pageText(p.doc)));
     }
-    expect(r.go.text(a.pid)).toBe(pa.doc.getText("t").toString());
+    expect(r.go.text(a.pid)).toBe(pageText(pa.doc));
     // Nothing more to store: the merge itself is not an unsaved change.
     await new Promise((res) => setTimeout(res, 2_500));
     expect(r.go.stores).toHaveLength(2);
@@ -128,8 +130,8 @@ describe("collab load and save through the api", () => {
     const p1 = open(r, c);
     expect(await p1.outcome).toBe("synced");
     r.go.storeDown = true;
-    p1.doc.getText("t").insert(0, "unsaved words");
-    await waitFor(() => r.collab.hocuspocus.documents.get(`page:${c.pid}`)?.getText("t").toString() === "unsaved words");
+    textIn(p1.doc).insert(0, "unsaved words");
+    await waitFor(() => pageText(r.collab.hocuspocus.documents.get(`page:${c.pid}`)) === "unsaved words");
     p1.destroy();
     await waitFor(() => r.collab.hocuspocus.documents.size === 0, 5_000);
     expect(r.collab.registry.retainedDoc(c.pid)).not.toBeNull();
@@ -144,9 +146,9 @@ describe("collab load and save through the api", () => {
     expect(r.go.text(c.pid)).toBe("unsaved words");
     release();
     expect(await p2.outcome).toBe("synced");
-    await waitFor(() => p2.doc.getText("t").toString() === "unsaved words");
+    await waitFor(() => pageText(p2.doc) === "unsaved words");
     await new Promise((res) => setTimeout(res, 300));
-    expect(p2.doc.getText("t").toString()).toBe("unsaved words"); // once, not duplicated
+    expect(pageText(p2.doc)).toBe("unsaved words"); // once, not duplicated
     expect(r.go.violations).toEqual([]);
   });
 
@@ -156,7 +158,7 @@ describe("collab load and save through the api", () => {
     const p1 = open(r, c);
     expect(await p1.outcome).toBe("synced");
     r.go.pages.get(c.pid)!.grant = false; // e.g. the session ended while a save was pending
-    p1.doc.getText("t").insert(0, "written before logout");
+    textIn(p1.doc).insert(0, "written before logout");
     await waitFor(() => r.go.stores.some((x) => x.outcome?.kind === "no_grant"), 5_000);
     expect(p1.stateless).not.toContain('{"type":"save_rejected"}');
     p1.destroy();
@@ -180,7 +182,7 @@ describe("collab load and save through the api", () => {
     page.rev = 5;
     const p = open(r, c);
     expect(await p.outcome).toBe("synced");
-    p.doc.getText("t").insert(0, "x");
+    textIn(p.doc).insert(0, "x");
     await waitFor(() => r.go.stores.length === 1, 5_000);
     expect(r.go.stores[0]!.req.baseRev).toBe(5);
     expect(r.go.stores[0]!.outcome?.kind).toBe("ok");
@@ -192,11 +194,11 @@ describe("collab load and save through the api", () => {
     const p = open(r, c);
     expect(await p.outcome).toBe("synced");
     r.go.storeDown = true;
-    p.doc.getText("t").insert(0, "no stash");
-    await waitFor(() => r.collab.hocuspocus.documents.get(`page:${c.pid}`)?.getText("t").toString() === "no stash");
+    textIn(p.doc).insert(0, "no stash");
+    await waitFor(() => pageText(r.collab.hocuspocus.documents.get(`page:${c.pid}`)) === "no stash");
     // afterUnloadDocument with no beforeUnloadDocument stash (e.g. cleared by a racing connect).
     await r.collab.hocuspocus.hooks("afterUnloadDocument", { instance: r.collab.hocuspocus, documentName: `page:${c.pid}` });
-    expect(r.collab.registry.retainedDoc(c.pid)?.getText("t").toString()).toBe("no stash");
+    expect(pageText(r.collab.registry.retainedDoc(c.pid))).toBe("no stash");
     expect(r.collab.registry.dirtyCount()).toBe(1);
     p.destroy();
     r.go.storeDown = false;
@@ -213,7 +215,7 @@ describe("collab load and save through the api", () => {
     expect(await pa.outcome).toBe("synced");
     expect(await pb.outcome).toBe("synced");
     r.go.pages.get(a.pid)!.deleted = true;
-    pa.doc.getText("t").insert(0, "too late");
+    textIn(pa.doc).insert(0, "too late");
     await waitFor(() => pa.closeCodes.includes(4410) && pb.closeCodes.includes(4410), 5_000);
     await waitFor(() => r.collab.hocuspocus.documents.size === 0);
     expect(r.collab.registry.size).toBe(0); // dropped, not retained
@@ -227,8 +229,8 @@ describe("collab load and save through the api", () => {
     const p1 = open(r, c);
     expect(await p1.outcome).toBe("synced");
     r.go.down = true;
-    p1.doc.getText("t").insert(0, "unsaved words");
-    await waitFor(() => r.collab.hocuspocus.documents.get(`page:${c.pid}`)?.getText("t").toString() === "unsaved words");
+    textIn(p1.doc).insert(0, "unsaved words");
+    await waitFor(() => pageText(r.collab.hocuspocus.documents.get(`page:${c.pid}`)) === "unsaved words");
     p1.destroy(); // the last connection closes while the api is down
     await waitFor(() => r.collab.hocuspocus.documents.size === 0, 5_000); // Hocuspocus unloaded it …
     expect(r.collab.registry.dirtyCount()).toBe(1); // … the registry kept it
@@ -237,7 +239,7 @@ describe("collab load and save through the api", () => {
     // A new connection (fresh token), api still down: it gets the unsaved text from memory.
     const p2 = open(r, again(c));
     expect(await p2.outcome).toBe("synced");
-    await waitFor(() => p2.doc.getText("t").toString() === "unsaved words");
+    await waitFor(() => pageText(p2.doc) === "unsaved words");
     // The api is back: it is stored, with the original author attributed.
     r.go.down = false;
     await r.collab.registry.flushAll(5_000);
@@ -250,8 +252,8 @@ describe("collab load and save through the api", () => {
 
     // Retained, then stored with nobody connected: the registry lets it go.
     r.go.down = true;
-    p2.doc.getText("t").insert(0, "more ");
-    await waitFor(() => r.collab.hocuspocus.documents.get(`page:${c.pid}`)?.getText("t").toString() === "more unsaved words");
+    textIn(p2.doc).insert(0, "more ");
+    await waitFor(() => pageText(r.collab.hocuspocus.documents.get(`page:${c.pid}`)) === "more unsaved words");
     p2.destroy();
     await waitFor(() => r.collab.hocuspocus.documents.size === 0, 5_000);
     expect(r.collab.registry.size).toBe(1);
@@ -267,12 +269,12 @@ describe("collab load and save through the api", () => {
     const p1 = open(r, c);
     expect(await p1.outcome).toBe("synced");
     r.go.down = true;
-    p1.doc.getText("t").insert(0, "mine ");
-    await waitFor(() => r.collab.hocuspocus.documents.get(`page:${c.pid}`)?.getText("t").length === 5);
+    textIn(p1.doc).insert(0, "mine ");
+    await waitFor(() => pageText(r.collab.hocuspocus.documents.get(`page:${c.pid}`))?.length === 5);
     p1.destroy();
     await waitFor(() => r.collab.hocuspocus.documents.size === 0, 5_000);
     // Another process stored meanwhile; the api comes back.
-    r.go.storeFromElsewhere(c.pid, (d) => d.getText("t").insert(0, "theirs "));
+    r.go.storeFromElsewhere(c.pid, (d) => textIn(d).insert(0, "theirs "));
     r.go.down = false;
     // A token for another project is refused even though the page is retained here.
     const intruder = { ...again(c), prj: claims(Date.now()).prj };
@@ -284,7 +286,7 @@ describe("collab load and save through the api", () => {
     // The rightful reconnect sees both sides; the save goes through 409-free with max(base_rev).
     const p2 = open(r, again(c));
     expect(await p2.outcome).toBe("synced");
-    await waitFor(() => /theirs/.test(p2.doc.getText("t").toString()) && /mine/.test(p2.doc.getText("t").toString()));
+    await waitFor(() => /theirs/.test(pageText(p2.doc)) && /mine/.test(pageText(p2.doc)));
     await r.collab.registry.flushAll(5_000);
     expect(r.go.text(c.pid)).toContain("theirs");
     expect(r.go.text(c.pid)).toContain("mine");
@@ -307,7 +309,7 @@ describe("DocRegistry", () => {
     const { doc, saver } = saverOn(go, pageId);
     reg.track(pageId, saver, projectId);
     go.down = true;
-    doc.getText("t").insert(1, "b");
+    textIn(doc).insert(1, "b");
     saver.markDirty();
     reg.retain(pageId, doc, saver);
     doc.destroy(); // Hocuspocus destroys its document after unload
@@ -318,15 +320,45 @@ describe("DocRegistry", () => {
     const fresh = new Y.Doc();
     Y.applyUpdate(fresh, go.pages.get(pageId)!.state, DB_ORIGIN);
     expect(reg.takeOver(pageId, fresh)).toBe(saver);
-    expect(fresh.getText("t").toString()).toBe("ab");
+    expect(pageText(fresh)).toBe("ab");
     expect(reg.takeOver(pageId, new Y.Doc())).toBeNull(); // not retained any more
-    fresh.getText("t").insert(2, "c"); // the saver follows the new document
+    textIn(fresh).insert(2, "c"); // the saver follows the new document
     go.down = false;
     await saver.flush();
     expect(go.text(pageId)).toBe("abc");
     reg.retain(pageId, fresh, saver);
     reg.dropIfClean(pageId);
     expect(reg.size).toBe(0);
+  });
+
+  test("a page Go keeps refusing (422) is given up after the time limit, with an error in the log; one that only waits for Go is not", async () => {
+    const go = new FakeGo();
+    const reg = new DocRegistry(60);
+    const { lines, restore } = captureLogs();
+    try {
+      const [refused, waiting] = [go.addPage({ text: "a" }), go.addPage({ text: "a" })];
+      go.storeScript = [{ kind: "rejected" }, { kind: "rejected" }];
+      for (const page of [refused, waiting]) {
+        const { doc, saver } = saverOn(go, page.pageId);
+        reg.track(page.pageId, saver, page.projectId);
+        textIn(doc).insert(1, "b");
+        saver.markDirty();
+        await waitFor(() => saver.rejected || saver.backingOff);
+        reg.retain(page.pageId, doc, saver);
+        go.storeScript = [];
+        go.down = true;
+      }
+      expect(reg.dirtyCount()).toBe(2);
+      await waitFor(() => reg.size === 1);
+      await new Promise((r) => setTimeout(r, 150));
+      expect(reg.pageIds()).toEqual([waiting.pageId]);
+      const said = lines.filter((l) => l.includes("gave up a page that the api refuses"));
+      expect(said).toHaveLength(1);
+      expect(said[0]).toContain(refused.pageId);
+    } finally {
+      restore();
+      for (const id of reg.pageIds()) reg.drop(id);
+    }
   });
 
   test("takeOver wakes a retained saver that sleeps in backoff", async () => {
@@ -337,7 +369,7 @@ describe("DocRegistry", () => {
     const saver = new DocSaver({ pageId, doc, api: go, broadcast: () => {}, close: () => {}, sleep: () => new Promise<void>(() => {}) });
     reg.track(pageId, saver, projectId);
     go.storeDown = true;
-    doc.getText("t").insert(0, "zz");
+    textIn(doc).insert(0, "zz");
     saver.markDirty();
     await go.storesReached(1);
     await new Promise((r) => setTimeout(r, 10)); // now sleeping (forever, on its own)
@@ -358,7 +390,7 @@ describe("DocRegistry", () => {
     const saver = new DocSaver({ pageId, doc, api: go, broadcast: () => {}, close: () => {}, sleep: () => new Promise<void>(() => {}) });
     reg.track(pageId, saver, projectId);
     go.storeDown = true;
-    doc.getText("t").insert(0, "x");
+    textIn(doc).insert(0, "x");
     saver.markDirty();
     await go.storesReached(1);
     await new Promise((r) => setTimeout(r, 10));
@@ -376,19 +408,19 @@ describe("DocRegistry", () => {
     const docs = pages.map(({ pageId, projectId }) => {
       const { doc, saver } = saverOn(go, pageId);
       reg.track(pageId, saver, projectId);
-      doc.getText("t").insert(0, pageId);
+      textIn(doc).insert(0, pageId);
       return doc;
     });
     // No markDirty (the debounce has not fired): flushAll stores them anyway.
     await reg.flushAll(20_000);
-    for (const [i, p] of pages.entries()) expect(go.text(p.pageId)).toBe(docs[i]!.getText("t").toString());
+    for (const [i, p] of pages.entries()) expect(go.text(p.pageId)).toBe(pageText(docs[i]!));
     expect(reg.dirtyCount()).toBe(0);
 
     // A hanging api: flushAll returns after the timeout with the work still pending.
     vi.useFakeTimers();
     try {
       go.hold();
-      docs[0]!.getText("t").insert(0, "x");
+      textIn(docs[0]!).insert(0, "x");
       let done = false;
       const flushing = reg.flushAll(20_000).then(() => (done = true));
       await vi.advanceTimersByTimeAsync(19_999);
