@@ -54,6 +54,7 @@ export function usePageActions({ sync, projectId, base, openId, onShow }: { sync
   const [creating, setCreating] = useState(false);
   const [announcement, setAnnouncement] = useState("");
   const busy = useRef(false);
+  const deleting = useRef(new Set<string>());
   const moves = useRef<Promise<void>>(Promise.resolve());
   const latest = useRef({ openId, onShow, router, alive: true });
   useEffect(() => {
@@ -180,20 +181,29 @@ export function usePageActions({ sync, projectId, base, openId, onShow }: { sync
 
   const remove = useCallback(
     async (page: PageMeta) => {
-      if (!live()) return;
+      if (deleting.current.has(page.id) || !live()) return;
+      deleting.current.add(page.id);
       const pages = sync.getState().pages;
       const gone = new Set([page.id, ...siblingsOf(pages.values(), page.id).map((p) => p.id)]);
       // The focus goes to the row that takes its place, or the one before it.
       const rows = [...document.querySelectorAll<HTMLElement>("[data-page-row]")].map((r) => r.dataset.pageRow!);
       const at = rows.indexOf(page.id);
       const next = rows.slice(at + 1).find((id) => !gone.has(id)) ?? rows.slice(0, Math.max(at, 0)).at(-1);
+      const focusNext = () => focusPageSoon(...(next ? [menuSelector(next)] : []), ANY_NEW_BUTTON);
+      const isOpen = () => latest.current.openId !== null && gone.has(latest.current.openId);
+      // The open page stays until the api agrees: a refusal must leave the user on it, as it was.
+      const waits = isOpen();
       const cmid = newMutationId();
-      sync.applyOptimistic(cmid, removePage(page.id));
-      focusPageSoon(...(next ? [menuSelector(next)] : []), ANY_NEW_BUTTON);
-      if (latest.current.openId && gone.has(latest.current.openId)) latest.current.router.push(base);
+      if (!waits) {
+        sync.applyOptimistic(cmid, removePage(page.id));
+        focusNext();
+      }
       try {
+        await moves.current; // a move still on its way must not reach the api after the delete
         await deletePage(page.id, cmid);
-        sync.confirm(cmid);
+        sync.confirm(cmid, { removedPage: page.id });
+        if (isOpen()) latest.current.router.push(base);
+        if (waits) focusNext();
         showSnackbar({
           text: `"${pageTitle(page)}" dipindah ke Sampah.`,
           action: { label: "Urungkan", run: () => void restore(page) },
@@ -206,6 +216,8 @@ export function usePageActions({ sync, projectId, base, openId, onShow }: { sync
         requestAnimationFrame(() => {
           if (!document.activeElement || document.activeElement === document.body) focusPageSoon(menuSelector(page.id));
         });
+      } finally {
+        deleting.current.delete(page.id);
       }
     },
     [base, live, restore, sync],

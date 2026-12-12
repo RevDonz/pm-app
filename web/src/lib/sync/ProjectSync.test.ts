@@ -1148,6 +1148,30 @@ describe("protocol 4: pages", () => {
     expect(s.getState().pages.has("tidak-ada")).toBe(false);
   });
 
+  test("confirm removedPage (a delete's 204) takes the page and its sub-pages out for good, echo or not", () => {
+    vi.useFakeTimers();
+    try {
+      const s = ready4([page("pg1", { version: 3 }), page("pg2", { parent_id: "pg1" }), page("pg3")]);
+      s.applyOptimistic("m1", removePage("pg1"));
+      s.confirm("m1", { removedPage: "pg1" });
+      vi.advanceTimersByTime(60_000); // no echo: the socket is down
+      expect([...s.getState().pages.keys()]).toEqual(["pg3"]);
+      expect(s.pendingCount).toBe(0);
+      s.confirm("late", { page: page("pg1", { version: 4 }) }); // an answer from before the delete
+      expect(s.getState().pages.has("pg1")).toBe(false);
+      // Its echoes change nothing; the restore (Urungkan) brings it back by its answer alone.
+      s.onEvent(pageGone(11, "pg1", 4, { client_mutation_id: "m1" }));
+      s.onEvent(pageGone(12, "pg2", 2, { client_mutation_id: "m1" }));
+      expect([...s.getState().pages.keys()]).toEqual(["pg3"]);
+      s.confirm("m2", { page: page("pg1", { version: 5 }) });
+      expect(s.getState().pages.get("pg1")?.version).toBe(5);
+      s.confirm("m3", { removedPage: "unknown" });
+      expect(s.getState().pages.size).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("removePage hides a page with its sub-pages until the echoes land", () => {
     const s = ready4([page("pg1"), page("pg2", { parent_id: "pg1" }), page("pg3")]);
     s.applyOptimistic("m1", removePage("pg1"));

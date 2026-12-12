@@ -11,6 +11,7 @@ import {
   fetchRevisions,
   fetchTrash,
   filterPageTree,
+  keepOpenBy,
   moveTargets,
   pageTitle,
   patchPage,
@@ -95,6 +96,16 @@ test("changedText names the later of the metadata and the content change", () =>
   expect(changedText({ ...p, content_updated_by: "me", content_updated_at: "2026-12-12T11:30:00+07:00" }, members, "me", now)).toBe("Diubah 30 menit lalu oleh Anda");
   expect(changedText({ ...p, updated_by: "left" }, members, "me", now)).toBe("Diubah 2 jam lalu oleh anggota lain");
   expect(changedText({ ...p, updated_by: null }, members, "me", now)).toBe("Diubah 2 jam lalu");
+});
+
+test("keepOpenBy keeps the map when nothing changed, and the lists of the pages that did not", () => {
+  const [budi, sari] = [{ id: "u2" }, { id: "u3" }] as Member[];
+  const prev = new Map([["a", [budi, sari]], ["b", [sari]]]);
+  expect(keepOpenBy(prev, new Map([["b", [sari]], ["a", [budi, sari]]]))).toBe(prev);
+  const next = keepOpenBy(prev, new Map([["a", [budi]], ["b", [sari]]]));
+  expect(next.get("a")).toEqual([budi]);
+  expect(next.get("b")).toBe(prev.get("b"));
+  expect([...keepOpenBy(prev, new Map([["b", [sari]]])).keys()]).toEqual(["b"]);
 });
 
 describe("REST", () => {

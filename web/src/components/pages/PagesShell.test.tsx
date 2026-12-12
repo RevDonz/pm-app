@@ -19,10 +19,10 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: h.push }),
 }));
 vi.mock("next/link", () => ({
-  default: ({ href, children, onNavigate, ...rest }: { href: string; children: React.ReactNode; onNavigate?: unknown }) => {
+  default: ({ href, children, onNavigate, prefetch, ...rest }: { href: string; children: React.ReactNode; onNavigate?: unknown; prefetch?: boolean }) => {
     void onNavigate;
     return (
-      <a href={href} {...rest}>
+      <a href={href} data-prefetch={String(prefetch)} {...rest}>
         {children}
       </a>
     );
@@ -183,6 +183,34 @@ describe("states", () => {
     expect(host.querySelector("[data-pages-list] [role=status]")?.textContent).toBe('Tidak ada halaman berjudul "gaji". Cari isi halaman lewat Ctrl K.');
   });
 
+  test("on a phone the no-match copy names the search icon, not Ctrl K", () => {
+    width = 390;
+    render();
+    load([page("a")]);
+    const input = host.querySelector<HTMLInputElement>("input[type=search]")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "gaji");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelector("[data-pages-list] [role=status]")?.textContent).toBe('Tidak ada halaman berjudul "gaji". Cari isi halaman lewat ikon cari di atas.');
+  });
+
+  test.each([390, 1024, 1440])("%i px, a page open, the snapshot failed: one 'Halaman tidak bisa dimuat.' with Coba lagi, the page stays mounted", (w) => {
+    width = w;
+    h.segment = "b";
+    render();
+    expect(buttons("Coba lagi")).toHaveLength(0);
+    act(() => {
+      sync.beginResync();
+      sync.markError();
+    });
+    expect(host.querySelectorAll("[role=alert]")).toHaveLength(1);
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("Halaman tidak bisa dimuat.");
+    act(() => buttons("Coba lagi")[0].click());
+    expect(h.retry).toHaveBeenCalledWith("p1");
+    expect(host.querySelector("[data-child]")).not.toBeNull();
+  });
+
   test("archived project: no Halaman baru, no writing menu items", () => {
     render({ archived: true });
     load([page("a")]);
@@ -231,6 +259,7 @@ describe("layout (P24)", () => {
     expect(titles()).toEqual([]);
     act(() => buttons("Daftar halaman")[0].click());
     expect(document.querySelector("[role=dialog]")?.textContent).toContain("Daftar halaman");
+    expect(document.querySelector("[role=dialog]")?.textContent).not.toContain("Catatan rapat");
     expect(titles()).toHaveLength(3);
   });
 
@@ -388,6 +417,7 @@ describe("writes", () => {
     const dialog = document.querySelector("[role=dialog]")!;
     const targets = [...dialog.querySelectorAll<HTMLButtonElement>("[data-move-target]")];
     expect(targets.map((t) => t.textContent)).toEqual(["Tingkat atassekarang", "Halaman a", "Halaman b"]);
+    expect(document.activeElement).toBe(targets[1]); // the first it can go to
     expect(dialog.textContent).not.toContain("tidak bisa dijadikan sub-halaman");
     act(() => targets[1].click());
     await settle();
@@ -458,13 +488,74 @@ describe("writes", () => {
     expect(document.activeElement).not.toBe(document.body);
   });
 
-  test("deleting the open page (or its parent) goes back to the list", async () => {
+  test("the page stays gone when no echo comes (the socket is down)", async () => {
     answer = (_, init) => (init.method === "DELETE" ? new Response(null, { status: 204 }) : json({ pages: [] }));
+    render();
+    load(three());
+    await choose("a", "Hapus");
+    await settle();
+    expect(sync.pendingCount).toBe(0); // nothing waits for an echo that could expire
+    expect(titles()).toEqual(["Halaman b", "Halaman c"]);
+  });
+
+  test("Hapus waits for the page's move still on its way", async () => {
+    let free!: () => void;
+    const gate = new Promise<void>((r) => (free = r));
+    answer = async (_, init) => {
+      if (init.method === "DELETE") return new Response(null, { status: 204 });
+      if (init.method !== "PATCH") return json({ pages: [] });
+      await gate;
+      return json({ page: page("a", { sort_key: "a1V", version: 2 }) });
+    };
+    render();
+    load(three());
+    await choose("a", "Turunkan");
+    await settle();
+    await act(async () => item("Hapus").click());
+    expect(titles()).toEqual(["Halaman b", "Halaman c"]); // hidden at once
+    await settle();
+    expect(calls.map((c) => c.method)).toEqual(["PATCH"]);
+    free();
+    await settle();
+    expect(calls.map((c) => c.method)).toEqual(["PATCH", "DELETE"]);
+    expect(titles()).toEqual(["Halaman b", "Halaman c"]);
+  });
+
+  test("deleting the open page (or its parent) goes back to the list once it is gone", async () => {
+    let free!: () => void;
+    const gate = new Promise<void>((r) => (free = r));
+    answer = async (_, init) => {
+      if (init.method !== "DELETE") return json({ pages: [] });
+      await gate;
+      return new Response(null, { status: 204 });
+    };
     h.segment = "a1";
     render();
     load([...three(), page("a1", { parent_id: "a" })]);
     await choose("a", "Hapus");
+    await settle();
+    expect(titles()).toHaveLength(4); // still open: it is not taken away before the api agrees
+    expect(h.push).not.toHaveBeenCalled();
+    await choose("a", "Hapus"); // asked twice, sent once
+    free();
+    await settle();
+    expect(calls).toHaveLength(1);
     expect(h.push).toHaveBeenCalledWith("/p/BIL/pages");
+    expect(titles()).toEqual(["Halaman b", "Halaman c"]);
+    expect(document.activeElement).toBe(menuOf("b"));
+  });
+
+  test("a refused delete of the open page leaves the user on it", async () => {
+    answer = (_, init) => (init.method === "DELETE" ? refused(403, "forbidden", "Hanya pembuat halaman atau admin yang bisa menghapusnya.") : json({ pages: [] }));
+    h.segment = "a";
+    render();
+    load(three());
+    await choose("a", "Hapus");
+    await settle();
+    expect(getSnackbar()?.text).toBe("Hanya pembuat halaman atau admin yang bisa menghapusnya.");
+    expect(h.push).not.toHaveBeenCalled();
+    expect(titles()).toHaveLength(3);
+    expect(host.querySelector("[data-child]")).not.toBeNull();
   });
 
   test("nothing is written while the store reloads", async () => {

@@ -45,6 +45,7 @@ export default function PageScreen() {
   }, [id, known]);
 
   if (state.project === null) {
+    if (state.status === "error") return null; // PagesShell says so, with Coba lagi
     return (
       <div role="status" aria-busy="true" className="flex flex-col gap-3">
         <span className="sr-only">Memuat halaman…</span>

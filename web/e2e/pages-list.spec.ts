@@ -124,9 +124,7 @@ test("create, rename, sub-page, drag, move and delete: the other browser follows
   await a.keyboard.type("Pindah");
   await a.keyboard.press("Enter");
   const dialog = a.getByRole("dialog", { name: "Pindahkan ke…" });
-  await expect(dialog.getByRole("button", { name: /^Tingkat atas/ })).toBeFocused();
-  await a.keyboard.press("Tab");
-  await expect(dialog.getByRole("button", { name: "Spesifikasi" })).toBeFocused();
+  await expect(dialog.getByRole("button", { name: "Spesifikasi" })).toBeFocused(); // past "Tingkat atas", where it is
   await a.keyboard.press("Enter");
   await expect(dialog).toBeHidden();
   const moved = ["Spesifikasi", "  Alur masuk", "  Panduan tim", "Notulen rapat"];
@@ -166,6 +164,35 @@ test("a reorder the api refuses goes back with a snackbar", async ({ a, project 
   refuse();
   await expect.poll(() => tree(a)).toEqual(["Satu", "Dua", "Tiga"]);
   await expect(a.locator("[data-snackbar]")).toContainText("Posisi halaman tidak valid.");
+});
+
+test("a refused delete of the open page leaves the user on it", async ({ a, project }) => {
+  await apiPage(a.request, project.id, "Satu");
+  await a.goto(`/p/${project.key}/pages`);
+  await a.getByRole("link", { name: "Satu", exact: true }).click();
+  await expect(a.getByRole("heading", { name: "Satu" })).toBeVisible();
+  const url = a.url();
+  await a.route("**/api/pages/*", (route) =>
+    route.request().method() === "DELETE" ? route.fulfill({ status: 403, json: { error: { code: "forbidden", message: "Tidak boleh." } } }) : route.continue(),
+  );
+  await menuOf(a, "Satu").click();
+  await a.getByRole("menuitem", { name: "Hapus" }).click();
+  await expect(a.locator("[data-snackbar]")).toContainText("Tidak boleh.");
+  expect(a.url()).toBe(url);
+  await expect(a.getByRole("heading", { name: "Satu" })).toBeVisible();
+  expect(await tree(a)).toEqual(["Satu"]);
+});
+
+test("390 px: a failed snapshot with a page open says so and can be retried", async ({ browser, project }) => {
+  await withPage(browser, adminState, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }, async (p) => {
+    const page = await apiPage(p.request, project.id, "Satu");
+    await p.route("**/snapshot", (route) => route.fulfill({ status: 500, json: {} }));
+    await p.goto(`/p/${project.key}/pages/${page.id}`);
+    await expect(p.getByRole("alert").filter({ hasText: "Halaman tidak bisa dimuat." })).toBeVisible({ timeout: 20_000 });
+    await p.unroute("**/snapshot");
+    await p.getByRole("button", { name: "Coba lagi" }).tap();
+    await expect(p.getByRole("heading", { name: "Satu" })).toBeVisible();
+  });
 });
 
 test("a member cannot delete someone else's page and reads why; an archived project is read-only", async ({ a, b, project }) => {

@@ -12,7 +12,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { LoadFailed } from "@/components/ui/LoadFailed";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { cn } from "@/components/ui/cn";
-import { buildPageTree, fetchTrash, filterPageTree, pagesOpenBy, pageTrashKey } from "@/lib/pages";
+import { buildPageTree, fetchTrash, filterPageTree, keepOpenBy, pagesOpenBy, pageTrashKey } from "@/lib/pages";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import { retryProject } from "@/lib/sync/socket";
 import { useProject } from "@/lib/sync/useProject";
@@ -120,7 +120,11 @@ export function PagesShell({ children }: { children: ReactNode }) {
   const tree = useMemo(() => buildPageTree(state.pages.values()), [state.pages]);
   const shown = useMemo(() => filterPageTree(tree, q), [tree, q]);
   const members = useMemo(() => new Map(state.members.map((m) => [m.id, m])), [state.members]);
-  const openBy = useMemo(() => pagesOpenBy(state.presence, members, user.id), [state.presence, members, user.id]);
+  // Presence frames come for every task someone opens: the rows hear only of a change in who has a page open.
+  const openNow = useMemo(() => pagesOpenBy(state.presence, members, user.id), [state.presence, members, user.id]);
+  const [openBy, setOpenBy] = useState(openNow);
+  const kept = keepOpenBy(openBy, openNow);
+  if (kept !== openBy) setOpenBy(kept);
   const me = useMemo(() => ({ id: user.id, admin: user.role === "admin" }), [user.id, user.role]);
   const actions = useMemo<PageTreeActions>(
     () => ({
@@ -161,6 +165,8 @@ export function PagesShell({ children }: { children: ReactNode }) {
   const inDrawer = !wide && !phone && openId !== null;
   const drawerOpen = inDrawer && drawerOn === openId;
   const movingPage = moving ? state.pages.get(moving) : undefined;
+  const failed = !loaded && state.status === "error";
+  const loadFailed = <LoadFailed title="Halaman tidak bisa dimuat." onRetry={() => retryProject(project.id)} />;
   const newButton = archived ? undefined : <NewPageButton onCreate={() => void create(null)} busy={creating} />;
 
   const list = (
@@ -184,12 +190,12 @@ export function PagesShell({ children }: { children: ReactNode }) {
             filled && newButton
           )}
         </div>
-        <p className="text-sm text-muted">Catatan rapat, spesifikasi, dan panduan tim. Diedit bersama secara langsung.</p>
+        {!drawerOpen && <p className="text-sm text-muted">Catatan rapat, spesifikasi, dan panduan tim. Diedit bersama secara langsung.</p>}
       </header>
       {drawerOpen && filled && newButton}
       {!loaded ? (
-        state.status === "error" ? (
-          <LoadFailed title="Halaman tidak bisa dimuat." onRetry={() => retryProject(project.id)} />
+        failed ? (
+          loadFailed
         ) : (
           <ListSkeleton />
         )
@@ -215,7 +221,7 @@ export function PagesShell({ children }: { children: ReactNode }) {
           </div>
           <div aria-busy={state.resyncing || undefined} className={cn(state.resyncing && "opacity-60")}>
             {shown.length === 0 ? (
-              <EmptyState icon={SearchX} text={`Tidak ada halaman berjudul "${q}". Cari isi halaman lewat Ctrl K.`} role="status" />
+              <EmptyState icon={SearchX} text={`Tidak ada halaman berjudul "${q}". Cari isi halaman lewat ${phone ? "ikon cari di atas" : "Ctrl K"}.`} role="status" />
             ) : (
               <PageTree
                 nodes={shown}
@@ -273,6 +279,8 @@ export function PagesShell({ children }: { children: ReactNode }) {
                 Daftar halaman
               </Button>
             )}
+            {/* The list is not on screen to say it (phone, drawer). */}
+            {failed && !split && !drawerOpen && loadFailed}
             {children}
           </div>
         ) : (
@@ -281,7 +289,7 @@ export function PagesShell({ children }: { children: ReactNode }) {
               key="hint"
               icon={FileText}
               text={archived ? "Pilih halaman di kiri." : "Pilih halaman di kiri, atau buat yang baru."}
-              action={newButton}
+              action={archived ? undefined : <NewPageButton variant="secondary" onCreate={() => void create(null)} busy={creating} />}
               className="min-h-48 justify-center"
             />
           )

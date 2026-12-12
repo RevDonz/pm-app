@@ -39,9 +39,10 @@ export function tabRowFor(st: { project: unknown; status: string; fase2: boolean
 }
 
 // Phone: chips in one line that scrolls sideways (no visible scrollbar; the cut-off chip shows there is more).
-// md+: underlined tabs on a hairline.
+// The scroll padding keeps a piece of the chip next to the active one in sight.
+// md+: underlined tabs on a hairline; tighter at md, where all seven with the Intake badge must fit 464 px.
 const ROW =
-  "flex h-11 items-stretch gap-2 overflow-x-auto px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:h-10 md:gap-1 md:border-b md:border-border md:px-0";
+  "flex h-11 items-stretch gap-2 overflow-x-auto scroll-px-12 px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:h-10 md:scroll-px-0 md:gap-0 md:border-b md:border-border md:px-0 lg:gap-1";
 
 /** Row 2 while the first snapshot loads: the same height, grey pills, no links, so nothing moves when the tabs arrive. */
 export function ProjectTabsPlaceholder() {
@@ -95,7 +96,7 @@ export function ProjectTabs({ projectKey, fase2, fase3, intakePending }: { proje
                   "h-11 rounded-chip border px-4",
                   current ? "border-accent bg-accent/10 text-accent-text" : "border-border bg-surface text-muted hover:text-text",
                   // md+: an underlined tab; the 2 px line sits on the row's hairline.
-                  "md:-mb-px md:h-10 md:rounded-none md:border-0 md:border-b-2 md:bg-transparent md:px-3",
+                  "md:-mb-px md:h-10 md:rounded-none md:border-0 md:border-b-2 md:bg-transparent md:px-2 lg:px-3",
                   current ? "md:border-accent-text md:text-text" : "md:border-transparent md:hover:border-border-strong",
                 )}
               >

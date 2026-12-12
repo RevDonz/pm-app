@@ -155,6 +155,19 @@ export function pagesOpenBy(users: PresenceUser[], members: ReadonlyMap<string, 
   return out;
 }
 
+/** `next`, but `prev` itself when it says the same, and the same list for every page whose people did not change. */
+export function keepOpenBy(prev: Map<string, Member[]>, next: Map<string, Member[]>): Map<string, Member[]> {
+  let same = prev.size === next.size;
+  const out = new Map<string, Member[]>();
+  for (const [id, people] of next) {
+    const old = prev.get(id);
+    const equal = old !== undefined && old.length === people.length && old.every((m, i) => m === people[i]);
+    if (!equal) same = false;
+    out.set(id, equal ? old : people);
+  }
+  return same ? prev : out;
+}
+
 // --- a page just made here: its screen puts the focus in the title
 
 let newPage: string | null = null;

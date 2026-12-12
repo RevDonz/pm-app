@@ -21,6 +21,13 @@ export function MovePageDialog({ page, tree, onMove, onClose }: { page: PageMeta
       description={pageTitle(page)}
       variant={phone ? "sheet" : "modal"}
       className={phone ? "gap-3 p-4 max-md:pb-[calc(1rem+var(--sysbar-h,0px))]" : undefined}
+      // To the first place it can go, past the one it is in (none: the dialog's own choice).
+      onOpenAutoFocus={(e) => {
+        const first = (e.currentTarget as HTMLElement).querySelector<HTMLElement>("[data-move-target]:not([aria-disabled])");
+        if (!first) return;
+        e.preventDefault();
+        first.focus();
+      }}
       // Opened from a menu that is gone: back to the ⋯ of the page, wherever it is now.
       onCloseAutoFocus={(e) => {
         e.preventDefault();

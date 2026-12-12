@@ -83,6 +83,32 @@ test("one settings icon; the view toggle is the last toolbar control", async ({ 
   await expect(a.getByRole("search", { name: "Filter task" })).toBeVisible();
 });
 
+/** Analitik (3a T15) joins the row at the 3b merge: until then a copy of a tab stands in, so the row is measured with all seven. */
+async function withAnalitik(p: Page) {
+  await tabs(p).getByRole("list").evaluate((ul) => {
+    if (ul.textContent?.includes("Analitik")) return;
+    const li = ul.children[1].cloneNode(true) as HTMLElement;
+    li.querySelector("a")!.textContent = "Analitik";
+    ul.insertBefore(li, ul.lastElementChild);
+  });
+}
+
+test("768 px: all seven tabs fit, the Intake badge included", async ({ a, project }) => {
+  for (let i = 0; i < 12; i++) {
+    const res = await a.request.post(`/api/projects/${project.id}/items`, { headers: { Origin: ORIGIN }, data: { title: `Permintaan ${i}`, intake: true } });
+    expect(res.status()).toBe(201);
+  }
+  await a.setViewportSize({ width: 768, height: 900 });
+  await a.goto(`/p/${project.key}/pages`);
+  await expect(tabs(a).getByRole("link", { name: "Intake, 12 menunggu" })).toBeVisible();
+  await withAnalitik(a);
+  await expect(tabs(a).getByRole("link")).toHaveCount(7);
+  await a.evaluate(() => document.fonts.ready);
+  const m = await tabs(a).getByRole("list").evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth, right: el.lastElementChild!.getBoundingClientRect().right, edge: el.getBoundingClientRect().right }));
+  expect(m.sw).toBeLessThanOrEqual(m.cw);
+  expect(m.right).toBeLessThanOrEqual(m.edge);
+});
+
 test.describe("phone", () => {
   test("390px: tabs scroll sideways and are 44 px high", async ({ browser, project }) => {
     const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: adminState, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });

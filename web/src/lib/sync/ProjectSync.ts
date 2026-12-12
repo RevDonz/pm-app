@@ -110,8 +110,9 @@ function inIntakeList(it: Item): boolean {
  * The server's answer to a successful mutation, for confirm(). `removed`: an
  * action that took an item off this store's lists and answered {id, version}
  * (archive, intake decline); never a DTO, which would put it back on the board.
+ * `removedPage`: a page deleted with its sub-pages (204, no version).
  */
-export type ConfirmedDTO = { item: Item } | { comment: Comment } | { page: PageMeta } | { removed: { id: string; version: number } };
+export type ConfirmedDTO = { item: Item } | { comment: Comment } | { page: PageMeta } | { removed: { id: string; version: number } } | { removedPage: string };
 
 /** A pure state transformer. Must not mutate entities it did not create. */
 export type Patch = (st: SyncState) => SyncState;
@@ -540,6 +541,7 @@ export class ProjectSync {
       if ("item" in dto) this.putByPlace(dto.item);
       else if ("removed" in dto) this.dropItem(dto.removed.id, dto.removed.version);
       else if ("page" in dto) this.putPage(dto.page);
+      else if ("removedPage" in dto) this.dropDeletedPage(dto.removedPage);
       else this.putComment(dto.comment);
       if (!this.removePending(cmid)) this.publish();
       return;
@@ -649,6 +651,18 @@ export class ProjectSync {
       }
     }
     return false;
+  }
+
+  /**
+   * Our own delete was answered. It made a version of its own, so the tombstone
+   * sits one above what we held: an older answer stays out, a restore passes.
+   */
+  private dropDeletedPage(id: string): void {
+    for (const [pid, p] of this.base.pages) {
+      if (pid !== id && p.parent_id !== id) continue;
+      this.base.pages.delete(pid);
+      this.deletedPages.set(pid, Math.max(p.version + 1, this.deletedPages.get(pid) ?? 0));
+    }
   }
 
   private putPage(p: PageMeta): boolean {

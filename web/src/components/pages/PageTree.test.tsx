@@ -19,10 +19,10 @@ vi.mock("./PageRowMenu", async (original) => {
   };
 });
 vi.mock("next/link", () => ({
-  default: ({ href, children, onNavigate, ...rest }: { href: string; children: React.ReactNode; onNavigate?: unknown }) => {
+  default: ({ href, children, onNavigate, prefetch, ...rest }: { href: string; children: React.ReactNode; onNavigate?: unknown; prefetch?: boolean }) => {
     void onNavigate;
     return (
-      <a href={href} {...rest}>
+      <a href={href} data-prefetch={String(prefetch)} {...rest}>
         {children}
       </a>
     );
@@ -93,6 +93,22 @@ test("a row links to its page and says when it changed and by whom; a blank titl
   expect(links.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([["Halaman a", "/p/BIL/pages/a"], ["Tanpa judul", "/p/BIL/pages/b"]]);
   expect(links.map((l) => l.getAttribute("aria-current"))).toEqual([null, "page"]);
   expect(row("a").textContent).toContain("Diubah 2 jam lalu oleh Budi");
+  // A list of 1,000 pages must not fetch 1,000 routes.
+  expect(links.map((l) => l.dataset.prefetch)).toEqual(["false", "false"]);
+});
+
+test("⋯ is a plain button until it is used, then the real menu; closing it gives the focus back", async () => {
+  render([page("a")]);
+  const plain = row("a").querySelector<HTMLElement>("[data-page-menu]")!;
+  expect(plain.id).toBe(""); // Radix gives its trigger an id
+  expect([plain.getAttribute("aria-haspopup"), plain.getAttribute("aria-expanded"), plain.getAttribute("aria-label")]).toEqual(["menu", "false", "Aksi lain untuk Halaman a"]);
+  // A screen reader's click has no pointer.
+  await act(async () => plain.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 })));
+  expect(items()).not.toHaveLength(0);
+  await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  await act(async () => await new Promise((r) => setTimeout(r, 40)));
+  expect(items()).toHaveLength(0);
+  expect(document.activeElement).toBe(row("a").querySelector("[data-page-menu]"));
 });
 
 test("sub-pages sit in a nested list under their page; collapsing hides them", () => {

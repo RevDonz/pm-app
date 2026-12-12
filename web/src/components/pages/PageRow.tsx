@@ -10,7 +10,7 @@ import type { Member, PageMeta } from "@/lib/types";
 import { PageRowMenu } from "./PageRowMenu";
 import type { PageTreeActions } from "./PageTree";
 
-/** More people than this: "+3". Two leave room for the title in the 280 px sidebar. */
+/** More people than this: "+3". Two leave room for "Diubah …" in the 280 px sidebar. */
 const MAX_SHOWN = 2;
 
 /** Who else has the page open, as one image with their names. */
@@ -109,6 +109,7 @@ export const PageRow = memo(function PageRow({ page, sub, href, selected, change
       <div className="min-w-0 flex-1 pl-0.5">
         <Link
           href={href}
+          prefetch={false}
           aria-current={selected ? "page" : undefined}
           onNavigate={() => actions.navigated()}
           title={title}
@@ -117,11 +118,13 @@ export const PageRow = memo(function PageRow({ page, sub, href, selected, change
         >
           {title}
         </Link>
-        <p className="line-clamp-2 text-xs text-muted">
-          {changed}
-        </p>
+        <div className="flex items-center gap-2">
+          <p title={changed} className="min-w-0 flex-1 truncate text-xs text-muted">
+            {changed}
+          </p>
+          {openBy && <OpenBy people={openBy} />}
+        </div>
       </div>
-      {openBy && <OpenBy people={openBy} />}
       {writable && <PageRowMenu page={page} sub={sub} order={sortable ? { first, last } : null} canDelete={canDelete} actions={actions} />}
     </div>
   );

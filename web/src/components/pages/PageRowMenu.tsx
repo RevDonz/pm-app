@@ -2,6 +2,7 @@
 
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { ArrowDown, ArrowUp, FilePlus2, FolderInput, MoreHorizontal, Trash2 } from "lucide-react";
+import { useState } from "react";
 import { cn } from "@/components/ui/cn";
 import { pageTitle } from "@/lib/pages";
 import type { PageMeta } from "@/lib/types";
@@ -24,12 +25,53 @@ export interface PageRowMenuProps {
   actions: PageTreeActions;
 }
 
+const triggerClass =
+  "relative z-10 inline-flex size-11 shrink-0 items-center justify-center rounded-control text-muted transition-colors duration-150 ease-out hover:bg-bg hover:text-text md:size-9";
+
 /**
- * ⋯ of a page row: Sub-halaman baru, Pindahkan ke…, Naikkan/Turunkan (the way
+ * ⋯ of a page row. A list can have 1,000 rows and Radix's menu is the costly
+ * part of one, so until it is used it is a plain button that looks and reads
+ * the same (see MoveMenu); the first press, key or click swaps the real menu
+ * in, open.
+ */
+export function PageRowMenu(props: PageRowMenuProps) {
+  const [used, setUsed] = useState(false);
+  if (used) return <RealMenu {...props} />;
+  return (
+    <button
+      type="button"
+      data-page-menu={props.page.id}
+      aria-label={`Aksi lain untuk ${pageTitle(props.page)}`}
+      aria-haspopup="menu"
+      aria-expanded={false}
+      data-state="closed"
+      className={triggerClass}
+      onPointerDown={(e) => {
+        // Like Radix's trigger: the primary button without Ctrl (a macOS right click).
+        if (e.button !== 0 || e.ctrlKey) return;
+        e.preventDefault();
+        setUsed(true);
+      }}
+      onKeyDown={(e) => {
+        if (!["Enter", " ", "ArrowDown"].includes(e.key)) return;
+        e.preventDefault();
+        setUsed(true);
+      }}
+      onClick={(e) => {
+        if (e.detail === 0) setUsed(true); // no pointer: a screen reader
+      }}
+    >
+      <MoreHorizontal aria-hidden className="size-4" />
+    </button>
+  );
+}
+
+/**
+ * The menu: Sub-halaman baru, Pindahkan ke…, Naikkan/Turunkan (the way
  * to reorder without dragging, on phones the only one; the menu stays open so
  * a page can go several places) and Hapus.
  */
-export function PageRowMenu({ page, sub, order, canDelete, actions }: PageRowMenuProps) {
+function RealMenu({ page, sub, order, canDelete, actions }: PageRowMenuProps) {
   const step = (dir: -1 | 1, atEnd: boolean, label: string, Icon: typeof ArrowUp) => (
     <Menu.Item
       aria-disabled={atEnd || undefined}
@@ -44,11 +86,11 @@ export function PageRowMenu({ page, sub, order, canDelete, actions }: PageRowMen
     </Menu.Item>
   );
   return (
-    <Menu.Root modal={false}>
+    <Menu.Root modal={false} defaultOpen>
       <Menu.Trigger
         data-page-menu={page.id}
         aria-label={`Aksi lain untuk ${pageTitle(page)}`}
-        className="relative z-10 inline-flex size-11 shrink-0 items-center justify-center rounded-control text-muted transition-colors duration-150 ease-out hover:bg-bg hover:text-text md:size-9"
+        className={triggerClass}
       >
         <MoreHorizontal aria-hidden className="size-4" />
       </Menu.Trigger>
