@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -18,6 +17,7 @@ import (
 	"pmapp/internal/auth"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
+	"pmapp/internal/mail"
 	"pmapp/internal/mutation"
 )
 
@@ -27,6 +27,9 @@ const MaxPerProject = 10
 const (
 	maxDescription = 200 // characters, webhooks_description_check
 	secretPrefix   = "whsec_"
+
+	// maxPending caps WebhookDTO.Pending.
+	maxPending = 1000
 )
 
 // Every value a CHECK of migration 0029 looks at is validated here before it
@@ -64,6 +67,11 @@ func errOwnerLost() *httpx.Error {
 		Message: "Pemilik webhook tidak lagi punya akses ke proyek ini. Ambil alih webhook untuk melanjutkan."}
 }
 
+// errUnauthenticated is the 401 of auth.RequireUser.
+func errUnauthenticated() *httpx.Error {
+	return &httpx.Error{Status: http.StatusUnauthorized, Code: "unauthenticated", Message: "Silakan masuk terlebih dahulu"}
+}
+
 func errForbidden() *httpx.Error {
 	return &httpx.Error{Status: http.StatusForbidden, Code: "forbidden", Message: "Anda tidak punya akses"}
 }
@@ -76,15 +84,16 @@ func NewSecret() string {
 	return secretPrefix + base64.RawURLEncoding.EncodeToString(b)
 }
 
-// cleanDescription trims s; an empty one is nil. Control and line-breaking
-// characters are refused: it is a one-line label, and Postgres rejects NUL.
+// cleanDescription trims s; an empty one is nil. It is a one-line label: at
+// most 200 characters, none that httpx.BadLabelRune refuses (Postgres would
+// reject a NUL, and log it).
 func cleanDescription(s *string) (*string, *httpx.Error) {
 	if s == nil {
 		return nil, nil
 	}
 	d := strings.TrimSpace(*s)
 	if utf8.RuneCountInString(d) > maxDescription ||
-		strings.ContainsFunc(d, func(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Zl, unicode.Zp) }) {
+		strings.ContainsFunc(d, httpx.BadLabelRune) {
 		return nil, errDescription()
 	}
 	if d == "" {
@@ -111,11 +120,12 @@ func requireAdmin(ctx context.Context, q *dbq.Queries, user auth.User, projectID
 
 // hide turns the 404 of a hidden project into webhook_not_found, so a webhook
 // of a private project reads like an unknown one.
-func hide(e *httpx.Error) error {
-	if e.Status == http.StatusNotFound {
+func hide(err error) error {
+	var e *httpx.Error
+	if errors.As(err, &e) && e.Status == http.StatusNotFound {
 		return errWebhookNotFound()
 	}
-	return e
+	return err
 }
 
 // readable resolves a webhook for a read: its project and URL.
@@ -133,10 +143,43 @@ func readable(ctx context.Context, q *dbq.Queries, user auth.User, id uuid.UUID)
 	return row, nil
 }
 
-// lock authorises a change of one webhook: the project lock and admin check
-// (mutation.RequireAdminProject), then the webhook's row. It returns the
+// caller is who changes a webhook: the user RequireUser resolved and the
+// hash of the session the request came with.
+type caller struct {
+	user        auth.User
+	sessionHash []byte
+}
+
+// authorize is the prologue of every change: the project lock and admin check
+// (mutation.RequireAdminProject), then a share lock on the caller's users row
+// and a fresh look at their session. A password reset or a deactivation
+// updates that row, deletes the sessions and pauses or stops the user's
+// webhooks; it either waits for this transaction and sees its result, or is
+// committed and this request ends with 401 instead of slipping past it.
+func authorize(ctx context.Context, tx pgx.Tx, c caller, projectID uuid.UUID) error {
+	if e := mutation.RequireAdminProject(ctx, tx, c.user, projectID); e != nil {
+		return e
+	}
+	q := dbq.New(tx)
+	if err := q.LockWebhookCaller(ctx, c.user.ID); err != nil {
+		return err
+	}
+	s, err := q.GetSessionUser(ctx, c.sessionHash) // its own statement: a snapshot taken after the lock
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && s.UserID != c.user.ID) {
+		return errUnauthenticated()
+	}
+	if err != nil {
+		return err
+	}
+	if s.Role != "admin" {
+		return errForbidden()
+	}
+	return nil
+}
+
+// lock authorises a change of one webhook, then locks its row. It returns the
 // project (immutable, so reading it before the lock is safe) and the row.
-func lock(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID) (uuid.UUID, dbq.LockWebhookRow, error) {
+func lock(ctx context.Context, tx pgx.Tx, c caller, id uuid.UUID) (uuid.UUID, dbq.LockWebhookRow, error) {
 	q := dbq.New(tx)
 	row, err := q.GetWebhookProject(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -145,8 +188,8 @@ func lock(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID) (uuid.UU
 	if err != nil {
 		return uuid.Nil, dbq.LockWebhookRow{}, err
 	}
-	if e := mutation.RequireAdminProject(ctx, tx, user, row.ProjectID); e != nil {
-		return uuid.Nil, dbq.LockWebhookRow{}, hide(e)
+	if err := authorize(ctx, tx, c, row.ProjectID); err != nil {
+		return uuid.Nil, dbq.LockWebhookRow{}, hide(err)
 	}
 	cur, err := q.LockWebhook(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) { // deleted while we waited
@@ -155,8 +198,9 @@ func lock(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID) (uuid.UU
 	return row.ProjectID, cur, err
 }
 
+// list reads a project's webhooks, or only id, with Pending still 0.
 func list(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, id *uuid.UUID) ([]WebhookDTO, error) {
-	rows, err := q.ListWebhooks(ctx, dbq.ListWebhooksParams{V1Types: EventTypesV1, ProjectID: projectID, ID: id})
+	rows, err := q.ListWebhooks(ctx, dbq.ListWebhooksParams{ProjectID: projectID, ID: id})
 	if err != nil {
 		return nil, err
 	}
@@ -167,6 +211,22 @@ func list(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, id *uuid.UUI
 	return out, nil
 }
 
+// pendingOf counts the waiting events of a project's webhooks, or only of id,
+// up to maxPending each. It may read a long stretch of the event log: call it
+// outside any transaction that holds the project lock.
+func pendingOf(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, id *uuid.UUID) (map[uuid.UUID]int64, error) {
+	rows, err := q.ListWebhookPending(ctx, dbq.ListWebhookPendingParams{V1Types: EventTypesV1, MaxCount: maxPending, ProjectID: projectID, ID: id})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]int64, len(rows))
+	for _, r := range rows {
+		out[r.ID] = r.N
+	}
+	return out, nil
+}
+
+// load reads one webhook with Pending 0.
 func load(ctx context.Context, q *dbq.Queries, projectID, id uuid.UUID) (WebhookDTO, error) {
 	l, err := list(ctx, q, projectID, &id)
 	if err != nil {
@@ -188,9 +248,9 @@ type createInput struct {
 // create stores a webhook owned by the caller, whose cursor starts at the
 // project's current seq, and returns its secret. The limit is counted under
 // the project lock.
-func create(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID, in createInput) (WebhookDTO, string, error) {
-	if e := mutation.RequireAdminProject(ctx, tx, user, projectID); e != nil {
-		return WebhookDTO{}, "", e
+func create(ctx context.Context, tx pgx.Tx, r *mail.Renderer, c caller, projectID uuid.UUID, in createInput) (WebhookDTO, string, error) {
+	if err := authorize(ctx, tx, c, projectID); err != nil {
+		return WebhookDTO{}, "", err
 	}
 	q := dbq.New(tx)
 	n, err := q.CountProjectWebhooks(ctx, projectID)
@@ -205,8 +265,11 @@ func create(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID,
 		return WebhookDTO{}, "", err
 	}
 	secret := NewSecret()
-	if err := q.InsertWebhook(ctx, dbq.InsertWebhookParams{ID: id, ProjectID: projectID, OwnerUserID: user.ID,
+	if err := q.InsertWebhook(ctx, dbq.InsertWebhookParams{ID: id, ProjectID: projectID, OwnerUserID: c.user.ID,
 		Url: in.url, Description: in.description, Secret: secret, EventTypes: in.eventTypes}); err != nil {
+		return WebhookDTO{}, "", err
+	}
+	if err := sendNotice(ctx, q, tx, r, c, projectID, nil, mail.WebhookCreated, in.url); err != nil {
 		return WebhookDTO{}, "", err
 	}
 	dto, err := load(ctx, q, projectID, id)
@@ -223,14 +286,14 @@ type patch struct {
 	state          string // "", stateActive or statePaused
 }
 
-func update(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID, p patch) (WebhookDTO, error) {
-	projectID, cur, err := lock(ctx, tx, user, id)
+func update(ctx context.Context, tx pgx.Tx, r *mail.Renderer, c caller, id uuid.UUID, p patch) (WebhookDTO, error) {
+	projectID, cur, err := lock(ctx, tx, c, id)
 	if err != nil {
 		return WebhookDTO{}, err
 	}
 	q := dbq.New(tx)
 	if p.url != nil || p.setDescription || p.setEventTypes {
-		if err := q.UpdateWebhookConfig(ctx, dbq.UpdateWebhookConfigParams{ID: id, Url: p.url, Caller: user.ID,
+		if err := q.UpdateWebhookConfig(ctx, dbq.UpdateWebhookConfigParams{ID: id, Url: p.url, Caller: c.user.ID,
 			SetDescription: p.setDescription, Description: p.description,
 			SetEventTypes: p.setEventTypes, EventTypes: p.eventTypes}); err != nil {
 			return WebhookDTO{}, err
@@ -238,7 +301,10 @@ func update(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID, p patc
 	}
 	owner := cur.OwnerUserID
 	if p.url != nil {
-		owner = user.ID
+		owner = c.user.ID
+		if err := sendNotice(ctx, q, tx, r, c, projectID, &cur.OwnerUserID, mail.WebhookURLChanged, *p.url); err != nil {
+			return WebhookDTO{}, err
+		}
 	}
 	switch {
 	case p.state == "" || p.state == cur.State: // keeps the reason of an existing pause
@@ -255,18 +321,23 @@ func update(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID, p patc
 
 // resumeFrom serves the resume endpoint: active again, from the cursor or
 // from now, with the caller as the new owner when takeOver.
-func resumeFrom(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID, fromNow, takeOver bool) (WebhookDTO, error) {
-	projectID, cur, err := lock(ctx, tx, user, id)
+func resumeFrom(ctx context.Context, tx pgx.Tx, r *mail.Renderer, c caller, id uuid.UUID, fromNow, takeOver bool) (WebhookDTO, error) {
+	projectID, cur, err := lock(ctx, tx, c, id)
 	if err != nil {
 		return WebhookDTO{}, err
 	}
 	owner, newOwner := cur.OwnerUserID, (*uuid.UUID)(nil)
 	if takeOver {
-		owner, newOwner = user.ID, &user.ID
+		owner, newOwner = c.user.ID, &c.user.ID
 	}
 	q := dbq.New(tx)
 	if err := resume(ctx, q, projectID, id, owner, newOwner, fromNow); err != nil {
 		return WebhookDTO{}, err
+	}
+	if takeOver && cur.OwnerUserID != c.user.ID {
+		if err := sendNotice(ctx, q, tx, r, c, projectID, &cur.OwnerUserID, mail.WebhookTakenOver, cur.Url); err != nil {
+			return WebhookDTO{}, err
+		}
 	}
 	return load(ctx, q, projectID, id)
 }
@@ -286,8 +357,8 @@ func resume(ctx context.Context, q *dbq.Queries, projectID, id, owner uuid.UUID,
 
 // rotate gives the webhook a new secret. The old one keeps signing until the
 // returned time, or stops at once (nil) when immediate.
-func rotate(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID, immediate bool) (string, *time.Time, error) {
-	if _, _, err := lock(ctx, tx, user, id); err != nil {
+func rotate(ctx context.Context, tx pgx.Tx, c caller, id uuid.UUID, immediate bool) (string, *time.Time, error) {
+	if _, _, err := lock(ctx, tx, c, id); err != nil {
 		return "", nil, err
 	}
 	secret := NewSecret()
@@ -298,8 +369,8 @@ func rotate(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID, immedi
 	return secret, timePtr(until), nil
 }
 
-func remove(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID) error {
-	if _, _, err := lock(ctx, tx, user, id); err != nil {
+func remove(ctx context.Context, tx pgx.Tx, c caller, id uuid.UUID) error {
+	if _, _, err := lock(ctx, tx, c, id); err != nil {
 		return err
 	}
 	_, err := dbq.New(tx).DeleteWebhook(ctx, id)

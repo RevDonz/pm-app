@@ -19,12 +19,21 @@ import (
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
+	"pmapp/internal/mail"
 	"pmapp/internal/mutation"
+	"pmapp/internal/token"
 )
 
-// urlChangesPerMinute bounds URL changes per webhook (spec §5.9.4): each one
-// resolves a name the admin chose.
-const urlChangesPerMinute = 10
+// Each new URL resolves a name the admin chose, so checks are bounded, the
+// refused ones included: URL changes per webhook (spec §5.9.4), creations per
+// user.
+const (
+	urlChangesPerMinute = 10
+	createsPerMinute    = 10
+)
+
+// pendingTimeout bounds the count of waiting events after a change.
+const pendingTimeout = 3 * time.Second
 
 // Handlers serves webhook management (spec §5.9.8): project admins with a
 // session only. None of the routes is in server.TokenRoutes. Nothing here
@@ -36,18 +45,21 @@ type Handlers struct {
 	sessions   *auth.Sessions
 	guard      *Guard
 	notifier   *Notifier // may be nil
-	urlChanges *httpx.RateLimiter
+	mail       *mail.Renderer
+	urlChanges *httpx.RateLimiter // by webhook id
+	creates    *httpx.RateLimiter // by user id
 	mut        *mutation.Runner
 }
 
 // NewHandlers returns the handlers. guard nil is a guard without an
 // allowlist; notifier nil leaves delivery to the worker's poll.
-func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, guard *Guard, notifier *Notifier) *Handlers {
+func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, renderer *mail.Renderer, guard *Guard, notifier *Notifier) *Handlers {
 	if guard == nil {
 		guard = NewGuard(nil, false)
 	}
-	return &Handlers{pool: pool, sessions: sessions, guard: guard, notifier: notifier,
-		urlChanges: httpx.NewRateLimiter(urlChangesPerMinute), mut: mutation.NewRunner(pool, nil, "webhooks")}
+	return &Handlers{pool: pool, sessions: sessions, mail: renderer, guard: guard, notifier: notifier,
+		urlChanges: httpx.NewRateLimiter(urlChangesPerMinute), creates: httpx.NewRateLimiter(createsPerMinute),
+		mut: mutation.NewRunner(pool, nil, "webhooks")}
 }
 
 // Mount registers the routes on r (the /api router).
@@ -71,6 +83,41 @@ func (h *Handlers) run(w http.ResponseWriter, r *http.Request, fn func(ctx conte
 		db.OnCommit(ctx, h.notifier.RefreshSoon)
 		return fn(ctx, tx)
 	})
+}
+
+// callerOf is the request's user with the session to re-check under the lock.
+func callerOf(r *http.Request) caller {
+	user, _ := auth.UserFrom(r.Context())
+	c := caller{user: user}
+	if ck, err := r.Cookie(auth.CookieName); err == nil {
+		c.sessionHash = token.Hash(ck.Value)
+	}
+	return c
+}
+
+// webhookID parses {id} and makes the admin check of a webhook before any
+// lock, so a caller without access never waits for, or holds, the project.
+func (h *Handlers) webhookID(w http.ResponseWriter, r *http.Request, c caller) (uuid.UUID, dbq.GetWebhookProjectRow, bool) {
+	id, ok := pathID(w, r, errWebhookNotFound)
+	if !ok {
+		return id, dbq.GetWebhookProjectRow{}, false
+	}
+	row, err := readable(r.Context(), dbq.New(h.pool), c.user, id)
+	if err != nil {
+		h.mut.WriteError(w, r, err)
+		return id, row, false
+	}
+	return id, row, true
+}
+
+// allow spends one unit of key's budget, or writes 429 with Retry-After.
+func allow(w http.ResponseWriter, l *httpx.RateLimiter, key string) bool {
+	ok, wait := l.Reserve(key)
+	if !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
+		httpx.WriteError(w, &httpx.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "Terlalu banyak permintaan. Coba lagi sebentar lagi."})
+	}
+	return ok
 }
 
 // pathID parses {id}; a malformed one answers like an unknown one.
@@ -112,6 +159,14 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 		h.mut.WriteError(w, r, err)
 		return
 	}
+	pending, err := pendingOf(r.Context(), q, pid, nil)
+	if err != nil {
+		h.mut.WriteError(w, r, err)
+		return
+	}
+	for i := range out {
+		out[i].Pending = pending[out[i].ID]
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"webhooks": out})
 }
 
@@ -134,7 +189,7 @@ func eventTypes(o httpx.Opt[[]string]) ([]string, *httpx.Error) {
 }
 
 func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
-	user, _ := auth.UserFrom(r.Context())
+	c := callerOf(r)
 	pid, ok := pathID(w, r, access.ErrProjectNotFound)
 	if !ok {
 		return
@@ -144,7 +199,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, e)
 		return
 	}
-	if e := requireAdmin(r.Context(), dbq.New(h.pool), user, pid); e != nil {
+	if e := requireAdmin(r.Context(), dbq.New(h.pool), c.user, pid); e != nil {
 		httpx.WriteError(w, e)
 		return
 	}
@@ -158,6 +213,9 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, e)
 		return
 	}
+	if !allow(w, h.creates, c.user.ID.String()) {
+		return
+	}
 	if e := h.validateURL(r.Context(), in.url); e != nil {
 		httpx.WriteError(w, e)
 		return
@@ -165,12 +223,12 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 	var dto WebhookDTO
 	var secret string
 	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) (err error) {
-		dto, secret, err = create(ctx, tx, user, pid, in)
+		dto, secret, err = create(ctx, tx, h.mail, c, pid, in)
 		return err
 	}) {
 		return
 	}
-	slog.Info("webhook created", "webhook_id", dto.ID, "project_id", pid, "user_id", user.ID)
+	slog.Info("webhook created", "webhook_id", dto.ID, "project_id", pid, "user_id", c.user.ID)
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.WriteJSON(w, http.StatusCreated, struct {
 		Webhook WebhookDTO `json:"webhook"`
@@ -186,19 +244,14 @@ type patchReq struct {
 }
 
 func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
-	user, _ := auth.UserFrom(r.Context())
-	id, ok := pathID(w, r, errWebhookNotFound)
+	c := callerOf(r)
+	id, cur, ok := h.webhookID(w, r, c)
 	if !ok {
 		return
 	}
 	var req patchReq
 	if e := httpx.DecodeJSON(r, &req); e != nil {
 		httpx.WriteError(w, e)
-		return
-	}
-	cur, err := readable(r.Context(), dbq.New(h.pool), user, id)
-	if err != nil {
-		h.mut.WriteError(w, r, err)
 		return
 	}
 	p := patch{setDescription: req.Description.Set, setEventTypes: req.EventTypes.Set}
@@ -226,9 +279,7 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 		// The same URL again (an edit form that sends every field) is no
 		// change: it must not move the ownership.
 		if u := strings.TrimSpace(*req.URL.Val); u != cur.Url {
-			if ok, wait := h.urlChanges.Reserve(id.String()); !ok {
-				w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
-				httpx.WriteError(w, &httpx.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "Terlalu banyak permintaan. Coba lagi sebentar lagi."})
+			if !allow(w, h.urlChanges, id.String()) {
 				return
 			}
 			if e := h.validateURL(r.Context(), u); e != nil {
@@ -240,30 +291,43 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 	}
 	var dto WebhookDTO
 	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) (err error) {
-		dto, err = update(ctx, tx, user, id, p)
+		dto, err = update(ctx, tx, h.mail, c, id, p)
 		return err
 	}) {
 		return
 	}
-	slog.Info("webhook updated", "webhook_id", id, "project_id", dto.ProjectID, "user_id", user.ID,
+	slog.Info("webhook updated", "webhook_id", id, "project_id", dto.ProjectID, "user_id", c.user.ID,
 		"url_changed", p.url != nil, "state", dto.State)
-	writeWebhook(w, dto)
+	h.writeWebhook(w, r, dto)
 }
 
-func writeWebhook(w http.ResponseWriter, dto WebhookDTO) {
+// writeWebhook answers a committed change. Pending is counted here, after the
+// commit and outside the project lock. When that fails the change still
+// stands, so the answer falls back to the distance to the project's seq, also
+// an upper bound.
+func (h *Handlers) writeWebhook(w http.ResponseWriter, r *http.Request, dto WebhookDTO) {
+	ctx, cancel := context.WithTimeout(r.Context(), pendingTimeout)
+	defer cancel()
+	pending, err := pendingOf(ctx, dbq.New(h.pool), dto.ProjectID, &dto.ID)
+	if err != nil {
+		slog.Warn("webhook pending count failed", "webhook_id", dto.ID, "err", err)
+		dto.Pending = min(dto.ProjectSeq-dto.LastSeq, maxPending)
+	} else {
+		dto.Pending = pending[dto.ID]
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]WebhookDTO{"webhook": dto})
 }
 
 func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
-	user, _ := auth.UserFrom(r.Context())
-	id, ok := pathID(w, r, errWebhookNotFound)
+	c := callerOf(r)
+	id, _, ok := h.webhookID(w, r, c)
 	if !ok {
 		return
 	}
-	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) error { return remove(ctx, tx, user, id) }) {
+	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) error { return remove(ctx, tx, c, id) }) {
 		return
 	}
-	slog.Info("webhook deleted", "webhook_id", id, "user_id", user.ID)
+	slog.Info("webhook deleted", "webhook_id", id, "user_id", c.user.ID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -273,8 +337,8 @@ type resumeReq struct {
 }
 
 func (h *Handlers) resume(w http.ResponseWriter, r *http.Request) {
-	user, _ := auth.UserFrom(r.Context())
-	id, ok := pathID(w, r, errWebhookNotFound)
+	c := callerOf(r)
+	id, _, ok := h.webhookID(w, r, c)
 	if !ok {
 		return
 	}
@@ -289,13 +353,13 @@ func (h *Handlers) resume(w http.ResponseWriter, r *http.Request) {
 	}
 	var dto WebhookDTO
 	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) (err error) {
-		dto, err = resumeFrom(ctx, tx, user, id, req.From == "now", req.TakeOver)
+		dto, err = resumeFrom(ctx, tx, h.mail, c, id, req.From == "now", req.TakeOver)
 		return err
 	}) {
 		return
 	}
-	slog.Info("webhook resumed", "webhook_id", id, "user_id", user.ID, "from", req.From, "take_over", req.TakeOver)
-	writeWebhook(w, dto)
+	slog.Info("webhook resumed", "webhook_id", id, "user_id", c.user.ID, "from", req.From, "take_over", req.TakeOver)
+	h.writeWebhook(w, r, dto)
 }
 
 type rotateReq struct {
@@ -303,8 +367,8 @@ type rotateReq struct {
 }
 
 func (h *Handlers) rotate(w http.ResponseWriter, r *http.Request) {
-	user, _ := auth.UserFrom(r.Context())
-	id, ok := pathID(w, r, errWebhookNotFound)
+	c := callerOf(r)
+	id, _, ok := h.webhookID(w, r, c)
 	if !ok {
 		return
 	}
@@ -318,28 +382,22 @@ func (h *Handlers) rotate(w http.ResponseWriter, r *http.Request) {
 		PreviousValidUntil *time.Time `json:"previous_valid_until"`
 	}
 	if !h.run(w, r, func(ctx context.Context, tx pgx.Tx) (err error) {
-		out.Secret, out.PreviousValidUntil, err = rotate(ctx, tx, user, id, req.Immediate)
+		out.Secret, out.PreviousValidUntil, err = rotate(ctx, tx, c, id, req.Immediate)
 		return err
 	}) {
 		return
 	}
-	slog.Info("webhook secret rotated", "webhook_id", id, "user_id", user.ID, "immediate", req.Immediate)
+	slog.Info("webhook secret rotated", "webhook_id", id, "user_id", c.user.ID, "immediate", req.Immediate)
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 func (h *Handlers) deliveries(w http.ResponseWriter, r *http.Request) {
-	user, _ := auth.UserFrom(r.Context())
-	id, ok := pathID(w, r, errWebhookNotFound)
+	id, _, ok := h.webhookID(w, r, callerOf(r))
 	if !ok {
 		return
 	}
-	q := dbq.New(h.pool)
-	if _, err := readable(r.Context(), q, user, id); err != nil {
-		h.mut.WriteError(w, r, err)
-		return
-	}
-	out, err := deliveries(r.Context(), q, id)
+	out, err := deliveries(r.Context(), dbq.New(h.pool), id)
 	if err != nil {
 		h.mut.WriteError(w, r, err)
 		return

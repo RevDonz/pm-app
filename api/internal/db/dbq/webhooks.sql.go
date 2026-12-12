@@ -35,6 +35,28 @@ func (q *Queries) DeleteWebhook(ctx context.Context, id uuid.UUID) (int64, error
 	return result.RowsAffected(), nil
 }
 
+const getWebhookNoticeRecipient = `-- name: GetWebhookNoticeRecipient :one
+SELECT u.email, pm_can_view_project($1, u.id)::boolean AS can_view
+FROM users u WHERE u.id = $2 AND u.deactivated_at IS NULL
+`
+
+type GetWebhookNoticeRecipientParams struct {
+	ProjectID uuid.UUID `json:"project_id"`
+	UserID    uuid.UUID `json:"user_id"`
+}
+
+type GetWebhookNoticeRecipientRow struct {
+	Email   string `json:"email"`
+	CanView bool   `json:"can_view"`
+}
+
+func (q *Queries) GetWebhookNoticeRecipient(ctx context.Context, arg GetWebhookNoticeRecipientParams) (GetWebhookNoticeRecipientRow, error) {
+	row := q.db.QueryRow(ctx, getWebhookNoticeRecipient, arg.ProjectID, arg.UserID)
+	var i GetWebhookNoticeRecipientRow
+	err := row.Scan(&i.Email, &i.CanView)
+	return i, err
+}
+
 const getWebhookProject = `-- name: GetWebhookProject :one
 
 SELECT project_id, url FROM webhooks WHERE id = $1
@@ -162,31 +184,78 @@ func (q *Queries) ListWebhookDeliveries(ctx context.Context, webhookID uuid.UUID
 	return items, nil
 }
 
-const listWebhooks = `-- name: ListWebhooks :many
-SELECT w.id, w.project_id, w.url, w.description, w.event_types, w.state, w.paused_reason,
-       w.owner_user_id, u.name AS owner_name,
-       w.last_seq, p.event_seq AS project_seq, pend.n AS pending,
-       w.last_status, w.last_error, w.last_delivered_at, w.failing_since, w.next_attempt_at, w.attempt,
-       w.gap_from_seq, w.gap_to_seq, w.gap_reason, w.gap_at, w.created_at
+const listWebhookPending = `-- name: ListWebhookPending :many
+SELECT w.id, pend.n
 FROM webhooks w
-JOIN projects p ON p.id = w.project_id
-JOIN users u ON u.id = w.owner_user_id
 CROSS JOIN LATERAL (
     SELECT count(*)::bigint AS n FROM (
         SELECT 1 FROM project_events e
         WHERE e.project_id = w.project_id AND e.seq > w.last_seq
           AND e.type = ANY (COALESCE(w.event_types, $1::text[]))
           AND (e.type <> 'page.updated' OR jsonb_exists_any(e.payload -> 'fields', ARRAY['title', 'parent']))
-        LIMIT 10000
+        LIMIT $2::int
     ) x
 ) pend
-WHERE w.project_id = $2
-  AND ($3::uuid IS NULL OR w.id = $3::uuid)
+WHERE w.project_id = $3
+  AND ($4::uuid IS NULL OR w.id = $4::uuid)
+`
+
+type ListWebhookPendingParams struct {
+	V1Types   []string   `json:"v1_types"`
+	MaxCount  int32      `json:"max_count"`
+	ProjectID uuid.UUID  `json:"project_id"`
+	ID        *uuid.UUID `json:"id"`
+}
+
+type ListWebhookPendingRow struct {
+	ID uuid.UUID `json:"id"`
+	N  int64     `json:"n"`
+}
+
+// The events after each webhook's cursor that it forwards: its types
+// (v1_types when it takes all) and, of page.updated, only a new title or
+// parent. Counted up to max_count; an upper bound, as the worker also skips
+// some events by their item (Intake). It may read every event after the
+// cursor, so never run it under the project lock.
+func (q *Queries) ListWebhookPending(ctx context.Context, arg ListWebhookPendingParams) ([]ListWebhookPendingRow, error) {
+	rows, err := q.db.Query(ctx, listWebhookPending,
+		arg.V1Types,
+		arg.MaxCount,
+		arg.ProjectID,
+		arg.ID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWebhookPendingRow
+	for rows.Next() {
+		var i ListWebhookPendingRow
+		if err := rows.Scan(&i.ID, &i.N); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listWebhooks = `-- name: ListWebhooks :many
+SELECT w.id, w.project_id, w.url, w.description, w.event_types, w.state, w.paused_reason,
+       w.owner_user_id, u.name AS owner_name, w.last_seq, p.event_seq AS project_seq,
+       w.last_status, w.last_error, w.last_delivered_at, w.failing_since, w.next_attempt_at, w.attempt,
+       w.gap_from_seq, w.gap_to_seq, w.gap_reason, w.gap_at, w.created_at
+FROM webhooks w
+JOIN projects p ON p.id = w.project_id
+JOIN users u ON u.id = w.owner_user_id
+WHERE w.project_id = $1
+  AND ($2::uuid IS NULL OR w.id = $2::uuid)
 ORDER BY w.created_at, w.id
 `
 
 type ListWebhooksParams struct {
-	V1Types   []string   `json:"v1_types"`
 	ProjectID uuid.UUID  `json:"project_id"`
 	ID        *uuid.UUID `json:"id"`
 }
@@ -203,7 +272,6 @@ type ListWebhooksRow struct {
 	OwnerName       string             `json:"owner_name"`
 	LastSeq         int64              `json:"last_seq"`
 	ProjectSeq      int64              `json:"project_seq"`
-	Pending         int64              `json:"pending"`
 	LastStatus      *int32             `json:"last_status"`
 	LastError       *string            `json:"last_error"`
 	LastDeliveredAt pgtype.Timestamptz `json:"last_delivered_at"`
@@ -217,13 +285,10 @@ type ListWebhooksRow struct {
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 }
 
-// A project's webhooks as WebhookDTO shows them, oldest first; with id, only
-// that one. pending counts the events after the cursor that the webhook
-// forwards: its types (v1_types when it takes all) and, of page.updated, only
-// a new title or parent. It stops at 10 000 and is an upper bound: the worker
-// also skips some events by their item (Intake).
+// A project's webhooks as WebhookDTO shows them, oldest first, without
+// pending (ListWebhookPending); with id, only that one.
 func (q *Queries) ListWebhooks(ctx context.Context, arg ListWebhooksParams) ([]ListWebhooksRow, error) {
-	rows, err := q.db.Query(ctx, listWebhooks, arg.V1Types, arg.ProjectID, arg.ID)
+	rows, err := q.db.Query(ctx, listWebhooks, arg.ProjectID, arg.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +308,6 @@ func (q *Queries) ListWebhooks(ctx context.Context, arg ListWebhooksParams) ([]L
 			&i.OwnerName,
 			&i.LastSeq,
 			&i.ProjectSeq,
-			&i.Pending,
 			&i.LastStatus,
 			&i.LastError,
 			&i.LastDeliveredAt,
@@ -267,21 +331,33 @@ func (q *Queries) ListWebhooks(ctx context.Context, arg ListWebhooksParams) ([]L
 }
 
 const lockWebhook = `-- name: LockWebhook :one
-SELECT state, owner_user_id FROM webhooks WHERE id = $1 FOR NO KEY UPDATE
+SELECT state, owner_user_id, url FROM webhooks WHERE id = $1 FOR NO KEY UPDATE
 `
 
 type LockWebhookRow struct {
 	State       string    `json:"state"`
 	OwnerUserID uuid.UUID `json:"owner_user_id"`
+	Url         string    `json:"url"`
 }
 
 // Locks the row against the worker, which moves the cursor without the
-// project lock. Lock order: project, then webhook.
+// project lock. Lock order: project, the caller's users row, webhook.
 func (q *Queries) LockWebhook(ctx context.Context, id uuid.UUID) (LockWebhookRow, error) {
 	row := q.db.QueryRow(ctx, lockWebhook, id)
 	var i LockWebhookRow
-	err := row.Scan(&i.State, &i.OwnerUserID)
+	err := row.Scan(&i.State, &i.OwnerUserID, &i.Url)
 	return i, err
+}
+
+const lockWebhookCaller = `-- name: LockWebhookCaller :exec
+SELECT 1 FROM users WHERE id = $1 FOR SHARE
+`
+
+// Holds off a password reset or deactivation of the caller (both update the
+// users row) until this change is committed; see webhooks.PauseForReset.
+func (q *Queries) LockWebhookCaller(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockWebhookCaller, id)
+	return err
 }
 
 const pauseWebhook = `-- name: PauseWebhook :exec
@@ -294,6 +370,20 @@ func (q *Queries) PauseWebhook(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const pauseWebhooksOfOwner = `-- name: PauseWebhooksOfOwner :execrows
+UPDATE webhooks SET state = 'paused', paused_reason = 'owner_reset', version = version + 1, updated_at = now()
+WHERE owner_user_id = $1 AND state IN ('active', 'failing')
+`
+
+// After a password reset (webhooks.PauseForReset). last_seq stays.
+func (q *Queries) PauseWebhooksOfOwner(ctx context.Context, ownerUserID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, pauseWebhooksOfOwner, ownerUserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const resumeWebhook = `-- name: ResumeWebhook :exec
 UPDATE webhooks w SET
     state = 'active', paused_reason = NULL, attempt = 0, next_attempt_at = NULL, failing_since = NULL,
@@ -303,7 +393,8 @@ UPDATE webhooks w SET
                         WHEN w.gap_notified THEN w.last_seq + 1
                         ELSE LEAST(w.gap_from_seq, w.last_seq + 1) END,
     gap_to_seq = CASE WHEN $2::boolean AND p.event_seq > w.last_seq THEN p.event_seq ELSE w.gap_to_seq END,
-    gap_reason = CASE WHEN $2::boolean AND p.event_seq > w.last_seq THEN 'skipped' ELSE w.gap_reason END,
+    gap_reason = CASE WHEN $2::boolean AND p.event_seq > w.last_seq
+                      AND (w.gap_notified OR w.gap_reason IS NULL) THEN 'skipped' ELSE w.gap_reason END,
     gap_at = CASE WHEN $2::boolean AND p.event_seq > w.last_seq THEN now() ELSE w.gap_at END,
     gap_notified = CASE WHEN $2::boolean AND p.event_seq > w.last_seq THEN false ELSE w.gap_notified END,
     version = w.version + 1, updated_at = now()
@@ -320,7 +411,7 @@ type ResumeWebhookParams struct {
 // Back to active with a clean retry state. from_now moves the cursor to the
 // project's current seq and records the events it passes as a gap. A gap the
 // receiver was not told about yet ends at the cursor, so the new one starts
-// where that one did.
+// where that one did, and keeps a reason that says more than 'skipped'.
 func (q *Queries) ResumeWebhook(ctx context.Context, arg ResumeWebhookParams) error {
 	_, err := q.db.Exec(ctx, resumeWebhook, arg.NewOwner, arg.FromNow, arg.ID)
 	return err
@@ -356,6 +447,9 @@ UPDATE webhooks SET
     owner_user_id = CASE WHEN $1::text IS NULL THEN owner_user_id ELSE $2::uuid END,
     description = CASE WHEN $3::boolean THEN $4::text ELSE description END,
     event_types = CASE WHEN $5::boolean THEN $6::text[] ELSE event_types END,
+    attempt = CASE WHEN $1::text IS NOT NULL AND state = 'active' THEN 0 ELSE attempt END,
+    next_attempt_at = CASE WHEN $1::text IS NOT NULL AND state = 'active' THEN NULL ELSE next_attempt_at END,
+    failing_since = CASE WHEN $1::text IS NOT NULL AND state = 'active' THEN NULL ELSE failing_since END,
     version = version + 1, updated_at = now()
 WHERE id = $7
 `
@@ -371,7 +465,9 @@ type UpdateWebhookConfigParams struct {
 }
 
 // A new url makes the caller the owner (G79): data only ever flows to a
-// destination chosen by the person whose access is checked.
+// destination chosen by the person whose access is checked. While active it
+// also forgets the failures of the old one, so it is tried at once; failing
+// and paused keep them until resume.
 func (q *Queries) UpdateWebhookConfig(ctx context.Context, arg UpdateWebhookConfigParams) error {
 	_, err := q.db.Exec(ctx, updateWebhookConfig,
 		arg.Url,

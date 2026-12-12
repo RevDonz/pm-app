@@ -11,6 +11,7 @@ import (
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
+	"pmapp/internal/webhooks"
 )
 
 // Errors returned by the admin CLI helpers (`api admin reset-password`,
@@ -30,8 +31,9 @@ func userByEmail(ctx context.Context, q *dbq.Queries, email string) (dbq.GetUser
 }
 
 // AdminResetPassword sets an active user's password and revokes all their
-// sessions, API tokens and pending reset links. Open WebSockets close at their next
-// session re-check (the CLI runs outside the api process).
+// sessions, API tokens and pending reset links; their webhooks are paused. Open
+// WebSockets close at their next session re-check (the CLI runs outside the api
+// process).
 func AdminResetPassword(ctx context.Context, pool *pgxpool.Pool, email, password string) error {
 	if !auth.ValidPassword(password) {
 		return ErrPasswordTooShort
@@ -55,7 +57,10 @@ func AdminResetPassword(ctx context.Context, pool *pgxpool.Pool, email, password
 		if err := q.ExpireUnusedResets(ctx, u.ID); err != nil {
 			return err
 		}
-		return auth.NewSessions(pool).RevokeAllForUser(ctx, tx, u.ID, auth.RevokedPassword)
+		if err := auth.NewSessions(pool).RevokeAllForUser(ctx, tx, u.ID, auth.RevokedPassword); err != nil {
+			return err
+		}
+		return webhooks.PauseForReset(ctx, tx, u.ID)
 	})
 }
 

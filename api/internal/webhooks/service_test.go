@@ -98,6 +98,15 @@ func (e *hookEnv) hook(body string) one {
 
 func (e *hookEnv) defaultHook() one { e.T.Helper(); return e.hook(`{"url":"` + hookURL + `"}`) }
 
+// rawHook inserts a webhook of owner in the state, past the API.
+func (e *hookEnv) rawHook(owner uuid.UUID, state string) uuid.UUID {
+	e.T.Helper()
+	id := uuid.Must(uuid.NewV7())
+	e.Exec(`INSERT INTO webhooks (id, project_id, owner_user_id, url, secret, state, last_seq)
+		SELECT $1, id, $2, $3, 's', $4, event_seq FROM projects WHERE id = $5`, id, owner, hookURL, state, e.P.ID)
+	return id
+}
+
 func (e *hookEnv) get(id uuid.UUID) webhooks.WebhookDTO {
 	e.T.Helper()
 	var out struct{ Webhooks []webhooks.WebhookDTO }
@@ -250,8 +259,8 @@ func TestWebhookPermissions(t *testing.T) {
 
 func TestWebhookLimitTen(t *testing.T) {
 	e := newHookEnv(t)
-	for range webhooks.MaxPerProject {
-		e.defaultHook()
+	for range webhooks.MaxPerProject { // by SQL: creations are limited per minute
+		e.rawHook(e.UID, "active")
 	}
 	rec := e.Do("POST", e.listPath(), `{"url":"`+hookURL+`"}`, e.C)
 	e.wantErr(rec, http.StatusConflict, "too_many_webhooks", "Maksimal 10 webhook per proyek.")
@@ -299,7 +308,7 @@ func TestWebhookURLValidation(t *testing.T) {
 func TestWebhookFieldValidation(t *testing.T) {
 	e := newHookEnv(t)
 	id := e.defaultHook().Webhook.ID
-	for _, d := range []string{strings.Repeat("é", 201), `a\u0000b`, `a\nb`} {
+	for _, d := range []string{strings.Repeat("é", 201), `a\u0000b`, `a\nb`, `a\u202eb`, `a\u200bb`, `a\u2028b`} {
 		for _, rec := range []*httptest.ResponseRecorder{
 			e.Do("POST", e.listPath(), `{"url":"`+hookURL+`","description":"`+d+`"}`, e.C),
 			e.Do("PATCH", path(id, ""), `{"description":"`+d+`"}`, e.C),
@@ -309,6 +318,7 @@ func TestWebhookFieldValidation(t *testing.T) {
 		}
 	}
 	e.ok(http.StatusOK, "PATCH", path(id, ""), `{"description":"`+strings.Repeat("é", 200)+`"}`, e.C, nil)
+	e.ok(http.StatusOK, "PATCH", path(id, ""), `{"description":"tim `+"\U0001F468\u200d\U0001F4BB"+`"}`, e.C, nil) // ZWJ stays, for emoji
 	for _, s := range []string{`"failing"`, `"owner_lost"`, `"x"`, `null`} {
 		rec := e.Do("PATCH", path(id, ""), `{"state":`+s+`}`, e.C)
 		assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, s)
@@ -413,6 +423,93 @@ func TestResumeFromNowRecordsSkippedGap(t *testing.T) {
 	e.ok(http.StatusOK, "POST", path(id, "/resume"), `{"from":"now"}`, e.C, &p)
 	assert.Equal(t, prev.ToSeq+2, p.Webhook.Gap.FromSeq)
 	assert.Equal(t, prev.ToSeq+2, p.Webhook.Gap.ToSeq)
+}
+
+// Extending a gap the receiver was not told about keeps why it began: a
+// restore or a prune means more than an admin skipping events.
+func TestResumeFromNowKeepsUnnotifiedGapReason(t *testing.T) {
+	for _, tc := range []struct {
+		reason, want string
+		notified     bool
+	}{
+		{"restore", "restore", false},
+		{"pruned", "pruned", false},
+		{"skipped", "skipped", false},
+		{"restore", "skipped", true},
+	} {
+		t.Run(fmt.Sprintf("%s notified=%v", tc.reason, tc.notified), func(t *testing.T) {
+			e := newHookEnv(t)
+			e.emit(events.ItemUpdated, `{}`)
+			e.emit(events.ItemUpdated, `{}`)
+			id := e.rawHook(e.UID, "paused")
+			cursor := e.seq()
+			e.Exec(`UPDATE webhooks SET gap_from_seq = 1, gap_to_seq = last_seq, gap_reason = $2, gap_at = now(), gap_notified = $3 WHERE id = $1`,
+				id, tc.reason, tc.notified)
+			e.emit(events.ItemUpdated, `{}`)
+			var p one
+			e.ok(http.StatusOK, "POST", path(id, "/resume"), `{"from":"now"}`, e.C, &p)
+			require.NotNil(t, p.Webhook.Gap)
+			assert.Equal(t, tc.want, p.Webhook.Gap.Reason)
+			from := int64(1)
+			if tc.notified {
+				from = cursor + 1
+			}
+			assert.Equal(t, from, p.Webhook.Gap.FromSeq)
+			assert.Equal(t, cursor+1, p.Webhook.Gap.ToSeq)
+		})
+	}
+}
+
+// PATCH state "active" resumes from the cursor, also from failing.
+func TestPatchActiveFromFailing(t *testing.T) {
+	e := newHookEnv(t)
+	id := e.rawHook(e.UID, "failing")
+	e.Exec(`UPDATE webhooks SET attempt = 9, next_attempt_at = now(), failing_since = now() WHERE id = $1`, id)
+	e.emit(events.ItemUpdated, `{}`)
+	var p one
+	e.ok(http.StatusOK, "PATCH", path(id, ""), `{"state":"active"}`, e.C, &p)
+	assert.Equal(t, "active", p.Webhook.State)
+	assert.Zero(t, p.Webhook.Attempt)
+	assert.Nil(t, p.Webhook.NextAttemptAt)
+	assert.Nil(t, p.Webhook.FailingSince)
+	assert.EqualValues(t, 1, p.Webhook.Pending)
+	assert.Nil(t, p.Webhook.Gap)
+}
+
+// A corrected URL is tried at once, but only an active webhook forgets its
+// failures: failing and paused keep them until resume.
+func TestURLChangeResetsRetryOnlyWhenActive(t *testing.T) {
+	e := newHookEnv(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); e.notifier.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	for _, state := range []string{"active", "failing", "paused"} {
+		id := e.rawHook(e.UID, state)
+		e.Exec(`UPDATE webhooks SET attempt = 4, next_attempt_at = now() + interval '2 hours', failing_since = now() WHERE id = $1`, id)
+		var p one
+		e.ok(http.StatusOK, "PATCH", path(id, ""), `{"description":"x"}`, e.C, &p)
+		assert.EqualValues(t, 4, p.Webhook.Attempt, state)
+		for len(e.notifier.Wake()) > 0 {
+			<-e.notifier.Wake()
+		}
+		e.ok(http.StatusOK, "PATCH", path(id, ""), `{"url":"https://`+state+`.example.com/"}`, e.C, &p)
+		assert.Equal(t, state, p.Webhook.State)
+		if state != "active" {
+			assert.EqualValues(t, 4, p.Webhook.Attempt, state)
+			assert.NotNil(t, p.Webhook.NextAttemptAt, state)
+			assert.NotNil(t, p.Webhook.FailingSince, state)
+			continue
+		}
+		assert.Zero(t, p.Webhook.Attempt)
+		assert.Nil(t, p.Webhook.NextAttemptAt)
+		assert.Nil(t, p.Webhook.FailingSince)
+		select {
+		case <-e.notifier.Wake():
+		case <-time.After(5 * time.Second):
+			t.Fatal("the worker was not woken")
+		}
+	}
 }
 
 // A webhook never comes back to life under an owner who is deactivated or
@@ -607,6 +704,66 @@ func TestURLChangeRateLimited(t *testing.T) {
 	// Other fields and other webhooks are not limited.
 	e.ok(http.StatusOK, "PATCH", path(id, ""), `{"description":"x"}`, e.C, nil)
 	assert.Equal(t, http.StatusOK, change(other, 0).Code)
+}
+
+// Ten URL checks a minute, refused ones included: each may resolve a name.
+func TestCreateRateLimitedBeforeDNS(t *testing.T) {
+	e := newHookEnv(t)
+	id := e.rawHook(e.UID, "active")
+	const limited = "Terlalu banyak permintaan. Coba lagi sebentar lagi."
+	for range 10 {
+		require.Equal(t, http.StatusUnprocessableEntity, e.Do("POST", e.listPath(), `{"url":"https://db"}`, e.C).Code)
+	}
+	for _, u := range []string{hookURL, "https://db", "http://x"} {
+		rec := e.Do("POST", e.listPath(), `{"url":"`+u+`"}`, e.C)
+		e.wantErr(rec, http.StatusTooManyRequests, "rate_limited", limited)
+		assert.NotEmpty(t, rec.Header().Get("Retry-After"))
+	}
+	_, b := e.admin("b@x.test", "Admin B")
+	e.ok(http.StatusCreated, "POST", e.listPath(), `{"url":"`+hookURL+`"}`, b, nil) // per user
+
+	for range 10 {
+		require.Equal(t, http.StatusUnprocessableEntity, e.Do("PATCH", path(id, ""), `{"url":"https://db"}`, e.C).Code)
+	}
+	e.wantErr(e.Do("PATCH", path(id, ""), `{"url":"https://baru.example.com/"}`, e.C), http.StatusTooManyRequests, "rate_limited", limited)
+}
+
+func TestPendingIsCapped(t *testing.T) {
+	e := newHookEnv(t)
+	id := e.rawHook(e.UID, "active")
+	fill := func(n int) {
+		e.Exec(`INSERT INTO project_events (project_id, seq, type, payload)
+			SELECT id, event_seq + g, 'item.updated', '{}' FROM projects, generate_series(1, $2::int) g WHERE id = $1`, e.P.ID, n)
+		e.Exec(`UPDATE projects SET event_seq = event_seq + $2 WHERE id = $1`, e.P.ID, n)
+	}
+	fill(999)
+	assert.EqualValues(t, 999, e.get(id).Pending)
+	fill(501)
+	assert.EqualValues(t, 1000, e.get(id).Pending)
+	var p one
+	e.ok(http.StatusOK, "PATCH", path(id, ""), `{"description":"x"}`, e.C, &p)
+	assert.EqualValues(t, 1000, p.Webhook.Pending)
+}
+
+// The count runs after the commit and may fail: the change stands and the
+// once-only secrets still arrive.
+func TestPendingFailureKeepsTheAnswer(t *testing.T) {
+	e := newHookEnv(t)
+	id := e.rawHook(e.UID, "active")
+	for range 3 {
+		e.emit(events.ActivityCreated, `{}`)
+	}
+	e.Exec(`ALTER TABLE project_events RENAME TO project_events_gone`)
+	assert.Regexp(t, secretRe, e.defaultHook().Secret)
+	var out struct{ Secret string }
+	e.ok(http.StatusOK, "POST", path(id, "/rotate-secret"), `{}`, e.C, &out)
+	assert.Regexp(t, secretRe, out.Secret)
+	var p one
+	e.ok(http.StatusOK, "PATCH", path(id, ""), `{"description":"x"}`, e.C, &p)
+	assert.Equal(t, "x", *p.Webhook.Description)
+	assert.EqualValues(t, 3, p.Webhook.Pending, "uncounted: the distance to the project's seq, an upper bound")
+	e.ok(http.StatusOK, "POST", path(id, "/resume"), `{"from":"cursor"}`, e.C, &p)
+	assert.Equal(t, "active", p.Webhook.State)
 }
 
 func TestPendingCountsForwardedTypesOnly(t *testing.T) {

@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -104,20 +103,11 @@ type createInput struct {
 }
 
 // cleanTokenName trims name and reports whether it is 1–60 characters, none
-// of them one that badNameRune refuses.
+// of them one that httpx.BadLabelRune refuses.
 func cleanTokenName(name string) (string, bool) {
 	name = strings.TrimSpace(name)
 	n := utf8.RuneCountInString(name)
-	return name, n >= 1 && n <= maxNameRunes && !strings.ContainsFunc(name, badNameRune)
-}
-
-// badNameRune refuses characters that could disguise a name in the notice
-// email or the admin table: control (Cc), format (Cf: bidi overrides,
-// zero-width characters), line and paragraph separators (Zl, Zp). The
-// zero-width joiner stays, emoji sequences need it.
-func badNameRune(r rune) bool {
-	const zwj = '\u200d'
-	return r != zwj && unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp)
+	return name, n >= 1 && n <= maxNameRunes && !strings.ContainsFunc(name, httpx.BadLabelRune)
 }
 
 // validate checks everything that needs neither the password nor the

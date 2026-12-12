@@ -23,6 +23,9 @@ func TestSubjects(t *testing.T) {
 		{"developer_reply", mail.DeveloperReplyData{Key: "BIL-1", Title: "Judul", ReplyText: "hai", Link: "http://x/r"}, "[BIL-1] Balasan dari tim developer: Judul"},
 		{"cancelled", mail.CancelledData{Key: "BIL-1", Title: "Judul"}, "[BIL-1] Permintaan dibatalkan: Judul"},
 		{"api_token_created", mail.TokenCreatedData{Name: "Skrip", Scope: "read", Projects: "Semua proyek", IP: "192.0.2.1"}, "Token API baru untuk akun PM App Anda"},
+		{"webhook_notice", mail.WebhookNoticeData{Action: mail.WebhookCreated, Project: "Billing\r\nBcc: x@y.z", Host: "h.example.com", Who: "Budi", At: time.Now()}, "Webhook baru di proyek Billing Bcc: x@y.z"},
+		{"webhook_notice", mail.WebhookNoticeData{Action: mail.WebhookURLChanged, Host: "h.example.com", Who: "Budi", At: time.Now()}, "URL webhook diubah di proyek privat"},
+		{"webhook_notice", mail.WebhookNoticeData{Action: mail.WebhookTakenOver, Project: "Billing", Host: "h.example.com", Who: "Budi", At: time.Now()}, "Webhook diambil alih di proyek Billing"},
 		{"notification", mail.NotificationData{Key: "BIL-1", Title: "Judul", Summary: "Budi menugaskan Anda", Link: "http://x/n"}, "[BIL-1] Budi menugaskan Anda"},
 	}
 	for _, c := range cases {

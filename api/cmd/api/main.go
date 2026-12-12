@@ -105,7 +105,7 @@ func adminResetPassword(args []string) error {
 	if err := members.AdminResetPassword(ctx, pool, *email, *password); err != nil {
 		return err
 	}
-	fmt.Println("password updated; all sessions and API tokens of", *email, "were revoked")
+	fmt.Println("password updated; all sessions and API tokens of", *email, "were revoked and their webhooks paused")
 	return nil
 }
 

@@ -16,6 +16,7 @@ import (
 	"pmapp/internal/httpx"
 	"pmapp/internal/mail"
 	"pmapp/internal/token"
+	"pmapp/internal/webhooks"
 )
 
 const resetsPerAddressPerHour = 3
@@ -129,6 +130,12 @@ func (h *Handlers) consumeReset(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := h.sessions.RevokeAllForUser(ctx, tx, uid, auth.RevokedPassword); err != nil {
 			return err
+		}
+		if err := webhooks.PauseForReset(ctx, tx, uid); err != nil {
+			return err
+		}
+		if h.webhooksChanged != nil {
+			db.OnCommit(ctx, h.webhooksChanged)
 		}
 		if h.disconnector != nil {
 			db.OnCommit(ctx, func() { h.disconnector.DisconnectUser(uid) })

@@ -25,7 +25,7 @@ CREATE TABLE webhooks (
     prev_secret_until timestamptz NULL,
     event_types       text[] NULL,
     state             text NOT NULL CHECK (state IN ('active','paused','failing','owner_lost')),
-    paused_reason     text NULL CHECK (paused_reason IN ('admin','gone','restore')),
+    paused_reason     text NULL CHECK (paused_reason IN ('admin','gone','restore','owner_reset')),
     last_seq          bigint NOT NULL,
     attempt           int NOT NULL DEFAULT 0,
     next_attempt_at   timestamptz NULL,

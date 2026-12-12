@@ -37,7 +37,7 @@ var EventTypesV1 = []string{
 	events.ProjectUpdated, events.ProjectResync,
 }
 
-// Webhook states and the reasons of a pause.
+// The states an admin can set (PATCH state).
 const (
 	stateActive = "active"
 	statePaused = "paused"
@@ -60,6 +60,9 @@ type GapDTO struct {
 // WebhookDTO is a webhook as project admins see it (spec §5.9.8). It has no
 // secret, and it is never built from dbq.Webhook, which has: the secret is
 // only ever in the create and rotate answers.
+//
+// Pending is the number of events waiting, counted up to maxPending: 1000
+// means "1000 or more". It is an upper bound (see pendingOf).
 type WebhookDTO struct {
 	ID              uuid.UUID  `json:"id"`
 	ProjectID       uuid.UUID  `json:"project_id"`
@@ -109,7 +112,7 @@ func toDTO(r dbq.ListWebhooksRow) WebhookDTO {
 		ID: r.ID, ProjectID: r.ProjectID, URL: r.Url, Description: r.Description, EventTypes: r.EventTypes,
 		State: r.State, PausedReason: r.PausedReason, Retrying: r.State == stateActive && r.Attempt > 0,
 		Owner:   OwnerDTO{ID: r.OwnerUserID, Name: r.OwnerName},
-		LastSeq: r.LastSeq, ProjectSeq: r.ProjectSeq, Pending: r.Pending,
+		LastSeq: r.LastSeq, ProjectSeq: r.ProjectSeq,
 		LastStatus: r.LastStatus, LastError: r.LastError, LastDeliveredAt: timePtr(r.LastDeliveredAt),
 		FailingSince: timePtr(r.FailingSince), NextAttemptAt: timePtr(r.NextAttemptAt), Attempt: r.Attempt,
 		CreatedAt: r.CreatedAt.Time,

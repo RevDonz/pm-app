@@ -244,7 +244,7 @@ func TestWebhookTablesChecks(t *testing.T) {
 		bad             any
 	}{
 		{"state", "webhooks_state_check", []any{"active", "paused", "failing", "owner_lost"}, "x"},
-		{"paused_reason", "webhooks_paused_reason_check", []any{"admin", "gone", "restore", nil}, "x"},
+		{"paused_reason", "webhooks_paused_reason_check", []any{"admin", "gone", "restore", "owner_reset", nil}, "x"},
 		{"gap_reason", "webhooks_gap_reason_check", []any{"pruned", "restore", "skipped", nil}, "x"},
 		{"url", "webhooks_url_check", []any{long(2048)}, long(2049)},
 		{"description", "webhooks_description_check", []any{long(200), nil}, long(201)},

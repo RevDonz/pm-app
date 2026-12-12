@@ -95,7 +95,8 @@ func New(deps Deps) http.Handler {
 	if renderer == nil {
 		renderer = mail.NewRenderer("pm-app", deps.BaseURL)
 	}
-	membersH := members.NewHandlers(deps.Pool, sessions, renderer, deps.Disconnector, deps.BaseURL, deps.TrustedProxies)
+	membersH := members.NewHandlers(deps.Pool, sessions, renderer, deps.Disconnector, deps.BaseURL, deps.TrustedProxies).
+		WithWebhooksChanged(deps.WebhookNotifier.RefreshSoon) // nil-safe
 	projectsH := projects.NewHandlers(deps.Pool, sessions, deps.Dispatcher, deps.Broadcaster).
 		WithLoaders(projects.Loaders{Items: items.LoadProjectAny, Intake: items.LoadProjectIntakeAny, Relations: relations.LoadProjectAny,
 			Cycles: cycles.LoadProjectAny, Modules: modules.LoadProjectAny, Views: views.LoadProjectAny})
@@ -187,7 +188,7 @@ func New(deps Deps) http.Handler {
 		attachmentsH.Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		// Webhook management: session only, not in TokenRoutes.
-		webhooks.NewHandlers(deps.Pool, sessions, deps.WebhookGuard, deps.WebhookNotifier).Mount(r)
+		webhooks.NewHandlers(deps.Pool, sessions, renderer, deps.WebhookGuard, deps.WebhookNotifier).Mount(r)
 		requesterH.Mount(r) // public: no session
 	})
 	return r

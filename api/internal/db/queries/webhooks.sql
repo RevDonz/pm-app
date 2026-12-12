@@ -6,31 +6,38 @@
 SELECT project_id, url FROM webhooks WHERE id = $1;
 
 -- name: ListWebhooks :many
--- A project's webhooks as WebhookDTO shows them, oldest first; with id, only
--- that one. pending counts the events after the cursor that the webhook
--- forwards: its types (v1_types when it takes all) and, of page.updated, only
--- a new title or parent. It stops at 10 000 and is an upper bound: the worker
--- also skips some events by their item (Intake).
+-- A project's webhooks as WebhookDTO shows them, oldest first, without
+-- pending (ListWebhookPending); with id, only that one.
 SELECT w.id, w.project_id, w.url, w.description, w.event_types, w.state, w.paused_reason,
-       w.owner_user_id, u.name AS owner_name,
-       w.last_seq, p.event_seq AS project_seq, pend.n AS pending,
+       w.owner_user_id, u.name AS owner_name, w.last_seq, p.event_seq AS project_seq,
        w.last_status, w.last_error, w.last_delivered_at, w.failing_since, w.next_attempt_at, w.attempt,
        w.gap_from_seq, w.gap_to_seq, w.gap_reason, w.gap_at, w.created_at
 FROM webhooks w
 JOIN projects p ON p.id = w.project_id
 JOIN users u ON u.id = w.owner_user_id
+WHERE w.project_id = sqlc.arg(project_id)
+  AND (sqlc.narg(id)::uuid IS NULL OR w.id = sqlc.narg(id)::uuid)
+ORDER BY w.created_at, w.id;
+
+-- name: ListWebhookPending :many
+-- The events after each webhook's cursor that it forwards: its types
+-- (v1_types when it takes all) and, of page.updated, only a new title or
+-- parent. Counted up to max_count; an upper bound, as the worker also skips
+-- some events by their item (Intake). It may read every event after the
+-- cursor, so never run it under the project lock.
+SELECT w.id, pend.n
+FROM webhooks w
 CROSS JOIN LATERAL (
     SELECT count(*)::bigint AS n FROM (
         SELECT 1 FROM project_events e
         WHERE e.project_id = w.project_id AND e.seq > w.last_seq
           AND e.type = ANY (COALESCE(w.event_types, sqlc.arg(v1_types)::text[]))
           AND (e.type <> 'page.updated' OR jsonb_exists_any(e.payload -> 'fields', ARRAY['title', 'parent']))
-        LIMIT 10000
+        LIMIT sqlc.arg(max_count)::int
     ) x
 ) pend
 WHERE w.project_id = sqlc.arg(project_id)
-  AND (sqlc.narg(id)::uuid IS NULL OR w.id = sqlc.narg(id)::uuid)
-ORDER BY w.created_at, w.id;
+  AND (sqlc.narg(id)::uuid IS NULL OR w.id = sqlc.narg(id)::uuid);
 
 -- name: CountProjectWebhooks :one
 SELECT count(*) FROM webhooks WHERE project_id = $1;
@@ -43,25 +50,44 @@ SELECT sqlc.arg(id), p.id, sqlc.arg(owner_user_id), sqlc.arg(url), sqlc.narg(des
        sqlc.narg(event_types)::text[], 'active', p.event_seq
 FROM projects p WHERE p.id = sqlc.arg(project_id);
 
+-- name: LockWebhookCaller :exec
+-- Holds off a password reset or deactivation of the caller (both update the
+-- users row) until this change is committed; see webhooks.PauseForReset.
+SELECT 1 FROM users WHERE id = $1 FOR SHARE;
+
 -- name: LockWebhook :one
 -- Locks the row against the worker, which moves the cursor without the
--- project lock. Lock order: project, then webhook.
-SELECT state, owner_user_id FROM webhooks WHERE id = $1 FOR NO KEY UPDATE;
+-- project lock. Lock order: project, the caller's users row, webhook.
+SELECT state, owner_user_id, url FROM webhooks WHERE id = $1 FOR NO KEY UPDATE;
 
 -- name: UpdateWebhookConfig :exec
 -- A new url makes the caller the owner (G79): data only ever flows to a
--- destination chosen by the person whose access is checked.
+-- destination chosen by the person whose access is checked. While active it
+-- also forgets the failures of the old one, so it is tried at once; failing
+-- and paused keep them until resume.
 UPDATE webhooks SET
     url = COALESCE(sqlc.narg(url)::text, url),
     owner_user_id = CASE WHEN sqlc.narg(url)::text IS NULL THEN owner_user_id ELSE sqlc.arg(caller)::uuid END,
     description = CASE WHEN sqlc.arg(set_description)::boolean THEN sqlc.narg(description)::text ELSE description END,
     event_types = CASE WHEN sqlc.arg(set_event_types)::boolean THEN sqlc.narg(event_types)::text[] ELSE event_types END,
+    attempt = CASE WHEN sqlc.narg(url)::text IS NOT NULL AND state = 'active' THEN 0 ELSE attempt END,
+    next_attempt_at = CASE WHEN sqlc.narg(url)::text IS NOT NULL AND state = 'active' THEN NULL ELSE next_attempt_at END,
+    failing_since = CASE WHEN sqlc.narg(url)::text IS NOT NULL AND state = 'active' THEN NULL ELSE failing_since END,
     version = version + 1, updated_at = now()
 WHERE id = sqlc.arg(id);
 
 -- name: PauseWebhook :exec
 UPDATE webhooks SET state = 'paused', paused_reason = 'admin', version = version + 1, updated_at = now()
 WHERE id = $1;
+
+-- name: PauseWebhooksOfOwner :execrows
+-- After a password reset (webhooks.PauseForReset). last_seq stays.
+UPDATE webhooks SET state = 'paused', paused_reason = 'owner_reset', version = version + 1, updated_at = now()
+WHERE owner_user_id = $1 AND state IN ('active', 'failing');
+
+-- name: GetWebhookNoticeRecipient :one
+SELECT u.email, pm_can_view_project(sqlc.arg(project_id), u.id)::boolean AS can_view
+FROM users u WHERE u.id = sqlc.arg(user_id) AND u.deactivated_at IS NULL;
 
 -- name: WebhookOwnerEligible :one
 -- Whether events of the project may flow to a webhook of this user: an
@@ -74,7 +100,7 @@ FROM users u WHERE u.id = sqlc.arg(user_id);
 -- Back to active with a clean retry state. from_now moves the cursor to the
 -- project's current seq and records the events it passes as a gap. A gap the
 -- receiver was not told about yet ends at the cursor, so the new one starts
--- where that one did.
+-- where that one did, and keeps a reason that says more than 'skipped'.
 UPDATE webhooks w SET
     state = 'active', paused_reason = NULL, attempt = 0, next_attempt_at = NULL, failing_since = NULL,
     owner_user_id = COALESCE(sqlc.narg(new_owner)::uuid, w.owner_user_id),
@@ -83,7 +109,8 @@ UPDATE webhooks w SET
                         WHEN w.gap_notified THEN w.last_seq + 1
                         ELSE LEAST(w.gap_from_seq, w.last_seq + 1) END,
     gap_to_seq = CASE WHEN sqlc.arg(from_now)::boolean AND p.event_seq > w.last_seq THEN p.event_seq ELSE w.gap_to_seq END,
-    gap_reason = CASE WHEN sqlc.arg(from_now)::boolean AND p.event_seq > w.last_seq THEN 'skipped' ELSE w.gap_reason END,
+    gap_reason = CASE WHEN sqlc.arg(from_now)::boolean AND p.event_seq > w.last_seq
+                      AND (w.gap_notified OR w.gap_reason IS NULL) THEN 'skipped' ELSE w.gap_reason END,
     gap_at = CASE WHEN sqlc.arg(from_now)::boolean AND p.event_seq > w.last_seq THEN now() ELSE w.gap_at END,
     gap_notified = CASE WHEN sqlc.arg(from_now)::boolean AND p.event_seq > w.last_seq THEN false ELSE w.gap_notified END,
     version = w.version + 1, updated_at = now()
