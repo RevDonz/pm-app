@@ -64,6 +64,13 @@ describe("isShortcutBlocked", () => {
     expect(isShortcutBlocked(press("n", { target: para })), "contenteditable").toBe(true);
     editor.remove();
 
+    // The Tabel's grid keeps its letters, whatever is focused; the palette's N, sent to the document, still passes.
+    const cell = el("div", { tabindex: "0" }, el("div", { "data-shortcut-block": "" }));
+    cell.focus();
+    expect(isShortcutBlocked(press("n", { target: cell })), "data-shortcut-block").toBe(true);
+    expect(isShortcutBlocked(press("n"))).toBe(false);
+    cell.parentElement!.remove();
+
     // The task panel does not block: its task is what the shortcuts act on.
     const panel = taskPanel();
     const heading = panel.querySelector<HTMLElement>("[data-panel-heading]")!;

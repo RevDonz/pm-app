@@ -1,0 +1,338 @@
+"use client";
+
+import { useVirtualizer, type Range } from "@tanstack/react-virtual";
+import { ArrowDown, ArrowUp } from "lucide-react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent } from "react";
+import { EmptyProject } from "@/components/board/EmptyProject";
+import { QuickAdd, useNewTaskHotkey } from "@/components/board/QuickAdd";
+import { sortListRows, type ListViewProps } from "@/components/list/ListView";
+import { cn } from "@/components/ui/cn";
+import { compareItems, sortedStatuses } from "@/lib/board";
+import type { Cycle, Item, Label } from "@/lib/types";
+import { useMediaQuery } from "@/lib/useMediaQuery";
+import { useNow } from "@/lib/useNow";
+import { nextHeaderSort, SHEET_COLUMN, sheetTemplate, type SheetColumnId } from "./columns";
+import { gridMove, isGridKey, sheetRange } from "./gridNav";
+import { frozenClass, SheetRow, type SheetLookup } from "./SheetRow";
+import { useSheetColumns } from "./useSheetColumns";
+
+const OVERSCAN = 10;
+const HEADER = "header";
+const NO_CYCLES: ReadonlyMap<string, Cycle> = new Map();
+const NO_MODULES: NonNullable<ListViewProps["modules"]> = new Map();
+
+/** The sheet's own measures, shared with its skeleton: the frozen columns change with the screen. */
+export const SHEET_VARS = "[--sheet-key:72px] [--sheet-title:200px] md:[--sheet-key:112px] md:[--sheet-title:176px] lg:[--sheet-title:280px]";
+/** Row height: 40 px, 44 px on phones (touch). */
+export const sheetRowHeight = (narrow: boolean) => (narrow ? 44 : 40);
+
+/** ListView's props (`sync`, `resyncing` and `dropInterceptor` are for the cell editors, T10) plus what the extra columns name. */
+export interface SheetViewProps extends Omit<ListViewProps, "cycle" | "module"> {
+  labels: Label[];
+  cycles?: ReadonlyMap<string, Cycle>;
+  userId: string;
+}
+
+/**
+ * The grid's tab stop, by task and column rather than by position: whatever a remote change, a sort or a
+ * filter does to the rows, it stays on the same task. `at` and `colAt` are where it was last seen, for when
+ * that task or column goes away.
+ */
+interface Active {
+  /** null: never focused yet (the first task). HEADER: the header row. */
+  row: string | null;
+  at: number;
+  col: SheetColumnId;
+  colAt: number;
+}
+
+/** `a` for the rows and columns of this render: the neighbour takes over from a task or column that is gone. */
+function settle(a: Active, rows: readonly Item[], indexOf: ReadonlyMap<string, number>, columns: readonly SheetColumnId[]): Active {
+  let { row, at, col, colAt } = a;
+  if (row !== null && row !== HEADER) {
+    const i = indexOf.get(row);
+    if (i !== undefined) at = i;
+    else if (rows.length === 0) {
+      row = HEADER;
+      at = -1;
+    } else {
+      at = Math.min(at, rows.length - 1);
+      row = rows[at].id;
+    }
+  }
+  const c = columns.indexOf(col);
+  if (c >= 0) colAt = c;
+  else {
+    colAt = Math.min(colAt, columns.length - 1);
+    col = columns[colAt];
+  }
+  return row === a.row && at === a.at && col === a.col && colAt === a.colAt ? a : { row, at, col, colAt };
+}
+
+/**
+ * Tabel (spec §5.2): the board's tasks as a spreadsheet-like ARIA grid. Rows are virtualised (fixed height,
+ * at most 60 in the DOM), columns are the user's own choice (Kolom) and the header sorts through `sort=`.
+ * The grid is one tab stop; arrows, Home/End and Ctrl+Home/End move inside it, header included.
+ */
+export function SheetView({
+  project,
+  userId,
+  statuses,
+  items,
+  members,
+  labels,
+  cycles = NO_CYCLES,
+  modules = NO_MODULES,
+  hrefFor,
+  onOpen,
+  onQuickAdd,
+  quickAddDisabled,
+  readOnly = false,
+  sort,
+  onSortChange,
+  filtered = false,
+  noMatches,
+  createdNotice,
+  meta,
+}: SheetViewProps) {
+  const narrow = useMediaQuery("(max-width: 767px)");
+  const { columns } = useSheetColumns(userId, project.id);
+  const ordered = useMemo(() => sortedStatuses(statuses), [statuses]);
+  const target = ordered.find((s) => s.category === "unstarted") ?? null;
+  const input = useRef<HTMLInputElement | null>(null);
+  useNewTaskHotkey(() => input.current);
+
+  const lookup = useMemo<SheetLookup>(
+    () => ({
+      statuses: new Map(statuses.map((s) => [s.id, s])),
+      members: new Map(members.map((m) => [m.id, m])),
+      labels: new Map(labels.map((l) => [l.id, l])),
+      cycles,
+      modules,
+    }),
+    [statuses, members, labels, cycles, modules],
+  );
+  const rows = useMemo(() => {
+    const order = new Map(ordered.map((s, i) => [s.id, i]));
+    const rank = (it: Item) => order.get(it.status_id) ?? 0;
+    // Without a sort: the board's own order, column by column.
+    const list = [...items.values()].sort((a, b) => rank(a) - rank(b) || compareItems(a, b));
+    return sort ? sortListRows(list, sort, rank, (it) => lookup.members.get(it.assignee_ids[0])?.name ?? "") : list;
+  }, [items, ordered, sort, lookup]);
+  const indexOf = useMemo(() => new Map(rows.map((it, i) => [it.id, i])), [rows]);
+
+  const [active, setActive] = useState<Active>({ row: null, at: 0, col: "key", colAt: 0 });
+  const stop = settle(active, rows, indexOf, columns);
+  if (stop !== active) setActive(stop);
+  /** The row of the tab stop; -1 is the header. */
+  const stopIndex = stop.row === HEADER || rows.length === 0 ? -1 : stop.row === null ? 0 : stop.at;
+
+  const scroller = useRef<HTMLDivElement>(null);
+  const grid = useRef<HTMLDivElement>(null);
+  const rowHeight = sheetRowHeight(narrow);
+  const quickAdd = !readOnly;
+  // The header and the quick add stay at the top of the scroll box; the rows begin under them.
+  const addHeight = quickAdd ? (narrow ? 56 : 48) : 0;
+  const top = rowHeight + addHeight;
+
+  const rangeExtractor = useCallback((r: Range) => sheetRange(r, stopIndex < 0 ? null : stopIndex), [stopIndex]);
+  // eslint-disable-next-line react-hooks/incompatible-library -- its functions are called in this render only, never passed on or memoised
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scroller.current,
+    estimateSize: () => rowHeight,
+    getItemKey: (i) => rows[i].id,
+    overscan: OVERSCAN,
+    scrollMargin: top,
+    rangeExtractor,
+  });
+  useLayoutEffect(() => virtualizer.measure(), [virtualizer, rowHeight]);
+
+  // --- focus: the tab stop's element may mount, move or go away with any render.
+  /** The grid holds the focus (also after the focused element was removed, until the user moves on). */
+  const focusInside = useRef(false);
+  /** A key moved the tab stop: focus it once it is on the page. */
+  const moveFocus = useRef(false);
+  const lastIndex = useRef(stopIndex);
+  useLayoutEffect(() => {
+    const before = lastIndex.current;
+    lastIndex.current = stopIndex;
+    const move = moveFocus.current;
+    moveFocus.current = false;
+    if (!move && !focusInside.current) return;
+    const el = grid.current?.querySelector<HTMLElement>('[data-sheet-cell][tabindex="0"]');
+    const box = scroller.current;
+    if (!el || !box) return;
+    // Its row or column went away (the browser leaves the focus on <body>): the neighbour settle() chose.
+    const lost = document.activeElement === null || document.activeElement === document.body;
+    if (move || lost) el.focus({ preventScroll: true });
+    // A change by someone else or a new sort took the focused row elsewhere: follow it, unless it was out of sight already.
+    const wasVisible = before < 0 || (before * rowHeight >= box.scrollTop - rowHeight && before * rowHeight < box.scrollTop + box.clientHeight - top);
+    if (move || ((lost || before !== stopIndex) && wasVisible)) reveal(el);
+  });
+
+  function onFocus(e: FocusEvent<HTMLDivElement>) {
+    focusInside.current = true;
+    const cell = e.target.closest<HTMLElement>("[data-sheet-cell]");
+    const row = cell?.closest<HTMLElement>("[data-sheet-row]")?.dataset.sheetRow;
+    const col = cell?.dataset.sheetCell as SheetColumnId | undefined;
+    if (!row || !col || (stop.row === row && stop.col === col)) return;
+    setActive({ row, at: row === HEADER ? -1 : (indexOf.get(row) ?? 0), col, colAt: columns.indexOf(col) });
+  }
+  function onBlur(e: FocusEvent<HTMLDivElement>) {
+    // Another window or tab in front is not leaving the grid: the browser gives the focus back afterwards.
+    if (!e.currentTarget.contains(e.relatedTarget) && document.hasFocus()) focusInside.current = false;
+  }
+
+  function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    const cell = e.target as HTMLElement;
+    // Only keys on a cell itself: what is typed in a control inside one is that control's.
+    if (cell.dataset.sheetCell === undefined || e.altKey || e.metaKey || e.shiftKey || e.nativeEvent.isComposing) return;
+    if (e.key === " " && !(cell instanceof HTMLButtonElement)) {
+      e.preventDefault(); // Space would scroll the table away from the cell
+      if (cell instanceof HTMLAnchorElement && !e.repeat) cell.click();
+      return;
+    }
+    if (!isGridKey(e.key) || (e.ctrlKey && e.key !== "Home" && e.key !== "End")) return;
+    e.preventDefault();
+    const next = gridMove({ row: stopIndex + 1, col: stop.colAt }, e.key, { rows: rows.length + 1, cols: columns.length, ctrl: e.ctrlKey });
+    const box = scroller.current;
+    // The header and the frozen columns are always in view: going to the start shows the start of the rest too.
+    if (box && e.key === "Home") {
+      box.scrollLeft = 0;
+      if (e.ctrlKey) box.scrollTop = 0;
+    }
+    const at = next.row - 1;
+    if (at === stopIndex && next.col === stop.colAt) return reveal(cell);
+    moveFocus.current = true;
+    setActive({ row: at < 0 ? HEADER : rows[at].id, at, col: columns[next.col], colAt: next.col });
+  }
+
+  const { template, minWidth } = useMemo(() => sheetTemplate(columns), [columns]);
+  const now = useNow();
+  const clock = columns.includes("created_at") || columns.includes("updated_at") ? now : 0;
+
+  return (
+    <div data-quick-add-host="" className="flex flex-col gap-3 md:min-h-0 md:flex-1">
+      {createdNotice}
+      <div
+        ref={scroller}
+        data-sheet-scroller=""
+        // A cell brought into view stops clear of the header, the quick add and the frozen columns.
+        style={{ scrollPaddingTop: top, "--sheet-columns": template } as CSSProperties}
+        className={cn(
+          SHEET_VARS,
+          "relative isolate min-h-72 overflow-auto overscroll-x-contain rounded-card border border-border bg-surface [container-type:inline-size] [overflow-anchor:none]",
+          "[scroll-padding-left:var(--sheet-key)] md:[scroll-padding-left:calc(var(--sheet-key)_+_var(--sheet-title))]",
+          "[scrollbar-color:var(--border-strong)_transparent] [scrollbar-width:thin] max-md:max-h-[calc(100dvh-7rem-var(--sysbar-h,0px))]",
+        )}
+      >
+        <div className="relative" style={{ minWidth }}>
+          {quickAdd && (
+            // Before the grid in the DOM and not a row of it: its own tab stop, its keys are text. The grid is pulled up
+            // over its space, and being sticky it stays right under the header.
+            <div className="sticky z-20 bg-surface" style={{ top: rowHeight, height: addHeight, marginBottom: -addHeight }}>
+              <div className="sticky left-0 flex min-h-full w-[100cqw] items-start gap-3 border-b border-border bg-surface px-2 py-1.5">
+                <QuickAdd
+                  label="Tambah task"
+                  placeholder="Tambah task… (Enter)"
+                  members={members}
+                  disabled={quickAddDisabled}
+                  inputRef={input}
+                  onSubmit={(text) => onQuickAdd(text, target?.id ?? null)}
+                  className="min-w-0 max-w-xl flex-1"
+                />
+                {target && (
+                  <p className="min-w-0 truncate py-2 text-xs leading-5 text-muted max-lg:hidden">
+                    Masuk ke {target.name}.<span className="max-xl:hidden"> Token: !bug !fitur @nama #tinggi req:email</span>
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+          <div
+            ref={grid}
+            role="grid"
+            aria-label="Tabel task"
+            aria-rowcount={rows.length + 1}
+            aria-colcount={columns.length}
+            // Letters typed on a cell are not shortcuts (spec §5.2).
+            data-shortcut-block=""
+            onFocus={onFocus}
+            onBlur={onBlur}
+            onKeyDown={onKeyDown}
+          >
+            <div role="rowgroup" className="sticky top-0 z-30">
+              <div
+                role="row"
+                aria-rowindex={1}
+                data-sheet-row={HEADER}
+                style={{ height: rowHeight }}
+                className="grid bg-surface text-xs font-semibold uppercase tracking-wide text-muted [grid-template-columns:var(--sheet-columns)]"
+              >
+                {columns.map((id) => {
+                  const { label, sortKey } = SHEET_COLUMN[id];
+                  const dir = sortKey && sort?.key === sortKey ? sort.dir : null;
+                  const box = cn("min-w-0 border-b border-border", frozenClass(id));
+                  const tabIndex = stopIndex < 0 && stop.col === id ? 0 : -1;
+                  const inner = "flex size-full min-w-0 items-center gap-1 whitespace-nowrap px-2 md:px-3";
+                  return sortKey ? (
+                    <div key={id} role="columnheader" aria-sort={dir === "asc" ? "ascending" : dir === "desc" ? "descending" : "none"} className={box}>
+                      <button
+                        type="button"
+                        data-sheet-cell={id}
+                        tabIndex={tabIndex}
+                        onClick={() => onSortChange((latest) => nextHeaderSort(latest, sortKey))}
+                        className={cn(inner, "uppercase tracking-wide hover:text-text", dir && "text-text")}
+                      >
+                        <span className="truncate">{label}</span>
+                        {dir === "asc" && <ArrowUp aria-hidden className="size-3 shrink-0" />}
+                        {dir === "desc" && <ArrowDown aria-hidden className="size-3 shrink-0" />}
+                      </button>
+                    </div>
+                  ) : (
+                    <div key={id} role="columnheader" data-sheet-cell={id} tabIndex={tabIndex} className={cn(box, inner)}>
+                      <span className="truncate">{label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            {rows.length > 0 && (
+              <div role="rowgroup" className="relative" style={{ height: rows.length * rowHeight, marginTop: addHeight }}>
+                {virtualizer.getVirtualItems().map(({ index }) => {
+                  const it = rows[index];
+                  return (
+                    <SheetRow
+                      key={it.id}
+                      item={it}
+                      index={index}
+                      height={rowHeight}
+                      columns={columns}
+                      activeCol={index === stopIndex ? stop.col : null}
+                      meta={meta?.get(it.id)}
+                      lookup={lookup}
+                      href={hrefFor(it)}
+                      onOpen={onOpen}
+                      now={clock}
+                    />
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          {rows.length === 0 && (
+            <div className="sticky left-0 w-[100cqw] p-4 md:py-8" style={{ marginTop: addHeight }}>
+              {filtered ? noMatches : <EmptyProject onAdd={() => input.current?.focus()} readOnly={readOnly} />}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Scrolls just enough to show `el` (and nothing when it is in view); Element.focus() would centre it. */
+function reveal(el: HTMLElement) {
+  el.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+}

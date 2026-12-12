@@ -117,8 +117,8 @@ test("768 and 1280 px: the toolbar has no extra row", async ({ a, project }) => 
   const maxRows: Record<number, number> = { 768: 3, 1024: 3, 1280: 2 };
   for (const width of [768, 1024, 1280]) {
     await a.setViewportSize({ width, height: 900 });
-    for (const view of ["board", "list"]) {
-      await a.goto(`/p/${project.key}?view=${view}&type=bug&due=overdue${view === "list" ? "&sort=-due" : ""}`);
+    for (const view of ["board", "list", "spreadsheet"]) {
+      await a.goto(`/p/${project.key}?view=${view}&type=bug&due=overdue${view === "board" ? "" : "&sort=-due"}`);
       await expect(toolbar(a).getByRole("button", { name: "Hapus filter", exact: true })).toBeVisible();
       await expect(switcher(a).getByRole("link")).toHaveCount(LAYOUTS.length);
       const rows = await toolbar(a).evaluate((el) => {

@@ -1,6 +1,7 @@
 "use client";
 
-import { X } from "lucide-react";
+import * as Menu from "@radix-ui/react-dropdown-menu";
+import { Columns3, X } from "lucide-react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Board } from "@/components/board/Board";
@@ -14,6 +15,10 @@ import { FilterBar, NoFilterMatches } from "@/components/filter/FilterBar";
 import { PhoneFilterBar } from "@/components/filter/FilterSheet";
 import { listSortFromSearch, ListSortControl, ListView, nextSortSearch, type ListSortUpdate } from "@/components/list/ListView";
 import { useRouteArchived, useRouteProject } from "@/components/project/routeProject";
+import { ColumnsMenu, ColumnsSheet } from "@/components/sheet/ColumnsMenu";
+import { SheetSkeleton } from "@/components/sheet/SheetSkeleton";
+import { SheetView } from "@/components/sheet/SheetView";
+import { useSheetColumns } from "@/components/sheet/useSheetColumns";
 import { cn } from "@/components/ui/cn";
 import { LoadFailed } from "@/components/ui/LoadFailed";
 import {
@@ -77,6 +82,10 @@ function ProjectScreen() {
   const workflow = useWorkflowDialogs(sync, state.statuses);
   const content = useRef<HTMLDivElement>(null);
   const me = useUser();
+  // Tabel's columns (Kolom): chosen in the toolbar, on phones in a sheet opened from the toolbar's ⋯ menu.
+  const sheetColumns = useSheetColumns(me.id, project.id);
+  const [columnsOpen, setColumnsOpen] = useState(false);
+  const moreButton = useRef<HTMLButtonElement>(null);
   // Diblokir, sub-task progress and parent keys come from the whole project, not the filtered view.
   const meta = useCardMeta(state.items, state.relations, state.statuses);
 
@@ -279,13 +288,17 @@ function ProjectScreen() {
       </p>
     );
   }
-  // Board view: from md up the page takes the rest of one viewport (the layout sizes itself to it when a child
-  // is data-fills), so the row scrolls sideways at the window bottom and columns scroll inside. Below md the
-  // board is the single-column tab view and scrolls normally.
-  const boardFills = view === "board";
+  // Board and Tabel: from md up the page takes the rest of one viewport (the layout sizes itself to it when a
+  // child is data-fills), so the row scrolls sideways at the window bottom and columns (Tabel: the rows) scroll
+  // inside. Below md the board is the single-column tab view and scrolls normally; Tabel limits its own height.
+  const fills = view === "board" || view === "spreadsheet";
   const loaded = state.project !== null;
   // The toolbar's last control (spec §5.1): the layout switcher, offering the layouts built so far.
   const viewToggle = <LayoutSwitcher layout={view} hrefFor={(v) => hrefWith({ view: v })} onPick={pickView} enabled={offeredLayouts()} phoneReadOnlyGantt />;
+
+  // The layout's own toolbar controls (spec §5.1); on phones Daftar has its sort above the cards and Tabel "Kolom…" under ⋯.
+  const controls =
+    view === "list" ? <ListSortControl sort={sort} onSortChange={setSort} compact /> : view === "spreadsheet" ? <ColumnsMenu {...sheetColumns} /> : undefined;
 
   // One branch per enabled layout: adding a value to ENABLED_LAYOUTS without its branch here fails tsc.
   const layouts: Record<EnabledLayout, () => ReactNode> = {
@@ -334,10 +347,36 @@ function ProjectScreen() {
         archiveFrom={state.fase2 ? state.items : undefined}
       />
     ),
+    spreadsheet: () => (
+      <SheetView
+        project={project}
+        sync={sync}
+        resyncing={state.resyncing}
+        userId={me.id}
+        statuses={state.statuses}
+        items={visible}
+        members={state.members}
+        labels={state.labels}
+        cycles={state.cycles}
+        modules={state.modules}
+        hrefFor={itemHref}
+        onOpen={openItem}
+        onQuickAdd={createItem}
+        quickAddDisabled={state.resyncing}
+        readOnly={archived}
+        dropInterceptor={workflow.interceptor}
+        sort={sort}
+        onSortChange={setSort}
+        filtered={filtered}
+        noMatches={noMatches}
+        createdNotice={createdNotice?.node}
+        meta={meta}
+      />
+    ),
   };
 
   return (
-    <div data-fills={boardFills || undefined} className={cn("flex flex-col gap-4", boardFills && "md:min-h-0 md:flex-1")}>
+    <div data-fills={fills || undefined} className={cn("flex flex-col gap-4", fills && "md:min-h-0 md:flex-1")}>
       {loaded && !narrow && (
         <FilterBar
           spec={spec}
@@ -350,7 +389,7 @@ function ProjectScreen() {
           trailing={viewToggle}
           {...filterSources}
           leading={state.fase2 ? <ViewsMenu views={views} /> : undefined}
-          layoutControls={view === "list" ? <ListSortControl sort={sort} onSortChange={setSort} compact /> : undefined}
+          layoutControls={controls}
         />
       )}
       {loaded && narrow && (
@@ -364,8 +403,22 @@ function ProjectScreen() {
           trailing={viewToggle}
           {...filterSources}
           views={state.fase2 ? <ViewsMenu views={views} variant="sheet" /> : undefined}
+          moreRef={moreButton}
+          more={
+            view === "spreadsheet" ? (
+              <Menu.Item
+                // Once the menu is closing: its focus return would fight the sheet's.
+                onSelect={() => setTimeout(() => setColumnsOpen(true), 0)}
+                className="flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-3 text-base text-text outline-none data-[highlighted]:bg-bg"
+              >
+                <Columns3 aria-hidden className="size-4 text-muted" />
+                Kolom…
+              </Menu.Item>
+            ) : undefined
+          }
         />
       )}
+      {narrow && view === "spreadsheet" && <ColumnsSheet open={columnsOpen} onOpenChange={setColumnsOpen} returnFocus={moreButton} {...sheetColumns} />}
       {loaded && views.notice && (
         <p role="status" className="flex items-center gap-2 text-sm text-muted">
           {views.notice}
@@ -389,11 +442,13 @@ function ProjectScreen() {
       {!loaded ? (
         state.status === "error" ? (
           <LoadFailed className="mx-auto w-full max-w-md" title={TASKS_LOAD_FAILED} hint={TASKS_LOAD_FAILED_HINT} onRetry={() => retryProject(project.id)} />
+        ) : view === "spreadsheet" ? (
+          <SheetSkeleton columns={sheetColumns.columns} />
         ) : (
           <BoardSkeleton />
         )
       ) : (
-        <div ref={content} aria-busy={state.resyncing || undefined} className={cn("transition-opacity duration-150 ease-out", boardFills && "md:flex md:min-h-0 md:flex-1 md:flex-col", state.resyncing && "opacity-60")}>
+        <div ref={content} aria-busy={state.resyncing || undefined} className={cn("transition-opacity duration-150 ease-out", fills && "md:flex md:min-h-0 md:flex-1 md:flex-col", state.resyncing && "opacity-60")}>
           {layouts[view]()}
         </div>
       )}

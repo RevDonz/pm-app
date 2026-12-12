@@ -15,6 +15,8 @@ interface Key {
 interface Row {
   /** Keys pressed together; a sequence ("G lalu B") is a list of steps. */
   steps: Key[][];
+  /** The steps are alternatives ("Enter atau F2"), not a sequence. */
+  either?: boolean;
   what: string;
 }
 
@@ -26,8 +28,13 @@ function mod(mac: boolean): Key {
   return mac ? k("⌘", "Command") : k("Ctrl");
 }
 
-/** Desktop: two columns, Navigasi on the right (in reading order it stays second). */
-const PLACE = ["md:col-start-1 md:row-start-1", "md:col-start-2 md:row-span-2 md:row-start-1", "md:col-start-1 md:row-start-2"];
+/** Desktop: two columns, Navigasi and under it Tabel on the right (in reading order Navigasi stays second). */
+const PLACE = [
+  "md:col-start-1 md:row-start-1",
+  "md:col-start-2 md:row-span-2 md:row-start-1",
+  "md:col-start-1 md:row-span-2 md:row-start-2",
+  "md:col-start-2 md:row-start-3",
+];
 
 function groups(mac: boolean): { title: string; hint?: string; rows: Row[] }[] {
   return [
@@ -64,6 +71,15 @@ function groups(mac: boolean): { title: string; hint?: string; rows: Row[] }[] {
         { steps: one("L"), what: "Ubah label…" },
       ],
     },
+    {
+      title: "Tabel",
+      rows: [
+        { steps: one("Panah"), what: "Pindah sel" },
+        { steps: [[k("Enter")], [k("F2")]], either: true, what: "Ubah sel" },
+        { steps: one("Esc"), what: "Batal" },
+        { steps: [[k("Ctrl"), k("Home")], [k("Ctrl"), k("End")]], either: true, what: "Ke awal atau akhir tabel" },
+      ],
+    },
   ];
 }
 
@@ -82,13 +98,13 @@ function Kbd({ k: key }: { k: Key }) {
   );
 }
 
-function Keys({ steps }: { steps: Key[][] }) {
+function Keys({ steps, either = false }: Pick<Row, "steps" | "either">) {
   const out: ReactNode[] = [];
   steps.forEach((step, i) => {
     if (i > 0)
       out.push(
         <span key={`then-${i}`} className="text-xs text-muted">
-          lalu
+          {either ? "atau" : "lalu"}
         </span>,
       );
     out.push(
@@ -134,7 +150,7 @@ export function ShortcutsHelp({ open, onOpenChange, enabled }: ShortcutsHelpProp
                   <div key={r.what} className="flex min-h-9 items-center justify-between gap-3 border-b border-border py-1.5 last:border-b-0">
                     <dt className="text-sm text-text">{r.what}</dt>
                     <dd>
-                      <Keys steps={r.steps} />
+                      <Keys steps={r.steps} either={r.either} />
                     </dd>
                   </div>
                 ))}
