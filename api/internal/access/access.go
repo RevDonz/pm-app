@@ -34,18 +34,29 @@ func internalErr() *httpx.Error {
 // A database error is 500 (logged without the principal). Role and scope
 // (step 4) are the handler's.
 func Check(ctx context.Context, q *dbq.Queries, p auth.User, projectID uuid.UUID) *httpx.Error {
-	ok, err := q.CanViewProject(ctx, dbq.CanViewProjectParams{ProjectID: projectID, UserID: p.ID})
+	refused, err := CheckErr(ctx, q, p, projectID)
 	if err != nil {
 		slog.Error("access: visibility check", "project_id", projectID, "err", err)
 		return internalErr()
 	}
+	return refused
+}
+
+// CheckErr is Check for a caller that maps and logs database errors itself
+// (analytics: a statement timeout is its 503, a client that went away is not
+// an error): the refusal (404, 403 or nil), or the database error, unlogged.
+func CheckErr(ctx context.Context, q *dbq.Queries, p auth.User, projectID uuid.UUID) (refused *httpx.Error, err error) {
+	ok, err := q.CanViewProject(ctx, dbq.CanViewProjectParams{ProjectID: projectID, UserID: p.ID})
+	if err != nil {
+		return nil, err
+	}
 	if !ok {
-		return ErrProjectNotFound()
+		return ErrProjectNotFound(), nil
 	}
 	if !covers(p, projectID) {
-		return auth.ErrTokenProjectForbidden()
+		return auth.ErrTokenProjectForbidden(), nil
 	}
-	return nil
+	return nil, nil
 }
 
 // CanView reports whether p may read the project: its owner may view it and,

@@ -168,6 +168,27 @@ func TestAnalyticsRequireErrors(t *testing.T) {
 		assert.Equal(t, timeoutErr, errOf(t, rec))
 	}
 	assert.Contains(t, logs.String(), "statement timeout")
+	assert.NotContains(t, logs.String(), "level=ERROR", "an expected 503 is a warning, also in the project check")
+
+	// A client that goes away during the project check leaves no log line.
+	logs.Reset()
+	h.WithStatementTimeout(5 * time.Second)
+	gone, cancel := context.WithCancel(ctx)
+	req := httptest.NewRequest(http.MethodGet, projectPath(p, nil), nil).WithContext(gone)
+	req.AddCookie(e.c)
+	done := make(chan struct{})
+	go func() { r.ServeHTTP(httptest.NewRecorder(), req); close(done) }()
+	waitFor(t, "the check to start", func() bool { return analytics.InFlight(h) == 1 })
+	time.Sleep(50 * time.Millisecond) // into the blocked statement
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(4 * time.Second):
+		t.Fatal("handler did not return after the client went away")
+	}
+	assert.Empty(t, logs.String())
+	h.WithStatementTimeout(100 * time.Millisecond)
+
 	require.NoError(t, lock.Rollback(ctx))
 	assert.Equal(t, http.StatusOK, get(r, e.c, projectPath(p, nil)).Code)
 
