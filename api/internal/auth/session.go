@@ -204,7 +204,8 @@ func (s *Sessions) RevokeAllForUser(ctx context.Context, tx pgx.Tx, userID uuid.
 	if err := q.DeleteSessionsForUser(ctx, userID); err != nil {
 		return err
 	}
-	return q.RevokeUserTokens(ctx, dbq.RevokeUserTokensParams{UserID: userID, Reason: reason})
+	_, err := q.RevokeUserTokens(ctx, dbq.RevokeUserTokensParams{UserID: userID, Reason: reason})
+	return err
 }
 
 // SessionMaxAge is the cookie Max-Age (seconds) for a fresh session.

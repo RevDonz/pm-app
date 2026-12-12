@@ -2,9 +2,11 @@ package apitokens
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -50,6 +52,27 @@ func RevokeAll(ctx context.Context, pool *pgxpool.Pool, reason string) (int64, e
 	n, err := dbq.New(pool).RevokeAllTokens(ctx, reason)
 	if err != nil {
 		return 0, fmt.Errorf("api tokens: revoke all: %w", err)
+	}
+	return n, nil
+}
+
+// ErrUserNotFound is returned by RevokeAllOfUser for an unknown email.
+var ErrUserNotFound = errors.New("no user with that email")
+
+// RevokeAllOfUser revokes every active token of the user with that email,
+// active or deactivated, with reason and returns how many.
+func RevokeAllOfUser(ctx context.Context, pool *pgxpool.Pool, email, reason string) (int64, error) {
+	q := dbq.New(pool)
+	u, err := q.GetUserByEmailAny(ctx, email)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrUserNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("api tokens: user by email: %w", err)
+	}
+	n, err := q.RevokeUserTokens(ctx, dbq.RevokeUserTokensParams{UserID: u.ID, Reason: reason})
+	if err != nil {
+		return 0, fmt.Errorf("api tokens: revoke user: %w", err)
 	}
 	return n, nil
 }

@@ -448,9 +448,52 @@ func TestTokenListsHidePrivateProjects(t *testing.T) {
 	hidden := a.Do("GET", "/api/admin/tokens", "", c2).Body.String()
 	assert.NotContains(t, hidden, "Akuisisi Rahasia")
 	assert.NotContains(t, hidden, `"PRV"`)
-	assert.Contains(t, hidden, `"key":"Privat","name":"Proyek privat"`, "but its presence is shown")
+	assert.Contains(t, hidden, `"projects":[{"id":"`+a.P.ID.String()+`","key":"BIL","name":"Proyek BIL"},{"id":null,"key":"Privat","name":"Proyek privat"}]`,
+		"its presence is shown, without its id")
+	assert.NotContains(t, hidden, a.Priv.ID.String())
 	a.Exec(`DELETE FROM project_members WHERE project_id = $1 AND user_id = $2`, a.Priv.ID, a.Budi)
-	assert.NotContains(t, a.Do("GET", "/api/me/tokens", "", a.BC).Body.String(), "Akuisisi Rahasia")
+	mine := a.Do("GET", "/api/me/tokens", "", a.BC).Body.String()
+	assert.NotContains(t, mine, "Akuisisi Rahasia")
+	assert.NotContains(t, mine, a.Priv.ID.String())
+
+	// Hidden projects come last whatever their key, so their place in the
+	// list says nothing about it.
+	first := a.Project(a.C, "AAA", true)
+	a.Exec(`INSERT INTO api_token_projects (token_id, project_id) SELECT id, $1 FROM api_tokens`, first.ID)
+	for name, rec := range map[string]*httptest.ResponseRecorder{
+		"owner": a.Do("GET", "/api/me/tokens", "", a.BC), "admin": a.Do("GET", "/api/admin/tokens", "", c2),
+	} {
+		ps := decode[struct {
+			Tokens []struct {
+				Projects []struct {
+					ID  *uuid.UUID
+					Key string
+				}
+			}
+		}](t, rec).Tokens[0].Projects
+		require.Len(t, ps, 3, name)
+		assert.Equal(t, []string{"BIL", "Privat", "Privat"}, []string{ps[0].Key, ps[1].Key, ps[2].Key}, name)
+		assert.Nil(t, ps[1].ID, name)
+		assert.Nil(t, ps[2].ID, name)
+		assert.NotContains(t, rec.Body.String(), first.ID.String(), name)
+	}
+}
+
+// Names go into emails and an admin table: characters that are invisible or
+// reorder and break lines are refused; ZWJ stays, emoji sequences need it.
+func TestTokenNameCharacters(t *testing.T) {
+	a := newAPI(t, nil)
+	for what, n := range map[string]string{
+		"control": "a\tb", "bidi override": "a\u202eb", "zero-width space": "a\u200bb", "BOM": "a\ufeffb",
+		"soft hyphen": "a\u00adb", "bidi isolate": "a\u2066b", "line separator": "a\u2028b", "paragraph separator": "a\u2029b",
+	} {
+		rec := a.create(a.BC, map[string]any{"name": n})
+		assert.Equal(t, 422, rec.Code, what)
+		assert.Equal(t, "invalid_token_name", apienv.ErrOf(t, rec).Code, what)
+	}
+	for _, n := range []string{"Tim 👩\u200d💻 laporan", "Café – día 1", "日本語"} {
+		assert.Equal(t, n, a.mustCreate(a.BC, map[string]any{"name": n}).Token.Name)
+	}
 }
 
 // The other order: a reset that starts while a token is being inserted waits

@@ -91,13 +91,14 @@ ORDER BY t.created_at DESC, t.id DESC;
 
 -- name: ListTokenProjects :many
 -- The projects of per-project tokens; visible is whether viewer_id may see
--- the project (a private project is not named to anyone else).
+-- the project. Hidden ones sort last whatever their key; the caller replaces
+-- them with a constant (apitokens.hiddenProject).
 SELECT tp.token_id, p.id, p.key, p.name, (v.project_id IS NOT NULL)::boolean AS visible
 FROM api_token_projects tp
 JOIN projects p ON p.id = tp.project_id
 LEFT JOIN pm_visible_project_ids(sqlc.arg(viewer_id)) v ON v.project_id = p.id
 WHERE tp.token_id = ANY(sqlc.arg(token_ids)::uuid[])
-ORDER BY p.key;
+ORDER BY (v.project_id IS NULL), p.key;
 
 -- name: RevokeOwnToken :execrows
 UPDATE api_tokens SET revoked_at = now(), revoke_reason = 'user'
@@ -113,8 +114,9 @@ WHERE id = sqlc.arg(id) AND revoked_at IS NULL AND expires_at > now();
 -- name: TokenExists :one
 SELECT EXISTS (SELECT 1 FROM api_tokens WHERE id = $1);
 
--- name: RevokeUserTokens :exec
--- Runs with every revocation of a user's sessions (auth.RevokeAllForUser).
+-- name: RevokeUserTokens :execrows
+-- Runs with every revocation of a user's sessions (auth.RevokeAllForUser),
+-- and for `api admin revoke-tokens --email`.
 -- Ended tokens keep their reason and their 30-day retention.
 UPDATE api_tokens SET revoked_at = now(), revoke_reason = sqlc.arg(reason)::text
 WHERE user_id = sqlc.arg(user_id) AND revoked_at IS NULL AND expires_at > now();

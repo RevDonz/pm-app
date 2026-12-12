@@ -63,13 +63,16 @@ func run(args []string) error {
 		return adminReactivate(args[2:])
 	case args[0] == "admin" && len(args) > 1 && args[1] == "after-restore":
 		return adminAfterRestore(args[2:])
+	case args[0] == "admin" && len(args) > 1 && args[1] == "revoke-tokens":
+		return adminRevokeTokens(args[2:])
 	default:
 		return fmt.Errorf("unknown command %q (%s)", strings.Join(args, " "), usage)
 	}
 }
 
 const usage = "usage: api serve | api migrate | api healthcheck | " +
-	"api admin create | api admin reset-password | api admin reactivate | api admin after-restore [--revoke-tokens]"
+	"api admin create | api admin reset-password | api admin reactivate | api admin after-restore [--revoke-tokens] | " +
+	"api admin revoke-tokens [--email EMAIL]"
 
 // openPool loads the config and opens the database for a one-shot command.
 func openPool(ctx context.Context) (*pgxpool.Pool, error) {
@@ -176,7 +179,7 @@ func runAfterRestore(ctx context.Context, pool *pgxpool.Pool, out io.Writer, rev
 		fmt.Fprintf(out, "%s  %s  %s  %s\n", t.Prefix, t.OwnerEmail, t.Scope, t.CreatedAt.Format(time.RFC3339))
 	}
 	if !revoke {
-		fmt.Fprintln(out, "run `api admin after-restore --revoke-tokens` to revoke them all, or revoke single ones in Admin > Token API")
+		fmt.Fprintln(out, "run `api admin revoke-tokens` to revoke them all, or revoke single ones in Admin > Token API")
 		return nil
 	}
 	revoked, err := apitokens.RevokeAll(ctx, pool, "restore")
@@ -184,6 +187,65 @@ func runAfterRestore(ctx context.Context, pool *pgxpool.Pool, out io.Writer, rev
 		return err
 	}
 	fmt.Fprintf(out, "%d API token(s) revoked\n", revoked)
+	return nil
+}
+
+const revokeTokensUsage = "usage: api admin revoke-tokens [--email EMAIL]"
+
+// parseRevokeTokens returns the --email value, nil when the flag is absent
+// (all users). An empty value, from an unset shell variable, is an error: it
+// must not turn "this user" into "everyone".
+func parseRevokeTokens(args []string) (*string, error) {
+	fs := flag.NewFlagSet("admin revoke-tokens", flag.ContinueOnError)
+	email := fs.String("email", "", "only this user's tokens (default: every user's)")
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "email" })
+	e := strings.ToLower(strings.TrimSpace(*email))
+	if fs.NArg() > 0 || (given && e == "") {
+		return nil, errors.New(revokeTokensUsage)
+	}
+	if !given {
+		return nil, nil
+	}
+	return &e, nil
+}
+
+// adminRevokeTokens revokes active API tokens after an incident or a
+// rollback to an image that does not know about them (see runRevokeTokens).
+func adminRevokeTokens(args []string) error {
+	email, err := parseRevokeTokens(args)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	pool, err := openPool(ctx)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	return runRevokeTokens(ctx, pool, os.Stdout, email)
+}
+
+// runRevokeTokens revokes every active API token, or those of one user,
+// with reason "admin". Unlike after-restore it changes nothing else: no event
+// seq, no webhook, no session. It takes effect at once on a running api.
+func runRevokeTokens(ctx context.Context, pool *pgxpool.Pool, out io.Writer, email *string) error {
+	if email == nil {
+		n, err := apitokens.RevokeAll(ctx, pool, "admin")
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "%d API token(s) revoked\n", n)
+		return nil
+	}
+	n, err := apitokens.RevokeAllOfUser(ctx, pool, *email, "admin")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "%d API token(s) of %s revoked\n", n, *email)
 	return nil
 }
 

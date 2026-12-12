@@ -37,11 +37,12 @@ const maxNameRunes = 60
 // serialises one user's token creation (registered in jobs/prune.go).
 const lockUserTokens int32 = 0x706d_0015
 
-// ProjectRef is a project of a per-project token.
+// ProjectRef is a project of a per-project token. ID is null for a project
+// the viewer may not see (hiddenProject).
 type ProjectRef struct {
-	ID   uuid.UUID `json:"id"`
-	Key  string    `json:"key"`
-	Name string    `json:"name"`
+	ID   *uuid.UUID `json:"id"`
+	Key  string     `json:"key"`
+	Name string     `json:"name"`
 }
 
 // TokenDTO is a token as its owner sees it. It is built field by field from
@@ -102,12 +103,21 @@ type createInput struct {
 	ip         string
 }
 
-// cleanTokenName trims name and reports whether it is 1–60 characters
-// without control characters (it goes on one line of an email).
+// cleanTokenName trims name and reports whether it is 1–60 characters, none
+// of them one that badNameRune refuses.
 func cleanTokenName(name string) (string, bool) {
 	name = strings.TrimSpace(name)
 	n := utf8.RuneCountInString(name)
-	return name, n >= 1 && n <= maxNameRunes && !strings.ContainsFunc(name, unicode.IsControl)
+	return name, n >= 1 && n <= maxNameRunes && !strings.ContainsFunc(name, badNameRune)
+}
+
+// badNameRune refuses characters that could disguise a name in the notice
+// email or the admin table: control (Cc), format (Cf: bidi overrides,
+// zero-width characters), line and paragraph separators (Zl, Zp). The
+// zero-width joiner stays, emoji sequences need it.
+func badNameRune(r rune) bool {
+	const zwj = '\u200d'
+	return r != zwj && unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp)
 }
 
 // validate checks everything that needs neither the password nor the
@@ -185,7 +195,7 @@ func (h *Handlers) create(ctx context.Context, userID uuid.UUID, email, verified
 			}
 			keys := make([]string, len(rows))
 			for i, p := range rows {
-				dto.Projects = append(dto.Projects, ProjectRef(p))
+				dto.Projects = append(dto.Projects, ProjectRef{ID: &p.ID, Key: p.Key, Name: p.Name})
 				keys[i] = p.Key
 			}
 			projects = strings.Join(keys, ", ")
@@ -227,14 +237,14 @@ func (h *Handlers) create(ctx context.Context, userID uuid.UUID, email, verified
 	return dto, raw, nil
 }
 
-// hiddenProject stands in for a token's project the viewer may not see: its
-// name and key are never shown (as everywhere else, admins get no bypass),
-// but the token does not look as if it had no project.
-func hiddenProject(id uuid.UUID) ProjectRef {
-	return ProjectRef{ID: id, Key: "Privat", Name: "Proyek privat"}
-}
+// hiddenProject stands in for a token's project the viewer may not see: it
+// is constant, with no id (a UUIDv7 tells when the project was made), key or
+// name (as everywhere else, admins get no bypass), but the token does not
+// look as if it had no project.
+var hiddenProject = ProjectRef{Key: "Privat", Name: "Proyek privat"}
 
-// projectsOf loads the projects of tokens as viewer may see them.
+// projectsOf loads the projects of tokens as viewer may see them: by key,
+// hidden ones last.
 func projectsOf(ctx context.Context, q *dbq.Queries, viewer uuid.UUID, tokenIDs []uuid.UUID) (map[uuid.UUID][]ProjectRef, error) {
 	rows, err := q.ListTokenProjects(ctx, dbq.ListTokenProjectsParams{ViewerID: viewer, TokenIds: tokenIDs})
 	if err != nil {
@@ -242,9 +252,9 @@ func projectsOf(ctx context.Context, q *dbq.Queries, viewer uuid.UUID, tokenIDs 
 	}
 	out := make(map[uuid.UUID][]ProjectRef, len(tokenIDs))
 	for _, r := range rows {
-		p := ProjectRef{ID: r.ID, Key: r.Key, Name: r.Name}
-		if !r.Visible {
-			p = hiddenProject(r.ID)
+		p := hiddenProject
+		if r.Visible {
+			p = ProjectRef{ID: &r.ID, Key: r.Key, Name: r.Name}
 		}
 		out[r.TokenID] = append(out[r.TokenID], p)
 	}

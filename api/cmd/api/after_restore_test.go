@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -13,16 +14,19 @@ import (
 	"pmapp/internal/token"
 )
 
+func insertUser(t *testing.T, pool *pgxpool.Pool, email string) uuid.UUID {
+	t.Helper()
+	id := uuid.Must(uuid.NewV7())
+	_, err := pool.Exec(context.Background(), `INSERT INTO users (id, email, name, handle, password_hash, role, avatar_color)
+		VALUES ($1, $2, $3, $3, 'h', 'member', '#000')`, id, email, email[:1])
+	require.NoError(t, err)
+	return id
+}
+
 func TestAfterRestoreListsAndRevokesTokens(t *testing.T) {
 	pool := testutil.NewTestDB(t)
 	ctx := context.Background()
-	user := func(email string) uuid.UUID {
-		id := uuid.Must(uuid.NewV7())
-		_, err := pool.Exec(ctx, `INSERT INTO users (id, email, name, handle, password_hash, role, avatar_color)
-			VALUES ($1, $2, $3, $3, 'h', 'member', '#000')`, id, email, email[:1])
-		require.NoError(t, err)
-		return id
-	}
+	user := func(email string) uuid.UUID { return insertUser(t, pool, email) }
 	a := testutil.InsertAPIToken(t, pool, user("a@x.test"), testutil.TokenOpts{Scope: "read"})
 	b := testutil.InsertAPIToken(t, pool, user("b@x.test"), testutil.TokenOpts{})
 	old := testutil.InsertAPIToken(t, pool, user("c@x.test"), testutil.TokenOpts{})
@@ -52,4 +56,55 @@ func TestAfterRestoreListsAndRevokesTokens(t *testing.T) {
 	out.Reset()
 	require.NoError(t, runAfterRestore(ctx, pool, &out, false))
 	assert.Contains(t, out.String(), "no active API tokens")
+}
+
+func TestRevokeTokensCommand(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	ctx := context.Background()
+	a, b := insertUser(t, pool, "a@x.test"), insertUser(t, pool, "b@x.test")
+	testutil.InsertAPIToken(t, pool, a, testutil.TokenOpts{})
+	testutil.InsertAPIToken(t, pool, a, testutil.TokenOpts{})
+	testutil.InsertAPIToken(t, pool, b, testutil.TokenOpts{})
+	_, err := pool.Exec(ctx, `INSERT INTO projects (id, key, name, created_by, event_seq) VALUES ($1, 'BIL', 'P', $2, 7)`, uuid.Must(uuid.NewV7()), a)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO sessions (id, user_id, token_hash, expires_at) VALUES ($1, $2, '\x01', now() + interval '1 day')`, uuid.Must(uuid.NewV7()), a)
+	require.NoError(t, err)
+	count := func(q string) int {
+		var n int
+		require.NoError(t, pool.QueryRow(ctx, q).Scan(&n))
+		return n
+	}
+
+	// An empty --email (an unset shell variable) is an error, never "all".
+	_, err = parseRevokeTokens([]string{"--email", ""})
+	assert.Error(t, err)
+	_, err = parseRevokeTokens([]string{"a@x.test"})
+	assert.Error(t, err, "a forgotten flag is not ignored")
+	none, err := parseRevokeTokens(nil)
+	require.NoError(t, err)
+	assert.Nil(t, none)
+	email, err := parseRevokeTokens([]string{"--email", " A@x.test "})
+	require.NoError(t, err)
+	require.NotNil(t, email)
+
+	var out bytes.Buffer
+	unknown := "siapa@x.test"
+	require.Error(t, runRevokeTokens(ctx, pool, &out, &unknown))
+	assert.Equal(t, 3, count(`SELECT count(*) FROM api_tokens WHERE revoked_at IS NULL`))
+
+	// One user, even a deactivated one.
+	_, err = pool.Exec(ctx, `UPDATE users SET deactivated_at = now() WHERE id = $1`, a)
+	require.NoError(t, err)
+	require.NoError(t, runRevokeTokens(ctx, pool, &out, email))
+	assert.Contains(t, out.String(), "2 API token(s) of a@x.test revoked")
+	assert.Equal(t, 2, count(`SELECT count(*) FROM api_tokens WHERE revoke_reason = 'admin' AND revoked_by IS NULL`))
+	assert.Equal(t, 1, count(`SELECT count(*) FROM api_tokens WHERE revoked_at IS NULL`))
+
+	out.Reset()
+	require.NoError(t, runRevokeTokens(ctx, pool, &out, nil))
+	assert.Contains(t, out.String(), "1 API token(s) revoked")
+	assert.Zero(t, count(`SELECT count(*) FROM api_tokens WHERE revoked_at IS NULL`))
+
+	assert.Equal(t, 7, count(`SELECT event_seq::int FROM projects`), "the event seq is not advanced")
+	assert.Equal(t, 1, count(`SELECT count(*) FROM sessions`), "sessions are not touched")
 }

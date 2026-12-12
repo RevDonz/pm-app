@@ -242,7 +242,7 @@ FROM api_token_projects tp
 JOIN projects p ON p.id = tp.project_id
 LEFT JOIN pm_visible_project_ids($1) v ON v.project_id = p.id
 WHERE tp.token_id = ANY($2::uuid[])
-ORDER BY p.key
+ORDER BY (v.project_id IS NULL), p.key
 `
 
 type ListTokenProjectsParams struct {
@@ -259,7 +259,8 @@ type ListTokenProjectsRow struct {
 }
 
 // The projects of per-project tokens; visible is whether viewer_id may see
-// the project (a private project is not named to anyone else).
+// the project. Hidden ones sort last whatever their key; the caller replaces
+// them with a constant (apitokens.hiddenProject).
 func (q *Queries) ListTokenProjects(ctx context.Context, arg ListTokenProjectsParams) ([]ListTokenProjectsRow, error) {
 	rows, err := q.db.Query(ctx, listTokenProjects, arg.ViewerID, arg.TokenIds)
 	if err != nil {
@@ -429,7 +430,7 @@ func (q *Queries) RevokeTokenAsAdmin(ctx context.Context, arg RevokeTokenAsAdmin
 	return result.RowsAffected(), nil
 }
 
-const revokeUserTokens = `-- name: RevokeUserTokens :exec
+const revokeUserTokens = `-- name: RevokeUserTokens :execrows
 UPDATE api_tokens SET revoked_at = now(), revoke_reason = $1::text
 WHERE user_id = $2 AND revoked_at IS NULL AND expires_at > now()
 `
@@ -439,11 +440,15 @@ type RevokeUserTokensParams struct {
 	UserID uuid.UUID `json:"user_id"`
 }
 
-// Runs with every revocation of a user's sessions (auth.RevokeAllForUser).
+// Runs with every revocation of a user's sessions (auth.RevokeAllForUser),
+// and for `api admin revoke-tokens --email`.
 // Ended tokens keep their reason and their 30-day retention.
-func (q *Queries) RevokeUserTokens(ctx context.Context, arg RevokeUserTokensParams) error {
-	_, err := q.db.Exec(ctx, revokeUserTokens, arg.Reason, arg.UserID)
-	return err
+func (q *Queries) RevokeUserTokens(ctx context.Context, arg RevokeUserTokensParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeUserTokens, arg.Reason, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const tokenExists = `-- name: TokenExists :one
