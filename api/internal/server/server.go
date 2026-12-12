@@ -63,6 +63,9 @@ type Deps struct {
 	// ViewsPublisher receives the personal saved-view frames
 	// (views_changed); nil uses Hub (none without a hub). Tests set a fake.
 	ViewsPublisher views.UserPublisher
+	// Collab enables collaborative page editing (collab tokens); the zero
+	// value keeps pages in read mode (G50).
+	Collab pages.CollabConfig
 }
 
 func New(deps Deps) http.Handler {
@@ -161,7 +164,7 @@ func New(deps Deps) http.Handler {
 		relations.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		cyclesH.Mount(r)
 		modules.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
-		pages.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
+		pages.NewHandlers(deps.Pool, sessions, deps.Dispatcher).WithCollab(deps.Collab).Mount(r)
 		views.NewHandlers(deps.Pool, sessions, deps.Dispatcher, viewsPub).Mount(r)
 		attachmentsH.Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)

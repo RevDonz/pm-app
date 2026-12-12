@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -25,9 +26,12 @@ import (
 // (project lock, visibility, not archived). sessions must be the instance
 // server.New builds, so session/token policy set on it reaches these routes.
 type Handlers struct {
-	pool     *pgxpool.Pool
-	sessions *auth.Sessions
-	mut      *mutation.Runner
+	pool       *pgxpool.Pool
+	sessions   *auth.Sessions
+	mut        *mutation.Runner
+	collab     CollabConfig
+	tokenLimit *httpx.RateLimiter
+	now        func() time.Time
 }
 
 // NewHandlers returns the page handlers; d may be nil.
@@ -36,7 +40,16 @@ func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, d *events.Dispatch
 	if d != nil {
 		notify = d.Notify
 	}
-	return &Handlers{pool: pool, sessions: sessions, mut: mutation.NewRunner(pool, notify, "pages")}
+	return &Handlers{pool: pool, sessions: sessions, mut: mutation.NewRunner(pool, notify, "pages"),
+		tokenLimit: httpx.NewRateLimiter(CollabTokensPerMinute), now: time.Now}
+}
+
+// WithCollab sets the collab configuration (disabled until called with
+// Enabled: POST /api/pages/{id}/collab-token answers 503 collab_disabled,
+// pages stay readable, G50). It returns h.
+func (h *Handlers) WithCollab(c CollabConfig) *Handlers {
+	h.collab = c
+	return h
 }
 
 // Mount registers the routes on r (the /api router).
@@ -52,7 +65,44 @@ func (h *Handlers) Mount(r chi.Router) {
 		r.Get("/projects/{id}/pages/trash", h.trash)
 		r.Get("/pages/{id}/revisions", h.revisions)
 		r.Get("/page-revisions/{id}", h.revision)
+		r.Post("/pages/{id}/collab-token", h.collabToken)
 	})
+}
+
+// collabToken issues a collab token and its grant (§5.6.3): session
+// principals only (P8: no session, 401), collab enabled (503), at most
+// CollabTokensPerMinute per user (429), then one transaction (see
+// issueCollabToken).
+func (h *Handlers) collabToken(w http.ResponseWriter, r *http.Request) {
+	user, _ := auth.UserFrom(r.Context())
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteError(w, ErrPageNotFound())
+		return
+	}
+	if user.SessionID == uuid.Nil {
+		httpx.WriteError(w, errNoSession())
+		return
+	}
+	if !h.collab.Enabled || len(h.collab.TokenSecret) == 0 {
+		httpx.WriteError(w, errCollabDisabled())
+		return
+	}
+	if !h.tokenLimit.Allow(user.ID.String()) {
+		httpx.WriteError(w, errRateLimited())
+		return
+	}
+	var out CollabToken
+	if err := db.WithTx(r.Context(), h.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		out, err = issueCollabToken(ctx, tx, h.collab.TokenSecret, user, id, h.now())
+		return err
+	}); err != nil {
+		h.mut.WriteError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 // read runs fn in one REPEATABLE READ transaction and writes its error the

@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/mail"
 	"net/netip"
 	"net/url"
@@ -29,7 +30,25 @@ type Config struct {
 	CookieSecure   bool
 	UploadDir      string
 	TrustedProxies []netip.Prefix
+
+	// Collaborative pages (§5.6.4, G73). All five set: the collab server is
+	// on; all empty: pages run in read mode (G50). InternalHTTPAddr is the
+	// api's internal listener (collab → Go, never routed by Caddy);
+	// CollabInternalURL is collab's internal listener (Go → collab). Each
+	// direction and the token signer has its own secret.
+	InternalHTTPAddr  string
+	CollabInternalURL string
+	CollabTokenSecret string
+	CollabToAPISecret string
+	APIToCollabSecret string
 }
+
+// minCollabSecret is the shortest accepted collab secret, in bytes.
+const minCollabSecret = 32
+
+// CollabEnabled reports whether the collab variables are set (Load accepts
+// only all five or none).
+func (c Config) CollabEnabled() bool { return c.InternalHTTPAddr != "" }
 
 // Load reads configuration from the environment. DATABASE_URL and BASE_URL are required.
 func Load() (Config, error) {
@@ -43,6 +62,12 @@ func Load() (Config, error) {
 		SMTPPassword: os.Getenv("SMTP_PASSWORD"),
 		SMTPFrom:     os.Getenv("SMTP_FROM"),
 		UploadDir:    os.Getenv("UPLOAD_DIR"),
+
+		InternalHTTPAddr:  os.Getenv("INTERNAL_HTTP_ADDR"),
+		CollabInternalURL: os.Getenv("COLLAB_INTERNAL_URL"),
+		CollabTokenSecret: os.Getenv("COLLAB_TOKEN_SECRET"),
+		CollabToAPISecret: os.Getenv("COLLAB_TO_API_SECRET"),
+		APIToCollabSecret: os.Getenv("API_TO_COLLAB_SECRET"),
 	}
 	var errs []error
 	if c.DatabaseURL == "" {
@@ -90,6 +115,7 @@ func Load() (Config, error) {
 		errs = append(errs, fmt.Errorf("TRUSTED_PROXIES: %w", err))
 	}
 	c.TrustedProxies = proxies
+	errs = append(errs, checkCollab(c)...)
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
 	}
@@ -154,4 +180,69 @@ func parseCIDRs(s string) ([]netip.Prefix, error) {
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+// checkCollab applies the collab rules (3b Global Constraints): all five
+// variables or none; each secret at least 32 bytes, not a ganti- placeholder,
+// and pairwise different; INTERNAL_HTTP_ADDR an explicit host:port, never a
+// wildcard (the listener must not be reachable from the public network);
+// COLLAB_INTERNAL_URL an http(s) URL with a host.
+func checkCollab(c Config) []error {
+	vars := []struct{ name, val string }{
+		{"INTERNAL_HTTP_ADDR", c.InternalHTTPAddr}, {"COLLAB_INTERNAL_URL", c.CollabInternalURL},
+		{"COLLAB_TOKEN_SECRET", c.CollabTokenSecret}, {"COLLAB_TO_API_SECRET", c.CollabToAPISecret},
+		{"API_TO_COLLAB_SECRET", c.APIToCollabSecret},
+	}
+	var set, missing []string
+	for _, v := range vars {
+		if v.val == "" {
+			missing = append(missing, v.name)
+		} else {
+			set = append(set, v.name)
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	if len(missing) > 0 {
+		return []error{fmt.Errorf("collab: %s set but %s missing: set all five or none (none = pages in read mode)",
+			strings.Join(set, ", "), strings.Join(missing, ", "))}
+	}
+	var errs []error
+	if err := checkInternalAddr(c.InternalHTTPAddr); err != nil {
+		errs = append(errs, fmt.Errorf("INTERNAL_HTTP_ADDR %q: %w", c.InternalHTTPAddr, err))
+	}
+	if u, err := url.Parse(c.CollabInternalURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		errs = append(errs, fmt.Errorf("COLLAB_INTERNAL_URL %q must be an http(s) URL with a host", c.CollabInternalURL))
+	}
+	secrets := vars[2:]
+	for i, s := range secrets {
+		switch {
+		case strings.HasPrefix(s.val, placeholderPrefix):
+			errs = append(errs, fmt.Errorf("%s is still the .env.example placeholder (ganti-...): set a real secret", s.name))
+		case len(s.val) < minCollabSecret:
+			errs = append(errs, fmt.Errorf("%s must be at least %d bytes", s.name, minCollabSecret))
+		}
+		for _, o := range secrets[i+1:] {
+			if s.val == o.val {
+				errs = append(errs, fmt.Errorf("%s and %s must be different secrets", s.name, o.name))
+			}
+		}
+	}
+	return errs
+}
+
+// checkInternalAddr requires host:port with an explicit, non-wildcard host.
+func checkInternalAddr(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		return errors.New("must be host:port")
+	}
+	if host == "" {
+		return errors.New("must not listen on every interface: name the address (127.0.0.1 in dev)")
+	}
+	if ip, err := netip.ParseAddr(host); err == nil && ip.IsUnspecified() {
+		return errors.New("must not listen on every interface: name the address (127.0.0.1 in dev)")
+	}
+	return nil
 }

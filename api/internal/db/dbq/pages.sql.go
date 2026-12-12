@@ -12,6 +12,67 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const checkCollabPairs = `-- name: CheckCollabPairs :many
+SELECT x.idx::int AS idx,
+       (CASE
+           WHEN g.id IS NULL OR g.expires_at <= now() THEN 'none'
+           WHEN s.id IS NULL OR s.expires_at <= now() OR s.user_id <> x.user_id THEN 'none'
+           WHEN u.id IS NULL OR u.deactivated_at IS NOT NULL THEN 'none'
+           WHEN p.id IS NULL OR p.deleted_at IS NOT NULL THEN 'none'
+           WHEN NOT pm_can_view_project(p.project_id, x.user_id) THEN 'none'
+           WHEN pr.archived_at IS NOT NULL THEN 'read'
+           ELSE 'write'
+       END)::text AS mode
+FROM (
+    SELECT a.idx, a.page_id, b.user_id, c.session_id
+    FROM unnest($1::uuid[]) WITH ORDINALITY AS a(page_id, idx)
+    JOIN unnest($2::uuid[]) WITH ORDINALITY AS b(user_id, idx) ON b.idx = a.idx
+    JOIN unnest($3::uuid[]) WITH ORDINALITY AS c(session_id, idx) ON c.idx = a.idx
+) x
+LEFT JOIN collab_grants g ON g.page_id = x.page_id AND g.user_id = x.user_id AND g.session_id = x.session_id
+LEFT JOIN sessions s ON s.id = x.session_id
+LEFT JOIN users u ON u.id = x.user_id
+LEFT JOIN pages p ON p.id = x.page_id
+LEFT JOIN projects pr ON pr.id = p.project_id
+ORDER BY x.idx
+`
+
+type CheckCollabPairsParams struct {
+	PageIds    []uuid.UUID `json:"page_ids"`
+	UserIds    []uuid.UUID `json:"user_ids"`
+	SessionIds []uuid.UUID `json:"session_ids"`
+}
+
+type CheckCollabPairsRow struct {
+	Idx  int32  `json:"idx"`
+	Mode string `json:"mode"`
+}
+
+// The mode of each (page, user, session) of a check (G76, P4), in input
+// order: none without a live grant for exactly that triple, without a live
+// session of that user, for a deactivated user, a missing or deleted page,
+// or a user who can no longer view the project; read in an archived
+// project; else write.
+func (q *Queries) CheckCollabPairs(ctx context.Context, arg CheckCollabPairsParams) ([]CheckCollabPairsRow, error) {
+	rows, err := q.db.Query(ctx, checkCollabPairs, arg.PageIds, arg.UserIds, arg.SessionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CheckCollabPairsRow
+	for rows.Next() {
+		var i CheckCollabPairsRow
+		if err := rows.Scan(&i.Idx, &i.Mode); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countLiveProjectPages = `-- name: CountLiveProjectPages :one
 SELECT count(*) FROM pages WHERE project_id = $1 AND deleted_at IS NULL
 `
@@ -21,6 +82,28 @@ func (q *Queries) CountLiveProjectPages(ctx context.Context, projectID uuid.UUID
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const deleteCollabGrantPairs = `-- name: DeleteCollabGrantPairs :exec
+DELETE FROM collab_grants g
+USING (
+    SELECT a.page_id, b.user_id, c.session_id
+    FROM unnest($1::uuid[]) WITH ORDINALITY AS a(page_id, idx)
+    JOIN unnest($2::uuid[]) WITH ORDINALITY AS b(user_id, idx) ON b.idx = a.idx
+    JOIN unnest($3::uuid[]) WITH ORDINALITY AS c(session_id, idx) ON c.idx = a.idx
+) x
+WHERE g.page_id = x.page_id AND g.user_id = x.user_id AND g.session_id = x.session_id
+`
+
+type DeleteCollabGrantPairsParams struct {
+	PageIds    []uuid.UUID `json:"page_ids"`
+	UserIds    []uuid.UUID `json:"user_ids"`
+	SessionIds []uuid.UUID `json:"session_ids"`
+}
+
+func (q *Queries) DeleteCollabGrantPairs(ctx context.Context, arg DeleteCollabGrantPairsParams) error {
+	_, err := q.db.Exec(ctx, deleteCollabGrantPairs, arg.PageIds, arg.UserIds, arg.SessionIds)
+	return err
 }
 
 const deleteCollabGrantsForPages = `-- name: DeleteCollabGrantsForPages :exec
@@ -42,6 +125,64 @@ func (q *Queries) DeleteExpiredCollabGrants(ctx context.Context) (int64, error) 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const extendCollabGrants = `-- name: ExtendCollabGrants :exec
+UPDATE collab_grants g
+SET mode = x.mode, expires_at = $1::timestamptz
+FROM (
+    SELECT a.page_id, b.user_id, c.session_id, d.mode
+    FROM unnest($2::uuid[]) WITH ORDINALITY AS a(page_id, idx)
+    JOIN unnest($3::uuid[]) WITH ORDINALITY AS b(user_id, idx) ON b.idx = a.idx
+    JOIN unnest($4::uuid[]) WITH ORDINALITY AS c(session_id, idx) ON c.idx = a.idx
+    JOIN unnest($5::text[]) WITH ORDINALITY AS d(mode, idx) ON d.idx = a.idx
+) x
+WHERE g.page_id = x.page_id AND g.user_id = x.user_id AND g.session_id = x.session_id AND g.expires_at > now()
+`
+
+type ExtendCollabGrantsParams struct {
+	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
+	PageIds    []uuid.UUID        `json:"page_ids"`
+	UserIds    []uuid.UUID        `json:"user_ids"`
+	SessionIds []uuid.UUID        `json:"session_ids"`
+	Modes      []string           `json:"modes"`
+}
+
+// Live grants of the given triples get the checked mode and a new expiry.
+func (q *Queries) ExtendCollabGrants(ctx context.Context, arg ExtendCollabGrantsParams) error {
+	_, err := q.db.Exec(ctx, extendCollabGrants,
+		arg.ExpiresAt,
+		arg.PageIds,
+		arg.UserIds,
+		arg.SessionIds,
+		arg.Modes,
+	)
+	return err
+}
+
+const getLivePageForGrant = `-- name: GetLivePageForGrant :one
+SELECT p.id, p.project_id, (pr.archived_at IS NOT NULL)::boolean AS archived
+FROM pages p
+JOIN projects pr ON pr.id = p.project_id
+WHERE p.id = $1 AND p.deleted_at IS NULL
+FOR SHARE OF p
+`
+
+type GetLivePageForGrantRow struct {
+	ID        uuid.UUID `json:"id"`
+	ProjectID uuid.UUID `json:"project_id"`
+	Archived  bool      `json:"archived"`
+}
+
+// The live page a collab token is asked for, with its project and whether
+// that project is archived. FOR SHARE: a concurrent delete (which deletes
+// the page's grants in its own tx) is waited for, so no grant is ever
+// issued for a page being deleted (G73).
+func (q *Queries) GetLivePageForGrant(ctx context.Context, id uuid.UUID) (GetLivePageForGrantRow, error) {
+	row := q.db.QueryRow(ctx, getLivePageForGrant, id)
+	var i GetLivePageForGrantRow
+	err := row.Scan(&i.ID, &i.ProjectID, &i.Archived)
+	return i, err
 }
 
 const getLivePageParent = `-- name: GetLivePageParent :one
@@ -93,6 +234,36 @@ func (q *Queries) GetPageContent(ctx context.Context, id uuid.UUID) ([]byte, err
 	var content []byte
 	err := row.Scan(&content)
 	return content, err
+}
+
+const getPageForLoad = `-- name: GetPageForLoad :one
+SELECT p.project_id, (p.deleted_at IS NOT NULL)::boolean AS deleted, p.content_rev, p.ydoc_state,
+       EXISTS (SELECT 1 FROM collab_grants g WHERE g.page_id = p.id AND g.expires_at > now())::boolean AS has_grant
+FROM pages p
+WHERE p.id = $1
+`
+
+type GetPageForLoadRow struct {
+	ProjectID  uuid.UUID `json:"project_id"`
+	Deleted    bool      `json:"deleted"`
+	ContentRev int64     `json:"content_rev"`
+	YdocState  []byte    `json:"ydoc_state"`
+	HasGrant   bool      `json:"has_grant"`
+}
+
+// What POST /internal/collab/load needs, in P5 order: the page (404),
+// deleted (410), any live grant (403), then its Yjs state.
+func (q *Queries) GetPageForLoad(ctx context.Context, id uuid.UUID) (GetPageForLoadRow, error) {
+	row := q.db.QueryRow(ctx, getPageForLoad, id)
+	var i GetPageForLoadRow
+	err := row.Scan(
+		&i.ProjectID,
+		&i.Deleted,
+		&i.ContentRev,
+		&i.YdocState,
+		&i.HasGrant,
+	)
+	return i, err
 }
 
 const getPageMeta = `-- name: GetPageMeta :one
@@ -1002,4 +1173,36 @@ func (q *Queries) UpdatePageMeta(ctx context.Context, arg UpdatePageMetaParams) 
 		&i.ContentUpdatedAt,
 	)
 	return i, err
+}
+
+const upsertCollabGrant = `-- name: UpsertCollabGrant :exec
+INSERT INTO collab_grants (id, page_id, project_id, user_id, session_id, mode, expires_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (page_id, user_id, session_id)
+DO UPDATE SET project_id = EXCLUDED.project_id, mode = EXCLUDED.mode, issued_at = now(), expires_at = EXCLUDED.expires_at
+`
+
+type UpsertCollabGrantParams struct {
+	ID        uuid.UUID          `json:"id"`
+	PageID    uuid.UUID          `json:"page_id"`
+	ProjectID uuid.UUID          `json:"project_id"`
+	UserID    uuid.UUID          `json:"user_id"`
+	SessionID uuid.UUID          `json:"session_id"`
+	Mode      string             `json:"mode"`
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+}
+
+// One grant per (page, user, session) (P4): a new token refreshes its mode
+// and expiry.
+func (q *Queries) UpsertCollabGrant(ctx context.Context, arg UpsertCollabGrantParams) error {
+	_, err := q.db.Exec(ctx, upsertCollabGrant,
+		arg.ID,
+		arg.PageID,
+		arg.ProjectID,
+		arg.UserID,
+		arg.SessionID,
+		arg.Mode,
+		arg.ExpiresAt,
+	)
+	return err
 }

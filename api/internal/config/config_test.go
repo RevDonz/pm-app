@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -16,6 +17,7 @@ func clearEnv(t *testing.T) {
 	for _, k := range []string{
 		"DATABASE_URL", "HTTP_ADDR", "BASE_URL", "APP_NAME", "SMTP_HOST", "SMTP_PORT",
 		"SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM", "COOKIE_SECURE", "UPLOAD_DIR", "TRUSTED_PROXIES",
+		"INTERNAL_HTTP_ADDR", "COLLAB_INTERNAL_URL", "COLLAB_TOKEN_SECRET", "COLLAB_TO_API_SECRET", "API_TO_COLLAB_SECRET",
 	} {
 		t.Setenv(k, "")
 	}
@@ -197,5 +199,84 @@ func TestBaseURLNormalised(t *testing.T) {
 		if assert.NoError(t, err, tc.in) {
 			assert.Equal(t, tc.want, c.BaseURL, tc.in)
 		}
+	}
+}
+
+// collabEnv sets the five collab variables to a valid, enabled set.
+func collabEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("DATABASE_URL", "postgres://x")
+	t.Setenv("BASE_URL", "http://localhost:8780")
+	t.Setenv("INTERNAL_HTTP_ADDR", "127.0.0.1:8790")
+	t.Setenv("COLLAB_INTERNAL_URL", "http://127.0.0.1:8784")
+	t.Setenv("COLLAB_TOKEN_SECRET", strings.Repeat("t", 32))
+	t.Setenv("COLLAB_TO_API_SECRET", strings.Repeat("c", 32))
+	t.Setenv("API_TO_COLLAB_SECRET", strings.Repeat("a", 32))
+}
+
+func TestCollabConfigAllOrNothing(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("DATABASE_URL", "postgres://x")
+	t.Setenv("BASE_URL", "http://localhost:8780")
+	c, err := config.Load()
+	require.NoError(t, err)
+	assert.False(t, c.CollabEnabled(), "all empty: pages in read mode")
+
+	t.Setenv("INTERNAL_HTTP_ADDR", "127.0.0.1:8790")
+	_, err = config.Load()
+	require.Error(t, err)
+	for _, v := range []string{"COLLAB_INTERNAL_URL", "COLLAB_TOKEN_SECRET", "COLLAB_TO_API_SECRET", "API_TO_COLLAB_SECRET"} {
+		assert.Contains(t, err.Error(), v)
+	}
+	assert.NotContains(t, err.Error(), "INTERNAL_HTTP_ADDR is", "the one that is set is not reported missing")
+
+	clearEnv(t)
+	collabEnv(t)
+	c, err = config.Load()
+	require.NoError(t, err)
+	assert.True(t, c.CollabEnabled())
+	assert.Equal(t, "127.0.0.1:8790", c.InternalHTTPAddr)
+	assert.Equal(t, "http://127.0.0.1:8784", c.CollabInternalURL)
+	assert.Equal(t, strings.Repeat("t", 32), c.CollabTokenSecret)
+	assert.Equal(t, strings.Repeat("c", 32), c.CollabToAPISecret)
+	assert.Equal(t, strings.Repeat("a", 32), c.APIToCollabSecret)
+}
+
+func TestCollabSecretsRules(t *testing.T) {
+	for name, set := range map[string]map[string]string{
+		"31 bytes":    {"COLLAB_TOKEN_SECRET": strings.Repeat("t", 31)},
+		"equal":       {"COLLAB_TO_API_SECRET": strings.Repeat("a", 32)},
+		"placeholder": {"API_TO_COLLAB_SECRET": "ganti-" + strings.Repeat("x", 40)},
+		"bad url":     {"COLLAB_INTERNAL_URL": "ftp://x"},
+	} {
+		clearEnv(t)
+		collabEnv(t)
+		for k, v := range set {
+			t.Setenv(k, v)
+		}
+		_, err := config.Load()
+		require.Error(t, err, name)
+		for k := range set {
+			assert.Contains(t, err.Error(), k, name)
+		}
+	}
+}
+
+func TestInternalAddrNotWildcard(t *testing.T) {
+	for _, addr := range []string{":8790", "0.0.0.0:8790", "[::]:8790", "8790", "127.0.0.1"} {
+		clearEnv(t)
+		collabEnv(t)
+		t.Setenv("INTERNAL_HTTP_ADDR", addr)
+		_, err := config.Load()
+		require.Error(t, err, addr)
+		assert.Contains(t, err.Error(), "INTERNAL_HTTP_ADDR", addr)
+	}
+	for _, addr := range []string{"127.0.0.1:8790", "172.30.81.2:8790"} {
+		clearEnv(t)
+		collabEnv(t)
+		t.Setenv("INTERNAL_HTTP_ADDR", addr)
+		c, err := config.Load()
+		require.NoError(t, err, addr)
+		assert.Equal(t, addr, c.InternalHTTPAddr)
 	}
 }

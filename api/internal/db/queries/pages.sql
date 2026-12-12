@@ -234,3 +234,82 @@ WHERE notified_at < sqlc.arg(cutoff)::timestamptz
 
 -- name: DeleteExpiredCollabGrants :execrows
 DELETE FROM collab_grants WHERE expires_at < now();
+
+-- name: GetLivePageForGrant :one
+-- The live page a collab token is asked for, with its project and whether
+-- that project is archived. FOR SHARE: a concurrent delete (which deletes
+-- the page's grants in its own tx) is waited for, so no grant is ever
+-- issued for a page being deleted (G73).
+SELECT p.id, p.project_id, (pr.archived_at IS NOT NULL)::boolean AS archived
+FROM pages p
+JOIN projects pr ON pr.id = p.project_id
+WHERE p.id = $1 AND p.deleted_at IS NULL
+FOR SHARE OF p;
+
+-- name: UpsertCollabGrant :exec
+-- One grant per (page, user, session) (P4): a new token refreshes its mode
+-- and expiry.
+INSERT INTO collab_grants (id, page_id, project_id, user_id, session_id, mode, expires_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (page_id, user_id, session_id)
+DO UPDATE SET project_id = EXCLUDED.project_id, mode = EXCLUDED.mode, issued_at = now(), expires_at = EXCLUDED.expires_at;
+
+-- name: GetPageForLoad :one
+-- What POST /internal/collab/load needs, in P5 order: the page (404),
+-- deleted (410), any live grant (403), then its Yjs state.
+SELECT p.project_id, (p.deleted_at IS NOT NULL)::boolean AS deleted, p.content_rev, p.ydoc_state,
+       EXISTS (SELECT 1 FROM collab_grants g WHERE g.page_id = p.id AND g.expires_at > now())::boolean AS has_grant
+FROM pages p
+WHERE p.id = $1;
+
+-- name: CheckCollabPairs :many
+-- The mode of each (page, user, session) of a check (G76, P4), in input
+-- order: none without a live grant for exactly that triple, without a live
+-- session of that user, for a deactivated user, a missing or deleted page,
+-- or a user who can no longer view the project; read in an archived
+-- project; else write.
+SELECT x.idx::int AS idx,
+       (CASE
+           WHEN g.id IS NULL OR g.expires_at <= now() THEN 'none'
+           WHEN s.id IS NULL OR s.expires_at <= now() OR s.user_id <> x.user_id THEN 'none'
+           WHEN u.id IS NULL OR u.deactivated_at IS NOT NULL THEN 'none'
+           WHEN p.id IS NULL OR p.deleted_at IS NOT NULL THEN 'none'
+           WHEN NOT pm_can_view_project(p.project_id, x.user_id) THEN 'none'
+           WHEN pr.archived_at IS NOT NULL THEN 'read'
+           ELSE 'write'
+       END)::text AS mode
+FROM (
+    SELECT a.idx, a.page_id, b.user_id, c.session_id
+    FROM unnest(sqlc.arg(page_ids)::uuid[]) WITH ORDINALITY AS a(page_id, idx)
+    JOIN unnest(sqlc.arg(user_ids)::uuid[]) WITH ORDINALITY AS b(user_id, idx) ON b.idx = a.idx
+    JOIN unnest(sqlc.arg(session_ids)::uuid[]) WITH ORDINALITY AS c(session_id, idx) ON c.idx = a.idx
+) x
+LEFT JOIN collab_grants g ON g.page_id = x.page_id AND g.user_id = x.user_id AND g.session_id = x.session_id
+LEFT JOIN sessions s ON s.id = x.session_id
+LEFT JOIN users u ON u.id = x.user_id
+LEFT JOIN pages p ON p.id = x.page_id
+LEFT JOIN projects pr ON pr.id = p.project_id
+ORDER BY x.idx;
+
+-- name: ExtendCollabGrants :exec
+-- Live grants of the given triples get the checked mode and a new expiry.
+UPDATE collab_grants g
+SET mode = x.mode, expires_at = sqlc.arg(expires_at)::timestamptz
+FROM (
+    SELECT a.page_id, b.user_id, c.session_id, d.mode
+    FROM unnest(sqlc.arg(page_ids)::uuid[]) WITH ORDINALITY AS a(page_id, idx)
+    JOIN unnest(sqlc.arg(user_ids)::uuid[]) WITH ORDINALITY AS b(user_id, idx) ON b.idx = a.idx
+    JOIN unnest(sqlc.arg(session_ids)::uuid[]) WITH ORDINALITY AS c(session_id, idx) ON c.idx = a.idx
+    JOIN unnest(sqlc.arg(modes)::text[]) WITH ORDINALITY AS d(mode, idx) ON d.idx = a.idx
+) x
+WHERE g.page_id = x.page_id AND g.user_id = x.user_id AND g.session_id = x.session_id AND g.expires_at > now();
+
+-- name: DeleteCollabGrantPairs :exec
+DELETE FROM collab_grants g
+USING (
+    SELECT a.page_id, b.user_id, c.session_id
+    FROM unnest(sqlc.arg(page_ids)::uuid[]) WITH ORDINALITY AS a(page_id, idx)
+    JOIN unnest(sqlc.arg(user_ids)::uuid[]) WITH ORDINALITY AS b(user_id, idx) ON b.idx = a.idx
+    JOIN unnest(sqlc.arg(session_ids)::uuid[]) WITH ORDINALITY AS c(session_id, idx) ON c.idx = a.idx
+) x
+WHERE g.page_id = x.page_id AND g.user_id = x.user_id AND g.session_id = x.session_id;

@@ -34,6 +34,10 @@ type User struct {
 	Theme              string    `json:"theme"`
 	EmailNotifications bool      `json:"email_notifications"` // legacy, kept one release; = len(EmailNotifyKinds) > 0
 	EmailNotifyKinds   []string  `json:"email_notify_kinds"`  // never nil
+	// SessionID is the session the request authenticated with (set by
+	// RequireUser; never serialised). uuid.Nil for a principal without a
+	// session (P8): collab tokens are bound to a session and refuse it.
+	SessionID uuid.UUID `json:"-"`
 }
 
 // nonNil makes a nil slice encode as [] rather than null.
@@ -113,6 +117,7 @@ func (s *Sessions) LookupSession(ctx context.Context, raw string) (u User, sessi
 	return User{
 		ID: row.UserID, Email: row.Email, Name: row.Name, Handle: row.Handle, Role: row.Role,
 		AvatarColor: row.AvatarColor, Theme: row.Theme, EmailNotifications: LegacyEmailFlag(row.EmailNotifyKinds), EmailNotifyKinds: nonNil(row.EmailNotifyKinds),
+		SessionID: row.SessionID,
 	}, row.SessionID, slid, nil
 }
 

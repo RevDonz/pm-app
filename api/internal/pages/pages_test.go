@@ -35,12 +35,19 @@ type env struct {
 	pid   uuid.UUID
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T) *env { return newEnvWith(t, nil) }
+
+// newEnvWith is newEnv with the server deps adjusted by edit (may be nil).
+func newEnvWith(t *testing.T, edit func(*server.Deps)) *env {
 	t.Helper()
 	pool := testutil.NewTestDB(t)
 	e := &env{t: t, pool: pool}
-	e.h = server.New(server.Deps{Pool: pool, BaseURL: baseURL,
-		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}})
+	deps := server.Deps{Pool: pool, BaseURL: baseURL,
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}}
+	if edit != nil {
+		edit(&deps)
+	}
+	e.h = server.New(deps)
 	e.admin = e.user("a@x.test", "Admin", "admin")
 	e.c = e.login("a@x.test")
 	e.pid = e.project(e.c, "HAL", false)

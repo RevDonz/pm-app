@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	"pmapp/internal/mail"
 	"pmapp/internal/members"
 	"pmapp/internal/notify"
+	"pmapp/internal/pages"
 	"pmapp/internal/realtime"
 	"pmapp/internal/server"
 	"pmapp/internal/storage"
@@ -263,21 +265,51 @@ func serve() error {
 			SessionDisconnector: hub,
 			Hub:                 hub,
 			Store:               store,
+			Collab:              pages.CollabConfig{TokenSecret: []byte(cfg.CollabTokenSecret), Enabled: cfg.CollabEnabled()},
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	errc := make(chan error, 1)
+	errc := make(chan error, 2)
 	go func() { errc <- srv.ListenAndServe() }()
 	slog.Info("api listening", "addr", cfg.HTTPAddr)
+	// The internal listener (collab → Go, §5.6.4) runs only with collab
+	// enabled, on its own address (never the public port, never routed by
+	// Caddy); without it pages are read-only (G50).
+	var internalSrv *http.Server
+	if cfg.CollabEnabled() {
+		internalSrv = &http.Server{
+			Addr: cfg.InternalHTTPAddr,
+			Handler: server.NewInternal(server.InternalDeps{
+				Pool: pool, Secret: []byte(cfg.CollabToAPISecret), Dispatcher: dispatcher, Notify: notifier, BaseURL: cfg.BaseURL,
+			}),
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+		go func() { errc <- internalSrv.ListenAndServe() }()
+		slog.Info("internal collab listener", "addr", cfg.InternalHTTPAddr)
+	} else {
+		slog.Warn("collab is not configured (INTERNAL_HTTP_ADDR and the collab secrets are empty): pages are read-only")
+	}
 	select {
 	case err := <-errc:
 		return err
 	case <-ctx.Done():
 		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		// Stop accepting first, then close the (hijacked) WebSockets with
-		// 1001 so clients reconnect to the next instance.
+		// Stop accepting first (public and internal together), then close
+		// the (hijacked) WebSockets with 1001 so clients reconnect to the
+		// next instance.
+		var internalErr error
+		var wg sync.WaitGroup
+		if internalSrv != nil {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				internalErr = internalSrv.Shutdown(shutCtx)
+			}()
+		}
 		err := srv.Shutdown(shutCtx)
+		wg.Wait()
+		err = errors.Join(err, internalErr)
 		hub.Shutdown(shutCtx)
 		stopDispatch() // only now: the drained sockets got live events until closed
 		stopWork()
