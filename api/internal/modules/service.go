@@ -35,6 +35,10 @@ const (
 	MaxModules = 500
 )
 
+// ErrTooManyModules is 422 too_many_modules (the importer refuses a file
+// that would pass MaxModules before creating any).
+func ErrTooManyModules() *httpx.Error { return errTooManyModules() }
+
 func errTooManyModules() *httpx.Error {
 	return unprocessable("too_many_modules", "Maksimal 500 modul per proyek. Hapus modul lama yang tidak dipakai.")
 }

@@ -1,0 +1,550 @@
+package csvimport_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"pmapp/internal/attachments"
+	"pmapp/internal/events"
+	"pmapp/internal/importer/csvimport"
+	"pmapp/internal/importer/csvx"
+	"pmapp/internal/testutil/apienv"
+)
+
+type env struct{ *apienv.Env }
+
+func newEnv(t *testing.T) *env { return &env{apienv.New(t, "IMP", nil)} }
+
+func fixture(t testing.TB, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return string(b)
+}
+
+const (
+	jiraFixture   = "../jira/testdata/jira-all-fields.csv"
+	linearFixture = "../linear/testdata/linear.csv"
+)
+
+func (e *env) send(req *http.Request, c *http.Cookie) *httptest.ResponseRecorder {
+	req.Header.Set("Origin", apienv.BaseURL)
+	if c != nil {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	e.H.ServeHTTP(rec, req)
+	return rec
+}
+
+func (e *env) previewAs(c *http.Cookie, pid uuid.UUID, source, csv, contentType string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", "/api/projects/"+pid.String()+"/import/"+source+"/preview", strings.NewReader(csv))
+	req.Header.Set("Content-Type", contentType)
+	return e.send(req, c)
+}
+
+func (e *env) preview(source, csv string) *httptest.ResponseRecorder {
+	return e.previewAs(e.C, e.P.ID, source, csv, "text/csv; charset=utf-8")
+}
+
+func (e *env) mustPreview(source, csv string) csvimport.PreviewResult {
+	e.T.Helper()
+	rec := e.preview(source, csv)
+	require.Equal(e.T, 200, rec.Code, rec.Body.String())
+	var p csvimport.PreviewResult
+	require.NoError(e.T, json.Unmarshal(rec.Body.Bytes(), &p))
+	return p
+}
+
+func (e *env) importAs(c *http.Cookie, pid uuid.UUID, source, csv string, mapping any) *httptest.ResponseRecorder {
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, err := mw.CreateFormFile("csv", "export.csv")
+	require.NoError(e.T, err)
+	_, _ = fw.Write([]byte(csv))
+	mj, err := json.Marshal(mapping)
+	require.NoError(e.T, err)
+	require.NoError(e.T, mw.WriteField("mapping", string(mj)))
+	require.NoError(e.T, mw.Close())
+	req := httptest.NewRequest("POST", "/api/projects/"+pid.String()+"/import/"+source, &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	return e.send(req, c)
+}
+
+func (e *env) mustImport(source, csv string, m csvimport.Mapping) csvimport.Result {
+	e.T.Helper()
+	rec := e.importAs(e.C, e.P.ID, source, csv, m)
+	require.Equal(e.T, 200, rec.Code, rec.Body.String())
+	var r csvimport.Result
+	require.NoError(e.T, json.Unmarshal(rec.Body.Bytes(), &r))
+	return r
+}
+
+// suggested is the mapping the UI would send with every suggestion taken.
+func suggested(p csvimport.PreviewResult) csvimport.Mapping {
+	m := csvimport.Mapping{StatusMap: map[string]uuid.UUID{}, MemberMap: map[string]*uuid.UUID{},
+		LabelMode: "create", CreateModules: true, IncludeArchived: true, TriageToIntake: true}
+	for _, s := range p.Statuses {
+		if s.SuggestedStatusID != nil {
+			m.StatusMap[s.Name] = *s.SuggestedStatusID
+		}
+	}
+	for _, pp := range p.People {
+		m.MemberMap[pp.Key] = pp.SuggestedUserID
+	}
+	return m
+}
+
+func (e *env) count(q string, args ...any) int {
+	e.T.Helper()
+	var n int
+	require.NoError(e.T, e.Pool.QueryRow(context.Background(), q, args...).Scan(&n))
+	return n
+}
+
+func (e *env) item(ref string) (id uuid.UUID) {
+	e.T.Helper()
+	require.NoError(e.T, e.Pool.QueryRow(context.Background(),
+		`SELECT id FROM work_items WHERE project_id=$1 AND import_ref=$2`, e.P.ID, ref).Scan(&id))
+	return id
+}
+
+func errOf(t *testing.T, rec *httptest.ResponseRecorder) apienv.APIErr { return apienv.ErrOf(t, rec) }
+
+func TestPreviewWritesNothing(t *testing.T) {
+	e := newEnv(t)
+	tables := []string{"work_items", "labels", "modules", "cycles", "project_events", "comments", "item_relations", "activities"}
+	before := map[string]int{}
+	for _, tb := range tables {
+		before[tb] = e.count(`SELECT count(*) FROM ` + tb)
+	}
+	e.mustPreview("jira", fixture(t, jiraFixture))
+	e.mustPreview("linear", fixture(t, linearFixture))
+	for _, tb := range tables {
+		assert.Equal(t, before[tb], e.count(`SELECT count(*) FROM `+tb), tb)
+	}
+}
+
+func keys(t *testing.T, raw json.RawMessage) []string {
+	t.Helper()
+	var m map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &m))
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func TestPreviewShape(t *testing.T) {
+	e := newEnv(t)
+	rina := e.User("rina@x.test", "Rina Contoh", "member")
+	rec := e.preview("jira", fixture(t, jiraFixture))
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.Equal(t, []string{"comments", "cycles", "duplicates", "duplicates_deleted", "issues", "labels", "modules",
+		"notes", "people", "source", "statuses", "warnings"}, keys(t, rec.Body.Bytes()))
+	var raw struct {
+		Statuses, People, Labels, Modules, Warnings []json.RawMessage
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+	assert.Equal(t, []string{"count", "name", "suggested_category", "suggested_status_id"}, keys(t, raw.Statuses[0]))
+	for _, p := range raw.People {
+		k := keys(t, p)
+		assert.Subset(t, []string{"count", "email", "key", "name", "suggested_user_id"}, k)
+		assert.Subset(t, k, []string{"count", "key", "name", "suggested_user_id"})
+	}
+	assert.Equal(t, []string{"count", "exists", "name"}, keys(t, raw.Labels[0]))
+	assert.Equal(t, []string{"count", "exists", "name"}, keys(t, raw.Modules[0]))
+	assert.Subset(t, []string{"code", "message", "row"}, keys(t, raw.Warnings[0]))
+
+	var p csvimport.PreviewResult
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &p))
+	assert.Equal(t, "jira", p.Source)
+	assert.Equal(t, 12, p.Issues)
+	assert.Equal(t, 3, p.Comments)
+	byName := map[string]csvimport.PreviewStatus{}
+	for _, s := range p.Statuses {
+		byName[s.Name] = s
+	}
+	require.NotNil(t, byName["In Progress"].SuggestedStatusID)
+	assert.Equal(t, e.Status("started"), *byName["In Progress"].SuggestedStatusID)
+	assert.Equal(t, e.Status("done"), *byName["Done"].SuggestedStatusID, "a Won't Fix resolution does not move the name's suggestion")
+	assert.Equal(t, e.Status("unstarted"), *byName["Selected for Development"].SuggestedStatusID)
+	assert.Equal(t, 2, byName["Done"].Count)
+	var rinaP csvimport.PreviewPerson
+	for _, pp := range p.People {
+		if pp.Key == "fake-acc-rina" {
+			rinaP = pp
+		}
+	}
+	require.NotNil(t, rinaP.SuggestedUserID, "by case-insensitive name")
+	assert.Equal(t, rina, *rinaP.SuggestedUserID)
+	assert.Zero(t, p.Duplicates)
+	assert.NotEmpty(t, p.Notes, "ignored columns are noted")
+
+	e.mustImport("jira", fixture(t, jiraFixture), suggested(p))
+	p = e.mustPreview("jira", fixture(t, jiraFixture))
+	assert.Equal(t, 12, p.Duplicates)
+	for _, l := range p.Labels {
+		assert.True(t, l.Exists, l.Name)
+	}
+}
+
+func TestImportJiraFixtureEndToEnd(t *testing.T) {
+	e := newEnv(t)
+	rina := e.User("rina@x.test", "Rina Contoh", "member")
+	budi := e.User("budi@x.test", "Budi Contoh", "member")
+	var seqBefore int64
+	require.NoError(t, e.Pool.QueryRow(context.Background(), `SELECT event_seq FROM projects WHERE id=$1`, e.P.ID).Scan(&seqBefore))
+	csv := fixture(t, jiraFixture)
+	r := e.mustImport("jira", csv, suggested(e.mustPreview("jira", csv)))
+	assert.Equal(t, 12, r.ImportedItems)
+	assert.Equal(t, 3, r.ImportedComments)
+	assert.Equal(t, 3, r.CreatedLabels, "frontend, ux, backend")
+	assert.Equal(t, 3, r.CreatedModules, "Web, API, Pembayaran")
+	assert.Zero(t, r.CreatedCycles)
+
+	ctx := context.Background()
+	type row struct {
+		Title, Status, Type, Priority string
+		Parent                        *uuid.UUID
+	}
+	get := func(ref string) row {
+		var x row
+		require.NoError(t, e.Pool.QueryRow(ctx, `SELECT w.title, s.name, w.type, w.priority, w.parent_id
+			FROM work_items w JOIN statuses s ON s.id = w.status_id WHERE w.project_id=$1 AND w.import_ref=$2`, e.P.ID, ref).
+			Scan(&x.Title, &x.Status, &x.Type, &x.Priority, &x.Parent))
+		return x
+	}
+	abc2 := get("ABC-2")
+	assert.Equal(t, row{Title: "Checkout baru", Status: "In Progress", Type: "feature", Priority: "high"}, abc2)
+	assert.Equal(t, "Dibatalkan", get("ABC-4").Status, "Done + Won't Fix goes to the first cancelled status")
+	assert.Equal(t, "Done", get("ABC-6").Status)
+	abc5 := get("ABC-5")
+	require.NotNil(t, abc5.Parent)
+	assert.Equal(t, e.item("ABC-2"), *abc5.Parent)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_item_assignees WHERE item_id=$1 AND user_id=$2`, e.item("ABC-2"), rina))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_item_assignees WHERE item_id=$1 AND user_id=$2`, e.item("ABC-4"), budi))
+	assert.Equal(t, 2, e.count(`SELECT count(*) FROM work_item_labels l JOIN labels x ON x.id=l.label_id WHERE l.item_id=$1 AND x.name IN ('frontend','ux')`, e.item("ABC-2")))
+	assert.Equal(t, 3, e.count(`SELECT count(*) FROM work_item_modules m JOIN modules x ON x.id=m.module_id WHERE m.item_id=$1 AND x.name IN ('Web','API','Pembayaran')`, e.item("ABC-2")))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM item_relations WHERE from_item_id=$1 AND to_item_id=$2 AND kind='blocks'`, e.item("ABC-2"), e.item("ABC-4")))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM item_relations WHERE kind='relates_to' AND $1 IN (from_item_id, to_item_id) AND $2 IN (from_item_id, to_item_id)`, e.item("ABC-8"), e.item("ABC-9")))
+	assert.Equal(t, 2, e.count(`SELECT count(*) FROM item_relations WHERE project_id=$1`, e.P.ID))
+
+	// Comments: no author_user_id, labelled by the CSV name when mapped.
+	assert.Zero(t, e.count(`SELECT count(*) FROM comments c JOIN work_items w ON w.id=c.item_id WHERE w.project_id=$1 AND c.author_user_id IS NOT NULL`, e.P.ID))
+	var labels []string
+	rows, err := e.Pool.Query(ctx, `SELECT author_label FROM comments WHERE item_id=$1 ORDER BY created_at`, e.item("ABC-2"))
+	require.NoError(t, err)
+	for rows.Next() {
+		var l string
+		require.NoError(t, rows.Scan(&l))
+		labels = append(labels, l)
+	}
+	assert.Equal(t, []string{"Budi Contoh (Jira)", "Rina Contoh (Jira)", "Jira"}, labels)
+
+	// History of the Won't Fix bug: open at creation, cancelled at resolution.
+	assert.Equal(t, 2, e.count(`SELECT count(*) FROM item_status_history WHERE item_id=$1 AND source='import'`, e.item("ABC-4")))
+	// The fixture resolves it on 12 Dec 2026 09:15 WIB; a resolution after
+	// "now" counts as now (items.Insert), so the bound is the CSV time.
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM item_status_history WHERE item_id=$1 AND to_category='cancelled'
+		AND at <= '2026-12-12 09:15:00+07' AND at > '2026-12-01 10:00:00+07'`, e.item("ABC-4")))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM item_status_history WHERE item_id=$1 AND to_category='unstarted'
+		AND at = '2026-12-01 10:00:00+07'`, e.item("ABC-4")), "open at the original creation")
+
+	// Events: one project.resync, no item.created; no notification or mail.
+	evs, err := events.LoadSince(ctx, e.Pool, e.P.ID, seqBefore, 10000)
+	require.NoError(t, err)
+	n := map[string]int{}
+	for _, ev := range evs {
+		n[ev.Type]++
+	}
+	assert.Equal(t, 1, n[events.ProjectResync])
+	assert.Zero(t, n["item.created"])
+	assert.Zero(t, e.count(`SELECT count(*) FROM notifications`))
+	assert.Zero(t, e.count(`SELECT count(*) FROM email_outbox`))
+	assert.Equal(t, 12, e.count(`SELECT count(*) FROM activities WHERE project_id=$1 AND kind='imported'`, e.P.ID))
+}
+
+func TestImportLinearFixtureEndToEnd(t *testing.T) {
+	e := newEnv(t)
+	e.User("budi@contoh.test", "Budi", "member")
+	csv := fixture(t, linearFixture)
+	p := e.mustPreview("linear", csv)
+	assert.Contains(t, p.Notes, "Komentar tidak tersedia di ekspor CSV Linear.")
+	require.Len(t, p.Cycles, 2)
+	for _, c := range p.Cycles {
+		assert.True(t, c.Importable, c.Name)
+	}
+	r := e.mustImport("linear", csv, suggested(p))
+	assert.Equal(t, 9, r.ImportedItems, "ENG-8 is archived and open: skipped")
+	assert.Equal(t, 1, r.Skipped)
+	assert.Equal(t, 2, r.CreatedCycles)
+	assert.Equal(t, 2, r.CreatedModules)
+
+	ctx := context.Background()
+	var state, reqName *string
+	require.NoError(t, e.Pool.QueryRow(ctx, `SELECT intake_state, requester_name FROM work_items WHERE id=$1`, e.item("ENG-4")).Scan(&state, &reqName))
+	require.NotNil(t, state)
+	assert.Equal(t, "pending", *state)
+	assert.Nil(t, reqName)
+	assert.Equal(t, 2, e.count(`SELECT count(*) FROM cycles WHERE project_id=$1`, e.P.ID))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM cycles WHERE project_id=$1 AND name='Sprint 1' AND start_date='2026-01-05' AND end_date='2026-01-18'`, e.P.ID), "the ended cycle too")
+	assert.Equal(t, 2, e.count(`SELECT count(*) FROM work_items w JOIN cycles c ON c.id=w.cycle_id WHERE c.name='Sprint 2'`))
+	var archived time.Time
+	require.NoError(t, e.Pool.QueryRow(ctx, `SELECT archived_at FROM work_items WHERE id=$1`, e.item("ENG-7")).Scan(&archived))
+	assert.True(t, archived.Equal(time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)), "%s", archived)
+	assert.Zero(t, e.count(`SELECT count(*) FROM work_items WHERE project_id=$1 AND import_ref='ENG-8'`, e.P.ID))
+	var parent *uuid.UUID
+	require.NoError(t, e.Pool.QueryRow(ctx, `SELECT parent_id FROM work_items WHERE id=$1`, e.item("ENG-2")).Scan(&parent))
+	require.NotNil(t, parent)
+	assert.Equal(t, e.item("ENG-1"), *parent)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM work_item_assignees a JOIN users u ON u.id=a.user_id WHERE a.item_id=$1 AND u.email='budi@contoh.test'`, e.item("ENG-1")))
+	assert.Zero(t, e.count(`SELECT count(*) FROM email_outbox`))
+}
+
+func TestImportAllOrNothing(t *testing.T) {
+	e := newEnv(t)
+	for i := 0; i < 498; i++ {
+		_, err := e.Pool.Exec(context.Background(), `INSERT INTO modules (id, project_id, name, created_by) VALUES ($1, $2, $3, $4)`,
+			uuid.Must(uuid.NewV7()), e.P.ID, fmt.Sprintf("Lama %d", i), e.UID)
+		require.NoError(t, err)
+	}
+	before := e.count(`SELECT count(*) FROM work_items`)
+	csv := fixture(t, jiraFixture)
+	rec := e.importAs(e.C, e.P.ID, "jira", csv, suggested(e.mustPreview("jira", csv)))
+	require.Equal(t, 422, rec.Code, rec.Body.String())
+	assert.Equal(t, "too_many_modules", errOf(t, rec).Code)
+	assert.Equal(t, before, e.count(`SELECT count(*) FROM work_items`))
+	assert.Zero(t, e.count(`SELECT count(*) FROM labels WHERE project_id=$1`, e.P.ID))
+	assert.Equal(t, 498, e.count(`SELECT count(*) FROM modules WHERE project_id=$1`, e.P.ID))
+}
+
+func TestMappingValidation(t *testing.T) {
+	e := newEnv(t)
+	csv := fixture(t, jiraFixture)
+	m := suggested(e.mustPreview("jira", csv))
+
+	bad := suggested(e.mustPreview("jira", csv))
+	bad.StatusMap["Done"] = e.Status("awaiting_confirmation")
+	rec := e.importAs(e.C, e.P.ID, "jira", csv, bad)
+	require.Equal(t, 422, rec.Code)
+	assert.Equal(t, apienv.APIErr{Code: "invalid_mapping", Message: "Status Menunggu Konfirmasi tidak bisa jadi tujuan impor."}, errOf(t, rec))
+
+	bad = suggested(e.mustPreview("jira", csv))
+	delete(bad.StatusMap, "Code Review")
+	rec = e.importAs(e.C, e.P.ID, "jira", csv, bad)
+	require.Equal(t, 422, rec.Code)
+	assert.Equal(t, apienv.APIErr{Code: "invalid_mapping", Message: "Petakan semua status dulu."}, errOf(t, rec))
+
+	bad = suggested(e.mustPreview("jira", csv))
+	bad.StatusMap["Done"] = uuid.New()
+	rec = e.importAs(e.C, e.P.ID, "jira", csv, bad)
+	assert.Equal(t, "Petakan semua status dulu.", errOf(t, rec).Message, "a status of another project is not a mapping")
+
+	// A private project: a member of the app who is not a member of it.
+	priv := e.Project(e.C, "PRV", true)
+	outsider := e.User("o@x.test", "Orang Luar", "member")
+	p := suggestedFor(t, e, priv.ID, csv)
+	p.MemberMap["fake-acc-rina"] = &outsider
+	rec = e.importAs(e.C, priv.ID, "jira", csv, p)
+	require.Equal(t, 422, rec.Code)
+	assert.Equal(t, apienv.APIErr{Code: "invalid_mapping", Message: "Anggota yang dipilih tidak punya akses ke proyek ini."}, errOf(t, rec))
+
+	// Unknown mapping fields are refused.
+	rec = e.importAs(e.C, e.P.ID, "jira", csv, map[string]any{"status_map": m.StatusMap, "label_mode": "create", "extra": 1})
+	require.Equal(t, 400, rec.Code)
+	assert.Equal(t, "invalid_json", errOf(t, rec).Code)
+	assert.Zero(t, e.count(`SELECT count(*) FROM work_items`))
+}
+
+func suggestedFor(t *testing.T, e *env, pid uuid.UUID, csv string) csvimport.Mapping {
+	rec := e.previewAs(e.C, pid, "jira", csv, "text/csv")
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var p csvimport.PreviewResult
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &p))
+	return suggested(p)
+}
+
+func TestReimportReportsDuplicates(t *testing.T) {
+	e := newEnv(t)
+	csv := fixture(t, jiraFixture)
+	m := suggested(e.mustPreview("jira", csv))
+	e.mustImport("jira", csv, m)
+	r := e.mustImport("jira", csv, m)
+	assert.Equal(t, 0, r.ImportedItems)
+	assert.Equal(t, 12, r.Duplicates)
+	rec := e.Do("DELETE", "/api/items/"+e.item("ABC-3").String(), "", e.C)
+	require.Less(t, rec.Code, 300, rec.Body.String())
+	r = e.mustImport("jira", csv, m)
+	assert.Equal(t, 0, r.ImportedItems)
+	assert.Equal(t, 12, r.Duplicates)
+	assert.Equal(t, 1, r.DuplicatesDeleted)
+	assert.Equal(t, 12, e.count(`SELECT count(*) FROM work_items WHERE project_id=$1`, e.P.ID))
+}
+
+func TestBodyAndFileLimits(t *testing.T) {
+	e := newEnv(t)
+	big := strings.Repeat("x", csvx.MaxBodyBytes+1)
+	rec := e.preview("jira", big)
+	require.Equal(t, 413, rec.Code)
+	assert.Equal(t, apienv.APIErr{Code: "payload_too_large", Message: "Berkas terlalu besar (maks. 20 MB)."}, errOf(t, rec))
+	rec = e.importAs(e.C, e.P.ID, "jira", big, csvimport.Mapping{LabelMode: "skip"})
+	require.Equal(t, 413, rec.Code)
+	assert.Equal(t, "Berkas terlalu besar (maks. 20 MB).", errOf(t, rec).Message)
+
+	var b strings.Builder
+	b.WriteString("Summary,Issue key\n")
+	for i := 1; i <= csvx.MaxIssues+1; i++ {
+		fmt.Fprintf(&b, "t,A-%d\n", i)
+	}
+	rec = e.preview("jira", b.String())
+	require.Equal(t, 422, rec.Code)
+	assert.Equal(t, apienv.APIErr{Code: "import_too_large", Message: "Berkas terlalu besar (maksimal 5000 issue)."}, errOf(t, rec))
+
+	b.Reset()
+	b.WriteString("Summary,Issue key" + strings.Repeat(",Comment", 490) + "\n")
+	for i := 1; i <= 41; i++ {
+		fmt.Fprintf(&b, "t,A-%d%s\n", i, strings.Repeat(",01/Jan/26 9:00 AM;x;k", 490))
+	}
+	rec = e.preview("jira", b.String())
+	require.Equal(t, 422, rec.Code)
+	assert.Equal(t, apienv.APIErr{Code: "import_too_large", Message: "Berkas terlalu besar (maksimal 20000 komentar)."}, errOf(t, rec))
+
+	rec = e.preview("jira", "Summary,Issue key"+strings.Repeat(",x", csvx.MaxColumns)+"\n")
+	require.Equal(t, 422, rec.Code)
+	assert.Equal(t, apienv.APIErr{Code: "invalid_csv", Message: "Maksimal 500 kolom."}, errOf(t, rec))
+}
+
+func TestBadCSVErrors(t *testing.T) {
+	e := newEnv(t)
+	rec := e.preview("jira", fixture(t, "../jira/testdata/jira-latin1.csv"))
+	require.Equal(t, 422, rec.Code)
+	assert.Equal(t, apienv.APIErr{Code: "invalid_csv", Message: "Berkas harus CSV UTF-8."}, errOf(t, rec))
+
+	broken := "Summary,Issue key\na,A-1\nb,A-2\nc,A-3\nd,A-4\ne,A-5\n\"f,A-6\n"
+	rec = e.preview("jira", broken)
+	require.Equal(t, 422, rec.Code)
+	assert.Equal(t, apienv.APIErr{Code: "invalid_csv", Message: "CSV tidak bisa dibaca di baris 7."}, errOf(t, rec))
+
+	rec = e.preview("jira", fixture(t, linearFixture))
+	require.Equal(t, 422, rec.Code)
+	assert.Equal(t, apienv.APIErr{Code: "not_jira_csv", Message: "Berkas bukan ekspor CSV Jira (kolom Summary dan Issue key tidak ditemukan)."}, errOf(t, rec))
+	rec = e.preview("linear", fixture(t, jiraFixture))
+	require.Equal(t, 422, rec.Code)
+	assert.Equal(t, apienv.APIErr{Code: "not_linear_csv", Message: "Berkas bukan ekspor CSV Linear (kolom ID dan Title tidak ditemukan)."}, errOf(t, rec))
+
+	rec = e.previewAs(e.C, e.P.ID, "jira", fixture(t, jiraFixture), "application/json")
+	require.Equal(t, 415, rec.Code)
+	assert.Equal(t, apienv.APIErr{Code: "unsupported_media_type", Message: "Kirim berkas sebagai text/csv."}, errOf(t, rec))
+
+	rec = e.previewAs(e.C, e.P.ID, "asana", fixture(t, jiraFixture), "text/csv")
+	assert.Equal(t, 404, rec.Code)
+}
+
+func TestOneImportPerProcess(t *testing.T) {
+	e := newEnv(t)
+	release := csvimport.HoldImportSlotForTest()
+	rec := e.preview("jira", fixture(t, jiraFixture))
+	require.Equal(t, 429, rec.Code)
+	assert.Equal(t, apienv.APIErr{Code: "import_busy", Message: "Impor lain sedang berjalan. Coba lagi sebentar lagi."}, errOf(t, rec))
+	rec = e.importAs(e.C, e.P.ID, "jira", fixture(t, jiraFixture), csvimport.Mapping{LabelMode: "skip"})
+	require.Equal(t, 429, rec.Code)
+	assert.Equal(t, "import_busy", errOf(t, rec).Code)
+	release()
+	e.mustPreview("jira", fixture(t, jiraFixture))
+
+	// The memory share of the attachment decode budget: when the whole
+	// budget is taken, the import is busy too.
+	free, ok := attachments.ReserveMemory(context.Background(), attachments.DecodeBudget, time.Second)
+	require.True(t, ok)
+	rec = e.preview("jira", fixture(t, jiraFixture))
+	require.Equal(t, 429, rec.Code)
+	assert.Equal(t, "import_busy", errOf(t, rec).Code)
+	free()
+	free() // releasing twice is harmless
+	e.mustPreview("jira", fixture(t, jiraFixture))
+}
+
+func TestImportAccess(t *testing.T) {
+	e := newEnv(t)
+	e.User("m@x.test", "Member", "member")
+	mc := e.Login("m@x.test")
+	csv := fixture(t, jiraFixture)
+	rec := e.previewAs(mc, e.P.ID, "jira", csv, "text/csv")
+	require.Equal(t, 403, rec.Code)
+	assert.Equal(t, "forbidden", errOf(t, rec).Code)
+	rec = e.importAs(mc, e.P.ID, "jira", csv, csvimport.Mapping{LabelMode: "skip"})
+	require.Equal(t, 403, rec.Code)
+
+	// A private project the (other) admin is not a member of.
+	e.User("a2@x.test", "Admin Dua", "admin")
+	a2 := e.Login("a2@x.test")
+	priv := e.Project(a2, "SEC", true)
+	rec = e.previewAs(e.C, priv.ID, "jira", csv, "text/csv")
+	require.Equal(t, 404, rec.Code)
+	assert.Equal(t, "project_not_found", errOf(t, rec).Code)
+	rec = e.importAs(e.C, priv.ID, "jira", csv, csvimport.Mapping{LabelMode: "skip"})
+	require.Equal(t, 404, rec.Code)
+	assert.Equal(t, "project_not_found", errOf(t, rec).Code)
+	rec = e.previewAs(nil, e.P.ID, "jira", csv, "text/csv")
+	assert.Equal(t, 401, rec.Code)
+	// API tokens (403 token_not_allowed) come with lane P (3c T1–T3): these
+	// routes are outside its token route table, which its
+	// TestEveryRouteOutsideTableRejectsToken covers once both are merged.
+}
+
+func TestPreviewRateLimit(t *testing.T) {
+	e := newEnv(t)
+	small := "Summary,Issue key\na,A-1\n"
+	for i := 0; i < 10; i++ {
+		require.Equal(t, 200, e.preview("jira", small).Code, i)
+	}
+	rec := e.preview("jira", small)
+	require.Equal(t, 429, rec.Code)
+	assert.Equal(t, "rate_limited", errOf(t, rec).Code)
+	assert.NotEmpty(t, rec.Header().Get("Retry-After"))
+}
+
+func TestImportBudget(t *testing.T) {
+	if os.Getenv("PM_IMPORT_BENCH") != "1" {
+		t.Skip("PM_IMPORT_BENCH=1 runs the 5000-issue / 20000-comment budget")
+	}
+	e := newEnv(t)
+	var b strings.Builder
+	b.WriteString("Summary,Issue key,Issue Type,Status,Priority,Labels,Component/s,Created,Description,Comment,Comment,Comment,Comment\n")
+	for i := 1; i <= csvx.MaxIssues; i++ {
+		fmt.Fprintf(&b, "Task %d,BIG-%d,Task,To Do,Medium,l%d,m%d,02/Jan/26 3:04 PM,Deskripsi %d", i, i, i%50, i%40, i)
+		for j := 0; j < 4; j++ {
+			fmt.Fprintf(&b, ",03/Jan/26 10:00 AM;acc-%d;Komentar %d", j, j)
+		}
+		b.WriteString("\n")
+	}
+	csv := b.String()
+	start := time.Now()
+	p := e.mustPreview("jira", csv)
+	previewDur := time.Since(start)
+	start = time.Now()
+	r := e.mustImport("jira", csv, suggested(p))
+	importDur := time.Since(start)
+	t.Logf("preview %s, import %s (%d issues, %d comments)", previewDur, importDur, r.ImportedItems, r.ImportedComments)
+	assert.Equal(t, csvx.MaxIssues, r.ImportedItems)
+	assert.Equal(t, csvx.MaxComments, r.ImportedComments)
+	assert.Less(t, previewDur, 5*time.Second)
+	assert.Less(t, importDur, 60*time.Second)
+}

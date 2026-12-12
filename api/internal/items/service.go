@@ -46,6 +46,13 @@ type InsertInput struct {
 	Imported         bool   // activity "imported", and no activity.created event
 	SkipEvent        bool   // do not emit item.created
 	ClientMutationID string // echoed in item.created
+	// LeanResult (importers, with SkipEvent): Insert returns a DTO with only
+	// ID, ProjectID and StatusID, without loading the stored item (about ten
+	// queries less per item).
+	LeanResult bool
+	// ActorName is the creator's name for the activity label when the caller
+	// knows it; empty looks it up.
+	ActorName string
 
 	// Importers only (Insert refuses them without Imported), spec §5.10.1.
 	// CreatedAt is the original creation time (G46): work_items.created_at
@@ -287,8 +294,10 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 			return DTO{}, err
 		}
 	}
-	item, err := Load(ctx, q, id)
-	if err != nil {
+	var item DTO
+	if in.LeanResult && in.SkipEvent {
+		item = DTO{ID: id, ProjectID: in.ProjectID, StatusID: *statusID}
+	} else if item, err = Load(ctx, q, id); err != nil {
 		return DTO{}, err
 	}
 	if !in.SkipEvent {
@@ -296,9 +305,11 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 			return DTO{}, err
 		}
 	}
-	label, err := q.GetUserName(ctx, in.CreatedBy)
-	if err != nil {
-		return DTO{}, err
+	label := in.ActorName
+	if label == "" {
+		if label, err = q.GetUserName(ctx, in.CreatedBy); err != nil {
+			return DTO{}, err
+		}
 	}
 	kind := "created"
 	var data any

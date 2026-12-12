@@ -422,16 +422,58 @@ type ImportedInput struct {
 // caller's tx must have started with projects.RequireWrite. It reports false
 // when the text is empty and nothing was stored.
 func InsertImported(ctx context.Context, tx pgx.Tx, in ImportedInput) (bool, error) {
+	p, ok, err := importedParams(in)
+	if err != nil || !ok {
+		return false, err
+	}
+	if err := dbq.New(tx).InsertImportedComment(ctx, p); err != nil {
+		return false, fmt.Errorf("comments: insert imported: %w", err)
+	}
+	return true, nil
+}
+
+// InsertImportedBatch is InsertImported for many comments in one database
+// round trip (the CSV import, up to 20,000 comments). It returns how many
+// were stored; comments with empty text are skipped.
+func InsertImportedBatch(ctx context.Context, tx pgx.Tx, ins []ImportedInput) (int, error) {
+	params := make([]dbq.InsertImportedCommentsParams, 0, len(ins))
+	for _, in := range ins {
+		p, ok, err := importedParams(in)
+		if err != nil {
+			return 0, err
+		}
+		if ok {
+			params = append(params, dbq.InsertImportedCommentsParams(p))
+		}
+	}
+	if len(params) == 0 {
+		return 0, nil
+	}
+	var first error
+	dbq.New(tx).InsertImportedComments(ctx, params).Exec(func(_ int, err error) {
+		if err != nil && first == nil {
+			first = err
+		}
+	})
+	if first != nil {
+		return 0, fmt.Errorf("comments: insert imported batch: %w", first)
+	}
+	return len(params), nil
+}
+
+// importedParams builds the row of an imported comment; ok is false when
+// the text is empty.
+func importedParams(in ImportedInput) (p dbq.InsertImportedCommentParams, ok bool, err error) {
 	body := richtext.DocFromText(in.Text)
 	if body == nil {
-		return false, nil
+		return p, false, nil
 	}
 	if err := richtext.ValidateDoc(body); err != nil {
-		return false, fmt.Errorf("comments: imported body: %w", err)
+		return p, false, fmt.Errorf("comments: imported body: %w", err)
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
-		return false, err
+		return p, false, err
 	}
 	kind := "system"
 	var label *string
@@ -440,11 +482,8 @@ func InsertImported(ctx context.Context, tx pgx.Tx, in ImportedInput) (bool, err
 	} else {
 		label = &in.AuthorLabel
 	}
-	if err := dbq.New(tx).InsertImportedComment(ctx, dbq.InsertImportedCommentParams{
+	return dbq.InsertImportedCommentParams{
 		ID: id, ItemID: in.ItemID, Kind: kind, AuthorUserID: in.AuthorUserID, AuthorLabel: label,
 		Body: body, BodyText: strings.TrimSpace(richtext.PlainText(body)), CreatedAt: pgtype.Timestamptz{Time: in.CreatedAt, Valid: true},
-	}); err != nil {
-		return false, fmt.Errorf("comments: insert imported: %w", err)
-	}
-	return true, nil
+	}, true, nil
 }

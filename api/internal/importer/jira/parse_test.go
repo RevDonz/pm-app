@@ -151,6 +151,11 @@ func TestJiraDoneWontFixSuggestsCancelled(t *testing.T) {
 	assert.Equal(t, "done", is["A-3"].SuggestCategory)
 	assert.Equal(t, "cancelled", is["A-4"].SuggestCategory, "no Status Category column value: name heuristic, then the resolution")
 	assert.Equal(t, "review", is["A-5"].SuggestCategory)
+	assert.True(t, is["A-1"].WontDo)
+	assert.True(t, is["A-2"].WontDo)
+	assert.False(t, is["A-3"].WontDo, "Fixed is done")
+	assert.True(t, is["A-4"].WontDo)
+	assert.False(t, is["A-5"].WontDo)
 }
 
 func TestJiraIndonesianMonths(t *testing.T) {

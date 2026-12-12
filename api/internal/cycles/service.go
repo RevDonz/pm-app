@@ -36,6 +36,10 @@ const (
 	MaxCycles = 500
 )
 
+// ErrTooManyCycles is 422 too_many_cycles (the importer refuses a file
+// that would pass MaxCycles before creating any).
+func ErrTooManyCycles() *httpx.Error { return errTooManyCycles() }
+
 func errTooManyCycles() *httpx.Error {
 	return unprocessable("too_many_cycles", "Maksimal 500 siklus per proyek. Hapus siklus lama yang tidak dipakai.")
 }

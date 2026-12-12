@@ -21,6 +21,9 @@ import (
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
+	"pmapp/internal/importer/csvimport"
+	"pmapp/internal/importer/jira"
+	"pmapp/internal/importer/linear"
 	"pmapp/internal/importer/trello"
 	"pmapp/internal/intake"
 	"pmapp/internal/items"
@@ -163,6 +166,12 @@ func New(deps Deps) http.Handler {
 		views.NewHandlers(deps.Pool, sessions, deps.Dispatcher, viewsPub).Mount(r)
 		attachmentsH.Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
+		csvimport.NewHandlers(deps.Pool, sessions, deps.Dispatcher,
+			csvimport.Source{Name: csvimport.SourceJira, Parse: jira.Parse, ErrNot: jira.ErrNotJira,
+				NotCode: "not_jira_csv", NotMessage: jira.MsgNotJira},
+			csvimport.Source{Name: csvimport.SourceLinear, Parse: linear.Parse, ErrNot: linear.ErrNotLinear,
+				NotCode: "not_linear_csv", NotMessage: linear.MsgNotLinear},
+		).Mount(r)
 		requesterH.Mount(r) // public: no session
 	})
 	return r

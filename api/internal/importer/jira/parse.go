@@ -200,6 +200,7 @@ func Parse(t *csvx.Table) (csvimport.File, error) {
 		}
 		statuses[strings.ToLower(is.Status)] = true
 		is.SuggestCategory = suggest(is.Status, r.Get(colStatusCat), r.Get(colResolution))
+		is.WontDo = cancelResolutions[strings.ToLower(r.Get(colResolution))]
 
 		is.AssigneeKey = name(r.Get(colAssigneeID))
 		if is.AssigneeKey == "" {

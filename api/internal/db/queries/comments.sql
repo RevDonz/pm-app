@@ -39,6 +39,12 @@ WHERE kind = 'mentioned' AND data->>'comment_id' = sqlc.arg(comment_id)::text;
 INSERT INTO comments (id, item_id, kind, author_user_id, author_label, body, body_text, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
 
+-- name: InsertImportedComments :batchexec
+-- InsertImportedComment for many comments in one round trip (the CSV
+-- import, up to 20,000 comments per file).
+INSERT INTO comments (id, item_id, kind, author_user_id, author_label, body, body_text, created_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
+
 -- name: MarkCommentEmailSkipped :exec
 -- The reply's requester email was skipped by the throttle (workflow
 -- mailthrottle.go); the comment DTO shows requester_email_status "skipped".

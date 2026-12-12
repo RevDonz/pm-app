@@ -69,7 +69,11 @@ type Issue struct {
 	// ArchivedAt is Linear's "Archived".
 	CreatedAt, ResolvedAt, ArchivedAt *time.Time
 	Triage                            bool // Linear Triage: an Intake request when triage_to_intake
-	CycleKey                          string
+	// WontDo: the source closed the issue without doing it (Jira Resolution
+	// Won't Do, Won't Fix, Duplicate, Cannot Reproduce). A done-category
+	// target then becomes the project's first cancelled status (T11 ruling).
+	WontDo   bool
+	CycleKey string
 	// Line is the issue's physical line in the file, for its warnings
 	// (0: unknown).
 	Line int
