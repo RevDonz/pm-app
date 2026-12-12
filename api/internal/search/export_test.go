@@ -1,6 +1,10 @@
 package search
 
-import "github.com/google/uuid"
+import (
+	"github.com/google/uuid"
+
+	"pmapp/internal/auth"
+)
 
 // Exported for search_test (an external package: it drives the server, which
 // imports search).
@@ -12,16 +16,26 @@ const (
 // SearchArgs returns the arguments searchSQL runs with for q (trimmed and
 // validated like the handler does) in the active scope.
 func SearchArgs(user uuid.UUID, q string, projectID *uuid.UUID) []any {
-	return newParams(q, projectID, ScopeActive, DefaultLimit).args(user)
+	return SearchArgsFor(auth.User{ID: user}, q, projectID)
 }
 
-// LookupArgs returns the arguments lookupSQL runs with for key.
+// SearchArgsFor is SearchArgs for any principal (a token too).
+func SearchArgsFor(p auth.User, q string, projectID *uuid.UUID) []any {
+	return newParams(q, projectID, ScopeActive, DefaultLimit).args(p)
+}
+
+// LookupArgs returns the arguments lookupSQL runs with for key, for a session.
 func LookupArgs(user uuid.UUID, key string) []any {
+	return LookupArgsFor(auth.User{ID: user}, key)
+}
+
+// LookupArgsFor is LookupArgs for any principal.
+func LookupArgsFor(p auth.User, key string) []any {
 	k, ok := parseKey(key)
 	if !ok {
 		panic("search: bad key " + key)
 	}
-	return []any{user, k.project, k.number}
+	return lookupArgs(p, k)
 }
 
 // SetStatementTimeout changes the search transactions' statement_timeout for

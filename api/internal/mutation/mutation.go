@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/access"
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
@@ -246,8 +247,8 @@ func RequireAdminProject(ctx context.Context, tx pgx.Tx, user auth.User, project
 	return nil
 }
 
-// lockVisible locks the project row and checks the user may view it; it
-// reports whether the project is archived.
+// lockVisible locks the project row and checks the principal may read it
+// (access.Check); it reports whether the project is archived.
 func lockVisible(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) (bool, *httpx.Error) {
 	q := dbq.New(tx)
 	p, err := q.LockProject(ctx, projectID)
@@ -259,13 +260,10 @@ func lockVisible(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.
 		slog.Error("require write: lock project", "project_id", projectID, "err", err)
 		return false, internalErr()
 	}
-	ok, err := q.CanViewProject(ctx, dbq.CanViewProjectParams{ProjectID: projectID, UserID: user.ID})
-	if err != nil {
-		slog.Error("require write: visibility check", "project_id", projectID, "err", err)
-		return false, internalErr()
-	}
-	if !ok {
-		return false, notFoundErr()
+	// Owner visibility (404, as for a missing project), then the token's
+	// project boundary (403 token_project_forbidden): spec §5.8.4 steps 2–3.
+	if e := access.Check(ctx, q, user, projectID); e != nil {
+		return false, e
 	}
 	return p.ArchivedAt.Valid, nil
 }

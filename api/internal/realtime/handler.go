@@ -277,7 +277,8 @@ func (s *session) loadSnapshot(ctx context.Context, projectID uuid.UUID, since *
 	var snap snapshot
 	err := db.WithTxIso(ctx, s.pool, pgx.RepeatableRead, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
-		ok, err := projects.CanView(ctx, q, s.c.userID, projectID)
+		// /ws is session-only (a Bearer header is refused at the upgrade).
+		ok, err := projects.CanView(ctx, q, auth.User{ID: s.c.userID}, projectID)
 		if err != nil || !ok {
 			return err
 		}

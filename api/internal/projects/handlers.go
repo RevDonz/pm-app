@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/access"
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
@@ -100,13 +101,17 @@ func projectID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	q := dbq.New(h.pool)
-	query, archived := q.ListViewableProjects, false
+	// The principal's projects: a per-project token lists only its own.
+	query := func(ctx context.Context) ([]dbq.ListViewableProjectsRow, error) {
+		return q.ListViewableProjects(ctx, dbq.ListViewableProjectsParams{UserID: user.ID, TokenID: access.TokenID(user)})
+	}
+	archived := false
 	switch r.URL.Query().Get("archived") {
 	case "", "0":
 	case "1":
 		archived = true
-		query = func(ctx context.Context, userID uuid.UUID) ([]dbq.ListViewableProjectsRow, error) {
-			rows, err := q.ListArchivedViewableProjects(ctx, userID)
+		query = func(ctx context.Context) ([]dbq.ListViewableProjectsRow, error) {
+			rows, err := q.ListArchivedViewableProjects(ctx, dbq.ListArchivedViewableProjectsParams{UserID: user.ID, TokenID: access.TokenID(user)})
 			out := make([]dbq.ListViewableProjectsRow, len(rows))
 			for i, p := range rows {
 				out[i] = dbq.ListViewableProjectsRow(p)
@@ -117,7 +122,7 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, apiErr(http.StatusUnprocessableEntity, "invalid_archived_param", "Parameter archived harus 0 atau 1."))
 		return
 	}
-	rows, err := query(r.Context(), user.ID)
+	rows, err := query(r.Context())
 	if err != nil {
 		// One handler serves both lists: the log says which query failed.
 		slog.Error("projects: list", "archived", archived, "err", err)

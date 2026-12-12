@@ -7,6 +7,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"pmapp/internal/access"
+	"pmapp/internal/auth"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/items"
 )
@@ -59,11 +61,13 @@ const scopeWhere = `
           END`
 
 // visibleFrom is the FROM of every branch: the item, its project, and the
-// visibility join (pm_visible_project_ids is inlined by the planner; it is
-// never called per row). An item reaches the results only through it.
+// principal's projects (pm_principal_project_ids($1 user, $11 token id: NULL
+// for a session, folded away by the planner; inlined, never called per row).
+// An item reaches the results only through it, so a per-project token never
+// sees another project's items.
 const visibleFrom = `
       JOIN projects p ON p.id = w.project_id
-      JOIN pm_visible_project_ids($1::uuid) v ON v.project_id = w.project_id`
+      JOIN pm_principal_project_ids($1::uuid, $11::uuid) v ON v.project_id = w.project_id`
 
 // headlineMaxChars caps the text ts_headline reads (it re-parses its whole
 // input for every returned row): a planted huge description or comment then
@@ -82,12 +86,13 @@ const headlineOpts = `'StartSel=' || chr(1) || ', StopSel=' || chr(2) || ', MaxW
 //	$3 tsquery text ("")  $8 scope: active | archived | intake
 //	$4 project key / NULL $9 limit (≤ 50)
 //	$5 number / NULL      $10 per-branch limit (limit × 2)
+//	$11 token id (access.TokenID: NULL for a session)
 //
 // Each matcher is its own UNION ALL branch with its own LIMIT, so each can
 // use its index (key: projects.key + work_items (project_id, number);
 // work_items_search_idx; work_items_title_trgm_idx; comments_search_idx);
 // OR-ing them in one WHERE would force a sequential scan. Every branch joins
-// pm_visible_project_ids, so nothing is filtered after a LIMIT. The comment
+// the principal's projects, so nothing is filtered after a LIMIT. The comment
 // branch keeps its best comments (several may be on one item: a top-N sort is
 // far cheaper than DISTINCT ON over every match). Hits are then deduplicated
 // per item, keeping the best comment, and ranked: exact key, title prefix,
@@ -203,8 +208,10 @@ func wordRunes(q string) int {
 	return n
 }
 
-func (p params) args(user uuid.UUID) []any {
-	return []any{user, p.esc, p.tsq, p.key, p.number, p.trigram, p.projectID, string(p.scope), p.limit, p.limit * 2}
+// args are searchSQL's parameters for principal user ($11 is its token id).
+func (p params) args(user auth.User) []any {
+	return []any{user.ID, p.esc, p.tsq, p.key, p.number, p.trigram, p.projectID, string(p.scope), p.limit, p.limit * 2,
+		access.TokenID(user)}
 }
 
 // ProjectRef is the project of a result or a lookup.
@@ -223,10 +230,11 @@ type Result struct {
 	Snippet []Segment  `json:"snippet"`
 }
 
-// run executes searchSQL for user and assembles the results, in rank order.
+// run executes searchSQL for principal user and assembles the results, in
+// rank order.
 // tx is a REPEATABLE READ transaction, so the DTOs are read from the same
 // snapshot the visibility was decided on.
-func run(ctx context.Context, tx pgx.Tx, user uuid.UUID, p params) ([]Result, error) {
+func run(ctx context.Context, tx pgx.Tx, user auth.User, p params) ([]Result, error) {
 	// DescribeExec: an unnamed statement, planned with the actual values, so
 	// the guards of the unused branches fold away (never a generic plan).
 	rows, err := tx.Query(ctx, searchSQL, append([]any{pgx.QueryExecModeDescribeExec}, p.args(user)...)...)

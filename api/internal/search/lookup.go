@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"pmapp/internal/access"
 	"pmapp/internal/auth"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
@@ -17,16 +18,22 @@ import (
 )
 
 // lookupSQL resolves a key ("BIL-142" as $2 'BIL', $3 142) to the item and
-// its project for user $1. Any non-deleted item of a visible project: archived
-// items, intake requests and items of archived projects included. Visibility
-// is the inlined pm_visible_project_ids join; an invisible key reads exactly
-// like a missing one.
+// its project for principal $1 (user) / $4 (token id, NULL for a session).
+// Any non-deleted item of a project the principal may read: archived items,
+// intake requests and items of archived projects included. Visibility is the
+// inlined pm_principal_project_ids join; an invisible key, and a key of a
+// project outside a per-project token, read exactly like a missing one.
 const lookupSQL = `
 SELECT w.id, p.id, p.key, p.name, p.emoji
 FROM work_items w
 JOIN projects p ON p.id = w.project_id
-JOIN pm_visible_project_ids($1::uuid) v ON v.project_id = w.project_id
+JOIN pm_principal_project_ids($1::uuid, $4::uuid) v ON v.project_id = w.project_id
 WHERE p.key = $2::text AND w.number = $3::int AND w.deleted_at IS NULL`
+
+// lookupArgs are lookupSQL's parameters for principal user and key k.
+func lookupArgs(user auth.User, k itemKey) []any {
+	return []any{user.ID, k.project, k.number, access.TokenID(user)}
+}
 
 // LookupResult is the body of GET /api/items/lookup.
 type LookupResult struct {
@@ -51,7 +58,7 @@ func (h *Handlers) lookup(w http.ResponseWriter, r *http.Request) {
 	var out LookupResult
 	err := h.readTx(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		var id uuid.UUID
-		err := tx.QueryRow(ctx, lookupSQL, user.ID, k.project, k.number).
+		err := tx.QueryRow(ctx, lookupSQL, lookupArgs(user, k)...).
 			Scan(&id, &out.Project.ID, &out.Project.Key, &out.Project.Name, &out.Project.Emoji)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return mutation.ErrItemNotFound()

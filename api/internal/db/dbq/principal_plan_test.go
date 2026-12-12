@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 
 	"pmapp/internal/testutil"
 )
@@ -132,5 +133,29 @@ func TestGetTokenPrincipalUsesHashIndex(t *testing.T) {
 	}
 	if strings.Contains(plan, "Seq Scan on api_tokens") {
 		t.Fatalf("plan scans api_tokens:\n%s", plan)
+	}
+}
+
+// GET /api/projects (live and archived) runs on pm_principal_project_ids:
+// inlined for a session (no api_tokens) and for a token.
+func TestListViewableProjectsPlanInlinesPrincipal(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	tokenID := uuid.Must(uuid.NewV7())
+	for _, query := range []string{listViewableProjects, listArchivedViewableProjects} {
+		require.Contains(t, query, "pm_principal_project_ids")
+		session := testutil.Explain(t, pool, query, uuid.Must(uuid.NewV7()), (*uuid.UUID)(nil))
+		testutil.RequireInlinedVisibility(t, session)
+		if strings.Contains(session, "api_tokens") {
+			t.Fatalf("session plan reads api_tokens:\n%s", session)
+		}
+		tok := testutil.Explain(t, pool, query, uuid.Must(uuid.NewV7()), &tokenID)
+		testutil.RequireInlinedVisibility(t, tok)
+		if !strings.Contains(tok, "api_tokens") {
+			t.Fatalf("token plan does not read api_tokens:\n%s", tok)
+		}
+		// the correlated form probed api_token_projects by project, per row
+		if strings.Contains(tok, "api_token_projects_project_idx") {
+			t.Fatalf("token branch correlated per project:\n%s", tok)
+		}
 	}
 }

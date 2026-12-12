@@ -193,17 +193,102 @@ func goStringLiterals(src []byte) []string {
 	}
 }
 
+// inlineAllowlist: the only files whose inline SQL may call the function,
+// and why. Search builds one statement planned with the actual values
+// (QueryExecModeDescribeExec, so unused branches fold away), which sqlc
+// cannot express. For these, inlinePrincipalArgs proves the token argument.
+var inlineAllowlist = map[string]string{
+	filepath.Join("search", "query.go"):  "search: one statement planned per call (DescribeExec)",
+	filepath.Join("search", "lookup.go"): "key lookup, same read transaction as search",
+}
+
+var placeholder = regexp.MustCompile(`^\$([0-9]+)$`)
+
 // inlineViolations refuses inline SQL (a Go string literal) that calls
 // pm_principal_project_ids: such a query has no dbq Params, so the TokenID
-// check could not see its token argument. Every caller goes through sqlc.
+// check could not see its token argument. Every caller goes through sqlc,
+// except inlineAllowlist, where each call's token argument must be a $N
+// placeholder that the file fills with access.TokenID(…) (inlinePrincipalArgs).
 func inlineViolations(name string, src []byte) []string {
 	var out []string
 	for _, lit := range goStringLiterals(src) {
-		if calls, _ := sqlCalls(lit); len(calls) > 0 {
+		calls, _ := sqlCalls(lit)
+		if len(calls) == 0 {
+			continue
+		}
+		if _, ok := inlineAllowlist[name]; !ok {
 			out = append(out, name+": inline SQL calls "+principalFn+"; write it as a sqlc query")
+			continue
+		}
+		for _, c := range calls {
+			if len(c.args) != 2 {
+				continue // sqlViolations reports it
+			}
+			m := placeholder.FindStringSubmatch(normaliseArg(c.args[1]))
+			if m == nil {
+				out = append(out, name+": "+principalFn+" token argument is not a $N placeholder: "+c.args[1])
+				continue
+			}
+			n, _ := strconv.Atoi(m[1])
+			if !inlinePrincipalArgs(src, n) {
+				out = append(out, name+": no []any{…} argument list fills $"+m[1]+" with access.TokenID(…)")
+			}
 		}
 	}
 	return out
+}
+
+// inlinePrincipalArgs reports whether src builds a []any{…} argument list
+// whose first element is a principal's .ID and whose n-th element ($n) is
+// access.TokenID(…).
+func inlinePrincipalArgs(src []byte, n int) bool {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "", src, 0)
+	if err != nil {
+		return false
+	}
+	accessName := ""
+	for _, imp := range f.Imports {
+		if path, _ := strconv.Unquote(imp.Path.Value); path == "pmapp/internal/access" {
+			accessName = "access"
+			if imp.Name != nil {
+				accessName = imp.Name.Name
+			}
+		}
+	}
+	found := false
+	ast.Inspect(f, func(node ast.Node) bool {
+		lit, ok := node.(*ast.CompositeLit)
+		if !ok || found || len(lit.Elts) < n {
+			return !found
+		}
+		at, ok := lit.Type.(*ast.ArrayType)
+		if !ok {
+			return true
+		}
+		if it, ok := at.Elt.(*ast.InterfaceType); !ok || len(it.Methods.List) != 0 {
+			if id, ok := at.Elt.(*ast.Ident); !ok || id.Name != "any" {
+				return true
+			}
+		}
+		first, ok := lit.Elts[0].(*ast.SelectorExpr)
+		if !ok || first.Sel.Name != "ID" {
+			return true
+		}
+		call, ok := lit.Elts[n-1].(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		if id, ok := sel.X.(*ast.Ident); ok && accessName != "" && id.Name == accessName && sel.Sel.Name == "TokenID" {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // goViolations parses one Go file and reports principal dbq params (types in
@@ -316,6 +401,9 @@ func goViolations(name string, src []byte, tokenTypes map[string]bool) []string 
 		case *ast.CallExpr:
 			if id, ok := n.Fun.(*ast.Ident); ok && id.Name == "new" && len(n.Args) == 1 && isTokenType(n.Args[0]) {
 				report(n, "new() of dbq params with a TokenID field")
+			}
+			if isTokenType(n.Fun) { // dbq.XParams(other): a conversion copies an unchecked TokenID
+				report(n, "conversion to dbq params with a TokenID field")
 			}
 		case *ast.AssignStmt:
 			for i, lhs := range n.Lhs {
@@ -435,6 +523,20 @@ func TestPrincipalScannerBites(t *testing.T) {
 	inline := []byte("package x\n// pm_principal_project_ids(a, b) in prose is fine\nconst q = `SELECT 1 FROM pm_principal_project_ids($1, $2)`\n")
 	assert.Len(t, inlineViolations("x.go", inline), 1)
 	assert.Empty(t, inlineViolations("x.go", []byte("package x\nconst q = `SELECT 1 FROM pm_visible_project_ids($1)`\n")))
+	// The allowlisted search files must fill the token placeholder from access.TokenID.
+	lookup := filepath.Join("search", "lookup.go")
+	pkg := "package search\nimport \"pmapp/internal/access\"\nconst q = `SELECT 1 FROM pm_principal_project_ids($1::uuid, $3::uuid)`\n"
+	assert.Empty(t, inlineViolations(lookup, []byte(pkg+"func a(u U) []any { return []any{u.ID, 1, access.TokenID(u)} }\n")))
+	for _, bad := range []string{
+		"func a(u U) []any { return []any{u.ID, 1, nil} }\n",
+		"func a(u U) []any { return []any{u.ID, access.TokenID(u), 1} }\n", // wrong position
+		"func a(u U) []any { return []any{u.ID, 1} }\n",
+		"",
+	} {
+		assert.NotEmpty(t, inlineViolations(lookup, []byte(pkg+bad)), bad)
+	}
+	nullTok := "package search\nconst q = `SELECT 1 FROM pm_principal_project_ids($1::uuid, NULL)`\n"
+	assert.NotEmpty(t, inlineViolations(lookup, []byte(nullTok)), "a NULL token is not a placeholder")
 	assert.Contains(t, stripSQLComments("-- pm_principal_project_ids($1, NULL)\nSELECT '--x'"), "SELECT '--x'")
 	assert.NotContains(t, stripSQLComments("-- pm_principal_project_ids($1, NULL)\nSELECT 1"), "NULL")
 
@@ -449,6 +551,7 @@ func TestPrincipalScannerBites(t *testing.T) {
 		`var p dbq.ListXParams; _ = p`,
 		`_ = new(dbq.ListXParams)`,
 		`_ = []dbq.ListXParams{{UserID: u.ID}}`,
+		`_ = dbq.ListXParams(other)`,
 	} {
 		assert.NotEmpty(t, goViolations("x.go", []byte(head+"\t"+bad+"\n}\n"), types), bad)
 	}

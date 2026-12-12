@@ -44,6 +44,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"pmapp/internal/access"
+	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/events"
@@ -246,9 +248,10 @@ type Input struct {
 	Sort   []byte // nil: no sort
 }
 
-// canView reports pm_can_view_project(projectID, userID).
-func canView(ctx context.Context, q *dbq.Queries, projectID, userID uuid.UUID) (bool, error) {
-	ok, err := q.CanViewProject(ctx, dbq.CanViewProjectParams{ProjectID: projectID, UserID: userID})
+// canView reports whether principal p may read the project (access.CanView).
+// Saved views are session-only routes, so callers pass auth.User{ID: id}.
+func canView(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, p auth.User) (bool, error) {
+	ok, err := access.CanView(ctx, q, p, projectID)
 	if err != nil {
 		return false, fmt.Errorf("views: can view: %w", err)
 	}
@@ -284,7 +287,7 @@ func emit(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, typ string, v
 // project content (the exception documented on mutation.RequireWrite).
 func CreatePersonal(ctx context.Context, tx pgx.Tx, pub UserPublisher, projectID, owner uuid.UUID, in Input) (DTO, error) {
 	q := dbq.New(tx)
-	ok, err := canView(ctx, q, projectID, owner)
+	ok, err := canView(ctx, q, projectID, auth.User{ID: owner})
 	if err != nil {
 		return DTO{}, err
 	}
@@ -370,7 +373,7 @@ func load(ctx context.Context, q *dbq.Queries, id, userID uuid.UUID) (dbq.SavedV
 		if v.OwnerUserID != userID {
 			return dbq.SavedView{}, errNotFound()
 		}
-		ok, err := canView(ctx, q, v.ProjectID, userID)
+		ok, err := canView(ctx, q, v.ProjectID, auth.User{ID: userID})
 		if err != nil {
 			return dbq.SavedView{}, err
 		}
@@ -432,7 +435,7 @@ func Remove(ctx context.Context, tx pgx.Tx, pub UserPublisher, cur dbq.SavedView
 // ListPersonal returns userID's personal views of the project, by name.
 // 404 project_not_found when the user cannot view it.
 func ListPersonal(ctx context.Context, q *dbq.Queries, projectID, userID uuid.UUID) ([]DTO, error) {
-	ok, err := canView(ctx, q, projectID, userID)
+	ok, err := canView(ctx, q, projectID, auth.User{ID: userID})
 	if err != nil {
 		return nil, err
 	}

@@ -333,10 +333,15 @@ func (q *Queries) ListActiveUsersForSnapshot(ctx context.Context) ([]ListActiveU
 const listArchivedViewableProjects = `-- name: ListArchivedViewableProjects :many
 SELECT p.id, p.key, p.name, p.emoji, p.is_private, p.created_at, p.archived_at, p.auto_archive_days
 FROM projects p
-JOIN pm_visible_project_ids($1) v ON v.project_id = p.id
+JOIN pm_principal_project_ids($1::uuid, $2::uuid) v ON v.project_id = p.id
 WHERE p.archived_at IS NOT NULL
 ORDER BY p.name, p.id
 `
+
+type ListArchivedViewableProjectsParams struct {
+	UserID  uuid.UUID  `json:"user_id"`
+	TokenID *uuid.UUID `json:"token_id"`
+}
 
 type ListArchivedViewableProjectsRow struct {
 	ID              uuid.UUID          `json:"id"`
@@ -349,9 +354,9 @@ type ListArchivedViewableProjectsRow struct {
 	AutoArchiveDays *int16             `json:"auto_archive_days"`
 }
 
-// GET /api/projects?archived=1: the archived projects the user may view.
-func (q *Queries) ListArchivedViewableProjects(ctx context.Context, pUserID uuid.UUID) ([]ListArchivedViewableProjectsRow, error) {
-	rows, err := q.db.Query(ctx, listArchivedViewableProjects, pUserID)
+// GET /api/projects?archived=1: the archived projects the principal may read.
+func (q *Queries) ListArchivedViewableProjects(ctx context.Context, arg ListArchivedViewableProjectsParams) ([]ListArchivedViewableProjectsRow, error) {
+	rows, err := q.db.Query(ctx, listArchivedViewableProjects, arg.UserID, arg.TokenID)
 	if err != nil {
 		return nil, err
 	}
@@ -515,10 +520,15 @@ func (q *Queries) ListStatuses(ctx context.Context, projectID uuid.UUID) ([]List
 const listViewableProjects = `-- name: ListViewableProjects :many
 SELECT p.id, p.key, p.name, p.emoji, p.is_private, p.created_at, p.archived_at, p.auto_archive_days
 FROM projects p
-JOIN pm_visible_project_ids($1) v ON v.project_id = p.id
+JOIN pm_principal_project_ids($1::uuid, $2::uuid) v ON v.project_id = p.id
 WHERE p.archived_at IS NULL
 ORDER BY p.name, p.id
 `
+
+type ListViewableProjectsParams struct {
+	UserID  uuid.UUID  `json:"user_id"`
+	TokenID *uuid.UUID `json:"token_id"`
+}
 
 type ListViewableProjectsRow struct {
 	ID              uuid.UUID          `json:"id"`
@@ -531,8 +541,11 @@ type ListViewableProjectsRow struct {
 	AutoArchiveDays *int16             `json:"auto_archive_days"`
 }
 
-func (q *Queries) ListViewableProjects(ctx context.Context, pUserID uuid.UUID) ([]ListViewableProjectsRow, error) {
-	rows, err := q.db.Query(ctx, listViewableProjects, pUserID)
+// GET /api/projects: the live projects the principal may read. token_id is
+// access.TokenID(principal): NULL for a session (the token branch folds
+// away), else the token's id (its project boundary applies).
+func (q *Queries) ListViewableProjects(ctx context.Context, arg ListViewableProjectsParams) ([]ListViewableProjectsRow, error) {
+	rows, err := q.db.Query(ctx, listViewableProjects, arg.UserID, arg.TokenID)
 	if err != nil {
 		return nil, err
 	}

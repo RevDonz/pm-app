@@ -1,6 +1,6 @@
 // Package access decides what a principal (a session user or a personal API
-// token) may read and write. It is a leaf package: projects, mutation and the
-// handlers call it; it imports only auth and the generated queries.
+// token) may read. It is a leaf package: projects, mutation and the handlers
+// call it; it imports only auth, httpx and the generated queries.
 package access
 
 import (

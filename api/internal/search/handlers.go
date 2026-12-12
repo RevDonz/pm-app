@@ -1,6 +1,8 @@
 // Package search serves cross-project full-text search (GET /api/search)
 // and key lookup (GET /api/items/lookup), spec §5.10. Visibility is decided
-// inside the SQL of both, through pm_visible_project_ids, never after it.
+// inside the SQL of both, through the principal's projects
+// (pm_principal_project_ids: a per-project token sees only its projects),
+// never after it.
 package search
 
 import (
@@ -160,7 +162,7 @@ func (h *Handlers) search(w http.ResponseWriter, r *http.Request) {
 	var out searchResponse
 	err := h.readTx(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		out.Results, err = run(ctx, tx, user.ID, p)
+		out.Results, err = run(ctx, tx, user, p)
 		return err
 	})
 	if err != nil {

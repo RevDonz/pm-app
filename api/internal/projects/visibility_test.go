@@ -108,7 +108,7 @@ func TestVisibilityMatrix(t *testing.T) {
 
 	t.Run("ListViewableProjects", func(t *testing.T) {
 		for name, u := range f.users() {
-			rows, err := f.q.ListViewableProjects(ctx, u)
+			rows, err := f.q.ListViewableProjects(ctx, dbq.ListViewableProjectsParams{UserID: u})
 			require.NoError(t, err)
 			got := map[uuid.UUID]bool{}
 			for _, r := range rows {
@@ -244,7 +244,7 @@ func TestListViewableProjectsFollowsFixture(t *testing.T) {
 	f := testutil.NewVisFixture(t, pool)
 	q := dbq.New(pool)
 	for _, u := range f.Users() {
-		rows, err := q.ListViewableProjects(context.Background(), u)
+		rows, err := q.ListViewableProjects(context.Background(), dbq.ListViewableProjectsParams{UserID: u})
 		require.NoError(t, err)
 		got := map[uuid.UUID]bool{}
 		for _, r := range rows {
@@ -264,10 +264,10 @@ func TestListArchivedViewableProjectsFollowsFixture(t *testing.T) {
 	require.NoError(t, err)
 	q := dbq.New(pool)
 	for _, u := range f.Users() {
-		live, err := q.ListViewableProjects(context.Background(), u)
+		live, err := q.ListViewableProjects(context.Background(), dbq.ListViewableProjectsParams{UserID: u})
 		require.NoError(t, err)
 		assert.Empty(t, live)
-		rows, err := q.ListArchivedViewableProjects(context.Background(), u)
+		rows, err := q.ListArchivedViewableProjects(context.Background(), dbq.ListArchivedViewableProjectsParams{UserID: u})
 		require.NoError(t, err)
 		got := map[uuid.UUID]bool{}
 		for _, r := range rows {

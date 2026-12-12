@@ -24,13 +24,13 @@ func TestCountUnreadPlanInlinesVisibility(t *testing.T) {
 
 func TestListViewableProjectsPlanInlinesVisibility(t *testing.T) {
 	pool := testutil.NewTestDB(t)
-	plan := testutil.Explain(t, pool, listViewableProjects, uuid.Must(uuid.NewV7()))
+	plan := testutil.Explain(t, pool, listViewableProjects, uuid.Must(uuid.NewV7()), (*uuid.UUID)(nil))
 	testutil.RequireInlinedVisibility(t, plan)
 }
 
 func TestListArchivedViewableProjectsPlanInlinesVisibility(t *testing.T) {
 	pool := testutil.NewTestDB(t)
-	plan := testutil.Explain(t, pool, listArchivedViewableProjects, uuid.Must(uuid.NewV7()))
+	plan := testutil.Explain(t, pool, listArchivedViewableProjects, uuid.Must(uuid.NewV7()), (*uuid.UUID)(nil))
 	testutil.RequireInlinedVisibility(t, plan)
 }
 

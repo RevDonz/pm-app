@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"pmapp/internal/access"
 	"pmapp/internal/auth"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/events"
@@ -249,12 +250,11 @@ func precheck(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID, 
 	if err != nil {
 		return uuid.Nil, err
 	}
-	ok, err := q.CanViewProject(ctx, dbq.CanViewProjectParams{ProjectID: row.ProjectID, UserID: user.ID})
-	if err != nil {
-		return uuid.Nil, fmt.Errorf("attachments: can view: %w", err)
-	}
-	if !ok {
-		return uuid.Nil, mutation.ErrItemNotFound()
+	if e := access.Check(ctx, q, user, row.ProjectID); e != nil {
+		if e.Status == http.StatusNotFound {
+			return uuid.Nil, mutation.ErrItemNotFound()
+		}
+		return uuid.Nil, e
 	}
 	if err := checkWritable(ctx, q, row); err != nil {
 		return uuid.Nil, err
