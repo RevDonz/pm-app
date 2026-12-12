@@ -523,9 +523,14 @@ func TestParsePeakAllocation(t *testing.T) {
 		return b.String()
 	}
 	for name, in := range map[string]string{
-		"links":      build("Outward issue link (Blocks)", func(i, j int) string { return fmt.Sprintf("A-%d", (i+j+1)%rows) }),
-		"labels":     build("Labels", func(_, j int) string { return fmt.Sprintf("L%d", j) }),
-		"components": build("Component/s", func(_, j int) string { return fmt.Sprintf("M%d", j) }),
+		"links": build("Outward issue link (Blocks)", func(i, j int) string { return fmt.Sprintf("A-%d", (i+j+1)%rows) }),
+		// Keys that miss the canonical fast path go through
+		// NormalizeImportRef: lower-case and padded keys of the file, and
+		// keys outside it.
+		"links lower-case": build("Outward issue link (Blocks)", func(i, j int) string { return fmt.Sprintf(" a-%d", (i+j+1)%rows) }),
+		"links outside":    build("Outward issue link (Blocks)", func(i, j int) string { return fmt.Sprintf("z-%d", (i+j)%rows) }),
+		"labels":           build("Labels", func(_, j int) string { return fmt.Sprintf("L%d", j) }),
+		"components":       build("Component/s", func(_, j int) string { return fmt.Sprintf("M%d", j) }),
 	} {
 		tb, err := csvx.Read(strings.NewReader(in))
 		require.NoError(t, err, name)
