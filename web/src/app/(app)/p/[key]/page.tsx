@@ -386,6 +386,7 @@ function ProjectScreen() {
     gantt: () => (
       <GanttView
         project={project}
+        sync={sync}
         statuses={state.statuses}
         items={visible}
         allItems={state.items}

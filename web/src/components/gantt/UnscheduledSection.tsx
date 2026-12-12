@@ -1,8 +1,9 @@
 "use client";
 
 import { ChevronRight } from "lucide-react";
-import { memo, useId, useState } from "react";
+import { memo, useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { AssigneeAvatars } from "@/components/board/Card";
+import { isTempItem } from "@/components/board/useCreateItem";
 import { cn } from "@/components/ui/cn";
 import type { Item, Member } from "@/lib/types";
 import { TaskLink } from "./TaskLink";
@@ -11,19 +12,38 @@ import { TaskLink } from "./TaskLink";
 const PAGE = 50;
 
 /** "Belum dijadwalkan (8)" (spec §5.4): the tasks without any date, folded under the timeline. */
-export function UnscheduledSection({ items, open, onToggle, members, hrefFor, onOpen }: {
+export function UnscheduledSection({ items, open, onToggle, members, hrefFor, onOpen, onSchedule }: {
   items: Item[];
   open: boolean;
   onToggle: () => void;
   members: Map<string, Member>;
   hrefFor: (item: Item) => string;
   onOpen?: (item: Item) => void;
+  /** "Jadwalkan" on each row; absent where dates cannot be changed. */
+  onSchedule?: (item: Item) => void;
 }) {
+  const section = useRef<HTMLElement>(null);
+  /** The row whose "Jadwalkan" was pressed: once it has left the list, the focus goes to the row now in its place. */
+  const left = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const at = left.current;
+    left.current = null;
+    if (at === null || document.activeElement !== document.body) return;
+    const buttons = section.current?.querySelectorAll<HTMLElement>("[data-gantt-schedule]") ?? [];
+    buttons[Math.min(at, buttons.length - 1)]?.focus();
+  }, [items]);
+  const schedule = useCallback(
+    (item: Item, index: number) => {
+      left.current = index;
+      onSchedule?.(item);
+    },
+    [onSchedule],
+  );
   const [limit, setLimit] = useState(PAGE);
   const id = useId();
   if (items.length === 0) return null;
   return (
-    <section data-gantt-unscheduled="" className={cn("flex flex-col rounded-card border border-border bg-surface", open && "md:max-h-[40%] md:min-h-32 md:shrink-0")}>
+    <section ref={section} data-gantt-unscheduled="" className={cn("flex flex-col rounded-card border border-border bg-surface", open && "md:max-h-[40%] md:min-h-32 md:shrink-0")}>
       <h2 className="shrink-0">
         <button
           type="button"
@@ -39,8 +59,8 @@ export function UnscheduledSection({ items, open, onToggle, members, hrefFor, on
       {open && (
         <div id={id} className="min-h-0 overflow-y-auto rounded-b-card border-t border-border">
           <ul>
-            {items.slice(0, limit).map((it) => (
-              <UnscheduledRow key={it.id} item={it} members={members} href={hrefFor(it)} onOpen={onOpen} />
+            {items.slice(0, limit).map((it, i) => (
+              <UnscheduledRow key={it.id} item={it} members={members} href={hrefFor(it)} onOpen={onOpen} index={i} onSchedule={onSchedule && schedule} />
             ))}
           </ul>
           {items.length > limit && (
@@ -63,7 +83,7 @@ export function UnscheduledSection({ items, open, onToggle, members, hrefFor, on
   );
 }
 
-const UnscheduledRow = memo(function UnscheduledRow({ item, members, href, onOpen }: { item: Item; members: Map<string, Member>; href: string; onOpen?: (item: Item) => void }) {
+const UnscheduledRow = memo(function UnscheduledRow({ item, members, href, onOpen, index, onSchedule }: { item: Item; members: Map<string, Member>; href: string; onOpen?: (item: Item) => void; index: number; onSchedule?: (item: Item, index: number) => void }) {
   return (
     <li data-item-id={item.id} className="border-b border-border last:border-b-0">
       <div data-gantt-cell="" className="flex min-h-11 items-center gap-3 px-3 hover:bg-bg md:min-h-10">
@@ -72,6 +92,18 @@ const UnscheduledRow = memo(function UnscheduledRow({ item, members, href, onOpe
           <span className="truncate text-sm text-text">{item.title}</span>
         </TaskLink>
         <AssigneeAvatars ids={item.assignee_ids} members={members} />
+        {onSchedule && !isTempItem(item) && (
+          <button
+            type="button"
+            data-gantt-schedule=""
+            aria-label={`Jadwalkan ${item.key} ${item.title}`}
+            // The second click of a double click would land on the next row, which has moved up.
+            onClick={(e) => e.detail < 2 && onSchedule(item, index)}
+            className="min-h-8 shrink-0 rounded-control border border-border bg-surface px-3 text-sm font-semibold text-text hover:bg-bg"
+          >
+            Jadwalkan
+          </button>
+        )}
       </div>
     </li>
   );

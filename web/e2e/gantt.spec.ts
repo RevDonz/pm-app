@@ -1,12 +1,12 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test as base, type Browser, type BrowserContextOptions, type Page } from "@playwright/test";
+import { expect, test as base, type Browser, type BrowserContextOptions, type Locator, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { barName, rangeText } from "../src/lib/gantt";
+import { barName, rangeText, workdaysAfter } from "../src/lib/gantt";
 import type { Item } from "../src/lib/types";
 import { addDays, formatWeekdayDayMonth, todayWIB, weekWIB } from "../src/lib/wib";
 import { ADMIN_STATE_FILE, createItem, createMember, createProject, expectNoPageOverflow, live, ORIGIN, snapshot, statusNamed, type ApiItem, type E2EUser, type StorageState, type TestProject } from "./helpers";
 
-// Gantt (spec §5.4, plan 3a T13): the timeline with its bars, arrows and conflicts, read-only.
+// Gantt (spec §5.4, plan 3a T13, T14): the timeline with its bars, arrows and conflicts; dates and dependencies changed on it.
 
 const H = { Origin: ORIGIN };
 const VIEW_ONLY = "Di layar ini Gantt hanya untuk melihat. Ubah tanggal lewat panel task.";
@@ -350,4 +350,177 @@ test("no dates yet: the empty state; archived: no quick add; one tab stop, ↑/�
     expect((await a.request.post(`/api/projects/${project.id}/unarchive`, { headers: H })).status()).toBe(200);
   }
   await expect(a.locator("main [data-quick-add]")).toBeVisible();
+});
+
+// --- T14: changing dates and dependencies here (a wide screen with a mouse).
+
+const liveText = (p: Page) => p.locator("[data-gantt-live]");
+/** Drags with the mouse from the middle of `from` by `dx`, with steps as a hand makes them. */
+async function dragBy(p: Page, from: Locator, dx: number, { release = true } = {}) {
+  const b = (await from.boundingBox())!;
+  const [x, y] = [b.x + b.width / 2, b.y + b.height / 2];
+  await p.mouse.move(x, y);
+  await p.mouse.down();
+  await p.mouse.move(x + dx, y, { steps: 8 });
+  if (release) await p.mouse.up();
+}
+const itemDates = async (p: Page, it: ApiItem) => {
+  const full = (await (await p.request.get(`/api/items/${it.id}`)).json()) as { start_date?: string; due_date?: string; item?: { start_date?: string; due_date?: string } };
+  const dto = full.item ?? full;
+  return [dto.start_date ?? null, dto.due_date ?? null];
+};
+
+test("drag a bar body; both dates move; the other browser shows it within 1 s", async ({ browser, a, project }) => {
+  const [it] = await seed(a, project, [{ title: "Ekspor PDF", start: 2, due: 6 }, { title: "Lain", start: 3, due: 5 }]);
+  const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: budi.state, viewport: { width: 1440, height: 900 } });
+  const b = await ctx.newPage();
+  try {
+    await open(b, project, "&gz=day");
+    await open(a, project, "&gz=day");
+    const patches: unknown[] = [];
+    a.on("request", (r) => void (r.method() === "PATCH" && patches.push(r.postDataJSON())));
+    await dragBy(a, bar(a, it), 3 * 32, { release: false });
+    await expect(bar(a, it)).toContainText(`${rangeText(day(5), day(9))} · 5 hari`);
+    expect(patches).toEqual([]);
+    await a.mouse.up();
+    await expect(bar(b, it)).toHaveAccessibleName(new RegExp(`, ${rangeText(day(5), day(9))}, 5 hari`), { timeout: 1000 });
+    expect(patches).toEqual([{ start_date: day(5), due_date: day(9) }]);
+    await expect(liveText(a)).toHaveText(`${it.key}: ${rangeText(day(5), day(9))}`);
+    // The click that ends the drag opens nothing; the row moved down and is still there.
+    await expect(a.getByRole("dialog")).toHaveCount(0);
+    await expect(bar(a, it)).toBeInViewport();
+
+    // Esc: nothing moves, nothing is sent.
+    const before = (await bar(a, it).boundingBox())!.x;
+    await dragBy(a, bar(a, it), 64, { release: false });
+    await a.keyboard.press("Escape");
+    expect((await bar(a, it).boundingBox())!.x).toBe(before);
+    await a.mouse.up();
+
+    // Budi changes it while it is being dragged: his dates stay.
+    await dragBy(a, bar(a, it), 64, { release: false });
+    const res = await b.request.patch(`/api/items/${it.id}`, { headers: H, data: { start_date: day(1), due_date: day(2) } });
+    expect(res.status(), await res.text()).toBe(200);
+    await expect(a.getByText(`${it.key} baru saja diubah orang lain. Perubahan jadwal Anda dibatalkan.`)).toBeVisible();
+    await a.mouse.up();
+    await expect(bar(a, it)).toHaveAccessibleName(new RegExp(`, ${rangeText(day(1), day(2))}, 2 hari`));
+    expect(patches).toHaveLength(1);
+    expect(await itemDates(a, it)).toEqual([day(1), day(2)]);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test("drag the right edge changes the due date; a bar dragged to the edge scrolls the timeline along", async ({ a, project }) => {
+  const [it, open1] = await seed(a, project, [{ title: "Ekspor PDF", start: 1, due: 6 }, { title: "Riset", start: 2 }]);
+  await open(a, project, "&gz=day");
+  const edge = (i: ApiItem, side: "start" | "end") => bar(a, i).locator(`[data-drag="${side}"]`);
+  const saved = () => a.waitForResponse((r) => r.request().method() === "PATCH" && r.status() === 200);
+  let done = saved();
+  await dragBy(a, edge(it, "end"), 2 * 32);
+  await done;
+  expect(await itemDates(a, it)).toEqual([day(1), day(8)]);
+  done = saved();
+  await dragBy(a, edge(it, "start"), -32);
+  await done;
+  expect(await itemDates(a, it)).toEqual([day(0), day(8)]);
+  // Pulling the end of a start-only bar gives it a due date.
+  done = saved();
+  await dragBy(a, edge(open1, "end"), 2 * 32);
+  await done;
+  expect(await itemDates(a, open1)).toEqual([day(2), day(4)]);
+
+  // To the right edge and hold: the timeline goes on, also past its own end (21 days after today here).
+  const b = (await bar(a, it).boundingBox())!;
+  const r = (await box(a).boundingBox())!;
+  const left = await box(a).evaluate((el) => el.scrollLeft);
+  await a.mouse.move(b.x + 40, b.y + b.height / 2);
+  await a.mouse.down();
+  await a.mouse.move(r.x + r.width - 6, b.y + b.height / 2, { steps: 10 });
+  await expect.poll(() => box(a).evaluate((el) => el.scrollLeft), { timeout: 10_000 }).toBeGreaterThan(left + 1200);
+  done = saved();
+  await a.mouse.up();
+  await done;
+  const [start, due] = await itemDates(a, it);
+  expect(start! > day(40), start!).toBe(true);
+  expect((Date.parse(due!) - Date.parse(start!)) / 864e5).toBe(8);
+  await expect(bar(a, it)).toBeInViewport();
+});
+
+test("[ and ] change the start date; ←/→ and Shift+←/→; the focus stays on the bar", async ({ a, project }) => {
+  const [it, other] = await seed(a, project, [{ title: "Ekspor PDF", start: 2, due: 6 }, { title: "Lain", start: 4, due: 5 }]);
+  await open(a, project, "&gz=day");
+  await bar(a, it).focus();
+  const press = async (keys: string[], to: [number, number]) => {
+    const done = a.waitForResponse((r) => r.request().method() === "PATCH");
+    for (const k of keys) await a.keyboard.press(k);
+    expect((await done).request().postDataJSON()).toEqual({ start_date: day(to[0]), due_date: day(to[1]) });
+    await expect(liveText(a)).toHaveText(`${it.key}: ${rangeText(day(to[0]), day(to[1]))}`);
+    await expect(bar(a, it)).toBeFocused();
+  };
+  await press(["[", "["], [0, 6]);
+  await press(["]"], [1, 6]);
+  await press(["ArrowRight", "ArrowRight", "ArrowRight", "ArrowRight"], [5, 10]); // now below the other one
+  await expect(a.getByRole("grid", { name: "Task terjadwal" }).getByRole("row")).toContainText([other.key, it.key]);
+  await press(["Shift+ArrowLeft"], [5, 9]);
+  // Enter opens the panel; Esc comes back to the bar, also after its row moved.
+  await a.keyboard.press("Enter");
+  const panel = a.getByRole("dialog");
+  await expect(panel.getByRole("heading", { name: it.key, exact: true })).toBeVisible();
+  await patch(a, it, { start_date: day(0), due_date: day(9) });
+  await expect(bar(a, it)).toHaveAttribute("aria-label", new RegExp(`10 hari`));
+  await a.keyboard.press("Escape");
+  await expect(bar(a, it)).toBeFocused();
+});
+
+test("drag from A's handle to B creates 'blocks'; a cycle shows the relation_cycle message", async ({ a, project }) => {
+  const [one, two] = await seed(a, project, [{ title: "Skema", start: 0, due: 3 }, { title: "Layar", start: 6, due: 9 }]);
+  await open(a, project, "&gz=day");
+  const link = async (from: ApiItem, to: ApiItem) => {
+    await bar(a, from).hover();
+    const dot = (await bar(a, from).locator('[data-drag="link"]').boundingBox())!;
+    const b = (await bar(a, to).boundingBox())!;
+    await a.mouse.move(dot.x + dot.width / 2, dot.y + dot.height / 2);
+    await a.mouse.down();
+    await a.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 8 });
+    await expect(bar(a, to).locator("[data-link-over]")).toBeVisible();
+    await a.mouse.up();
+  };
+  await link(one, two);
+  await expect(liveText(a)).toHaveText(`${one.key} sekarang memblokir ${two.key}.`);
+  await expect(a.locator(`path[data-arrow="${one.id}>${two.id}"]`)).toHaveCount(1);
+  await expect(bar(a, two)).toHaveAccessibleName(new RegExp(`diblokir oleh ${one.key}`));
+  const refused = a.waitForResponse((r) => r.url().endsWith("/relations"));
+  await link(two, one);
+  const { code, message } = (await (await refused).json()).error;
+  expect(code).toBe("relation_cycle");
+  await expect(a.locator("[data-snackbar]").getByText(message)).toBeVisible();
+  await expect(a.locator("path[data-arrow]")).toHaveCount(1);
+  await expect(a.getByRole("dialog")).toHaveCount(0);
+});
+
+test("Jadwalkan then Urungkan", async ({ a, project }) => {
+  const [one, two] = await seed(a, project, [{ title: "Rapikan ikon" }, { title: "Tambah grafik" }]);
+  await open(a, project);
+  const button = (it: ApiItem, title: string) => a.getByRole("button", { name: `Jadwalkan ${it.key} ${title}` });
+  await button(one, "Rapikan ikon").click();
+  const due = workdaysAfter(today, 4);
+  const snack = a.locator("[data-snackbar]");
+  await expect(snack).toContainText(`${one.key} dijadwalkan ${rangeText(today, due)}.`);
+  await expect(bar(a, one)).toBeInViewport();
+  expect(await itemDates(a, one)).toEqual([today, due]);
+  await expect(button(two, "Tambah grafik")).toBeFocused();
+  await snack.getByRole("button", { name: "Urungkan" }).click();
+  await expect(bar(a, one)).toHaveCount(0);
+  await expect(button(one, "Rapikan ikon")).toBeVisible();
+  expect(await itemDates(a, one)).toEqual([null, null]);
+
+  // Someone changed the dates since: Urungkan leaves them.
+  await button(one, "Rapikan ikon").click();
+  await expect(snack).toContainText("dijadwalkan");
+  await patch(a, one, { due_date: day(30) });
+  await expect(bar(a, one)).toHaveAccessibleName(/31 hari/);
+  await snack.getByRole("button", { name: "Urungkan" }).click();
+  await expect(snack).toContainText(`Tanggal ${one.key} sudah diubah lagi, jadi tidak diurungkan.`);
+  expect(await itemDates(a, one)).toEqual([today, day(30)]);
 });

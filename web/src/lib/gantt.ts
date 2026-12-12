@@ -126,12 +126,24 @@ export function ganttRange(items: Item[], today: string): DateRange {
     if (s.start < min) min = s.start;
     if (s.end > max) max = s.end;
   }
+  return clampRange(addDays(min, -7), addDays(max, 14), today);
+}
+
+function clampRange(rawStart: string, rawEnd: string, today: string): DateRange {
   const floor = addDays(today, -DAYS_BEFORE_TODAY);
-  const rawStart = addDays(min, -7);
   const start = rawStart < floor ? floor : rawStart;
   const ceiling = addDays(start, MAX_DAYS - 1);
-  const rawEnd = addDays(max, 14);
   return { start, end: rawEnd > ceiling ? ceiling : rawEnd };
+}
+
+/** `base` grown to hold a bar being moved to `dates`, with the same margins and limits; `base` itself when it fits. */
+export function stretchRange(base: DateRange, dates: TaskDates, today: string): DateRange {
+  const s = barSpan(dates);
+  if (!s) return base;
+  const from = addDays(s.start, -7);
+  const to = addDays(s.end, 14);
+  if (from >= base.start && to <= base.end) return base;
+  return clampRange(from < base.start ? from : base.start, to > base.end ? to : base.end, today);
 }
 
 /** `w` is never zero; a milestone and a start-only bar take their one day. */
@@ -159,13 +171,13 @@ export function barGeometry(it: Pick<Item, "start_date" | "due_date">, range: Da
 }
 
 /** Which ends of the bar the edge of the range cuts off. */
-export function barCut(it: Item, range: DateRange): { start: boolean; end: boolean } {
+export function barCut(it: Pick<Item, "start_date" | "due_date">, range: DateRange): { start: boolean; end: boolean } {
   const s = barSpan(it);
   return { start: !!s && s.start < range.start, end: !!s && s.end > range.end };
 }
 
 /** A task wholly outside the range: the side it lies on and its date nearest to it ("3 Jan 2099"). */
-export function outsideDate(it: Item, range: DateRange): { side: "before" | "after"; date: string } | null {
+export function outsideDate(it: Pick<Item, "start_date" | "due_date">, range: DateRange): { side: "before" | "after"; date: string } | null {
   const s = barSpan(it);
   if (!s) return null;
   if (s.end < range.start) return { side: "before", date: formatDayMonthYear(s.end) };
@@ -237,7 +249,8 @@ export const MILESTONE_HALF = 9;
 const ELBOW = 8;
 export const MAX_ARROWS = 500;
 
-const endX = (g: BarGeom) => (g.kind === "milestone" ? g.x + g.w / 2 + MILESTONE_HALF : g.x + drawnWidth(g));
+/** Where the bar ends and an arrow leaves it. */
+export const endX = (g: BarGeom) => (g.kind === "milestone" ? g.x + g.w / 2 + MILESTONE_HALF : g.x + drawnWidth(g));
 const startX = (g: BarGeom) => (g.kind === "milestone" ? g.x + g.w / 2 - MILESTONE_HALF : g.x);
 
 export interface Arrow {
@@ -323,7 +336,7 @@ export function rangeText(start: string, due: string): string {
   return `${text(start)} – ${text(due)}`;
 }
 
-const dayCount = (r: DateRange) => `${daysIn(r)} hari`;
+export const dayCount = (r: DateRange) => `${daysIn(r)} hari`;
 
 export interface BarCtx {
   blockedBy?: string;
@@ -364,6 +377,52 @@ export function workdaysAfter(date: string, n: number): string {
     if (w !== 0 && w !== 6) left--;
   }
   return d;
+}
+
+// --- scheduling ----------------------------------------------------------------------
+
+const EDIT_WIDTH = 1024;
+
+/** Dates are changed on the timeline only on a wide screen with a mouse, and not in an archived project (G9). */
+export function canEditGantt(o: { width: number; finePointer: boolean; archived: boolean }): boolean {
+  return o.width >= EDIT_WIDTH && o.finePointer && !o.archived;
+}
+
+/** What one change on the timeline sends: always both dates. */
+export interface TaskDates {
+  start_date: string | null;
+  due_date: string | null;
+}
+export const datesOf = (it: Pick<Item, "start_date" | "due_date">): TaskDates => ({ start_date: it.start_date?.slice(0, 10) ?? null, due_date: it.due_date?.slice(0, 10) ?? null });
+export const sameDates = (a: TaskDates, b: TaskDates): boolean => a.start_date === b.start_date && a.due_date === b.due_date;
+
+export type DragMode = "move" | "start" | "end";
+
+/**
+ * The dates after moving the whole bar, its start or its end by `deltaDays`; at least one day stays. Reads the
+ * bar as it is drawn, so old data with due before start comes out in the right order. A date the task does not
+ * have stays away when the bar is moved (a milestone stays a milestone); pulling that end gives it one.
+ */
+export function dragDates(it: Pick<Item, "start_date" | "due_date">, mode: DragMode, deltaDays: number): TaskDates {
+  const s = barSpan(it);
+  if (!s) return datesOf(it);
+  const hasStart = s.kind !== "milestone";
+  const hasDue = s.kind !== "start-only";
+  if (mode === "move") return { start_date: hasStart ? addDays(s.start, deltaDays) : null, due_date: hasDue ? addDays(s.end, deltaDays) : null };
+  if (mode === "start") {
+    const start = addDays(s.start, deltaDays);
+    return hasDue ? { start_date: start < s.end ? start : s.end, due_date: s.end } : { start_date: start, due_date: null };
+  }
+  const due = addDays(s.end, deltaDays);
+  return hasStart ? { start_date: s.start, due_date: due > s.start ? due : s.start } : { start_date: null, due_date: due };
+}
+
+/** Dates in words, for the live region and the label of a bar being moved: "15–22 Des", "tenggat 22 Des", "mulai 15 Des". */
+export function datesText(d: TaskDates): string {
+  const s = barSpan(d);
+  if (!s) return "tanpa tanggal";
+  if (s.kind === "range") return rangeText(s.start, s.end);
+  return `${s.kind === "milestone" ? "tenggat" : "mulai"} ${formatDayMonth(s.start)}`;
 }
 
 // --- axis ----------------------------------------------------------------------------

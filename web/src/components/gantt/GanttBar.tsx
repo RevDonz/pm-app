@@ -3,9 +3,11 @@ import { memo, useMemo, type CSSProperties } from "react";
 import { cn } from "@/components/ui/cn";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { CATEGORY_TOKEN, isHatchedCategory, isMutedCategory, MUTED_CATEGORY_OPACITY } from "@/lib/categoryColor";
-import { barCut, barGeometry, barName, barTooltip, conflictText, drawnWidth, labelPlace, MILESTONE_HALF, outsideDate, PX_PER_DAY, daysIn, type BarGeom, type GanttZoom } from "@/lib/gantt";
+import { barCut, barGeometry, barName, barTooltip, conflictText, datesText, dayCount, drawnWidth, labelPlace, MILESTONE_HALF, outsideDate, PX_PER_DAY, daysIn, type BarGeom, type GanttZoom, type TaskDates } from "@/lib/gantt";
 import type { Item, Member, Status } from "@/lib/types";
+import { DependencyHandle } from "./DependencyHandle";
 import { GanttLeftCell } from "./GanttLeftPanel";
+import { GANTT_EDIT_HINT } from "./hints";
 import { TaskLink } from "./TaskLink";
 
 export interface GanttBarProps {
@@ -24,6 +26,13 @@ export interface GanttBarProps {
   tabStop: boolean;
   /** The id of the keyboard hint. */
   hintId: string;
+  /** Dates can be changed here: the bar can be dragged, also by its ends and by the dot. */
+  editable: boolean;
+  /** The dates of a change not saved yet ("" for none), drawn instead of the task's. */
+  draftStart?: string;
+  draftDue?: string;
+  /** A dependency is about to be dropped on it. */
+  linkOver: boolean;
 }
 
 /** Roughly the width of 12 px semibold text; it only decides on which side of the bar the label goes. */
@@ -35,17 +44,24 @@ const MAX_LABEL = 256;
  * One task on the timeline: a link over the whole row height, as wide as the bar. The fill is the status
  * category's colour and never carries text (the label sits on --surface, inside or beside it).
  */
-export function GanttBar({ item, status, rangeStart, rangeEnd, zoom, blockedBy, conflictWith, href, onOpen, tabStop, hintId }: GanttBarProps) {
+/** Narrower than this, a bar has its ends to pull beside it: inside, nothing would be left to move it by. */
+const NARROW = 24;
+
+export function GanttBar({ item, status, rangeStart, rangeEnd, zoom, blockedBy, conflictWith, href, onOpen, tabStop, hintId, editable, draftStart, draftDue, linkOver }: GanttBarProps) {
+  const draft: TaskDates | null = draftStart === undefined && draftDue === undefined ? null : { start_date: draftStart || null, due_date: draftDue || null };
+  /** The task as drawn. */
+  const shown = draft ? { ...item, ...draft } : item;
   const range = { start: rangeStart, end: rangeEnd };
-  const g = barGeometry(item, range, zoom);
+  const g = barGeometry(shown, range, zoom);
   const category = status?.category ?? "backlog";
+  // Its name follows the save, not every step of a change: the live region says the new dates, once.
   const name = barName(item, { blockedBy, conflictWith });
-  const label = `${item.key} ${item.title}`;
-  const focusable = { "data-gantt-bar": item.id, tabIndex: tabStop ? 0 : -1, "aria-describedby": hintId };
+  const label = draft ? `${item.key} · ${datesText(draft)}${draft.start_date && draft.due_date ? ` · ${dayCount({ start: draft.start_date, end: draft.due_date })}` : ""}` : `${item.key} ${item.title}`;
+  const focusable = { "data-gantt-bar": item.id, tabIndex: tabStop ? 0 : -1, describedBy: hintId };
 
   if (!g) {
     // More than three years away, usually a mistyped year: a link at the edge instead of a bar at a wrong date.
-    const out = outsideDate(item, range);
+    const out = outsideDate(shown, range);
     if (!out) return null;
     const Arrow = out.side === "before" ? ArrowLeft : ArrowRight;
     return (
@@ -70,8 +86,10 @@ export function GanttBar({ item, status, rangeStart, rangeEnd, zoom, blockedBy, 
     <Tooltip
       content={
         <>
-          {barTooltip(item)}
+          {barTooltip(shown)}
           {status && <span className="block text-white/80">{status.name}</span>}
+          {/* The keys, for someone who came here with them. */}
+          {editable && <span className="mt-1 hidden max-w-72 text-white/80 [body:has([data-gantt-bar]:focus-visible)_&]:block">{GANTT_EDIT_HINT}</span>}
         </>
       }
     >
@@ -81,11 +99,13 @@ export function GanttBar({ item, status, rangeStart, rangeEnd, zoom, blockedBy, 
         onOpen={onOpen}
         {...focusable}
         data-kind={g.kind}
+        draggable={false}
         aria-label={name}
         style={{ left: g.x, width: drawnWidth(g) }}
-        className="absolute inset-y-0 z-10 flex items-center rounded-control -outline-offset-2"
+        className={cn("absolute inset-y-0 z-10 flex items-center rounded-control -outline-offset-2", editable && "cursor-grab select-none [[data-dragging]_&]:cursor-[inherit]")}
       >
-        <Shape g={g} category={category} cut={barCut(item, range)} />
+        <Shape g={g} category={category} cut={barCut(shown, range)} />
+        {linkOver && <span aria-hidden data-link-over="" className={cn("absolute -inset-x-1 top-1/2 h-8 -translate-y-1/2 rounded-control ring-2 ring-accent", g.kind === "milestone" && "left-[calc(50%_-_14px)] right-[calc(50%_-_14px)]")} />}
         <span
           data-place={place}
           className={cn(
@@ -108,8 +128,22 @@ export function GanttBar({ item, status, rangeStart, rangeEnd, zoom, blockedBy, 
             </span>
           )}
         </span>
+        {editable && <Handles g={g} />}
       </TaskLink>
     </Tooltip>
+  );
+}
+
+/** The bar's ends, and the dot that draws a dependency. A milestone has no length: it is only moved. */
+function Handles({ g }: { g: BarGeom }) {
+  if (g.kind === "milestone") return <DependencyHandle className="left-[calc(50%_+_7px)]" />;
+  const narrow = drawnWidth(g) < NARROW;
+  return (
+    <>
+      <span aria-hidden data-drag="start" className={cn("absolute inset-y-1 w-2 cursor-ew-resize [[data-dragging]_&]:cursor-[inherit]", narrow ? "right-full" : "left-0")} />
+      <span aria-hidden data-drag="end" className={cn("absolute inset-y-1 w-2 cursor-ew-resize [[data-dragging]_&]:cursor-[inherit]", narrow ? "left-full" : "right-0")} />
+      <DependencyHandle className={narrow ? "left-[calc(100%_+_6px)]" : "left-full"} />
+    </>
   );
 }
 

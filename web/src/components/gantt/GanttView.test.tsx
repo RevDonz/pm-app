@@ -93,7 +93,7 @@ const show = () =>
   );
 function render(list: Item[], over: Partial<GanttViewProps> = {}) {
   props = {
-    project, statuses, items: mapOf(list), allItems: mapOf(list), relations: new Map(), members, meta: new Map(), zoom: "week", onZoomChange,
+    project, sync: new ProjectSync("p1", "u1"), statuses, items: mapOf(list), allItems: mapOf(list), relations: new Map(), members, meta: new Map(), zoom: "week", onZoomChange,
     hrefFor: (it) => `?item=${it.key}`, onOpen, onQuickAdd: vi.fn(async () => null), quickAddDisabled: false,
     noMatches: <p>Tidak ada task yang cocok dengan filter.</p>,
     ...over,

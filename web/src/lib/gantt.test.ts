@@ -9,6 +9,9 @@ import {
   barTooltip,
   blockArrows,
   blockInfo,
+  canEditGantt,
+  datesText,
+  dragDates,
   firstMonday,
   firstSaturday,
   ganttRange,
@@ -19,6 +22,7 @@ import {
   openingRow,
   PX_PER_DAY,
   rangeText,
+  stretchRange,
   workdaysAfter,
   type BarGeom,
 } from "./gantt";
@@ -309,4 +313,54 @@ test("labelPlace: inside when it fits, else after the bar, before it at the righ
   expect(at(100, 890, 2000)).toBe("inside"); // fits nowhere: cut off inside the long bar
   expect(at(0, 300, 200, "milestone")).toBe("after");
   expect(at(0, 300, 200, "start-only")).toBe("after");
+});
+
+describe("scheduling", () => {
+  const d = (start_date: string | null, due_date: string | null) => ({ start_date, due_date });
+  const range = dated(1, "2026-12-15", "2026-12-22");
+
+  test("dragDates: move keeps the length; end before start clamps to one day; start after due clamps", () => {
+    expect(dragDates(range, "move", 3)).toEqual(d("2026-12-18", "2026-12-25"));
+    expect(dragDates(range, "move", -20)).toEqual(d("2026-11-25", "2026-12-02"));
+    expect(dragDates(range, "end", 2)).toEqual(d("2026-12-15", "2026-12-24"));
+    expect(dragDates(range, "end", -30)).toEqual(d("2026-12-15", "2026-12-15"));
+    expect(dragDates(range, "start", -1)).toEqual(d("2026-12-14", "2026-12-22"));
+    expect(dragDates(range, "start", 30)).toEqual(d("2026-12-22", "2026-12-22"));
+  });
+
+  test("dragDates: a milestone stays one when moved, pulling an end gives the missing date; due before start comes out in order", () => {
+    const milestone = dated(1, null, "2026-12-22");
+    expect(dragDates(milestone, "move", 1)).toEqual(d(null, "2026-12-23"));
+    expect(dragDates(milestone, "end", -1)).toEqual(d(null, "2026-12-21"));
+    expect(dragDates(milestone, "start", -2)).toEqual(d("2026-12-20", "2026-12-22"));
+    const open = dated(1, "2026-12-15", null);
+    expect(dragDates(open, "move", 1)).toEqual(d("2026-12-16", null));
+    expect(dragDates(open, "start", -1)).toEqual(d("2026-12-14", null));
+    expect(dragDates(open, "end", 4)).toEqual(d("2026-12-15", "2026-12-19"));
+    const old = dated(1, "2026-12-22", "2026-12-15");
+    expect(dragDates(old, "move", 1)).toEqual(d("2026-12-16", "2026-12-23"));
+    expect(dragDates(old, "end", 1)).toEqual(d("2026-12-15", "2026-12-23"));
+  });
+
+  test("canEditGantt: 1023 px or coarse pointer or archived → false", () => {
+    const ok = { width: 1024, finePointer: true, archived: false };
+    expect(canEditGantt(ok)).toBe(true);
+    expect(canEditGantt({ ...ok, width: 1023 })).toBe(false);
+    expect(canEditGantt({ ...ok, finePointer: false })).toBe(false);
+    expect(canEditGantt({ ...ok, archived: true })).toBe(false);
+  });
+
+  test("stretchRange: room for a bar dragged past either end, within three years; the same object when it fits", () => {
+    const base = { start: "2026-12-01", end: "2027-01-19" };
+    expect(stretchRange(base, d("2026-12-15", "2026-12-22"), TODAY)).toBe(base);
+    expect(stretchRange(base, d("2027-01-10", "2027-01-18"), TODAY)).toEqual({ start: "2026-12-01", end: "2027-02-01" });
+    expect(stretchRange(base, d(null, "2026-11-20"), TODAY)).toEqual({ start: "2026-11-13", end: "2027-01-19" });
+    expect(stretchRange(base, d("2026-12-15", "2040-01-01"), TODAY)).toEqual({ start: "2026-12-01", end: "2029-11-30" });
+  });
+
+  test("datesText", () => {
+    expect(datesText(d("2026-12-15", "2026-12-22"))).toBe("15–22 Des");
+    expect(datesText(d(null, "2026-12-22"))).toBe("tenggat 22 Des");
+    expect(datesText(d("2026-12-15", null))).toBe("mulai 15 Des");
+  });
 });

@@ -22,18 +22,21 @@ interface Row {
 
 const k = (label: string, spoken?: string): Key => ({ label, spoken });
 const one = (label: string, spoken?: string): Key[][] => [[k(label, spoken)]];
+const LEFT = k("←", "Panah kiri");
+const RIGHT = k("→", "Panah kanan");
 const g = (key: string): Key[][] => [[k("G")], [k(key)]];
 
 function mod(mac: boolean): Key {
   return mac ? k("⌘", "Command") : k("Ctrl");
 }
 
-/** Desktop: two columns, Navigasi and under it Tabel on the right (in reading order Navigasi stays second). */
+/** Desktop: two columns, Navigasi and under it Tabel on the right (in reading order Navigasi stays second), Gantt last on the left. */
 const PLACE = [
   "md:col-start-1 md:row-start-1",
   "md:col-start-2 md:row-span-2 md:row-start-1",
   "md:col-start-1 md:row-span-2 md:row-start-2",
-  "md:col-start-2 md:row-start-3",
+  "md:col-start-2 md:row-span-2 md:row-start-3",
+  "md:col-start-1 md:row-start-4",
 ];
 
 function groups(mac: boolean): { title: string; hint?: string; rows: Row[] }[] {
@@ -78,6 +81,17 @@ function groups(mac: boolean): { title: string; hint?: string; rows: Row[] }[] {
         { steps: [[k("Enter")], [k("F2")]], either: true, what: "Ubah sel" },
         { steps: one("Esc"), what: "Batal" },
         { steps: [[k("Ctrl"), k("Home")], [k("Ctrl"), k("End")]], either: true, what: "Ke awal atau akhir tabel" },
+      ],
+    },
+    {
+      title: "Gantt",
+      hint: "Untuk bar yang sedang dipilih. Dependensi ditambah di panel task.",
+      rows: [
+        { steps: [[k("↑", "Panah atas")], [k("↓", "Panah bawah")]], either: true, what: "Pindah task" },
+        { steps: [[LEFT], [RIGHT]], either: true, what: "Geser satu hari" },
+        { steps: [[k("Shift"), LEFT], [k("Shift"), RIGHT]], either: true, what: "Ubah tenggat" },
+        { steps: [[k("[", "Kurung siku buka")], [k("]", "Kurung siku tutup")]], either: true, what: "Ubah tanggal mulai" },
+        { steps: one("Enter"), what: "Buka task" },
       ],
     },
   ];

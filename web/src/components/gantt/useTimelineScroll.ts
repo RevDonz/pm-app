@@ -104,5 +104,13 @@ export function useTimelineScroll(base: DateRange, zoom: GanttZoom, today: strin
     [write],
   );
 
-  return { scroller, range, win, toToday, reveal };
+  /** The day (with its fraction) under a pointer. */
+  const dayAt = useCallback((clientX: number) => {
+    const box = scroller.current!;
+    const { first, px } = laid.current!;
+    return first + (clientX - box.getBoundingClientRect().left - box.clientLeft - panelWidth(box) + box.scrollLeft) / px;
+  }, []);
+  const scrollBy = useCallback((dx: number) => write(scroller.current!.scrollLeft + dx), [write]);
+
+  return { scroller, range, win, toToday, reveal, dayAt, scrollBy };
 }
