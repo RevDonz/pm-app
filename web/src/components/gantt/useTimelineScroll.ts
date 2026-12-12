@@ -9,12 +9,14 @@ const STEP = 512;
 /** Where "Hari ini" lands: a quarter into the visible timeline, with more of the future than of the past. */
 const TODAY_AT = 0.25;
 
+const panelWidth = (box: HTMLElement) => box.querySelector<HTMLElement>("[data-gantt-corner]")?.offsetWidth ?? 0;
 /** The visible part of the timeline: what the sticky left panel does not cover. */
-const visibleWidth = (box: HTMLElement) => Math.max(0, box.clientWidth - (box.querySelector<HTMLElement>("[data-gantt-corner]")?.offsetWidth ?? 0));
+const visibleWidth = (box: HTMLElement) => Math.max(0, box.clientWidth - panelWidth(box));
 
 /**
- * The timeline's sideways scroll. It remembers the date at the left edge, not the pixels: a new scale or a
- * range that grows to the left keeps that date in place. Opens on today.
+ * The timeline's sideways scroll; the only writer of `scrollLeft`. Opens on today. A range that grows to the
+ * left keeps the dates where they are on screen; a new scale keeps today in place when it is in view, else the
+ * date in the middle.
  *
  * Returns the range stretched to fill the box (a short project at the Bulan scale) and the window to draw.
  */
@@ -26,10 +28,11 @@ export function useTimelineScroll(base: DateRange, zoom: GanttZoom, today: strin
   const range = useMemo<DateRange>(() => ({ start: base.start, end: addDays(base.start, days - 1) }), [base.start, days]);
   const first = dayNumber(range.start);
 
-  /** The day at the left edge (with its fraction); null until the timeline is first laid out. */
-  const edge = useRef<number | null>(null);
-  /** The scrollLeft that `edge` stands for. A position the browser cut short is not the user's choice. */
+  /** The layout on screen: its first day and scale, null until it is first laid out. */
+  const laid = useRef<{ first: number; px: number } | null>(null);
+  /** Where it is scrolled to, and where it was meant to: the browser cuts short a position past the end. */
   const at = useRef(0);
+  const want = useRef(0);
   const drawn = useRef(win);
   const todayNow = useRef(today);
   useLayoutEffect(() => {
@@ -46,35 +49,40 @@ export function useTimelineScroll(base: DateRange, zoom: GanttZoom, today: strin
     setWin(drawn.current);
   }, []);
 
-  const toDay = useCallback(
-    (day: number) => {
+  const write = useCallback(
+    (x: number) => {
       const box = scroller.current;
       if (!box) return;
-      edge.current = day;
-      box.scrollLeft = (day - first) * px;
+      want.current = Math.max(0, x);
+      box.scrollLeft = want.current;
       at.current = box.scrollLeft;
       measure(box);
     },
-    [first, px, measure],
+    [measure],
   );
-  const toToday = useCallback(() => {
-    const box = scroller.current;
-    if (box) toDay(Math.max(first, dayNumber(todayNow.current) - (visibleWidth(box) * TODAY_AT) / px));
-  }, [toDay, first, px]);
+  /** Puts the middle of `day` a quarter into the visible timeline. */
+  const toDay = useCallback((day: number) => write((day + 0.5 - first) * px - visibleWidth(scroller.current!) * TODAY_AT), [write, first, px]);
+  const toToday = useCallback(() => toDay(dayNumber(todayNow.current)), [toDay]);
 
-  // First layout, a new scale, a new first day, a longer timeline: back to the same date.
   useLayoutEffect(() => {
-    if (edge.current === null) toToday();
-    else toDay(edge.current);
-  }, [toDay, toToday, days]);
+    const was = laid.current;
+    laid.current = { first, px };
+    if (!was) return toToday();
+    // Only longer or shorter: what the browser may have cut short fits now.
+    if (was.px === px) return write(was.first === first ? want.current : at.current + (was.first - first) * px);
+    const width = visibleWidth(scroller.current!);
+    const now = dayNumber(todayNow.current) + 0.5;
+    const x = (now - was.first) * was.px - at.current;
+    const [day, offset] = x >= 0 && x <= width ? [now, x] : [was.first + (at.current + width / 2) / was.px, width / 2];
+    write((day - first) * px - offset);
+  }, [write, toToday, first, px, days]);
 
   useEffect(() => {
     const box = scroller.current!;
     const onScroll = () => {
       // Up and down, or our own write.
       if (Math.abs(box.scrollLeft - at.current) < 1) return;
-      at.current = box.scrollLeft;
-      edge.current = first + box.scrollLeft / px;
+      at.current = want.current = box.scrollLeft;
       measure(box);
     };
     box.addEventListener("scroll", onScroll, { passive: true });
@@ -84,7 +92,17 @@ export function useTimelineScroll(base: DateRange, zoom: GanttZoom, today: strin
       box.removeEventListener("scroll", onScroll);
       ro?.disconnect();
     };
-  }, [first, px, measure]);
+  }, [measure]);
 
-  return { scroller, range, win, toToday };
+  /** Scrolls only if the stretch from `x` (`w` px wide) is out of sight, or nearly. */
+  const reveal = useCallback(
+    (x: number, w: number) => {
+      const width = visibleWidth(scroller.current!);
+      const seen = Math.min(x + w, at.current + width) - Math.max(x, at.current);
+      if (seen < Math.min(w, 48)) write(x - width * TODAY_AT);
+    },
+    [write],
+  );
+
+  return { scroller, range, win, toToday, reveal };
 }

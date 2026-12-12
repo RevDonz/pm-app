@@ -1,9 +1,9 @@
 "use client";
 
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
-import { useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type Ref } from "react";
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type Ref } from "react";
 import { cn } from "@/components/ui/cn";
-import { barGeometry, daysIn, measuredArrows, pairKey, PX_PER_DAY, type DateRange, type GanttRow as Row, type GanttZoom } from "@/lib/gantt";
+import { barGeometry, daysIn, drawnWidth, measuredArrows, openingRow, pairKey, PX_PER_DAY, type DateRange, type GanttRow as Row, type GanttZoom } from "@/lib/gantt";
 import type { Item, Member, Relation, Status } from "@/lib/types";
 import { useSameMap } from "@/lib/useSameMap";
 import { GanttArrows } from "./GanttArrows";
@@ -15,10 +15,11 @@ import { useTimelineScroll } from "./useTimelineScroll";
 const OVERSCAN = 10;
 /** The arrows are drawn for whole blocks of this many rows, so they are not worked out again at every row scrolled. */
 const ROW_STEP = 8;
-export const ARROWS_TRUNCATED = "Sebagian panah tidak ditampilkan. Persempit filter.";
+export const GANTT_HINT = "↑/↓ pindah task, Enter buka task";
 
 export interface GanttTimelineHandle {
-  toToday: () => void;
+  /** "Hari ini": sideways to today, and up or down to the first task of today. */
+  showToday: () => void;
 }
 
 export interface GanttTimelineProps {
@@ -36,6 +37,8 @@ export interface GanttTimelineProps {
   conflictPairs: ReadonlyMap<string, true>;
   hrefFor: (item: Item) => string;
   onOpen?: (item: Item) => void;
+  /** Some arrows in view are left out (the limit). */
+  onTruncated: (truncated: boolean) => void;
   ref?: Ref<GanttTimelineHandle>;
 }
 
@@ -43,23 +46,24 @@ export interface GanttTimelineProps {
  * The scroll box: the left panel (sticky) and the timeline as one list of rows, so both share one virtualiser.
  * Sideways only the window around what is in view is drawn (useTimelineScroll).
  */
-export function GanttTimeline({ rows, base, zoom, today, narrow, statuses, members, relations, blockedBy, conflictWith, conflictPairs, hrefFor, onOpen, ref }: GanttTimelineProps) {
-  const list = useRef<HTMLUListElement>(null);
-  const { scroller, range, win, toToday } = useTimelineScroll(base, zoom, today);
-  useImperativeHandle(ref, () => ({ toToday }), [toToday]);
+export function GanttTimeline({ rows, base, zoom, today, narrow, statuses, members, relations, blockedBy, conflictWith, conflictPairs, hrefFor, onOpen, onTruncated, ref }: GanttTimelineProps) {
+  const grid = useRef<HTMLDivElement>(null);
+  const hintId = useId();
+  const { scroller, range, win, toToday, reveal } = useTimelineScroll(base, zoom, today);
   const width = daysIn(range) * PX_PER_DAY[zoom];
   const rowHeight = ganttRowHeight(narrow);
   const header = ganttHeader(zoom);
 
-  // --- focus: the focused bar's row stays mounted wherever the list is scrolled to.
-  const [focused, setFocused] = useState<{ id: string; at: number } | null>(null);
+  // --- the tab stop: one for the whole grid, the last focused bar, at first the topmost one in sight. Its row
+  // stays mounted wherever the list is scrolled to; when its task goes, the one now in its place takes over.
+  const [stop, setStop] = useState<{ id: string; at: number } | null>(null);
   const freshIndex = useMemo(() => new Map(rows.map((r, i) => [r.item.id, i])), [rows]);
   const rowIndex = useSameMap(freshIndex);
-  const pinned = focused ? (rowIndex.get(focused.id) ?? Math.min(focused.at, rows.length - 1)) : null;
+  const pinned = stop ? (rowIndex.get(stop.id) ?? Math.min(stop.at, rows.length - 1)) : null;
   const rangeExtractor = useCallback(
     (r: Range) => {
       const shown = defaultRangeExtractor(r);
-      if (pinned === null || pinned < 0 || shown.includes(pinned)) return shown;
+      if (pinned === null || shown.includes(pinned)) return shown;
       return [...shown, pinned].sort((a, b) => a - b);
     },
     [pinned],
@@ -75,18 +79,67 @@ export function GanttTimeline({ rows, base, zoom, today, narrow, statuses, membe
     rangeExtractor,
   });
   useLayoutEffect(() => virtualizer.measure(), [virtualizer, rowHeight]);
+  // In this order: getVirtualItems() is what brings `range` up to date.
+  const mounted = virtualizer.getVirtualItems();
+  const shown = virtualizer.range ?? { startIndex: 0, endIndex: 0 };
+  // Not range.startIndex: the sticky header covers the first rows of the range.
+  const stopIndex = pinned ?? Math.min(Math.ceil((virtualizer.scrollOffset ?? 0) / rowHeight), rows.length - 1);
+
+  /** The grid holds the focus (also after the focused bar was removed, until the user moves on). */
+  const focusInside = useRef(false);
+  /** A key moved the tab stop: focus it once it is on the page. */
+  const moveFocus = useRef(false);
+
+  // --- showing a row: up and down here, sideways through useTimelineScroll.
+  const showRow = useCallback(
+    (index: number, place: "nearest" | "top") => {
+      const box = scroller.current;
+      if (!box) return;
+      const y = index * rowHeight;
+      const room = box.clientHeight - header;
+      if (y >= box.scrollTop && y + rowHeight <= box.scrollTop + room) return;
+      // "top": with the row before it still in sight.
+      if (place === "top" || y < box.scrollTop) box.scrollTop = Math.max(0, y - rowHeight);
+      else box.scrollTop = y + rowHeight - room;
+    },
+    [scroller, rowHeight, header],
+  );
+  const showToday = () => {
+    toToday();
+    showRow(openingRow(rows, today), "top");
+  };
+  useImperativeHandle(ref, () => ({ showToday }));
+  const open = useRef(showToday);
+  useLayoutEffect(() => open.current(), []); // once, on the first layout: never on a live change or a new scale
+
   useLayoutEffect(() => {
-    // Its task is gone or moved (the browser leaves the focus on <body>): to the same task, else to the one now in its place.
-    if (pinned === null || document.activeElement !== document.body) return;
-    list.current?.querySelector<HTMLElement>(`[data-gantt-row="${pinned}"] [data-gantt-bar]`)?.focus({ preventScroll: true });
-  }, [rows, pinned]);
-  function onFocus(e: FocusEvent<HTMLUListElement>) {
+    const move = moveFocus.current;
+    moveFocus.current = false;
+    // Its row went away or moved in the page: the browser leaves the focus on <body>.
+    if (!move && !(focusInside.current && document.activeElement === document.body)) return;
+    grid.current?.querySelector<HTMLElement>('[data-gantt-bar][tabindex="0"]')?.focus({ preventScroll: true });
+    if (move) showRow(stopIndex, "nearest");
+  });
+  function onFocus(e: FocusEvent<HTMLDivElement>) {
+    focusInside.current = true;
     const row = e.target.closest<HTMLElement>("[data-gantt-row]");
-    if (row?.dataset.itemId) setFocused({ id: row.dataset.itemId, at: Number(row.dataset.ganttRow) });
+    const id = row?.dataset.itemId;
+    if (id && stop?.id !== id) setStop({ id, at: Number(row.dataset.ganttRow) });
   }
-  function onBlur(e: FocusEvent<HTMLUListElement>) {
-    // Another window or tab in front is not leaving the list: the browser gives the focus back afterwards.
-    if (!e.currentTarget.contains(e.relatedTarget) && document.hasFocus()) setFocused(null);
+  function onBlur(e: FocusEvent<HTMLDivElement>) {
+    // Another window or tab in front is not leaving the grid: the browser gives the focus back afterwards.
+    if (!e.currentTarget.contains(e.relatedTarget) && document.hasFocus()) focusInside.current = false;
+  }
+  function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    if ((e.target as HTMLElement).dataset.ganttBar === undefined || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    const to = { ArrowUp: stopIndex - 1, ArrowDown: stopIndex + 1, Home: 0, End: rows.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    const at = Math.max(0, Math.min(to, rows.length - 1));
+    moveFocus.current = true;
+    setStop({ id: rows[at].item.id, at });
+    const g = bars.get(rows[at].item.id);
+    if (g) reveal(g.x, drawnWidth(g));
   }
 
   // --- arrows: worked out again only for other dates, rows, relations or another window.
@@ -102,7 +155,6 @@ export function GanttTimeline({ rows, base, zoom, today, narrow, statuses, membe
       ),
     [spans, range, zoom],
   );
-  const shown = virtualizer.range ?? { startIndex: 0, endIndex: 0 };
   const top = Math.max(0, Math.floor((shown.startIndex - ROW_STEP) / ROW_STEP)) * ROW_STEP * rowHeight;
   const bottom = Math.min(rows.length, Math.ceil((shown.endIndex + 1 + ROW_STEP) / ROW_STEP) * ROW_STEP) * rowHeight;
   const right = Math.min(win.right, width);
@@ -111,6 +163,8 @@ export function GanttTimeline({ rows, base, zoom, today, narrow, statuses, membe
     () => measuredArrows({ relations: relations.values(), rowIndex, geometry: (id) => bars.get(id) ?? null, viewport, rowHeight, conflict: (a, b) => conflictPairs.has(pairKey(a, b)) }),
     [relations, rowIndex, bars, viewport, rowHeight, conflictPairs],
   );
+
+  useEffect(() => onTruncated(truncated), [onTruncated, truncated]);
 
   const axis = { rangeStart: range.start, rangeEnd: range.end, zoom, left: win.left, right, today };
   return (
@@ -133,8 +187,8 @@ export function GanttTimeline({ rows, base, zoom, today, narrow, statuses, membe
           </div>
           <div className="relative" style={{ height: rows.length * rowHeight }}>
             <GanttBackdrop {...axis} />
-            <ul ref={list} aria-label="Task terjadwal" onFocus={onFocus} onBlur={onBlur} className="absolute inset-0">
-              {virtualizer.getVirtualItems().map(({ index }) => {
+            <div ref={grid} role="grid" aria-label="Task terjadwal" aria-rowcount={rows.length} aria-colcount={2} onFocus={onFocus} onBlur={onBlur} onKeyDown={onKeyDown} className="absolute inset-0">
+              {mounted.map(({ index }) => {
                 const { item, depth, parentKey } = rows[index];
                 return (
                   <GanttRow
@@ -144,7 +198,6 @@ export function GanttTimeline({ rows, base, zoom, today, narrow, statuses, membe
                     parentKey={parentKey}
                     parentAbove={depth === 1 ? parentOf(rows, index) : undefined}
                     index={index}
-                    count={rows.length}
                     height={rowHeight}
                     status={statuses.get(item.status_id)}
                     members={members}
@@ -155,19 +208,20 @@ export function GanttTimeline({ rows, base, zoom, today, narrow, statuses, membe
                     conflictWith={conflictWith.get(item.id)}
                     href={hrefFor(item)}
                     onOpen={onOpen}
+                    tabStop={index === stopIndex}
+                    hintId={hintId}
                   />
                 );
               })}
-            </ul>
+            </div>
             <div className="pointer-events-none absolute inset-y-0 left-[var(--gantt-panel)] right-0 overflow-x-clip">
               <GanttArrows arrows={arrows} viewport={viewport} />
             </div>
           </div>
         </div>
       </div>
-      {/* Over the box, not above it: a line that came and went would resize the list, and with it the number of arrows. */}
-      <p role="status" className="pointer-events-none absolute inset-x-0 bottom-4 z-10 flex justify-center px-4 empty:hidden">
-        {truncated && <span className="rounded-control border border-border bg-surface px-3 py-2 text-sm text-text shadow-card">{ARROWS_TRUNCATED}</span>}
+      <p id={hintId} className="sr-only">
+        {GANTT_HINT}
       </p>
     </div>
   );

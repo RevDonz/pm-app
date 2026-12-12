@@ -16,7 +16,8 @@ export interface AxisProps {
   right: number;
 }
 
-const todayX = (today: string, start: string, zoom: GanttZoom) => (dayNumber(today) - dayNumber(start)) * PX_PER_DAY[zoom];
+/** The middle of today. */
+const todayX = (today: string, start: string, zoom: GanttZoom) => (dayNumber(today) - dayNumber(start) + 0.5) * PX_PER_DAY[zoom];
 
 /** The timeline's header (spec §5.4): days, weeks (their Monday) or months. Not read out: every bar's name has its dates. */
 export const GanttAxis = memo(function GanttAxis({ rangeStart, rangeEnd, zoom, left, right, today }: AxisProps & { today: string }) {
@@ -32,6 +33,7 @@ export const GanttAxis = memo(function GanttAxis({ rangeStart, rangeEnd, zoom, l
       {bottom.map((t) => (
         <div
           key={t.date}
+          data-tick={t.date}
           style={{ left: t.x, width: t.w, height: LINE[zoom] }}
           className={cn("absolute top-[22px] overflow-x-clip whitespace-nowrap border-l border-border text-muted", zoom === "day" ? "flex flex-col items-center justify-center text-[11px] leading-[14px]" : "pl-2 leading-[22px]")}
         >

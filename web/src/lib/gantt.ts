@@ -95,6 +95,19 @@ export function ganttRows(items: Item[], parentKeyOf: (id: string) => string | u
   return { rows, unscheduled: unscheduled.sort(compareItems) };
 }
 
+/**
+ * The row Gantt opens at: the first whose bar crosses today, else the first that starts later, else the last.
+ * For a sub-task its parent's row.
+ */
+export function openingRow(rows: readonly GanttRow[], today: string): number {
+  const spans = rows.map((r) => barSpan(r.item)!);
+  let i = spans.findIndex((s) => s.start <= today && s.end >= today);
+  if (i < 0) i = spans.findIndex((s) => s.start > today);
+  if (i < 0) i = rows.length - 1;
+  while (i > 0 && rows[i].depth === 1) i--;
+  return i;
+}
+
 // --- range and bars --------------------------------------------------------------
 
 const DAYS_BEFORE_TODAY = 730;
@@ -127,6 +140,11 @@ export interface BarGeom {
   x: number;
   w: number;
 }
+
+/** A start-only bar is drawn at least this wide: one day at Bulan is 4 px, and it fades out. */
+const START_ONLY_MIN = 28;
+/** The width a bar is drawn at. */
+export const drawnWidth = (g: BarGeom): number => (g.kind === "start-only" ? Math.max(g.w, START_ONLY_MIN) : g.w);
 
 /** Where the task's bar goes, cut off at the edges of the range; null without dates or wholly outside (outsideDate). */
 export function barGeometry(it: Pick<Item, "start_date" | "due_date">, range: DateRange, zoom: GanttZoom): BarGeom | null {
@@ -161,8 +179,9 @@ export const LABEL_GAP = 14;
 /** Where the label and badge of a bar go: inside it, after it, or before it when the timeline ends there. */
 export function labelPlace(g: BarGeom, content: number, total: number): "inside" | "after" | "before" {
   const wide = g.kind === "range";
-  if (wide && g.w >= content + 8) return "inside";
-  if (g.x + g.w + LABEL_GAP + content <= total) return "after";
+  // Inside only with some of the fill left to see beside the label's plate.
+  if (wide && g.w >= content + 48) return "inside";
+  if (g.x + drawnWidth(g) + LABEL_GAP + content <= total) return "after";
   if (g.x >= content + LABEL_GAP) return "before";
   return wide && g.w >= 120 ? "inside" : "after";
 }
@@ -189,7 +208,8 @@ export const pairKey = (from: string, to: string) => `${from}>${to}`;
 
 /**
  * Per blocked task, the keys of its open blockers and of those it conflicts with, as text (so a row that
- * takes them stays memoised), plus the conflicting pairs. `items`: the whole project, also what a filter hides.
+ * takes them stays memoised), plus the conflicting pairs. A done or cancelled task is neither blocked nor in
+ * conflict any more. `items`: the whole project, also what a filter hides.
  */
 export function blockInfo(relations: Iterable<Relation>, items: Map<string, Item>, categoryOf: CategoryOf) {
   const by = new Map<string, Item[]>();
@@ -200,7 +220,7 @@ export function blockInfo(relations: Iterable<Relation>, items: Map<string, Item
     if (r.kind !== "blocks" || !blocking(r.from_item_id, items, categoryOf)) continue;
     const from = items.get(r.from_item_id)!;
     const to = items.get(r.to_item_id);
-    if (!to) continue;
+    if (!to || isMutedCategory(categoryOf(to.status_id) ?? "backlog")) continue;
     add(by, to.id, from);
     if (isConflict(from, to, categoryOf(from.status_id) ?? "backlog")) {
       add(clash, to.id, from);
@@ -217,7 +237,7 @@ export const MILESTONE_HALF = 9;
 const ELBOW = 8;
 export const MAX_ARROWS = 500;
 
-const endX = (g: BarGeom) => (g.kind === "milestone" ? g.x + g.w / 2 + MILESTONE_HALF : g.x + g.w);
+const endX = (g: BarGeom) => (g.kind === "milestone" ? g.x + g.w / 2 + MILESTONE_HALF : g.x + drawnWidth(g));
 const startX = (g: BarGeom) => (g.kind === "milestone" ? g.x + g.w / 2 - MILESTONE_HALF : g.x);
 
 export interface Arrow {
@@ -235,7 +255,8 @@ export interface Viewport {
 
 /**
  * The elbow paths of the `blocks` relations, from the end of A to the start of B, for the pairs that both have
- * a bar and whose path touches the viewport (so also one that only passes through it). At most `max`.
+ * a bar and whose path touches the viewport (so also one that only passes through it). At most `max`, the
+ * conflicts first.
  * No walk through the graph: a long cycle costs no more than its pairs.
  */
 export function blockArrows(o: {
@@ -248,9 +269,9 @@ export function blockArrows(o: {
   max?: number;
 }): { arrows: Arrow[]; truncated: boolean } {
   const { rowIndex, geometry, viewport: v, rowHeight, max = MAX_ARROWS } = o;
+  const pairs = [...o.relations].filter((r) => r.kind === "blocks").map((r) => ({ r, conflict: o.conflict(r.from_item_id, r.to_item_id) }));
   const arrows: Arrow[] = [];
-  for (const r of o.relations) {
-    if (r.kind !== "blocks") continue;
+  for (const { r, conflict } of [...pairs.filter((p) => p.conflict), ...pairs.filter((p) => !p.conflict)]) {
     const from = rowIndex.get(r.from_item_id);
     const to = rowIndex.get(r.to_item_id);
     if (from === undefined || to === undefined || from === to) continue;
@@ -272,7 +293,7 @@ export function blockArrows(o: {
     if (arrows.length === max) return { arrows, truncated: true };
     let d = `M${ax} ${ay}`;
     for (let i = 1; i < points.length; i++) d += points[i][1] === points[i - 1][1] ? `H${points[i][0]}` : `V${points[i][1]}`;
-    arrows.push({ from: r.from_item_id, to: r.to_item_id, d, conflict: o.conflict(r.from_item_id, r.to_item_id) });
+    arrows.push({ from: r.from_item_id, to: r.to_item_id, d, conflict });
   }
   return { arrows, truncated: false };
 }
@@ -282,11 +303,13 @@ function touches(p: [number, number], q: [number, number], v: Viewport): boolean
   return Math.min(p[0], q[0]) <= v.right && Math.max(p[0], q[0]) >= v.left && Math.min(p[1], q[1]) <= v.bottom && Math.max(p[1], q[1]) >= v.top;
 }
 
-/** blockArrows, timed as `pm:gantt-arrows` (R22). */
+const ARROWS_MEASURE = "pm:gantt-arrows";
+/** blockArrows, timed as `pm:gantt-arrows` (R22). Only the last measure stays in the browser's buffer; an observer sees them all. */
 export function measuredArrows(o: Parameters<typeof blockArrows>[0]): ReturnType<typeof blockArrows> {
   const start = performance.now();
   const out = blockArrows(o);
-  performance.measure("pm:gantt-arrows", { start, end: performance.now() });
+  performance.clearMeasures(ARROWS_MEASURE);
+  performance.measure(ARROWS_MEASURE, { start, end: performance.now() });
   return out;
 }
 
@@ -327,7 +350,7 @@ const shortDay = (date: string) => formatWeekdayDayMonth(date).replace(",", "");
 export function barTooltip(it: Item): string {
   const s = barSpan(it);
   if (!s) return it.key;
-  if (s.kind === "start-only") return "Belum ada tenggat";
+  if (s.kind === "start-only") return `${it.key} · Mulai ${shortDay(s.start)} · Belum ada tenggat`;
   if (s.kind === "milestone") return `${it.key} · Tenggat ${shortDay(s.end)}`;
   return `${it.key} · ${shortDay(s.start)}${s.start === s.end ? "" : ` – ${shortDay(s.end)}`} · ${dayCount(s)}`;
 }

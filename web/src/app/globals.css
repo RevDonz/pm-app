@@ -103,7 +103,23 @@ body {
   }
 }
 
-/* Gantt (components/gantt): the flashed left cell touches its neighbours, so the outline sits inside it. */
+/* Gantt (components/gantt): a row is as wide as the whole timeline, so its flash is drawn inside the left cell, which is always in view. */
+[data-gantt-row].remote-flash {
+  outline: none;
+  animation: none;
+}
+
+[data-gantt-row].remote-flash > [data-gantt-cell],
 [data-gantt-cell].remote-flash {
+  outline: 2px solid var(--accent);
   outline-offset: -2px;
+  animation: remote-flash 1.5s cubic-bezier(0, 0, 0.2, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-gantt-row].remote-flash > [data-gantt-cell],
+  [data-gantt-cell].remote-flash {
+    outline: none;
+    animation: none;
+  }
 }

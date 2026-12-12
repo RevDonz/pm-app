@@ -29,7 +29,8 @@ export const GanttArrows = memo(function GanttArrows({ arrows, viewport: v }: { 
           </marker>
         ))}
       </defs>
-      {arrows.map((a) => (
+      {/* Conflicts are worked out first (the limit); they are drawn last, on top. */}
+      {[...arrows].reverse().map((a) => (
         <path
           key={`${a.from}>${a.to}`}
           data-arrow={`${a.from}>${a.to}`}

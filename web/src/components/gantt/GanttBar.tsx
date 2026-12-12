@@ -3,7 +3,7 @@ import { memo, useMemo, type CSSProperties } from "react";
 import { cn } from "@/components/ui/cn";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { CATEGORY_TOKEN, isHatchedCategory, isMutedCategory, MUTED_CATEGORY_OPACITY } from "@/lib/categoryColor";
-import { barCut, barGeometry, barName, barTooltip, conflictText, labelPlace, MILESTONE_HALF, outsideDate, PX_PER_DAY, daysIn, type BarGeom, type GanttZoom } from "@/lib/gantt";
+import { barCut, barGeometry, barName, barTooltip, conflictText, drawnWidth, labelPlace, MILESTONE_HALF, outsideDate, PX_PER_DAY, daysIn, type BarGeom, type GanttZoom } from "@/lib/gantt";
 import type { Item, Member, Status } from "@/lib/types";
 import { GanttLeftCell } from "./GanttLeftPanel";
 import { TaskLink } from "./TaskLink";
@@ -20,6 +20,10 @@ export interface GanttBarProps {
   conflictWith?: string;
   href: string;
   onOpen?: (item: Item) => void;
+  /** The timeline's one tab stop is this bar. */
+  tabStop: boolean;
+  /** The id of the keyboard hint. */
+  hintId: string;
 }
 
 /** Roughly the width of 12 px semibold text; it only decides on which side of the bar the label goes. */
@@ -31,12 +35,13 @@ const MAX_LABEL = 256;
  * One task on the timeline: a link over the whole row height, as wide as the bar. The fill is the status
  * category's colour and never carries text (the label sits on --surface, inside or beside it).
  */
-export function GanttBar({ item, status, rangeStart, rangeEnd, zoom, blockedBy, conflictWith, href, onOpen }: GanttBarProps) {
+export function GanttBar({ item, status, rangeStart, rangeEnd, zoom, blockedBy, conflictWith, href, onOpen, tabStop, hintId }: GanttBarProps) {
   const range = { start: rangeStart, end: rangeEnd };
   const g = barGeometry(item, range, zoom);
   const category = status?.category ?? "backlog";
   const name = barName(item, { blockedBy, conflictWith });
   const label = `${item.key} ${item.title}`;
+  const focusable = { "data-gantt-bar": item.id, tabIndex: tabStop ? 0 : -1, "aria-describedby": hintId };
 
   if (!g) {
     // More than three years away, usually a mistyped year: a link at the edge instead of a bar at a wrong date.
@@ -48,7 +53,7 @@ export function GanttBar({ item, status, rangeStart, rangeEnd, zoom, blockedBy, 
         item={item}
         href={href}
         onOpen={onOpen}
-        data-gantt-bar={item.id}
+        {...focusable}
         aria-label={`${name}, di luar linimasa: ${out.date}`}
         className={cn("absolute inset-y-0 z-10 flex items-center gap-1.5 text-xs font-semibold text-text", out.side === "before" ? "left-2 flex-row-reverse" : "right-2")}
       >
@@ -74,10 +79,10 @@ export function GanttBar({ item, status, rangeStart, rangeEnd, zoom, blockedBy, 
         item={item}
         href={href}
         onOpen={onOpen}
-        data-gantt-bar={item.id}
+        {...focusable}
         data-kind={g.kind}
         aria-label={name}
-        style={{ left: g.x, width: g.w }}
+        style={{ left: g.x, width: drawnWidth(g) }}
         className="absolute inset-y-0 z-10 flex items-center rounded-control -outline-offset-2"
       >
         <Shape g={g} category={category} cut={barCut(item, range)} />
@@ -133,21 +138,21 @@ export interface GanttRowProps extends GanttBarProps {
   parentKey?: string;
   parentAbove?: string;
   index: number;
-  count: number;
   height: number;
   members: Map<string, Member>;
 }
 
-/** One row: the left panel's cell and the bar. Every prop is a primitive or a stable object, so an event renders only the rows it changed. */
-export const GanttRow = memo(function GanttRow({ depth, parentKey, parentAbove, index, count, height, members, ...bar }: GanttRowProps) {
+/** One row of the grid: the left panel's cell and the bar. Every prop is a primitive or a stable object, so an event renders only the rows it changed. */
+export const GanttRow = memo(function GanttRow({ depth, parentKey, parentAbove, index, height, members, ...bar }: GanttRowProps) {
   const { item, status, href, onOpen } = bar;
   const style = useMemo(() => ({ top: index * height, height }), [index, height]);
   return (
-    <li data-gantt-row={index} data-item-id={item.id} aria-posinset={index + 1} aria-setsize={count} style={style} className="group absolute inset-x-0 flex hover:bg-accent/5">
-      <GanttLeftCell item={item} depth={depth} parentKey={parentKey} parentAbove={parentAbove} statusName={status?.name ?? ""} members={members} href={href} onOpen={onOpen} />
-      <div className="relative min-w-0 flex-1 overflow-x-clip border-b border-border">
+    // The class never changes: flashRemote adds its own here (globals.css draws it on the left cell).
+    <div role="row" data-gantt-row={index} data-item-id={item.id} aria-rowindex={index + 1} style={style} className="group absolute inset-x-0 flex hover:bg-accent/5">
+      <GanttLeftCell item={item} depth={depth} parentKey={parentKey} parentAbove={parentAbove} statusName={status?.name ?? ""} conflict={!!bar.conflictWith} members={members} href={href} onOpen={onOpen} />
+      <div role="gridcell" className="relative min-w-0 flex-1 overflow-x-clip border-b border-border">
         <GanttBar {...bar} />
       </div>
-    </li>
+    </div>
   );
 });

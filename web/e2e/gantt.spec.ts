@@ -3,13 +3,14 @@ import { expect, test as base, type Browser, type BrowserContextOptions, type Pa
 import { readFileSync } from "node:fs";
 import { barName, rangeText } from "../src/lib/gantt";
 import type { Item } from "../src/lib/types";
-import { addDays, formatWeekdayDayMonth, todayWIB } from "../src/lib/wib";
+import { addDays, formatWeekdayDayMonth, todayWIB, weekWIB } from "../src/lib/wib";
 import { ADMIN_STATE_FILE, createItem, createMember, createProject, expectNoPageOverflow, live, ORIGIN, snapshot, statusNamed, type ApiItem, type E2EUser, type StorageState, type TestProject } from "./helpers";
 
 // Gantt (spec §5.4, plan 3a T13): the timeline with its bars, arrows and conflicts, read-only.
 
 const H = { Origin: ORIGIN };
 const VIEW_ONLY = "Di layar ini Gantt hanya untuk melihat. Ubah tanggal lewat panel task.";
+const VIEW_ONLY_TOUCH = "Di layar sentuh, Gantt hanya untuk melihat. Ubah tanggal lewat panel task.";
 
 let adminState: StorageState;
 let budi: E2EUser;
@@ -89,12 +90,12 @@ test("bars for start+due, a milestone and a start-only task", async ({ a, projec
   await expect(bar(a, open1)).toHaveAccessibleName(barName({ key: open1.key, title: "Riset harga", start_date: day(3), due_date: null } as Item));
   await expect(bar(a, undated)).toHaveCount(0);
   for (const [it, kind] of [[range, "range"], [milestone, "milestone"], [open1, "start-only"]] as const) await expect(bar(a, it)).toHaveAttribute("data-kind", kind);
-  // Minggu: 14 px a day; the bar starts one day right of today's line.
+  // Minggu: 14 px a day; today's line is in the middle of its day, the bar starts with the next.
   expect((await bar(a, range).boundingBox())!.width).toBeCloseTo(8 * 14, 0);
   const line = (await a.locator("[data-gantt-today]").boundingBox())!;
-  expect((await bar(a, range).boundingBox())!.x - (line.x + 1)).toBeCloseTo(14, 0);
+  expect((await bar(a, range).boundingBox())!.x - (line.x + 1)).toBeCloseTo(7, 0);
   // The sub-task is right under its parent.
-  await expect(a.getByRole("list", { name: "Task terjadwal" }).getByRole("listitem")).toContainText([range.key, child.key, open1.key, milestone.key]);
+  await expect(a.getByRole("grid", { name: "Task terjadwal" }).getByRole("row")).toContainText([range.key, child.key, open1.key, milestone.key]);
 
   // The tooltip, then a click opens the task and Esc gives the focus back to the bar.
   await bar(a, open1).hover();
@@ -139,28 +140,39 @@ test("a blocked task that starts before its blocker's due shows 'Bentrok: mulai 
 test("Skala writes gz=; Hari ini scrolls to the line", async ({ a, project }) => {
   const [old] = await seed(a, project, [
     { title: "Lama", start: -200, due: -150 },
-    { title: "Sekarang", start: -2, due: 120 },
+    { title: "Sekarang", start: -2, due: 500 }, // long enough for today to fit at a quarter at Bulan too
   ]);
   await open(a, project);
   const visible = () => box(a).evaluate((el) => el.clientWidth - document.querySelector<HTMLElement>("[data-gantt-corner]")!.offsetWidth);
   const atToday = async () => Math.abs((await fromEdge(a, "[data-gantt-today]")) - (await visible()) / 4) < 4;
   await expect.poll(atToday).toBe(true);
 
-  // Another place in time: the date at the left edge stays through the scales.
-  await box(a).evaluate((el) => el.scrollTo({ left: 20 * 14 }));
   const scale = a.getByRole("radiogroup", { name: "Skala" });
   await expect(scale.getByRole("radio", { name: "Minggu" })).toBeChecked();
-  for (const [label, gz, px] of [["Hari", "day", 32], ["Bulan", "month", 4], ["Minggu", "week", 14]] as const) {
+  const pick = async (label: string, gz: string) => {
     await scale.getByText(label, { exact: true }).click();
     await expect.poll(() => param(a, "gz")).toBe(gz);
     await expect(scale.getByRole("radio", { name: label })).toBeChecked();
-    await expect.poll(() => box(a).evaluate((el) => el.scrollLeft)).toBeCloseTo(20 * px, 0);
+  };
+  // Today is in sight: it stays where it is through the scales.
+  for (const [label, gz] of [["Hari", "day"], ["Bulan", "month"], ["Minggu", "week"]]) {
+    await pick(label, gz);
+    await expect.poll(atToday).toBe(true);
   }
+  // Out of sight: the date in the middle stays.
+  const left = () => box(a).evaluate((el) => el.scrollLeft);
+  const half = (await visible()) / 2;
+  await box(a).evaluate((el) => el.scrollTo({ left: 20 * 14 }));
+  await pick("Hari", "day");
+  const middle = (20 * 14 + half) / 14;
+  await expect.poll(async () => Math.abs((await left()) - (middle * 32 - half))).toBeLessThan(2);
+  await pick("Minggu", "week");
+  await expect.poll(async () => Math.abs((await left()) - 20 * 14)).toBeLessThan(2);
   // A start ten days earlier, from elsewhere: the range grows to the left, the view does not move.
   const before = await fromEdge(a, "[data-gantt-today]");
   await patch(a, old, { start_date: day(-210) });
-  await expect.poll(() => box(a).evaluate((el) => el.scrollLeft)).toBeCloseTo(30 * 14, 0);
-  expect(await fromEdge(a, "[data-gantt-today]")).toBeCloseTo(before, 0);
+  await expect.poll(async () => Math.abs((await left()) - 30 * 14)).toBeLessThan(2);
+  expect(Math.abs((await fromEdge(a, "[data-gantt-today]")) - before)).toBeLessThan(2);
 
   await a.getByRole("button", { name: "Hari ini" }).click();
   await expect.poll(atToday).toBe(true);
@@ -169,6 +181,54 @@ test("Skala writes gz=; Hari ini scrolls to the line", async ({ a, project }) =>
   await a.reload();
   await expect(scale.getByRole("radio", { name: "Minggu" })).toBeChecked();
   expect(param(a, "gz")).toBe("week");
+});
+
+test("at every scale a bar starts at its date's tick, rows follow the header and an arrow joins its bars' edges", async ({ a, project }) => {
+  // A date with a tick at the scale: any day, a Monday, the first of a month.
+  const monday = weekWIB().from;
+  const month = `${today.slice(0, 8)}01`;
+  const offset = (date: string) => Math.round((Date.parse(date) - Date.parse(today)) / 864e5);
+  for (const [gz, start] of [["day", day(2)], ["week", addDays(monday, 7)], ["month", month]] as const) {
+    const [one, two] = await seed(a, project, [{ title: `Satu ${gz}`, start: offset(start), due: offset(start) + 20 }, { title: `Dua ${gz}`, start: offset(start) + 22, due: offset(start) + 40 }]);
+    await block(a, one, two);
+    await open(a, project, `&gz=${gz}&q=${gz}`);
+    await expect(a.locator("path[data-arrow]")).toHaveCount(1);
+    const m = await a.evaluate(
+      ([oneId, twoId, start, today]) => {
+        const rect = (s: string) => document.querySelector(s)!.getBoundingClientRect();
+        const b1 = rect(`[data-gantt-bar="${oneId}"]`);
+        const b2 = rect(`[data-gantt-bar="${twoId}"]`);
+        const path = document.querySelector<SVGPathElement>("path[data-arrow]")!;
+        const at = (n: number) => path.getPointAtLength(n).matrixTransform(path.getScreenCTM()!);
+        const from = at(0);
+        const to = at(path.getTotalLength());
+        const rows = [...document.querySelectorAll("[data-gantt-row]")].map((r) => r.getBoundingClientRect());
+        const day = document.querySelector(`[data-tick="${today}"]`)?.getBoundingClientRect();
+        const line = rect("[data-gantt-today]");
+        return {
+          tick: rect(`[data-tick="${start}"]`).left - b1.left,
+          from: [from.x - b1.right, from.y - (b1.top + b1.height / 2)],
+          to: [to.x - b2.left, to.y - (b2.top + b2.height / 2)],
+          rows: [rows[0].top - rect("[data-gantt-axis]").bottom, rows[1].top - rows[0].bottom],
+          today: day ? line.left + line.width / 2 - (day.left + day.width / 2) : 0,
+        };
+      },
+      [one.id, two.id, start, today],
+    );
+    for (const [what, off] of Object.entries(m)) for (const px of [off].flat()) expect(Math.abs(px), `${gz}: ${what} ${JSON.stringify(m)}`).toBeLessThanOrEqual(1);
+  }
+});
+
+test("opens at the first task of today, also up and down", async ({ a, project }) => {
+  const old = Array.from({ length: 24 }, (_, i) => ({ title: `Lama ${i}`, start: -100, due: -90 }));
+  const its = await seed(a, project, [...old, { title: "Berjalan", start: -2, due: 3 }]);
+  await open(a, project);
+  const now = its.at(-1)!;
+  await expect(bar(a, now)).toBeInViewport();
+  await box(a).evaluate((el) => el.scrollTo({ top: 0, left: 0 }));
+  await expect(bar(a, now)).not.toBeInViewport();
+  await a.getByRole("button", { name: "Hari ini" }).click();
+  await expect(bar(a, now)).toBeInViewport();
 });
 
 test("390px: read-only info bar, keys-only panel, Skala select", async ({ browser, a, project }) => {
@@ -203,11 +263,11 @@ test("touch at 1440 px (hasTouch) is read-only", async ({ browser, a, project })
   const [it] = await seed(a, project, [{ title: "Ekspor PDF", start: 0, due: 6 }]);
   await open(a, project);
   await expect(bar(a, it)).toBeVisible();
-  await expect(a.getByText(VIEW_ONLY)).toHaveCount(0);
+  await expect(a.getByText("hanya untuk melihat")).toHaveCount(0);
   const { ctx, page } = await asAdmin(browser, { viewport: { width: 1440, height: 900 }, hasTouch: true });
   try {
     await open(page, project);
-    await expect(page.getByText(VIEW_ONLY)).toBeVisible();
+    await expect(page.getByText(VIEW_ONLY_TOUCH)).toBeVisible();
     // The wide layout all the same: titles and assignees in the panel, radios.
     expect((await page.locator("[data-gantt-corner]").boundingBox())!.width).toBe(320);
     await expect(page.getByRole("radiogroup", { name: "Skala" })).toBeVisible();
@@ -231,7 +291,7 @@ test("a view saved as Gantt reopens as Gantt", async ({ a, project }) => {
   await toolbar.getByRole("button", { name: /^Tampilan: / }).click();
   await a.getByRole("group", { name: "Tampilan saya" }).getByRole("menuitem", { name: "Jadwal ekspor", exact: true }).click();
   await expect.poll(() => param(a, "view")).toBe("gantt");
-  await expect(a.getByRole("list", { name: "Task terjadwal" })).toBeVisible();
+  await expect(a.getByRole("grid", { name: "Task terjadwal" })).toBeVisible();
   // The scale is not part of the view.
   await expect(a.getByRole("radio", { name: "Minggu" })).toBeChecked();
 });
@@ -254,7 +314,7 @@ test("N opens the Gantt quick add; a new undated task lands in Belum dijadwalkan
   await expect(a.getByRole("dialog").getByLabel("Judul")).toHaveValue("Task baru dari Gantt");
 });
 
-test("no dates yet: the empty state; archived: no quick add; a bar reached with Tab is not left under the panel; axe", async ({ a, project }) => {
+test("no dates yet: the empty state; archived: no quick add; one tab stop, ↑/↓ shows each bar; axe", async ({ a, project }) => {
   const [one] = await seed(a, project, [{ title: "Tanpa tanggal" }]);
   await open(a, project);
   await expect(a.getByText('Belum ada task yang punya tanggal. Isi tanggal mulai dan tenggat, atau pakai "Jadwalkan" di bawah.')).toBeVisible();
@@ -263,14 +323,20 @@ test("no dates yet: the empty state; archived: no quick add; a bar reached with 
   await patch(a, one, { due_date: day(200) });
   await expect(bar(a, near)).toBeVisible();
   await a.getByRole("radio", { name: "Minggu" }).focus();
+  await a.keyboard.press("Tab");
+  await expect(a.getByRole("grid", { name: "Task terjadwal" }).locator("[data-gantt-bar]:focus")).toHaveCount(1);
+  await a.keyboard.press("Home");
   for (const it of [far, near, one]) {
-    await a.keyboard.press("Tab");
+    if (it !== far) await a.keyboard.press("ArrowDown");
     await expect(bar(a, it)).toBeFocused();
     const b = (await bar(a, it).boundingBox())!;
     const corner = (await a.locator("[data-gantt-corner]").boundingBox())!;
     expect(b.x).toBeGreaterThanOrEqual(corner.x + corner.width - 1);
     expect(b.x).toBeLessThan(1440);
   }
+  // One press leaves the grid again.
+  await a.keyboard.press("Tab");
+  expect(await a.evaluate(() => !!document.activeElement?.closest('[role="grid"]'))).toBe(false);
   for (const theme of ["light", "dark"]) {
     await a.locator("html").evaluate((el, t) => el.setAttribute("data-theme", t), theme);
     expect((await new AxeBuilder({ page: a }).include("main").analyze()).violations, theme).toEqual([]);

@@ -9,11 +9,14 @@ import {
   barTooltip,
   blockArrows,
   blockInfo,
+  firstMonday,
+  firstSaturday,
   ganttRange,
   ganttRows,
   ganttZoomOf,
   isConflict,
   labelPlace,
+  openingRow,
   PX_PER_DAY,
   rangeText,
   workdaysAfter,
@@ -164,6 +167,22 @@ test("blockInfo: open blockers by number, the conflicting ones apart; done, arch
   expect([...info.pairs.keys()]).toEqual(["i1>i4"]);
   const many = blockInfo([1, 2, 5, 6].map((n) => blocks(`i${n}`, "i4")), items, category);
   expect(many.blockedBy.get("i4")).toBe("BIL-1, BIL-2 dan 2 lainnya");
+  // A finished task is neither blocked nor in conflict (amended R21).
+  for (const status_id of ["done", "cancelled"]) {
+    const closed = blockInfo([blocks("i1", "i4")], new Map(items).set("i4", { ...items.get("i4")!, status_id }), category);
+    expect([closed.blockedBy.size, closed.conflictWith.size, closed.pairs.size]).toEqual([0, 0, 0]);
+  }
+});
+
+test("openingRow: the first across today, else the first later, else the last; a sub-task's parent", () => {
+  const at = (list: Item[]) => openingRow(ganttRows(list, () => undefined).rows, TODAY);
+  const past = dated(1, "2026-11-01", "2026-11-05");
+  const later = dated(3, "2026-12-20", null);
+  expect(at([past, dated(2, "2026-12-01", "2026-12-12"), later])).toBe(1);
+  expect(at([past, dated(2, null, "2026-12-12"), later])).toBe(1);
+  expect(at([past, dated(2, "2026-11-02", "2026-12-11"), later])).toBe(2);
+  expect(at([past, dated(2, "2026-11-02", "2026-12-11")])).toBe(1);
+  expect(at([past, dated(2, "2026-11-02", "2026-11-10"), dated(4, "2026-12-01", "2026-12-20", { parent_id: "i2" })])).toBe(1);
 });
 
 describe("blockArrows", () => {
@@ -197,6 +216,10 @@ describe("blockArrows", () => {
     expect(out.arrows).toHaveLength(500);
     expect(out.truncated).toBe(true);
     expect(run(pairs.slice(0, 500), many, { viewport })).toMatchObject({ truncated: false, arrows: { length: 500 } });
+    // The limit never leaves out a conflict: the last pair is one, and comes first.
+    const clash = run(pairs, many, { viewport, conflict: (_, t) => t === "b599" });
+    expect(clash.arrows[0]).toMatchObject({ to: "b599", conflict: true });
+    expect(clash.arrows.filter((a) => a.conflict)).toHaveLength(1);
   });
 
   test("an arrow whose ends are both off screen is drawn when it crosses the viewport", () => {
@@ -214,6 +237,8 @@ describe("blockArrows", () => {
     expect(run([blocks("a", "b")], bars, { conflict }).arrows).toEqual([{ from: "a", to: "b", d: "M200 20H208V40H142V60H150", conflict: true }]);
     expect(run([blocks("b", "a")], bars).arrows[0].d).toBe("M250 60H258V40H92V20H100");
     expect(run([blocks("a", "b")], { a: { kind: "milestone", x: 100, w: 14 }, b: { kind: "milestone", x: 200, w: 14 } }).arrows[0].d).toBe("M116 20H124V60H198");
+    // A start-only bar is drawn 28 px wide at least: the arrow leaves its end.
+    expect(run([blocks("a", "b")], { a: { kind: "start-only", x: 100, w: 4 }, b: bar(200, 10) }).arrows[0].d).toBe("M128 20H136V60H200");
   });
 });
 
@@ -231,7 +256,7 @@ test("barName and barTooltip strings", () => {
   expect(barTooltip(range)).toBe("BIL-142 · Sel 15 Des – Sel 22 Des · 8 hari");
   expect(barTooltip({ ...range, due_date: "2026-12-15" })).toBe("BIL-142 · Sel 15 Des · 1 hari");
   expect(barTooltip(milestone)).toBe("BIL-142 · Tenggat Sel 22 Des");
-  expect(barTooltip(open)).toBe("Belum ada tenggat");
+  expect(barTooltip(open)).toBe("BIL-142 · Mulai Sel 15 Des · Belum ada tenggat");
 
   expect(rangeText("2026-12-15", "2026-12-22")).toBe("15–22 Des");
   expect(rangeText("2026-11-28", "2026-12-03")).toBe("28 Nov – 3 Des");
@@ -243,6 +268,13 @@ test("workdaysAfter('2026-12-11', 4) === '2026-12-17'", () => {
   expect(workdaysAfter("2026-12-11", 4)).toBe("2026-12-17"); // a Friday
   expect(workdaysAfter("2026-12-12", 1)).toBe("2026-12-14"); // a Saturday
   expect(workdaysAfter("2026-12-14", 0)).toBe("2026-12-14");
+});
+
+test("firstSaturday and firstMonday from every weekday", () => {
+  // 2026-12-07 is a Monday. A Sunday start lies inside a weekend: its Saturday is the day before.
+  const week = [7, 8, 9, 10, 11, 12, 13].map((d) => `2026-12-${String(d).padStart(2, "0")}`);
+  expect(week.map(firstSaturday)).toEqual([5, 4, 3, 2, 1, 0, -1]);
+  expect(week.map(firstMonday)).toEqual([0, 6, 5, 4, 3, 2, 1]);
 });
 
 describe("axisTicks", () => {
@@ -270,6 +302,8 @@ describe("axisTicks", () => {
 test("labelPlace: inside when it fits, else after the bar, before it at the right edge, never inside a milestone", () => {
   const at = (x: number, w: number, content: number, kind: BarGeom["kind"] = "range") => labelPlace({ kind, x, w }, content, 1000);
   expect(at(0, 300, 200)).toBe("inside");
+  expect(at(0, 247, 200)).toBe("after"); // some of the fill must stay in sight
+  expect(at(0, 248, 200)).toBe("inside");
   expect(at(0, 100, 200)).toBe("after");
   expect(at(850, 100, 200)).toBe("before");
   expect(at(100, 890, 2000)).toBe("inside"); // fits nowhere: cut off inside the long bar
