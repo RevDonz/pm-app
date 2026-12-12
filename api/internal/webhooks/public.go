@@ -260,7 +260,7 @@ type (
 	}
 	inRelation struct {
 		ID         uuid.UUID `json:"id"`
-		ProjectID  uuid.UUID `json:"project_id"`
+		ProjectID  uuid.UUID `json:"project_id"` // relation.created only
 		Kind       string    `json:"kind"`
 		FromItemID uuid.UUID `json:"from_item_id"`
 		ToItemID   uuid.UUID `json:"to_item_id"`
@@ -336,56 +336,68 @@ var (
 	errMalformed = errors.New("webhooks: malformed event payload")
 )
 
-// Build maps a stored event to the body of one delivery. send is false, with
-// no error, for an event this webhook does not forward: a type that is not in
-// EventTypesV1 or not selected (eventTypes nil: every type), a skip rule of
-// spec §5.9.7, or a payload that cannot be read. The last is logged with the
-// event's identity only and skipped like the others: retrying it could never
-// help, and the queue behind it must move on. err is a database failure, to
-// be retried later.
+// Outcome is what Build made of an event. The cursor moves past Skip and
+// Unreadable, without a POST; only a Send has a body.
+type Outcome int
+
+const (
+	// Skip: this webhook does not forward the event. The type is not in
+	// EventTypesV1 or not selected, or a skip rule of spec §5.9.7 applies.
+	Skip Outcome = iota
+	// Send: the body is to be delivered.
+	Send
+	// Unreadable: the event should perhaps have been sent, but its payload is
+	// not what its type promises, or building it panicked. Retrying could
+	// never help and the queue behind it must move on, so it is skipped too,
+	// but the worker records it in the delivery log for the owner to see.
+	Unreadable
+)
+
+// Build maps a stored event to the body of one delivery; eventTypes nil is
+// every type. err is a database failure: the event is not decided, so the
+// cursor stays and the worker tries again later. An Unreadable event is
+// logged here, by its identity only.
 //
 // Values come from the event, as they were when it happened. Only names
 // (status, label, member, project) are looked up now, null when deleted.
-func Build(ctx context.Context, q *dbq.Queries, baseURL string, webhookID uuid.UUID, eventTypes []string, e events.Event) (body []byte, send bool, err error) {
+func Build(ctx context.Context, q *dbq.Queries, baseURL string, webhookID uuid.UUID, eventTypes []string, e events.Event) (body []byte, out Outcome, err error) {
 	if !slices.Contains(EventTypesV1, e.Type) || (eventTypes != nil && !slices.Contains(eventTypes, e.Type)) {
-		return nil, false, nil
+		return nil, Skip, nil
 	}
-	skipped := func(level slog.Level, msg string) {
+	unreadable := func(level slog.Level, msg string) ([]byte, Outcome, error) {
 		slog.Log(ctx, level, "webhook event skipped: "+msg, "webhook_id", webhookID, "project_id", e.ProjectID, "seq", e.Seq, "type", e.Type)
+		return nil, Unreadable, nil
 	}
 	defer func() {
 		if r := recover(); r != nil { // its value may quote the payload
-			skipped(slog.LevelError, fmt.Sprintf("panic (%T)", r))
-			body, send, err = nil, false, nil
+			body, out, err = unreadable(slog.LevelError, fmt.Sprintf("panic (%T)", r))
 		}
 	}()
 	b := builder{ctx: ctx, q: q, baseURL: baseURL, e: e}
 	p, err := q.GetWebhookProjectRef(ctx, e.ProjectID)
 	if err != nil {
-		return nil, false, fmt.Errorf("webhooks: build: project: %w", err)
+		return nil, Skip, fmt.Errorf("webhooks: build: project: %w", err)
 	}
 	b.project = PublicProject{ID: p.ID, Key: p.Key, Name: p.Name}
 	data, err := b.data()
 	switch {
 	case errors.Is(err, errSkip):
-		return nil, false, nil
+		return nil, Skip, nil
 	case errors.Is(err, errMalformed):
-		skipped(slog.LevelWarn, "malformed payload")
-		return nil, false, nil
+		return unreadable(slog.LevelWarn, "malformed payload")
 	case err != nil:
-		return nil, false, fmt.Errorf("webhooks: build %s: %w", e.Type, err)
+		return nil, Skip, fmt.Errorf("webhooks: build %s: %w", e.Type, err)
 	}
 	actor, err := b.actor()
 	if err != nil {
-		return nil, false, fmt.Errorf("webhooks: build: actor: %w", err)
+		return nil, Skip, fmt.Errorf("webhooks: build: actor: %w", err)
 	}
 	body, err = json.Marshal(Envelope{Schema: Schema, ID: DeliveryID(webhookID, e), Type: e.Type, Seq: &e.Seq,
 		OccurredAt: e.CreatedAt.UTC(), Project: b.project, Actor: actor, Data: data})
 	if err != nil { // a time out of JSON's range
-		skipped(slog.LevelWarn, "malformed payload")
-		return nil, false, nil
+		return unreadable(slog.LevelWarn, "malformed payload")
 	}
-	return body, true, nil
+	return body, Send, nil
 }
 
 // BuildPing is the body of a webhook.ping.
@@ -572,7 +584,7 @@ func (b builder) itemDeleted() (any, error) {
 	if in.Reason == events.ReasonArchived {
 		out.Reason = events.ReasonArchived
 	}
-	rows, err := b.q.ListWebhookItemRefs(b.ctx, dbq.ListWebhookItemRefsParams{ProjectID: b.e.ProjectID, Ids: []uuid.UUID{in.ID}})
+	rows, err := b.itemRefs(b.e.CreatedAt, in.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -593,7 +605,13 @@ func (b builder) comment() (any, error) {
 	if in.Kind == "system" {
 		return nil, errSkip
 	}
-	keys, err := b.boardItems(in.ItemID)
+	// The comment's own time, not only the event's: an edit after the item was
+	// accepted must not send a text of its Intake period.
+	at := b.e.CreatedAt
+	if in.CreatedAt.Before(at) {
+		at = in.CreatedAt
+	}
+	keys, err := b.boardItemsAt(at, in.ItemID)
 	if err != nil {
 		return nil, err
 	}
@@ -653,25 +671,19 @@ func (b builder) relation() (any, error) {
 }
 
 func (b builder) relationDeleted() (any, error) {
-	in, err := decode[inID](b)
+	in, err := decode[inRelation](b)
 	if err != nil {
 		return nil, err
 	}
-	if err := need(in.ID); err != nil {
+	// An event of a Fase 2 image names no items. One may be in Intake, so it
+	// is malformed here.
+	if err := need(in.ID, in.FromItemID, in.ToItemID); err != nil {
 		return nil, err
 	}
-	ends, err := b.q.ListRemovedRelationItems(b.ctx, dbq.ListRemovedRelationItemsParams{ProjectID: b.e.ProjectID,
-		At: pgtype.Timestamptz{Time: b.e.CreatedAt, Valid: true}})
-	if err != nil {
+	if _, err := b.boardItems(in.FromItemID, in.ToItemID); err != nil {
 		return nil, err
 	}
-	if len(ends) != 2 { // unknown ends: one may be in Intake
-		return nil, errSkip
-	}
-	if _, err := b.boardItems(ends...); err != nil {
-		return nil, err
-	}
-	return publicID(in), nil
+	return publicID{ID: in.ID}, nil
 }
 
 func (b builder) attachment() (any, error) {
@@ -755,16 +767,26 @@ func (b builder) resync() (any, error) {
 		in.Reason = "import"
 	}
 	if !reasonCode.MatchString(in.Reason) {
-		return nil, errMalformed
+		return publicResync{}, nil // the message is "fetch again", whatever the reason
 	}
 	return publicResync{Reason: &in.Reason}, nil
 }
 
 // boardItems returns the keys of the items an event is about, and errSkip
-// when one is in Intake now, was when it was deleted, or is unknown in the
-// event's project.
+// when one was in Intake at the time of the event, is there now, was when it
+// was deleted, or is unknown in the event's project.
 func (b builder) boardItems(ids ...uuid.UUID) (map[uuid.UUID]string, error) {
-	rows, err := b.q.ListWebhookItemRefs(b.ctx, dbq.ListWebhookItemRefsParams{ProjectID: b.e.ProjectID, Ids: ids})
+	return b.boardItemsAt(b.e.CreatedAt, ids...)
+}
+
+// itemRefs reads the items' keys and whether at falls in their Intake period.
+func (b builder) itemRefs(at time.Time, ids ...uuid.UUID) ([]dbq.ListWebhookItemRefsRow, error) {
+	return b.q.ListWebhookItemRefs(b.ctx, dbq.ListWebhookItemRefsParams{ProjectID: b.e.ProjectID, Ids: ids,
+		At: pgtype.Timestamptz{Time: at, Valid: true}, Seq: b.e.Seq})
+}
+
+func (b builder) boardItemsAt(at time.Time, ids ...uuid.UUID) (map[uuid.UUID]string, error) {
+	rows, err := b.itemRefs(at, ids...)
 	if err != nil {
 		return nil, err
 	}

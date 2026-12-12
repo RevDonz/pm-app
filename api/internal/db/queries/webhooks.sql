@@ -140,8 +140,10 @@ LIMIT 100;
 SELECT DISTINCT project_id FROM webhooks WHERE state = 'active';
 
 -- Lookups of the public payload (webhooks.Build, spec §5.9.7): the event's
--- payload holds ids, these give the current names. Every one is bound to the
--- event's project, so an id of another project reads as deleted.
+-- payload holds ids, these give the current names. Every one but
+-- ListWebhookUserNames is bound to the event's project, so an id of another
+-- project reads as deleted. Users belong to no project: their names are known
+-- to every member, and stay known after a member left the project.
 
 -- name: GetWebhookProjectRef :one
 SELECT id, key, name FROM projects WHERE id = $1;
@@ -156,10 +158,29 @@ SELECT id, name FROM labels WHERE project_id = sqlc.arg(project_id) AND id = ANY
 SELECT name, category FROM statuses WHERE project_id = sqlc.arg(project_id) AND id = sqlc.arg(id);
 
 -- name: ListWebhookItemRefs :many
--- Deleted items included. in_intake: the item is in Intake now, or was when
--- it was deleted (a delete keeps intake_state).
+-- Deleted items included. in_intake: the item is in Intake now, was when it
+-- was deleted (a delete keeps intake_state), or was at the time of the event
+-- (at, seq), because it was accepted later. The accept's own events have its
+-- created_at and are not of that time.
+--
+-- created_at is when a transaction began, so an accept that began before the
+-- event but waited for the project lock behind it looks older. Its events'
+-- seqs show the real order. A transaction waits 15 s at most, so only an
+-- accept of the last minute is looked up that way, and only near the event.
 SELECT w.id, (p.key || '-' || w.number::text)::text AS key,
-       (w.intake_state IS NOT NULL AND w.intake_state <> 'accepted')::boolean AS in_intake
+       ((w.intake_state IS NOT NULL AND w.intake_state <> 'accepted')
+        OR EXISTS (
+            SELECT 1 FROM activities a
+            WHERE a.item_id = w.id AND a.kind = 'intake_accepted'
+              AND (a.created_at > sqlc.arg(at)::timestamptz
+                   OR (a.created_at < sqlc.arg(at)::timestamptz
+                       AND a.created_at > sqlc.arg(at)::timestamptz - interval '1 minute'
+                       AND EXISTS (
+                           SELECT 1 FROM project_events e
+                           WHERE e.project_id = w.project_id
+                             AND e.seq > sqlc.arg(seq)::bigint AND e.seq <= sqlc.arg(seq)::bigint + 1000
+                             AND e.created_at = a.created_at)))
+        ))::boolean AS in_intake
 FROM work_items w JOIN projects p ON p.id = w.project_id
 WHERE w.project_id = sqlc.arg(project_id) AND w.id = ANY(sqlc.arg(ids)::uuid[]);
 
@@ -167,12 +188,3 @@ WHERE w.project_id = sqlc.arg(project_id) AND w.id = ANY(sqlc.arg(ids)::uuid[]);
 -- Deleted comments included.
 SELECT c.kind FROM comments c JOIN work_items w ON w.id = c.item_id
 WHERE c.id = sqlc.arg(id) AND w.project_id = sqlc.arg(project_id);
-
--- name: ListRemovedRelationItems :many
--- The two items of the relation whose relation.deleted event has this
--- created_at. The relation's row is gone and the event carries only its id,
--- but relations.Remove logs relation_removed on both items in the event's
--- transaction, and both rows take its now().
-SELECT DISTINCT item_id::uuid AS item_id FROM activities
-WHERE project_id = sqlc.arg(project_id) AND created_at = sqlc.arg(at)
-  AND kind = 'relation_removed' AND item_id IS NOT NULL;

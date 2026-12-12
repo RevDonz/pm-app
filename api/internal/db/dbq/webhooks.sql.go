@@ -107,8 +107,10 @@ type GetWebhookProjectRefRow struct {
 }
 
 // Lookups of the public payload (webhooks.Build, spec §5.9.7): the event's
-// payload holds ids, these give the current names. Every one is bound to the
-// event's project, so an id of another project reads as deleted.
+// payload holds ids, these give the current names. Every one but
+// ListWebhookUserNames is bound to the event's project, so an id of another
+// project reads as deleted. Users belong to no project: their names are known
+// to every member, and stay known after a member left the project.
 func (q *Queries) GetWebhookProjectRef(ctx context.Context, id uuid.UUID) (GetWebhookProjectRefRow, error) {
 	row := q.db.QueryRow(ctx, getWebhookProjectRef, id)
 	var i GetWebhookProjectRefRow
@@ -193,41 +195,6 @@ func (q *Queries) ListActiveWebhookProjects(ctx context.Context) ([]uuid.UUID, e
 	return items, nil
 }
 
-const listRemovedRelationItems = `-- name: ListRemovedRelationItems :many
-SELECT DISTINCT item_id::uuid AS item_id FROM activities
-WHERE project_id = $1 AND created_at = $2
-  AND kind = 'relation_removed' AND item_id IS NOT NULL
-`
-
-type ListRemovedRelationItemsParams struct {
-	ProjectID uuid.UUID          `json:"project_id"`
-	At        pgtype.Timestamptz `json:"at"`
-}
-
-// The two items of the relation whose relation.deleted event has this
-// created_at. The relation's row is gone and the event carries only its id,
-// but relations.Remove logs relation_removed on both items in the event's
-// transaction, and both rows take its now().
-func (q *Queries) ListRemovedRelationItems(ctx context.Context, arg ListRemovedRelationItemsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listRemovedRelationItems, arg.ProjectID, arg.At)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []uuid.UUID
-	for rows.Next() {
-		var item_id uuid.UUID
-		if err := rows.Scan(&item_id); err != nil {
-			return nil, err
-		}
-		items = append(items, item_id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listWebhookDeliveries = `-- name: ListWebhookDeliveries :many
 SELECT id, delivery_id, seq, event_type, attempt, status, error_kind, error, duration_ms, at
 FROM webhook_deliveries WHERE webhook_id = $1
@@ -281,14 +248,28 @@ func (q *Queries) ListWebhookDeliveries(ctx context.Context, webhookID uuid.UUID
 
 const listWebhookItemRefs = `-- name: ListWebhookItemRefs :many
 SELECT w.id, (p.key || '-' || w.number::text)::text AS key,
-       (w.intake_state IS NOT NULL AND w.intake_state <> 'accepted')::boolean AS in_intake
+       ((w.intake_state IS NOT NULL AND w.intake_state <> 'accepted')
+        OR EXISTS (
+            SELECT 1 FROM activities a
+            WHERE a.item_id = w.id AND a.kind = 'intake_accepted'
+              AND (a.created_at > $1::timestamptz
+                   OR (a.created_at < $1::timestamptz
+                       AND a.created_at > $1::timestamptz - interval '1 minute'
+                       AND EXISTS (
+                           SELECT 1 FROM project_events e
+                           WHERE e.project_id = w.project_id
+                             AND e.seq > $2::bigint AND e.seq <= $2::bigint + 1000
+                             AND e.created_at = a.created_at)))
+        ))::boolean AS in_intake
 FROM work_items w JOIN projects p ON p.id = w.project_id
-WHERE w.project_id = $1 AND w.id = ANY($2::uuid[])
+WHERE w.project_id = $3 AND w.id = ANY($4::uuid[])
 `
 
 type ListWebhookItemRefsParams struct {
-	ProjectID uuid.UUID   `json:"project_id"`
-	Ids       []uuid.UUID `json:"ids"`
+	At        pgtype.Timestamptz `json:"at"`
+	Seq       int64              `json:"seq"`
+	ProjectID uuid.UUID          `json:"project_id"`
+	Ids       []uuid.UUID        `json:"ids"`
 }
 
 type ListWebhookItemRefsRow struct {
@@ -297,10 +278,22 @@ type ListWebhookItemRefsRow struct {
 	InIntake bool      `json:"in_intake"`
 }
 
-// Deleted items included. in_intake: the item is in Intake now, or was when
-// it was deleted (a delete keeps intake_state).
+// Deleted items included. in_intake: the item is in Intake now, was when it
+// was deleted (a delete keeps intake_state), or was at the time of the event
+// (at, seq), because it was accepted later. The accept's own events have its
+// created_at and are not of that time.
+//
+// created_at is when a transaction began, so an accept that began before the
+// event but waited for the project lock behind it looks older. Its events'
+// seqs show the real order. A transaction waits 15 s at most, so only an
+// accept of the last minute is looked up that way, and only near the event.
 func (q *Queries) ListWebhookItemRefs(ctx context.Context, arg ListWebhookItemRefsParams) ([]ListWebhookItemRefsRow, error) {
-	rows, err := q.db.Query(ctx, listWebhookItemRefs, arg.ProjectID, arg.Ids)
+	rows, err := q.db.Query(ctx, listWebhookItemRefs,
+		arg.At,
+		arg.Seq,
+		arg.ProjectID,
+		arg.Ids,
+	)
 	if err != nil {
 		return nil, err
 	}

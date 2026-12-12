@@ -32,9 +32,10 @@ const publicBase = "https://pm.example.id"
 // build runs webhooks.Build; body is nil when the event is not sent.
 func (e *hookEnv) build(hook uuid.UUID, types []string, ev events.Event) map[string]any {
 	e.T.Helper()
-	body, send, err := webhooks.Build(e.T.Context(), dbq.New(e.Pool), publicBase, hook, types, ev)
+	body, out, err := webhooks.Build(e.T.Context(), dbq.New(e.Pool), publicBase, hook, types, ev)
 	require.NoError(e.T, err, ev.Type)
-	if !send {
+	require.NotEqual(e.T, webhooks.Unreadable, out, ev.Type)
+	if out != webhooks.Send {
 		require.Nil(e.T, body)
 		return nil
 	}
@@ -183,7 +184,9 @@ func (e *hookEnv) everyMutation() (intake []uuid.UUID) {
 	require.NoError(e.T, e.Pool.QueryRow(e.T.Context(), `SELECT id FROM item_relations WHERE from_item_id = $1 OR to_item_id = $1`, dup).Scan(&rel.Relation.ID))
 	do("DELETE", "/api/relations/"+rel.Relation.ID.String(), "", nil)
 	do("DELETE", item(gone, ""), "", nil)
-	do("POST", item(request("Diterima"), "/intake/accept"), fmt.Sprintf(`{"status_id":%q}`, e.Status("unstarted")), nil)
+	accepted := request("Diterima")
+	talk(accepted)
+	do("POST", item(accepted, "/intake/accept"), fmt.Sprintf(`{"status_id":%q}`, e.Status("unstarted")), nil)
 	return []uuid.UUID{pending, snoozed, dup, gone}
 }
 
@@ -357,6 +360,155 @@ func TestPublicKeySetsExact(t *testing.T) {
 	}
 }
 
+// The keys of a public object that are not the same-named field of the stored
+// payload, by type and path. TestPublicValuesMatchEvent checks them one by one.
+var derivedKeys = map[string][]string{
+	"item":             {"status", "assignees", "labels", "has_requester", "url"},
+	"comment":          {"item_key", "author", "body_text", "body_truncated", "body_omitted"},
+	"attachment":       {"url"},
+	"module":           {"lead"},
+	"page":             {"url"},
+	"project":          {"archived"},
+	events.ItemDeleted: {"key"},
+}
+
+// Every public field carries the value of its own field in the event: a
+// mapping that swaps two fields of one type (from and to, start and target)
+// keeps the key set and must fail here.
+func TestPublicValuesMatchEvent(t *testing.T) {
+	e := newHookEnv(t)
+	hook := uuid.New()
+	e.everyMutation()
+	compared := map[string]bool{}
+	distinct := map[string]bool{} // pairs a swap would otherwise hide in
+	pinned := map[string]bool{}   // public keys; true: compared with a stored value
+	for _, ev := range slices.Concat(e.Events(), e.pageEvents()) {
+		m := e.build(hook, nil, ev)
+		if m == nil {
+			continue
+		}
+		var in map[string]any
+		require.NoError(t, json.Unmarshal(ev.Payload, &in))
+		if a, ok := in["attachment"].(map[string]any); ok {
+			in = a
+		}
+		name, out := ev.Type, m["data"].(map[string]any)
+		for _, wrapper := range []string{"item", "comment", "page", "project"} {
+			if o, ok := out[wrapper].(map[string]any); ok {
+				name, out = wrapper, o
+			}
+		}
+		switch ev.Type {
+		case events.AttachmentCreated:
+			name = "attachment"
+		case events.ModuleCreated, events.ModuleUpdated:
+			name = "module"
+		}
+		at := fmt.Sprintf("%s seq %d", ev.Type, ev.Seq)
+		for k, v := range out {
+			if slices.Contains(derivedKeys[name], k) {
+				continue
+			}
+			stored, ok := in[k]
+			if !ok { // an optional key the item did not have
+				assert.Empty(t, v, "%s: %s", at, k)
+				pinned[name+" "+k] = pinned[name+" "+k]
+				continue
+			}
+			pinned[name+" "+k] = true
+			if k == "statuses" {
+				stored := stored.([]any)
+				require.Len(t, v, len(stored), at)
+				for i, s := range v.([]any) {
+					for sk, sv := range s.(map[string]any) {
+						assert.Equal(t, dig(t, stored[i], sk), sv, "%s: statuses[%d].%s", at, i, sk)
+					}
+				}
+				continue
+			}
+			assert.Equal(t, stored, v, "%s: %s", at, k)
+		}
+		compared[ev.Type] = true
+		for _, pair := range [][2]string{{"from_item_id", "to_item_id"}, {"start_date", "target_date"}, {"start_date", "end_date"},
+			{"start_date", "due_date"}, {"created_at", "updated_at"}, {"created_at", "edited_at"}, {"cycle_id", "parent_id"}, {"id", "item_id"}} {
+			a, b := out[pair[0]], out[pair[1]]
+			if a != nil && b != nil && a != b {
+				distinct[name+" "+pair[0]+" "+pair[1]] = true
+			}
+		}
+
+		switch name {
+		case "item":
+			assert.Equal(t, in["status_id"], dig(t, out, "status", "id"), at)
+			assert.Equal(t, in["assignee_ids"], idsOf(out["assignees"]), at)
+			assert.Equal(t, in["label_ids"], idsOf(out["labels"]), at)
+			assert.Equal(t, in["requester"] != nil, out["has_requester"], at)
+			assert.Equal(t, publicBase+"/p/HOK?item="+in["key"].(string), out["url"], at)
+		case "comment":
+			assert.Equal(t, e.Load(uuid.MustParse(in["item_id"].(string))).Key, out["item_key"], at)
+			switch {
+			case in["kind"] == "requester":
+				assert.Equal(t, map[string]any{"type": "requester"}, out["author"], at)
+				assert.Equal(t, "requester", out["body_omitted"], at)
+				distinct["comment requester"] = true
+			case in["to_requester"] == true:
+				assert.Equal(t, in["author_user_id"], dig(t, out, "author", "id"), at)
+				assert.Equal(t, "to_requester", out["body_omitted"], at)
+				distinct["comment to_requester"] = true
+			default:
+				assert.Equal(t, map[string]any{"type": "member", "id": in["author_user_id"], "name": "Admin"}, out["author"], at)
+				assert.Equal(t, in["body_text"], out["body_text"], at)
+				assert.Equal(t, false, out["body_truncated"], at)
+				assert.NotContains(t, out, "body_omitted", at)
+				continue
+			}
+			assert.Nil(t, out["body_text"], at)
+			assert.NotContains(t, out, "body_truncated", at)
+		case "attachment":
+			assert.Equal(t, publicBase+"/api/attachments/"+in["id"].(string), out["url"], at)
+		case "module":
+			assert.Equal(t, map[string]any{"id": in["lead_user_id"], "name": "Admin"}, out["lead"], at)
+		case "page":
+			assert.Equal(t, publicBase+"/p/HOK/pages/"+in["id"].(string), out["url"], at)
+		case "project":
+			assert.Equal(t, in["archived_at"] != nil, out["archived"], at)
+			distinct[fmt.Sprintf("project archived %v", out["archived"])] = true
+		case events.ItemDeleted:
+			assert.Equal(t, e.keyOf(in["id"].(string)), out["key"], at)
+			distinct["item.deleted "+out["reason"].(string)] = true
+		}
+	}
+	for _, typ := range webhooks.EventTypesV1 {
+		if typ != events.ProjectResync { // its one value: TestMalformedPayloadsAreSkippedPublic
+			assert.True(t, compared[typ], typ)
+		}
+	}
+	for k, ok := range pinned {
+		assert.True(t, ok, "%s was never in a stored payload", k)
+	}
+	for _, d := range []string{"relation.created from_item_id to_item_id", "module start_date target_date", "cycle.created start_date end_date",
+		"item start_date due_date", "item created_at updated_at", "item cycle_id parent_id", "comment created_at edited_at", "comment id item_id",
+		"attachment id item_id", "comment.deleted id item_id", "attachment.deleted id item_id", "comment requester", "comment to_requester",
+		"project archived true", "project archived false", "item.deleted archived", "item.deleted deleted"} {
+		assert.True(t, distinct[d], "the scenario never had %s", d)
+	}
+}
+
+func idsOf(refs any) []any {
+	out := []any{}
+	for _, r := range refs.([]any) {
+		out = append(out, r.(map[string]any)["id"])
+	}
+	return out
+}
+
+// keyOf is an item's key, also of a deleted one.
+func (e *hookEnv) keyOf(id string) (key string) {
+	e.T.Helper()
+	require.NoError(e.T, e.Pool.QueryRow(e.T.Context(), `SELECT p.key || '-' || w.number FROM work_items w JOIN projects p ON p.id = w.project_id WHERE w.id = $1`, id).Scan(&key))
+	return key
+}
+
 func TestRequesterPIIFuzz(t *testing.T) {
 	e := newHookEnv(t)
 	hook := uuid.New()
@@ -366,9 +518,9 @@ func TestRequesterPIIFuzz(t *testing.T) {
 	sent := map[string]int{}
 	for _, ev := range evs {
 		stored.Write(ev.Payload)
-		body, send, err := webhooks.Build(t.Context(), dbq.New(e.Pool), publicBase, hook, nil, ev)
+		body, out, err := webhooks.Build(t.Context(), dbq.New(e.Pool), publicBase, hook, nil, ev)
 		require.NoError(t, err)
-		if !send {
+		if out != webhooks.Send {
 			continue
 		}
 		sent[ev.Type]++
@@ -421,9 +573,9 @@ func TestPublicUnknownKeysNeverPass(t *testing.T) {
 		var v any
 		require.NoError(t, json.Unmarshal(ev.Payload, &v))
 		ev.Payload, _ = json.Marshal(inject(v))
-		body, send, err := webhooks.Build(t.Context(), dbq.New(e.Pool), publicBase, uuid.New(), nil, ev)
+		body, out, err := webhooks.Build(t.Context(), dbq.New(e.Pool), publicBase, uuid.New(), nil, ev)
 		require.NoError(t, err)
-		if send {
+		if out == webhooks.Send {
 			tried[ev.Type] = true
 			assert.NotContains(t, string(body), leak, ev.Type)
 			assert.NotContains(t, string(body), "kunci_baru", ev.Type)
@@ -523,11 +675,13 @@ func TestSkipRules(t *testing.T) {
 	e.Exec(`UPDATE work_items SET deleted_at = now() WHERE id = $1`, it.ID)
 	check(true, "deleted on the board")
 
-	// relation.deleted names no items; when they cannot be found it stays back.
-	e.Exec(`UPDATE activities SET created_at = created_at - interval '1 hour' WHERE kind = 'relation_removed' AND item_id = $1`, it.ID)
-	assert.Nil(t, e.build(hook, nil, about[3]), "one end unknown")
-	e.Exec(`UPDATE activities SET created_at = created_at + interval '1 hour' WHERE kind = 'relation_removed' AND item_id = $1`, it.ID)
-	check(true, "both ends known again")
+	// relation.deleted of a Fase 2 image names only the relation: its items
+	// are unknown, and one may be in Intake.
+	old := about[3]
+	old.Payload = json.RawMessage(fmt.Sprintf(`{"id":%q}`, old.EntityID))
+	_, out, err := webhooks.Build(t.Context(), dbq.New(e.Pool), publicBase, hook, nil, old)
+	require.NoError(t, err)
+	assert.Equal(t, webhooks.Unreadable, out)
 
 	// An item of another project: nothing about it is sent.
 	p2 := e.Project(e.C, "LAIN", true)
@@ -535,7 +689,9 @@ func TestSkipRules(t *testing.T) {
 	check(false, "another project")
 	moved := created
 	moved.Payload = json.RawMessage(strings.Replace(string(created.Payload), e.P.ID.String(), p2.ID.String(), 1))
-	assert.Nil(t, e.build(hook, nil, moved), "a payload of another project")
+	_, out, err = webhooks.Build(t.Context(), dbq.New(e.Pool), publicBase, hook, nil, moved)
+	require.NoError(t, err)
+	assert.Equal(t, webhooks.Unreadable, out, "a payload of another project")
 }
 
 // One bad event never stops the queue: it is skipped, with a log line that
@@ -562,9 +718,9 @@ func TestMalformedPayloadsAreSkippedPublic(t *testing.T) {
 			`{"id":"RAHASIA-bukan-uuid","statuses":[{"id":"RAHASIA"}],"attachment":{"id":"RAHASIA"},"reason":["RAHASIA"]}`} {
 			logs.Reset()
 			ev.Payload = json.RawMessage(bad)
-			body, send, err := webhooks.Build(t.Context(), dbq.New(e.Pool), publicBase, uuid.New(), nil, ev)
+			body, out, err := webhooks.Build(t.Context(), dbq.New(e.Pool), publicBase, uuid.New(), nil, ev)
 			require.NoError(t, err, "%s %s", typ, bad)
-			require.False(t, send, "%s %s: %s", typ, bad, body)
+			require.Equal(t, webhooks.Unreadable, out, "%s %s: %s", typ, bad, body)
 			assert.Contains(t, logs.String(), "type="+typ, bad)
 			assert.Contains(t, logs.String(), fmt.Sprintf("seq=%d", ev.Seq))
 			assert.NotContains(t, logs.String(), "RAHASIA")
@@ -575,9 +731,9 @@ func TestMalformedPayloadsAreSkippedPublic(t *testing.T) {
 	// Nor does a panic in here reach the worker.
 	logs.Reset()
 	assert.NotPanics(t, func() {
-		_, send, err := webhooks.Build(t.Context(), nil, publicBase, uuid.New(), nil, seen[events.ItemCreated])
+		_, out, err := webhooks.Build(t.Context(), nil, publicBase, uuid.New(), nil, seen[events.ItemCreated])
 		assert.NoError(t, err)
-		assert.False(t, send)
+		assert.Equal(t, webhooks.Unreadable, out)
 	})
 	assert.Contains(t, logs.String(), "level=ERROR")
 	assert.Contains(t, logs.String(), "type=item.created")
@@ -585,9 +741,9 @@ func TestMalformedPayloadsAreSkippedPublic(t *testing.T) {
 	// A database failure is no bad event: it is returned, to be retried.
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, send, err := webhooks.Build(ctx, dbq.New(e.Pool), publicBase, uuid.New(), nil, seen[events.ItemCreated])
+	_, out, err := webhooks.Build(ctx, dbq.New(e.Pool), publicBase, uuid.New(), nil, seen[events.ItemCreated])
 	assert.ErrorIs(t, err, context.Canceled)
-	assert.False(t, send)
+	assert.Equal(t, webhooks.Skip, out)
 
 	// An older, smaller item payload is not malformed: what it lacks is null.
 	it := e.Create("Lama")
@@ -602,9 +758,104 @@ func TestMalformedPayloadsAreSkippedPublic(t *testing.T) {
 	// item.deleted without a reason means deleted (before Fase 2).
 	d := dig(t, e.build(uuid.New(), nil, e.event(events.ItemDeleted, fmt.Sprintf(`{"id":%q}`, it.ID))), "data")
 	assert.Equal(t, map[string]any{"id": it.ID.String(), "key": it.Key, "reason": "deleted"}, d)
-	// Imports do not say why; the receiver is told it was one.
-	d = dig(t, e.build(uuid.New(), nil, e.event(events.ProjectResync, `{"imported_items":12}`)), "data")
-	assert.Equal(t, map[string]any{"reason": "import"}, d)
+	// Imports do not say why; the receiver is told it was one. Any other
+	// resync still tells it to fetch everything again, without a reason.
+	for payload, reason := range map[string]any{`{"imported_items":12}`: "import", `{}`: nil, `{"reason":""}`: nil,
+		`{"reason":"Zulkarnain Xq7 <rahasia+x7@contoh.id>"}`: nil, `{"reason":"cycle_deleted"}`: "cycle_deleted"} {
+		d = dig(t, e.build(uuid.New(), nil, e.event(events.ProjectResync, payload)), "data")
+		assert.Equal(t, map[string]any{"reason": reason}, d, payload)
+	}
+}
+
+// What happened to an item while it was in Intake is never sent, however late
+// the delivery: triage is internal (G44), and its comments name the requester.
+func TestIntakePeriodEventsNeverSent(t *testing.T) {
+	e := newHookEnv(t)
+	hook := uuid.New()
+	board := e.Create("Di papan")
+	type ref struct{ ID uuid.UUID }
+	comment := func(id uuid.UUID, text string) (c ref) {
+		e.ok(http.StatusCreated, "POST", "/api/items/"+id.String()+"/comments", `{"body":`+textDoc(text)+`}`, e.C, &c)
+		return c
+	}
+	attach := func(id uuid.UUID, name string) {
+		rec := e.Do("POST", "/api/items/"+id.String()+"/attachments", "isi", e.C, "X-File-Name", name, "Content-Type", "application/octet-stream")
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	}
+	relation := func(source uuid.UUID, payload string) events.Event {
+		return e.event(events.RelationCreated, fmt.Sprintf(`{"id":%q,"project_id":%q,"kind":"duplicate_of",%s}`, source, e.P.ID, payload))
+	}
+	accept := func(id uuid.UUID) {
+		e.ok(http.StatusOK, "POST", "/api/items/"+id.String()+"/intake/accept", fmt.Sprintf(`{"status_id":%q}`, e.Status("unstarted")), e.C, nil)
+	}
+	for name, before := range map[string][]string{
+		"pending":  {},
+		"snoozed":  {"/intake/snooze", `{"until":"` + time.Now().AddDate(0, 0, 20).Format(time.DateOnly) + `"}`},
+		"declined": {"/intake/decline", `{"reason":"Dari ` + piiName + `","notify_requester":false}`, "/intake/reopen", `{}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			from := e.seq()
+			id := e.CreateIn(e.P, `{"title":"Permintaan","intake":true,"requester_name":"`+piiName+`","requester_email":"`+piiEmail+`"}`).ID
+			c := comment(id, "Kata "+piiName)
+			attach(id, piiName+".txt")
+			for i := 0; i < len(before); i += 2 {
+				e.ok(http.StatusOK, "POST", "/api/items/"+id.String()+before[i], before[i+1], e.C, nil)
+			}
+			old := []events.Event{
+				relation(uuid.New(), fmt.Sprintf(`"from_item_id":%q,"to_item_id":%q`, id, board.ID)),
+				relation(uuid.New(), fmt.Sprintf(`"from_item_id":%q,"to_item_id":%q`, board.ID, id)),
+			}
+			removed := e.event(events.RelationDeleted, fmt.Sprintf(`{"id":%q,"from_item_id":%q,"to_item_id":%q}`, uuid.New(), board.ID, id))
+			old = append(old, removed)
+			for _, ev := range e.Events() {
+				if ev.Seq > from {
+					old = append(old, ev)
+				}
+			}
+			require.Len(t, apienv.OfType(old, events.AttachmentCreated), 1)
+			require.NotEmpty(t, apienv.OfType(old, events.CommentCreated))
+			for i := range old[:3] { // not from the log: timed by it
+				require.NoError(t, e.Pool.QueryRow(t.Context(), `SELECT now()`).Scan(&old[i].CreatedAt))
+			}
+			last := e.seq()
+			accept(id)
+			for _, ev := range old {
+				assert.Nil(t, e.build(hook, nil, ev), ev.Type)
+			}
+
+			// The accept itself is sent: the first the receiver hears of it.
+			var created []events.Event
+			for _, ev := range apienv.OfType(e.Events(), events.ItemCreated) {
+				if ev.Seq > last {
+					created = append(created, ev)
+				}
+			}
+			require.Len(t, created, 1)
+			assert.NotNil(t, e.build(hook, nil, created[0]))
+			// So is what happens next, but not a triage comment that is only
+			// edited now: its text is of the Intake period.
+			comment(id, "Sudah di papan")
+			attach(id, "baru.txt")
+			e.ok(http.StatusOK, "PATCH", "/api/comments/"+c.ID.String(), `{"body":`+textDoc("Tetap soal "+piiName)+`}`, e.C, nil)
+			evs := e.Events()
+			tail := func(typ string) map[string]any {
+				l := apienv.OfType(evs, typ)
+				require.Greater(t, l[len(l)-1].Seq, created[0].Seq)
+				return e.build(hook, nil, l[len(l)-1])
+			}
+			assert.NotNil(t, tail(events.CommentCreated))
+			assert.NotNil(t, tail(events.AttachmentCreated))
+			assert.Nil(t, tail(events.CommentUpdated))
+
+			// created_at is when a transaction began. An accept that began
+			// first but waited for the project while a comment was written is
+			// the later one: the seqs say so.
+			triage := apienv.OfType(old, events.CommentCreated)[0]
+			e.Exec(`UPDATE activities SET created_at = $2::timestamptz - interval '1 second' WHERE item_id = $1 AND kind = 'intake_accepted'`, id, triage.CreatedAt)
+			e.Exec(`UPDATE project_events SET created_at = $3::timestamptz - interval '1 second' WHERE project_id = $1 AND seq = $2`, e.P.ID, created[0].Seq, triage.CreatedAt)
+			assert.Nil(t, e.build(hook, nil, triage), "accept waited for the comment")
+		})
+	}
 }
 
 func TestActorFromKindAndVia(t *testing.T) {

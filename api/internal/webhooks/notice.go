@@ -71,9 +71,9 @@ func sendNotice(ctx context.Context, q *dbq.Queries, tx pgx.Tx, r *mail.Renderer
 // owner_reset: a password reset recovers an account, and a webhook made from
 // a stolen session must not go on exporting data. Reactivating a deactivated
 // account calls it too, so its webhooks do not start again by themselves. The
-// cursor stays, so any
-// project admin can resume without a loss. Call it in the reset's
-// transaction after the users row was updated, beside
+// cursor stays, so any project admin can resume without a loss.
+//
+// Call it in the reset's transaction after the users row was updated, beside
 // auth.Sessions.RevokeAllForUser, and take no project lock afterwards (lock
 // order: project, users, webhooks). Every webhook change share-locks its
 // caller's users row and then re-checks the session, so one in flight either
