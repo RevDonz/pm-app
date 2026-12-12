@@ -177,7 +177,81 @@ func (r Row) Get(col string) string {
 }
 
 // Has reports whether the row has a non-empty value in the column.
-func (r Row) Has(col string) bool { return r.Get(col) != "" }
+func (r Row) Has(col string) bool {
+	if r.t == nil {
+		return false
+	}
+	for _, i := range r.t.idx[key(col)] {
+		if len(r.cell(i)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// Each calls fn with every non-empty value of the column, in file order,
+// until fn returns false. v is a view into the file: valid only during the
+// call and never to be modified; convert it with string(v) to keep it. Each
+// allocates nothing, so a parser can bound what it keeps from a row of up
+// to MaxColumns repeated cells without paying for the rest.
+func (r Row) Each(col string, fn func(v []byte) bool) {
+	if r.t == nil {
+		return
+	}
+	for _, i := range r.t.idx[key(col)] {
+		if c := r.cell(i); len(c) > 0 && !fn(c[:len(c):len(c)]) {
+			return
+		}
+	}
+}
+
+// Count returns how many rows have a non-empty value in the column.
+func (t *Table) Count(col string) int {
+	ix := t.idx[key(col)]
+	n := 0
+	for _, r := range t.Rows {
+		for _, i := range ix {
+			if len(r.cell(i)) > 0 {
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
+
+// CleanName makes a name from the file fit to keep and show (a status, a
+// person, a label, a module): control and line/paragraph separator
+// characters become spaces, format characters (Unicode Cf: bidi, zero
+// width, BOM) are dropped, runs of spaces collapse to one, and the result
+// is trimmed and cut to max runes.
+func CleanName(s string, max int) string {
+	var b strings.Builder
+	space, n := false, 0
+	for _, r := range s {
+		switch {
+		case unicode.Is(unicode.Cf, r):
+			continue
+		case unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp) || unicode.IsSpace(r):
+			space = true
+			continue
+		}
+		if n == max {
+			break
+		}
+		if space && b.Len() > 0 {
+			if n+1 == max {
+				break
+			}
+			b.WriteByte(' ')
+			n++
+		}
+		space = false
+		b.WriteRune(r)
+		n++
+	}
+	return b.String()
+}
 
 var bom = []byte("\uFEFF")
 

@@ -532,3 +532,25 @@ func equal(a, b []string) bool {
 	}
 	return true
 }
+
+func TestEachCountAndCleanName(t *testing.T) {
+	tb := read(t, "ID,Labels,Labels,Labels\nA-1,a,,b\nA-2,,,\nA-3,c,,\n")
+	var got []string
+	tb.Rows[0].Each("labels", func(v []byte) bool { got = append(got, string(v)); return true })
+	assert.Equal(t, []string{"a", "b"}, got)
+	got = nil
+	tb.Rows[0].Each("Labels", func(v []byte) bool { got = append(got, string(v)); return false })
+	assert.Equal(t, []string{"a"}, got, "stops when fn returns false")
+	assert.Equal(t, 2, tb.Count("LABELS"))
+	assert.Equal(t, 3, tb.Count("ID"))
+	assert.Equal(t, 0, tb.Count("Nope"))
+	assert.Equal(t, 0.0, testing.AllocsPerRun(100, func() {
+		tb.Rows[0].Each("labels", func([]byte) bool { return true })
+	}), "Each allocates nothing")
+
+	assert.Equal(t, "In Progress x", csvx.CleanName("  In\u202e Pro\u200bgress\n\tx ", 100))
+	assert.Equal(t, "abc", csvx.CleanName("abcdef", 3))
+	assert.Equal(t, "ab", csvx.CleanName("ab cd", 3), "no trailing space at the cut")
+	assert.Equal(t, "a b", csvx.CleanName("a\u2028b", 10))
+	assert.Equal(t, "", csvx.CleanName("\u200b \x07", 10))
+}

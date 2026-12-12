@@ -17,6 +17,7 @@ import (
 	"pmapp/internal/importer/csvimport"
 	"pmapp/internal/importer/csvx"
 	"pmapp/internal/items"
+	"pmapp/internal/relations"
 	"pmapp/internal/wib"
 )
 
@@ -57,6 +58,7 @@ const (
 	colParentID    = "Parent id"
 	colParentSum   = "Parent summary"
 	colSprint      = "Sprint"
+	colEpicLink    = "Custom field (Epic Link)" // company-managed projects
 )
 
 // linkColumns are the issue-link columns: outward lists the issues this one
@@ -80,7 +82,7 @@ var used = func() map[string]bool {
 	for _, c := range []string{colSummary, colKey, colID, colType, colStatus, colStatusCat, colResolution, colPriority,
 		colAssignee, colAssigneeID, colReporter, colReporterID, colCreator, colCreatorID, colCreated, colResolved,
 		colDue, colStart, colPoints, colPointsNew, colLabels, colComponents, colDescription, colEnvironment,
-		colComment, colParent, colParentID, colParentSum, colSprint} {
+		colComment, colParent, colParentID, colParentSum, colSprint, colEpicLink} {
 		m[strings.ToLower(c)] = true
 	}
 	for _, l := range linkColumns {
@@ -95,7 +97,13 @@ const (
 	maxLabelRunes  = 50
 	maxModuleRunes = 80
 	untitled       = "(tanpa judul)"
-	noStatus       = "(tanpa status)" // (plan)
+	// maxNameRunes bounds a status name, person key or name. (plan)
+	maxNameRunes = 100
+	// Per-issue caps (plan): pm-app has no per-task label or module limit,
+	// but a 20 MiB file could otherwise give each of 5000 issues ~490.
+	maxLabelsPerIssue  = 50
+	maxModulesPerIssue = 50
+	noStatus           = "(tanpa status)" // (plan)
 )
 
 // Resolutions that close an issue without doing it (→ cancelled).
@@ -152,7 +160,7 @@ func Parse(t *csvx.Table) (csvimport.File, error) {
 			epics[ref] = name
 		}
 		for _, p := range [][2]string{{colAssigneeID, colAssignee}, {colReporterID, colReporter}, {colCreatorID, colCreator}} {
-			if id, n := r.Get(p[0]), r.Get(p[1]); id != "" && n != "" && names[id] == "" {
+			if id, n := name(r.Get(p[0])), name(r.Get(p[1])); id != "" && n != "" && names[id] == "" {
 				names[id] = n
 			}
 		}
@@ -195,44 +203,63 @@ func Parse(t *csvx.Table) (csvimport.File, error) {
 		}
 		is := csvimport.Issue{Ref: x.ref, Line: r.Line, Title: title(r.Get(colSummary)), Type: issueType(r.Get(colType)),
 			Priority: priority(r.Get(colPriority))}
-		is.Status = r.Get(colStatus)
+		is.Status = name(r.Get(colStatus))
 		if is.Status == "" {
 			is.Status = noStatus
 		}
 		statuses[strings.ToLower(is.Status)] = true
 		is.SuggestCategory = suggest(is.Status, r.Get(colStatusCat), r.Get(colResolution))
 
-		is.AssigneeKey = r.Get(colAssigneeID)
+		is.AssigneeKey = name(r.Get(colAssigneeID))
 		if is.AssigneeKey == "" {
-			is.AssigneeKey = r.Get(colAssignee)
+			is.AssigneeKey = name(r.Get(colAssignee))
 		}
 		if is.AssigneeKey != "" {
-			n := r.Get(colAssignee)
+			n := name(r.Get(colAssignee))
 			if n == "" {
 				n = names[is.AssigneeKey]
 			}
 			person(is.AssigneeKey, n)
 		}
 
-		is.Labels = uniqueFold(r.All(colLabels), maxLabelRunes)
+		is.Labels = collect(w, r, colLabels, maxLabelsPerIssue, maxLabelRunes, "too_many_labels",
+			fmt.Sprintf("Lebih dari %d label; sisanya tidak diimpor.", maxLabelsPerIssue))
 		for _, l := range is.Labels {
 			labels[strings.ToLower(l)] = true
 		}
-		modules := r.All(colComponents)
+		is.Modules = collect(w, r, colComponents, maxModulesPerIssue, maxModuleRunes, "too_many_modules",
+			fmt.Sprintf("Lebih dari %d modul; sisanya tidak diimpor.", maxModulesPerIssue))
+		addModule := func(m string) {
+			for _, have := range is.Modules {
+				if strings.EqualFold(have, m) {
+					return
+				}
+			}
+			if len(is.Modules) < maxModulesPerIssue {
+				is.Modules = append(is.Modules, m)
+			}
+		}
 
 		// Parent: an Epic is a module, an issue of the file a parent.
 		if pv := firstOf(r, colParent, colParentID); pv != "" {
 			switch p := resolve(pv); {
 			case p == x.ref:
 			case epics[p] != "":
-				modules = append(modules, epics[p])
+				addModule(epics[p])
 			case p != "":
 				is.ParentRef = p
 			default:
 				w.Add(r.Line, "parent_missing", "Induk issue tidak ada di berkas; issue diimpor tanpa induk.")
 			}
 		}
-		is.Modules = uniqueFold(modules, maxModuleRunes)
+		// Epic Link (company-managed Jira): the same epic membership.
+		if ev := r.Get(colEpicLink); ev != "" {
+			if p := resolve(ev); epics[p] != "" {
+				addModule(epics[p])
+			} else {
+				w.Add(r.Line, "epic_missing", "Epic pada kolom Epic Link tidak ada di berkas; keanggotaan modul dilewati.")
+			}
+		}
 
 		is.CreatedAt = instant(w, r, colCreated)
 		is.ResolvedAt = instant(w, r, colResolved)
@@ -249,7 +276,7 @@ func Parse(t *csvx.Table) (csvimport.File, error) {
 			if cm.Text == "" {
 				continue
 			}
-			if cm.AuthorKey != "" {
+			if cm.AuthorKey = name(cm.AuthorKey); cm.AuthorKey != "" {
 				cm.AuthorName = names[cm.AuthorKey]
 				person(cm.AuthorKey, cm.AuthorName)
 			}
@@ -277,7 +304,7 @@ func Parse(t *csvx.Table) (csvimport.File, error) {
 	}
 
 	parents(&f)
-	links(&f, rows, seen, epics)
+	links(&f, rows, epics)
 	for _, p := range people {
 		f.People = append(f.People, *p)
 	}
@@ -287,22 +314,18 @@ func Parse(t *csvx.Table) (csvimport.File, error) {
 		}
 		return f.People[i].Key < f.People[j].Key
 	})
+	// Ignored columns, one entry per distinct (case-insensitive) header; the
+	// shown name is cleaned and cut (a collision of two long names after the
+	// cut adds their counts).
+	counted := map[string]bool{}
 	for _, h := range t.Header {
-		if h == "" || used[strings.ToLower(h)] {
+		k := strings.ToLower(h)
+		if h == "" || used[k] || counted[k] {
 			continue
 		}
-		name := csvx.SafeName(h)
-		if _, done := f.Ignored[name]; done {
-			continue
-		}
-		n := 0
-		for _, x := range rows {
-			if x.r.Has(h) {
-				n++
-			}
-		}
-		if n > 0 {
-			f.Ignored[name] = n
+		counted[k] = true
+		if n := t.Count(h); n > 0 {
+			f.Ignored[csvx.CleanName(h, maxNameRunes)] += n
 		}
 	}
 	f.NormalizeDates()
@@ -327,52 +350,150 @@ func parents(f *csvimport.File) {
 
 // links reads the issue-link columns into Issue.Links, from the issue that
 // blocks / duplicates / relates. A link is kept only when both ends are
-// issues of the file (not Epics); a self link is dropped; the same link
+// issues of the file: one to an Epic (a module here) gets link_to_epic, one
+// to any other key link_outside_file; a self link is dropped; the same link
 // written on both ends (outward on one, inward on the other) is kept once;
 // the reverse of a kept blocks or duplicate_of link (a two-way cycle) is
-// dropped with a warning.
-func links(f *csvimport.File, rows []row, seen map[string]bool, epics map[string]string) {
+// dropped with link_cycle. Each issue takes part in at most
+// relations.MaxPerItem links, either end (the limit the runner enforces):
+// the cap is checked before a link is recorded, so a file of ~2.5 million
+// link cells costs at most 5000 × MaxPerItem / 2 edges (too_many_links: once
+// when the row's own issue is full, once per link to a full issue).
+func links(f *csvimport.File, rows []row, epics map[string]string) {
 	index := map[string]int{}
+	canon := map[string]string{} // ref -> the stored ref string
 	for i, is := range f.Issues {
 		index[is.Ref] = i
+		canon[is.Ref] = is.Ref
 	}
-	type edge struct{ from, to, kind string }
+	type edge struct {
+		from, to int32
+		kind     uint8
+	}
+	kinds := map[string]uint8{csvimport.LinkBlocks: 0, csvimport.LinkRelatesTo: 1, csvimport.LinkDuplicateOf: 2}
+	names := [3]string{csvimport.LinkBlocks, csvimport.LinkRelatesTo, csvimport.LinkDuplicateOf}
 	have := map[edge]bool{}
+	ends := make([]int, len(f.Issues))
 	for _, x := range rows {
-		if x.epic {
+		self, ok := index[x.ref]
+		if !ok { // an Epic
 			continue
 		}
+		capped := false
 		for _, lc := range linkColumns {
-			for _, v := range x.r.All(lc.col) {
-				other, err := items.NormalizeImportRef(csvimport.SourceJira, v)
-				if err != nil || !seen[other] || epics[other] != "" {
+			if capped {
+				break
+			}
+			x.r.Each(lc.col, func(v []byte) bool {
+				ref, ok := canon[string(v)] // no allocation for a stored key
+				if !ok {
+					if k, err := items.NormalizeImportRef(csvimport.SourceJira, string(v)); err == nil {
+						ref, ok = canon[k]
+						if !ok && epics[k] != "" {
+							f.Warnings.Add(x.r.Line, "link_to_epic", "Tautan ke Epic dilewati (Epic menjadi modul).")
+							return true
+						}
+					}
+				}
+				if !ok {
 					f.Warnings.Add(x.r.Line, "link_outside_file", "Tautan ke issue di luar berkas dilewati.")
-					continue
+					return true
 				}
-				if other == x.ref {
-					continue
+				other := index[ref]
+				if other == self {
+					return true
 				}
-				e := edge{x.ref, other, lc.kind}
+				e := edge{int32(self), int32(other), kinds[lc.kind]}
 				if lc.inward {
-					e = edge{other, x.ref, lc.kind}
+					e.from, e.to = e.to, e.from
 				}
 				if lc.kind == csvimport.LinkRelatesTo && e.from > e.to {
 					e.from, e.to = e.to, e.from
 				}
 				if have[e] {
-					continue
+					return true
 				}
-				if have[edge{e.to, e.from, e.kind}] {
+				if lc.kind != csvimport.LinkRelatesTo && have[edge{e.to, e.from, e.kind}] {
 					f.Warnings.Add(x.r.Line, "link_cycle", "Tautan dua arah dilewati.")
-					continue
+					return true
+				}
+				if ends[self] >= relations.MaxPerItem {
+					capped = true
+					f.Warnings.Add(x.r.Line, "too_many_links",
+						fmt.Sprintf("Lebih dari %d tautan; sisanya tidak diimpor.", relations.MaxPerItem))
+					return false
+				}
+				if ends[other] >= relations.MaxPerItem {
+					f.Warnings.Add(x.r.Line, "too_many_links",
+						fmt.Sprintf("Issue tujuan sudah punya %d tautan; tautan ini tidak diimpor.", relations.MaxPerItem))
+					return true
 				}
 				have[e] = true
-				is := &f.Issues[index[e.from]]
-				is.Links = append(is.Links, csvimport.Link{Kind: e.kind, ToRef: e.to})
-			}
+				ends[e.from]++
+				ends[e.to]++
+				is := &f.Issues[e.from]
+				is.Links = append(is.Links, csvimport.Link{Kind: names[e.kind], ToRef: f.Issues[e.to].Ref})
+				return true
+			})
 		}
 	}
 }
+
+// collect reads up to max distinct (case-insensitive) cleaned names of a
+// repeated column, each at most runes long; a further distinct value adds
+// the warning code and stops. It allocates only for the names it keeps
+// (csvx.Row.Each), so ~490 repeated cells on each of 5000 rows cost little.
+func collect(w *csvx.Warnings, r csvx.Row, col string, max, runes int, code, msg string) []string {
+	var out []string
+	r.Each(col, func(v []byte) bool {
+		for _, k := range out {
+			if equalFoldASCII(k, v) {
+				return true
+			}
+		}
+		n := csvx.CleanName(string(v), runes)
+		if n == "" {
+			return true
+		}
+		for _, k := range out {
+			if strings.EqualFold(k, n) {
+				return true
+			}
+		}
+		if len(out) == max {
+			w.Add(r.Line, code, msg)
+			return false
+		}
+		out = append(out, n)
+		return true
+	})
+	return out
+}
+
+// equalFoldASCII reports whether s and b are equal ignoring ASCII case,
+// without allocating (non-ASCII bytes must match exactly).
+func equalFoldASCII(s string, b []byte) bool {
+	if len(s) != len(b) {
+		return false
+	}
+	for i := 0; i < len(b); i++ {
+		x, y := s[i], b[i]
+		if 'A' <= x && x <= 'Z' {
+			x += 'a' - 'A'
+		}
+		if 'A' <= y && y <= 'Z' {
+			y += 'a' - 'A'
+		}
+		if x != y {
+			return false
+		}
+	}
+	return true
+}
+
+// name cleans a status name, person key or person name (csvx.CleanName,
+// maxNameRunes).
+func name(s string) string { return csvx.CleanName(s, maxNameRunes) }
 
 // capComments keeps the first MaxCommentsPerIssue comments, with a warning.
 func capComments(c []csvimport.Comment, w *csvx.Warnings, line int) []csvimport.Comment {
@@ -434,9 +555,9 @@ func IndonesianDate(t time.Time) string {
 	return fmt.Sprintf("%d %s %d", t.Day(), idMonths[t.Month()-1], t.Year())
 }
 
-// layouts are tried in this order (spec §5.10.2); a value without a zone is
-// WIB.
-var layouts = []string{"02/Jan/06 3:04 PM", "2/Jan/06 3:04 PM", "02/Jan/06", "2006-01-02 15:04",
+// layouts are tried in this order (spec §5.10.2, plus "2/Jan/06" for a
+// date-only value with a one-digit day); a value without a zone is WIB.
+var layouts = []string{"02/Jan/06 3:04 PM", "2/Jan/06 3:04 PM", "02/Jan/06", "2/Jan/06", "2006-01-02 15:04",
 	"2006-01-02T15:04:05.000-0700", "2006-01-02"}
 
 // idMonth matches an Indonesian month abbreviation that differs from the
@@ -591,23 +712,6 @@ func title(v string) string {
 		return t
 	}
 	return untitled
-}
-
-// uniqueFold cuts each value to n runes and keeps the first of each
-// case-insensitive name.
-func uniqueFold(vs []string, n int) []string {
-	var out []string
-	seen := map[string]bool{}
-	for _, v := range vs {
-		v = cut(v, n)
-		k := strings.ToLower(v)
-		if v == "" || seen[k] {
-			continue
-		}
-		seen[k] = true
-		out = append(out, v)
-	}
-	return out
 }
 
 func cut(s string, n int) string {

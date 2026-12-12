@@ -4,15 +4,18 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"pmapp/internal/importer/csvimport"
 	"pmapp/internal/importer/csvx"
+	"pmapp/internal/relations"
 	"pmapp/internal/wib"
 )
 
@@ -357,13 +360,17 @@ func TestJiraLimitsGenerated(t *testing.T) {
 	assert.ErrorIs(t, err, csvimport.ErrTooManyPeople)
 }
 
-// FuzzJiraParse: any table the reader accepts parses without panicking, and
-// every issue has a valid key and a title.
+// FuzzJiraParse: any table the reader accepts parses without panicking,
+// and the File keeps the invariants the runner relies on.
 func FuzzJiraParse(f *testing.F) {
 	b, err := os.ReadFile("testdata/jira-all-fields.csv")
 	require.NoError(f, err)
 	f.Add(b)
 	f.Add([]byte("Summary,Issue key,Parent,Outward issue link (Blocks),Comment\na,A-1,A-1,A-1,;;\nb,A-2,A-1,A-1,x;y\n"))
+	f.Add([]byte("Summary,Issue key,Issue Type,Parent,Custom field (Epic Link),Due Date,Inward issue link (Duplicate),Outward issue link (Duplicate),Comment,Status,Assignee\n" +
+		sentinel + ",A-1,Epic,,," + sentinel + ",,,," + sentinel + "," + sentinel + "\n" +
+		"x,A-2,Story,A-1,A-1,3/Mei/26,A-3,A-3," + sentinel + ";" + sentinel + ";" + sentinel + ",,\n" +
+		"y,A-3,Sub-task,A-2,A-9," + sentinel + ",A-2,A-2,,,\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		tb, err := csvx.Read(strings.NewReader(string(data)))
 		if err != nil {
@@ -373,10 +380,207 @@ func FuzzJiraParse(f *testing.F) {
 		if err != nil {
 			return
 		}
-		for _, is := range file.Issues {
-			if is.Ref == "" || is.Title == "" || is.ParentRef == is.Ref {
-				t.Fatalf("issue %+v", is)
+		checkInvariants(t, tb, file)
+	})
+}
+
+// sentinel is a cell value that must never reach a warning.
+const sentinel = "QQSENTINELQQ"
+
+func checkInvariants(t *testing.T, tb *csvx.Table, file csvimport.File) {
+	t.Helper()
+	index := map[string]csvimport.Issue{}
+	for _, is := range file.Issues {
+		index[is.Ref] = is
+	}
+	type edge struct{ from, to, kind string }
+	edges := map[edge]bool{}
+	ends := map[string]int{}
+	comments := 0
+	for _, is := range file.Issues {
+		if is.Ref == "" || is.Title == "" {
+			t.Fatalf("issue %+v", is)
+		}
+		if is.ParentRef != "" {
+			p, ok := index[is.ParentRef]
+			if !ok || is.ParentRef == is.Ref || p.ParentRef != "" {
+				t.Fatalf("parent of %s: %q (in file %v, its parent %q)", is.Ref, is.ParentRef, ok, p.ParentRef)
 			}
 		}
-	})
+		for _, l := range is.Links {
+			if _, ok := index[l.ToRef]; !ok || l.ToRef == is.Ref {
+				t.Fatalf("link %s -> %+v", is.Ref, l)
+			}
+			edges[edge{is.Ref, l.ToRef, l.Kind}] = true
+			ends[is.Ref]++
+			ends[l.ToRef]++
+		}
+		comments += len(is.Comments)
+		if len(is.Labels) > maxLabelsPerIssue || len(is.Modules) > maxModulesPerIssue {
+			t.Fatalf("%s: %d labels, %d modules", is.Ref, len(is.Labels), len(is.Modules))
+		}
+		if utf8.RuneCountInString(is.Status) > maxNameRunes || utf8.RuneCountInString(is.AssigneeKey) > maxNameRunes {
+			t.Fatalf("%s: status %q, assignee %q", is.Ref, is.Status, is.AssigneeKey)
+		}
+	}
+	for e := range edges {
+		if e.kind != csvimport.LinkRelatesTo && edges[edge{e.to, e.from, e.kind}] {
+			t.Fatalf("two-way %+v", e)
+		}
+	}
+	for ref, n := range ends {
+		if n > relations.MaxPerItem {
+			t.Fatalf("%s takes part in %d links", ref, n)
+		}
+	}
+	if comments > csvx.MaxComments {
+		t.Fatalf("%d comments", comments)
+	}
+	inHeader := false
+	for _, h := range tb.Header {
+		inHeader = inHeader || strings.Contains(h, sentinel)
+	}
+	if !inHeader {
+		for _, w := range file.Warnings.List() {
+			if strings.Contains(w.Message, sentinel) {
+				t.Fatalf("warning echoes a cell: %+v", w)
+			}
+		}
+	}
+}
+
+func TestJiraInvariantsOnFixture(t *testing.T) {
+	b, err := os.ReadFile("testdata/jira-all-fields.csv")
+	require.NoError(t, err)
+	tb := table(t, string(b))
+	f, err := Parse(tb)
+	require.NoError(t, err)
+	checkInvariants(t, tb, f)
+}
+
+func TestJiraLinksCappedPerIssue(t *testing.T) {
+	// A-1 links to 150 issues; each of those also links back (inward), and
+	// B-1 links to A-1 once more: both ends count toward MaxPerItem.
+	var b strings.Builder
+	n := relations.MaxPerItem + 50
+	b.WriteString("Summary,Issue key" + strings.Repeat(",Outward issue link (Relates)", n) + "\n")
+	b.WriteString("a,A-1")
+	for i := 1; i <= n; i++ {
+		fmt.Fprintf(&b, ",T-%d", i)
+	}
+	b.WriteString("\n")
+	for i := 1; i <= n; i++ {
+		fmt.Fprintf(&b, "t,T-%d%s\n", i, strings.Repeat(",", n))
+	}
+	f := parse(t, b.String())
+	is := byRef(f)
+	assert.Len(t, is["A-1"].Links, relations.MaxPerItem)
+	assert.Contains(t, codes(f), "too_many_links")
+}
+
+func TestJiraLabelsAndModulesCappedPerIssue(t *testing.T) {
+	cols := strings.Repeat(",Labels", maxLabelsPerIssue+5) + strings.Repeat(",Component/s", maxModulesPerIssue+5)
+	var row strings.Builder
+	row.WriteString("a,A-1")
+	for i := 0; i < maxLabelsPerIssue+5; i++ {
+		fmt.Fprintf(&row, ",L%d", i)
+	}
+	for i := 0; i < maxModulesPerIssue+5; i++ {
+		fmt.Fprintf(&row, ",M%d", i)
+	}
+	f := parse(t, "Summary,Issue key"+cols+"\n"+row.String()+"\n")
+	assert.Len(t, f.Issues[0].Labels, maxLabelsPerIssue)
+	assert.Len(t, f.Issues[0].Modules, maxModulesPerIssue)
+	assert.Subset(t, codes(f), []string{"too_many_labels", "too_many_modules"})
+}
+
+// allocDuring returns the bytes allocated (garbage included) while fn runs.
+func allocDuring(fn func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	fn()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+func TestParsePeakAllocation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds large inputs")
+	}
+	const budget = 128 << 20
+	const rows, per = csvx.MaxIssues, 480
+	build := func(col string, val func(row, j int) string) string {
+		var b strings.Builder
+		b.WriteString("Summary,Issue key" + strings.Repeat(","+col, per) + "\n")
+		for i := 0; i < rows; i++ {
+			fmt.Fprintf(&b, "t,A-%d", i)
+			for j := 0; j < per; j++ {
+				b.WriteString("," + val(i, j))
+			}
+			b.WriteString("\n")
+		}
+		return b.String()
+	}
+	for name, in := range map[string]string{
+		"links":      build("Outward issue link (Blocks)", func(i, j int) string { return fmt.Sprintf("A-%d", (i+j+1)%rows) }),
+		"labels":     build("Labels", func(_, j int) string { return fmt.Sprintf("L%d", j) }),
+		"components": build("Component/s", func(_, j int) string { return fmt.Sprintf("M%d", j) }),
+	} {
+		tb, err := csvx.Read(strings.NewReader(in))
+		require.NoError(t, err, name)
+		var perr error
+		n := allocDuring(func() { _, perr = Parse(tb) })
+		t.Logf("%s: file %.1f MiB, Parse allocated %.1f MiB (budget %d MiB)", name, float64(len(in))/(1<<20), float64(n)/(1<<20), budget>>20)
+		require.NoError(t, perr, name)
+		assert.Less(t, n, uint64(budget), name)
+	}
+}
+
+func TestJiraEpicLinkColumn(t *testing.T) {
+	f := parse(t, "Summary,Issue key,Issue Type,Custom field (Epic Link),Parent\n"+
+		"Epik,E-1,Epic,,\nCerita,A-1,Story,E-1,\nAnak,A-2,Sub-task,,A-1\nLain,A-3,Task,E-9,\nBukan,A-4,Task,A-1,\n")
+	is := byRef(f)
+	assert.Equal(t, []string{"Epik"}, is["A-1"].Modules, "company-managed Epic Link")
+	assert.Equal(t, "A-1", is["A-2"].ParentRef)
+	assert.Empty(t, is["A-3"].Modules)
+	assert.Empty(t, is["A-4"].Modules)
+	assert.Equal(t, []string{"epic_missing", "epic_missing"}, codes(f))
+	_, ignored := f.Ignored["Custom field (Epic Link)"]
+	assert.False(t, ignored)
+}
+
+func TestJiraLinkToEpicHasOwnCode(t *testing.T) {
+	f := parse(t, "Summary,Issue key,Issue Type,Outward issue link (Relates)\nEpik,E-1,Epic,\na,A-1,Task,E-1\n")
+	assert.Empty(t, f.Issues[0].Links)
+	assert.Equal(t, []string{"link_to_epic"}, codes(f))
+}
+
+func TestJiraNamesBoundedAndSanitised(t *testing.T) {
+	long := strings.Repeat("S", maxNameRunes+20)
+	f := parse(t, "Summary,Issue key,Status,Assignee,Labels,Component/s\n"+
+		"a,A-1,\"In\u202e Pro\u200bgress\nx\","+long+",lab\u0007el,mod\u200bul\n")
+	is := f.Issues[0]
+	assert.Equal(t, "In Progress x", is.Status)
+	assert.Equal(t, maxNameRunes, utf8.RuneCountInString(is.AssigneeKey))
+	assert.Equal(t, []string{"lab el"}, is.Labels)
+	assert.Equal(t, []string{"modul"}, is.Modules)
+	require.Len(t, f.People, 1)
+	assert.Equal(t, maxNameRunes, utf8.RuneCountInString(f.People[0].Name))
+}
+
+func TestJiraIgnoredDedupedByFullHeader(t *testing.T) {
+	a := "Custom field (" + strings.Repeat("x", 60) + " A)"
+	b := "Custom field (" + strings.Repeat("x", 60) + " B)"
+	f := parse(t, "Summary,Issue key,"+a+","+b+",watchers,Watchers\nt,A-1,1,2,u,v\nt,A-2,,3,,\n")
+	assert.Len(t, f.Ignored, 3, "two long headers sharing a prefix stay apart; Watchers/watchers are one")
+	assert.Equal(t, 1, f.Ignored[a])
+	assert.Equal(t, 2, f.Ignored[b])
+	assert.Equal(t, 1, f.Ignored["watchers"])
+}
+
+func TestJiraSingleDigitDayDate(t *testing.T) {
+	f := parse(t, "Summary,Issue key,Due Date\na,A-1,3/Mei/26\n")
+	assert.Equal(t, date(2026, 5, 3), f.Issues[0].DueDate)
+	assert.Empty(t, codes(f))
 }
