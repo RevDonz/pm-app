@@ -336,8 +336,14 @@ export interface FilterBarProps extends FilterSources {
   fase2?: boolean;
   /** Extra controls after the filters (the List's sort). */
   children?: ReactNode;
-  /** The toolbar's last control, after the count (the Papan | Daftar switch, spec §5.4). */
+  /** The toolbar's last control, after the count (the layout switcher, spec §5.1). */
   trailing?: ReactNode;
+  /**
+   * The layout's own controls (Tabel's Kolom; spec §5.1 "Toolbar per tata letak"): on the count row, in the
+   * order [layout controls] [count] [switcher]. Keep them compact (icon only below 1280 px): they share the
+   * right-hand group and never add a row at 768–1279 px.
+   */
+  layoutControls?: ReactNode;
   /** Before the search box: the saved views menu (spec §5.4: "[Tampilan ▾] [Cari…] [filter] …"). */
   leading?: ReactNode;
 }
@@ -355,7 +361,7 @@ export interface FilterBarProps extends FilterSources {
  * The chips wrap in the same row as the controls, before the count and the
  * view switch, so the toolbar takes at most two lines.
  */
-export function FilterBar({ spec, onChange, members, labels, meId, shown, total, noun = "task", fase2 = false, statuses, cycles, modules, today, children, trailing, leading }: FilterBarProps) {
+export function FilterBar({ spec, onChange, members, labels, meId, shown, total, noun = "task", fase2 = false, statuses, cycles, modules, today, children, trailing, leading, layoutControls }: FilterBarProps) {
   const f = spec.filters;
   const wide = useMediaQuery("(min-width: 1280px)");
 
@@ -489,13 +495,17 @@ export function FilterBar({ spec, onChange, members, labels, meId, shown, total,
         {/* One wrapping row: the chips come after the controls and before the count and the view switch (spec §5.4),
             which stay together at the right edge. When the controls fill a line, the second one is
             "chips … count | switch", so the toolbar never takes a third line just for the count. */}
+        {/* flex-1 from a 12rem basis: the chips take the rest of a line and the right-hand group still fits
+            beside them, so at 768–1279 px they never push [layout controls] [count] [switcher] to a line of
+            their own (spec §5.1: no fourth toolbar row). */}
         {chips.length > 0 && (
-          <div className="order-[9] min-w-0">
+          <div className="order-[9] min-w-0 flex-1 basis-48">
             <FilterChips chips={chips} onRemove={removeOne} />
           </div>
         )}
-        {trailing ? (
+        {trailing || layoutControls ? (
           <div className="order-last ml-auto flex items-center gap-3">
+            {layoutControls}
             <p className="whitespace-nowrap text-sm tabular-nums text-muted" data-testid="filter-count">
               {countText}
             </p>

@@ -51,10 +51,10 @@ test("one settings icon; the view toggle is the last toolbar control", async ({ 
     await expect(tabs(a).getByRole("link", { name: "Task" })).toHaveAttribute("aria-current", "page");
     expect((await tabs(a).getByRole("list").boundingBox())!.height).toBe(40);
 
-    // Row 3: the toolbar; its last control is the Papan | Daftar switch, at the right edge.
+    // Row 3: the toolbar; its last control is the layout switcher (Tata letak), at the right edge.
     const toolbar = a.getByRole("search", { name: "Filter task" });
-    const toggle = a.getByRole("navigation", { name: "Papan atau daftar" });
-    await expect(toolbar.getByRole("navigation", { name: "Papan atau daftar" })).toBeVisible();
+    const toggle = a.getByRole("navigation", { name: "Tata letak" });
+    await expect(toolbar.getByRole("navigation", { name: "Tata letak" })).toBeVisible();
     const last = await toolbar.evaluate((el) => {
       const controls = [...el.querySelectorAll<HTMLElement>("a, button, input, select")].filter((c) => c.offsetParent !== null);
       return controls.at(-1)?.textContent;
@@ -71,7 +71,7 @@ test("one settings icon; the view toggle is the last toolbar control", async ({ 
   }
 
   // The view switch still works from the toolbar.
-  await a.getByRole("navigation", { name: "Papan atau daftar" }).getByRole("link", { name: "Daftar" }).click();
+  await a.getByRole("navigation", { name: "Tata letak" }).getByRole("link", { name: "Daftar" }).click();
   await expect(a).toHaveURL(/view=list/);
   // ⚙ opens the settings, under the same header; no tab is current there, the ⚙ link is.
   await a.getByRole("link", { name: "Pengaturan proyek" }).click();
@@ -105,10 +105,10 @@ test.describe("phone", () => {
       await list.evaluate((el) => el.scrollTo({ left: el.scrollWidth }));
       await expect(arsip).toBeInViewport({ ratio: 1 });
 
-      // The view switch is the last control of the phone toolbar too.
+      // The layout switcher (one menu button) is the last control of the phone toolbar too.
       const toolbar = p.getByRole("search", { name: "Filter task" });
-      await expect(toolbar.getByRole("navigation", { name: "Papan atau daftar" })).toBeVisible();
-      const toggle = (await toolbar.getByRole("navigation", { name: "Papan atau daftar" }).boundingBox())!;
+      await expect(toolbar.getByRole("navigation", { name: "Tata letak" })).toBeVisible();
+      const toggle = (await toolbar.getByRole("navigation", { name: "Tata letak" }).boundingBox())!;
       const bar = (await toolbar.boundingBox())!;
       expect(Math.abs(toggle.x + toggle.width - (bar.x + bar.width))).toBeLessThanOrEqual(1);
       await expectNoPageOverflow(p);

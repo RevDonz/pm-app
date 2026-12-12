@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useSyncExternalStore, type ReactNode } from "react";
 import { Dialog } from "@/components/ui/Dialog";
+import { ENABLED_LAYOUTS, LAYOUT_META } from "@/lib/layouts";
 import { isMac } from "@/lib/shortcuts";
 
 /** One key: the glyph for the eye, its name for screen readers when the glyph has none ("⌘"). */
@@ -41,10 +42,10 @@ function groups(mac: boolean): { title: string; hint?: string; rows: Row[] }[] {
       ],
     },
     {
+      // §5.1 order: the layouts (as they exist, R15), Siklus, Modul, Intake, (Halaman, Analitik,) Arsip, Inbox.
       title: "Navigasi (G lalu …)",
       rows: [
-        { steps: g("B"), what: "Ke Papan" },
-        { steps: g("L"), what: "Ke Daftar" },
+        ...ENABLED_LAYOUTS.map((l) => ({ steps: g(LAYOUT_META[l].chordKey.toUpperCase()), what: `Ke ${LAYOUT_META[l].label}` })),
         { steps: g("C"), what: "Ke Siklus" },
         { steps: g("M"), what: "Ke Modul" },
         { steps: g("T"), what: "Ke Intake" },

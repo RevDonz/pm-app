@@ -6,7 +6,7 @@ import { ApiError } from "@/lib/api";
 import { lookupQueryKey } from "@/lib/search";
 import { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Project } from "@/lib/types";
-import { FAILED_MESSAGE, PATCH_TIMEOUT_MS, RESYNC_MESSAGE, useItemPatch } from "./useItemPatch";
+import { FAILED_MESSAGE, PATCH_TIMEOUT_MS, RESYNC_MESSAGE, useItemPatch, useItemPatcher, type PatchOutcome } from "./useItemPatch";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -239,5 +239,94 @@ describe("useItemPatch lookup copy: races and the server's answer", () => {
     });
     expect(mocks.apiFetch.mock.calls.map((c) => (c[1] as { json: { priority: string } }).json.priority)).toEqual(["high", "urgent"]);
     expect(shown().priority).toBe("urgent");
+  });
+});
+
+test("useItemPatch keeps its existing behaviour", async () => {
+  // save() still resolves a boolean and keeps the field's error; the cases above stay as they were.
+  const sync = setup();
+  mount(sync);
+  mocks.apiFetch.mockResolvedValueOnce({ ...base, title: "Baru", version: 2 });
+  await act(async () => {
+    expect(await hook.save("title", { title: "Baru" }, { title: "Baru" })).toBe(true);
+  });
+  expect(hook.errors).toEqual({});
+  mocks.apiFetch.mockRejectedValueOnce(new ApiError(422, "invalid_title", "Judul wajib diisi"));
+  await act(async () => {
+    expect(await hook.save("title", { title: "" }, { title: "" })).toBe(false);
+  });
+  expect(hook.errors.title).toBe("Judul wajib diisi");
+  expect(title(sync)).toBe("Baru");
+});
+
+describe("useItemPatcher", () => {
+  let patcher: ReturnType<typeof useItemPatcher>;
+  function mountPatcher(sync: ProjectSync) {
+    function Probe() {
+      patcher = useItemPatcher(sync);
+      return null;
+    }
+    act(() => root.render(<Probe />));
+  }
+
+  test("useItemPatcher: optimistic, same cmid on the PATCH, confirm on 200", async () => {
+    const sync = setup();
+    mountPatcher(sync);
+    let finish!: (it: Item) => void;
+    mocks.apiFetch.mockReturnValue(new Promise<Item>((r) => (finish = r)));
+    const applied = vi.spyOn(sync, "applyOptimistic");
+    const confirmed = vi.spyOn(sync, "confirm");
+
+    let done!: Promise<PatchOutcome>;
+    act(() => {
+      done = patcher("i1", { field: "due_date", body: { due_date: "2026-12-22" }, optimistic: { due_date: "2026-12-22" } });
+    });
+    expect(sync.getState().items.get("i1")!.due_date).toBe("2026-12-22");
+    const [path, init] = mocks.apiFetch.mock.calls[0];
+    expect(path).toBe("/api/items/i1");
+    expect(init).toMatchObject({ method: "PATCH", json: { due_date: "2026-12-22" }, timeoutMs: PATCH_TIMEOUT_MS });
+    const cmid = applied.mock.calls[0][0];
+    expect(init.mutationId).toBe(cmid);
+
+    await act(async () => {
+      finish({ ...base, due_date: "2026-12-22", version: 2 });
+      expect(await done).toEqual({ ok: true });
+    });
+    expect(confirmed).toHaveBeenCalledWith(cmid, expect.objectContaining({ item: expect.objectContaining({ version: 2 }) }));
+    expect(sync.pendingCount).toBe(0);
+    expect(sync.getState().items.get("i1")).toMatchObject({ due_date: "2026-12-22", version: 2 });
+  });
+
+  test("useItemPatcher: 422 rolls back and resolves {ok:false, message from the api}", async () => {
+    const sync = setup();
+    mountPatcher(sync);
+    mocks.apiFetch.mockRejectedValue(new ApiError(422, "invalid_date", "Tanggal harus berformat YYYY-MM-DD."));
+    let out!: PatchOutcome;
+    await act(async () => {
+      out = await patcher("i1", { field: "due_date", body: { due_date: "x" }, optimistic: { due_date: "x" } });
+    });
+    expect(out).toEqual({ ok: false, message: "Tanggal harus berformat YYYY-MM-DD.", code: "invalid_date" });
+    expect(sync.getState().items.get("i1")!.due_date).toBeNull();
+    expect(sync.pendingCount).toBe(0);
+  });
+
+  test("useItemPatcher: a timeout and a resync answer the generic and the resync message", async () => {
+    const sync = setup();
+    mountPatcher(sync);
+    mocks.apiFetch.mockRejectedValue(new ApiError(0, "timeout", "Server tidak merespons"));
+    let out!: PatchOutcome;
+    await act(async () => {
+      out = await patcher("i1", { field: "title", body: { title: "Baru" }, optimistic: { title: "Baru" } });
+    });
+    expect(out).toEqual({ ok: false, message: FAILED_MESSAGE, code: "timeout" });
+    expect(title(sync)).toBe("Lama");
+
+    mocks.apiFetch.mockClear();
+    sync.beginResync();
+    await act(async () => {
+      out = await patcher("i1", { field: "title", body: { title: "Baru" }, optimistic: { title: "Baru" } });
+    });
+    expect(out).toEqual({ ok: false, message: RESYNC_MESSAGE, code: "resyncing" });
+    expect(mocks.apiFetch).not.toHaveBeenCalled();
   });
 });

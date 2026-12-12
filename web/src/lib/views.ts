@@ -1,4 +1,4 @@
-// Saved views (spec §5.9): a named filter, Papan/Daftar layout and List sort.
+// Saved views (spec §5.9; Fase 3 §5.1): a named filter, one of the five layouts and the sort.
 // Shared views live in the project's store (snapshot + view.* events);
 // personal ones only behind REST, cached under ["views", projectId, meId,
 // "personal"] and refetched on views_changed and on every reconnect
@@ -7,6 +7,7 @@
 
 "use client";
 
+import { ENABLED_LAYOUTS, isLayout, type Layout } from "./layouts";
 import { useQuery } from "@tanstack/react-query";
 import { apiFetch, newMutationId } from "./api";
 import {
@@ -107,19 +108,25 @@ const comparable = (s: FilterSpecV1): FilterSpecV1 => {
   return { v: 1, filters: { ...filters, q: (filters.q ?? "").trim() } };
 };
 
-/** The layout the URL shows: `view=` when it is one, else the page's default (Daftar on phones, Papan above). */
-export function layoutOf(current: URLSearchParams, defaultLayout: "board" | "list"): "board" | "list" {
+/** The layout the URL asks for: `view=` when it is one of the five, else the page's default (Daftar on phones, Papan above). */
+export function layoutOf(current: Pick<URLSearchParams, "get">, defaultLayout: Layout): Layout {
   const asked = current.get("view");
-  return asked === "list" || asked === "board" ? asked : defaultLayout;
+  return isLayout(asked) ? asked : defaultLayout;
+}
+
+/** The layout the page renders: the asked one when it is enabled yet (R15), else the default. */
+export function shownLayout(current: Pick<URLSearchParams, "get">, defaultLayout: Layout): Layout {
+  const l = layoutOf(current, defaultLayout);
+  return ENABLED_LAYOUTS.includes(l) ? l : defaultLayout;
 }
 
 /**
  * The URL no longer shows `v` as saved: another filter (each field compared
- * as a set: order and repeats aside), sort, or Papan/Daftar. Fields the URL
- * cannot carry (intake_states) are not compared; a URL without `view=` shows
- * `defaultLayout`.
+ * as a set: order and repeats aside), sort, or layout. Fields the URL cannot
+ * carry (intake_states) and the layout-only params (cal=, gz=) are not
+ * compared; a URL without `view=` shows `defaultLayout`.
  */
-export function isViewModified(v: SavedView, current: URLSearchParams, defaultLayout: "board" | "list" = "board"): boolean {
+export function isViewModified(v: SavedView, current: URLSearchParams, defaultLayout: Layout = "board"): boolean {
   if (!sameFilterIgnoringOrder(comparable(viewFilter(v)), comparable(filterFromSearch(current)))) return true;
   if (layoutOf(current, defaultLayout) !== v.layout) return true;
   return sortParam(sortFromSearch(current)) !== sortParam(v.sort ?? null);
@@ -244,7 +251,7 @@ export interface ViewInput {
   name: string;
   scope: "personal" | "shared";
   filter: FilterSpecV1;
-  layout: "board" | "list";
+  layout: Layout;
   sort: ViewSort | null;
 }
 

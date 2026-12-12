@@ -41,6 +41,7 @@ import { useProject } from "@/lib/sync/useProject";
 import type { Item, Priority, Project, SavedView, ThemePref } from "@/lib/types";
 import { useUpdateMe } from "@/lib/useUpdateMe";
 import { useUser } from "@/lib/user-context";
+import { layoutOfCommand } from "@/lib/layouts";
 import { buildCommands, commandHref, hideShortcutHints, levelOptions, type CommandId, type CommandSpec, type LevelOption } from "./commands";
 import { CommandPalette } from "./CommandPalette";
 
@@ -537,15 +538,14 @@ function PaletteView({ state, dispatch, opener, help, scope, runnerRef, openPale
         return newTask();
       case "shortcuts":
         return help?.();
-      case "go-board":
-      case "go-list":
-        if (projectPath && pathname === projectPath) {
-          // Same page: switch the view in place and keep the filter (like the view toggle).
-          const q = new URLSearchParams(window.location.search);
-          q.set("view", id === "go-board" ? "board" : "list");
-          window.history.replaceState(null, "", `${projectPath}?${searchString(q)}`);
-          return;
-        }
+    }
+    const layout = layoutOfCommand(id);
+    if (layout && projectPath && pathname === projectPath) {
+      // Same page: switch the layout in place and keep the filter (like the layout switcher).
+      const q = new URLSearchParams(window.location.search);
+      q.set("view", layout);
+      window.history.replaceState(null, "", `${projectPath}?${searchString(q)}`);
+      return;
     }
     const href = commandHref(id, scope?.project.key ?? "");
     if (href) router.push(href);

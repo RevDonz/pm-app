@@ -1,6 +1,7 @@
 "use client";
 
-import { Search, SlidersHorizontal } from "lucide-react";
+import * as Menu from "@radix-ui/react-dropdown-menu";
+import { MoreHorizontal, Search, SlidersHorizontal } from "lucide-react";
 import { Fragment, useRef, useState, type ReactNode, type RefObject } from "react";
 import { activeFilterCount, filterChips, isFilterActive, removeChip, type FilterSpecV1, type FilterUpdate } from "@/lib/filter";
 import type { Label, Member } from "@/lib/types";
@@ -149,14 +150,19 @@ export interface PhoneFilterBarProps extends FilterSources {
   /** What the rows are: "task" (default) or "permintaan" (Intake). */
   noun?: string;
   fase2?: boolean;
-  /** The row's last control (the Papan | Daftar switch, spec §5.4). */
+  /** The row's last control (the layout switcher, spec §5.1). */
   trailing?: ReactNode;
+  /**
+   * The items of the toolbar's "⋯" menu (R28; Tabel's "Kolom…"): Radix DropdownMenu items. With any, a
+   * 44 px "⋯" button sits before `trailing`.
+   */
+  more?: ReactNode;
   /** Passed to the sheet's first row. */
   views?: ReactNode;
 }
 
 /** Phones (< 768 px): one row above the column tabs, the search box and "Filter · N", which opens FilterSheet. */
-export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown, noun = "task", fase2, statuses, cycles, modules, today, trailing, views }: PhoneFilterBarProps) {
+export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown, noun = "task", fase2, statuses, cycles, modules, today, trailing, views, more }: PhoneFilterBarProps) {
   const { draft, typed, update, clear } = useSearchDraft(spec, onChange);
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -214,6 +220,21 @@ export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown, n
         today={today}
         views={views}
       />
+      {more && (
+        <Menu.Root modal={false}>
+          <Menu.Trigger
+            aria-label="Lainnya"
+            className="inline-flex size-11 shrink-0 items-center justify-center rounded-control border border-border-strong bg-surface text-text outline-none data-[state=open]:border-accent"
+          >
+            <MoreHorizontal aria-hidden className="size-5" />
+          </Menu.Trigger>
+          <Menu.Portal>
+            <Menu.Content align="end" sideOffset={4} aria-label="Lainnya" className="z-[60] min-w-56 rounded-card border border-border bg-surface p-1 shadow-card">
+              {more}
+            </Menu.Content>
+          </Menu.Portal>
+        </Menu.Root>
+      )}
       {trailing}
     </div>
   );

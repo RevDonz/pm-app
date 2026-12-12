@@ -1,6 +1,6 @@
 "use client";
 
-import { QueryClientContext } from "@tanstack/react-query";
+import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useContext, useState } from "react";
 import { ApiError, apiFetch, newMutationId, RESYNC_MESSAGE } from "@/lib/api";
 import { cancelLookups, lookupItem, patchLookups } from "@/lib/lookup";
@@ -45,12 +45,88 @@ function answered(copy: Item, dto: Item, pending: Iterable<Partial<Item>>): Item
   return next;
 }
 
+/** One field's write: the PATCH body and what the store shows until the answer. */
+export interface ItemPatch {
+  field: FieldName;
+  body: Record<string, unknown>;
+  optimistic: Partial<Item>;
+}
+
+/** The answer of a save: the server accepted it, or why not (the api's Indonesian message; `code` when known). */
+export type PatchOutcome = { ok: true } | { ok: false; message: string; code?: string };
+
 /**
- * Optimistic last-write-wins PATCH of item fields: applyOptimistic(cmid) → PATCH
- * with the same mutation id → confirm(cmid, {item}), or rollback and an inline
- * error for that field. Resolves true when the server accepted the change.
- * A task the store does not hold (a declined request, read through the lookup
- * cache) gets the same treatment on its lookup copy.
+ * Optimistic last-write-wins PATCH of item fields, shared by the panel (useItemPatch) and the layouts
+ * (useItemPatcher): applyOptimistic(cmid) → PATCH with the same mutation id → confirm(cmid, {item}), or
+ * rollback. Refused while the project resyncs. A task the store does not hold (a declined request, read
+ * through the lookup cache) gets the same treatment on its lookup copy.
+ */
+export async function saveItemPatch(sync: ProjectSync, qc: QueryClient | undefined, itemId: string, patch: ItemPatch): Promise<PatchOutcome> {
+  const { body, optimistic } = patch;
+  if (sync.getState().resyncing) return { ok: false, message: RESYNC_MESSAGE, code: "resyncing" };
+  const cmid = newMutationId();
+  sync.applyOptimistic(cmid, patchItem(itemId, optimistic));
+  // Not in the store: the lookup copy is what the panel shows. Its old values of these fields, for a failure.
+  const st = sync.getState();
+  const offStore = qc && !st.items.has(itemId) && !st.intake.has(itemId) ? qc : null;
+  const seq = ++saveSeq;
+  // The request leaves now, before any wait below: requests reach the api in the order of the saves.
+  const request = apiFetch<Item>(`/api/items/${encodeURIComponent(itemId)}`, {
+    method: "PATCH",
+    mutationId: cmid,
+    timeoutMs: PATCH_TIMEOUT_MS,
+    json: body,
+  });
+  request.catch(() => {}); // awaited below; this only keeps an early failure from reading as unhandled
+  let before: Item | undefined;
+  if (offStore) {
+    before = lookupItem(offStore, itemId);
+    if (before) {
+      for (const k of Object.keys(optimistic)) lastWrite.set(fieldKey(itemId, k), seq);
+      const mine = inFlight.get(itemId) ?? new Map<number, Partial<Item>>();
+      mine.set(seq, optimistic);
+      inFlight.set(itemId, mine);
+      // A refetch in flight would land its older answer over this write (and its cancel would revert it).
+      const cancelling = cancelLookups(offStore, itemId);
+      if (cancelling) await cancelling;
+      // Every save still in flight, oldest first: a write delayed by the cancel never puts an older value on top.
+      patchLookups(offStore, itemId, (it) => Object.assign({ ...it }, ...pendingOf(itemId).map(([, p]) => p)));
+    }
+  }
+  const later = () => pendingOf(itemId).filter(([n]) => n > seq).map(([, p]) => p);
+  const done = () => {
+    for (const k of Object.keys(optimistic)) if (lastWrite.get(fieldKey(itemId, k)) === seq) lastWrite.delete(fieldKey(itemId, k));
+    const mine = inFlight.get(itemId);
+    mine?.delete(seq);
+    if (mine && mine.size === 0) inFlight.delete(itemId);
+  };
+  try {
+    const dto = await request;
+    sync.confirm(cmid, { item: dto });
+    // The answer replaces the copy unless an echo already brought a later version; newer saves stay on top.
+    if (offStore && before) patchLookups(offStore, itemId, (it) => (it.version > dto.version ? it : answered(it, dto, later())));
+    done();
+    return { ok: true };
+  } catch (err) {
+    sync.rollback(cmid);
+    if (offStore && before) {
+      // Only the fields no later save has written since (an older failure never undoes a newer save).
+      const undo = Object.fromEntries(
+        Object.keys(optimistic)
+          .filter((k) => lastWrite.get(fieldKey(itemId, k)) === seq)
+          .map((k) => [k, before![k as keyof Item]]),
+      ) as Partial<Item>;
+      if (Object.keys(undo).length > 0) patchLookups(offStore, itemId, (it) => ({ ...it, ...undo }));
+    }
+    done();
+    if (err instanceof ApiError) return { ok: false, message: err.code === "timeout" ? FAILED_MESSAGE : err.message, code: err.code };
+    return { ok: false, message: FAILED_MESSAGE };
+  }
+}
+
+/**
+ * The panel's field saves: saveItemPatch plus an inline error per field. Resolves true when the server
+ * accepted the change.
  */
 export function useItemPatch(sync: ProjectSync, itemId: string) {
   const [errors, setErrors] = useState<Partial<Record<FieldName, string>>>({});
@@ -74,68 +150,23 @@ export function useItemPatch(sync: ProjectSync, itemId: string) {
         return false;
       }
       setError(field, null);
-      const cmid = newMutationId();
-      sync.applyOptimistic(cmid, patchItem(itemId, optimistic));
-      // Not in the store: the lookup copy is what the panel shows. Its old values of these fields, for a failure.
-      const st = sync.getState();
-      const offStore = qc && !st.items.has(itemId) && !st.intake.has(itemId) ? qc : null;
-      const seq = ++saveSeq;
-      // The request leaves now, before any wait below: requests reach the api in the order of the saves.
-      const request = apiFetch<Item>(`/api/items/${encodeURIComponent(itemId)}`, {
-        method: "PATCH",
-        mutationId: cmid,
-        timeoutMs: PATCH_TIMEOUT_MS,
-        json: body,
-      });
-      request.catch(() => {}); // awaited below; this only keeps an early failure from reading as unhandled
-      let before: Item | undefined;
-      if (offStore) {
-        before = lookupItem(offStore, itemId);
-        if (before) {
-          for (const k of Object.keys(optimistic)) lastWrite.set(fieldKey(itemId, k), seq);
-          const mine = inFlight.get(itemId) ?? new Map<number, Partial<Item>>();
-          mine.set(seq, optimistic);
-          inFlight.set(itemId, mine);
-          // A refetch in flight would land its older answer over this write (and its cancel would revert it).
-          const cancelling = cancelLookups(offStore, itemId);
-          if (cancelling) await cancelling;
-          // Every save still in flight, oldest first: a write delayed by the cancel never puts an older value on top.
-          patchLookups(offStore, itemId, (it) => Object.assign({ ...it }, ...pendingOf(itemId).map(([, p]) => p)));
-        }
-      }
-      const later = () => pendingOf(itemId).filter(([n]) => n > seq).map(([, p]) => p);
-      const done = () => {
-        for (const k of Object.keys(optimistic)) if (lastWrite.get(fieldKey(itemId, k)) === seq) lastWrite.delete(fieldKey(itemId, k));
-        const mine = inFlight.get(itemId);
-        mine?.delete(seq);
-        if (mine && mine.size === 0) inFlight.delete(itemId);
-      };
-      try {
-        const dto = await request;
-        sync.confirm(cmid, { item: dto });
-        // The answer replaces the copy unless an echo already brought a later version; newer saves stay on top.
-        if (offStore && before) patchLookups(offStore, itemId, (it) => (it.version > dto.version ? it : answered(it, dto, later())));
-        done();
-        return true;
-      } catch (err) {
-        sync.rollback(cmid);
-        if (offStore && before) {
-          // Only the fields no later save has written since (an older failure never undoes a newer save).
-          const undo = Object.fromEntries(
-            Object.keys(optimistic)
-              .filter((k) => lastWrite.get(fieldKey(itemId, k)) === seq)
-              .map((k) => [k, before![k as keyof Item]]),
-          ) as Partial<Item>;
-          if (Object.keys(undo).length > 0) patchLookups(offStore, itemId, (it) => ({ ...it, ...undo }));
-        }
-        done();
-        setError(field, err instanceof ApiError && err.code !== "timeout" ? err.message : FAILED_MESSAGE);
-        return false;
-      }
+      const out = await saveItemPatch(sync, qc, itemId, { field, body, optimistic });
+      if (!out.ok) setError(field, out.message);
+      return out.ok;
     },
     [itemId, setError, sync, qc],
   );
 
   const clearError = useCallback((field: FieldName) => setError(field, null), [setError]);
   return { save, errors, setError, clearError };
+}
+
+/**
+ * The layouts' writes (Tabel cells, Kalender and Gantt drags; spec §5.1 "Hook tulis bersama"): any task of
+ * the project, one field at a time, through the same path as the panel. Status never goes through here
+ * (useMoveItem + useWorkflowDialogs).
+ */
+export function useItemPatcher(sync: ProjectSync): (itemId: string, patch: ItemPatch) => Promise<PatchOutcome> {
+  const qc = useContext(QueryClientContext);
+  return useCallback((itemId: string, patch: ItemPatch) => saveItemPatch(sync, qc, itemId, patch), [sync, qc]);
 }

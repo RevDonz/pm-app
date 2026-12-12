@@ -1,5 +1,6 @@
 "use client";
 
+import type { Layout } from "@/lib/layouts";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError } from "@/lib/api";
@@ -11,7 +12,7 @@ import {
   deleteView,
   filterBytes,
   isViewModified,
-  layoutOf,
+  shownLayout,
   MAX_VIEW_FILTER_BYTES,
   MAX_VIEWS,
   patchView,
@@ -35,7 +36,7 @@ export interface SavedViewsSource {
   /** The signed-in user: personal views are cached per user. */
   meId: string;
   /** The layout a URL without `view=` shows (Daftar on phones, Papan above). */
-  defaultLayout: "board" | "list";
+  defaultLayout: Layout;
   /** The project is archived: shared views are read-only (409 project_archived), personal ones stay writable. */
   archived: boolean;
   /** The api speaks protocol 3 (saved views exist). */
@@ -190,7 +191,7 @@ export function useSavedViews(src: SavedViewsSource) {
   const draft = useCallback(() => {
     const cur = current();
     const { spec, dropped } = sanitizeForSave(withUrlLessFields(filterFromSearch(cur), active), known);
-    return { filter: spec, layout: layoutOf(cur, defaultLayout), sort: sortFromSearch(cur), dropped, tooBig: filterBytes(spec) > MAX_VIEW_FILTER_BYTES };
+    return { filter: spec, layout: shownLayout(cur, defaultLayout), sort: sortFromSearch(cur), dropped, tooBig: filterBytes(spec) > MAX_VIEW_FILTER_BYTES };
   }, [known, active, defaultLayout]);
 
   /** `v` as a view body, for its shared copy ("Bagikan ke tim"). */
