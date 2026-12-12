@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { NextConfig } from "next";
+import { REQUESTER_CSP } from "./src/lib/csp";
 
 // Tokens for invites and password resets live in the URL, so never leak them
 // through the Referer header.
@@ -10,8 +11,9 @@ const requesterHeaders = [
   ...noReferrer,
   { key: "Cache-Control", value: "no-store" },
   { key: "X-Robots-Tag", value: "noindex" },
-  // Nobody has a reason to frame the page: a framed "Sudah sesuai" button invites clickjacking.
-  { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+  // Nobody has a reason to frame the page: a framed "Sudah sesuai" button invites clickjacking. On documents
+  // src/proxy.ts sends this policy next to the app policy (R13); this header covers what the proxy skips.
+  { key: "Content-Security-Policy", value: REQUESTER_CSP },
   { key: "X-Frame-Options", value: "DENY" },
 ];
 
