@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/access"
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
@@ -138,7 +139,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	pid, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
-		httpx.WriteError(w, &httpx.Error{Status: http.StatusNotFound, Code: "project_not_found", Message: "Proyek tidak ditemukan"})
+		httpx.WriteError(w, access.ErrProjectNotFound())
 		return
 	}
 	cmid, e := mutation.ID(r)
@@ -415,32 +416,42 @@ func lockedItem(ctx context.Context, tx pgx.Tx, user auth.User, pid, itemID uuid
 
 func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
-	itemID, pid, ok := h.itemProject(w, r)
-	if !ok {
+	itemID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteError(w, mutation.ErrItemNotFound())
 		return
 	}
-	cmid, e := mutation.ID(r)
+	cmid, e := mutation.ID(r) // the same answer for every item, so no oracle
 	if e != nil {
 		httpx.WriteError(w, e)
 		return
 	}
+	// The body is answered only after the item is found and writable by the
+	// principal: a hidden item answers exactly like a missing one, whatever
+	// the body (no existence oracle; spec §5.8.4 check order).
 	var req patchReq
-	if e := httpx.DecodeJSON(r, &req); e != nil {
-		httpx.WriteError(w, e)
-		return
-	}
-	if req.StatusID != nil {
-		httpx.WriteError(w, unprocessable("use_move", "Ubah status lewat pemindahan kartu (move)"))
-		return
+	bodyErr := httpx.DecodeJSON(r, &req)
+	if bodyErr == nil && req.StatusID != nil {
+		bodyErr = unprocessable("use_move", "Ubah status lewat pemindahan kartu (move)")
 	}
 	// A PATCH that carried description answers with the full DTO (the
 	// client's editor needs the stored doc and its new rev); any other PATCH
 	// answers lean.
 	var out any
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+		pid, err := dbq.New(tx).GetItemProjectID(ctx, itemID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return mutation.ErrItemNotFound()
+		}
+		if err != nil {
+			return err
+		}
 		cur, err := lockedItem(ctx, tx, user, pid, itemID)
 		if err != nil {
 			return err
+		}
+		if bodyErr != nil {
+			return bodyErr
 		}
 		item, err := applyPatch(ctx, tx, h, user, cur, req, cmid)
 		if err != nil {

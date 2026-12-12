@@ -1,19 +1,24 @@
 package server_test
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"pmapp/internal/server"
 )
 
-// tokenPackages are the packages with routes in server.TokenRoutes. T12 adds
-// pages and analytics.
-var tokenPackages = []string{"items", "workflow", "comments", "relations", "projects", "search", "attachments", "cycles", "mutation"}
+// tokenPackages are the packages with routes in server.TokenRoutes (checked by
+// TestTokenRoutePackagesAreScanned), plus mutation, which they share. T12
+// adds pages and analytics.
+var tokenPackages = []string{"items", "workflow", "comments", "relations", "projects", "search", "attachments", "cycles", "archive", "mutation"}
 
 // visibilityTerms are the session-only visibility primitives. In a token
 // package every check must go through the principal (package access,
@@ -22,16 +27,11 @@ var tokenPackages = []string{"items", "workflow", "comments", "relations", "proj
 var visibilityTerms = []string{"CanViewProject(", "pm_visible_project_ids", "pm_can_view_project"}
 
 // sessionQueryAllowlist: sqlc queries built on the session primitives that
-// token packages may still call, and why.
+// token packages may still call, and why. CanViewProject is not here: only
+// package access (not a token package) calls it.
 var sessionQueryAllowlist = map[string]string{
-	"CanViewProject":       "access/access.go only: the owner-visibility half of access.Check",
 	"FilterProjectViewers": "recipients, not the principal: who may receive a notification or event",
 	"ValidAssignees":       "assignee candidates: who may be assigned, not who is asking",
-}
-
-// fileAllowlist: token-package files that may name a visibility term.
-var fileAllowlist = map[string]bool{
-	filepath.Join("projects", "access.go"): true,
 }
 
 var sqlcName = regexp.MustCompile(`(?m)^--\s*name:\s*(\w+)`)
@@ -87,11 +87,9 @@ func TestNoDirectVisibilityCallsInTokenPackages(t *testing.T) {
 			require.NoError(t, err)
 			src := string(b)
 			scanned++
-			if !fileAllowlist[rel] {
-				for _, term := range visibilityTerms {
-					if strings.Contains(src, term) {
-						t.Errorf("%s names %q: check visibility through the principal (package access)", rel, term)
-					}
+			for _, term := range visibilityTerms {
+				if strings.Contains(src, term) {
+					t.Errorf("%s names %q: check visibility through the principal (package access)", rel, term)
 				}
 			}
 			for name := range queries {
@@ -105,4 +103,40 @@ func TestNoDirectVisibilityCallsInTokenPackages(t *testing.T) {
 		}
 	}
 	assert.Greater(t, scanned, 30)
+}
+
+// TestTokenRoutePackagesAreScanned: the package that registers each
+// server.TokenRoutes entry (found in the source: r.Get("/pattern", …) with
+// the /api prefix removed) is in tokenPackages, so adding a token route in a
+// new package cannot skip the visibility scan.
+func TestTokenRoutePackagesAreScanned(t *testing.T) {
+	root, err := filepath.Abs("..") // api/internal
+	require.NoError(t, err)
+	type src struct{ pkg, text string }
+	var sources []src
+	require.NoError(t, filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, filepath.Dir(path))
+		sources = append(sources, src{pkg: filepath.ToSlash(rel), text: string(b)})
+		return nil
+	}))
+	methods := map[string]string{"GET": "Get", "POST": "Post", "PATCH": "Patch", "PUT": "Put", "DELETE": "Delete"}
+	for _, tr := range server.TokenRoutes {
+		sub := strings.TrimPrefix(tr.Pattern, "/api")
+		re := regexp.MustCompile(`\.` + methods[tr.Method] + `\(\s*"` + regexp.QuoteMeta(sub) + `"`)
+		var pkgs []string
+		for _, s := range sources {
+			if re.MatchString(s.text) {
+				pkgs = append(pkgs, s.pkg)
+			}
+		}
+		require.Len(t, pkgs, 1, "%s %s is registered by exactly one package: %v", tr.Method, tr.Pattern, pkgs)
+		assert.True(t, slices.Contains(tokenPackages, pkgs[0]), "%s %s is registered in %s, which tokenPackages does not scan", tr.Method, tr.Pattern, pkgs[0])
+	}
 }

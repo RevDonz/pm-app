@@ -23,7 +23,8 @@ RETURNING version, updated_at;
 -- (archived_at, id). pattern is NULL (no search) or an ILIKE pattern whose
 -- wildcards the caller escaped; it matches the key ("BIL-142") or the title.
 -- The lean column list of items.Row (struct conversion). The caller checked
--- the project is visible (single-project check, pm_can_view_project).
+-- the project with projects.Require (the request principal: owner
+-- visibility, then a token's project boundary).
 SELECT w.id, w.project_id, w.number, w.type, w.title, (w.description_text <> '')::boolean AS has_description, w.description_rev,
        w.status_id, w.priority, w.sort_key, w.due_date, w.created_by, w.requester_name, w.requester_email, w.completion_note,
        w.bug_severity, w.bug_app_version, w.bug_environment, w.bug_steps, w.version, w.created_at, w.updated_at,

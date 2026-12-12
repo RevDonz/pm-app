@@ -296,3 +296,59 @@ func TestEveryTokenRouteEnforcesBoundary(t *testing.T) {
 	assert.Equal(t, 1, f.Count(`SELECT count(*) FROM item_relations`))
 	assert.Zero(t, f.Count(`SELECT count(*) FROM comments`))
 }
+
+// T3 follow-up (Security): the write routes reachable by tokens resolve the
+// item and run RequireWrite before they validate the request, so a hidden
+// item answers exactly like a missing one whatever the body or the
+// X-Client-Mutation-Id header (no existence oracle). For a token outside its
+// project the answer is 403 token_project_forbidden, not a validation error.
+func TestHiddenItemWritesAnswerLikeMissingWhateverTheBody(t *testing.T) {
+	f := newFixture(t)
+	hidden := f.CreateIn(f.Priv, `{"title":"Rahasia"}`)
+	_, raw := f.principal(f.M, testutil.TokenOpts{})
+	missing := uuid.Must(uuid.NewV7()).String()
+	bodies := []string{`{`, `[]`, `{"status_id":"` + uuid.Must(uuid.NewV7()).String() + `"}`, `{"title":""}`, `{"kind":"nope"}`, `{}`}
+	routes := []struct{ method, suffix string }{
+		{"PATCH", ""}, {"POST", "/comments"}, {"POST", "/relations"}, {"POST", "/move"},
+	}
+	send := func(method, path, body, auth string, hdr ...string) response {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if auth == "" {
+			req.Header.Set("Origin", apienv.BaseURL)
+			req.AddCookie(f.MC)
+		} else {
+			req.Header.Set("Authorization", "Bearer "+auth)
+		}
+		for i := 0; i+1 < len(hdr); i += 2 {
+			req.Header.Set(hdr[i], hdr[i+1])
+		}
+		rec := httptest.NewRecorder()
+		f.H.ServeHTTP(rec, req)
+		return observe(rec)
+	}
+	for _, rt := range routes {
+		for _, body := range bodies {
+			for name, tok := range map[string]string{"session": "", "token": raw} {
+				h := send(rt.method, "/api/items/"+hidden.ID.String()+rt.suffix, body, tok)
+				m := send(rt.method, "/api/items/"+missing+rt.suffix, body, tok)
+				assert.Equal(t, http.StatusNotFound, h.Status, "%s %s %s body %s: %s", name, rt.method, rt.suffix, body, h.Body)
+				assert.Equal(t, m, h, "%s %s %s body %s", name, rt.method, rt.suffix, body)
+			}
+		}
+		// a malformed mutation id is refused alike for both (before any lookup)
+		h := send(rt.method, "/api/items/"+hidden.ID.String()+rt.suffix, `{`, "", "X-Client-Mutation-Id", strings.Repeat("x", 65))
+		m := send(rt.method, "/api/items/"+missing+rt.suffix, `{`, "", "X-Client-Mutation-Id", strings.Repeat("x", 65))
+		assert.Equal(t, m, h, "%s %s: bad mutation id", rt.method, rt.suffix)
+	}
+
+	// A token limited to A gets 403 on B's item, whatever the body.
+	itemB := f.CreateIn(f.B, `{"title":"Di B"}`)
+	_, tokA := f.principal(f.UID, testutil.TokenOpts{ProjectIDs: []uuid.UUID{f.P.ID}})
+	for _, rt := range routes {
+		for _, body := range bodies {
+			got := send(rt.method, "/api/items/"+itemB.ID.String()+rt.suffix, body, tokA)
+			assert.Equal(t, http.StatusForbidden, got.Status, "%s %s body %s: %s", rt.method, rt.suffix, body, got.Body)
+		}
+	}
+}

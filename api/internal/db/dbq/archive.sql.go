@@ -128,7 +128,8 @@ type ListArchivedItemsRow struct {
 // (archived_at, id). pattern is NULL (no search) or an ILIKE pattern whose
 // wildcards the caller escaped; it matches the key ("BIL-142") or the title.
 // The lean column list of items.Row (struct conversion). The caller checked
-// the project is visible (single-project check, pm_can_view_project).
+// the project with projects.Require (the request principal: owner
+// visibility, then a token's project boundary).
 func (q *Queries) ListArchivedItems(ctx context.Context, arg ListArchivedItemsParams) ([]ListArchivedItemsRow, error) {
 	rows, err := q.db.Query(ctx, listArchivedItems,
 		arg.ProjectID,

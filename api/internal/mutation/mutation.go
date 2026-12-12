@@ -129,9 +129,9 @@ func (m *Runner) WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	httpx.WriteError(w, &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan pada server"})
 }
 
-func notFoundErr() *httpx.Error {
-	return &httpx.Error{Status: http.StatusNotFound, Code: "project_not_found", Message: "Proyek tidak ditemukan"}
-}
+// notFoundErr is access.ErrProjectNotFound: one constructor for every
+// project 404, so a missing and a hidden project answer byte for byte alike.
+var notFoundErr = access.ErrProjectNotFound
 
 func internalErr() *httpx.Error {
 	return &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan pada server"}

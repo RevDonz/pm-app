@@ -16,9 +16,9 @@ import (
 	"pmapp/internal/mutation"
 )
 
-func notFoundErr() *httpx.Error {
-	return &httpx.Error{Status: http.StatusNotFound, Code: "project_not_found", Message: "Proyek tidak ditemukan"}
-}
+// notFoundErr is access.ErrProjectNotFound: one constructor, so every
+// project 404 (hidden and missing alike) is byte-identical.
+var notFoundErr = access.ErrProjectNotFound
 
 func internalErr() *httpx.Error {
 	return &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan pada server"}

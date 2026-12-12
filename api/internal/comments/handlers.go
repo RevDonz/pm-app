@@ -75,28 +75,24 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, mutation.ErrItemNotFound())
 		return
 	}
-	pid, err := dbq.New(h.pool).GetItemProjectID(r.Context(), itemID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		httpx.WriteError(w, mutation.ErrItemNotFound())
-		return
-	}
-	if err != nil {
-		slog.Error("comments: item project", "err", err)
-		httpx.WriteError(w, &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan pada server"})
-		return
-	}
-	cmid, e := mutation.ID(r)
+	cmid, e := mutation.ID(r) // the same answer for every item, so no oracle
 	if e != nil {
 		httpx.WriteError(w, e)
 		return
 	}
+	// The body is answered only after the item is found and writable by the
+	// principal: a hidden item answers like a missing one, whatever the body.
 	var req createReq
-	if e := httpx.DecodeJSON(r, &req); e != nil {
-		httpx.WriteError(w, e)
-		return
-	}
+	bodyErr := httpx.DecodeJSON(r, &req)
 	var out Comment
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
+		pid, err := dbq.New(tx).GetItemProjectID(ctx, itemID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return mutation.ErrItemNotFound()
+		}
+		if err != nil {
+			return err
+		}
 		if e := projects.RequireWrite(ctx, tx, user, pid); e != nil {
 			return hide(e, mutation.ErrItemNotFound)
 		}
@@ -105,7 +101,9 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		} else if err != nil {
 			return err
 		}
-		var err error
+		if bodyErr != nil {
+			return bodyErr
+		}
 		out, err = h.svc.Create(ctx, tx, user, itemID, req.Body, req.ToRequester, cmid)
 		return err
 	}) {

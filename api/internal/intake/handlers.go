@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/access"
 	"pmapp/internal/auth"
 	"pmapp/internal/comments"
 	"pmapp/internal/db"
@@ -176,7 +177,7 @@ func errInvalidCursor() *httpx.Error {
 }
 
 func projectNotFound() *httpx.Error {
-	return &httpx.Error{Status: http.StatusNotFound, Code: "project_not_found", Message: "Proyek tidak ditemukan"}
+	return access.ErrProjectNotFound()
 }
 
 // act runs one intake action of the session user: the item id and the
