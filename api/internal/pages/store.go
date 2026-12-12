@@ -34,16 +34,45 @@ const (
 	// page in this interval (G69).
 	ContentEventInterval = 60 * time.Second
 	// RevisionInterval: a save keeps the old document as a revision when the
-	// newest revision is older than this (§5.6.1).
+	// newest hourly revision is older than this (§5.6.1).
 	RevisionInterval = time.Hour
+	// ShrinkRevisionInterval: a save that cuts the text by more than half
+	// keeps the old document too, but at most once per page in this interval.
+	ShrinkRevisionInterval = 5 * time.Minute
+	// MaxShrinkRevisions of a page's MaxRevisionsPerPage are for shrink
+	// revisions, the rest for hourly ones: each kind is pruned on its own, so
+	// cutting and restoring a text over and over never evicts the hourly
+	// history.
+	MaxShrinkRevisions = 50
 	// unknownMember is the name shown for a mention of anyone who cannot view
 	// the project (the same text the web renders).
 	unknownMember = "Anggota tidak dikenal"
-	// storeTimeouts bound every lock wait (G68: 503 page_busy, well inside
-	// collab's 10 s client timeout) and every statement of a store, so that a
-	// store whose request is gone cannot keep the project locked.
+	// storeTimeouts bound every lock wait (G68: 503 page_busy) and every
+	// statement of a store, so that a store whose request is gone cannot keep
+	// the page or the project locked.
 	storeTimeouts = "SET LOCAL lock_timeout = '3s'; SET LOCAL statement_timeout = '5s'"
+	// parseSlotWait bounds the wait for a parse slot (503 busy).
+	parseSlotWait = 3 * time.Second
 )
+
+// storeDeadline bounds a whole Store, its waits for a parse slot and a pool
+// connection included. With the 2 s a request may wait for its in-flight slot
+// (server.NewInternal) it ends inside collab's 10 s client timeout, so collab
+// hears the answer.
+var storeDeadline = 7500 * time.Millisecond
+
+// parseSlots: at most two documents are parsed at once in the process. A
+// crafted 2 MiB document takes some 100 MiB while it is parsed; a store's
+// other memory is bounded by its body and the in-flight slots. Waiting holds
+// no database connection.
+var parseSlots = make(chan struct{}, 2)
+
+// parsePage is richtext.ParsePageDoc; tests replace it to count and to block.
+var parsePage = richtext.ParsePageDoc
+
+// errNeedsProject: the save emits an event or keeps a revision and runs
+// without the project lock; Store starts it again with that lock.
+var errNeedsProject = errors.New("pages: store needs the project lock")
 
 // StoreRequest is the body of POST /internal/collab/store.
 type StoreRequest struct {
@@ -78,12 +107,15 @@ func (e *StaleError) Error() string {
 }
 
 // MentionContext is what a save tells the mention notifier (§5.6.6). Old
-// (nil on the first save) and New are normalised documents; ContentText is
+// (nil on the first save) and New are normalised documents; Added are the
+// ids New mentions and Old does not, in document order (never empty): use it
+// instead of parsing the documents, the page row is locked; ContentText is
 // New's stored text; Actor holds a validated write grant (G25).
 type MentionContext struct {
 	PageID, ProjectID     uuid.UUID
 	ProjectKey, PageTitle string
 	Old, New              json.RawMessage
+	Added                 []uuid.UUID
 	ContentText           string
 	Actor                 uuid.UUID
 }
@@ -91,7 +123,9 @@ type MentionContext struct {
 // MentionFunc notifies newly mentioned users inside the store's
 // transaction, after the page row is updated; an error rolls the save back.
 // The ids in the documents are whatever an editor wrote: the function must
-// notify only users who can view the project.
+// notify only users who can view the project. It holds the page lock and not
+// always the project lock: it must never lock the project row (nor emit an
+// event, which does).
 type MentionFunc func(ctx context.Context, tx pgx.Tx, m MentionContext) error
 
 // StoreDeps are Store's collaborators; the zero value works.
@@ -108,6 +142,10 @@ func (d StoreDeps) now() time.Time {
 	return d.Now()
 }
 
+func errStoreBusy() *httpx.Error {
+	return &httpx.Error{Status: http.StatusServiceUnavailable, Code: "busy", Message: "Server internal sedang sibuk."}
+}
+
 func errPageBusy() *httpx.Error {
 	return &httpx.Error{Status: http.StatusServiceUnavailable, Code: "page_busy", Message: "Halaman sedang dipakai proses lain. Coba lagi."}
 }
@@ -120,34 +158,90 @@ func errInvalidContent() *httpx.Error {
 	return &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "invalid_content", Message: "Isi halaman tidak valid."}
 }
 
-// Store saves a page's content from collab in one transaction (§5.6.4, G68),
-// in this order: the project lock (no archive gate, G24), then the page row
-// (404 page_not_found, 410 page_deleted); an authorised live write grant
-// (403 no_grant); base_rev equal to content_rev (else *StaleError); the same
-// state as stored is a no-op; size (413 page_too_large) and content (422
-// invalid_content); the revision of the old document; the save; mentions;
-// the coalesced page.updated event. A lock not obtained within 3 s or a
-// statement over 5 s is 503 page_busy; a data error of Postgres is 422.
+// Store saves a page's content from collab (§5.6.4, G68). It refuses, in
+// this order: 404 page_not_found, 410 page_deleted; no authorised live write
+// grant (403 no_grant); base_rev not equal to content_rev (*StaleError);
+// the state already stored is a no-op (200); size (413 page_too_large) and
+// content (422 invalid_content). Then it keeps a revision of the old
+// document when one is due, saves, hands new mentions to d.Mentions and
+// emits the coalesced page.updated event.
+//
+// The refusals up to the no-op are decided twice: first without a lock, so
+// that a hopeless store never gets its document parsed, then under the page
+// lock, which is the authority. Parsing happens in between, in one of two
+// process-wide slots (503 busy after parseSlotWait) and with no lock and no
+// connection held.
+//
+// Most saves lock only the page row, so typing never waits for the project.
+// Only an event or a revision needs the project lock, and that is taken
+// before the page lock like everywhere else: a save that finds one due while
+// it holds only the page rolls back and starts once more with the project
+// lock. There is no archive gate (G24).
+//
+// A lock not obtained within 3 s, a statement over 5 s or the whole store
+// over storeDeadline is 503 page_busy; a data error of Postgres is 422.
 //
 // editor_ids and last_editor_id count only for users with such a grant: the
 // others are dropped, and without a validated last editor
 // content_updated_by keeps its value (P20), the event has no actor and no
 // mention is notified (G25).
 func Store(ctx context.Context, pool *pgxpool.Pool, req StoreRequest, d StoreDeps) (StoreResult, error) {
-	in := prepare(req) // outside the transaction: no lock is held meanwhile
-	var res StoreResult
-	err := db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, storeTimeouts); err != nil {
-			return err
-		}
-		var err error
-		res, err = store(ctx, tx, req, in, d)
-		return err
-	})
-	if err != nil {
-		return StoreResult{}, storeError(err)
+	sctx, cancel := context.WithTimeout(ctx, storeDeadline)
+	defer cancel()
+	res, err := storePage(sctx, pool, req, d)
+	if err == nil {
+		return res, nil
 	}
-	return res, nil
+	err = storeError(err)
+	var he *httpx.Error
+	var stale *StaleError
+	if !errors.As(err, &he) && !errors.As(err, &stale) && sctx.Err() != nil && ctx.Err() == nil {
+		err = errPageBusy() // storeDeadline passed; the caller still listens
+	}
+	return StoreResult{}, err
+}
+
+func storePage(ctx context.Context, pool *pgxpool.Pool, req StoreRequest, d StoreDeps) (StoreResult, error) {
+	in := decodeState(req)
+	q := dbq.New(pool)
+	row, err := q.GetPageForStore(ctx, req.PageID)
+	page := dbq.LockPageForStoreRow(row)
+	chk, err := checkStore(ctx, q, page, err, req, in)
+	if err != nil || chk.unchanged {
+		return StoreResult{ContentRev: page.ContentRev}, err
+	}
+	if in.err != nil {
+		return StoreResult{}, in.err
+	}
+	if err := in.parse(ctx, req.Content); err != nil {
+		return StoreResult{}, err
+	}
+	withProject := eventDue(page, d.now())
+	for {
+		var res StoreResult
+		err := db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, storeTimeouts); err != nil {
+				return err
+			}
+			if withProject {
+				// project_id never changes. No row: the project is gone, and
+				// its pages with it.
+				if _, err := dbq.New(tx).LockProject(ctx, page.ProjectID); errors.Is(err, pgx.ErrNoRows) {
+					return ErrPageNotFound()
+				} else if err != nil {
+					return fmt.Errorf("pages: lock project: %w", err)
+				}
+			}
+			var err error
+			res, err = store(ctx, tx, req, in, d, withProject)
+			return err
+		})
+		if errors.Is(err, errNeedsProject) && !withProject {
+			withProject = true
+			continue
+		}
+		return res, err
+	}
 }
 
 // storeError maps what Postgres raised (§5.6.4): lock_not_available and
@@ -168,92 +262,142 @@ func storeError(err error) error {
 	return err
 }
 
-// prepared is the part of a save that needs no database. err is the
-// validation result, which Store reports only after the grant and base_rev
-// checks.
+// prepared is the part of a save that needs no database: the decoded state,
+// then (parse) the normalised document. err is what decodeState found wrong,
+// reported only after the grant and base_rev checks.
 type prepared struct {
 	state   []byte
 	sum     [sha256.Size]byte
+	err     error
 	content json.RawMessage
 	// text is content's text where a mention is "@" + NUL + id + NUL;
 	// mentions are those ids. The normaliser removes NUL from the document,
 	// so text typed by a user never reads as a mention.
 	text     string
 	mentions []uuid.UUID
-	err      error
 }
 
-func prepare(req StoreRequest) prepared {
-	var p prepared
+// decodeState decodes and bounds what is cheap to check.
+func decodeState(req StoreRequest) *prepared {
+	p := &prepared{}
 	state, err := base64.StdEncoding.DecodeString(req.StateB64)
 	switch {
 	case err != nil, len(state) == 0: // a Yjs update is never empty
 		p.err = errInvalidContent()
-		return p
 	case len(state) > MaxStateBytes, len(req.Content) > richtext.MaxPageDocBytes:
 		p.err = errPageTooLarge()
-		return p
+	default:
+		p.state, p.sum = state, sha256.Sum256(state)
 	}
-	p.state, p.sum = state, sha256.Sum256(state)
-	if p.content, err = richtext.NormalizePageDoc(req.Content); err != nil {
-		p.err = errInvalidContent()
-		return p
+	return p
+}
+
+// parse normalises the document and takes its text, in a parse slot.
+func (p *prepared) parse(ctx context.Context, content json.RawMessage) error {
+	t := time.NewTimer(parseSlotWait)
+	defer t.Stop()
+	select {
+	case parseSlots <- struct{}{}:
+	case <-t.C:
+		return errStoreBusy()
+	case <-ctx.Done():
+		return ctx.Err()
 	}
+	defer func() { <-parseSlots }()
+	doc, err := parsePage(content)
+	switch {
+	case errors.Is(err, richtext.ErrPageDocTooLarge):
+		return errPageTooLarge()
+	case err != nil:
+		return errInvalidContent()
+	}
+	p.content = doc.JSON
 	seen := map[uuid.UUID]bool{}
-	p.text = richtext.PlainTextWith(p.content, func(id uuid.UUID) string {
+	p.text = doc.Text(func(id uuid.UUID) string {
 		if !seen[id] {
 			seen[id] = true
 			p.mentions = append(p.mentions, id)
 		}
 		return "\x00" + id.String() + "\x00"
 	})
-	return p
+	return nil
 }
 
-// store runs the steps of Store inside its transaction.
-func store(ctx context.Context, tx pgx.Tx, req StoreRequest, in prepared, d StoreDeps) (StoreResult, error) {
-	q := dbq.New(tx)
-	page, err := lockForStore(ctx, q, req.PageID)
-	if err != nil {
-		return StoreResult{}, err
+// checked is the outcome of checkStore: the authorised writers, or that the
+// page already has this state.
+type checked struct {
+	writers   []uuid.UUID
+	unchanged bool
+}
+
+// checkStore runs the checks that need only the page's metadata, in Store's
+// order. rowErr is the error of reading page. Under the page lock its answer
+// is final; without it, it holds for the moment of the read.
+func checkStore(ctx context.Context, q *dbq.Queries, page dbq.LockPageForStoreRow, rowErr error, req StoreRequest, in *prepared) (checked, error) {
+	switch {
+	case errors.Is(rowErr, pgx.ErrNoRows):
+		return checked{}, ErrPageNotFound()
+	case rowErr != nil:
+		return checked{}, fmt.Errorf("pages: page for store: %w", rowErr)
+	case page.Deleted:
+		return checked{}, errPageDeleted()
 	}
 	writers, err := q.ListAuthorisedPageWriters(ctx, page.ID)
 	if err != nil {
-		return StoreResult{}, fmt.Errorf("pages: writers: %w", err)
+		return checked{}, fmt.Errorf("pages: writers: %w", err)
 	}
 	if len(writers) == 0 {
-		return StoreResult{}, errNoGrant()
+		return checked{}, errNoGrant()
 	}
 	if page.ContentRev != req.BaseRev {
 		cur, err := q.GetPageState(ctx, page.ID)
-		if err != nil {
-			return StoreResult{}, fmt.Errorf("pages: current state: %w", err)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows): // deleted since the unlocked read
+			return checked{}, errPageDeleted()
+		case err != nil:
+			return checked{}, fmt.Errorf("pages: current state: %w", err)
 		}
-		return StoreResult{}, &StaleError{ContentRev: cur.ContentRev, State: cur.YdocState}
+		return checked{}, &StaleError{ContentRev: cur.ContentRev, State: cur.YdocState}
 	}
-	if in.state != nil && bytes.Equal(in.sum[:], page.ContentSha256) {
-		return StoreResult{ContentRev: page.ContentRev}, nil
+	return checked{writers: writers, unchanged: in.state != nil && bytes.Equal(in.sum[:], page.ContentSha256)}, nil
+}
+
+// store is the locked part of Store. hasProject says that the transaction
+// holds the project lock; without it, it returns errNeedsProject before
+// writing anything when an event or a revision is due.
+func store(ctx context.Context, tx pgx.Tx, req StoreRequest, in *prepared, d StoreDeps, hasProject bool) (StoreResult, error) {
+	q := dbq.New(tx)
+	page, err := q.LockPageForStore(ctx, req.PageID)
+	chk, err := checkStore(ctx, q, page, err, req, in)
+	if err != nil || chk.unchanged {
+		return StoreResult{ContentRev: page.ContentRev}, err
 	}
-	if in.err != nil {
-		return StoreResult{}, in.err
-	}
+	writers := chk.writers
 	names, err := mentionNames(ctx, q, page.ProjectID, in.mentions)
 	if err != nil {
 		return StoreResult{}, err
 	}
 	text := richtext.TruncateUTF8(fillMentions(in.text, names), richtext.MaxPageTextBytes)
 	now := d.now() // after the lock waits, so successive saves keep their order
-
-	revised, err := keepRevision(ctx, q, page, len(text), now)
+	emits := eventDue(page, now)
+	rev, err := revisionDue(ctx, q, page, len(text), now)
 	if err != nil {
 		return StoreResult{}, err
+	}
+	if (emits || rev != noRevision) && !hasProject {
+		return StoreResult{}, errNeedsProject
+	}
+	if rev != noRevision {
+		if err := keepRevision(ctx, q, page.ID, rev); err != nil {
+			return StoreResult{}, err
+		}
 	}
 	var last *uuid.UUID
 	if req.LastEditorID != nil && slices.Contains(writers, *req.LastEditorID) {
 		last = req.LastEditorID
 	}
 	editors := []uuid.UUID{}
-	if !revised {
+	if rev == noRevision {
 		editors = append(editors, page.EditorsSinceRevision...)
 	}
 	for _, id := range req.EditorIDs {
@@ -261,34 +405,40 @@ func store(ctx context.Context, tx pgx.Tx, req StoreRequest, in prepared, d Stor
 			editors = append(editors, id)
 		}
 	}
-	notify := d.Mentions != nil && last != nil && len(in.mentions) > 0
 	var old []byte
-	if notify {
+	var added []uuid.UUID
+	if d.Mentions != nil && last != nil && len(in.mentions) > 0 {
 		if old, err = q.GetPageContent(ctx, page.ID); err != nil {
 			return StoreResult{}, fmt.Errorf("pages: old content: %w", err)
+		}
+		before := map[uuid.UUID]bool{}
+		for _, id := range richtext.PageMentions(old) {
+			before[id] = true
+		}
+		for _, id := range in.mentions {
+			if !before[id] {
+				added = append(added, id)
+			}
 		}
 	}
 	row, err := q.UpdatePageContent(ctx, dbq.UpdatePageContentParams{
 		ID: page.ID, BaseRev: req.BaseRev, YdocState: in.state, ContentSha256: in.sum[:], Content: in.content, ContentText: text,
 		Editors: editors, LastEditorID: last, Now: pgtype.Timestamptz{Time: now, Valid: true},
+		Emits: emits, Shrinks: rev == shrinkRevision,
 	})
 	if err != nil {
 		return StoreResult{}, fmt.Errorf("pages: save content: %w", err)
 	}
 	m := toMeta(row)
-	if notify {
+	if len(added) > 0 {
 		if err := d.Mentions(ctx, tx, MentionContext{
 			PageID: page.ID, ProjectID: page.ProjectID, ProjectKey: page.ProjectKey, PageTitle: page.Title,
-			Old: old, New: in.content, ContentText: text, Actor: *last,
+			Old: old, New: in.content, Added: added, ContentText: text, Actor: *last,
 		}); err != nil {
 			return StoreResult{}, fmt.Errorf("pages: mentions: %w", err)
 		}
 	}
-	due, err := contentEventDue(ctx, q, page, now)
-	if err != nil {
-		return StoreResult{}, err
-	}
-	if due {
+	if emits {
 		payload, err := json.Marshal(UpdatedPayload{Meta: m, Fields: []string{FieldContent}})
 		if err != nil {
 			return StoreResult{}, err
@@ -299,31 +449,7 @@ func store(ctx context.Context, tx pgx.Tx, req StoreRequest, in prepared, d Stor
 			return StoreResult{}, err
 		}
 	}
-	return StoreResult{ContentRev: m.ContentRev, Emitted: due}, nil
-}
-
-// lockForStore takes the project lock, then the page row (the lock order of
-// every page write). project_id never changes, so reading it first is safe.
-// 404 when the page never existed or was purged (or its project is gone),
-// 410 when it is in the trash.
-func lockForStore(ctx context.Context, q *dbq.Queries, id uuid.UUID) (dbq.LockPageForStoreRow, error) {
-	var page dbq.LockPageForStoreRow
-	pid, err := q.GetPageProjectIDAny(ctx, id)
-	if err == nil {
-		_, err = q.LockProject(ctx, pid)
-	}
-	if err == nil {
-		page, err = q.LockPageForStore(ctx, id)
-	}
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return page, ErrPageNotFound()
-	case err != nil:
-		return page, fmt.Errorf("pages: lock for store: %w", err)
-	case page.Deleted:
-		return page, errPageDeleted()
-	}
-	return page, nil
+	return StoreResult{ContentRev: m.ContentRev, Emitted: emits}, nil
 }
 
 // mentionNames are the current names of the mentioned users who can view the
@@ -380,52 +506,65 @@ func fillMentions(text string, names map[uuid.UUID]string) string {
 	return b.String()
 }
 
-// keepRevision copies the document about to be replaced as a revision when
-// the newest one is older than RevisionInterval, or when the save cuts
-// content_text (newLen bytes) by more than half (§5.6.1). A page without any
-// revision counts from its creation; one never saved has nothing to keep.
-// It reports whether it did.
-func keepRevision(ctx context.Context, q *dbq.Queries, page dbq.LockPageForStoreRow, newLen int, now time.Time) (bool, error) {
+type revisionKind int
+
+const (
+	noRevision revisionKind = iota
+	hourlyRevision
+	shrinkRevision
+)
+
+// revisionDue says whether this save first copies the document it replaces
+// (§5.6.1): hourly when the newest hourly revision is older than
+// RevisionInterval (a page without one counts from its creation), else as a
+// shrink revision when the save cuts content_text (to newLen bytes) by more
+// than half and the last of those was taken ShrinkRevisionInterval ago. A
+// page never saved has nothing to keep.
+func revisionDue(ctx context.Context, q *dbq.Queries, page dbq.LockPageForStoreRow, newLen int, now time.Time) (revisionKind, error) {
 	if !page.HasContent {
-		return false, nil
+		return noRevision, nil
 	}
-	if newLen*2 >= int(page.TextBytes) {
-		last, err := q.LastPageRevisionAt(ctx, page.ID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			last = page.CreatedAt
-		} else if err != nil {
-			return false, fmt.Errorf("pages: last revision: %w", err)
-		}
-		if now.Sub(last.Time) <= RevisionInterval {
-			return false, nil
-		}
+	last, err := q.LastHourlyRevisionAt(ctx, page.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		last = page.CreatedAt
+	} else if err != nil {
+		return noRevision, fmt.Errorf("pages: last revision: %w", err)
 	}
-	id, err := uuid.NewV7()
-	if err != nil {
-		return false, err
+	if now.Sub(last.Time) > RevisionInterval {
+		return hourlyRevision, nil
 	}
-	if err := q.InsertPageRevision(ctx, dbq.InsertPageRevisionParams{ID: id, PageID: page.ID}); err != nil {
-		return false, fmt.Errorf("pages: revision: %w", err)
+	if newLen*2 < int(page.TextBytes) && (!page.LastShrinkRevisionAt.Valid || now.Sub(page.LastShrinkRevisionAt.Time) >= ShrinkRevisionInterval) {
+		return shrinkRevision, nil
 	}
-	return true, nil
+	return noRevision, nil
 }
 
-// contentEventDue reports whether this save emits page.updated: at most one
-// content event per ContentEventInterval and page (G69). When the previous
-// save is that old no event can be younger. Otherwise the last event's own
-// save time decides, not the previous save: while someone types without a
-// pause every save follows another within seconds, and readers must still
-// hear of it once a minute.
-func contentEventDue(ctx context.Context, q *dbq.Queries, page dbq.LockPageForStoreRow, now time.Time) (bool, error) {
-	if !page.ContentUpdatedAt.Valid || now.Sub(page.ContentUpdatedAt.Time) >= ContentEventInterval {
-		return true, nil
+// keepRevision copies the page's document and prunes the revisions of the
+// same kind over their quota.
+func keepRevision(ctx context.Context, q *dbq.Queries, pageID uuid.UUID, kind revisionKind) error {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return err
 	}
-	last, err := q.LastPageContentEventAt(ctx, dbq.LastPageContentEventAtParams{ProjectID: page.ProjectID, PageID: page.ID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return true, nil
+	if err := q.InsertPageRevision(ctx, dbq.InsertPageRevisionParams{ID: id, PageID: pageID, Shrink: kind == shrinkRevision}); err != nil {
+		return fmt.Errorf("pages: revision: %w", err)
+	}
+	if kind == shrinkRevision {
+		err = q.ThinShrinkRevisions(ctx, dbq.ThinShrinkRevisionsParams{PageID: pageID, Keep: MaxShrinkRevisions})
+	} else {
+		err = q.PruneHourlyRevisions(ctx, dbq.PruneHourlyRevisionsParams{PageID: pageID, Keep: MaxRevisionsPerPage - MaxShrinkRevisions})
 	}
 	if err != nil {
-		return false, fmt.Errorf("pages: last content event: %w", err)
+		return fmt.Errorf("pages: prune revisions: %w", err)
 	}
-	return now.Sub(last.Time) >= ContentEventInterval, nil
+	return nil
+}
+
+// eventDue reports whether a save at now emits page.updated: at most one
+// content event per ContentEventInterval and page (G69). The time of the
+// last event decides, not of the last save: while someone types without a
+// pause every save follows another within seconds, and readers must still
+// hear of it once a minute.
+func eventDue(page dbq.LockPageForStoreRow, now time.Time) bool {
+	return !page.LastContentEventAt.Valid || now.Sub(page.LastContentEventAt.Time) >= ContentEventInterval
 }

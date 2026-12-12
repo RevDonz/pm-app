@@ -148,7 +148,10 @@ func decode(r *http.Request, dst any) *httpx.Error {
 
 func (h *InternalHandlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if r.Context().Err() != nil {
-		return // collab hung up (its 10 s timeout): the transaction is rolled back, nobody reads an answer
+		// collab hung up (its 10 s timeout): the transaction is rolled back
+		// and nobody reads an answer.
+		slog.Debug("collab internal: request abandoned", "path", r.URL.Path)
+		return
 	}
 	var he *httpx.Error
 	if errors.As(err, &he) {
@@ -293,6 +296,10 @@ func (h *InternalHandlers) store(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := Store(r.Context(), h.pool, req, h.deps)
+	if err != nil && r.Context().Err() != nil {
+		slog.Debug("collab: store abandoned", "page_id", req.PageID)
+		return
+	}
 	var stale *StaleError
 	var he *httpx.Error
 	switch {

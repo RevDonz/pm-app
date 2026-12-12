@@ -6,10 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -152,15 +155,24 @@ func (e *storeEnv) contentEvents() []events.Event {
 	return out
 }
 
-// holdProject locks the project row in another transaction until release.
+// holdProject locks the project row in another transaction until release;
+// holdPage does so with the page row.
 func (e *storeEnv) holdProject() (release func()) {
+	return e.hold(`SELECT 1 FROM projects WHERE id = $1 FOR NO KEY UPDATE`, e.pid)
+}
+
+func (e *storeEnv) holdPage() (release func()) {
+	return e.hold(`SELECT 1 FROM pages WHERE id = $1 FOR NO KEY UPDATE`, e.page.ID)
+}
+
+func (e *storeEnv) hold(q string, id uuid.UUID) (release func()) {
 	e.t.Helper()
 	ctx := context.Background()
 	conn, err := pgx.ConnectConfig(ctx, e.pool.Config().ConnConfig)
 	require.NoError(e.t, err)
 	tx, err := conn.Begin(ctx)
 	require.NoError(e.t, err)
-	_, err = tx.Exec(ctx, `SELECT 1 FROM projects WHERE id = $1 FOR NO KEY UPDATE`, e.pid)
+	_, err = tx.Exec(ctx, q, id)
 	require.NoError(e.t, err)
 	done := false
 	release = func() {
@@ -237,7 +249,7 @@ type staleBody struct {
 func TestStoreConcurrentSameBaseRev(t *testing.T) {
 	e := newStoreEnv(t)
 	e.ok(e.post(e.req(0, "awal")))
-	release := e.holdProject()
+	release := e.holdPage()
 	type answer struct {
 		state string
 		rec   *httptest.ResponseRecorder
@@ -436,7 +448,7 @@ func TestStoreFiltersEditors(t *testing.T) {
 	assert.Zero(t, called, "no validated actor: no mentions (G25)")
 
 	budi := e.writer("Budi", "write")
-	req = e.docReq(2, "s3", pdoc(mentionPara("hai ", e.admin)))
+	req = e.docReq(2, "s3", pdoc(mentionPara("hai ", foreign)))
 	req.EditorIDs, req.LastEditorID = []uuid.UUID{budi}, &budi
 	_, err = pages.Store(context.Background(), e.pool, req, deps)
 	require.NoError(t, err)
@@ -464,15 +476,28 @@ func TestStoreMentionHook(t *testing.T) {
 	require.Len(t, got, 1)
 	m := got[0]
 	assert.Equal(t, []any{e.page.ID, e.pid, "HAL", "Rapat", e.admin, "halo @Admin"}, []any{m.PageID, m.ProjectID, m.ProjectKey, m.PageTitle, m.Actor, m.ContentText})
+	assert.Equal(t, []uuid.UUID{e.admin}, m.Added)
 	assert.JSONEq(t, string(old), string(m.Old))
 	assert.JSONEq(t, string(e.row().content), string(m.New))
 	assert.NotContains(t, string(m.New), "Label palsu")
 
+	// Nobody new: not called. Somebody beside an old mention: only they are added.
+	budi := e.user("budi@x.test", "Budi", "member")
+	deps.Mentions = func(_ context.Context, _ pgx.Tx, m pages.MentionContext) error { got = append(got, m); return nil }
+	_, err = pages.Store(context.Background(), e.pool, e.docReq(2, "s3", pdoc(mentionPara("lagi ", e.admin))), deps)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	_, err = pages.Store(context.Background(), e.pool, e.docReq(3, "s4", pdoc(mentionPara("lagi ", e.admin), mentionPara("dan ", budi))), deps)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	assert.Equal(t, []uuid.UUID{budi}, got[1].Added)
+
 	// A failing hook rolls the save back.
 	deps.Mentions = func(context.Context, pgx.Tx, pages.MentionContext) error { return fmt.Errorf("gagal") }
-	_, err = pages.Store(context.Background(), e.pool, e.docReq(2, "s3", pdoc(mentionPara("x ", e.admin))), deps)
+	carla := e.user("carla@x.test", "Carla", "member")
+	_, err = pages.Store(context.Background(), e.pool, e.docReq(4, "s5", pdoc(mentionPara("x ", carla))), deps)
 	require.Error(t, err)
-	assert.EqualValues(t, 2, e.row().rev)
+	assert.EqualValues(t, 4, e.row().rev)
 }
 
 func TestStoreRevisionKeepsOldState(t *testing.T) {
@@ -676,4 +701,362 @@ func TestStoreErrorTypes(t *testing.T) {
 	var he *httpx.Error
 	require.ErrorAs(t, err, &he)
 	assert.Equal(t, "no_grant", he.Code)
+}
+
+// crafted is a 2 MiB document nested as deep as allowed: the most expensive
+// one to parse.
+func crafted() string {
+	s := `{"type":"paragraph","content":[` + strings.TrimSuffix(strings.Repeat(`{"type":"text","text":"x"},`, 75000), ",") + `]}`
+	for i := 0; i < 60; i++ {
+		s = `{"type":"blockquote","content":[` + s + `]}`
+	}
+	return pdoc(s)
+}
+
+// However many stores run, at most two documents are parsed at once (one
+// crafted document takes some 100 MiB while it is), and an ordinary save
+// queued behind crafted ones still gets its answer within collab's timeout.
+func TestStoreParsesAtMostTwoAtOnce(t *testing.T) {
+	e := newStoreEnv(t)
+	var mu sync.Mutex
+	running, most := 0, 0
+	pages.WrapParsePage(t, func() {
+		mu.Lock()
+		running++
+		most = max(most, running)
+		mu.Unlock()
+	}, func() {
+		mu.Lock()
+		running--
+		mu.Unlock()
+	})
+	doc := crafted()
+	require.Less(t, len(doc), 2<<20)
+	h := e.internal()
+	call := func(r pages.StoreRequest) int {
+		req := httptest.NewRequest("POST", "/internal/collab/store", strings.NewReader(j(r)))
+		req.Header.Set("Authorization", "Bearer "+string(testCollabToAPI))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 7; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			assert.Contains(t, []int{200, 409, 503}, call(e.docReq(0, fmt.Sprint("s", i), doc)))
+		}()
+	}
+	require.Eventually(t, func() bool { mu.Lock(); defer mu.Unlock(); return most > 0 }, 20*time.Second, time.Millisecond)
+	start := time.Now()
+	assert.Contains(t, []int{200, 409, 503}, call(e.req(0, "kecil")))
+	assert.Less(t, time.Since(start), 10*time.Second)
+	wg.Wait()
+	assert.Equal(t, 2, most)
+}
+
+// With both parse slots taken a store gives up with a retryable 503 and
+// never holds a database connection; refusals that need no parsing are
+// answered at once.
+func TestStoreParseSlotsBusy(t *testing.T) {
+	e := newStoreEnv(t)
+	e.ok(e.post(e.req(0, "awal")))
+	entered, release := make(chan struct{}, 3), make(chan struct{})
+	pages.WrapParsePage(t, func() { entered <- struct{}{}; <-release }, func() {})
+	done := make(chan int, 2)
+	for i := 0; i < 2; i++ {
+		go func() { done <- e.post(e.req(1, fmt.Sprint("lama ", i))).Code }()
+	}
+	<-entered
+	<-entered
+	start := time.Now()
+	assert.Equal(t, 200, e.post(e.req(1, "awal")).Code, "same state: no parsing")
+	assert.Equal(t, 409, e.post(e.req(0, "x")).Code)
+	e.exec(`UPDATE collab_grants SET mode = 'read'`)
+	assert.Equal(t, 403, e.post(e.req(1, "x")).Code)
+	e.exec(`UPDATE collab_grants SET mode = 'write'`)
+	assert.Less(t, time.Since(start), 2*time.Second, "no parse slot needed")
+	e.refused(e.post(e.req(1, "antre")), 503, "busy")
+	assert.Zero(t, e.pool.Stat().AcquiredConns())
+	close(release)
+	assert.ElementsMatch(t, []int{200, 409}, []int{<-done, <-done})
+}
+
+func TestStoreDeadline(t *testing.T) {
+	e := newStoreEnv(t)
+	pages.SetStoreDeadline(t, 300*time.Millisecond)
+	release := e.holdProject()
+	start := time.Now()
+	e.refused(e.post(e.req(0, "x")), 503, "page_busy")
+	assert.Less(t, time.Since(start), 2*time.Second, "before the 3 s lock_timeout")
+	release()
+}
+
+// A document that only passes 2 MiB once normalised is as full as any other.
+func TestStoreTooLargeAfterNormalising(t *testing.T) {
+	e := newStoreEnv(t)
+	doc := pdoc(strings.TrimSuffix(strings.Repeat(`{"type":"heading"},`, 100000), ","))
+	require.Less(t, len(doc), 2<<20)
+	e.refused(e.post(e.docReq(0, "s", doc)), 413, "page_too_large")
+}
+
+// A save with no event and no revision due locks only the page: it succeeds
+// while another transaction holds the project. One that is due waits for the
+// project and is told to retry.
+func TestStoreNotDueIgnoresProjectLock(t *testing.T) {
+	e := newStoreEnv(t)
+	e.ok(e.post(e.req(0, strings.Repeat("a", 1000))))
+	release := e.holdProject()
+	start := time.Now()
+	assert.Equal(t, storeRes{2, false}, e.ok(e.post(e.req(1, strings.Repeat("b", 900)))))
+	assert.Less(t, time.Since(start), 2*time.Second)
+	// A revision is due (big shrink): found out under the page lock, started
+	// again with the project lock.
+	e.refused(e.post(e.req(2, "c")), 503, "page_busy")
+	assert.Empty(t, e.revisions())
+	release()
+	assert.Equal(t, storeRes{3, false}, e.ok(e.post(e.req(2, "c"))))
+	assert.Len(t, e.revisions(), 1)
+}
+
+// An event that falls due between the unlocked check and the page lock is
+// emitted by the one retry, with the project lock.
+func TestStoreDueAfterPageLock(t *testing.T) {
+	e := newStoreEnv(t)
+	t0 := time.Now()
+	e.storeAt(t0, e.req(0, "a"))
+	calls := 0
+	clock := func() time.Time {
+		calls++
+		if calls == 1 {
+			return t0.Add(59 * time.Second)
+		}
+		return t0.Add(60 * time.Second)
+	}
+	res, err := pages.Store(context.Background(), e.pool, e.req(1, "b"), pages.StoreDeps{Now: clock})
+	require.NoError(t, err)
+	assert.Equal(t, pages.StoreResult{ContentRev: 2, Emitted: true}, res)
+	assert.Equal(t, 3, calls, "unlocked, under the page lock, under both")
+	assert.Len(t, e.contentEvents(), 2)
+}
+
+// Stores that lock only the page, stores that lock the project too, title
+// changes, deletes and restores of one page all at once: no deadlock, no
+// lost rev, and the page's version follows its events.
+func TestStoreRacesPageWrites(t *testing.T) {
+	e := newStoreEnv(t)
+	e.ok(e.post(e.req(0, "awal")))
+	logs := captureLog(t)
+	stop := time.Now().Add(3 * time.Second)
+	path := "/api/pages/" + e.page.ID.String()
+	var saved atomic.Int64
+	var wg sync.WaitGroup
+	run := func(f func(i int)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; time.Now().Before(stop); i++ {
+				f(i)
+			}
+		}()
+	}
+	for w := 0; w < 4; w++ {
+		run(func(i int) {
+			rev := int64(e.count(`SELECT content_rev FROM pages WHERE id = $1`, e.page.ID))
+			d := pages.StoreDeps{}
+			if i%3 == 0 { // due: the event interval has passed
+				d.Now = func() time.Time { return time.Now().Add(time.Duration(rev) * time.Minute) }
+			}
+			_, err := pages.Store(context.Background(), e.pool, e.req(rev, fmt.Sprint(w, "-", i)), d)
+			var he *httpx.Error
+			var st *pages.StaleError
+			switch {
+			case err == nil:
+				saved.Add(1)
+			case errors.As(err, &st):
+			case errors.As(err, &he):
+				assert.Contains(t, []int{403, 410}, he.Status, he.Code)
+			default:
+				assert.NoError(t, err)
+			}
+		})
+	}
+	run(func(i int) {
+		assert.Contains(t, []int{200, 404}, e.patch(e.page.ID, `{"title":"Judul `+fmt.Sprint(i)+`"}`).Code)
+	})
+	run(func(int) {
+		assert.Contains(t, []int{200, 204}, e.do("DELETE", path, "", e.c).Code)
+		rec := e.do("POST", path+"/restore", "", e.c)
+		assert.Equal(t, 200, rec.Code, rec.Body.String())
+		_, err := e.pool.Exec(context.Background(), `INSERT INTO collab_grants (id, page_id, project_id, user_id, session_id, mode, expires_at)
+			VALUES ($1, $2, $3, $4, $5, 'write', now() + interval '1 hour') ON CONFLICT DO NOTHING`, uuid.Must(uuid.NewV7()), e.page.ID, e.pid, e.admin, e.sess)
+		assert.NoError(t, err)
+		time.Sleep(20 * time.Millisecond)
+	})
+	wg.Wait()
+	assert.NotContains(t, logs.String(), "request failed")
+	assert.NotContains(t, logs.String(), "40P01")
+	assert.Positive(t, saved.Load())
+	assert.Equal(t, saved.Load()+1, e.row().rev, "every 200 is one content_rev")
+	last := int64(0)
+	for _, ev := range e.pageEvents() {
+		assert.Greater(t, ev.Version, last, "event versions only grow")
+		last = ev.Version
+	}
+}
+
+// Typing that was under way when the project was archived is saved: the
+// archive's check answers read, but the write grant stays, unextended.
+func TestStoreAfterArchiveCheck(t *testing.T) {
+	e := &storeEnv{env: newCollabEnv(t)}
+	e.page, e.sess = e.create(`{"title":"Rapat"}`), e.sessionOf(e.c)
+	exp := time.Now().Add(2 * time.Hour).Truncate(time.Microsecond)
+	e.grantFor(e.page.ID, e.admin, e.sess, "write", exp)
+	grant := func() (string, time.Time) {
+		t.Helper()
+		var mode string
+		var at time.Time
+		require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT mode, expires_at FROM collab_grants WHERE page_id = $1 AND user_id = $2`, e.page.ID, e.admin).Scan(&mode, &at))
+		return mode, at
+	}
+	check := func(user, sess uuid.UUID) string {
+		t.Helper()
+		return e.check(checkPage{PageID: e.page.ID.String(), Users: []checkUser{{UserID: user.String(), SessionID: sess.String()}}})[0].Users[0].Mode
+	}
+	e.ok(e.post(e.req(0, "sebelum")))
+	e.exec(`UPDATE projects SET archived_at = now() WHERE id = $1`, e.pid)
+
+	assert.Equal(t, "read", check(e.admin, e.sess))
+	mode, at := grant()
+	assert.Equal(t, "write", mode)
+	assert.True(t, at.Equal(exp), "not extended")
+	e.ok(e.post(e.req(1, "terakhir")))
+
+	// The client reconnects in read mode before the last save arrives.
+	rec, tok := e.collabToken(e.page.ID, e.c)
+	require.Equal(t, 200, rec.Code)
+	assert.Equal(t, "read", tok.Mode)
+	mode, at = grant()
+	assert.Equal(t, "write", mode)
+	assert.True(t, at.Equal(exp))
+	e.ok(e.post(e.req(2, "paling akhir")))
+
+	// Who only ever had read cannot store, after a check either.
+	mia := e.user("mia@x.test", "Mia", "member")
+	mc := e.login("mia@x.test")
+	rec, _ = e.collabToken(e.page.ID, mc)
+	require.Equal(t, 200, rec.Code)
+	assert.Equal(t, "read", check(mia, e.sessionOf(mc)))
+	e.exec(`UPDATE collab_grants SET expires_at = now() - interval '1 second' WHERE user_id = $1`, e.admin)
+	req := e.req(3, "mia")
+	req.EditorIDs, req.LastEditorID = []uuid.UUID{mia}, &mia
+	e.refused(e.post(req), 403, "no_grant")
+	// An expired write grant is replaced by the read token's.
+	rec, _ = e.collabToken(e.page.ID, e.c)
+	require.Equal(t, 200, rec.Code)
+	mode, _ = grant()
+	assert.Equal(t, "read", mode)
+
+	// Unarchived: write again, and extended.
+	e.exec(`UPDATE projects SET archived_at = NULL WHERE id = $1`, e.pid)
+	assert.Equal(t, "write", check(e.admin, e.sess))
+	mode, at = grant()
+	assert.Equal(t, "write", mode)
+	assert.WithinDuration(t, time.Now().Add(12*time.Hour), at, 10*time.Second)
+	e.ok(e.post(e.req(3, "lagi")))
+}
+
+// Archived and no longer a member: none wins, the grant goes as ever.
+func TestStoreArchivedRemovedMember(t *testing.T) {
+	e := newStoreEnv(t)
+	e.exec(`UPDATE projects SET archived_at = now(), is_private = true WHERE id = $1`, e.pid)
+	e.exec(`DELETE FROM project_members WHERE project_id = $1`, e.pid)
+	e.refused(e.post(e.req(0, "x")), 403, "no_grant")
+	res := e.check(checkPage{PageID: e.page.ID.String(), Users: []checkUser{{UserID: e.admin.String(), SessionID: e.sess.String()}}})
+	assert.Equal(t, "none", res[0].Users[0].Mode)
+	assert.Zero(t, e.count(`SELECT count(*) FROM collab_grants`))
+}
+
+// Cutting the text and putting it back, 300 times: shrink revisions come at
+// most once per 5 minutes, never exceed their quota and never evict the
+// hourly history or the first copy of the real text.
+func TestStoreShrinkToggles(t *testing.T) {
+	for _, step := range []time.Duration{10 * time.Second, 150 * time.Second} {
+		t.Run(step.String(), func(t *testing.T) {
+			e := newStoreEnv(t)
+			t0 := time.Now()
+			e.exec(`INSERT INTO page_revisions (id, page_id, project_id, content_text, created_at)
+				SELECT gen_random_uuid(), $1, $2, 'jam ' || i, $3::timestamptz - i * interval '1 hour' - interval '1 minute' FROM generate_series(1, 100) i`, e.page.ID, e.pid, t0)
+			e.exec(`INSERT INTO page_revisions (id, page_id, project_id, content_text, created_at) VALUES (gen_random_uuid(), $1, $2, 'baru', $3)`, e.page.ID, e.pid, t0)
+			e.storeAt(t0, e.req(0, "ASLI "+strings.Repeat("a", 1000)))
+			var taken []time.Time // every distinct last_shrink_revision_at
+			for i := 1; i <= 300; i++ {
+				at := t0.Add(time.Duration(i) * step)
+				text := "sisa"
+				if i%2 == 0 {
+					text = fmt.Sprint("ulang ", i, strings.Repeat("b", 1000))
+				}
+				e.storeAt(at, e.req(int64(i), text))
+				var last *time.Time
+				require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT last_shrink_revision_at FROM pages WHERE id = $1`, e.page.ID).Scan(&last))
+				if last != nil && (len(taken) == 0 || !last.Equal(taken[len(taken)-1])) {
+					taken = append(taken, *last)
+				}
+			}
+			for i := 1; i < len(taken); i++ {
+				assert.GreaterOrEqual(t, taken[i].Sub(taken[i-1]), 5*time.Minute)
+			}
+			assert.Greater(t, len(taken), 5)
+			assert.GreaterOrEqual(t, e.count(`SELECT count(*) FROM page_revisions WHERE page_id = $1 AND NOT shrink`, e.page.ID), 101+int(300*step/time.Hour), "hourly revisions go on meanwhile")
+			shrinks := e.count(`SELECT count(*) FROM page_revisions WHERE page_id = $1 AND shrink`, e.page.ID)
+			assert.LessOrEqual(t, shrinks, pages.MaxShrinkRevisions)
+			assert.Equal(t, 100, e.count(`SELECT count(*) FROM page_revisions WHERE page_id = $1 AND content_text LIKE 'jam %'`, e.page.ID), "hourly history untouched")
+			assert.Equal(t, 1, e.count(`SELECT count(*) FROM page_revisions WHERE page_id = $1 AND content_text LIKE 'ASLI%'`, e.page.ID), "the real text survives")
+			assert.LessOrEqual(t, e.count(`SELECT count(*) FROM page_revisions WHERE page_id = $1`, e.page.ID), pages.MaxRevisionsPerPage)
+			t.Logf("%d saves: %d shrink revisions taken, %d kept, %d in all", 301, len(taken), shrinks, e.count(`SELECT count(*) FROM page_revisions WHERE page_id = $1`, e.page.ID))
+		})
+	}
+}
+
+// Hourly revisions have their own quota, the oldest going first.
+func TestStoreHourlyQuota(t *testing.T) {
+	e := newStoreEnv(t)
+	t0 := time.Now()
+	e.storeAt(t0, e.req(0, "awal"))
+	e.exec(`INSERT INTO page_revisions (id, page_id, project_id, content_text, shrink, created_at)
+		SELECT gen_random_uuid(), $1, $2, 'r' || i, i > 160, $3::timestamptz - i * interval '2 hours' FROM generate_series(1, 180) i`, e.page.ID, e.pid, t0)
+	e.storeAt(t0.Add(time.Hour), e.req(1, "baru"))
+	assert.Equal(t, pages.MaxRevisionsPerPage-pages.MaxShrinkRevisions, e.count(`SELECT count(*) FROM page_revisions WHERE page_id = $1 AND NOT shrink`, e.page.ID))
+	assert.Equal(t, 20, e.count(`SELECT count(*) FROM page_revisions WHERE page_id = $1 AND shrink`, e.page.ID))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM page_revisions WHERE page_id = $1 AND content_text = 'r149'`, e.page.ID))
+	assert.Zero(t, e.count(`SELECT count(*) FROM page_revisions WHERE page_id = $1 AND content_text = 'r150'`, e.page.ID))
+}
+
+// An undo changes the Yjs state but not the document: content and
+// content_text keep their TOAST chunks.
+func TestStoreUnchangedDocumentNotRewritten(t *testing.T) {
+	e := newStoreEnv(t)
+	var b strings.Builder
+	for i := 0; b.Len() < 60000; i++ {
+		b.WriteString(uuid.NewString())
+	}
+	doc := pdoc(para(b.String()))
+	toast := func() (c, txt uint32) {
+		t.Helper()
+		require.NoError(t, e.pool.QueryRow(context.Background(),
+			`SELECT pg_column_toast_chunk_id(content), pg_column_toast_chunk_id(content_text) FROM pages WHERE id = $1`, e.page.ID).Scan(&c, &txt))
+		return c, txt
+	}
+	e.ok(e.post(e.docReq(0, "s1", doc)))
+	c1, t1 := toast()
+	e.ok(e.post(e.docReq(1, "s2", doc)))
+	c2, t2 := toast()
+	assert.Equal(t, []uint32{c1, t1}, []uint32{c2, t2})
+	assert.Equal(t, "s2", string(e.row().state))
+	e.ok(e.post(e.docReq(2, "s3", pdoc(para(b.String()+"x")))))
+	c3, t3 := toast()
+	assert.NotEqual(t, c1, c3)
+	assert.NotEqual(t, t1, t3)
+	assert.Equal(t, b.String()+"x", e.row().text)
 }

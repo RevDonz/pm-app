@@ -32,6 +32,11 @@ CREATE TABLE pages (
     created_at             timestamptz NOT NULL DEFAULT now(),
     updated_at             timestamptz NOT NULL DEFAULT now(),
     content_updated_at     timestamptz,
+    -- The save time of the last content event (at most one per 60 s, G69) and
+    -- when the last revision for a big shrink was taken (at most one per 5
+    -- min): read with the page row, so a save needs nothing else to decide.
+    last_content_event_at  timestamptz,
+    last_shrink_revision_at timestamptz,
     deleted_at             timestamptz,
     deleted_by             uuid REFERENCES users (id),
     delete_batch           uuid,
@@ -46,6 +51,12 @@ CREATE TABLE pages (
     ) STORED,
     CONSTRAINT pages_parent_not_self CHECK (parent_id <> id)
 );
+-- ydoc_state is rewritten whole by every save (up to one per 2 s of typing)
+-- and is already compact binary: store it out of line without trying to
+-- compress it. Each save leaves dead TOAST chunks behind, so vacuum both the
+-- table and its TOAST table at 2 % dead rows instead of 20 %.
+ALTER TABLE pages ALTER COLUMN ydoc_state SET STORAGE EXTERNAL;
+ALTER TABLE pages SET (autovacuum_vacuum_scale_factor = 0.02, toast.autovacuum_vacuum_scale_factor = 0.02);
 -- The live tree of a project, in sibling order (list, snapshot, ranking).
 CREATE INDEX pages_tree_idx ON pages (project_id, parent_id, sort_key, id) WHERE deleted_at IS NULL;
 CREATE INDEX pages_search_idx ON pages USING gin (search_vec);
@@ -60,7 +71,9 @@ CREATE INDEX pages_parent_idx ON pages (parent_id) WHERE parent_id IS NOT NULL;
 
 -- Revisions hold the state before the save that triggered them (G26), without
 -- ydoc_state: they are only previewed and copied. created_at is the old
--- content_updated_at, so it has no default.
+-- content_updated_at, so it has no default. shrink marks a copy taken only
+-- because the save cut the text by more than half; those have their own
+-- quota, so they never push out the hourly history.
 CREATE TABLE page_revisions (
     id           uuid PRIMARY KEY,
     page_id      uuid NOT NULL REFERENCES pages (id) ON DELETE CASCADE,
@@ -68,6 +81,7 @@ CREATE TABLE page_revisions (
     content      jsonb,
     content_text text NOT NULL DEFAULT '',
     editor_ids   uuid[] NOT NULL DEFAULT '{}',
+    shrink       boolean NOT NULL DEFAULT false,
     created_at   timestamptz NOT NULL
 );
 CREATE INDEX page_revisions_page_idx ON page_revisions (page_id, created_at DESC);

@@ -252,6 +252,58 @@ func (q *Queries) GetPageForLoad(ctx context.Context, id uuid.UUID) (GetPageForL
 	return i, err
 }
 
+const getPageForStore = `-- name: GetPageForStore :one
+SELECT p.id, p.project_id, pr.key AS project_key, p.title, (p.deleted_at IS NOT NULL)::boolean AS deleted,
+       p.content_rev, p.content_sha256, (p.ydoc_state IS NOT NULL)::boolean AS has_content,
+       octet_length(p.content_text)::int AS text_bytes, p.created_at, p.editors_since_revision,
+       p.last_content_event_at, p.last_shrink_revision_at
+FROM pages p
+JOIN projects pr ON pr.id = p.project_id
+WHERE p.id = $1
+`
+
+type GetPageForStoreRow struct {
+	ID                   uuid.UUID          `json:"id"`
+	ProjectID            uuid.UUID          `json:"project_id"`
+	ProjectKey           string             `json:"project_key"`
+	Title                string             `json:"title"`
+	Deleted              bool               `json:"deleted"`
+	ContentRev           int64              `json:"content_rev"`
+	ContentSha256        []byte             `json:"content_sha256"`
+	HasContent           bool               `json:"has_content"`
+	TextBytes            int32              `json:"text_bytes"`
+	CreatedAt            pgtype.Timestamptz `json:"created_at"`
+	EditorsSinceRevision []uuid.UUID        `json:"editors_since_revision"`
+	LastContentEventAt   pgtype.Timestamptz `json:"last_content_event_at"`
+	LastShrinkRevisionAt pgtype.Timestamptz `json:"last_shrink_revision_at"`
+}
+
+// What a store checks of its page, live or in the trash, without a lock:
+// the cheap refusals and no-ops come before the document is parsed. The same
+// columns as LockPageForStore, which decides. Metadata only: the state
+// (409), the old document (mentions) and the revision copy are read by their
+// own statements when they are needed.
+func (q *Queries) GetPageForStore(ctx context.Context, id uuid.UUID) (GetPageForStoreRow, error) {
+	row := q.db.QueryRow(ctx, getPageForStore, id)
+	var i GetPageForStoreRow
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.ProjectKey,
+		&i.Title,
+		&i.Deleted,
+		&i.ContentRev,
+		&i.ContentSha256,
+		&i.HasContent,
+		&i.TextBytes,
+		&i.CreatedAt,
+		&i.EditorsSinceRevision,
+		&i.LastContentEventAt,
+		&i.LastShrinkRevisionAt,
+	)
+	return i, err
+}
+
 const getPageMeta = `-- name: GetPageMeta :one
 SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
        created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
@@ -437,14 +489,15 @@ func (q *Queries) InsertPage(ctx context.Context, arg InsertPageParams) (InsertP
 }
 
 const insertPageRevision = `-- name: InsertPageRevision :exec
-INSERT INTO page_revisions (id, page_id, project_id, content, content_text, editor_ids, created_at)
-SELECT $1, p.id, p.project_id, p.content, p.content_text, p.editors_since_revision, COALESCE(p.content_updated_at, p.updated_at)
+INSERT INTO page_revisions (id, page_id, project_id, content, content_text, editor_ids, shrink, created_at)
+SELECT $1, p.id, p.project_id, p.content, p.content_text, p.editors_since_revision, $2, COALESCE(p.content_updated_at, p.updated_at)
 FROM pages p
-WHERE p.id = $2
+WHERE p.id = $3
 `
 
 type InsertPageRevisionParams struct {
 	ID     uuid.UUID `json:"id"`
+	Shrink bool      `json:"shrink"`
 	PageID uuid.UUID `json:"page_id"`
 }
 
@@ -452,42 +505,18 @@ type InsertPageRevisionParams struct {
 // revision (G26): dated when that document was saved, attributed to the
 // editors since the previous revision.
 func (q *Queries) InsertPageRevision(ctx context.Context, arg InsertPageRevisionParams) error {
-	_, err := q.db.Exec(ctx, insertPageRevision, arg.ID, arg.PageID)
+	_, err := q.db.Exec(ctx, insertPageRevision, arg.ID, arg.Shrink, arg.PageID)
 	return err
 }
 
-const lastPageContentEventAt = `-- name: LastPageContentEventAt :one
-SELECT (payload->>'content_updated_at')::timestamptz AS saved_at
-FROM project_events
-WHERE project_id = $1 AND entity_id = $2::uuid AND type = 'page.updated'
-  AND payload->'fields' @> '["content"]'::jsonb
-ORDER BY seq DESC
-LIMIT 1
+const lastHourlyRevisionAt = `-- name: LastHourlyRevisionAt :one
+SELECT created_at FROM page_revisions WHERE page_id = $1 AND NOT shrink ORDER BY created_at DESC LIMIT 1
 `
 
-type LastPageContentEventAtParams struct {
-	ProjectID uuid.UUID `json:"project_id"`
-	PageID    uuid.UUID `json:"page_id"`
-}
-
-// The save time carried by the page's newest content event (G69). Read only
-// while the page is being saved more often than once a minute, when that
-// event is among the project's most recent ones, so the backward scan of the
-// primary key is short. No row: none retained.
-func (q *Queries) LastPageContentEventAt(ctx context.Context, arg LastPageContentEventAtParams) (pgtype.Timestamptz, error) {
-	row := q.db.QueryRow(ctx, lastPageContentEventAt, arg.ProjectID, arg.PageID)
-	var saved_at pgtype.Timestamptz
-	err := row.Scan(&saved_at)
-	return saved_at, err
-}
-
-const lastPageRevisionAt = `-- name: LastPageRevisionAt :one
-SELECT created_at FROM page_revisions WHERE page_id = $1 ORDER BY created_at DESC LIMIT 1
-`
-
-// When the state of the newest revision was saved. No row: no revision yet.
-func (q *Queries) LastPageRevisionAt(ctx context.Context, pageID uuid.UUID) (pgtype.Timestamptz, error) {
-	row := q.db.QueryRow(ctx, lastPageRevisionAt, pageID)
+// When the state of the newest hourly revision was saved; shrink revisions
+// do not count. No row: none yet.
+func (q *Queries) LastHourlyRevisionAt(ctx context.Context, pageID uuid.UUID) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, lastHourlyRevisionAt, pageID)
 	var created_at pgtype.Timestamptz
 	err := row.Scan(&created_at)
 	return created_at, err
@@ -1005,7 +1034,8 @@ func (q *Queries) LockPageAny(ctx context.Context, id uuid.UUID) (LockPageAnyRow
 const lockPageForStore = `-- name: LockPageForStore :one
 SELECT p.id, p.project_id, pr.key AS project_key, p.title, (p.deleted_at IS NOT NULL)::boolean AS deleted,
        p.content_rev, p.content_sha256, (p.ydoc_state IS NOT NULL)::boolean AS has_content,
-       octet_length(p.content_text)::int AS text_bytes, p.created_at, p.content_updated_at, p.editors_since_revision
+       octet_length(p.content_text)::int AS text_bytes, p.created_at, p.editors_since_revision,
+       p.last_content_event_at, p.last_shrink_revision_at
 FROM pages p
 JOIN projects pr ON pr.id = p.project_id
 WHERE p.id = $1
@@ -1023,13 +1053,13 @@ type LockPageForStoreRow struct {
 	HasContent           bool               `json:"has_content"`
 	TextBytes            int32              `json:"text_bytes"`
 	CreatedAt            pgtype.Timestamptz `json:"created_at"`
-	ContentUpdatedAt     pgtype.Timestamptz `json:"content_updated_at"`
 	EditorsSinceRevision []uuid.UUID        `json:"editors_since_revision"`
+	LastContentEventAt   pgtype.Timestamptz `json:"last_content_event_at"`
+	LastShrinkRevisionAt pgtype.Timestamptz `json:"last_shrink_revision_at"`
 }
 
-// The page a store writes, live or in the trash, locked after the project
-// lock. Metadata only: the state (409), the old document (mentions) and the
-// revision copy are read by their own statements when they are needed.
+// GetPageForStore with the page row locked. After a wait for that lock
+// Postgres re-reads the row, so every p column is the committed one.
 func (q *Queries) LockPageForStore(ctx context.Context, id uuid.UUID) (LockPageForStoreRow, error) {
 	row := q.db.QueryRow(ctx, lockPageForStore, id)
 	var i LockPageForStoreRow
@@ -1044,8 +1074,9 @@ func (q *Queries) LockPageForStore(ctx context.Context, id uuid.UUID) (LockPageF
 		&i.HasContent,
 		&i.TextBytes,
 		&i.CreatedAt,
-		&i.ContentUpdatedAt,
 		&i.EditorsSinceRevision,
+		&i.LastContentEventAt,
+		&i.LastShrinkRevisionAt,
 	)
 	return i, err
 }
@@ -1150,6 +1181,26 @@ func (q *Queries) PruneExcessPageRevisions(ctx context.Context, maxPerPage int32
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const pruneHourlyRevisions = `-- name: PruneHourlyRevisions :exec
+DELETE FROM page_revisions WHERE id IN (
+    SELECT r.id FROM page_revisions r
+    WHERE r.page_id = $1 AND NOT r.shrink
+    ORDER BY r.created_at DESC, r.id DESC
+    OFFSET $2::int
+)
+`
+
+type PruneHourlyRevisionsParams struct {
+	PageID uuid.UUID `json:"page_id"`
+	Keep   int32     `json:"keep"`
+}
+
+// The oldest hourly revisions of a page beyond the newest keep.
+func (q *Queries) PruneHourlyRevisions(ctx context.Context, arg PruneHourlyRevisionsParams) error {
+	_, err := q.db.Exec(ctx, pruneHourlyRevisions, arg.PageID, arg.Keep)
+	return err
 }
 
 const pruneMentionLog = `-- name: PruneMentionLog :execrows
@@ -1333,16 +1384,48 @@ func (q *Queries) SoftDeletePages(ctx context.Context, arg SoftDeletePagesParams
 	return items, nil
 }
 
+const thinShrinkRevisions = `-- name: ThinShrinkRevisions :exec
+DELETE FROM page_revisions WHERE id IN (
+    SELECT x.id FROM (
+        SELECT r.id, r.created_at,
+               r.created_at - lag(r.created_at) OVER (ORDER BY r.created_at, r.id) AS gap,
+               lead(r.id) OVER (ORDER BY r.created_at, r.id) IS NULL AS newest
+        FROM page_revisions r
+        WHERE r.page_id = $1 AND r.shrink
+    ) x
+    ORDER BY x.newest DESC, x.gap DESC NULLS FIRST, x.created_at, x.id
+    OFFSET $2::int
+)
+`
+
+type ThinShrinkRevisionsParams struct {
+	PageID uuid.UUID `json:"page_id"`
+	Keep   int32     `json:"keep"`
+}
+
+// The shrink revisions of a page beyond keep, the most crowded first: those
+// with the smallest gap to the one before them. The newest and the oldest
+// always stay, and so does a copy taken after a quiet stretch: cutting and
+// restoring the text over and over only thins out the copies of that
+// back-and-forth.
+func (q *Queries) ThinShrinkRevisions(ctx context.Context, arg ThinShrinkRevisionsParams) error {
+	_, err := q.db.Exec(ctx, thinShrinkRevisions, arg.PageID, arg.Keep)
+	return err
+}
+
 const updatePageContent = `-- name: UpdatePageContent :one
 UPDATE pages
 SET ydoc_state = $1::bytea, content_sha256 = $2::bytea,
-    content = $3::jsonb, content_text = $4::text,
+    content = CASE WHEN content = $3::jsonb THEN content ELSE $3::jsonb END,
+    content_text = CASE WHEN content_text = $4::text THEN content_text ELSE $4::text END,
     content_bytes = octet_length($1::bytea),
     content_rev = content_rev + 1, version = version + 1,
     editors_since_revision = $5::uuid[],
     content_updated_by = COALESCE($6::uuid, content_updated_by),
-    content_updated_at = $7::timestamptz
-WHERE id = $8 AND content_rev = $9::bigint AND deleted_at IS NULL
+    content_updated_at = $7::timestamptz,
+    last_content_event_at = CASE WHEN $8::boolean THEN $7::timestamptz ELSE last_content_event_at END,
+    last_shrink_revision_at = CASE WHEN $9::boolean THEN $7::timestamptz ELSE last_shrink_revision_at END
+WHERE id = $10 AND content_rev = $11::bigint AND deleted_at IS NULL
 RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
           created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
 `
@@ -1355,6 +1438,8 @@ type UpdatePageContentParams struct {
 	Editors       []uuid.UUID        `json:"editors"`
 	LastEditorID  *uuid.UUID         `json:"last_editor_id"`
 	Now           pgtype.Timestamptz `json:"now"`
+	Emits         bool               `json:"emits"`
+	Shrinks       bool               `json:"shrinks"`
 	ID            uuid.UUID          `json:"id"`
 	BaseRev       int64              `json:"base_rev"`
 }
@@ -1377,7 +1462,9 @@ type UpdatePageContentRow struct {
 }
 
 // A content save (G68): only on top of base_rev. content_updated_by keeps
-// its value when the last editor has no write grant (P20).
+// its value when the last editor has no write grant (P20). An unchanged
+// document or text (an undo changes only the Yjs state) is assigned from the
+// row itself, so Postgres keeps its TOAST chunks instead of writing new ones.
 func (q *Queries) UpdatePageContent(ctx context.Context, arg UpdatePageContentParams) (UpdatePageContentRow, error) {
 	row := q.db.QueryRow(ctx, updatePageContent,
 		arg.YdocState,
@@ -1387,6 +1474,8 @@ func (q *Queries) UpdatePageContent(ctx context.Context, arg UpdatePageContentPa
 		arg.Editors,
 		arg.LastEditorID,
 		arg.Now,
+		arg.Emits,
+		arg.Shrinks,
 		arg.ID,
 		arg.BaseRev,
 	)

@@ -128,6 +128,12 @@ func TestPagesMigrationOnLiveData(t *testing.T) {
 		"collab_grants_page_idx", "collab_grants_session_idx", "notifications_page_idx", "notifications_page_mention_actor_idx"}
 	assert.Equal(t, len(indexes), count(`SELECT count(*) FROM pg_indexes WHERE indexname = ANY($1)`, indexes))
 
+	assert.Equal(t, 1, count(`SELECT count(*) FROM pg_attribute WHERE attrelid = 'pages'::regclass AND attname = 'ydoc_state' AND attstorage = 'e'`), "STORAGE EXTERNAL")
+	assert.Equal(t, 1, count(`SELECT count(*) FROM pg_class c JOIN pg_class tt ON tt.oid = c.reltoastrelid WHERE c.oid = 'pages'::regclass
+		AND c.reloptions = '{autovacuum_vacuum_scale_factor=0.02}' AND tt.reloptions = '{autovacuum_vacuum_scale_factor=0.02}'`))
+	assert.Equal(t, 3, count(`SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND (table_name, column_name) IN
+		(('pages', 'last_content_event_at'), ('pages', 'last_shrink_revision_at'), ('page_revisions', 'shrink'))`))
+
 	page, pn := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	require.NoError(t, exec(`INSERT INTO pages (id, project_id, title, sort_key, created_by) VALUES ($1, $2, 'Rapat', 'a0', $3)`, page, p, u))
 	require.NoError(t, exec(`INSERT INTO notifications (id, user_id, page_id, kind, actor_user_id) VALUES ($1, $2, $3, 'page_mentioned', $2)`, pn, u, page))

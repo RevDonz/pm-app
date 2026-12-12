@@ -218,6 +218,8 @@ type Page struct {
 	CreatedAt            pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt            pgtype.Timestamptz `json:"updated_at"`
 	ContentUpdatedAt     pgtype.Timestamptz `json:"content_updated_at"`
+	LastContentEventAt   pgtype.Timestamptz `json:"last_content_event_at"`
+	LastShrinkRevisionAt pgtype.Timestamptz `json:"last_shrink_revision_at"`
 	DeletedAt            pgtype.Timestamptz `json:"deleted_at"`
 	DeletedBy            *uuid.UUID         `json:"deleted_by"`
 	DeleteBatch          *uuid.UUID         `json:"delete_batch"`
@@ -238,6 +240,7 @@ type PageRevision struct {
 	Content     []byte             `json:"content"`
 	ContentText string             `json:"content_text"`
 	EditorIds   []uuid.UUID        `json:"editor_ids"`
+	Shrink      bool               `json:"shrink"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 }
 

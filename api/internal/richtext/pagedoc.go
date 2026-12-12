@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -33,8 +35,12 @@ const (
 
 // ErrInvalidPageDoc is returned by NormalizePageDoc for input that is not a
 // usable page document (not a JSON object, root not "doc", too large or too
-// deep).
-var ErrInvalidPageDoc = errors.New("richtext: invalid page document")
+// deep). ErrPageDocTooLarge, which wraps it, says it is too large: the input
+// or its normalised form is over MaxPageDocBytes.
+var (
+	ErrInvalidPageDoc  = errors.New("richtext: invalid page document")
+	ErrPageDocTooLarge = fmt.Errorf("%w: over %d bytes", ErrInvalidPageDoc, MaxPageDocBytes)
+)
 
 // The strict page schema (§5.6.8): an allow-list of nodes, marks and
 // attributes. Everything else is dropped or converted, never passed through.
@@ -77,14 +83,31 @@ var (
 //     is removed.
 //
 // The output is canonical JSON (object keys sorted, no HTML escaping, no
-// trailing newline) and NormalizePageDoc is idempotent. It does not enforce ProseMirror content expressions (P11): the
-// web renderer falls back to plain-text paragraphs for a document that does
-// not fit. Input that is not a JSON object with "type":"doc", is larger than
-// MaxPageDocBytes (before or after normalising), has a node path longer than
-// MaxPageDocDepth or more than 200,000 objects is ErrInvalidPageDoc.
+// trailing newline) and NormalizePageDoc is idempotent. It does not enforce
+// ProseMirror content expressions (P11): the web renderer falls back to plain-text paragraphs for a document that does
+// not fit. Input that is not a JSON object with "type":"doc", has a node
+// path longer than MaxPageDocDepth or more than 200,000 objects is
+// ErrInvalidPageDoc; over MaxPageDocBytes, before or after normalising, is
+// ErrPageDocTooLarge.
 func NormalizePageDoc(raw json.RawMessage) (json.RawMessage, error) {
-	if len(raw) == 0 || len(raw) > MaxPageDocBytes {
-		return nil, ErrInvalidPageDoc
+	d, err := ParsePageDoc(raw)
+	if err != nil {
+		return nil, err
+	}
+	return d.JSON, nil
+}
+
+// PageDoc is a normalised page document: its canonical JSON and the decoded
+// tree that JSON was written from, so its text needs no second parse.
+type PageDoc struct {
+	JSON json.RawMessage
+	root map[string]any
+}
+
+// ParsePageDoc is NormalizePageDoc keeping the tree.
+func ParsePageDoc(raw json.RawMessage) (*PageDoc, error) {
+	if len(raw) > MaxPageDocBytes {
+		return nil, ErrPageDocTooLarge
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -115,9 +138,111 @@ func NormalizePageDoc(raw json.RawMessage) (json.RawMessage, error) {
 	}
 	b := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 	if len(b) > MaxPageDocBytes {
-		return nil, ErrInvalidPageDoc
+		return nil, ErrPageDocTooLarge
 	}
-	return b, nil
+	return &PageDoc{JSON: b, root: out}, nil
+}
+
+// Text is PlainText of the document with every mention rendered as "@" +
+// mentionLabel(id): names come from the member store, never from the
+// document (G74). mentionLabel is called once per mention, in document order.
+// One walk, one buffer: linear in the document, however deep it nests.
+func (d *PageDoc) Text(mentionLabel func(uuid.UUID) string) string {
+	w := textWriter{label: mentionLabel}
+	w.block(d.root, false)
+	return string(w.buf)
+}
+
+// textWriter writes the text blocks of a normalised tree: each block's text
+// trimmed, empty blocks left out, a blank line between blocks. A node with
+// any inline child is one block; blocks nested inside it join its text
+// without a separator, each trimmed first.
+type textWriter struct {
+	buf   []byte
+	label func(uuid.UUID) string
+}
+
+// block writes n; nested says that it sits inside a text block.
+func (w *textWriter) block(n map[string]any, nested bool) {
+	kids, _ := n["content"].([]any)
+	inline := false
+	for _, k := range kids {
+		typ, _ := k.(map[string]any)["type"].(string)
+		inline = inline || isInline(typ)
+	}
+	if !inline {
+		for _, k := range kids {
+			w.block(k.(map[string]any), nested)
+		}
+		return
+	}
+	before := len(w.buf)
+	if !nested && before > 0 {
+		w.buf = append(w.buf, "\n\n"...)
+	}
+	start := len(w.buf)
+	for _, k := range kids {
+		km := k.(map[string]any)
+		switch km["type"] {
+		case "text":
+			w.inline(start, km["text"].(string))
+		case "hardBreak":
+			w.inline(start, "\n")
+		case "mention":
+			id, _ := km["attrs"].(map[string]any)["id"].(string)
+			w.inline(start, "@"+w.label(uuid.MustParse(id)))
+		default:
+			w.block(km, true)
+		}
+	}
+	w.buf = w.buf[:start+len(bytes.TrimRightFunc(w.buf[start:], unicode.IsSpace))]
+	if len(w.buf) == start {
+		w.buf = w.buf[:before]
+	}
+}
+
+// inline appends s to the block that begins at start, without the block's
+// leading white space.
+func (w *textWriter) inline(start int, s string) {
+	if len(w.buf) == start {
+		s = strings.TrimLeftFunc(s, unicode.IsSpace)
+	}
+	w.buf = append(w.buf, s...)
+}
+
+// PageMentions returns the distinct mentioned ids of a normalised page
+// document, in document order (nil for anything else). Unlike
+// ExtractMentions it decodes the document once, whatever its depth.
+func PageMentions(doc json.RawMessage) []uuid.UUID {
+	var root mentionNode
+	if len(doc) == 0 || json.Unmarshal(doc, &root) != nil {
+		return nil
+	}
+	var out []uuid.UUID
+	seen := map[uuid.UUID]bool{}
+	var walk func(n *mentionNode)
+	walk = func(n *mentionNode) {
+		if n.Type == "mention" {
+			if id, err := uuid.Parse(n.Attrs.ID); err == nil && !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+		for i := range n.Content {
+			walk(&n.Content[i])
+		}
+	}
+	walk(&root)
+	return out
+}
+
+// mentionNode is what PageMentions reads of a node.
+type mentionNode struct {
+	Type  string `json:"type"`
+	Attrs struct {
+		ID string `json:"id"`
+	} `json:"attrs"`
+	Content []mentionNode `json:"content"`
 }
 
 // normalizeNode returns the normalised node, or nil when it is dropped.
@@ -192,10 +317,11 @@ func normalizeNode(n map[string]any, depth int, inline bool, nodes *int) (map[st
 // node in inline content, else a paragraph holding it; nil when its text is
 // empty or only whitespace.
 func unknownNode(n map[string]any, depth int, inline bool, nodes *int) (map[string]any, error) {
-	text, err := unknownText(n, depth, nodes)
+	b, err := unknownText(nil, n, depth, nodes)
 	if err != nil {
 		return nil, err
 	}
+	text := string(b)
 	if strings.TrimSpace(text) == "" {
 		return nil, nil
 	}
@@ -206,46 +332,47 @@ func unknownNode(n map[string]any, depth int, inline bool, nodes *int) (map[stri
 	return map[string]any{"type": "paragraph", "content": []any{t}}, nil
 }
 
-// unknownText is the text of an unknown subtree: inline runs (text, hard
-// breaks as newlines) are joined as they are, and a newline separates each
-// block child from what comes before and after it. Mentions and attributes
-// contribute nothing. A path deeper than MaxPageDocDepth, or more than
-// maxPageDocNodes objects, is ErrInvalidPageDoc, as anywhere else.
-func unknownText(n map[string]any, depth int, nodes *int) (string, error) {
+// unknownText appends the text of an unknown subtree to buf: inline runs
+// (text, hard breaks as newlines) are joined as they are, and a newline
+// separates each block child from what comes before and after it. Mentions
+// and attributes contribute nothing. A path deeper than MaxPageDocDepth, or
+// more than maxPageDocNodes objects, is ErrInvalidPageDoc, as anywhere else.
+func unknownText(buf []byte, n map[string]any, depth int, nodes *int) ([]byte, error) {
 	if *nodes++; depth > MaxPageDocDepth || *nodes > maxPageDocNodes {
-		return "", ErrInvalidPageDoc
+		return nil, ErrInvalidPageDoc
 	}
 	switch n["type"] {
 	case "text":
 		s, _ := n["text"].(string)
-		return strings.ReplaceAll(s, "\x00", ""), nil
+		return append(buf, strings.ReplaceAll(s, "\x00", "")...), nil
 	case "hardBreak":
-		return "\n", nil
+		return append(buf, '\n'), nil
 	}
 	kids, _ := n["content"].([]any)
-	var b strings.Builder
-	afterBlock := false
+	start, afterBlock := len(buf), false
 	for _, k := range kids {
 		km, ok := k.(map[string]any)
 		if !ok {
 			continue
 		}
-		s, err := unknownText(km, depth+1, nodes)
-		if err != nil {
-			return "", err
-		}
-		if s == "" {
-			continue
-		}
 		t, _ := km["type"].(string)
 		block := t != "text" && t != "hardBreak"
-		if b.Len() > 0 && (block || afterBlock) {
-			b.WriteString("\n")
+		before := len(buf)
+		if before > start && (block || afterBlock) {
+			buf = append(buf, '\n')
 		}
-		b.WriteString(s)
+		body := len(buf)
+		var err error
+		if buf, err = unknownText(buf, km, depth+1, nodes); err != nil {
+			return nil, err
+		}
+		if len(buf) == body { // no text: no separator either
+			buf = buf[:before]
+			continue
+		}
 		afterBlock = block
 	}
-	return b.String(), nil
+	return buf, nil
 }
 
 // num reads a JSON number (decoded with UseNumber); ok=false otherwise.

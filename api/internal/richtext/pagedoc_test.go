@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -327,20 +329,75 @@ func TestTruncateUTF8(t *testing.T) {
 	assert.Equal(t, "a😀", richtext.TruncateUTF8(emoji, 5))
 }
 
-func TestPlainTextWithMentionLabels(t *testing.T) {
+func TestPageDocText(t *testing.T) {
 	a, unknown := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	doc := para(`{"type":"text","text":"Halo "}`, `{"type":"mention","attrs":{"id":"`+a.String()+`","label":"Palsu"}}`,
-		`{"type":"text","text":" dan "}`, `{"type":"mention","attrs":{"id":"`+unknown.String()+`"}}`,
-		`{"type":"text","text":" "}`, `{"type":"mention","attrs":{"id":"bukan"}}`)
-	label := func(id uuid.UUID) string {
+		`{"type":"text","text":" dan "}`, `{"type":"mention","attrs":{"id":"`+unknown.String()+`"}}`, `{"type":"mention","attrs":{"id":"bukan"}}`)
+	d, err := richtext.ParsePageDoc(json.RawMessage(doc))
+	require.NoError(t, err)
+	var ids []uuid.UUID
+	got := d.Text(func(id uuid.UUID) string {
+		ids = append(ids, id)
 		if id == a {
 			return "Budi"
 		}
 		return ""
+	})
+	assert.Equal(t, "Halo @Budi dan @", got)
+	assert.Equal(t, []uuid.UUID{a, unknown}, ids)
+	assert.Equal(t, ids, richtext.PageMentions(d.JSON))
+	assert.Nil(t, richtext.PageMentions(nil))
+	assert.Nil(t, richtext.PageMentions(json.RawMessage(`{"content":"x"}`)))
+}
+
+// sameText checks PageDoc.Text against PlainText, an independent (slower)
+// walk over the JSON: without labels both render a mention as "@" + its id.
+func sameText(d *richtext.PageDoc) error {
+	want := richtext.PlainText(d.JSON)
+	if got := d.Text(uuid.UUID.String); got != want {
+		return fmt.Errorf("text %q, PlainText %q", got, want)
 	}
-	assert.Equal(t, "Halo @Budi dan @ @", richtext.PlainTextWith(json.RawMessage(doc), label))
-	assert.Equal(t, "Halo @Palsu dan @"+unknown.String()+" @bukan", richtext.PlainText(json.RawMessage(doc)), "PlainText is unchanged")
-	assert.Equal(t, "Halo @ dan @ @", richtext.PlainTextWith(json.RawMessage(doc), nil), "nil labeller: every mention unknown")
+	if got, want := richtext.PageMentions(d.JSON), richtext.ExtractMentions(d.JSON); !slices.Equal(got, want) {
+		return fmt.Errorf("mentions %v, ExtractMentions %v", got, want)
+	}
+	return nil
+}
+
+func TestPageDocTextEqualsPlainText(t *testing.T) {
+	x, sp := `{"type":"text","text":" x "}`, `{"type":"text","text":" \t "}`
+	p := func(kids ...string) string { return `{"type":"paragraph","content":[` + strings.Join(kids, ",") + `]}` }
+	q := func(kids ...string) string {
+		return `{"type":"blockquote","content":[` + strings.Join(kids, ",") + `]}`
+	}
+	docs := []string{deep(64), para(), para(sp), para(x, sp, `{"type":"hardBreak"}`), `{"type":"doc"}`}
+	for _, body := range []string{
+		p(x) + "," + p(sp) + "," + p(x), p() + "," + p(x), q(q(p(x), p(x)), p(x)),
+		// Inline beside block content: the normaliser allows it (P11).
+		q(x, p(x), p(x), x), q(sp, p(sp), q(sp, p(x)), sp), q(p(x), x, q(p(x), p(x))) + "," + p(x), q(sp, q(p(sp))) + "," + x, x + "," + p(x),
+	} {
+		docs = append(docs, `{"type":"doc","content":[`+body+`]}`)
+	}
+	for _, doc := range docs {
+		d, err := richtext.ParsePageDoc(json.RawMessage(doc))
+		require.NoError(t, err, doc)
+		assert.NoError(t, sameText(d), doc)
+	}
+	for _, f := range []string{"allowed.json", "hostile.json"} {
+		d, err := richtext.ParsePageDoc(readDoc(t, f))
+		require.NoError(t, err)
+		assert.NoError(t, sameText(d), f)
+	}
+}
+
+func TestPageDocTooLarge(t *testing.T) {
+	for name, doc := range map[string]string{
+		"input": para(`{"type":"text","text":"` + strings.Repeat("a", richtext.MaxPageDocBytes) + `"}`), "output": inflating(),
+	} {
+		_, err := richtext.NormalizePageDoc(json.RawMessage(doc))
+		assert.ErrorIs(t, err, richtext.ErrPageDocTooLarge, name)
+	}
+	_, err := richtext.NormalizePageDoc(json.RawMessage(deep(65)))
+	assert.NotErrorIs(t, err, richtext.ErrPageDocTooLarge)
 }
 
 // A fixed table for the href rule, independent of the fuzz oracle.
@@ -567,16 +624,21 @@ func FuzzNormalizePageDoc(f *testing.F) {
 	f.Add(para(`{"type":"text","text":"x","marks":[{"type":"link","attrs":{"href":"javascript:x"}}]}`))
 	f.Add(`{"type":"doc","content":[{"type":"x","content":[{"type":"y","content":[{"type":"text","text":"z"}]}]}]}`)
 	f.Add(inflating())
+	f.Add(`{"type":"doc","content":[{"type":"blockquote","content":[{"type":"text","text":" a "},{"type":"paragraph","content":[{"type":"text","text":" b "}]},{"type":"mention","attrs":{"id":"01937a2c-1b2c-7d3e-8f40-123456789abc"}}]}]}`)
 	f.Add(`{"type":"doc","content":[{"type":"codeBlock","content":[{"type":"text","text":"` + strings.Repeat("<>&", 1000) + `"}]}]}`)
 	f.Add("{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"a\xff\xfeb\"}]}]}")
 	f.Add(para(`{"type":"text","text":"x","marks":[{"type":"link","attrs":{"href":"http://:80"}}]}`))
 	f.Fuzz(func(t *testing.T, in string) {
-		out, err := richtext.NormalizePageDoc(json.RawMessage(in))
+		d, err := richtext.ParsePageDoc(json.RawMessage(in))
 		if err != nil {
 			if !errors.Is(err, richtext.ErrInvalidPageDoc) {
 				t.Fatalf("unexpected error %v", err)
 			}
 			return
+		}
+		out := d.JSON
+		if err := sameText(d); err != nil {
+			t.Fatalf("%v\n%s", err, out)
 		}
 		if len(out) > richtext.MaxPageDocBytes {
 			t.Fatalf("output over the limit: %d", len(out))

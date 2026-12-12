@@ -352,13 +352,27 @@ WHERE g.id = x.id;
 -- name: DeleteCollabGrantsByID :exec
 DELETE FROM collab_grants WHERE id = ANY(sqlc.arg(ids)::uuid[]);
 
--- name: LockPageForStore :one
--- The page a store writes, live or in the trash, locked after the project
--- lock. Metadata only: the state (409), the old document (mentions) and the
--- revision copy are read by their own statements when they are needed.
+-- name: GetPageForStore :one
+-- What a store checks of its page, live or in the trash, without a lock:
+-- the cheap refusals and no-ops come before the document is parsed. The same
+-- columns as LockPageForStore, which decides. Metadata only: the state
+-- (409), the old document (mentions) and the revision copy are read by their
+-- own statements when they are needed.
 SELECT p.id, p.project_id, pr.key AS project_key, p.title, (p.deleted_at IS NOT NULL)::boolean AS deleted,
        p.content_rev, p.content_sha256, (p.ydoc_state IS NOT NULL)::boolean AS has_content,
-       octet_length(p.content_text)::int AS text_bytes, p.created_at, p.content_updated_at, p.editors_since_revision
+       octet_length(p.content_text)::int AS text_bytes, p.created_at, p.editors_since_revision,
+       p.last_content_event_at, p.last_shrink_revision_at
+FROM pages p
+JOIN projects pr ON pr.id = p.project_id
+WHERE p.id = $1;
+
+-- name: LockPageForStore :one
+-- GetPageForStore with the page row locked. After a wait for that lock
+-- Postgres re-reads the row, so every p column is the committed one.
+SELECT p.id, p.project_id, pr.key AS project_key, p.title, (p.deleted_at IS NOT NULL)::boolean AS deleted,
+       p.content_rev, p.content_sha256, (p.ydoc_state IS NOT NULL)::boolean AS has_content,
+       octet_length(p.content_text)::int AS text_bytes, p.created_at, p.editors_since_revision,
+       p.last_content_event_at, p.last_shrink_revision_at
 FROM pages p
 JOIN projects pr ON pr.id = p.project_id
 WHERE p.id = $1
@@ -378,42 +392,63 @@ JOIN users u ON u.id = g.user_id
 WHERE g.page_id = $1 AND g.mode = 'write' AND g.expires_at > now() AND s.expires_at > now()
   AND u.deactivated_at IS NULL AND pm_can_view_project(p.project_id, g.user_id);
 
--- name: LastPageRevisionAt :one
--- When the state of the newest revision was saved. No row: no revision yet.
-SELECT created_at FROM page_revisions WHERE page_id = $1 ORDER BY created_at DESC LIMIT 1;
+-- name: LastHourlyRevisionAt :one
+-- When the state of the newest hourly revision was saved; shrink revisions
+-- do not count. No row: none yet.
+SELECT created_at FROM page_revisions WHERE page_id = $1 AND NOT shrink ORDER BY created_at DESC LIMIT 1;
 
 -- name: InsertPageRevision :exec
 -- Copies the page's current document, before the save that replaces it, as a
 -- revision (G26): dated when that document was saved, attributed to the
 -- editors since the previous revision.
-INSERT INTO page_revisions (id, page_id, project_id, content, content_text, editor_ids, created_at)
-SELECT sqlc.arg(id), p.id, p.project_id, p.content, p.content_text, p.editors_since_revision, COALESCE(p.content_updated_at, p.updated_at)
+INSERT INTO page_revisions (id, page_id, project_id, content, content_text, editor_ids, shrink, created_at)
+SELECT sqlc.arg(id), p.id, p.project_id, p.content, p.content_text, p.editors_since_revision, sqlc.arg(shrink), COALESCE(p.content_updated_at, p.updated_at)
 FROM pages p
 WHERE p.id = sqlc.arg(page_id);
 
+-- name: PruneHourlyRevisions :exec
+-- The oldest hourly revisions of a page beyond the newest keep.
+DELETE FROM page_revisions WHERE id IN (
+    SELECT r.id FROM page_revisions r
+    WHERE r.page_id = sqlc.arg(page_id) AND NOT r.shrink
+    ORDER BY r.created_at DESC, r.id DESC
+    OFFSET sqlc.arg(keep)::int
+);
+
+-- name: ThinShrinkRevisions :exec
+-- The shrink revisions of a page beyond keep, the most crowded first: those
+-- with the smallest gap to the one before them. The newest and the oldest
+-- always stay, and so does a copy taken after a quiet stretch: cutting and
+-- restoring the text over and over only thins out the copies of that
+-- back-and-forth.
+DELETE FROM page_revisions WHERE id IN (
+    SELECT x.id FROM (
+        SELECT r.id, r.created_at,
+               r.created_at - lag(r.created_at) OVER (ORDER BY r.created_at, r.id) AS gap,
+               lead(r.id) OVER (ORDER BY r.created_at, r.id) IS NULL AS newest
+        FROM page_revisions r
+        WHERE r.page_id = sqlc.arg(page_id) AND r.shrink
+    ) x
+    ORDER BY x.newest DESC, x.gap DESC NULLS FIRST, x.created_at, x.id
+    OFFSET sqlc.arg(keep)::int
+);
+
 -- name: UpdatePageContent :one
 -- A content save (G68): only on top of base_rev. content_updated_by keeps
--- its value when the last editor has no write grant (P20).
+-- its value when the last editor has no write grant (P20). An unchanged
+-- document or text (an undo changes only the Yjs state) is assigned from the
+-- row itself, so Postgres keeps its TOAST chunks instead of writing new ones.
 UPDATE pages
 SET ydoc_state = sqlc.arg(ydoc_state)::bytea, content_sha256 = sqlc.arg(content_sha256)::bytea,
-    content = sqlc.arg(content)::jsonb, content_text = sqlc.arg(content_text)::text,
+    content = CASE WHEN content = sqlc.arg(content)::jsonb THEN content ELSE sqlc.arg(content)::jsonb END,
+    content_text = CASE WHEN content_text = sqlc.arg(content_text)::text THEN content_text ELSE sqlc.arg(content_text)::text END,
     content_bytes = octet_length(sqlc.arg(ydoc_state)::bytea),
     content_rev = content_rev + 1, version = version + 1,
     editors_since_revision = sqlc.arg(editors)::uuid[],
     content_updated_by = COALESCE(sqlc.narg(last_editor_id)::uuid, content_updated_by),
-    content_updated_at = sqlc.arg(now)::timestamptz
+    content_updated_at = sqlc.arg(now)::timestamptz,
+    last_content_event_at = CASE WHEN sqlc.arg(emits)::boolean THEN sqlc.arg(now)::timestamptz ELSE last_content_event_at END,
+    last_shrink_revision_at = CASE WHEN sqlc.arg(shrinks)::boolean THEN sqlc.arg(now)::timestamptz ELSE last_shrink_revision_at END
 WHERE id = sqlc.arg(id) AND content_rev = sqlc.arg(base_rev)::bigint AND deleted_at IS NULL
 RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
           created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at;
-
--- name: LastPageContentEventAt :one
--- The save time carried by the page's newest content event (G69). Read only
--- while the page is being saved more often than once a minute, when that
--- event is among the project's most recent ones, so the backward scan of the
--- primary key is short. No row: none retained.
-SELECT (payload->>'content_updated_at')::timestamptz AS saved_at
-FROM project_events
-WHERE project_id = sqlc.arg(project_id) AND entity_id = sqlc.arg(page_id)::uuid AND type = 'page.updated'
-  AND payload->'fields' @> '["content"]'::jsonb
-ORDER BY seq DESC
-LIMIT 1;
