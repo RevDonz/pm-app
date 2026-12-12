@@ -241,7 +241,7 @@ func TestSnapshotSeqMatchesEventSeq(t *testing.T) {
 	assert.Equal(t, []string{"label.created", "label.created"}, types)
 }
 
-func TestSnapshotCarriesProtocol3(t *testing.T) {
+func TestSnapshotCarriesProtocol4(t *testing.T) {
 	e := newEnv(t)
 	e.user("a@x.test", "Admin", "admin")
 	c := e.login("a@x.test")
@@ -249,7 +249,7 @@ func TestSnapshotCarriesProtocol3(t *testing.T) {
 	rec, s := e.snapshot(c, p.ID)
 	require.Equal(t, 200, rec.Code)
 	require.NotNil(t, s.Protocol, rec.Body.String())
-	assert.Equal(t, 3, *s.Protocol)
+	assert.Equal(t, 4, *s.Protocol)
 }
 
 var fase2SnapshotKeys = []string{"intake", "relations", "cycles", "modules", "views"}

@@ -1,0 +1,114 @@
+// Package pages serves the pages of a project (spec §5.6): metadata over
+// REST (this package), content only through the collab server. A page's
+// metadata travels in the snapshot and in page.* events; its Yjs state,
+// document and text never do.
+package pages
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"pmapp/internal/db/dbq"
+	"pmapp/internal/httpx"
+)
+
+// Meta is the page metadata DTO (§5.6.2): REST responses, the snapshot's
+// pages array and the page.created/page.restored payloads. has_content means
+// the page has been edited at least once (ydoc_state is set).
+type Meta struct {
+	ID               uuid.UUID  `json:"id"`
+	ProjectID        uuid.UUID  `json:"project_id"`
+	ParentID         *uuid.UUID `json:"parent_id"`
+	Title            string     `json:"title"`
+	SortKey          string     `json:"sort_key"`
+	Version          int64      `json:"version"`
+	ContentRev       int64      `json:"content_rev"`
+	HasContent       bool       `json:"has_content"`
+	CreatedBy        *uuid.UUID `json:"created_by"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedBy        *uuid.UUID `json:"updated_by"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+	ContentUpdatedBy *uuid.UUID `json:"content_updated_by"`
+	ContentUpdatedAt *time.Time `json:"content_updated_at"`
+}
+
+// UpdatedPayload is the page.updated payload: Meta plus the names of what
+// changed, a subset of FieldTitle, FieldParent, FieldOrder, FieldContent.
+type UpdatedPayload struct {
+	Meta
+	Fields []string `json:"fields"`
+}
+
+// The page.updated field names.
+const (
+	FieldTitle   = "title"
+	FieldParent  = "parent"
+	FieldOrder   = "order"
+	FieldContent = "content"
+)
+
+func tsPtr(t pgtype.Timestamptz) *time.Time {
+	if !t.Valid {
+		return nil
+	}
+	v := t.Time
+	return &v
+}
+
+// toMeta converts a metadata row. InsertPageRow and UpdatePageMetaRow have
+// the same fields and convert to ListProjectPagesRow directly.
+func toMeta(r dbq.ListProjectPagesRow) Meta {
+	return Meta{
+		ID: r.ID, ProjectID: r.ProjectID, ParentID: r.ParentID, Title: r.Title, SortKey: r.SortKey,
+		Version: r.Version, ContentRev: r.ContentRev, HasContent: r.HasContent,
+		CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt.Time, UpdatedBy: r.UpdatedBy, UpdatedAt: r.UpdatedAt.Time,
+		ContentUpdatedBy: r.ContentUpdatedBy, ContentUpdatedAt: tsPtr(r.ContentUpdatedAt),
+	}
+}
+
+// lockedMeta converts a LockPage row (which also carries deleted_at).
+func lockedMeta(r dbq.LockPageRow) Meta {
+	return toMeta(dbq.ListProjectPagesRow{
+		ID: r.ID, ProjectID: r.ProjectID, ParentID: r.ParentID, Title: r.Title, SortKey: r.SortKey,
+		Version: r.Version, ContentRev: r.ContentRev, HasContent: r.HasContent,
+		CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt, UpdatedBy: r.UpdatedBy, UpdatedAt: r.UpdatedAt,
+		ContentUpdatedBy: r.ContentUpdatedBy, ContentUpdatedAt: r.ContentUpdatedAt,
+	})
+}
+
+// LoadProjectAny returns the live pages of a project: the snapshot's pages
+// array (projects.Loaders.Pages), read in the snapshot's transaction.
+func LoadProjectAny(ctx context.Context, q *dbq.Queries, projectID uuid.UUID) ([]any, error) {
+	rows, err := q.ListProjectPages(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("pages: list: %w", err)
+	}
+	out := make([]any, len(rows))
+	for i, r := range rows {
+		out[i] = toMeta(r)
+	}
+	return out, nil
+}
+
+// NormalizeTitle makes a title one line (control characters such as NUL,
+// tab and line breaks become spaces), trims it and checks MaxTitleChars
+// runes. The empty title is allowed (shown as "Tanpa judul").
+func NormalizeTitle(s string) (string, *httpx.Error) {
+	t := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s))
+	if utf8.RuneCountInString(t) > MaxTitleChars {
+		return "", errInvalidPage()
+	}
+	return t, nil
+}

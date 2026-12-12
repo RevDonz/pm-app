@@ -35,6 +35,38 @@ func TestLeanItemQueriesHaveNoDescription(t *testing.T) {
 	}
 }
 
+// The page metadata reads (list, snapshot, lock, single meta, insert and
+// update returns) must not read the Yjs state, the document or its text: they
+// can be megabytes per page and only GetPageContent may read one of them.
+// has_content is the only trace. (3b T4 adds its trash query here.)
+func TestPageListQueriesAreLean(t *testing.T) {
+	token := regexp.MustCompile(`[A-Za-z0-9_]+`)
+	for name, q := range map[string]string{
+		"listProjectPages": listProjectPages,
+		"getPageMeta":      getPageMeta,
+		"lockPage":         lockPage,
+		"insertPage":       insertPage,
+		"updatePageMeta":   updatePageMeta,
+	} {
+		t.Run(name, func(t *testing.T) {
+			sel := strings.ReplaceAll(q, "(ydoc_state IS NOT NULL)::boolean AS has_content", "has_content")
+			if i := strings.Index(sel, "RETURNING"); i >= 0 {
+				sel = "SELECT" + sel[i+len("RETURNING"):] + " FROM"
+			}
+			i, j := strings.Index(sel, "SELECT"), strings.Index(sel, "FROM")
+			require.True(t, i >= 0 && j > i, "no select list in %s", name)
+			list := sel[i+len("SELECT") : j]
+			assert.NotContains(t, list, "*", "select list of %s", name)
+			for _, tok := range token.FindAllString(sel, -1) {
+				assert.NotEqual(t, "ydoc_state", tok, name)
+				assert.NotEqual(t, "content", tok, name)
+				assert.NotEqual(t, "content_text", tok, name)
+			}
+			assert.Contains(t, list, "has_content", name)
+		})
+	}
+}
+
 // onBoard is the ON_BOARD expression of queries/items.sql (spec §5.0.3):
 // defined once there as a comment, used verbatim by ListProjectItems and by
 // the partial index work_items_live_idx (0017).

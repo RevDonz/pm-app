@@ -429,7 +429,7 @@ func TestSubscribedFrameCarriesProtocol(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(m.Raw), &f))
 	require.NotNil(t, f.Protocol, m.Raw)
-	assert.Equal(t, 3, *f.Protocol)
+	assert.Equal(t, 4, *f.Protocol)
 }
 
 func TestSubscribeSinceReplaysBacklogThenLive(t *testing.T) {

@@ -618,3 +618,33 @@ func TestDispatcherRecoversPublisherPanic(t *testing.T) {
 	require.NoError(t, d.PollOnce(ctx))
 	assert.Equal(t, []int64{2, 3, 4}, pub.seqs(p), "nothing is re-sent")
 }
+
+type alwaysPanicPub struct{}
+
+func (alwaysPanicPub) PublishProject(uuid.UUID, events.Event) { panic("boom") }
+func (alwaysPanicPub) PublishUser(uuid.UUID, any)             { panic("boom") }
+
+type countPub struct{ project, user atomic.Int32 }
+
+func (c *countPub) PublishProject(uuid.UUID, events.Event) { c.project.Add(1) }
+func (c *countPub) PublishUser(uuid.UUID, any)             { c.user.Add(1) }
+
+func TestMultiPublisherIsolatesPanics(t *testing.T) {
+	c := &countPub{}
+	m := events.MultiPublisher{alwaysPanicPub{}, c}
+	var _ events.Publisher = m
+	assert.NotPanics(t, func() {
+		m.PublishProject(uuid.New(), events.Event{Type: events.PageCreated})
+		m.PublishUser(uuid.New(), map[string]string{"type": "x"})
+	})
+	assert.EqualValues(t, 1, c.project.Load())
+	assert.EqualValues(t, 1, c.user.Load())
+}
+
+func TestPageEventTypes(t *testing.T) {
+	assert.Equal(t, 4, events.ProtocolVersion)
+	assert.Equal(t, "page.created", events.PageCreated)
+	assert.Equal(t, "page.updated", events.PageUpdated)
+	assert.Equal(t, "page.deleted", events.PageDeleted)
+	assert.Equal(t, "page.restored", events.PageRestored)
+}

@@ -1,0 +1,164 @@
+package pages
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"pmapp/internal/db/dbq"
+	"pmapp/internal/events"
+	"pmapp/internal/httpx"
+	"pmapp/internal/ptrs"
+)
+
+// CreateInput is a new page, its title already normalised.
+type CreateInput struct {
+	Title    string
+	ParentID *uuid.UUID
+	AfterID  *uuid.UUID
+	BeforeID *uuid.UUID
+}
+
+// Patch is a metadata change; nil/unset fields are left alone. ParentID set
+// to null moves the page to the top level. AfterID/BeforeID position it
+// among the siblings of its (new) parent; a parent change without them
+// appends it there.
+type Patch struct {
+	Title    *string // already normalised
+	ParentID httpx.Opt[uuid.UUID]
+	AfterID  *uuid.UUID
+	BeforeID *uuid.UUID
+}
+
+func emit(ctx context.Context, tx pgx.Tx, typ string, m Meta, payload any, actor uuid.UUID, cmid string) error {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	_, err = events.Emit(ctx, tx, events.Event{
+		ProjectID: m.ProjectID, Type: typ, EntityID: m.ID, Version: m.Version,
+		ClientMutationID: cmid, ActorUserID: &actor, Payload: b,
+	})
+	return err
+}
+
+// checkParent enforces one level of sub-pages (G16) under the project lock:
+// the parent is another live page of the project and is itself top level;
+// a page being moved (self) must have no live sub-pages.
+func checkParent(ctx context.Context, q *dbq.Queries, projectID, parentID uuid.UUID, self *uuid.UUID) error {
+	if self != nil && parentID == *self {
+		return errParentElsewhere()
+	}
+	p, err := q.GetLivePageParent(ctx, dbq.GetLivePageParentParams{ID: parentID, ProjectID: projectID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errParentElsewhere()
+	}
+	if err != nil {
+		return fmt.Errorf("pages: parent: %w", err)
+	}
+	if p.ParentID != nil {
+		return errParentIsSubPage()
+	}
+	if self != nil {
+		has, err := q.PageHasLiveChildren(ctx, dbq.PageHasLiveChildrenParams{ProjectID: projectID, ParentID: self})
+		if err != nil {
+			return fmt.Errorf("pages: children: %w", err)
+		}
+		if has {
+			return errHasSubPages()
+		}
+	}
+	return nil
+}
+
+// Create stores a page and emits page.created (payload Meta). The caller's
+// tx took the project lock with mutation.RequireWrite, which serialises the
+// page limit, the parent rule and the sibling order.
+func Create(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in CreateInput, actor uuid.UUID, cmid string) (Meta, error) {
+	q := dbq.New(tx)
+	n, err := q.CountLiveProjectPages(ctx, projectID)
+	if err != nil {
+		return Meta{}, fmt.Errorf("pages: count: %w", err)
+	}
+	if n >= MaxPagesPerProject {
+		return Meta{}, errTooManyPages()
+	}
+	if in.ParentID != nil {
+		if err := checkParent(ctx, q, projectID, *in.ParentID, nil); err != nil {
+			return Meta{}, err
+		}
+	}
+	key, err := resolvePosition(ctx, q, projectID, in.ParentID, in.AfterID, in.BeforeID, nil)
+	if err != nil {
+		return Meta{}, err
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return Meta{}, err
+	}
+	r, err := q.InsertPage(ctx, dbq.InsertPageParams{
+		ID: id, ProjectID: projectID, ParentID: in.ParentID, Title: in.Title, SortKey: key, CreatedBy: &actor,
+	})
+	if err != nil {
+		return Meta{}, fmt.Errorf("pages: insert: %w", err)
+	}
+	m := toMeta(dbq.ListProjectPagesRow(r))
+	return m, emit(ctx, tx, events.PageCreated, m, m, actor, cmid)
+}
+
+// Update applies p to a live page under the project lock: it locks the page
+// row, validates, bumps version and emits page.updated with the changed
+// fields. A patch that changes nothing returns the current Meta without a
+// version bump or event. A missing or deleted page is 404 page_not_found.
+func Update(ctx context.Context, tx pgx.Tx, id uuid.UUID, p Patch, actor uuid.UUID, cmid string) (Meta, error) {
+	q := dbq.New(tx)
+	cur, err := q.LockPage(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && cur.DeletedAt.Valid) {
+		return Meta{}, ErrPageNotFound()
+	}
+	if err != nil {
+		return Meta{}, fmt.Errorf("pages: lock: %w", err)
+	}
+	title, parent, key := cur.Title, cur.ParentID, cur.SortKey
+	if p.Title != nil {
+		title = *p.Title
+	}
+	if p.ParentID.Set {
+		parent = p.ParentID.Val
+	}
+	parentChanged := !ptrs.Equal(parent, cur.ParentID)
+	if parentChanged && parent != nil {
+		if err := checkParent(ctx, q, cur.ProjectID, *parent, &id); err != nil {
+			return Meta{}, err
+		}
+	}
+	if parentChanged || p.AfterID != nil || p.BeforeID != nil {
+		if key, err = resolvePosition(ctx, q, cur.ProjectID, parent, p.AfterID, p.BeforeID, &id); err != nil {
+			return Meta{}, err
+		}
+	}
+	var fields []string
+	if title != cur.Title {
+		fields = append(fields, FieldTitle)
+	}
+	// A move to another parent is always a new position among new siblings,
+	// even when the computed key happens to equal the old one.
+	if parentChanged {
+		fields = append(fields, FieldParent, FieldOrder)
+	} else if key != cur.SortKey {
+		fields = append(fields, FieldOrder)
+	}
+	if len(fields) == 0 {
+		return lockedMeta(cur), nil
+	}
+	r, err := q.UpdatePageMeta(ctx, dbq.UpdatePageMetaParams{ID: id, Title: title, ParentID: parent, SortKey: key, UpdatedBy: &actor})
+	if err != nil {
+		return Meta{}, fmt.Errorf("pages: update: %w", err)
+	}
+	m := toMeta(dbq.ListProjectPagesRow(r))
+	return m, emit(ctx, tx, events.PageUpdated, m, UpdatedPayload{Meta: m, Fields: fields}, actor, cmid)
+}
