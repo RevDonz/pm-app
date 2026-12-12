@@ -13,21 +13,24 @@ import (
 )
 
 const advanceWebhookCursor = `-- name: AdvanceWebhookCursor :execrows
-UPDATE webhooks SET last_seq = $1
-WHERE id = $2 AND state = 'active' AND version = $3 AND last_seq = $4
+UPDATE webhooks SET last_seq = $1, last_error = NULLIF(last_error, $2::text)
+WHERE id = $3 AND state = 'active' AND version = $4 AND last_seq = $5
 `
 
 type AdvanceWebhookCursorParams struct {
 	ToSeq   int64     `json:"to_seq"`
+	Stalled string    `json:"stalled"`
 	ID      uuid.UUID `json:"id"`
 	Version int64     `json:"version"`
 	Prev    int64     `json:"prev"`
 }
 
-// Past events this webhook does not forward, without a POST.
+// Past events this webhook does not forward, without a POST. Progress also
+// ends a fault on our side (NoteWebhookStalled).
 func (q *Queries) AdvanceWebhookCursor(ctx context.Context, arg AdvanceWebhookCursorParams) (int64, error) {
 	result, err := q.db.Exec(ctx, advanceWebhookCursor,
 		arg.ToSeq,
+		arg.Stalled,
 		arg.ID,
 		arg.Version,
 		arg.Prev,
@@ -225,7 +228,7 @@ func (q *Queries) InsertWebhookDelivery(ctx context.Context, arg InsertWebhookDe
 
 const listDueWebhooks = `-- name: ListDueWebhooks :many
 
-SELECT w.id, w.avg_duration_ms
+SELECT w.id, w.project_id, w.version, w.avg_duration_ms, w.attempt
 FROM webhooks w JOIN projects p ON p.id = w.project_id
 WHERE w.state = 'active' AND (w.next_attempt_at IS NULL OR w.next_attempt_at <= $1::timestamptz)
   AND (p.event_seq > w.last_seq OR NOT w.gap_notified)
@@ -234,7 +237,10 @@ ORDER BY w.last_round_at NULLS FIRST, w.id
 
 type ListDueWebhooksRow struct {
 	ID            uuid.UUID `json:"id"`
+	ProjectID     uuid.UUID `json:"project_id"`
+	Version       int64     `json:"version"`
 	AvgDurationMs *int32    `json:"avg_duration_ms"`
+	Attempt       int32     `json:"attempt"`
 }
 
 // The webhook delivery worker (spec §5.9.3, api/internal/webhooks/worker.go).
@@ -259,7 +265,13 @@ func (q *Queries) ListDueWebhooks(ctx context.Context, now pgtype.Timestamptz) (
 	var items []ListDueWebhooksRow
 	for rows.Next() {
 		var i ListDueWebhooksRow
-		if err := rows.Scan(&i.ID, &i.AvgDurationMs); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Version,
+			&i.AvgDurationMs,
+			&i.Attempt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -299,6 +311,27 @@ func (q *Queries) NextWebhookRetry(ctx context.Context, now pgtype.Timestamptz) 
 	var at pgtype.Timestamptz
 	err := row.Scan(&at)
 	return at, err
+}
+
+const noteWebhookStalled = `-- name: NoteWebhookStalled :execrows
+UPDATE webhooks SET last_error = $1::text
+WHERE id = $2 AND state = 'active' AND version = $3
+`
+
+type NoteWebhookStalledParams struct {
+	Error   string    `json:"error"`
+	ID      uuid.UUID `json:"id"`
+	Version int64     `json:"version"`
+}
+
+// Shows a fault on our side that does not go away. It is no attempt and no
+// change of state: version, cursor and retry schedule stay.
+func (q *Queries) NoteWebhookStalled(ctx context.Context, arg NoteWebhookStalledParams) (int64, error) {
+	result, err := q.db.Exec(ctx, noteWebhookStalled, arg.Error, arg.ID, arg.Version)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const recordWebhookFailure = `-- name: RecordWebhookFailure :execrows
@@ -463,4 +496,18 @@ func (q *Queries) RecordWebhookSuccess(ctx context.Context, arg RecordWebhookSuc
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const webhookMayPing = `-- name: WebhookMayPing :one
+SELECT (u.deactivated_at IS NULL AND pm_can_view_project(w.project_id, u.id))::boolean AS ok
+FROM webhooks w JOIN users u ON u.id = w.owner_user_id
+WHERE w.id = $1
+`
+
+// Whether the owner is active and can see the project.
+func (q *Queries) WebhookMayPing(ctx context.Context, id uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, webhookMayPing, id)
+	var ok bool
+	err := row.Scan(&ok)
+	return ok, err
 }

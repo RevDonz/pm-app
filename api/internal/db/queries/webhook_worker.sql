@@ -13,7 +13,7 @@
 -- name: ListDueWebhooks :many
 -- The active webhooks with something to send, the longest not served first.
 -- A scan of a small table (at most 10 webhooks per project).
-SELECT w.id, w.avg_duration_ms
+SELECT w.id, w.project_id, w.version, w.avg_duration_ms, w.attempt
 FROM webhooks w JOIN projects p ON p.id = w.project_id
 WHERE w.state = 'active' AND (w.next_attempt_at IS NULL OR w.next_attempt_at <= sqlc.arg(now)::timestamptz)
   AND (p.event_seq > w.last_seq OR NOT w.gap_notified)
@@ -55,8 +55,9 @@ SELECT sqlc.arg(id), w.id, sqlc.arg(delivery_id), sqlc.narg(seq), sqlc.arg(event
 FROM webhooks w WHERE w.id = sqlc.arg(webhook_id) FOR NO KEY UPDATE;
 
 -- name: AdvanceWebhookCursor :execrows
--- Past events this webhook does not forward, without a POST.
-UPDATE webhooks SET last_seq = sqlc.arg(to_seq)
+-- Past events this webhook does not forward, without a POST. Progress also
+-- ends a fault on our side (NoteWebhookStalled).
+UPDATE webhooks SET last_seq = sqlc.arg(to_seq), last_error = NULLIF(last_error, sqlc.arg(stalled)::text)
 WHERE id = sqlc.arg(id) AND state = 'active' AND version = sqlc.arg(version) AND last_seq = sqlc.arg(prev);
 
 -- name: RecordWebhookSuccess :execrows
@@ -110,6 +111,18 @@ UPDATE webhooks SET
     gap_reason = CASE WHEN NOT gap_notified AND gap_reason = 'restore' THEN 'restore' ELSE 'pruned' END,
     gap_at = sqlc.arg(at), gap_notified = false, last_seq = sqlc.arg(to_seq)::bigint
 WHERE id = sqlc.arg(id) AND state = 'active' AND version = sqlc.arg(version) AND last_seq = sqlc.arg(prev);
+
+-- name: NoteWebhookStalled :execrows
+-- Shows a fault on our side that does not go away. It is no attempt and no
+-- change of state: version, cursor and retry schedule stay.
+UPDATE webhooks SET last_error = sqlc.arg(error)::text
+WHERE id = sqlc.arg(id) AND state = 'active' AND version = sqlc.arg(version);
+
+-- name: WebhookMayPing :one
+-- Whether the owner is active and can see the project.
+SELECT (u.deactivated_at IS NULL AND pm_can_view_project(w.project_id, u.id))::boolean AS ok
+FROM webhooks w JOIN users u ON u.id = w.owner_user_id
+WHERE w.id = $1;
 
 -- name: MarkWebhookOwnerLost :execrows
 UPDATE webhooks SET state = 'owner_lost', version = version + 1, updated_at = now()

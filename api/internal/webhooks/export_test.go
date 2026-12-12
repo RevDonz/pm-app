@@ -115,5 +115,9 @@ func (n *Notifier) HasActive(projectID uuid.UUID) bool { return n.hasActive(proj
 // SetRnd replaces the jitter source. Call it before Run.
 func SetRnd(w *Worker, f func() float64) { w.rnd = f }
 
+// SetHold changes how long a webhook sits out after a fault on our side.
+// Call it before Run.
+func SetHold(w *Worker, min, max time.Duration) { w.holdMin, w.holdMax = min, max }
+
 // LockLeader is the advisory key of the worker's leader.
 const LockLeader = lockLeader

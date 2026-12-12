@@ -33,7 +33,8 @@ const (
 
 	// A round that failed on our side (a database error, a panic) is not the
 	// receiver's failure, so it is no attempt; the webhook sits out this long,
-	// doubling up to holdMax, while the others go on.
+	// doubling up to holdMax, while the others go on. An admin's change ends
+	// the hold. From holdMax on last_error says so.
 	holdMin = 10 * time.Second
 	holdMax = 5 * time.Minute
 
@@ -45,6 +46,7 @@ const (
 	maxError = 500
 
 	errTextUnreadable = "Isi event tidak bisa dibaca; event dilewati."
+	errTextStalled    = "Pengiriman tertunda karena gangguan di server."
 )
 
 // errRoundOver ends a round without fault: the webhook was paused, changed,
@@ -76,6 +78,8 @@ type Worker struct {
 	cfg      WorkerConfig
 	rnd      func() float64
 
+	holdMin, holdMax time.Duration // fields for the tests
+
 	db          chan struct{} // a semaphore of dbConns
 	pings       chan ping
 	outstanding chan struct{} // a semaphore of maxPings
@@ -83,7 +87,7 @@ type Worker struct {
 
 // NewWorker returns a worker; Run starts it.
 func NewWorker(pool *pgxpool.Pool, guard *Guard, n *Notifier, baseURL string, cfg WorkerConfig) *Worker {
-	return &Worker{pool: pool, guard: guard, notifier: n, baseURL: baseURL, cfg: cfg, rnd: rand.Float64,
+	return &Worker{pool: pool, guard: guard, notifier: n, baseURL: baseURL, cfg: cfg, rnd: rand.Float64, holdMin: holdMin, holdMax: holdMax,
 		db: make(chan struct{}, dbConns), pings: make(chan ping, maxPings), outstanding: make(chan struct{}, maxPings)}
 }
 
@@ -117,14 +121,22 @@ func (w *Worker) term(ctx context.Context) {
 
 // finished is the end of a round.
 type finished struct {
-	id  uuid.UUID
-	err error
+	id   uuid.UUID
+	hold *hold // nil: no fault
 }
 
-// hold keeps a webhook out of the queue after a fault on our side.
+// hold keeps a webhook out of the queue after a fault on our side, as long as
+// it has the version the fault happened under.
 type hold struct {
-	until time.Time
-	delay time.Duration
+	until   time.Time
+	delay   time.Duration
+	version int64
+}
+
+// after is the hold of the next fault.
+func (h hold) after(version int64, shortest, longest time.Duration) hold {
+	d := min(max(2*h.delay, shortest), longest)
+	return hold{until: time.Now().Add(d), delay: d, version: version}
 }
 
 // lead schedules rounds. Every pass first asks the leader's connection for a
@@ -132,10 +144,10 @@ type hold struct {
 func (w *Worker) lead(ctx context.Context, l *leader) {
 	ctx, stepDown := context.WithCancelCause(ctx)
 	done := make(chan finished, w.cfg.Slots)
-	running := map[uuid.UUID]bool{} // true: counts as fast
+	under := map[uuid.UUID]running{}
 	defer func() {
 		stepDown(nil)
-		for range len(running) {
+		for range len(under) {
 			<-done
 		}
 	}()
@@ -156,13 +168,22 @@ func (w *Worker) lead(ctx context.Context, l *leader) {
 			cleared = time.Now()
 			w.clearSecrets(ctx)
 		}
-		wait := w.pass(ctx, running, held, func(id uuid.UUID, fast bool) {
+		wait := w.pass(ctx, under, held, func(d dbq.ListDueWebhooksRow, fast bool) {
+			last := held[d.ID] // the zero hold if none, or of an earlier version
 			go func() {
-				f := finished{id: id}
+				f := finished{id: d.ID}
 				defer func() { done <- f }()
-				defer logPanic("round", id, &f.err)
-				if f.err = w.round(ctx, id, fast); errors.Is(f.err, errNotLeader) {
+				err := w.round(ctx, d.ID, fast)
+				switch {
+				case errors.Is(err, errNotLeader):
 					stepDown(errNotLeader)
+				case err != nil && ctx.Err() == nil:
+					h := last.after(d.Version, w.holdMin, w.holdMax)
+					slog.Warn("webhook worker: round failed, webhook on hold", "webhook_id", d.ID, "for", h.delay.String(), "err", err)
+					if h.delay >= w.holdMax {
+						w.noteStalled(ctx, d.ID, d.Version)
+					}
+					f.hold = &h
 				}
 			}()
 		})
@@ -172,15 +193,11 @@ func (w *Worker) lead(ctx context.Context, l *leader) {
 		case <-wake:
 		case <-timer.C:
 		case f := <-done:
-			delete(running, f.id)
-			if f.err == nil || ctx.Err() != nil {
-				delete(held, f.id)
-				break
+			delete(under, f.id)
+			delete(held, f.id)
+			if f.hold != nil {
+				held[f.id] = *f.hold
 			}
-			h := hold{delay: min(max(2*held[f.id].delay, holdMin), holdMax)}
-			h.until = time.Now().Add(h.delay)
-			held[f.id] = h
-			slog.Warn("webhook worker: round failed, webhook on hold", "webhook_id", f.id, "for", h.delay.String(), "err", f.err)
 		}
 		timer.Stop()
 		if ctx.Err() != nil {
@@ -194,7 +211,7 @@ func (w *Worker) lead(ctx context.Context, l *leader) {
 
 // pass starts a round of every due webhook there is a slot for, and returns
 // how long to wait when nothing else happens.
-func (w *Worker) pass(ctx context.Context, running map[uuid.UUID]bool, held map[uuid.UUID]hold, start func(id uuid.UUID, fast bool)) time.Duration {
+func (w *Worker) pass(ctx context.Context, under map[uuid.UUID]running, held map[uuid.UUID]hold, start func(d dbq.ListDueWebhooksRow, fast bool)) time.Duration {
 	wait := w.cfg.Poll
 	now := w.cfg.Now()
 	var due []dbq.ListDueWebhooksRow
@@ -211,28 +228,23 @@ func (w *Worker) pass(ctx context.Context, running map[uuid.UUID]bool, held map[
 		}
 		return wait
 	}
-	slow := 0
-	for _, fast := range running {
-		if !fast {
-			slow++
-		}
-	}
 	for _, d := range due {
-		if len(running) >= w.cfg.Slots {
-			break
-		}
-		if _, ok := running[d.ID]; ok || time.Now().Before(held[d.ID].until) {
+		if _, ok := under[d.ID]; ok {
 			continue
 		}
-		fast := isFast(d.AvgDurationMs)
-		if !fast {
-			if slow >= w.cfg.maxSlow() {
+		if h, ok := held[d.ID]; ok {
+			if h.version != d.Version { // resumed or changed since
+				delete(held, d.ID)
+			} else if time.Now().Before(h.until) {
 				continue
 			}
-			slow++
 		}
-		running[d.ID] = fast
-		start(d.ID, fast)
+		fast := isFast(d.AvgDurationMs, d.Attempt)
+		if !w.cfg.slotFor(under, d.ProjectID, fast) {
+			continue
+		}
+		under[d.ID] = running{project: d.ProjectID, fast: fast}
+		start(d, fast)
 	}
 	if next.Valid {
 		wait = min(wait, next.Time.Sub(now))
@@ -241,7 +253,7 @@ func (w *Worker) pass(ctx context.Context, running map[uuid.UUID]bool, held map[
 		switch left := time.Until(h.until); {
 		case left > 0:
 			wait = min(wait, left)
-		case left < -holdMax: // long forgotten, perhaps deleted
+		case left < -w.holdMax: // long forgotten, perhaps deleted
 			delete(held, id)
 		}
 	}
@@ -258,10 +270,10 @@ func (h *hook) host() string { return noticeHost(h.Url) }
 
 // round delivers to one webhook until nothing is left, something fails, or
 // its share is used up: RoundEvents events or RoundTime. An error is a fault
-// on our side, or errNotLeader.
-func (w *Worker) round(ctx context.Context, id uuid.UUID, fast bool) error {
-	err := w.serve(ctx, id, fast)
-	if errors.Is(err, errRoundOver) {
+// on our side, a panic included, or errNotLeader.
+func (w *Worker) round(ctx context.Context, id uuid.UUID, fast bool) (err error) {
+	defer logPanic("round", id, &err)
+	if err = w.serve(ctx, id, fast); errors.Is(err, errRoundOver) {
 		return nil
 	}
 	return err
@@ -433,7 +445,7 @@ func (w *Worker) ownerLost(ctx context.Context, q *dbq.Queries, h *hook) error {
 // advance moves the cursor past events that need no POST.
 func (w *Worker) advance(ctx context.Context, h *hook, to int64) error {
 	return w.store(ctx, h, to, func(ctx context.Context, q *dbq.Queries) (int64, error) {
-		return q.AdvanceWebhookCursor(ctx, dbq.AdvanceWebhookCursorParams{ID: h.ID, Version: h.Version, Prev: h.LastSeq, ToSeq: to})
+		return q.AdvanceWebhookCursor(ctx, dbq.AdvanceWebhookCursorParams{ID: h.ID, Version: h.Version, Prev: h.LastSeq, ToSeq: to, Stalled: errTextStalled})
 	})
 }
 
@@ -442,7 +454,7 @@ func (w *Worker) advance(ctx context.Context, h *hook, to int64) error {
 func (w *Worker) skipUnreadable(ctx context.Context, h *hook, e events.Event) error {
 	text := errTextUnreadable
 	return w.store(ctx, h, e.Seq, func(ctx context.Context, q *dbq.Queries) (int64, error) {
-		n, err := q.AdvanceWebhookCursor(ctx, dbq.AdvanceWebhookCursorParams{ID: h.ID, Version: h.Version, Prev: h.LastSeq, ToSeq: e.Seq})
+		n, err := q.AdvanceWebhookCursor(ctx, dbq.AdvanceWebhookCursorParams{ID: h.ID, Version: h.Version, Prev: h.LastSeq, ToSeq: e.Seq, Stalled: errTextStalled})
 		if err != nil || n == 0 {
 			return n, err
 		}
@@ -532,7 +544,7 @@ func (w *Worker) attempt(ctx context.Context, h *hook, d delivery, passed, to in
 		default:
 			fail.NextAttemptAt = tstz(NextAttempt(int(n), now, w.cfg, w.rnd))
 		}
-		slog.Warn("webhook delivery failed", "webhook_id", h.ID, "host", h.host(), "seq", d.seq, "type", d.typ, "attempt", n,
+		slog.Warn("webhook delivery failed", "webhook_id", h.ID, "host", h.host(), "seq", *d.seq, "type", d.typ, "attempt", n,
 			"status", res.Status, "kind", res.ErrKind, "state", fail.State)
 	}
 	err := w.store(ctx, h, cursor, func(ctx context.Context, q *dbq.Queries) (int64, error) {
@@ -610,6 +622,16 @@ func (w *Worker) store(ctx context.Context, h *hook, to int64, write func(ctx co
 	return verdict
 }
 
+// noteStalled shows the owner that nothing arrives because of us.
+func (w *Worker) noteStalled(ctx context.Context, id uuid.UUID, version int64) {
+	if err := w.withDB(ctx, func(ctx context.Context, conn *pgxpool.Conn) error {
+		_, err := dbq.New(conn).NoteWebhookStalled(ctx, dbq.NoteWebhookStalledParams{ID: id, Version: version, Error: errTextStalled})
+		return err
+	}); err != nil && ctx.Err() == nil {
+		slog.Warn("webhook worker: note stalled", "webhook_id", id, "err", err)
+	}
+}
+
 func (w *Worker) clearSecrets(ctx context.Context) {
 	if err := w.withDB(ctx, func(ctx context.Context, conn *pgxpool.Conn) error {
 		_, err := dbq.New(conn).ClearExpiredWebhookSecrets(ctx, tstz(w.cfg.Now()))
@@ -625,8 +647,9 @@ type ping struct{ webhook, id uuid.UUID }
 // EnqueuePing queues a webhook.ping and returns its X-PM-Delivery; ok is
 // false when too many are waiting. A ping is sent by the process that got the
 // request, leader or not, to a webhook in any state: it never moves a cursor
-// and changes nothing but the delivery log. Pings still waiting when the
-// process stops are dropped.
+// and changes nothing but the delivery log. One whose owner lost access is
+// dropped (the handler refuses it first), and so are pings still waiting when
+// the process stops.
 func (w *Worker) EnqueuePing(webhookID uuid.UUID) (deliveryID string, ok bool) {
 	select {
 	case w.outstanding <- struct{}{}:
@@ -667,10 +690,13 @@ func (w *Worker) ping(ctx context.Context, p ping) error {
 		if h.GetWebhookForDeliveryRow, err = q.GetWebhookForDelivery(ctx, p.webhook); err != nil {
 			return err
 		}
+		if !h.OwnerOk { // lost since the handler looked
+			return errRoundOver
+		}
 		d.body, err = BuildPing(ctx, q, h.ID, h.ProjectID, p.id, at)
 		return err
 	})
-	if errors.Is(err, pgx.ErrNoRows) { // deleted
+	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, errRoundOver) { // deleted, or no owner
 		return nil
 	}
 	if err != nil {

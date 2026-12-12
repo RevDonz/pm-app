@@ -2,11 +2,13 @@ package webhooks
 
 import (
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // WorkerConfig tunes the delivery worker; main uses DefaultWorkerConfig.
 type WorkerConfig struct {
-	Slots       int             // webhooks delivered to at the same time
+	Slots       int             // webhooks delivered to at the same time, at most projectSlots of one project
 	RoundEvents int             // most events of one round of a webhook
 	RoundTime   time.Duration   // a round starts no new event after this long
 	Poll        time.Duration   // the safety net behind the Notifier
@@ -41,13 +43,44 @@ func NextAttempt(attempt int, now time.Time, cfg WorkerConfig, rnd func() float6
 	return now.Add(time.Duration(float64(d) * (1 + cfg.Jitter*(2*rnd()-1))))
 }
 
-// slowMs is the mean answer time from which a webhook counts as slow. Slow
-// ones never take the last slot, so a few slow receivers cannot keep a fast
-// one waiting (G71). One that never had an attempt counts as fast.
-const slowMs = 1000
+const (
+	// slowMs is the mean answer time from which a webhook counts as slow.
+	slowMs = 1000
+	// projectSlots is how many slots the webhooks of one project may take.
+	projectSlots = 2
+)
 
-func isFast(avgMs *int32) bool { return avgMs == nil || *avgMs < slowMs }
+// isFast reports whether a webhook may take a slot kept for fast ones (G71):
+// its last attempt succeeded and the mean is below slowMs. One that never had
+// an attempt counts as fast. One that is being retried does not, however fast
+// it used to be: it may well time out again.
+func isFast(avgMs *int32, attempt int32) bool {
+	return attempt == 0 && (avgMs == nil || *avgMs < slowMs)
+}
 
-// maxSlow is how many slots slow webhooks may take. With one slot there is
-// nothing to reserve.
-func (c WorkerConfig) maxSlow() int { return max(1, c.Slots-1) }
+// running is a round under way.
+type running struct {
+	project uuid.UUID
+	fast    bool
+}
+
+// slotFor reports whether a round of a webhook of project may start beside
+// the ones under way. Of all slots, and of the two one project may take, slow
+// webhooks never take the last, so they cannot keep a fast one waiting.
+func (c WorkerConfig) slotFor(under map[uuid.UUID]running, project uuid.UUID, fast bool) bool {
+	var all, allSlow, own, ownSlow int
+	for _, r := range under {
+		slow := 0
+		if !r.fast {
+			slow = 1
+		}
+		all, allSlow = all+1, allSlow+slow
+		if r.project == project {
+			own, ownSlow = own+1, ownSlow+slow
+		}
+	}
+	free := func(limit, taken, slow int) bool {
+		return taken < limit && (fast || slow < max(1, limit-1)) // of a single slot nothing is kept
+	}
+	return free(c.Slots, all, allSlow) && free(min(projectSlots, c.Slots), own, ownSlow)
+}

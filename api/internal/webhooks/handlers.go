@@ -342,11 +342,26 @@ func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
 }
 
 // ping queues a webhook.ping, whatever the webhook's state; its result shows
-// in the deliveries.
+// in the deliveries. It is refused when the owner is deactivated or cannot see
+// the project: the URL is their choice, and a ping names the project.
 func (h *Handlers) ping(w http.ResponseWriter, r *http.Request) {
 	c := callerOf(r)
 	id, _, ok := h.webhookID(w, r, c)
-	if !ok || !allow(w, h.calls, id.String()) {
+	if !ok {
+		return
+	}
+	switch may, err := dbq.New(h.pool).WebhookMayPing(r.Context(), id); {
+	case errors.Is(err, pgx.ErrNoRows):
+		httpx.WriteError(w, errWebhookNotFound())
+		return
+	case err != nil:
+		h.mut.WriteError(w, r, err)
+		return
+	case !may:
+		httpx.WriteError(w, errOwnerLost())
+		return
+	}
+	if !allow(w, h.calls, id.String()) {
 		return
 	}
 	if h.worker != nil {

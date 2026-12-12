@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -189,7 +190,13 @@ func run(t *testing.T, w *webhooks.Worker) (stop func()) {
 }
 
 // to creates a webhook to url over the API.
-func (e *workerEnv) to(url string) one { e.T.Helper(); return e.hook(`{"url":"` + url + `"}`) }
+func (e *workerEnv) to(url string) one { e.T.Helper(); return e.toIn(e.P.ID, url) }
+
+func (e *workerEnv) toIn(projectID uuid.UUID, url string) (out one) {
+	e.T.Helper()
+	e.ok(http.StatusCreated, "POST", "/api/projects/"+projectID.String()+"/webhooks", `{"url":"`+url+`"}`, e.C, &out)
+	return out
+}
 
 // emitN commits n events that are always forwarded and returns their seqs.
 func (e *workerEnv) emitN(projectID uuid.UUID, n int) (seqs []int64) {
@@ -455,8 +462,9 @@ func TestOwnerLostStopsDelivery(t *testing.T) {
 	assert.Equal(t, "owner_lost", e.row(deactivated).State)
 }
 
-// Four receivers that never answer in time and one fast one: the slow ones
-// get three of the four slots, so the fast one never waits for them.
+// Receivers that answer slowly and a fast one, of the same project and of
+// others: the last slot, of a project and of all, is never a slow one's, so
+// the fast ones never wait for them.
 func TestFairnessFastReceiverNotStarved(t *testing.T) {
 	e := newWorkerEnv(t, func(c *webhooks.WorkerConfig) { *c = webhooks.DefaultWorkerConfig() })
 	release := newGate(t)
@@ -468,15 +476,22 @@ func TestFairnessFastReceiverNotStarved(t *testing.T) {
 		return http.StatusOK
 	})
 	fast := newReceiver(t, nil)
-	for i := range 4 { // known as slow, and first in the queue
-		id := e.to(slow.URL + "/" + strconv.Itoa(i)).Webhook.ID
+	var all []uuid.UUID
+	for i, p := range []apienv.Project{e.P, e.P, e.P, e.Project(e.C, "DUA", false), e.Project(e.C, "TIGA", false), e.Project(e.C, "EMPAT", false)} {
+		id := e.toIn(p.ID, slow.URL+"/"+strconv.Itoa(i)).Webhook.ID // known as slow, and first in the queue
 		e.Exec(`UPDATE webhooks SET avg_duration_ms = 9000 WHERE id = $1`, id)
+		all = append(all, p.ID)
 	}
 	id := e.to(fast.URL).Webhook.ID
 	e.Exec(`UPDATE webhooks SET last_round_at = now(), avg_duration_ms = 20 WHERE id = $1`, id)
 	run(t, e.w)
 	eventually(t, func() bool { return e.leaderPID() != 0 }, "a leader")
 
+	for _, p := range all[2:] { // e.P last: the others have taken their slots
+		if p != e.P.ID {
+			e.emitN(p, 1)
+		}
+	}
 	e.emitN(e.P.ID, 1)
 	committed := time.Now()
 	h := fast.wait(t, 1)[0]
@@ -490,6 +505,71 @@ func TestFairnessFastReceiverNotStarved(t *testing.T) {
 	assert.LessOrEqual(t, len(slow.got()), 3)
 	// No connection is held while they wait for an answer: only the leader's.
 	eventually(t, func() bool { return e.Pool.Stat().AcquiredConns() == 1 }, "one connection in use")
+}
+
+// Receivers that were fast and died together are slow until one answers: when
+// they are retried they leave a slot for the others.
+func TestRetriesLeaveASlot(t *testing.T) {
+	clk := newClock()
+	e := newWorkerEnv(t, func(c *webhooks.WorkerConfig) { c.Now = clk.Now })
+	const timeout = 5 * time.Second
+	webhooks.SetTimeouts(e.guard, time.Second, timeout)
+	release := newGate(t)
+	dead := newReceiver(t, func(int, hit) int { release.wait(); return http.StatusOK })
+	healthy := newReceiver(t, nil)
+	var ids []uuid.UUID
+	var projects []uuid.UUID
+	for i := range 4 {
+		p := e.Project(e.C, "MATI"+strconv.Itoa(i), false).ID
+		id := e.toIn(p, dead.URL).Webhook.ID
+		e.Exec(`UPDATE webhooks SET avg_duration_ms = 20 WHERE id = $1`, id)
+		ids, projects = append(ids, id), append(projects, p)
+	}
+	ok := e.to(healthy.URL).Webhook.ID
+	for _, p := range projects {
+		e.emitN(p, 1)
+	}
+	run(t, e.w)
+	due := clk.Now()
+	for _, id := range ids {
+		if r := e.waitRow(id, func(r row) bool { return r.Attempt == 1 }, "timed out"); r.Next.Time.After(due) {
+			due = r.Next.Time
+		}
+		assert.Less(t, *e.row(id).Avg, int32(6000))
+		e.Exec(`UPDATE webhooks SET avg_duration_ms = 250, last_round_at = NULL WHERE id = $1`, id) // one timeout in twenty
+	}
+	e.Exec(`UPDATE webhooks SET last_round_at = $2 WHERE id = $1`, ok, due) // last in the queue
+	require.Len(t, dead.got(), 4)
+
+	clk.Set(due)
+	dead.wait(t, 7)
+	e.emitN(e.P.ID, 1)
+	committed := time.Now()
+	h := healthy.wait(t, 1)[0]
+	assert.Less(t, h.at.Sub(committed), timeout-time.Second, "waited for a retry to time out")
+}
+
+// One project cannot hold every slot, however fast its receivers look.
+func TestProjectTakesTwoSlots(t *testing.T) {
+	e := newWorkerEnv(t, nil)
+	release := newGate(t)
+	busy := newReceiver(t, func(int, hit) int { release.wait(); return http.StatusOK })
+	other := newReceiver(t, nil)
+	for i := range 5 {
+		e.to(busy.URL + "/" + strconv.Itoa(i))
+	}
+	p2 := e.Project(e.C, "DUA", false)
+	e.toIn(p2.ID, other.URL)
+	run(t, e.w)
+	e.emitN(e.P.ID, 1)
+	busy.wait(t, 2)
+	idle()
+	assert.Len(t, busy.got(), 2)
+	e.emitN(p2.ID, 1)
+	other.wait(t, 1)
+	assert.Len(t, busy.got(), 2)
+	release.open()
+	busy.wait(t, 5)
 }
 
 // A webhook of unknown speed may take the fast slot, but gives it back as
@@ -583,7 +663,9 @@ func TestLeaderFailover(t *testing.T) {
 	e.Exec(`SELECT pg_terminate_backend($1)`, pid)
 	killed := time.Now()
 	eventually(t, func() bool { p := e.leaderPID(); return p != 0 && p != pid }, "another leader")
-	t.Logf("another leader after %s", time.Since(killed))
+	took := time.Since(killed)
+	t.Logf("another leader after %s", took)
+	assert.LessOrEqual(t, took, cfg.LeaderRetry+cfg.RoundTime+5*time.Second)
 	hold.open()
 	e.waitRow(w.ID, func(r row) bool { return r.LastSeq == seqs[4] }, "all delivered")
 	ids := map[int64]string{}
@@ -852,6 +934,103 @@ func TestPoisonIsContained(t *testing.T) {
 	assert.NotContains(t, logs.String(), "RAHASIA")
 }
 
+// After a fault on our side a webhook sits out; what an admin changes ends
+// that, and a fault that stays is shown to them.
+func TestHoldAfterFault(t *testing.T) {
+	setup := func(t *testing.T, min, max time.Duration) (e *workerEnv, rec *receiver, w webhooks.WebhookDTO, fixed *atomic.Bool) {
+		e, fixed = newWorkerEnv(t, nil), &atomic.Bool{}
+		webhooks.SetRnd(e.w, func() float64 { panic("x") }) // asked only after a failure
+		webhooks.SetHold(e.w, min, max)
+		rec = newReceiver(t, func(int, hit) int {
+			if fixed.Load() {
+				return http.StatusOK
+			}
+			return http.StatusInternalServerError
+		})
+		w = e.to(rec.URL).Webhook
+		e.emitN(e.P.ID, 1)
+		run(t, e.w)
+		return
+	}
+	for name, change := range map[string]func(e *workerEnv, rec *receiver, id uuid.UUID){
+		"resumed": func(e *workerEnv, _ *receiver, id uuid.UUID) {
+			e.ok(http.StatusOK, "POST", path(id, "/resume"), `{"from":"cursor"}`, e.C, nil)
+		},
+		"new URL": func(e *workerEnv, rec *receiver, id uuid.UUID) {
+			e.ok(http.StatusOK, "PATCH", path(id, ""), `{"url":"`+rec.URL+`/baru"}`, e.C, nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, rec, w, _ := setup(t, time.Hour, time.Hour)
+			rec.wait(t, 1)
+			idle()
+			require.Len(t, rec.got(), 1, "on hold")
+			change(e, rec, w.ID)
+			rec.wait(t, 2)
+			idle()
+			assert.Len(t, rec.got(), 2, "and again on hold")
+		})
+	}
+	t.Run("shown", func(t *testing.T) {
+		e, rec, w, fixed := setup(t, 200*time.Millisecond, 800*time.Millisecond) // the 3rd hold is the longest
+		const text = "Pengiriman tertunda karena gangguan di server."
+		rec.wait(t, 2)
+		assert.Nil(t, e.row(w.ID).LastError, "not at the first faults")
+		r := e.waitRow(w.ID, func(r row) bool { return r.LastError != nil }, "shown")
+		assert.Equal(t, text, *r.LastError)
+		assert.Equal(t, "active", r.State)
+		assert.Equal(t, w.LastSeq, r.LastSeq)
+		assert.Zero(t, r.Attempt)
+		assert.False(t, r.FailingSince.Valid)
+		assert.EqualValues(t, 1, r.Version)
+		assert.GreaterOrEqual(t, len(rec.got()), 3)
+		assert.Equal(t, text, *e.get(w.ID).LastError)
+		fixed.Store(true)
+		r = e.waitRow(w.ID, func(r row) bool { return r.LastSeq == e.seq() }, "delivered")
+		assert.Nil(t, r.LastError)
+	})
+	t.Run("shown, then only skipped events", func(t *testing.T) {
+		e := newWorkerEnv(t, nil)
+		w := e.hook(`{"url":"http://127.0.0.1:1","event_types":["label.deleted"]}`).Webhook
+		e.Exec(`UPDATE webhooks SET last_error = 'Pengiriman tertunda karena gangguan di server.' WHERE id = $1`, w.ID)
+		e.emit(events.ViewCreated, `{}`)
+		run(t, e.w)
+		assert.Nil(t, e.waitRow(w.ID, func(r row) bool { return r.LastSeq == e.seq() }, "past it").LastError)
+	})
+}
+
+// A ping names the project to a URL its owner chose: not for one who lost
+// access.
+func TestPingRefusedWithoutOwner(t *testing.T) {
+	e := newWorkerEnv(t, nil)
+	rec := newReceiver(t, nil)
+	priv := e.Project(e.C, "PRV", true)
+	budi := e.User("budi@x.test", "Budi", "member") // no member of PRV
+	hook := func(project uuid.UUID) uuid.UUID {
+		id := e.toIn(project, rec.URL).Webhook.ID
+		e.Exec(`UPDATE webhooks SET owner_user_id = $2 WHERE id = $1`, id, budi)
+		return id
+	}
+	hidden, public := hook(priv.ID), hook(e.P.ID)
+	run(t, e.w)
+	refused := func(id uuid.UUID) {
+		t.Helper()
+		e.wantErr(e.Do("POST", path(id, "/ping"), "", e.C), http.StatusConflict, "webhook_owner_lost",
+			"Pemilik webhook tidak lagi punya akses ke proyek ini. Ambil alih webhook untuk melanjutkan.")
+	}
+	refused(hidden)
+	e.ok(http.StatusAccepted, "POST", path(public, "/ping"), "", e.C, nil)
+	rec.wait(t, 1)
+	e.Exec(`UPDATE users SET deactivated_at = now() WHERE id = $1`, budi)
+	refused(public)
+	// Lost between the request and the sending.
+	_, ok := e.w.EnqueuePing(public)
+	require.True(t, ok)
+	idle()
+	assert.Len(t, rec.got(), 1)
+	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM webhook_deliveries`))
+}
+
 func TestPingOutOfOrder(t *testing.T) {
 	e := newWorkerEnv(t, nil)
 	rec := newReceiver(t, func(_ int, h hit) int {
@@ -1030,6 +1209,7 @@ func TestLogsCarryHostNotURL(t *testing.T) {
 	out.WriteString(stored)
 	out.WriteString(logs.String())
 	assert.Contains(t, logs.String(), "host="+strings.TrimPrefix(rec.URL, "http://"))
+	assert.Contains(t, logs.String(), fmt.Sprintf("seq=%d type=label.deleted", e.seq()))
 	for _, bad := range []string{"SECRETPATH", "T000", "token=abc", "whsec_", "ISI-RESPONS"} {
 		assert.NotContains(t, out.String(), bad)
 	}
