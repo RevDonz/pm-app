@@ -3,6 +3,8 @@ package db_test
 import (
 	"context"
 	"errors"
+	"os"
+	"regexp"
 	"testing"
 
 	"github.com/google/uuid"
@@ -25,6 +27,9 @@ import (
 //     trigger of 0013.
 //   - 0025 widens saved_views.layout to five values; down turns the new ones
 //     into 'list' before restoring the old CHECK.
+//   - 0026 (3a T5, R3) holds the overview index only if EXPLAIN on the fase3
+//     seed asked for it; the index exists iff the up file creates it, and
+//     down drops it.
 func TestFase3MigrationsOnLiveData(t *testing.T) {
 	url := testutil.NewEmptyDBURL(t)
 	fase2 := versionBefore(t, 24)
@@ -152,4 +157,35 @@ func TestFase3MigrationsOnLiveData(t *testing.T) {
 	assert.Equal(t, after, counts(), "up again keeps every row")
 	assert.Zero(t, one(`SELECT count(*) FROM information_schema.columns WHERE table_name='users' AND column_name='email_notifications'`))
 	require.NoError(t, exec(`UPDATE saved_views SET layout='gantt' WHERE id=$1`, list))
+
+	// 0026 on its own: down to 0025 and up again keeps every row; the
+	// candidate index is there iff the migration creates it.
+	creates := upCreatesIndex(t, "migrations/0026_analytics_indexes.up.sql")
+	index := func() int {
+		t.Helper()
+		return one(`SELECT count(*) FROM pg_indexes WHERE indexname = 'work_items_project_created_idx'`)
+	}
+	want := 0
+	if creates {
+		want = 1
+	}
+	assert.Equal(t, want, index(), "after up")
+	require.NoError(t, db.MigrateTo(url, 25))
+	assert.Equal(t, after, counts(), "0026 down keeps every row")
+	assert.Zero(t, index(), "0026 down drops the index")
+	require.NoError(t, db.MigrateTo(url, 26))
+	assert.Equal(t, 26, one(`SELECT version FROM schema_migrations`))
+	assert.Equal(t, after, counts(), "0026 up again keeps every row")
+	assert.Equal(t, want, index(), "after up again")
+	require.NoError(t, db.Migrate(url))
+}
+
+// upCreatesIndex reports whether the migration file, without its comments,
+// has a CREATE INDEX statement.
+func upCreatesIndex(t *testing.T, path string) bool {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	require.NoError(t, err)
+	sql := regexp.MustCompile(`(?m)--.*$`).ReplaceAllString(string(b), "")
+	return regexp.MustCompile(`(?i)\bCREATE\s+(UNIQUE\s+)?INDEX\b`).MatchString(sql)
 }

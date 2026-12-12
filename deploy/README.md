@@ -291,7 +291,7 @@ Lalu minta tim memuat ulang semua tab pm-app.
 
 - **Api ke image Fase 1.1** hanya boleh bila image itu memuat Fase 1.1 Task 15 (`db.Migrate` mengizinkan database yang lebih baru: api mencatat `database schema is newer than this binary's migrations` dan melewati migrasi). Image 1.1 lebih lama dari Task 15 crashloop pada database `0023`.
 - **Api ke image Fase 1** tidak bisa dengan database yang sudah dimigrasi: wajib **restore backup pra-update** dan kembalikan kedua image, persis seperti [Rollback dari Fase 1.1 ke Fase 1](#rollback-dari-fase-11-ke-fase-1) (pakai `backups/pra-fase-2/` dan `../pm-app-pra-2.commit`; semua data sejak update hilang).
-- **Penurunan yang diterima selama api 1.1 berjalan di database `0023`:** task yang diarsipkan dan task intake muncul kembali di papan; tidak ada pencarian, lampiran, atau siklus; login dan notifikasi tetap normal (berkat trigger `0013` yang menjaga kolom `email_notifications`).
+- **Penurunan yang diterima selama api 1.1 berjalan di database `0023`:** task yang diarsipkan dan task intake muncul kembali di papan; tidak ada pencarian, lampiran, atau siklus; login dan notifikasi tetap normal (berkat trigger `0013` yang menjaga kolom `email_notifications`, selama database belum di `0024`).
 - **Rekonsiliasi pada start Fase 2 berikutnya** (lalu tiap jam, di awal job `auto-archive`), semuanya sebagai "Sistem":
   - task terarsip yang berstatus kategori terbuka dikembalikan ke papan;
   - permintaan intake yang dipindah di papan 1.1 diterima ke papan di status tempatnya sekarang (aktivitas `intake_accepted`): yang menunggu/ditunda tetapi kini di luar Backlog/Belum Mulai (mis. sedang dikerjakan, Menunggu Konfirmasi, Selesai), dan yang ditolak tetapi kini di luar Dibatalkan. Permintaan yang pindah karena admin Fase 2 menghapus statusnya tetap di Intake;
@@ -303,7 +303,7 @@ Fase 3 dirilis bertahap (3a, 3b, 3c). Tiap tahap memakai checklist yang sama den
 
 ### 3a: tampilan dan analitik
 
-- Migrasi `0024`–`0026` jalan otomatis saat api start (database Fase 2 berada di `0023`). `0024` menghapus kolom lama `users.email_notifications` beserta trigger `0013` yang menjaganya; kunci JSON `email_notifications` di `/api/me` tetap ada (dihitung dari jenis notifikasi). `0025` menambah tata letak tampilan tersimpan Tabel, Kalender, dan Gantt.
+- Migrasi `0024`–`0026` jalan otomatis saat api start (database Fase 2 berada di `0023`). `0024` menghapus kolom lama `users.email_notifications` beserta trigger `0013` yang menjaganya; kunci JSON `email_notifications` di `/api/me` tetap ada (dihitung dari jenis notifikasi). `0025` menambah tata letak tampilan tersimpan Tabel, Kalender, dan Gantt. `0026` tidak mengubah apa pun (hanya berisi hasil pengukuran: analitik tidak butuh indeks baru); halaman Analitik memakai tabel yang sudah ada.
 - Tidak ada variabel env baru.
 - Versi protokol realtime tetap 3: tab yang masih terbuka tetap tersambung. Minta tim memuat ulang tab untuk melihat tampilan baru.
 - **Setelah `0024`, rollback ke image Fase 1.1 tidak bisa lagi** (image 1.1 masih membaca kolom yang dihapus). Satu-satunya jalan ke Fase 1.1 adalah restore backup pra-Fase 2.

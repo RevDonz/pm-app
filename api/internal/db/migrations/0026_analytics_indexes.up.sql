@@ -1,0 +1,26 @@
+-- 0026_analytics_indexes: no index (spec §5.0.2, 3a R3). The number stays
+-- in use; this file holds the measurement that decided it.
+--
+-- Candidate: work_items_project_created_idx ON work_items (project_id,
+-- created_at) WHERE deleted_at IS NULL, for GET /api/analytics/overview
+-- (queries/analytics.sql AnalyticsOverview).
+--
+-- Measured 2026-12-12 with `PM_ANALYTICS_BENCH_CANDIDATE=1 make
+-- bench-analytics` on the fase3 seed, Overview + Heavy parts (11 projects,
+-- 20 000 items, 120 000 status-history rows), a user who sees every
+-- project, range 12 months (365 days), 50 calls each, Postgres 17:
+--
+--                          warm p95    cold p95    EXPLAIN ANALYZE
+--   without the index     198.87 ms   231.80 ms   199.8 ms, Seq Scan on work_items
+--   with the index        206.32 ms   204.37 ms   168.2 ms, Seq Scan on work_items
+--
+-- The overview needs every live item of the visible projects (open and
+-- overdue are counted over all of them, created over the range), so the
+-- planner reads work_items with a Seq Scan (19 415 of 20 000 rows, ~9 ms)
+-- with or without the candidate, and never uses it; warm p95 changed by
+-- +3.7 % (no drop, let alone >= 20 %). An index the planner does not use only
+-- costs writes, so none is created. The time goes to the status history
+-- (LAG over the rows of items with a done row in the range), which uses no
+-- work_items index either.
+-- (The two EXPLAIN ANALYZE times are single runs; the p95 columns are the
+-- comparison.) The down migration drops the candidate IF EXISTS.
