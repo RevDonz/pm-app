@@ -243,6 +243,21 @@ test("a project whose only numbers are its velocity is not empty; under a filter
   expect(host.textContent).toContain("Tidak ada task yang cocok dengan filter.");
 });
 
+test("a filter that matches only archived tasks: the cards about now blame the filter, not the board", async () => {
+  const archivedOnly = { ...EMPTY, totals: { ...EMPTY.totals, created: 5 }, created_vs_done: [{ start: "2026-12-07", created: 5, done: 0, cancelled: 0 }] };
+  const empties = () => ["Task per kategori", "Task terbuka per penerima tugas", "Task terbuka per label"].map((t) => card(t).textContent!.slice(t.length));
+  await open("/p/BIL/analytics?q=zzz", <AnalyticsScreen />);
+  await calls[0].answer(archivedOnly);
+  const blameFilter = ["Tidak ada task di papan yang cocok dengan filter.", "Tidak ada task terbuka yang cocok dengan filter.", "Tidak ada task terbuka berlabel yang cocok dengan filter."];
+  expect(empties()).toEqual(blameFilter);
+  // Cleared: the texts stay those of the numbers on screen until the next ones are there.
+  await press("Hapus filter");
+  await wait(REQUEST_DEBOUNCE_MS);
+  expect(empties()).toEqual(blameFilter);
+  await calls[1].answer(archivedOnly);
+  expect(empties()).toEqual(["Belum ada task di papan.", "Tidak ada task terbuka.", "Tidak ada task terbuka yang berlabel."]);
+});
+
 test("the people's card keeps its table when nobody has open tasks but someone finished some", async () => {
   const title = "Task terbuka per penerima tugas";
   await open("/p/BIL/analytics", <AnalyticsScreen />);

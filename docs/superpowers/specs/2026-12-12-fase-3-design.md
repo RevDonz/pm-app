@@ -519,7 +519,10 @@ Test paritas: angka "Selesai" per proyek dari endpoint proyek = baris proyek itu
 | Memuat | skeleton kartu angka + 5 kartu grafik |
 | Kosong (proyek tanpa task) | `EmptyState` "Belum ada task untuk dianalisis." |
 | Filter tanpa hasil | `NoFilterMatches` |
-| Rentang tanpa data (per grafik) | "Belum ada data untuk rentang ini." |
+| Rentang tanpa data ("Dibuat vs selesai") | "Belum ada data untuk rentang ini." |
+| "Task per kategori" kosong | "Belum ada task di papan."; dengan filter: "Tidak ada task di papan yang cocok dengan filter." |
+| "Task terbuka per penerima tugas" kosong | "Tidak ada task terbuka."; dengan filter: "Tidak ada task terbuka yang cocok dengan filter." |
+| "Task terbuka per label" kosong | "Tidak ada task terbuka yang berlabel."; dengan filter: "Tidak ada task terbuka berlabel yang cocok dengan filter." |
 | Velocity tanpa siklus berakhir | "Velocity muncul setelah siklus pertama berakhir." |
 | Gagal (belum ada data) | `LoadFailed` "Analitik tidak bisa dimuat." + **Coba lagi** |
 | Gagal memperbarui (data sudah tampil) | data lama tetap tampil + pita "Gagal memperbarui. Data dari {10.42}." + **Coba lagi** |

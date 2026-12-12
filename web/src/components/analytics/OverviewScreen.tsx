@@ -121,7 +121,7 @@ function ProjectTable({ projects, rangeQuery }: { projects: OverviewProject[]; r
                   <span aria-hidden className="w-5 shrink-0 text-center">
                     {p.emoji}
                   </span>
-                  <span className="min-w-0 truncate" title={p.name}>
+                  <span className="min-w-0 md:truncate max-md:line-clamp-2 max-md:[overflow-wrap:anywhere]" title={p.name}>
                     {p.name}
                   </span>
                   <span className="shrink-0 text-xs font-semibold text-muted max-md:hidden">{p.key}</span>

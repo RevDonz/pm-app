@@ -207,7 +207,7 @@ function Report({ report, range, filtered, today, statuses, height }: { report: 
         <HBarChart
           title="Task per kategori"
           summary={onBoard ? `Saat ini: ${formatNumber(onBoard)} task di papan. ${most(largest)}` : ""}
-          empty={onBoard === 0 ? "Belum ada task di papan." : null}
+          empty={onBoard > 0 ? null : filtered ? "Tidak ada task di papan yang cocok dengan filter." : "Belum ada task di papan."}
           rows={categories}
           unit="task"
           table={{ caption: "Task per kategori saat ini", columns: ["Kategori", "Task"], rows: categories.map((c) => ({ key: c.key, cells: [c.label, c.value] })) }}
@@ -215,7 +215,7 @@ function Report({ report, range, filtered, today, statuses, height }: { report: 
         <HBarChart
           title="Task terbuka per penerima tugas"
           summary={[open, ...(people.length ? [most(people)] : []), ...unassigned.map((u) => `${u.label}: ${formatNumber(u.value)}.`)].join(" ")}
-          empty={people.length + unassigned.length === 0 ? "Tidak ada task terbuka." : null}
+          empty={people.length + unassigned.length > 0 ? null : filtered ? "Tidak ada task terbuka yang cocok dengan filter." : "Tidak ada task terbuka."}
           keepTable={assignees.length > 0}
           rows={[...topN(people, TOP, OTHER), ...unassigned]}
           unit="task terbuka"
@@ -229,7 +229,7 @@ function Report({ report, range, filtered, today, statuses, height }: { report: 
         <HBarChart
           title="Task terbuka per label"
           summary={labels.length ? `${open} ${most(labels)}` : ""}
-          empty={labels.length === 0 ? "Tidak ada task terbuka yang berlabel." : null}
+          empty={labels.length > 0 ? null : filtered ? "Tidak ada task terbuka berlabel yang cocok dengan filter." : "Tidak ada task terbuka yang berlabel."}
           rows={topN(labels, TOP, OTHER)}
           unit="task terbuka"
           notes={["Task dengan beberapa label dihitung untuk setiap label."]}
