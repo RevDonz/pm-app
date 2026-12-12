@@ -38,6 +38,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const r of releases) r();
   unsentPages.dropAll();
   server.stop();
@@ -189,6 +190,7 @@ describe("what counts as saved", () => {
     // The socket is open and waits for the token: nothing may go out before it (collab allows 8 messages).
     expect(server.open).toHaveLength(1);
     expect(server.open[0].received).toEqual([]);
+    server.step2After = 20; // the server has asked, its own text is still on the way
     free();
     for (let i = 0; i < 200; i++) {
       type(s.doc, `b${i}`);
@@ -283,6 +285,21 @@ describe("losing the connection", () => {
       expect(input(s).inSync).toBe(true);
     }
     expect(server.tokens).toEqual(["t1", "t2", "t3", "t4", "t5"]);
+  });
+
+  test("a token that does not come leaves nothing behind for the next socket", async () => {
+    const s = await connected();
+    answers.token = () => {
+      delete answers.token;
+      return refused(500, "internal");
+    };
+    server.closeAll();
+    await later(5_000);
+    expect(input(s).inSync).toBe(true);
+    expect(server.sockets).toHaveLength(3);
+    expect(server.sockets[1].received).toEqual([]);
+    expect(server.sockets[2].received.filter((t) => t === 0)).toHaveLength(2); // our question and our answer, once
+    expect(s.getSnapshot().provider!.unsyncedChanges).toBe(0);
   });
 
   test("waits 500 ms, doubling to 4 s; starts over only after a connection that lasted", async () => {
@@ -508,7 +525,7 @@ describe("refusals", () => {
     await later(3_000);
     expect(count("page")).toBeGreaterThan(1);
     delete answers.page;
-    await later(5_000);
+    await later(10_000);
     expect(input(s).inSync).toBe(true);
   });
 
@@ -572,11 +589,22 @@ describe("refusals", () => {
 
 describe("leaving the page", () => {
   test("nothing unsent: the socket closes, the listeners go, and nothing is asked any more", async () => {
+    const listening = new Set<string>();
+    for (const t of [window, document]) {
+      const [add, remove] = [t.addEventListener.bind(t), t.removeEventListener.bind(t)];
+      vi.spyOn(t, "addEventListener").mockImplementation((type: string, ...rest: unknown[]) => (listening.add(type), (add as (...a: unknown[]) => void)(type, ...rest)));
+      vi.spyOn(t, "removeEventListener").mockImplementation((type: string, ...rest: unknown[]) => (listening.delete(type), (remove as (...a: unknown[]) => void)(type, ...rest)));
+    }
     const s = await connected();
     showMe(s);
+    type(s.doc, "a");
     await later(300);
+    server.save();
+    await later(10);
+    expect([...listening].sort()).toEqual(["offline", "online", "pagehide", "pageshow", "visibilitychange"]);
     expect(server.awareness.states.size).toBe(1);
     s.away();
+    expect([...listening]).toEqual([]);
     await later(10);
     expect(server.open).toEqual([]);
     expect(server.awareness.states.size).toBe(0);

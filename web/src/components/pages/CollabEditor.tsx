@@ -60,9 +60,9 @@ export default function CollabEditor({ pageId, projectId, projectHref, title, me
   useEffect(() => {
     latestTitle.current = title;
   }, [title]);
-  const onUnsent = () =>
+  const onUnsent = (stuck: boolean) =>
     showSnackbar({
-      text: `Ketikan Anda di "${latestTitle.current}" belum tersimpan. Jangan tutup tab ini sampai tersambung lagi.`,
+      text: `Ketikan Anda di "${latestTitle.current}" ${stuck ? "tidak bisa disimpan. Buka halaman itu untuk menyalinnya." : "belum tersimpan. Jangan tutup tab ini sampai tersambung lagi."}`,
       action: { label: "Buka halaman", run: () => router.push(`${base}/${pageId}`) },
     });
   const { doc, provider, input, flags, ended } = useCollabPage({ pageId, projectId, myUserId: me.id, onUnsent });

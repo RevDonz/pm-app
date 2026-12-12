@@ -21,9 +21,9 @@ export interface CollabPage {
 /**
  * The open page: its document, its connection and what is known about both (collabSession.ts). It renders again
  * when one of those changes, not when somebody types. `onUnsent`: the screen has gone with text that the server
- * does not have yet; the tab keeps it and sends it when it can.
+ * does not have yet; the tab keeps it and sends it when it can (`stuck`: it cannot).
  */
-export function useCollabPage({ pageId, projectId, myUserId, onUnsent }: { pageId: string; projectId: string; myUserId: string; onUnsent?: () => void }): CollabPage {
+export function useCollabPage({ pageId, projectId, myUserId, onUnsent }: { pageId: string; projectId: string; myUserId: string; onUnsent?: (stuck: boolean) => void }): CollabPage {
   const session = useMemo(() => pageSession(pageId, myUserId), [pageId, myUserId]);
   const { input, ended, provider } = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
 
@@ -32,7 +32,7 @@ export function useCollabPage({ pageId, projectId, myUserId, onUnsent }: { pageI
   useEffect(() => {
     unsent.current = onUnsent;
   }, [onUnsent]);
-  useEffect(() => session.retain({ onUnsent: () => unsent.current?.(), deletedHere }), [session]);
+  useEffect(() => session.retain({ onUnsent: (stuck) => unsent.current?.(stuck), deletedHere }), [session]);
 
   // What the project's own event log says about the page; collab may say it too, earlier or later or not at all.
   useEffect(() => {

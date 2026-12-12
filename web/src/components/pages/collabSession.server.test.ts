@@ -7,7 +7,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { bannerFor, chipFor } from "@/lib/collab";
 import { unsentPages } from "@/lib/unsentPages";
 import { CollabSession } from "./collabSession";
-import { lines, type } from "./collabTestkit";
+import { lines as allLines, type } from "./collabTestkit";
 
 const COLLAB = process.env.COLLAB_DIR ?? path.resolve(import.meta.dirname, "../../../../collab");
 const ready = ["src/server.ts", "node_modules/@hocuspocus/server"].every((f) => existsSync(path.join(COLLAB, f)));
@@ -21,6 +21,8 @@ interface Running {
   go: any;
   cfg: any;
 }
+/** Without the empty paragraph that collab puts into a page that has none. */
+const lines = (doc: Parameters<typeof allLines>[0]) => allLines(doc).filter((l) => l !== "");
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const until = (ok: () => boolean, ms = 8_000) => vi.waitFor(() => expect(ok()).toBe(true), { timeout: ms, interval: 20 });
 

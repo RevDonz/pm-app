@@ -61,8 +61,8 @@ export interface CollabSnapshot {
 }
 
 export interface SessionUse {
-  /** The screen has gone, and text that was typed there has not reached the server. */
-  onUnsent(): void;
+  /** The screen has gone, and text that was typed there has not reached the server. `stuck`: nor will it by itself. */
+  onUnsent(stuck: boolean): void;
   /** Was the page deleted from this tab just now? */
   deletedHere?(): boolean;
 }
@@ -190,7 +190,7 @@ export class CollabSession implements KeptPage {
     const provider = this.connection?.provider;
     provider?.awareness?.setLocalState(null);
     provider?.flushPendingUpdates();
-    this.after("unsent", UNSENT_MS, () => this.use?.onUnsent());
+    this.after("unsent", UNSENT_MS, () => this.use?.onUnsent(this.halted() || this.flags.full || this.mode === "read"));
     this.changed();
   }
 

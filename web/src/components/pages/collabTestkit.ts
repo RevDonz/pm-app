@@ -31,6 +31,8 @@ export class FakeCollab {
   savesAfter: number | null = null;
   /** Updates are swallowed without an answer (a connection that is dead without knowing it). */
   deaf = false;
+  /** The server's question and its own text arrive this far apart. */
+  step2After = 0;
   private pending = false;
   private rev = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -121,13 +123,13 @@ export class FakeSocket {
     for (const h of [...(this.handlers.get(type) ?? [])]) h(event);
   }
 
-  private post(type: number, write: (e: encoding.Encoder) => void) {
+  private post(type: number, write: (e: encoding.Encoder) => void, delay = 0) {
     const e = encoding.createEncoder();
     encoding.writeVarString(e, this.name);
     encoding.writeVarUint(e, type);
     write(e);
     const data = encoding.toUint8Array(e).slice().buffer;
-    setTimeout(() => this.readyState === 1 && this.emit("message", { data }));
+    setTimeout(() => this.readyState === 1 && this.emit("message", { data }), delay);
   }
 
   stateless(payload: object) {
@@ -209,7 +211,7 @@ export class FakeSocket {
     if (sub === 0) {
       // Like Hocuspocus: first its own step 1, then the answer to the client's.
       this.post(SYNC, (e) => writeSyncStep1(e, server.doc));
-      this.post(SYNC, (e) => readSyncStep1(d, e, server.doc));
+      this.post(SYNC, (e) => readSyncStep1(d, e, server.doc), server.step2After);
       return;
     }
     const ack = (applied: boolean) => this.post(SYNC_STATUS, (e) => encoding.writeVarInt(e, applied ? 1 : 0));

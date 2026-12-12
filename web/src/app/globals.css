@@ -83,3 +83,12 @@ body {
   color: var(--muted);
   pointer-events: none;
 }
+
+/* A finger needs more than the 16 px of a task's checkbox: 44 px wide, as tall as its line. */
+@media (pointer: coarse) {
+  [data-type="taskItem"] > label::after {
+    content: "";
+    position: absolute;
+    inset: -6px -8px -6px -20px;
+  }
+}

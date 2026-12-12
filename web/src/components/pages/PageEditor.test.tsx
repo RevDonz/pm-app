@@ -621,6 +621,20 @@ describe("what goes wrong", () => {
   });
 });
 
+test("leaving a full page with text that was refused: it can be copied on the way back", async () => {
+  await opened();
+  server.refuseUpdates = "page_full";
+  write("kelebihan");
+  await later(300);
+  act(() => root.render(null));
+  await later(2_000);
+  expect(getSnackbar()?.text).toBe('Ketikan Anda di "Notulen" tidak bisa disimpan. Buka halaman itu untuk menyalinnya.');
+  render();
+  await later(50);
+  expect(box()!.textContent).toBe("kelebihan");
+  expect(banner()!.dataset.editorBanner).toBe("full");
+});
+
 describe("the title", () => {
   const patches = () => calls.filter((c) => c.what === "PATCH").map((c) => (c.body as { title: string }).title);
 
@@ -664,6 +678,16 @@ describe("the title", () => {
     expect(title().value).toBe("Judul Budi");
     await later(1_000);
     expect(patches()).toEqual([]);
+  });
+
+  test("leaving the page within the 600 ms sends the title at once", async () => {
+    await opened();
+    act(() => title().focus());
+    enter(title(), "Cepat");
+    act(() => root.render(null));
+    expect(patches()).toEqual(["Cepat"]);
+    await later(5_000);
+    expect(patches()).toEqual(["Cepat"]);
   });
 
   test("leaving the page sends a title that is still waiting; requests go one after the other", async () => {
