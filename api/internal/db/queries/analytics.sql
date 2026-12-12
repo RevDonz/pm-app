@@ -9,12 +9,12 @@
 --     [from_t, to_t) whose predecessor - LAG over the item's non-reassign rows
 --     before to_t, so a row before from_t still counts as predecessor - is
 --     not 'done' or does not exist (the first row counts); archived included.
--- Visibility is the inlined pm_visible_project_ids join (3c T12 swaps it for
--- pm_principal_project_ids).
+-- Visibility is the inlined pm_principal_project_ids join (token_id NULL: a
+-- session).
 WITH vis AS (
     SELECT p.id, p.key, p.name, p.emoji
     FROM projects p
-    JOIN pm_visible_project_ids(sqlc.arg(user_id)::uuid) v ON v.project_id = p.id
+    JOIN pm_principal_project_ids(sqlc.arg(user_id)::uuid, sqlc.narg(token_id)::uuid) v ON v.project_id = p.id
     WHERE p.archived_at IS NULL
 ), live AS (
     SELECT w.id, w.project_id, w.created_at, w.archived_at, w.due_date, s.category

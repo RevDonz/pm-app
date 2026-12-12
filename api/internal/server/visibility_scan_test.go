@@ -16,9 +16,10 @@ import (
 )
 
 // tokenPackages are the packages with routes in server.TokenRoutes (checked by
-// TestTokenRoutePackagesAreScanned), plus mutation, which they share. T12
-// adds pages and analytics.
-var tokenPackages = []string{"items", "workflow", "comments", "relations", "projects", "search", "attachments", "cycles", "archive", "mutation"}
+// TestTokenRoutePackagesAreScanned), plus mutation, which they share, and
+// analytics, whose reads already follow the principal (T12 adds its token
+// routes, and pages).
+var tokenPackages = []string{"items", "workflow", "comments", "relations", "projects", "search", "attachments", "cycles", "archive", "mutation", "analytics"}
 
 // visibilityTerms are the session-only visibility primitives. In a token
 // package every check must go through the principal (package access,
@@ -70,7 +71,7 @@ func TestNoDirectVisibilityCallsInTokenPackages(t *testing.T) {
 	for _, must := range []string{"CanViewProject", "FilterProjectViewers", "ValidAssignees", "ListNotifications"} {
 		require.True(t, queries[must], "the query scan finds %s", must)
 	}
-	for _, principal := range []string{"ListViewableProjects", "ListArchivedViewableProjects"} {
+	for _, principal := range []string{"ListViewableProjects", "ListArchivedViewableProjects", "AnalyticsOverview"} {
 		assert.False(t, queries[principal], "%s must use pm_principal_project_ids", principal)
 	}
 	scanned := 0

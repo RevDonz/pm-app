@@ -280,7 +280,7 @@ func (h *Handlers) overview(w http.ResponseWriter, r *http.Request) {
 	var out OverviewAnalytics
 	err := h.readTx(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		out, err = LoadOverview(ctx, dbq.New(tx), user.ID, rg, now)
+		out, err = LoadOverview(ctx, dbq.New(tx), user, rg, now)
 		return err
 	})
 	if err != nil {
