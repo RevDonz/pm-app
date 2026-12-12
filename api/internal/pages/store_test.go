@@ -763,7 +763,13 @@ func TestStoreParseSlotsBusy(t *testing.T) {
 	e := newStoreEnv(t)
 	e.ok(e.post(e.req(0, "awal")))
 	entered, release := make(chan struct{}, 3), make(chan struct{})
-	pages.WrapParsePage(t, func() { entered <- struct{}{}; <-release }, func() {})
+	pages.WrapParsePage(t, func() {
+		entered <- struct{}{}
+		select {
+		case <-release:
+		case <-time.After(6 * time.Second): // longer than any store waits; a broken cap fails, not hangs
+		}
+	}, func() {})
 	done := make(chan int, 2)
 	for i := 0; i < 2; i++ {
 		go func() { done <- e.post(e.req(1, fmt.Sprint("lama ", i))).Code }()
