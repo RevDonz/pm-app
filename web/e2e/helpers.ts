@@ -373,3 +373,33 @@ export async function ensureApiUp(): Promise<void> {
     )
     .toBe(true);
 }
+
+declare global {
+  interface Window {
+    __cspViolation?: (line: string) => void;
+  }
+}
+
+/**
+ * Before page.goto: collects every Content Security Policy violation the page
+ * reports, across navigations. Two sources: a `securitypolicyviolation`
+ * listener in every document (init script → exposed binding) and console
+ * messages mentioning "Content Security Policy" (what Chrome logs when it
+ * blocks something). Returns a reader with everything seen so far.
+ */
+export async function collectCspViolations(page: Page): Promise<() => Promise<string[]>> {
+  const seen: string[] = [];
+  await page.exposeBinding("__cspViolation", ({ frame }, line: string) => {
+    seen.push(`${frame.url()}: ${line}`);
+  });
+  await page.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (e) => {
+      const sample = e.sample ? ` "${e.sample}"` : "";
+      window.__cspViolation?.(`${e.effectiveDirective} blocked ${e.blockedURI || "inline"}${sample}`);
+    });
+  });
+  page.on("console", (msg) => {
+    if (msg.text().includes("Content Security Policy")) seen.push(`console ${msg.type()}: ${msg.text()}`);
+  });
+  return async () => [...seen];
+}

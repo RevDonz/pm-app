@@ -5,6 +5,7 @@ import {
   allTasksSearch,
   filterBytes,
   isViewModified,
+  layoutOf,
   MAX_VIEW_FILTER_BYTES,
   personalViewsKey,
   pruneRecent,
@@ -66,6 +67,30 @@ describe("views", () => {
     expect(sortFromSearch(new URLSearchParams("sort=-created_at"))).toEqual({ key: "created_at", dir: "desc" });
     expect(sortFromSearch(new URLSearchParams("sort=__proto__"))).toBeNull();
     expect(sortFromSearch(new URLSearchParams(""))).toBeNull();
+  });
+
+  test("layoutOf accepts the five values; 'timeline' and missing fall back to the default", () => {
+    for (const l of ["board", "list", "spreadsheet", "calendar", "gantt"] as const) expect(layoutOf(new URLSearchParams(`view=${l}`), "board")).toBe(l);
+    expect(layoutOf(new URLSearchParams("view=timeline"), "board")).toBe("board");
+    expect(layoutOf(new URLSearchParams("view=timeline"), "list")).toBe("list");
+    expect(layoutOf(new URLSearchParams(""), "list")).toBe("list");
+  });
+
+  test("isViewModified ignores cal= and gz=; a gantt view on view=board is modified", () => {
+    const g = view({ layout: "gantt" });
+    const applied = viewToSearch(g, new URLSearchParams());
+    expect(applied.get("view")).toBe("gantt");
+    expect(isViewModified(g, applied)).toBe(false);
+    const moved = new URLSearchParams(applied);
+    moved.set("cal", "2026-12");
+    moved.set("gz", "month");
+    expect(isViewModified(g, moved)).toBe(false);
+    moved.set("view", "board");
+    expect(isViewModified(g, moved)).toBe(true);
+    const c = view({ layout: "calendar" });
+    const cal = viewToSearch(c, new URLSearchParams("cal=2027-01"));
+    expect(isViewModified(c, cal)).toBe(false);
+    expect(isViewModified(c, new URLSearchParams(""), "board")).toBe(true);
   });
 
   test("isViewModified flips when filter, sort or Papan/Daftar change, and back when reverted", () => {

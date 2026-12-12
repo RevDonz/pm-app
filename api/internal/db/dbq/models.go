@@ -297,18 +297,17 @@ type Status struct {
 }
 
 type User struct {
-	ID                 uuid.UUID          `json:"id"`
-	Email              string             `json:"email"`
-	Name               string             `json:"name"`
-	Handle             string             `json:"handle"`
-	PasswordHash       string             `json:"password_hash"`
-	Role               string             `json:"role"`
-	AvatarColor        string             `json:"avatar_color"`
-	Theme              string             `json:"theme"`
-	EmailNotifications bool               `json:"email_notifications"`
-	CreatedAt          pgtype.Timestamptz `json:"created_at"`
-	DeactivatedAt      pgtype.Timestamptz `json:"deactivated_at"`
-	EmailNotifyKinds   []string           `json:"email_notify_kinds"`
+	ID               uuid.UUID          `json:"id"`
+	Email            string             `json:"email"`
+	Name             string             `json:"name"`
+	Handle           string             `json:"handle"`
+	PasswordHash     string             `json:"password_hash"`
+	Role             string             `json:"role"`
+	AvatarColor      string             `json:"avatar_color"`
+	Theme            string             `json:"theme"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	DeactivatedAt    pgtype.Timestamptz `json:"deactivated_at"`
+	EmailNotifyKinds []string           `json:"email_notify_kinds"`
 }
 
 type Webhook struct {

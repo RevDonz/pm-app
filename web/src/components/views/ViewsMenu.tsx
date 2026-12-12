@@ -122,6 +122,7 @@ export function ViewsMenu({ views, variant = "toolbar" }: ViewsMenuProps) {
               align="start"
               sideOffset={4}
               aria-label="Tampilan"
+              aria-labelledby={undefined}
               className={cn(
                 "z-[60] max-h-[min(70vh,32rem)] overflow-y-auto rounded-card border border-border bg-surface p-1 shadow-card",
                 sheet ? "w-[var(--radix-dropdown-menu-trigger-width)]" : "w-72",

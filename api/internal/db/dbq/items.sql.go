@@ -709,6 +709,148 @@ func (q *Queries) LastRequesterChange(ctx context.Context, itemID *uuid.UUID) ([
 	return data, err
 }
 
+const listAnalyticsAssignees = `-- name: ListAnalyticsAssignees :many
+
+SELECT a.item_id, a.user_id FROM work_item_assignees a JOIN work_items w ON w.id = a.item_id
+WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
+`
+
+// The children of the analytics item set that filter.Match and
+// analytics.Compute read (items.LoadProjectForAnalytics), by project with a
+// join instead of item_id = ANY(<every id>), which cost 50-80 ms per read on
+// 10 000 items. Unordered: both only test membership or count.
+func (q *Queries) ListAnalyticsAssignees(ctx context.Context, projectID uuid.UUID) ([]WorkItemAssignee, error) {
+	rows, err := q.db.Query(ctx, listAnalyticsAssignees, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkItemAssignee
+	for rows.Next() {
+		var i WorkItemAssignee
+		if err := rows.Scan(&i.ItemID, &i.UserID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAnalyticsItems = `-- name: ListAnalyticsItems :many
+SELECT id, number, type, title, status_id, priority, due_date, start_date, requester_email,
+       created_at, archived_at, estimate_points, cycle_id
+FROM work_items
+WHERE project_id = $1 AND deleted_at IS NULL AND (intake_state IS NULL OR intake_state = 'accepted')
+`
+
+type ListAnalyticsItemsRow struct {
+	ID             uuid.UUID          `json:"id"`
+	Number         int32              `json:"number"`
+	Type           string             `json:"type"`
+	Title          string             `json:"title"`
+	StatusID       uuid.UUID          `json:"status_id"`
+	Priority       string             `json:"priority"`
+	DueDate        pgtype.Date        `json:"due_date"`
+	StartDate      pgtype.Date        `json:"start_date"`
+	RequesterEmail *string            `json:"requester_email"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	ArchivedAt     pgtype.Timestamptz `json:"archived_at"`
+	EstimatePoints *int16             `json:"estimate_points"`
+	CycleID        *uuid.UUID         `json:"cycle_id"`
+}
+
+// The analytics item set (spec §5.5, G15): not deleted and not in intake
+// (intake_state NULL or 'accepted'), archived items included (the historical
+// series count them), in no particular order. Only the columns filter.Match
+// and analytics.Compute read: on 10 000 items the cost is the transfer and
+// decoding, so a column added here must be needed by one of them.
+func (q *Queries) ListAnalyticsItems(ctx context.Context, projectID uuid.UUID) ([]ListAnalyticsItemsRow, error) {
+	rows, err := q.db.Query(ctx, listAnalyticsItems, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAnalyticsItemsRow
+	for rows.Next() {
+		var i ListAnalyticsItemsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Number,
+			&i.Type,
+			&i.Title,
+			&i.StatusID,
+			&i.Priority,
+			&i.DueDate,
+			&i.StartDate,
+			&i.RequesterEmail,
+			&i.CreatedAt,
+			&i.ArchivedAt,
+			&i.EstimatePoints,
+			&i.CycleID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAnalyticsLabels = `-- name: ListAnalyticsLabels :many
+SELECT l.item_id, l.label_id FROM work_item_labels l JOIN work_items w ON w.id = l.item_id
+WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
+`
+
+func (q *Queries) ListAnalyticsLabels(ctx context.Context, projectID uuid.UUID) ([]WorkItemLabel, error) {
+	rows, err := q.db.Query(ctx, listAnalyticsLabels, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkItemLabel
+	for rows.Next() {
+		var i WorkItemLabel
+		if err := rows.Scan(&i.ItemID, &i.LabelID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAnalyticsModules = `-- name: ListAnalyticsModules :many
+SELECT m.item_id, m.module_id FROM work_item_modules m JOIN work_items w ON w.id = m.item_id
+WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
+`
+
+func (q *Queries) ListAnalyticsModules(ctx context.Context, projectID uuid.UUID) ([]WorkItemModule, error) {
+	rows, err := q.db.Query(ctx, listAnalyticsModules, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkItemModule
+	for rows.Next() {
+		var i WorkItemModule
+		if err := rows.Scan(&i.ItemID, &i.ModuleID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listChildrenForUpdate = `-- name: ListChildrenForUpdate :many
 SELECT id, project_id, number, type, title, (description_text <> '')::boolean AS has_description, description_rev,
        status_id, priority, sort_key, due_date, created_by, requester_name, requester_email, completion_note,

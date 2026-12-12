@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/analytics"
 	"pmapp/internal/apitokens"
 	"pmapp/internal/archive"
 	"pmapp/internal/attachments"
@@ -147,11 +148,13 @@ func New(deps Deps) http.Handler {
 	intakeH := intake.NewHandlers(deps.Pool, sessions, wf, commentsSvc, deps.Dispatcher)
 	cyclesH := cycles.NewHandlers(deps.Pool, sessions, deps.Dispatcher)
 	tokensH := apitokens.NewHandlers(deps.Pool, sessions, renderer, deps.TrustedProxies)
+	analyticsH := analytics.NewHandlers(deps.Pool, sessions)
 	if deps.Now != nil {
 		intakeH.WithClock(deps.Now)
 		itemsH.WithClock(deps.Now)
 		cyclesH.WithClock(deps.Now)
 		tokensH.WithClock(deps.Now)
+		analyticsH.WithClock(deps.Now)
 	}
 	viewsPub := deps.ViewsPublisher
 	if viewsPub == nil && deps.Hub != nil {
@@ -188,6 +191,7 @@ func New(deps Deps) http.Handler {
 		statuses.NewHandlers(deps.Pool, sessions, wf, deps.Dispatcher).Mount(r)
 		relations.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		cyclesH.Mount(r)
+		analyticsH.Mount(r)
 		modules.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		views.NewHandlers(deps.Pool, sessions, deps.Dispatcher, viewsPub).Mount(r)
 		attachmentsH.Mount(r)

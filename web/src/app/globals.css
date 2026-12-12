@@ -52,3 +52,17 @@ body {
     animation: none;
   }
 }
+
+/*
+ * Dibatalkan (lib/categoryColor.ts): --cat-cancelled with diagonal --surface stripes, so it differs from
+ * Selesai by pattern and not only by hue (WCAG 1.4.1). Add MUTED_CATEGORY_OPACITY on the element; the SVG
+ * twin is HatchPattern().
+ */
+.cat-hatch {
+  background-color: var(--cat-cancelled);
+  background-image: repeating-linear-gradient(
+    135deg,
+    transparent 0 3px,
+    color-mix(in srgb, var(--surface) 55%, transparent) 3px 5px
+  );
+}

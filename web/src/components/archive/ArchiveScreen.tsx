@@ -11,6 +11,7 @@ import { deletedReason, type ProjectSync, type SyncEvent } from "@/lib/sync/Proj
 import type { Item, Status } from "@/lib/types";
 import { formatDayMonth } from "@/lib/wib";
 import { Button } from "@/components/ui/Button";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { LoadFailed } from "@/components/ui/LoadFailed";
 import { Chip } from "@/components/ui/Chip";
 
@@ -152,12 +153,9 @@ export function ArchiveScreen({ projectId, sync, statuses, projectArchived, href
           ))}
         </div>
       ) : failed ? (
-        <LoadFailed text={ARCHIVE_LOAD_FAILED} onRetry={() => void list.refetch()} busy={list.isFetching} />
+        <LoadFailed title={ARCHIVE_LOAD_FAILED} onRetry={() => void list.refetch()} busy={list.isFetching} />
       ) : empty ? (
-        <p role="status" className="flex flex-col items-center gap-2 rounded-card border border-dashed border-border px-6 py-10 text-center text-base text-muted">
-          <Archive aria-hidden className="size-6 text-muted" />
-          {empty}
-        </p>
+        <EmptyState role="status" icon={Archive} text={empty} />
       ) : (
         <>
           <ul aria-label="Task arsip" className="overflow-hidden rounded-card border border-border bg-surface">

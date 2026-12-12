@@ -1047,13 +1047,24 @@ func (e *env) patchMe(c *http.Cookie, body string) (int, auth.User) {
 	return rec.Code, out.User
 }
 
-func (e *env) storedPrefs(id uuid.UUID) ([]string, bool) {
+// storedPrefs returns the stored email_notify_kinds and the legacy
+// email_notifications value a fresh GET /api/me derives from them (the
+// column itself is dropped in 0024; the JSON key stays, R27).
+func (e *env) storedPrefs(id uuid.UUID, c *http.Cookie) ([]string, bool) {
 	e.t.Helper()
 	var kinds []string
-	var legacy bool
 	require.NoError(e.t, e.pool.QueryRow(context.Background(),
-		`SELECT email_notify_kinds, email_notifications FROM users WHERE id=$1`, id).Scan(&kinds, &legacy))
-	return kinds, legacy
+		`SELECT email_notify_kinds FROM users WHERE id=$1`, id).Scan(&kinds))
+	rec := e.do("GET", "/api/me", "", c, "")
+	require.Equal(e.t, 200, rec.Code, rec.Body.String())
+	var out struct {
+		User struct {
+			EmailNotifications *bool `json:"email_notifications"`
+		} `json:"user"`
+	}
+	require.NoError(e.t, json.Unmarshal(rec.Body.Bytes(), &out))
+	require.NotNil(e.t, out.User.EmailNotifications, "GET /api/me keeps the email_notifications key")
+	return kinds, *out.User.EmailNotifications
 }
 
 func TestPatchMeEmailNotifyKinds(t *testing.T) {
@@ -1065,7 +1076,7 @@ func TestPatchMeEmailNotifyKinds(t *testing.T) {
 	require.Equal(t, 200, code)
 	assert.Equal(t, []string{"assigned", "status_changed"}, u.EmailNotifyKinds)
 	assert.True(t, u.EmailNotifications)
-	kinds, legacy := e.storedPrefs(id)
+	kinds, legacy := e.storedPrefs(id, c)
 	assert.Equal(t, []string{"assigned", "status_changed"}, kinds)
 	assert.True(t, legacy)
 
@@ -1085,7 +1096,7 @@ func TestPatchMeEmptyKindsTurnsLegacyFlagOff(t *testing.T) {
 	assert.NotNil(t, u.EmailNotifyKinds)
 	assert.Empty(t, u.EmailNotifyKinds)
 	assert.False(t, u.EmailNotifications)
-	kinds, legacy := e.storedPrefs(id)
+	kinds, legacy := e.storedPrefs(id, c)
 	assert.Empty(t, kinds)
 	assert.False(t, legacy)
 }
@@ -1105,7 +1116,7 @@ func TestPatchMeLegacyAlias(t *testing.T) {
 	require.Equal(t, 200, code)
 	assert.Equal(t, members.DefaultEmailKinds, u.EmailNotifyKinds)
 	assert.True(t, u.EmailNotifications)
-	kinds, legacy := e.storedPrefs(id)
+	kinds, legacy := e.storedPrefs(id, c)
 	assert.Equal(t, members.DefaultEmailKinds, kinds)
 	assert.True(t, legacy)
 
@@ -1154,7 +1165,7 @@ func TestMeEmailNotificationsDerivedFromKinds(t *testing.T) {
 	code, u := e.patchMe(c, `{"email_notify_kinds":[]}`)
 	require.Equal(t, 200, code)
 	assert.False(t, u.EmailNotifications)
-	kinds, legacy := e.storedPrefs(id)
+	kinds, legacy := e.storedPrefs(id, c)
 	assert.Empty(t, kinds)
 	assert.False(t, legacy)
 
@@ -1162,7 +1173,7 @@ func TestMeEmailNotificationsDerivedFromKinds(t *testing.T) {
 	require.Equal(t, 200, code)
 	assert.True(t, u.EmailNotifications)
 	assert.Equal(t, []string{"assigned", "mentioned", "requester_replied"}, u.EmailNotifyKinds)
-	kinds, legacy = e.storedPrefs(id)
+	kinds, legacy = e.storedPrefs(id, c)
 	assert.Equal(t, []string{"assigned", "mentioned", "requester_replied"}, kinds)
 	assert.True(t, legacy)
 }

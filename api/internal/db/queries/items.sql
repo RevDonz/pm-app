@@ -46,6 +46,34 @@ FROM work_items
 WHERE project_id = $1 AND deleted_at IS NULL AND archived_at IS NULL AND (intake_state IS NULL OR intake_state = 'accepted')
 ORDER BY sort_key, id;
 
+-- name: ListAnalyticsItems :many
+-- The analytics item set (spec §5.5, G15): not deleted and not in intake
+-- (intake_state NULL or 'accepted'), archived items included (the historical
+-- series count them), in no particular order. Only the columns filter.Match
+-- and analytics.Compute read: on 10 000 items the cost is the transfer and
+-- decoding, so a column added here must be needed by one of them.
+SELECT id, number, type, title, status_id, priority, due_date, start_date, requester_email,
+       created_at, archived_at, estimate_points, cycle_id
+FROM work_items
+WHERE project_id = $1 AND deleted_at IS NULL AND (intake_state IS NULL OR intake_state = 'accepted');
+
+-- The children of the analytics item set that filter.Match and
+-- analytics.Compute read (items.LoadProjectForAnalytics), by project with a
+-- join instead of item_id = ANY(<every id>), which cost 50-80 ms per read on
+-- 10 000 items. Unordered: both only test membership or count.
+
+-- name: ListAnalyticsAssignees :many
+SELECT a.item_id, a.user_id FROM work_item_assignees a JOIN work_items w ON w.id = a.item_id
+WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted');
+
+-- name: ListAnalyticsLabels :many
+SELECT l.item_id, l.label_id FROM work_item_labels l JOIN work_items w ON w.id = l.item_id
+WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted');
+
+-- name: ListAnalyticsModules :many
+SELECT m.item_id, m.module_id FROM work_item_modules m JOIN work_items w ON w.id = m.item_id
+WHERE w.project_id = $1 AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted');
+
 -- name: GetItemDescription :one
 SELECT description FROM work_items WHERE id = $1;
 

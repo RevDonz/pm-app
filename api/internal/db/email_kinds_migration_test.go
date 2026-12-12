@@ -35,7 +35,8 @@ func TestEmailNotifyKindsBackfill(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	require.NoError(t, db.Migrate(url))
+	// Up to before 0024, which drops the boolean this test reads back below.
+	require.NoError(t, db.MigrateTo(url, versionBefore(t, 24)))
 	kinds := func(email string) []string {
 		var k []string
 		require.NoError(t, conn.QueryRow(ctx, `SELECT email_notify_kinds FROM users WHERE email=$1`, email).Scan(&k))

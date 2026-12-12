@@ -56,7 +56,7 @@ export default function CyclesPage() {
       return (
         <div className="flex flex-col gap-6">
           {TITLE}
-          <LoadFailed text="Siklus tidak bisa dimuat." onRetry={() => retryProject(project.id)} />
+          <LoadFailed title="Siklus tidak bisa dimuat." onRetry={() => retryProject(project.id)} />
         </div>
       );
     }

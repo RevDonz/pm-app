@@ -540,6 +540,63 @@ func (q *Queries) ListProjectCycles(ctx context.Context, projectID uuid.UUID) ([
 	return items, nil
 }
 
+const listVelocityStatus = `-- name: ListVelocityStatus :many
+SELECT s.id, s.item_id, s.to_category, s.at
+FROM generate_subscripts($1::uuid[], 1) AS k (n) -- ts[n] is the T of cycle_ids[n]
+CROSS JOIN LATERAL (
+    SELECT DISTINCT c.item_id FROM item_scope_history c WHERE c.cycle_id = ($1::uuid[])[k.n]
+) i
+CROSS JOIN LATERAL (
+    SELECT h.id, h.item_id, h.to_category, h.at
+    FROM item_status_history h
+    WHERE h.item_id = i.item_id AND h.at < ($2::timestamptz[])[k.n]
+    ORDER BY h.at DESC, h.id DESC
+    LIMIT 1
+) s
+`
+
+type ListVelocityStatusParams struct {
+	CycleIds []uuid.UUID          `json:"cycle_ids"`
+	Ts       []pgtype.Timestamptz `json:"ts"`
+}
+
+type ListVelocityStatusRow struct {
+	ID         uuid.UUID          `json:"id"`
+	ItemID     uuid.UUID          `json:"item_id"`
+	ToCategory string             `json:"to_category"`
+	At         pgtype.Timestamptz `json:"at"`
+}
+
+// The status rows velocity needs (cycles.LoadVelocity): for each cycle and
+// its T (the end of its last day) and each of its candidates (items with a
+// scope row in it), the item's last status row before T. Only the category
+// at T is read, so the rest of the history is not loaded. Served by
+// item_scope_history_cycle_idx and item_status_history_item_at_idx.
+func (q *Queries) ListVelocityStatus(ctx context.Context, arg ListVelocityStatusParams) ([]ListVelocityStatusRow, error) {
+	rows, err := q.db.Query(ctx, listVelocityStatus, arg.CycleIds, arg.Ts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListVelocityStatusRow
+	for rows.Next() {
+		var i ListVelocityStatusRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ItemID,
+			&i.ToCategory,
+			&i.At,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockCarryOverItems = `-- name: LockCarryOverItems :many
 SELECT w.id, w.project_id, w.number, w.type, w.title, (w.description_text <> '')::boolean AS has_description, w.description_rev,
        w.status_id, w.priority, w.sort_key, w.due_date, w.created_by, w.requester_name, w.requester_email, w.completion_note,
