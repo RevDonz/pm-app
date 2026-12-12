@@ -7,12 +7,16 @@ import type { LevelId } from "@/lib/palette";
 import type { Cycle, Item, Label, Member, Priority, Status } from "@/lib/types";
 import { archiveBlockReason } from "@/lib/archive";
 import { inIntake, itemReadOnly } from "@/lib/readOnly";
+import { ENABLED_LAYOUTS, LAYOUT_META, layoutOfCommand } from "@/lib/layouts";
 import { todayWIB } from "@/lib/wib";
 
 export type CommandId =
   | "new-task"
   | "go-board"
   | "go-list"
+  | "go-sheet"
+  | "go-calendar"
+  | "go-gantt"
   | "go-cycles"
   | "go-modules"
   | "go-intake"
@@ -111,10 +115,11 @@ export function buildCommands(ctx: CommandContext): CommandSpec[] {
   if (ctx.projectKey) {
     // An archived project has no quick add (N there would only close the open panel).
     if (!ctx.projectArchived) out.push({ id: "new-task", label: "Buat task baru", keys: ["N"], keywords: "tambah" });
-    out.push(
-      { id: "go-board", label: "Ke Papan", keys: ["G", "B"], keywords: "board kanban" },
-      { id: "go-list", label: "Ke Daftar", keys: ["G", "L"], keywords: "list tabel" },
-    );
+    // "Ke {layout}" for each layout that exists so far (R15), in §5.1 order.
+    for (const l of ENABLED_LAYOUTS) {
+      const m = LAYOUT_META[l];
+      out.push({ id: m.command, label: `Ke ${m.label}`, keys: ["G", m.chordKey.toUpperCase()], keywords: m.keywords });
+    }
     if (ctx.fase2) {
       out.push(
         { id: "go-cycles", label: "Ke Siklus", keys: ["G", "C"], keywords: "sprint" },
@@ -146,11 +151,9 @@ export function keysText(keys: string[]): string {
 /** The route a navigation command goes to, for the project `key`. */
 export function commandHref(id: CommandId, key: string): string | null {
   const base = `/p/${encodeURIComponent(key)}`;
+  const layout = layoutOfCommand(id);
+  if (layout) return `${base}?view=${layout}`;
   switch (id) {
-    case "go-board":
-      return `${base}?view=board`;
-    case "go-list":
-      return `${base}?view=list`;
     case "go-cycles":
       return `${base}/cycles`;
     case "go-modules":

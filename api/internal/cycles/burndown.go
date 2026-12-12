@@ -118,29 +118,21 @@ func (h *itemHistory) categoryAt(t time.Time) string {
 	return c
 }
 
+// measure is the state of a cycle's scope at one T.
 type measure struct {
 	scope, remaining int
+	done             int  // weight of the in-scope items in category done (velocity; cancelled is not done)
 	anyPoints        bool // an in-scope item has an estimate (0 included)
 }
 
-// Compute is the burndown of spec §5.7, a pure function of its input:
-//   - days D = Start..End (WIB dates); T(d) = min(Now, 00:00 WIB of d+1);
-//   - candidates = items with a scope row in CycleID;
-//   - an item's scope state at T = its last scope row with at < T, ordered
-//     (at, id); it is in scope when that row's cycle is CycleID, it is not
-//     removed, and the item was not deleted before T (deleted_at NULL or
-//     >= T: closes the window of a Fase 1.1 api deleting without a row);
-//   - its category at T = the last status row with at < T, (at, id) order;
-//     finished = done or cancelled. A category is a state read per day (ruling
-//     F27), so a status reassign (done → done) never moves done-ness in time;
-//   - scope(d) and remaining(d) sum the weight (1, or the estimate with null
-//     as 0) of the in-scope and the in-scope unfinished items;
-//   - ideal(i) = scope(day 0) × (n−1−i)/(n−1), n = 1 → [scope(day 0)];
-//   - days after today (WIB) have scope and remaining null;
-//   - current is read at min(Now, T(last day)); done = scope − remaining;
-//   - the default metric is points when an in-scope item at current has an
-//     estimate, else count.
-func Compute(in BurndownInput) Burndown {
+// candidates is the history of every candidate of a cycle (items with a
+// scope row in it), each item's rows ordered by (at, id).
+type candidates struct {
+	cycleID uuid.UUID
+	hist    map[uuid.UUID]*itemHistory
+}
+
+func newCandidates(in BurndownInput) candidates {
 	hist := map[uuid.UUID]*itemHistory{}
 	for _, r := range in.Scope {
 		if r.CycleID != nil && *r.CycleID == in.CycleID && hist[r.ItemID] == nil {
@@ -169,61 +161,102 @@ func Compute(in BurndownInput) Burndown {
 			h.deleted = &d
 		}
 	}
+	return candidates{cycleID: in.CycleID, hist: hist}
+}
 
-	measureAt := func(t time.Time, metric string) measure {
-		var m measure
-		for _, h := range hist {
-			s := h.scopeAt(t)
-			if s == nil || s.CycleID == nil || *s.CycleID != in.CycleID || s.Removed {
-				continue
-			}
-			if h.deleted != nil && h.deleted.Before(t) {
-				continue
-			}
-			w := 1
-			if metric == MetricPoints {
-				w = 0
-				if s.Points != nil {
-					w = int(*s.Points)
-				}
-			}
+// measureAt is the scope of the cycle at T in metric: the one measuring
+// rule shared by Compute and VelocityOf.
+func (c candidates) measureAt(t time.Time, metric string) measure {
+	var m measure
+	for _, h := range c.hist {
+		s := h.scopeAt(t)
+		if s == nil || s.CycleID == nil || *s.CycleID != c.cycleID || s.Removed {
+			continue
+		}
+		if h.deleted != nil && h.deleted.Before(t) {
+			continue
+		}
+		w := 1
+		if metric == MetricPoints {
+			w = 0
 			if s.Points != nil {
-				m.anyPoints = true
-			}
-			m.scope += w
-			if !finished(h.categoryAt(t)) {
-				m.remaining += w
+				w = int(*s.Points)
 			}
 		}
-		return m
+		if s.Points != nil {
+			m.anyPoints = true
+		}
+		m.scope += w
+		cat := h.categoryAt(t)
+		if !finished(cat) {
+			m.remaining += w
+		}
+		if cat == "done" {
+			m.done += w
+		}
 	}
+	return m
+}
 
+// cycleDays is the day grid of a burndown: n WIB days from start.
+type cycleDays struct {
+	start time.Time
+	n     int
+	now   time.Time
+}
+
+func daysOf(in BurndownInput) cycleDays {
 	start := calendarDate(in.Start)
 	end := calendarDate(in.End)
 	n := int(end.Sub(start).Hours()/24) + 1
 	if n < 1 {
 		n = 1
 	}
-	// T(i): the end of day i (00:00 WIB of the next day), capped at now.
-	at := func(i int) time.Time {
-		t := wib.DayStart(start.AddDate(0, 0, i+1))
-		if in.Now.Before(t) {
-			return in.Now
-		}
-		return t
+	return cycleDays{start: start, n: n, now: in.Now}
+}
+
+// at is T(i): the end of day i (00:00 WIB of the next day), capped at now.
+func (d cycleDays) at(i int) time.Time {
+	t := wib.DayStart(d.start.AddDate(0, 0, i+1))
+	if d.now.Before(t) {
+		return d.now
 	}
-	tCurrent := at(n - 1)
+	return t
+}
+
+// Compute is the burndown of spec §5.7, a pure function of its input:
+//   - days D = Start..End (WIB dates); T(d) = min(Now, 00:00 WIB of d+1);
+//   - candidates = items with a scope row in CycleID;
+//   - an item's scope state at T = its last scope row with at < T, ordered
+//     (at, id); it is in scope when that row's cycle is CycleID, it is not
+//     removed, and the item was not deleted before T (deleted_at NULL or
+//     >= T: closes the window of a Fase 1.1 api deleting without a row);
+//   - its category at T = the last status row with at < T, (at, id) order;
+//     finished = done or cancelled. A category is a state read per day (ruling
+//     F27), so a status reassign (done → done) never moves done-ness in time;
+//   - scope(d) and remaining(d) sum the weight (1, or the estimate with null
+//     as 0) of the in-scope and the in-scope unfinished items;
+//   - ideal(i) = scope(day 0) × (n−1−i)/(n−1), n = 1 → [scope(day 0)];
+//   - days after today (WIB) have scope and remaining null;
+//   - current is read at min(Now, T(last day)); done = scope − remaining;
+//   - the default metric is points when an in-scope item at current has an
+//     estimate, else count.
+func Compute(in BurndownInput) Burndown {
+	c := newCandidates(in)
+	grid := daysOf(in)
+	start, n := grid.start, grid.n
+	tCurrent := grid.at(n - 1)
 
 	metric := in.Metric
 	if metric != MetricPoints && metric != MetricCount {
 		metric = MetricCount
-		if measureAt(tCurrent, MetricCount).anyPoints {
+		if c.measureAt(tCurrent, MetricCount).anyPoints {
 			metric = MetricPoints
 		}
 	}
 
 	today := wib.Today(in.Now).Format(time.DateOnly)
-	scope0 := float64(measureAt(at(0), metric).scope)
+	scope0 := float64(c.measureAt(grid.at(0), metric).scope)
 	days := make([]Day, n)
 	for i := range days {
 		d := start.AddDate(0, 0, i).Format(time.DateOnly)
@@ -232,13 +265,13 @@ func Compute(in BurndownInput) Burndown {
 			day.Ideal = scope0 * float64(n-1-i) / float64(n-1)
 		}
 		if d <= today {
-			m := measureAt(at(i), metric)
+			m := c.measureAt(grid.at(i), metric)
 			s, r := m.scope, m.remaining
 			day.Scope, day.Remaining = &s, &r
 		}
 		days[i] = day
 	}
-	cur := measureAt(tCurrent, metric)
+	cur := c.measureAt(tCurrent, metric)
 	return Burndown{Metric: metric, Days: days,
 		Current: Current{Scope: cur.scope, Remaining: cur.remaining, Done: cur.scope - cur.remaining}}
 }

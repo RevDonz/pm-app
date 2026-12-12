@@ -67,6 +67,25 @@ WHERE s.item_id IN (SELECT c.item_id FROM item_scope_history c WHERE c.cycle_id 
   AND s.at < sqlc.arg(max_t)::timestamptz
 ORDER BY s.at, s.id;
 
+-- name: ListVelocityStatus :many
+-- The status rows velocity needs (cycles.LoadVelocity): for each cycle and
+-- its T (the end of its last day) and each of its candidates (items with a
+-- scope row in it), the item's last status row before T. Only the category
+-- at T is read, so the rest of the history is not loaded. Served by
+-- item_scope_history_cycle_idx and item_status_history_item_at_idx.
+SELECT s.id, s.item_id, s.to_category, s.at
+FROM generate_subscripts(sqlc.arg(cycle_ids)::uuid[], 1) AS k (n) -- ts[n] is the T of cycle_ids[n]
+CROSS JOIN LATERAL (
+    SELECT DISTINCT c.item_id FROM item_scope_history c WHERE c.cycle_id = (sqlc.arg(cycle_ids)::uuid[])[k.n]
+) i
+CROSS JOIN LATERAL (
+    SELECT h.id, h.item_id, h.to_category, h.at
+    FROM item_status_history h
+    WHERE h.item_id = i.item_id AND h.at < (sqlc.arg(ts)::timestamptz[])[k.n]
+    ORDER BY h.at DESC, h.id DESC
+    LIMIT 1
+) s;
+
 -- name: ListBurndownDeleted :many
 -- The soft-deleted candidates and when they were deleted (any time: Compute
 -- compares deleted_at with each T).

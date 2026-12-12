@@ -354,7 +354,7 @@ func TestCategoryChangeOnlyWhenEmpty(t *testing.T) {
 func TestCategoryChangeKeepsRequired(t *testing.T) {
 	e := newEnv(t)
 	for name, label := range map[string]string{
-		"To Do": "Belum mulai", "In Progress": "Sedang dikerjakan", "Menunggu Konfirmasi": "Menunggu Konfirmasi",
+		"To Do": "Belum dimulai", "In Progress": "Sedang dikerjakan", "Menunggu Konfirmasi": "Menunggu Konfirmasi",
 		"Done": "Selesai", "Dibatalkan": "Dibatalkan",
 	} {
 		requireErr(t, e.patch(e.byName(name).ID, `{"category":"review"}`), 409, "status_required",
@@ -368,7 +368,12 @@ func TestCategoryChangeKeepsRequired(t *testing.T) {
 	// With a second done status, the first may leave done.
 	rec = e.patch(e.byName("Done").ID, `{"category":"cancelled"}`)
 	require.Equal(t, 200, rec.Code, rec.Body.String())
-	assert.Equal(t, map[string]string{"backlog": "Backlog", "unstarted": "Belum mulai", "started": "Sedang dikerjakan",
+}
+
+// TestCategoryLabelsUnified: one list of category names for the whole app
+// (Fase 3 §5.0.7); the web's CATEGORY_LABEL follows it.
+func TestCategoryLabelsUnified(t *testing.T) {
+	assert.Equal(t, map[string]string{"backlog": "Backlog", "unstarted": "Belum dimulai", "started": "Sedang dikerjakan",
 		"review": "Review", "awaiting_confirmation": "Menunggu Konfirmasi", "done": "Selesai", "cancelled": "Dibatalkan"}, statuses.CategoryLabel)
 }
 

@@ -44,6 +44,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/events"
@@ -162,8 +163,12 @@ func normalizeName(s string) (string, *httpx.Error) {
 	return n, nil
 }
 
+// Layouts are the saved-view layouts (Papan, Daftar, Tabel, Kalender,
+// Gantt), the values saved_views_layout_check allows (0025).
+var Layouts = []string{"board", "list", "spreadsheet", "calendar", "gantt"}
+
 func checkLayout(s string) *httpx.Error {
-	if s != "board" && s != "list" {
+	if !slices.Contains(Layouts, s) {
 		return errLayout()
 	}
 	return nil
@@ -244,6 +249,44 @@ type Input struct {
 	Filter []byte // canonical JSON of Spec
 	Layout string
 	Sort   []byte // nil: no sort
+}
+
+// SpecForUse returns the filter of view viewID for a read of projectID by
+// user (project analytics' sv=, spec §5.5, G84): a shared view of
+// projectID, or a personal view of projectID owned by user while user can
+// view its project. Anything else, an unknown id included, is 404
+// view_not_found (one answer, no oracle). The stored filter is read with
+// filter.Decode (lenient: a filter written by a newer version still
+// evaluates); one that cannot be read at all is 422 invalid_filter. The
+// caller checked user can view projectID.
+func SpecForUse(ctx context.Context, q *dbq.Queries, viewID, projectID uuid.UUID, user auth.User) (filter.Spec, error) {
+	v, err := q.GetView(ctx, viewID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return filter.Spec{}, errNotFound()
+	}
+	if err != nil {
+		return filter.Spec{}, fmt.Errorf("views: get: %w", err)
+	}
+	if v.ProjectID != projectID {
+		return filter.Spec{}, errNotFound()
+	}
+	if v.Scope != ScopeShared {
+		if v.OwnerUserID != user.ID {
+			return filter.Spec{}, errNotFound()
+		}
+		ok, err := canView(ctx, q, v.ProjectID, user.ID)
+		if err != nil {
+			return filter.Spec{}, err
+		}
+		if !ok {
+			return filter.Spec{}, errNotFound()
+		}
+	}
+	spec, err := filter.Decode(v.Filter)
+	if err != nil {
+		return filter.Spec{}, filter.ErrInvalidFilter()
+	}
+	return spec, nil
 }
 
 // canView reports pm_can_view_project(projectID, userID).

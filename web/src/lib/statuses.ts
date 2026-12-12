@@ -9,10 +9,13 @@ import type { Status, StatusCategory } from "./types";
 /** Board order of the categories (statuses.categoryOrder in the api). */
 export const CATEGORY_ORDER: readonly StatusCategory[] = ["backlog", "unstarted", "started", "review", "awaiting_confirmation", "done", "cancelled"];
 
-/** statuses.CategoryLabel in the api (its status_required message uses these). */
+/**
+ * The one list of category names for the whole app (spec §5.0.7): statuses.CategoryLabel in the api (its
+ * status_required message uses these) and CATEGORY_NAME in filter.ts (an alias of this object).
+ */
 export const CATEGORY_LABEL: Record<StatusCategory, string> = {
   backlog: "Backlog",
-  unstarted: "Belum mulai",
+  unstarted: "Belum dimulai",
   started: "Sedang dikerjakan",
   review: "Review",
   awaiting_confirmation: "Menunggu Konfirmasi",

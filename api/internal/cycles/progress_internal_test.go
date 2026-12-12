@@ -40,3 +40,34 @@ func TestSplitGivesEachCycleItsCandidates(t *testing.T) {
 	assert.Empty(t, parts[c1].deleted)
 	assert.Equal(t, map[uuid.UUID]time.Time{b: at}, parts[c2].deleted)
 }
+
+// Velocity entries share the progress key (id, version) but not its map; a
+// nil cache never holds anything; a full map starts over.
+func TestProgressCacheVelocityEntries(t *testing.T) {
+	var none *ProgressCache
+	none.putVelocity(Cycle{ID: uuid.Must(uuid.NewV7())}, VelocityParts{CompletedCount: 1})
+	_, ok := none.getVelocity(Cycle{})
+	assert.False(t, ok)
+
+	c := &ProgressCache{}
+	cy := Cycle{ID: uuid.Must(uuid.NewV7()), Version: 1}
+	want := VelocityParts{CommittedCount: 4, CommittedPoints: 9, CompletedCount: 3, CompletedPoints: 7, AnyPoints: true}
+	c.putVelocity(cy, want)
+	got, ok := c.getVelocity(cy)
+	assert.True(t, ok)
+	assert.Equal(t, want, got)
+	_, ok = c.get(cy)
+	assert.False(t, ok, "a velocity entry is not a progress entry")
+	bumped := cy
+	bumped.Version = 2
+	_, ok = c.getVelocity(bumped)
+	assert.False(t, ok, "a new version is a new key")
+
+	for len(c.vel) < maxCachedProgress {
+		c.putVelocity(Cycle{ID: uuid.Must(uuid.NewV7())}, VelocityParts{})
+	}
+	c.putVelocity(bumped, want)
+	assert.Len(t, c.vel, 1, "a full map starts over")
+	_, ok = c.getVelocity(cy)
+	assert.False(t, ok)
+}

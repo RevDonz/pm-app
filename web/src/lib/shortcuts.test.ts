@@ -351,3 +351,26 @@ test("pageQuickAdd: only the page's own (in main), shown and enabled; never an i
   const ok = shown(el("input", { "data-quick-add": "" }, main));
   expect(pageQuickAdd()).toBe(ok);
 });
+
+describe("layout navigation", () => {
+  test("palette: 'Ke Daftar' keywords are 'list baris'; only enabled layouts get 'Ke …' and G chords", async () => {
+    const { buildCommands, commandHref } = await import("@/components/palette/commands");
+    const { CHORDS } = await import("./shortcuts");
+    const { ENABLED_LAYOUTS, isEnabledLayout, LAYOUT_META, LAYOUTS } = await import("./layouts");
+    const cmds = buildCommands({ projectKey: "BIL", fase2: true, task: null, shortcutsHelp: false });
+    const daftar = cmds.find((c) => c.id === "go-list")!;
+    expect(daftar).toMatchObject({ label: "Ke Daftar", keys: ["G", "L"], keywords: "list baris" });
+    for (const l of LAYOUTS) {
+      const m = LAYOUT_META[l];
+      const on = isEnabledLayout(l);
+      const cmd = cmds.find((c) => c.id === m.command);
+      if (on) expect(cmd).toEqual({ id: m.command, label: `Ke ${m.label}`, keys: ["G", m.chordKey.toUpperCase()], keywords: m.keywords });
+      else expect(cmd).toBeUndefined();
+      expect(CHORDS[`g ${m.chordKey}`]).toBe(on ? m.command : undefined);
+      expect(commandHref(m.command, "BIL")).toBe(`/p/BIL?view=${l}`);
+    }
+    // The layout entries come first among the "Ke …" commands, in §5.1 order.
+    const go = cmds.filter((c) => c.id.startsWith("go-")).map((c) => c.id);
+    expect(go.slice(0, ENABLED_LAYOUTS.length)).toEqual(ENABLED_LAYOUTS.map((l) => LAYOUT_META[l].command));
+  });
+});

@@ -40,10 +40,11 @@ const maxNameLen = 40
 // nameIndex is the unique index on (project_id, lower(name)) (0014).
 const nameIndex = "statuses_project_name_idx"
 
-// CategoryLabel is the UI label of each status category.
+// CategoryLabel is the UI label of each status category: the one list the
+// whole app uses (Fase 3 §5.0.7; the web's CATEGORY_LABEL matches it).
 var CategoryLabel = map[string]string{
 	"backlog":               "Backlog",
-	"unstarted":             "Belum mulai",
+	"unstarted":             "Belum dimulai",
 	"started":               "Sedang dikerjakan",
 	"review":                "Review",
 	"awaiting_confirmation": "Menunggu Konfirmasi",

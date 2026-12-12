@@ -1,9 +1,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act } from "react";
+import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { SavedView } from "@/lib/types";
-import { pickViewOnPage, useSavedViews } from "./useSavedViews";
+import { pickViewOnPage, useSavedViews, type SavedViews } from "./useSavedViews";
+
+const mocks = vi.hoisted(() => ({ patchView: vi.fn() }));
+vi.mock("@/lib/views", async (orig) => ({ ...(await orig<typeof import("@/lib/views")>()), patchView: mocks.patchView }));
+// Gantt stays "not built yet" here, however many layouts this build enables (R15).
+vi.mock("@/lib/layouts", async (orig) => ({ ...(await orig<typeof import("@/lib/layouts")>()), isEnabledLayout: (l: string) => l === "board" || l === "list" }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -57,4 +62,32 @@ test("the palette applies a view through the project page's own pick: history, n
   act(() => root.unmount());
   root = createRoot(host);
   expect(pickViewOnPage("p1", view)).toBe(false);
+});
+
+test("Simpan perubahan keeps the view's layout while the page shows a fallback for a layout that is not built yet", async () => {
+  const future = { ...view, layout: "gantt" } as SavedView;
+  mocks.patchView.mockImplementation(async (_id: string, body: Partial<SavedView>) => ({ ...future, ...body }));
+  let views!: SavedViews;
+  function At({ qs }: { qs: string }) {
+    const v = useSavedViews({
+      projectId: "p1", meId: "u", defaultLayout: "board", archived: false, fase2: true, shared: new Map([[future.id, future]]),
+      searchKey: qs, pathname: "/p/BIL", members: [], labels: [], statuses: [], cycles: [], modules: [],
+    });
+    useEffect(() => {
+      views = v;
+    });
+    return null;
+  }
+  const open = (qs: string) => {
+    window.history.replaceState(null, "", `/p/BIL?${qs}`);
+    act(() => root.render(<QueryClientProvider client={new QueryClient()}><At qs={qs} /></QueryClientProvider>));
+  };
+  // The page shows Papan (the fallback); the user changed only the filter: gantt is not overwritten.
+  open("sv=v1&view=gantt&type=task");
+  await act(async () => views.saveChanges());
+  expect(mocks.patchView).toHaveBeenLastCalledWith("v1", expect.objectContaining({ layout: "gantt" }));
+  // A layout the user picked is saved.
+  open("sv=v1&view=list&type=task");
+  await act(async () => views.saveChanges());
+  expect(mocks.patchView).toHaveBeenLastCalledWith("v1", expect.objectContaining({ layout: "list" }));
 });
