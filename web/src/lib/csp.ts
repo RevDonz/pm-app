@@ -12,7 +12,9 @@ const HOST = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-
  * so nothing can be smuggled into the header.
  */
 export function cspHeader(nonce: string, o: { host: string; secure: boolean; dev: boolean }): string {
-  const ws = HOST.test(o.host) ? ` ${o.secure ? "wss" : "ws"}://${o.host}` : "";
+  const ok = HOST.test(o.host);
+  if (!ok && o.host !== "") warnRejectedHost(o.host);
+  const ws = ok ? ` ${o.secure ? "wss" : "ws"}://${o.host}` : "";
   return [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}'${o.dev ? " 'unsafe-eval'" : ""}`,
@@ -24,6 +26,20 @@ export function cspHeader(nonce: string, o: { host: string; secure: boolean; dev
     "form-action 'self'",
     "frame-ancestors 'none'",
   ].join("; ");
+}
+
+/** Distinct rejected Host values already logged; capped so a client sending random Hosts cannot grow it or flood the log. */
+const warnedHosts = new Set<string>();
+const MAX_WARNED_HOSTS = 100;
+
+/**
+ * Server log, once per distinct value: a rejected Host means the page's WebSocket will be blocked (a proxy in
+ * front that rewrites Host, or a client's garbage). JSON-quoted and cut to 120 characters so it cannot forge lines.
+ */
+function warnRejectedHost(host: string): void {
+  if (warnedHosts.has(host) || warnedHosts.size >= MAX_WARNED_HOSTS) return;
+  warnedHosts.add(host);
+  console.warn(`csp: Host ${JSON.stringify(host.slice(0, 120))} is not a plain host[:port]; connect-src allows 'self' only`);
 }
 
 /**

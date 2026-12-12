@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { cspHeader, newNonce, REQUESTER_CSP, withPolicy } from "./csp";
 
 const N = "AAAAAAAAAAAAAAAAAAAAAA==";
@@ -27,13 +27,53 @@ describe("cspHeader", () => {
 
   test("a Host that is not a plain host[:port] adds no WebSocket source", () => {
     // The Host header is the client's; a value with spaces or ';' must not smuggle sources or directives in.
-    for (const host of ["", "evil.test; script-src *", "a b", "x.test/path", "user@x.test", "*"]) {
-      const v = cspHeader(N, { host, secure: false, dev: false });
-      expect(v).toContain("connect-src 'self'; object-src");
-      expect(v.split(";").length).toBe(9);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {}); // the warning has its own tests below
+    try {
+      for (const host of ["", "evil.test; script-src *", "a b", "x.test/path", "user@x.test", "*"]) {
+        const v = cspHeader(N, { host, secure: false, dev: false });
+        expect(v).toContain("connect-src 'self'; object-src");
+        expect(v.split(";").length).toBe(9);
+      }
+    } finally {
+      warn.mockRestore();
     }
     expect(cspHeader(N, { host: "[::1]:8780", secure: false, dev: false })).toContain("connect-src 'self' ws://[::1]:8780;");
     expect(cspHeader(N, { host: "PM.Example.com", secure: true, dev: false })).toContain("connect-src 'self' wss://PM.Example.com;");
+  });
+});
+
+describe("rejected Host warning", () => {
+  test("a rejected non-empty Host is logged once per distinct value, quoted and cut short; an empty one is not", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const bad = "rejected.test; script-src *";
+      cspHeader(N, { host: bad, secure: false, dev: false });
+      cspHeader(N, { host: bad, secure: false, dev: false });
+      cspHeader(N, { host: "", secure: false, dev: false });
+      cspHeader(N, { host: "localhost:8780", secure: false, dev: false });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toContain(JSON.stringify(bad));
+      expect(warn.mock.calls[0][0]).toContain("connect-src");
+
+      cspHeader(N, { host: `x\n${"y".repeat(500)}`, secure: false, dev: false });
+      expect(warn).toHaveBeenCalledTimes(2);
+      const line = String(warn.mock.calls[1][0]);
+      expect(line).not.toContain("\n"); // JSON-quoted: a raw newline cannot forge a log line
+      expect(line.length).toBeLessThan(300);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("after 100 distinct rejected values it stops warning (bounded memory, no log flood)", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      for (let i = 0; i < 300; i++) cspHeader(N, { host: `flood ${i}`, secure: false, dev: false });
+      expect(warn.mock.calls.length).toBeLessThanOrEqual(100);
+      expect(warn.mock.calls.length).toBeGreaterThan(0);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

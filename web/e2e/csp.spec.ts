@@ -170,15 +170,23 @@ test("every Fase 1–2 screen loads without a CSP violation", async ({ browser, 
 test("each document gets a fresh nonce and the exact policy", async ({ browser }) => {
   const { ctx, page, violations } = await watched(browser, adminState);
   try {
+    const consoleLines: string[] = [];
+    page.on("console", (m) => {
+      if (m.type() === "error" || m.type() === "warning") consoleLines.push(`${m.type()}: ${m.text()}`);
+    });
     const seen = new Set<string>();
     for (const url of ["/login", "/login", "/", "/inbox"]) {
       const res = await page.goto(url);
+      // Hydrated: React has attached its fiber to <body> (dev and production builds alike).
+      await page.waitForFunction(() => Object.keys(document.body).some((k) => k.startsWith("__reactFiber")));
       const policy = res!.headers()["content-security-policy"] ?? "";
       const nonce = nonceOf(policy);
       expect(nonce, url).toMatch(/^[A-Za-z0-9+/]{22}==$/);
       expect(seen.has(nonce), `nonce reused on ${url}`).toBe(false);
       seen.add(nonce);
       expect(policy, url).toBe(cspHeader(nonce, { host: HOST, secure: false, dev: DEV }));
+      // A nonce in a cached document is a known nonce: no shared cache may keep the HTML.
+      expect(res!.headers()["cache-control"] ?? "", url).toContain("no-store");
       // The nonce stays on the server side of the proxy: the request header is not echoed back.
       expect(res!.headers()["x-nonce"], url).toBeUndefined();
 
@@ -191,6 +199,9 @@ test("each document gets a fresh nonce and the exact policy", async ({ browser }
     }
     await expect(page.locator("html")).toHaveAttribute("data-theme", /^(light|dark)$/);
     expect(await violations()).toEqual([]);
+    // The browser hides the nonce attribute after load; React must not report that as a hydration mismatch.
+    expect(consoleLines.filter((l) => /nonce|hydrat/i.test(l))).toEqual([]);
+    console.log(`csp: console errors/warnings on ${seen.size} documents (${DEV ? "dev" : "prod"}): ${JSON.stringify(consoleLines)}`);
   } finally {
     await ctx.close();
   }

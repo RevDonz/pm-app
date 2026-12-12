@@ -31,14 +31,13 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    // Documents only: not the api or the WebSocket (Caddy sends those to Go anyway), not static files,
-    // and not prefetches (an RSC payload has no scripts to allow; the Next CSP guide skips them too).
+    // Documents only: not the api or the WebSocket (Caddy sends those to Go anyway), not static files, not the
+    // favicon — each skip anchored, so /apiary or /_next/staticx still get the policy. Next's own router prefetch
+    // (an RSC payload, no scripts to allow) is skipped too; a browser document prefetch ("Purpose: prefetch")
+    // is not, since that HTML may be shown later and must carry the policy.
     {
-      source: "/((?!api(?:/|$)|ws$|_next/static|_next/image|favicon\\.ico).*)",
-      missing: [
-        { type: "header", key: "next-router-prefetch" },
-        { type: "header", key: "purpose", value: "prefetch" },
-      ],
+      source: "/((?!api(?:/|$)|ws$|_next/static/|_next/image$|favicon\\.ico$).*)",
+      missing: [{ type: "header", key: "next-router-prefetch" }],
     },
   ],
 };
