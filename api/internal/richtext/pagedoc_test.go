@@ -26,14 +26,16 @@ func readDoc(t testing.TB, name string) json.RawMessage {
 }
 
 // remarshal is raw in canonical form: decoded to generic JSON and encoded
-// again (object keys sorted).
+// again (object keys sorted, no HTML escaping, no trailing newline).
 func remarshal(t testing.TB, raw []byte) string {
 	t.Helper()
 	var v any
 	require.NoError(t, json.Unmarshal(raw, &v))
-	b, err := json.Marshal(v)
-	require.NoError(t, err)
-	return string(b)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	require.NoError(t, enc.Encode(v))
+	return strings.TrimSuffix(buf.String(), "\n")
 }
 
 func norm(t testing.TB, doc string) map[string]any {
@@ -129,9 +131,13 @@ func TestNormalizeDropsForbiddenAttrs(t *testing.T) {
 func TestNormalizeLinks(t *testing.T) {
 	long := "https://contoh.co.id/" + strings.Repeat("a", 2048-len("https://contoh.co.id/"))
 	require.Len(t, long, 2048)
+	// The limit counts characters (ruling 3b T5): 2,048 "é"-heavy runes are
+	// more than 2,048 bytes and still fine.
+	longRunes := "https://contoh.co.id/" + strings.Repeat("é", 2048-len("https://contoh.co.id/"))
+	require.Equal(t, 2048, utf8.RuneCountInString(longRunes))
 	kept := []string{
 		"http://contoh.co.id", "https://contoh.co.id/a?b=c#d", "HTTPS://CONTOH.CO.ID", "HtTp://x.y", "mailto:tim@contoh.co.id",
-		"MAILTO:a@b.c", long,
+		"MAILTO:a@b.c", long, longRunes, "https://contoh.co.id:8443/x",
 	}
 	removed := []string{
 		"javascript:x", "JaVaScRiPt:x", " javascript:x", "javascript :x", "java\tscript:x", "java\nscript:x", "\x01javascript:x",
@@ -139,6 +145,8 @@ func TestNormalizeLinks(t *testing.T) {
 		"data:text/html,x", "DATA:text/html;base64,PHNjcmlwdD4=", "vbscript:x", "file:///etc/passwd", "ftp://x.y",
 		"//evil", "/x", "x", "#a", "", " ", "https:", "https://", "https:\\\\evil", "https:evil", "mailto:", "http ://x",
 		"https://contoh.co.id/ a", "https://x.y\u0000", long + "a", "javascript\uFF1Ax", "\u0085javascript:x",
+		longRunes + "é", "http://:80", "https://:443/x", `https://x.y/"onmouseover="alert(1)`, "https://x.y/'a'", "https://x.y/<script>",
+		"https://x.y/a>b", "https://x.y/`a`", `mailto:a@b.c"`,
 	}
 	for _, href := range kept {
 		b, _ := json.Marshal(href)
@@ -208,7 +216,9 @@ func TestNormalizeUnknownNodes(t *testing.T) {
 
 // textRuns collects every non-empty "text" string of a JSON document, except
 // under the leaf nodes horizontalRule, hardBreak and mention: content there
-// is outside the schema, never shown by the editor, and dropped.
+// is outside the schema, never shown by the editor, and dropped on purpose
+// (controller ruling 3b T5, rulings.md "Controller rulings during
+// execution").
 func textRuns(t testing.TB, raw []byte) []string {
 	var v any
 	require.NoError(t, json.Unmarshal(raw, &v))
@@ -237,6 +247,12 @@ func textRuns(t testing.TB, raw []byte) []string {
 	return out
 }
 
+// inflating is under 2 MiB but normalises to more: every tiny unknown node
+// becomes a paragraph holding a text node.
+func inflating() string {
+	return `{"type":"doc","content":[` + strings.TrimSuffix(strings.Repeat(`{"type":"q","content":[{"type":"text","text":"a"}]},`, 40000), ",") + `]}`
+}
+
 // deep is a doc whose longest node path has exactly n nodes (n >= 3): doc,
 // n-3 blockquotes, a paragraph and a text node.
 func deep(n int) string {
@@ -263,12 +279,17 @@ func TestNormalizeRejects(t *testing.T) {
 		"deep arrays":  `{"type":"doc","content":` + strings.Repeat("[", 20000) + strings.Repeat("]", 20000) + `}`,
 		"deep lists": `{"type":"doc","content":[` + strings.Repeat(`{"type":"bulletList","content":[{"type":"listItem","content":[`, 32) +
 			`{"type":"paragraph"}` + strings.Repeat(`]}]}`, 32) + `]}`,
+		"output over 2 MiB": inflating(),
+		"over 200k nodes":   `{"type":"doc","content":[` + strings.TrimSuffix(strings.Repeat(`{},`, 210000), ",") + `]}`,
 	} {
 		_, err := richtext.NormalizePageDoc(json.RawMessage(doc))
 		assert.ErrorIs(t, err, richtext.ErrInvalidPageDoc, name)
 	}
 	_, err := richtext.NormalizePageDoc(json.RawMessage(deep(64)))
 	assert.NoError(t, err, "depth 64 is allowed")
+	require.Less(t, len(inflating()), richtext.MaxPageDocBytes, "the input itself is under the limit")
+	_, err = richtext.NormalizePageDoc(json.RawMessage(`{"type":"doc","content":[` + strings.TrimSuffix(strings.Repeat(`{},`, 1000), ",") + `]}`))
+	assert.NoError(t, err, "a thousand empty unknown nodes are fine")
 	for _, doc := range []string{`{"type":"doc"}`, `{"type":"doc","content":[]}`, `{"type":"doc","content":"x"}`} {
 		out, err := richtext.NormalizePageDoc(json.RawMessage(doc))
 		require.NoError(t, err, doc)
@@ -319,6 +340,64 @@ func TestPlainTextWithMentionLabels(t *testing.T) {
 	}
 	assert.Equal(t, "Halo @Budi dan @ @", richtext.PlainTextWith(json.RawMessage(doc), label))
 	assert.Equal(t, "Halo @Palsu dan @"+unknown.String()+" @bukan", richtext.PlainText(json.RawMessage(doc)), "PlainText is unchanged")
+	assert.Equal(t, "Halo @ dan @ @", richtext.PlainTextWith(json.RawMessage(doc), nil), "nil labeller: every mention unknown")
+}
+
+// A fixed table for the href rule, independent of the fuzz oracle.
+func TestSafePageHref(t *testing.T) {
+	for href, want := range map[string]bool{
+		"https://contoh.co.id":    true,
+		"http://a.b:8080/x?y=1#z": true,
+		"mailto:a@b.c":            true,
+		"MaIlTo:a@b.c":            true,
+		"https://a.b/%22%3C%3E":   true,
+		"javascript:alert(1)":     false,
+		"https://a.b/\"x":         false,
+		"https://a.b/'x":          false,
+		"https://a.b/<x":          false,
+		"https://a.b/>x":          false,
+		"https://a.b/`x":          false,
+		"http://:80":              false,
+		"https://":                false,
+		"https:///x":              false,
+		"mailto:":                 false,
+		"https://a.b/\\x":         false,
+		"https://a.b/ x":          false,
+		"\x00https://a.b":         false,
+		"https://a.b/\x7f":        false,
+		"tel:123":                 false,
+		"https://a.b/" + strings.Repeat("x", 2048-len("https://a.b/")):       true,
+		"https://a.b/" + strings.Repeat("x", 2048-len("https://a.b/")) + "x": false,
+	} {
+		assert.Equal(t, want, richtext.SafePageHref(href), "%q", href)
+	}
+}
+
+// json.Marshal would escape <, > and & to six bytes each, so ~400 KB of them
+// in a code block would cross 2 MiB and fail a second pass. The output is
+// written without HTML escaping (it is JSON for jsonb, not HTML).
+func TestNormalizeKeepsHTMLCharacters(t *testing.T) {
+	code := strings.Repeat("<>&", 140000)
+	doc := `{"type":"doc","content":[{"type":"codeBlock","content":[{"type":"text","text":"` + code + `"}]}]}`
+	out, err := richtext.NormalizePageDoc(json.RawMessage(doc))
+	require.NoError(t, err)
+	assert.Contains(t, string(out), "<>&<>&")
+	assert.NotContains(t, string(out), `\u003c`)
+	assert.False(t, bytes.HasSuffix(out, []byte("\n")), "no trailing newline")
+	again, err := richtext.NormalizePageDoc(out)
+	require.NoError(t, err)
+	assert.Equal(t, string(out), string(again))
+}
+
+func TestNormalizeUnknownKeepsInnerSpaces(t *testing.T) {
+	in := firstInline(t, norm(t, para(`{"type":"text","text":"x"}`,
+		`{"type":"emoji","content":[{"type":"text","text":" a "},{"type":"text","text":"b "},{"type":"hardBreak"},{"type":"text","text":"c"}]}`)))
+	assert.Equal(t, " a b \nc", in[1].(map[string]any)["text"], "inline runs joined as they are")
+	b := norm(t, `{"type":"doc","content":[{"type":"box","content":[
+	  {"type":"text","text":"a "},{"type":"paragraph","content":[{"type":"text","text":"b"}]},{"type":"text","text":" c"},
+	  {"type":"paragraph","content":[{"type":"text","text":"d"}]},{"type":"paragraph","content":[{"type":"text","text":"e"}]}]}]}`)["content"].([]any)
+	assert.Equal(t, "a \nb\n c\nd\ne", b[0].(map[string]any)["content"].([]any)[0].(map[string]any)["text"], "only block children get newlines")
+	assert.Nil(t, norm(t, `{"type":"doc","content":[{"type":"box","content":[{"type":"text","text":"  "}]}]}`)["content"], "whitespace-only: dropped")
 }
 
 // --- independent allow-list walker (does not share code with pagedoc.go) ---
@@ -333,11 +412,11 @@ var (
 )
 
 func safeHref(h string) bool {
-	if h == "" || len(h) > 2048 {
+	if h == "" || utf8.RuneCountInString(h) > 2048 || strings.ContainsAny(h, "\\\"'<>`") {
 		return false
 	}
 	for _, c := range h {
-		if c <= 0x20 || c == 0x7f || c == '\\' {
+		if c <= 0x20 || c == 0x7f || (c >= 0x80 && c <= 0x9f) {
 			return false
 		}
 	}
@@ -347,7 +426,7 @@ func safeHref(h string) bool {
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "http", "https":
-		return u.Host != ""
+		return u.Hostname() != ""
 	case "mailto":
 		return u.Opaque != ""
 	}
@@ -487,6 +566,10 @@ func FuzzNormalizePageDoc(f *testing.F) {
 	f.Add(deep(64))
 	f.Add(para(`{"type":"text","text":"x","marks":[{"type":"link","attrs":{"href":"javascript:x"}}]}`))
 	f.Add(`{"type":"doc","content":[{"type":"x","content":[{"type":"y","content":[{"type":"text","text":"z"}]}]}]}`)
+	f.Add(inflating())
+	f.Add(`{"type":"doc","content":[{"type":"codeBlock","content":[{"type":"text","text":"` + strings.Repeat("<>&", 1000) + `"}]}]}`)
+	f.Add("{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"a\xff\xfeb\"}]}]}")
+	f.Add(para(`{"type":"text","text":"x","marks":[{"type":"link","attrs":{"href":"http://:80"}}]}`))
 	f.Fuzz(func(t *testing.T, in string) {
 		out, err := richtext.NormalizePageDoc(json.RawMessage(in))
 		if err != nil {

@@ -58,13 +58,13 @@ func PlainText(raw json.RawMessage) string {
 // PlainTextWith is PlainText with every mention rendered as "@" +
 // mentionLabel(id), where id is the mention's UUID; the document's own label
 // is ignored (page documents: names come from the member store, never from
-// the document, G74). A mention without a valid id, or whose label is "",
-// renders as "@".
+// the document, G74). A mention without a valid id, a nil mentionLabel, or
+// a label of "" renders as "@".
 func PlainTextWith(raw json.RawMessage, mentionLabel func(uuid.UUID) string) string {
 	return plainText(raw, func(n node) string {
 		s, _ := n.Attrs["id"].(string)
 		id, err := uuid.Parse(s)
-		if err != nil {
+		if err != nil || mentionLabel == nil {
 			return "@"
 		}
 		return "@" + mentionLabel(id)

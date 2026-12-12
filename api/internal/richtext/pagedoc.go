@@ -22,8 +22,11 @@ const (
 	MaxPageDocDepth = 64
 	// MaxPageTextBytes bounds pages.content_text (cut with TruncateUTF8).
 	MaxPageTextBytes = 131072
-	// maxLinkHref bounds link.href, in bytes.
+	// maxLinkHref bounds link.href, in characters (runes; ruling 3b T5).
 	maxLinkHref = 2048
+	// maxPageDocNodes bounds the objects one document may hold (CPU and
+	// allocation bound for hostile input; a real page has a few thousand).
+	maxPageDocNodes = 200000
 	// orderedList.start outside 1..maxListStart becomes 1 (P11).
 	maxListStart = 100000
 )
@@ -67,18 +70,18 @@ var (
 //     else removed), mention.id (a UUID, canonicalised; else the mention is
 //     removed; label is dropped: names are looked up by id). Nothing else.
 //   - Marks: bold, italic, strike, code (no attributes) and link with only
-//     href: http, https or mailto (scheme case-insensitive), at most 2,048
-//     bytes, no whitespace, control characters or backslashes; anything else
-//     removes the mark and keeps its text. Unknown and repeated marks go.
+//     href: SafePageHref (http, https or mailto, at most 2,048 characters);
+//     anything else removes the mark and keeps its text. Unknown and
+//     repeated marks go.
 //   - Text: empty text nodes are dropped; U+0000 (which jsonb cannot hold)
 //     is removed.
 //
-// The output is canonical JSON (object keys sorted) and NormalizePageDoc is
-// idempotent. It does not enforce ProseMirror content expressions (P11): the
+// The output is canonical JSON (object keys sorted, no HTML escaping, no
+// trailing newline) and NormalizePageDoc is idempotent. It does not enforce ProseMirror content expressions (P11): the
 // web renderer falls back to plain-text paragraphs for a document that does
 // not fit. Input that is not a JSON object with "type":"doc", is larger than
-// MaxPageDocBytes (before or after normalising) or has a node path longer
-// than MaxPageDocDepth is ErrInvalidPageDoc.
+// MaxPageDocBytes (before or after normalising), has a node path longer than
+// MaxPageDocDepth or more than 200,000 objects is ErrInvalidPageDoc.
 func NormalizePageDoc(raw json.RawMessage) (json.RawMessage, error) {
 	if len(raw) == 0 || len(raw) > MaxPageDocBytes {
 		return nil, ErrInvalidPageDoc
@@ -96,12 +99,22 @@ func NormalizePageDoc(raw json.RawMessage) (json.RawMessage, error) {
 	if !ok || root["type"] != "doc" {
 		return nil, ErrInvalidPageDoc
 	}
-	out, err := normalizeNode(root, 1, false)
+	nodes := 0
+	out, err := normalizeNode(root, 1, false, &nodes)
 	if err != nil {
 		return nil, err
 	}
-	b, err := json.Marshal(out)
-	if err != nil || len(b) > MaxPageDocBytes {
+	// Not json.Marshal: it escapes <, > and & to six bytes each, which would
+	// let ~350 KB of code cross MaxPageDocBytes and fail the next pass. The
+	// output is JSON for jsonb, never HTML.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(out); err != nil {
+		return nil, ErrInvalidPageDoc
+	}
+	b := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	if len(b) > MaxPageDocBytes {
 		return nil, ErrInvalidPageDoc
 	}
 	return b, nil
@@ -109,14 +122,14 @@ func NormalizePageDoc(raw json.RawMessage) (json.RawMessage, error) {
 
 // normalizeNode returns the normalised node, or nil when it is dropped.
 // inline reports whether n sits in inline content.
-func normalizeNode(n map[string]any, depth int, inline bool) (map[string]any, error) {
-	if depth > MaxPageDocDepth {
+func normalizeNode(n map[string]any, depth int, inline bool, nodes *int) (map[string]any, error) {
+	if *nodes++; depth > MaxPageDocDepth || *nodes > maxPageDocNodes {
 		return nil, ErrInvalidPageDoc
 	}
 	typ, _ := n["type"].(string)
 	inlineKids, container := containerNodes[typ]
 	if !container && !leafNodes[typ] {
-		return unknownNode(n, depth, inline)
+		return unknownNode(n, depth, inline, nodes)
 	}
 	out := map[string]any{"type": typ}
 	attrs, _ := n["attrs"].(map[string]any)
@@ -160,7 +173,7 @@ func normalizeNode(n map[string]any, depth int, inline bool) (map[string]any, er
 			if !ok {
 				continue
 			}
-			c, err := normalizeNode(km, depth+1, inlineKids)
+			c, err := normalizeNode(km, depth+1, inlineKids, nodes)
 			if err != nil {
 				return nil, err
 			}
@@ -176,14 +189,14 @@ func normalizeNode(n map[string]any, depth int, inline bool) (map[string]any, er
 }
 
 // unknownNode converts a node outside the schema to its text (P11): a text
-// node in inline content, else a paragraph holding it; nil when it has no
-// text.
-func unknownNode(n map[string]any, depth int, inline bool) (map[string]any, error) {
-	text, err := unknownText(n, depth)
+// node in inline content, else a paragraph holding it; nil when its text is
+// empty or only whitespace.
+func unknownNode(n map[string]any, depth int, inline bool, nodes *int) (map[string]any, error) {
+	text, err := unknownText(n, depth, nodes)
 	if err != nil {
 		return nil, err
 	}
-	if text == "" {
+	if strings.TrimSpace(text) == "" {
 		return nil, nil
 	}
 	t := map[string]any{"type": "text", "text": text}
@@ -193,12 +206,13 @@ func unknownNode(n map[string]any, depth int, inline bool) (map[string]any, erro
 	return map[string]any{"type": "paragraph", "content": []any{t}}, nil
 }
 
-// unknownText is the text of an unknown subtree: its text runs, block
-// children separated by newlines, hard breaks as newlines. Mentions and
-// attributes contribute nothing. A path deeper than MaxPageDocDepth is
-// ErrInvalidPageDoc, as anywhere else.
-func unknownText(n map[string]any, depth int) (string, error) {
-	if depth > MaxPageDocDepth {
+// unknownText is the text of an unknown subtree: inline runs (text, hard
+// breaks as newlines) are joined as they are, and a newline separates each
+// block child from what comes before and after it. Mentions and attributes
+// contribute nothing. A path deeper than MaxPageDocDepth, or more than
+// maxPageDocNodes objects, is ErrInvalidPageDoc, as anywhere else.
+func unknownText(n map[string]any, depth int, nodes *int) (string, error) {
+	if *nodes++; depth > MaxPageDocDepth || *nodes > maxPageDocNodes {
 		return "", ErrInvalidPageDoc
 	}
 	switch n["type"] {
@@ -209,29 +223,29 @@ func unknownText(n map[string]any, depth int) (string, error) {
 		return "\n", nil
 	}
 	kids, _ := n["content"].([]any)
-	var parts []string
-	inline := false
+	var b strings.Builder
+	afterBlock := false
 	for _, k := range kids {
 		km, ok := k.(map[string]any)
 		if !ok {
 			continue
 		}
-		s, err := unknownText(km, depth+1)
+		s, err := unknownText(km, depth+1, nodes)
 		if err != nil {
 			return "", err
 		}
-		if t, _ := km["type"].(string); t == "text" || t == "hardBreak" {
-			inline = true
+		if s == "" {
+			continue
 		}
-		if s != "" {
-			parts = append(parts, s)
+		t, _ := km["type"].(string)
+		block := t != "text" && t != "hardBreak"
+		if b.Len() > 0 && (block || afterBlock) {
+			b.WriteString("\n")
 		}
+		b.WriteString(s)
+		afterBlock = block
 	}
-	sep := "\n"
-	if inline {
-		sep = ""
-	}
-	return strings.TrimSpace(strings.Join(parts, sep)), nil
+	return b.String(), nil
 }
 
 // num reads a JSON number (decoded with UseNumber); ok=false otherwise.
@@ -301,17 +315,22 @@ func normalizeMarks(v any) []any {
 }
 
 // SafePageHref reports whether href may stay a link in a page document:
-// http or https with a host, or mailto with an address; at most 2,048 bytes;
-// no whitespace, control characters or backslashes anywhere (browsers strip
-// some of them inside a scheme, "java\tscript:"); the scheme compared
-// case-insensitively. Everything else (javascript:, data:, vbscript:,
-// relative and protocol-relative URLs, entity-encoded schemes) is unsafe.
+// http or https with a host name, or mailto with an address; at most 2,048
+// characters; no whitespace, C0/C1 control characters, DEL or backslash
+// anywhere (browsers strip some of them inside a scheme, "java\tscript:")
+// and none of " ' < > ` (not valid unescaped in a URI, RFC 3986, and the
+// usual attribute breakers); the scheme compared case-insensitively.
+// Everything else (javascript:, data:, vbscript:, relative and
+// protocol-relative URLs, entity-encoded schemes) is unsafe.
 func SafePageHref(href string) bool {
-	if href == "" || len(href) > maxLinkHref || !utf8.ValidString(href) {
+	if href == "" || !utf8.ValidString(href) || utf8.RuneCountInString(href) > maxLinkHref {
 		return false
 	}
 	for _, c := range href {
-		if c <= 0x20 || c == 0x7f || c == '\\' || (c >= 0x80 && c <= 0x9f) {
+		switch {
+		case c <= 0x20, c == 0x7f, c >= 0x80 && c <= 0x9f:
+			return false
+		case c == '\\', c == '"', c == '\'', c == '<', c == '>', c == '`':
 			return false
 		}
 	}
@@ -321,7 +340,7 @@ func SafePageHref(href string) bool {
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "http", "https":
-		return u.Host != ""
+		return u.Hostname() != ""
 	case "mailto":
 		return u.Opaque != ""
 	}
