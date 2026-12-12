@@ -6,7 +6,10 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Board } from "@/components/board/Board";
 import { BoardSkeleton } from "@/components/board/BoardSkeleton";
-import { useCreateItem } from "@/components/board/useCreateItem";
+import { useCreateItem, type CreateExtra } from "@/components/board/useCreateItem";
+import { CalendarSkeleton } from "@/components/calendar/CalendarSkeleton";
+import { CalendarView } from "@/components/calendar/CalendarView";
+import type { MonthChange } from "@/components/calendar/MonthNav";
 import { ItemPanel } from "@/components/item/ItemPanel";
 import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
 import { LayoutSwitcher } from "@/components/board/LayoutSwitcher";
@@ -33,7 +36,8 @@ import {
   type FilterUpdate,
   type MatchCtx,
 } from "@/lib/filter";
-import { offeredLayouts, type EnabledLayout, type Layout } from "@/lib/layouts";
+import { calMonthOf } from "@/lib/calendar";
+import { CAL_PARAM, offeredLayouts, type EnabledLayout, type Layout } from "@/lib/layouts";
 import { shownLayout } from "@/lib/views";
 import { useLookupInvalidation } from "@/lib/lookup";
 import { flashRemote } from "@/lib/remoteFlash";
@@ -151,9 +155,9 @@ function ProjectScreen() {
   );
   const create = useCreateItem(project, sync, onCreated);
   const createItem = useCallback(
-    (text: string, statusId: string | null) => {
+    (text: string, statusId: string | null, extra?: CreateExtra) => {
       setHiddenCreated(null);
-      return create(text, statusId);
+      return create(text, statusId, extra);
     },
     [create],
   );
@@ -179,6 +183,17 @@ function ProjectScreen() {
       window.history.replaceState(null, "", `${pathname}?${searchString(q)}`);
     },
     [pathname],
+  );
+  // Kalender's month (cal=, spec §5.1): composed on the URL like the filter; "Hari ini" takes the param away.
+  const setCalMonth = useCallback<MonthChange>(
+    (update) => {
+      const q = new URLSearchParams(window.location.search);
+      if (update) q.set(CAL_PARAM, update(calMonthOf(q, today)));
+      else q.delete(CAL_PARAM);
+      const qs = searchString(q);
+      window.history.replaceState(null, "", qs ? `${pathname}?${qs}` : pathname);
+    },
+    [pathname, today],
   );
   const noMatches = <NoFilterMatches onClear={clearFilter} />;
   // A filter that leaves nothing out of a project that has tasks: "no match", not "no task yet".
@@ -370,6 +385,25 @@ function ProjectScreen() {
         meta={meta}
       />
     ),
+    calendar: () => (
+      <CalendarView
+        project={project}
+        statuses={state.statuses}
+        items={visible}
+        members={state.members}
+        month={calMonthOf(search, today)}
+        today={today}
+        onMonthChange={setCalMonth}
+        hrefFor={itemHref}
+        onOpen={openItem}
+        onQuickAdd={createItem}
+        quickAddDisabled={state.resyncing}
+        readOnly={archived}
+        filtered={filtered}
+        noMatches={noMatches}
+        createdNotice={createdNotice?.node}
+      />
+    ),
   };
 
   return (
@@ -441,6 +475,8 @@ function ProjectScreen() {
           <LoadFailed className="mx-auto w-full max-w-md" title={TASKS_LOAD_FAILED} hint={TASKS_LOAD_FAILED_HINT} onRetry={() => retryProject(project.id)} />
         ) : view === "spreadsheet" ? (
           <SheetSkeleton columns={sheetColumns.columns} readOnly={archived} />
+        ) : view === "calendar" ? (
+          <CalendarSkeleton readOnly={archived} />
         ) : (
           <BoardSkeleton />
         )
