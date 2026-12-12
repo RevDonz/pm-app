@@ -2,7 +2,6 @@ package items
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -119,8 +118,8 @@ type createReq struct {
 	LabelIDs       []uuid.UUID `json:"label_ids"`
 	ModuleIDs      []uuid.UUID `json:"module_ids"`
 	DueDate        *string     `json:"due_date"`
-	RequesterName  string      `json:"requester_name"`
-	RequesterEmail string      `json:"requester_email"`
+	RequesterName  Opt[string] `json:"requester_name"`
+	RequesterEmail Opt[string] `json:"requester_email"`
 	SortKey        string      `json:"sort_key"`
 	// Intake creates a request in the intake queue instead of a board item
 	// (spec §5.5). It picks its own status: status_id with it is 422.
@@ -136,115 +135,93 @@ type createReq struct {
 	CycleID Opt[uuid.UUID] `json:"cycle_id"`
 }
 
-// prepareCreate decodes and validates a create body. The handler answers
-// its error only after RequireWrite (and the token checks), so a hidden
-// project answers like a missing one whatever the body.
-func (h *Handlers) prepareCreate(raw []byte, user auth.User, pid uuid.UUID, cmid string) (createReq, InsertInput, error) {
-	var req createReq
+// optOr is the value of o, "" when the key was absent or null.
+func optOr(o Opt[string]) string {
+	if o.Val == nil {
+		return ""
+	}
+	return *o.Val
+}
+
+// errTokenRequesterData is the G61 refusal by token of any key the decoder
+// maps to a requester field, whatever its value or spelling (Opt.Set):
+// requester data, and the emails it leads to, change only through the app.
+func errTokenRequesterData() *httpx.Error {
+	return auth.TokenNotAllowed("Data pemohon hanya bisa diubah lewat aplikasi.")
+}
+
+// prepareCreate validates a decoded create body. The handler answers its
+// error only after RequireWrite (and the token checks), so a hidden project
+// answers like a missing one whatever the body.
+func prepareCreate(req createReq, user auth.User, pid uuid.UUID, cmid string) (InsertInput, error) {
 	var in InsertInput
 	var e *httpx.Error
-	if e := httpx.DecodeJSONBytes(raw, &req); e != nil {
-		return req, InsertInput{}, e
-	}
 	if req.Intake && req.StatusID != nil {
-		return req, in, unprocessable("invalid_status", "Status tidak valid")
+		return in, unprocessable("invalid_status", "Status tidak valid")
 	}
 	in = InsertInput{ProjectID: pid, CreatedBy: user.ID, StatusID: req.StatusID, SortKey: req.SortKey, ClientMutationID: cmid,
 		Type: req.Type, Priority: req.Priority, Intake: req.Intake}
 	if in.Title, e = normalizeTitle(req.Title); e != nil {
-		return req, in, e
+		return in, e
 	}
 	if in.Type == "" {
 		in.Type = "task"
 	}
 	if e := validType(in.Type); e != nil {
-		return req, in, e
+		return in, e
 	}
 	if in.Priority == "" {
 		in.Priority = "none"
 	}
 	if e := validPriority(in.Priority); e != nil {
-		return req, in, e
+		return in, e
 	}
 	if req.DueDate != nil {
 		if in.DueDate, e = parseDueDate(*req.DueDate); e != nil {
-			return req, in, e
+			return in, e
 		}
 	}
 	if req.StartDate != nil {
 		if in.StartDate, e = parseStartDate(*req.StartDate); e != nil {
-			return req, in, e
+			return in, e
 		}
 	}
 	if e := checkDates(dateOf(in.StartDate), dateOf(in.DueDate)); e != nil {
-		return req, in, e
+		return in, e
 	}
 	if req.EstimatePoints != nil {
 		if in.EstimatePoints, e = validEstimate(*req.EstimatePoints); e != nil {
-			return req, in, e
+			return in, e
 		}
 	}
 	in.ParentID = req.ParentID
 	if in.SortKey != "" {
 		if e := validSortKey(in.SortKey); e != nil {
-			return req, in, e
+			return in, e
 		}
 	}
-	if in.RequesterName, e = normalizeRequesterName(req.RequesterName); e != nil {
-		return req, in, e
+	// Opt, so the handler can tell a present key (null included) from an
+	// absent one (G61); null and absent both mean "no requester".
+	if in.RequesterName, e = normalizeRequesterName(optOr(req.RequesterName)); e != nil {
+		return in, e
 	}
-	email, err := NormalizeRequesterEmail(req.RequesterEmail)
+	email, err := NormalizeRequesterEmail(optOr(req.RequesterEmail))
 	if err != nil {
-		return req, in, err
+		return in, err
 	}
 	in.RequesterEmail = email
 	if in.AssigneeIDs, e = dedupeIDs(req.AssigneeIDs, "invalid_assignee", "Penerima tugas tidak valid"); e != nil {
-		return req, in, e
+		return in, e
 	}
 	if in.LabelIDs, e = dedupeIDs(req.LabelIDs, "invalid_label", "Label tidak valid"); e != nil {
-		return req, in, e
+		return in, e
 	}
 
 	if in.ModuleIDs, e = dedupeIDs(req.ModuleIDs, "invalid_module", MsgInvalidModule); e != nil {
-		return req, in, e
+		return in, e
 	}
 
-	return req, in, nil
-}
-
-// msgTokenRequesterData is the G61 refusal of requester fields by token.
-const msgTokenRequesterData = "Data pemohon hanya bisa diubah lewat aplikasi."
-
-// errTokenRequesterData is the G61 refusal: requester data, and the emails
-// it leads to, change only through the app.
-func errTokenRequesterData() *httpx.Error { return auth.TokenNotAllowed(msgTokenRequesterData) }
-
-// createRequesterFields is decoded from a create body with the same tags as
-// createReq, so encoding/json matches exactly the keys it would map onto
-// RequesterName/RequesterEmail: case-insensitively, with Unicode folding
-// ("Requester_Email", "REQUESTER_NAME", "requeſter_email"). A field is
-// non-nil whenever such a key is present, null included.
-type createRequesterFields struct {
-	RequesterName  json.RawMessage `json:"requester_name"`
-	RequesterEmail json.RawMessage `json:"requester_email"`
-}
-
-// tokenRequesterFieldsOnCreate refuses (G61) a token create whose body has
-// any key the decoder maps to a requester field, whatever its value. The
-// decision follows what the decoder populates, never an exact key match.
-// Called after the visibility checks, so the refusal is no existence oracle.
-func tokenRequesterFieldsOnCreate(user auth.User, raw []byte) *httpx.Error {
-	if user.Token == nil {
-		return nil
-	}
-	var f createRequesterFields
-	if err := json.Unmarshal(raw, &f); err != nil {
-		return httpx.ErrInvalidJSON()
-	}
-	if f.RequesterName != nil || f.RequesterEmail != nil {
-		return errTokenRequesterData()
-	}
-	return nil
+	return in, nil
 }
 
 func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
@@ -262,12 +239,12 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 	// The body is answered only after the project is found and writable by
 	// the principal (no existence oracle), then the token's requester rule
 	// (G61), then validation.
-	raw, readErr := httpx.ReadBody(r)
 	var req createReq
 	var in InsertInput
 	var prepErr error
-	if readErr == nil {
-		req, in, prepErr = h.prepareCreate(raw, user, pid, cmid)
+	bodyErr := httpx.DecodeJSON(r, &req)
+	if bodyErr == nil {
+		in, prepErr = prepareCreate(req, user, pid, cmid)
 	}
 	var out DTO
 	replay := false
@@ -275,11 +252,11 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		if e := projects.RequireWrite(ctx, tx, user, pid); e != nil {
 			return e
 		}
-		if readErr != nil {
-			return readErr
+		if bodyErr != nil {
+			return bodyErr
 		}
-		if e := tokenRequesterFieldsOnCreate(user, raw); e != nil {
-			return e
+		if user.Token != nil && (req.RequesterName.Set || req.RequesterEmail.Set) {
+			return errTokenRequesterData() // G61, as in patch
 		}
 		if prepErr != nil {
 			return prepErr

@@ -142,3 +142,20 @@ func TestTokenRequesterFieldCaseVariantsForbidden(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, 2, e.Count(`SELECT count(*) FROM work_items WHERE requester_email = 'sari@kantor.id'`))
 }
+
+// A create body is decoded once, the same way for every principal: what a
+// session may send (data after the JSON value is ignored, as DecodeJSON
+// does), a token may send too.
+func TestTokenCreateDecodesLikeSession(t *testing.T) {
+	e, _, tok := tokenSetup(t)
+	path := "/api/projects/" + e.P.ID.String() + "/items"
+	body := `{"title":"Ekor"} sisa`
+	s := e.Do("POST", path, body, e.C)
+	k := e.DoToken("POST", path, body, tok)
+	assert.Equal(t, http.StatusCreated, s.Code, s.Body.String())
+	assert.Equal(t, s.Code, k.Code, k.Body.String())
+	// null from a session still means "no requester"
+	n := e.Do("POST", path, `{"title":"Tanpa","requester_name":null,"requester_email":null}`, e.C)
+	assert.Equal(t, http.StatusCreated, n.Code, n.Body.String())
+	assert.Zero(t, e.Count(`SELECT count(*) FROM work_items WHERE requester_email IS NOT NULL`))
+}
