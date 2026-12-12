@@ -159,23 +159,35 @@ func adminAfterRestore(args []string) error {
 
 // runAfterRestore pushes every project's event seq past anything a client may
 // hold, so stale clients get resync_required (see events.RestoreSeqJump).
-// Webhooks are paused and moved to the new seqs (webhooks.AfterRestore).
-// Then it lists the active API tokens: one revoked after the backup was taken
-// is active again in the restored database. revoke ends them all.
+// In the same transaction webhooks are paused and moved to the new seqs
+// (webhooks.AfterRestore). Then it lists the active API tokens: one revoked
+// after the backup was taken is active again in the restored database. revoke
+// ends them all. The migrations have not run yet, so a backup of an older
+// version has no webhooks or no tokens table.
 func runAfterRestore(ctx context.Context, pool *pgxpool.Pool, out io.Writer, revoke bool) error {
-	n, err := events.BumpSeqAfterRestore(ctx, pool)
-	if err != nil {
+	var projects int64
+	var hasHooks, hasTokens bool
+	var hooks []webhooks.Restored
+	if err := db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if err := tx.QueryRow(ctx, `SELECT to_regclass('webhooks') IS NOT NULL, to_regclass('api_tokens') IS NOT NULL`).Scan(&hasHooks, &hasTokens); err != nil {
+			return err
+		}
+		if projects, err = events.BumpSeqAfterRestore(ctx, tx); err != nil || !hasHooks {
+			return err
+		}
+		if _, err = webhooks.AfterRestore(ctx, tx); err != nil {
+			return err
+		}
+		hooks, err = webhooks.ListRestored(ctx, tx)
 		return err
+	}); err != nil {
+		return fmt.Errorf("after-restore did not finish; do not start the api, run this command again: %w", err)
 	}
-	fmt.Fprintf(out, "event seq of %d project(s) advanced by %d; clients will reload their boards\n", n, events.RestoreSeqJump)
-	hooks, err := webhooks.AfterRestore(ctx, pool)
-	if err != nil {
-		return err
-	}
-	if hooks == 0 {
-		fmt.Fprintln(out, "no webhooks")
-	} else {
-		fmt.Fprintf(out, "%d webhook(s) paused; one deleted after the backup was taken is back, so check each URL in the project settings before pressing Lanjutkan\n", hooks)
+	fmt.Fprintf(out, "event seq of %d project(s) advanced by %d; clients will reload their boards\n", projects, events.RestoreSeqJump)
+	printRestoredWebhooks(out, hasHooks, hooks)
+	if !hasTokens {
+		fmt.Fprintln(out, "this backup has no API tokens table (older version): no tokens to check")
+		return nil
 	}
 	tokens, err := apitokens.ListActive(ctx, pool)
 	if err != nil {
@@ -199,6 +211,26 @@ func runAfterRestore(ctx context.Context, pool *pgxpool.Pool, out io.Writer, rev
 	}
 	fmt.Fprintf(out, "%d API token(s) revoked\n", revoked)
 	return nil
+}
+
+// printRestoredWebhooks tells the operator what to do before resuming each
+// webhook. Everything done to one after the backup is undone: a deletion, a
+// new URL or owner, and an immediate rotation because the secret leaked.
+func printRestoredWebhooks(out io.Writer, exists bool, hooks []webhooks.Restored) {
+	switch {
+	case !exists:
+		fmt.Fprintln(out, "this backup has no webhooks table (older version): no webhooks to pause")
+	case len(hooks) == 0:
+		fmt.Fprintln(out, "no webhooks")
+	default:
+		fmt.Fprintf(out, "%d webhook(s) paused (project, host, owner):\n", len(hooks))
+		for _, h := range hooks {
+			fmt.Fprintf(out, "%s  %s  %s\n", h.ProjectKey, h.Host, h.OwnerEmail)
+		}
+		fmt.Fprintln(out, "Changes made after the backup are undone. For each webhook, in the project settings, before Lanjutkan:\n"+
+			"  1. check the URL and the owner; delete it if it had been deleted;\n"+
+			"  2. rotate its secret with effect at once (\"segera\"): an old secret that was replaced is valid again.")
+	}
 }
 
 const revokeTokensUsage = "usage: api admin revoke-tokens [--email EMAIL]"

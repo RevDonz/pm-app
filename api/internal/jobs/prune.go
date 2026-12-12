@@ -85,9 +85,10 @@ type Deps struct {
 // DefaultJobs is the production schedule: auto-close every minute, unsnooze
 // intake requests every 10 minutes, reconcile and auto-archive every hour,
 // event and sent-email pruning every 6 hours, ended API tokens deleted every
-// day, webhook housekeeping every 10 minutes, and, when d.Store is set, the attachment sweep every 6 hours (last in
-// the list). New jobs go after the existing ones and before the sweep (tests
-// address the existing ones by index).
+// day, webhook housekeeping every 10 minutes, and, when d.Store is set, the
+// attachment sweep every 6 hours (last in the list). New jobs go after the
+// existing ones and before the sweep (tests address the existing ones by
+// index).
 func DefaultJobs(d Deps) []Job {
 	pool, wf, prune := d.Pool, d.Workflow, d.Prune
 	if prune == nil {

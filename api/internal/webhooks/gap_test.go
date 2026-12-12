@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -195,6 +196,7 @@ func TestAfterRestorePausesAndRecordsGap(t *testing.T) {
 
 // Housekeeping during a delivery is no other leader.
 func TestHousekeepBesideTheWorker(t *testing.T) {
+	logs := captureLogs(t)
 	e := newWorkerEnv(t, nil)
 	hold := newGate(t)
 	rec := newReceiver(t, func(n int, _ hit) int {
@@ -217,6 +219,53 @@ func TestHousekeepBesideTheWorker(t *testing.T) {
 	assert.Equal(t, []int64{seqs[0], seqs[1], seqs[2], seqs[3]}, seqsOf(hits))
 	assert.Equal(t, "webhook.gap", hits[1].event)
 	assert.Equal(t, pid, e.leaderPID(), "still the leader")
+	// A worker that steps down is elected again on the same connection.
+	assert.NotContains(t, logs.String(), "stepping down")
+	assert.Equal(t, 1, strings.Count(logs.String(), "webhook worker: leading"))
+}
+
+// A hole further on, not right after the cursor: the events before it are
+// sent, then the gap, then the rest.
+func TestHoleInsideAPage(t *testing.T) {
+	e := newWorkerEnv(t, nil)
+	rec := newReceiver(t, nil)
+	e.to(rec.URL)
+	seqs := e.emitN(e.P.ID, 5)
+	e.Exec(`DELETE FROM project_events WHERE project_id = $1 AND seq = ANY($2)`, e.P.ID, []int64{seqs[2], seqs[3]})
+	run(t, e.w)
+	hits := rec.wait(t, 4)
+	assert.Equal(t, []int64{seqs[0], seqs[1], seqs[3], seqs[4]}, seqsOf(hits))
+	assert.Equal(t, "webhook.gap", hits[2].event)
+	assert.Contains(t, string(hits[2].body), fmt.Sprintf(`"from_seq":%d,"to_seq":%d`, seqs[2], seqs[3]))
+}
+
+// One webhook that cannot be changed does not keep the others from being
+// looked after.
+func TestHousekeepGoesOnAfterAnError(t *testing.T) {
+	e := newWorkerEnv(t, nil)
+	budi := e.User("budi@x.test", "Budi", "member")
+	var lost, behind []uuid.UUID
+	for range 3 {
+		lost = append(lost, e.rawHook(budi, "active"))
+		behind = append(behind, e.rawHook(e.UID, "paused"))
+	}
+	e.Exec(`UPDATE users SET deactivated_at = now() WHERE id = $1`, budi)
+	e.emitN(e.P.ID, 2)
+	e.Exec(`DELETE FROM project_events`)
+	e.Exec(`UPDATE webhooks SET last_seq = (SELECT event_seq FROM projects WHERE id = project_id) WHERE id = ANY($1)`, lost)
+	e.Exec(`INSERT INTO webhook_deliveries (id, webhook_id, delivery_id, event_type, attempt, duration_ms, at)
+		SELECT gen_random_uuid(), w.id, 'd', 'x', 1, 5, now() + g * interval '1 second' FROM webhooks w, generate_series(1, 120) g WHERE w.id = ANY($1)`, behind)
+	e.Exec(`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused %', TG_TABLE_NAME; END $$`)
+	e.Exec(fmt.Sprintf(`CREATE TRIGGER refuse BEFORE UPDATE ON webhooks FOR EACH ROW WHEN (OLD.id IN ('%s', '%s')) EXECUTE FUNCTION refuse()`, lost[0], behind[0]))
+	e.Exec(fmt.Sprintf(`CREATE TRIGGER refuse BEFORE DELETE ON webhook_deliveries FOR EACH ROW WHEN (OLD.webhook_id = '%s') EXECUTE FUNCTION refuse()`, behind[0]))
+
+	err := webhooks.Housekeep(t.Context(), e.Pool, time.Now())
+	require.Error(t, err)
+	assert.Equal(t, 2, strings.Count(err.Error(), "refused webhooks"))
+	assert.Contains(t, err.Error(), "refused webhook_deliveries")
+	assert.Equal(t, 2, e.Count(`SELECT count(*) FROM webhooks WHERE state = 'owner_lost'`))
+	assert.Equal(t, 2, e.Count(`SELECT count(*) FROM webhooks WHERE gap_reason = 'pruned'`))
+	assert.Equal(t, 120+100+100, e.Count(`SELECT count(*) FROM webhook_deliveries`))
 }
 
 func TestHousekeepOwnerLost(t *testing.T) {

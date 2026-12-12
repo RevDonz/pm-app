@@ -12,6 +12,39 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const listRestoredWebhooks = `-- name: ListRestoredWebhooks :many
+SELECT p.key AS project_key, w.url, u.email AS owner_email
+FROM webhooks w JOIN projects p ON p.id = w.project_id JOIN users u ON u.id = w.owner_user_id
+WHERE w.state = 'paused' AND w.paused_reason = 'restore'
+ORDER BY p.key, w.created_at, w.id
+`
+
+type ListRestoredWebhooksRow struct {
+	ProjectKey string `json:"project_key"`
+	Url        string `json:"url"`
+	OwnerEmail string `json:"owner_email"`
+}
+
+func (q *Queries) ListRestoredWebhooks(ctx context.Context) ([]ListRestoredWebhooksRow, error) {
+	rows, err := q.db.Query(ctx, listRestoredWebhooks)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRestoredWebhooksRow
+	for rows.Next() {
+		var i ListRestoredWebhooksRow
+		if err := rows.Scan(&i.ProjectKey, &i.Url, &i.OwnerEmail); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWebhookGaps = `-- name: ListWebhookGaps :many
 
 SELECT w.id, w.project_id, w.version, w.last_seq, m.to_seq
@@ -129,7 +162,7 @@ UPDATE webhooks w SET
 FROM projects p WHERE p.id = w.project_id
 `
 
-// Right after BumpAllEventSeqs, before the api serves. Every webhook is
+// Right after BumpAllEventSeqs, in its transaction. Every webhook is
 // paused: the backup may have brought one back that was deleted because its
 // URL leaked. What lies between the restored cursor and the new seq is one
 // gap; restore is the strongest reason, so an earlier gap that was not told

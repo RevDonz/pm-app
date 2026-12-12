@@ -35,7 +35,7 @@ RETURNING w.id, w.project_id, w.url, w.event_types, w.secret, w.prev_secret, w.p
     (u.deactivated_at IS NULL AND pm_can_view_project(w.project_id, u.id))::boolean AS owner_ok;
 
 -- name: PauseWebhooksAfterRestore :execrows
--- Right after BumpAllEventSeqs, before the api serves. Every webhook is
+-- Right after BumpAllEventSeqs, in its transaction. Every webhook is
 -- paused: the backup may have brought one back that was deleted because its
 -- URL leaked. What lies between the restored cursor and the new seq is one
 -- gap; restore is the strongest reason, so an earlier gap that was not told
@@ -46,6 +46,12 @@ UPDATE webhooks w SET
     gap_to_seq = p.event_seq, gap_reason = 'restore', gap_at = now(), gap_notified = false,
     last_seq = p.event_seq, version = w.version + 1, updated_at = now()
 FROM projects p WHERE p.id = w.project_id;
+
+-- name: ListRestoredWebhooks :many
+SELECT p.key AS project_key, w.url, u.email AS owner_email
+FROM webhooks w JOIN projects p ON p.id = w.project_id JOIN users u ON u.id = w.owner_user_id
+WHERE w.state = 'paused' AND w.paused_reason = 'restore'
+ORDER BY p.key, w.created_at, w.id;
 
 -- name: ListWebhooksWithoutOwner :many
 -- Active webhooks whose owner is deactivated or cannot see the project.

@@ -301,7 +301,7 @@ func (w *Worker) serve(ctx context.Context, id uuid.UUID, fast bool) error {
 	passed := h.LastSeq
 	var fault error
 	for _, e := range evs {
-		if ctx.Err() != nil || time.Since(started) >= w.cfg.RoundTime {
+		if ctx.Err() != nil || time.Since(started) >= w.cfg.RoundTime || e.Seq != passed+1 {
 			break
 		}
 		var body []byte
@@ -361,8 +361,11 @@ func (w *Worker) begin(ctx context.Context, conn *pgxpool.Conn, id uuid.UUID) (h
 	if evs, err = events.LoadSince(ctx, conn, h.ProjectID, h.LastSeq, w.cfg.RoundEvents); err != nil {
 		return h, nil, err
 	}
-	// Seqs have no holes except where the log was pruned. project_seq was read
-	// first, so an empty answer below it means that all were.
+	// Seqs have no holes except where events were pruned (or a restore was not
+	// followed by after-restore). One right after the cursor is recorded here;
+	// serve ends the round at one further on, which the next round then finds
+	// here. project_seq was read first, so an empty answer below it means that
+	// everything is gone.
 	gapTo := h.LastSeq
 	if len(evs) > 0 {
 		gapTo = evs[0].Seq - 1

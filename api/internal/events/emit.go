@@ -265,9 +265,10 @@ const RestoreSeqJump int64 = 1_000_000
 
 // BumpSeqAfterRestore adds RestoreSeqJump to every project's event_seq and
 // returns the number of projects updated. Run it once, right after a restore
-// and before the api serves clients.
-func BumpSeqAfterRestore(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
-	n, err := dbq.New(pool).BumpAllEventSeqs(ctx, RestoreSeqJump)
+// and before the api serves clients, in one transaction with
+// webhooks.AfterRestore. q may be a pool or a transaction.
+func BumpSeqAfterRestore(ctx context.Context, q dbq.DBTX) (int64, error) {
+	n, err := dbq.New(q).BumpAllEventSeqs(ctx, RestoreSeqJump)
 	if err != nil {
 		return 0, fmt.Errorf("events: bump seqs after restore: %w", err)
 	}
