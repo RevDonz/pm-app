@@ -345,20 +345,24 @@ func TestPageDocText(t *testing.T) {
 	})
 	assert.Equal(t, "Halo @Budi dan @", got)
 	assert.Equal(t, []uuid.UUID{a, unknown}, ids)
-	assert.Equal(t, ids, richtext.PageMentions(d.JSON))
-	assert.Nil(t, richtext.PageMentions(nil))
-	assert.Nil(t, richtext.PageMentions(json.RawMessage(`{"content":"x"}`)))
 }
 
 // sameText checks PageDoc.Text against PlainText, an independent (slower)
 // walk over the JSON: without labels both render a mention as "@" + its id.
 func sameText(d *richtext.PageDoc) error {
 	want := richtext.PlainText(d.JSON)
-	if got := d.Text(uuid.UUID.String); got != want {
+	var ids []uuid.UUID
+	got := d.Text(func(id uuid.UUID) string {
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+		return id.String()
+	})
+	if got != want {
 		return fmt.Errorf("text %q, PlainText %q", got, want)
 	}
-	if got, want := richtext.PageMentions(d.JSON), richtext.ExtractMentions(d.JSON); !slices.Equal(got, want) {
-		return fmt.Errorf("mentions %v, ExtractMentions %v", got, want)
+	if want := richtext.ExtractMentions(d.JSON); !slices.Equal(ids, want) {
+		return fmt.Errorf("mentions %v, ExtractMentions %v", ids, want)
 	}
 	return nil
 }

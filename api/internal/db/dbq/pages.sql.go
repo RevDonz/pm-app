@@ -84,6 +84,24 @@ func (q *Queries) CountLiveProjectPages(ctx context.Context, projectID uuid.UUID
 	return count, err
 }
 
+const countRecentPageMentionsBy = `-- name: CountRecentPageMentionsBy :one
+SELECT count(*)::int AS n FROM notifications
+WHERE kind = 'page_mentioned' AND actor_user_id = $1::uuid AND created_at > $2::timestamptz
+`
+
+type CountRecentPageMentionsByParams struct {
+	ActorUserID uuid.UUID          `json:"actor_user_id"`
+	Since       pgtype.Timestamptz `json:"since"`
+}
+
+// notifications_page_mention_actor_idx.
+func (q *Queries) CountRecentPageMentionsBy(ctx context.Context, arg CountRecentPageMentionsByParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countRecentPageMentionsBy, arg.ActorUserID, arg.Since)
+	var n int32
+	err := row.Scan(&n)
+	return n, err
+}
+
 const deleteCollabGrantsByID = `-- name: DeleteCollabGrantsByID :exec
 DELETE FROM collab_grants WHERE id = ANY($1::uuid[])
 `
@@ -574,6 +592,90 @@ func (q *Queries) ListAuthorisedPageWriters(ctx context.Context, pageID uuid.UUI
 			return nil, err
 		}
 		items = append(items, user_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMentionRecipients = `-- name: ListMentionRecipients :many
+SELECT u.id, u.name, l.notified_at, l.emailed_at
+FROM users u
+LEFT JOIN page_mention_log l ON l.page_id = $1 AND l.user_id = u.id
+WHERE u.id = ANY($2::uuid[]) AND u.deactivated_at IS NULL
+  AND pm_can_view_project($3, u.id)
+`
+
+type ListMentionRecipientsParams struct {
+	PageID    uuid.UUID   `json:"page_id"`
+	UserIds   []uuid.UUID `json:"user_ids"`
+	ProjectID uuid.UUID   `json:"project_id"`
+}
+
+type ListMentionRecipientsRow struct {
+	ID         uuid.UUID          `json:"id"`
+	Name       string             `json:"name"`
+	NotifiedAt pgtype.Timestamptz `json:"notified_at"`
+	EmailedAt  pgtype.Timestamptz `json:"emailed_at"`
+}
+
+// Who of user_ids may be told of a mention on a page: active users who can
+// view the project, with when they were last notified and emailed about this
+// page (page_mention_log). The caller holds the page lock, which serialises
+// the log rows of the page.
+func (q *Queries) ListMentionRecipients(ctx context.Context, arg ListMentionRecipientsParams) ([]ListMentionRecipientsRow, error) {
+	rows, err := q.db.Query(ctx, listMentionRecipients, arg.PageID, arg.UserIds, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMentionRecipientsRow
+	for rows.Next() {
+		var i ListMentionRecipientsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.NotifiedAt,
+			&i.EmailedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPageMentionIDs = `-- name: ListPageMentionIDs :many
+SELECT DISTINCT (m.id #>> '{}')::text AS id
+FROM pages p, jsonb_path_query(p.content, 'strict $.** ? (@.type == "mention").attrs.id', silent => true) AS m(id)
+WHERE p.id = $1 AND p.content_rev = $2::bigint
+`
+
+type ListPageMentionIDsParams struct {
+	PageID     uuid.UUID `json:"page_id"`
+	ContentRev int64     `json:"content_rev"`
+}
+
+// The ids mentioned by a page's document at content_rev (none when the page
+// has moved on). As text: the normaliser writes canonical UUIDs, and a value
+// that is not one must not fail a save.
+func (q *Queries) ListPageMentionIDs(ctx context.Context, arg ListPageMentionIDsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listPageMentionIDs, arg.PageID, arg.ContentRev)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1081,6 +1183,51 @@ func (q *Queries) LockPageForStore(ctx context.Context, id uuid.UUID) (LockPageF
 	return i, err
 }
 
+const lockPageMentions = `-- name: LockPageMentions :exec
+SELECT pg_advisory_xact_lock($1::int, hashtext($2::uuid::text))
+`
+
+type LockPageMentionsParams struct {
+	Class       int32     `json:"class"`
+	ActorUserID uuid.UUID `json:"actor_user_id"`
+}
+
+// Serialises one actor's page mentions, so the hourly limit holds across
+// pages. Taken after the page lock (and the project lock, if any); its holder
+// waits for no page or project.
+func (q *Queries) LockPageMentions(ctx context.Context, arg LockPageMentionsParams) error {
+	_, err := q.db.Exec(ctx, lockPageMentions, arg.Class, arg.ActorUserID)
+	return err
+}
+
+const logPageMentions = `-- name: LogPageMentions :exec
+INSERT INTO page_mention_log (page_id, user_id, notified_at, emailed_at)
+SELECT $1, u.id, $2::timestamptz,
+       CASE WHEN u.id = ANY($3::uuid[]) THEN $2::timestamptz END
+FROM unnest($4::uuid[]) AS u(id)
+ON CONFLICT (page_id, user_id)
+DO UPDATE SET notified_at = EXCLUDED.notified_at, emailed_at = COALESCE(EXCLUDED.emailed_at, page_mention_log.emailed_at)
+`
+
+type LogPageMentionsParams struct {
+	PageID   uuid.UUID          `json:"page_id"`
+	Now      pgtype.Timestamptz `json:"now"`
+	Emailed  []uuid.UUID        `json:"emailed"`
+	Notified []uuid.UUID        `json:"notified"`
+}
+
+// notified_at for every notified user; emailed_at only for those also
+// emailed, else it keeps its value.
+func (q *Queries) LogPageMentions(ctx context.Context, arg LogPageMentionsParams) error {
+	_, err := q.db.Exec(ctx, logPageMentions,
+		arg.PageID,
+		arg.Now,
+		arg.Emailed,
+		arg.Notified,
+	)
+	return err
+}
+
 const nextSiblingSortKey = `-- name: NextSiblingSortKey :one
 SELECT sort_key FROM pages
 WHERE project_id = $1 AND deleted_at IS NULL
@@ -1204,12 +1351,17 @@ func (q *Queries) PruneHourlyRevisions(ctx context.Context, arg PruneHourlyRevis
 }
 
 const pruneMentionLog = `-- name: PruneMentionLog :execrows
-DELETE FROM page_mention_log
-WHERE notified_at < $1::timestamptz
-  AND (emailed_at IS NULL OR emailed_at < $1::timestamptz)
+DELETE FROM page_mention_log WHERE (page_id, user_id) IN (
+    SELECT l.page_id, l.user_id FROM page_mention_log l
+    WHERE l.notified_at < $1::timestamptz
+      AND (l.emailed_at IS NULL OR l.emailed_at < $1::timestamptz)
+    FOR UPDATE SKIP LOCKED
+)
 `
 
 // P22: once both notified_at and emailed_at (when set) are older than cutoff.
+// Rows a save is writing are skipped, not waited for: it writes several in
+// its own order.
 func (q *Queries) PruneMentionLog(ctx context.Context, cutoff pgtype.Timestamptz) (int64, error) {
 	result, err := q.db.Exec(ctx, pruneMentionLog, cutoff)
 	if err != nil {

@@ -48,8 +48,9 @@ type PruneFunc func(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time
 //	            two-key form)
 //	0x706d_0014 one member's throttled requester emails
 //	            (workflow.lockRequesterMailActor, same file; two-key form)
-//	0x706d_0016 one actor's page mentions per rolling hour (pages, Fase 3
-//	            3b T8; two-key form)
+//	0x706d_0016 one actor's page mentions per rolling hour
+//	            (pages.lockPageMentions, api/internal/pages/mentions.go;
+//	            two-key form)
 //
 // Pick a new key here before adding one elsewhere.
 const (

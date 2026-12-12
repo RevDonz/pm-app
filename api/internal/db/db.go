@@ -244,3 +244,25 @@ func WithTxIso(ctx context.Context, pool *pgxpool.Pool, iso pgx.TxIsoLevel, fn f
 	}
 	return nil
 }
+
+// WithSavepoint runs fn in a savepoint of tx: when it fails, only its own
+// writes are undone and tx goes on. What fn registered with OnCommit is kept
+// only if fn succeeded. An error of fn leaves tx usable unless the connection
+// or ctx is gone; then the next statement of tx fails.
+func WithSavepoint(ctx context.Context, tx pgx.Tx, fn func(ctx context.Context, tx pgx.Tx) error) error {
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	col := &collector{}
+	if err := fn(context.WithValue(ctx, commitKey{}, col), sp); err != nil {
+		return errors.Join(err, sp.Rollback(ctx))
+	}
+	if err := sp.Commit(ctx); err != nil { // RELEASE SAVEPOINT
+		return err
+	}
+	for _, f := range col.fns {
+		OnCommit(ctx, f)
+	}
+	return nil
+}

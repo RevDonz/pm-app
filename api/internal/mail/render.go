@@ -28,8 +28,9 @@ type (
 	DeveloperReplyData struct{ Key, Title, RequesterName, ReplyText, Link string }
 	CancelledData      struct{ Key, Title, RequesterName string }
 	// NotificationData: a non-empty Subject is the whole email subject (a page
-	// notification has no item key); empty keeps "[Key] Summary".
-	NotificationData struct{ Key, Title, Summary, Text, Link, Subject string }
+	// notification has no item key); empty keeps "[Key] Summary". LinkLabel is
+	// the button; empty is "Buka task".
+	NotificationData struct{ Key, Title, Summary, Text, Link, Subject, LinkLabel string }
 )
 
 type view struct {
@@ -107,7 +108,7 @@ Buka dan balas:
 {{if .D.Text}}
 {{.D.Text}}
 {{end}}
-Buka task:
+{{or .D.LinkLabel "Buka task"}}:
 {{.D.Link}}
 `,
 }

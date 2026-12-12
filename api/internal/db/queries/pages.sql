@@ -232,9 +232,14 @@ WHERE id IN (
 
 -- name: PruneMentionLog :execrows
 -- P22: once both notified_at and emailed_at (when set) are older than cutoff.
-DELETE FROM page_mention_log
-WHERE notified_at < sqlc.arg(cutoff)::timestamptz
-  AND (emailed_at IS NULL OR emailed_at < sqlc.arg(cutoff)::timestamptz);
+-- Rows a save is writing are skipped, not waited for: it writes several in
+-- its own order.
+DELETE FROM page_mention_log WHERE (page_id, user_id) IN (
+    SELECT l.page_id, l.user_id FROM page_mention_log l
+    WHERE l.notified_at < sqlc.arg(cutoff)::timestamptz
+      AND (l.emailed_at IS NULL OR l.emailed_at < sqlc.arg(cutoff)::timestamptz)
+    FOR UPDATE SKIP LOCKED
+);
 
 -- name: DeleteExpiredCollabGrants :execrows
 -- In id order, skipping rows a check or a token holds (the next run takes
@@ -452,3 +457,43 @@ SET ydoc_state = sqlc.arg(ydoc_state)::bytea, content_sha256 = sqlc.arg(content_
 WHERE id = sqlc.arg(id) AND content_rev = sqlc.arg(base_rev)::bigint AND deleted_at IS NULL
 RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
           created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at;
+
+-- name: ListPageMentionIDs :many
+-- The ids mentioned by a page's document at content_rev (none when the page
+-- has moved on). As text: the normaliser writes canonical UUIDs, and a value
+-- that is not one must not fail a save.
+SELECT DISTINCT (m.id #>> '{}')::text AS id
+FROM pages p, jsonb_path_query(p.content, 'strict $.** ? (@.type == "mention").attrs.id', silent => true) AS m(id)
+WHERE p.id = sqlc.arg(page_id) AND p.content_rev = sqlc.arg(content_rev)::bigint;
+
+-- name: ListMentionRecipients :many
+-- Who of user_ids may be told of a mention on a page: active users who can
+-- view the project, with when they were last notified and emailed about this
+-- page (page_mention_log). The caller holds the page lock, which serialises
+-- the log rows of the page.
+SELECT u.id, u.name, l.notified_at, l.emailed_at
+FROM users u
+LEFT JOIN page_mention_log l ON l.page_id = sqlc.arg(page_id) AND l.user_id = u.id
+WHERE u.id = ANY(sqlc.arg(user_ids)::uuid[]) AND u.deactivated_at IS NULL
+  AND pm_can_view_project(sqlc.arg(project_id), u.id);
+
+-- name: LockPageMentions :exec
+-- Serialises one actor's page mentions, so the hourly limit holds across
+-- pages. Taken after the page lock (and the project lock, if any); its holder
+-- waits for no page or project.
+SELECT pg_advisory_xact_lock(sqlc.arg(class)::int, hashtext(sqlc.arg(actor_user_id)::uuid::text));
+
+-- name: CountRecentPageMentionsBy :one
+-- notifications_page_mention_actor_idx.
+SELECT count(*)::int AS n FROM notifications
+WHERE kind = 'page_mentioned' AND actor_user_id = sqlc.arg(actor_user_id)::uuid AND created_at > sqlc.arg(since)::timestamptz;
+
+-- name: LogPageMentions :exec
+-- notified_at for every notified user; emailed_at only for those also
+-- emailed, else it keeps its value.
+INSERT INTO page_mention_log (page_id, user_id, notified_at, emailed_at)
+SELECT sqlc.arg(page_id), u.id, sqlc.arg(now)::timestamptz,
+       CASE WHEN u.id = ANY(sqlc.arg(emailed)::uuid[]) THEN sqlc.arg(now)::timestamptz END
+FROM unnest(sqlc.arg(notified)::uuid[]) AS u(id)
+ON CONFLICT (page_id, user_id)
+DO UPDATE SET notified_at = EXCLUDED.notified_at, emailed_at = COALESCE(EXCLUDED.emailed_at, page_mention_log.emailed_at);

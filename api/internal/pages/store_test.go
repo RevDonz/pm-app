@@ -462,7 +462,6 @@ func TestStoreMentionHook(t *testing.T) {
 	e := newStoreEnv(t)
 	e.exec(`UPDATE projects SET name = 'Proyek' WHERE id = $1`, e.pid)
 	e.ok(e.post(e.req(0, "lama")))
-	old := e.row().content
 	var got []pages.MentionContext
 	deps := pages.StoreDeps{Mentions: func(ctx context.Context, tx pgx.Tx, m pages.MentionContext) error {
 		var rev int64
@@ -477,9 +476,7 @@ func TestStoreMentionHook(t *testing.T) {
 	m := got[0]
 	assert.Equal(t, []any{e.page.ID, e.pid, "HAL", "Rapat", e.admin, "halo @Admin"}, []any{m.PageID, m.ProjectID, m.ProjectKey, m.PageTitle, m.Actor, m.ContentText})
 	assert.Equal(t, []uuid.UUID{e.admin}, m.Added)
-	assert.JSONEq(t, string(old), string(m.Old))
-	assert.JSONEq(t, string(e.row().content), string(m.New))
-	assert.NotContains(t, string(m.New), "Label palsu")
+	assert.NotContains(t, m.ContentText, "Label palsu")
 
 	// Nobody new: not called. Somebody beside an old mention: only they are added.
 	budi := e.user("budi@x.test", "Budi", "member")
@@ -492,12 +489,15 @@ func TestStoreMentionHook(t *testing.T) {
 	require.Len(t, got, 2)
 	assert.Equal(t, []uuid.UUID{budi}, got[1].Added)
 
-	// A failing hook rolls the save back.
-	deps.Mentions = func(context.Context, pgx.Tx, pages.MentionContext) error { return fmt.Errorf("gagal") }
-	carla := e.user("carla@x.test", "Carla", "member")
-	_, err = pages.Store(context.Background(), e.pool, e.docReq(4, "s5", pdoc(mentionPara("x ", carla))), deps)
-	require.Error(t, err)
-	assert.EqualValues(t, 4, e.row().rev)
+	// Who typed is certain only when the save has one editor.
+	assert.True(t, got[1].OnlyEditor)
+	carla := e.writer("Carla", "write")
+	req := e.docReq(4, "s5", pdoc(mentionPara("x ", carla)))
+	req.EditorIDs = []uuid.UUID{e.admin, uuid.Must(uuid.NewV7())} // the other one has no grant, but did edit
+	_, err = pages.Store(context.Background(), e.pool, req, deps)
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+	assert.False(t, got[2].OnlyEditor)
 }
 
 func TestStoreRevisionKeepsOldState(t *testing.T) {

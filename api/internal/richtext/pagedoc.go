@@ -210,41 +210,6 @@ func (w *textWriter) inline(start int, s string) {
 	w.buf = append(w.buf, s...)
 }
 
-// PageMentions returns the distinct mentioned ids of a normalised page
-// document, in document order (nil for anything else). Unlike
-// ExtractMentions it decodes the document once, whatever its depth.
-func PageMentions(doc json.RawMessage) []uuid.UUID {
-	var root mentionNode
-	if len(doc) == 0 || json.Unmarshal(doc, &root) != nil {
-		return nil
-	}
-	var out []uuid.UUID
-	seen := map[uuid.UUID]bool{}
-	var walk func(n *mentionNode)
-	walk = func(n *mentionNode) {
-		if n.Type == "mention" {
-			if id, err := uuid.Parse(n.Attrs.ID); err == nil && !seen[id] {
-				seen[id] = true
-				out = append(out, id)
-			}
-		}
-		for i := range n.Content {
-			walk(&n.Content[i])
-		}
-	}
-	walk(&root)
-	return out
-}
-
-// mentionNode is what PageMentions reads of a node.
-type mentionNode struct {
-	Type  string `json:"type"`
-	Attrs struct {
-		ID string `json:"id"`
-	} `json:"attrs"`
-	Content []mentionNode `json:"content"`
-}
-
 // normalizeNode returns the normalised node, or nil when it is dropped.
 // inline reports whether n sits in inline content.
 func normalizeNode(n map[string]any, depth int, inline bool, nodes *int) (map[string]any, error) {

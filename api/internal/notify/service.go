@@ -1,6 +1,6 @@
 // Package notify creates in-app notifications (with an optional email) for
-// item and page events. Create runs inside the caller's transaction; the realtime frame
-// is published only after that transaction commits.
+// item and page events. Create and CreatePage run inside the caller's
+// transaction; the realtime frames are published only after it commits.
 package notify
 
 import (
@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -203,6 +204,111 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, in Input) error {
 		})
 	}
 	return nil
+}
+
+// PageInput describes the page_mentioned fan-out of one save. PageTitle is
+// the stored title ("" = untitled). EmailUserIDs are the recipients whose
+// turn for an email it is; Excerpts is each recipient's email snippet. An
+// empty Actor.Label reads "Seseorang".
+type PageInput struct {
+	PageID, ProjectID     uuid.UUID
+	ProjectKey, PageTitle string
+	UserIDs, EmailUserIDs []uuid.UUID
+	Actor                 items.Actor
+	Excerpts              map[uuid.UUID]string
+}
+
+// CreatePage inserts a page_mentioned notification for each recipient and
+// queues an email for those in EmailUserIDs who want mention emails (G56). Like
+// Create it drops the actor, deactivated users, duplicates and users who
+// cannot view the project, and publishes the live frames (the same DTO as the
+// list, so without the snippet) after the commit. It returns who was notified
+// and who of them was emailed, in UserIDs order. The mail worker checks the
+// page, the recipient and their access again before it sends
+// (NotificationEmailBlock). It locks neither the project nor the page.
+func (s *Service) CreatePage(ctx context.Context, tx pgx.Tx, in PageInput) (notified, emailed []uuid.UUID, err error) {
+	q := dbq.New(tx)
+	ids := make([]uuid.UUID, 0, len(in.UserIDs))
+	for _, id := range in.UserIDs {
+		if (in.Actor.UserID == nil || id != *in.Actor.UserID) && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil, nil
+	}
+	viewers, err := projects.ViewersAmong(ctx, q, in.ProjectID, ids)
+	if err != nil {
+		return nil, nil, fmt.Errorf("notify: viewers: %w", err)
+	}
+	users, err := q.ListActiveRecipients(ctx, viewers)
+	if err != nil {
+		return nil, nil, fmt.Errorf("notify: recipients: %w", err)
+	}
+	slices.SortFunc(users, func(a, b dbq.ListActiveRecipientsRow) int {
+		return slices.Index(ids, a.ID) - slices.Index(ids, b.ID)
+	})
+	who, title := plainLine(in.Actor.Label), plainLine(in.PageTitle)
+	var label *string
+	if who != "" {
+		label = &in.Actor.Label
+	} else {
+		who = "Seseorang"
+	}
+	if title == "" {
+		title = "Tanpa judul"
+	}
+	summary := fmt.Sprintf(`%s menyebut Anda di halaman "%s"`, who, title)
+	link := fmt.Sprintf("%s/p/%s/pages/%s", s.baseURL, url.PathEscape(in.ProjectKey), in.PageID)
+	for _, u := range users {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return nil, nil, err
+		}
+		created, err := q.InsertNotification(ctx, dbq.InsertNotificationParams{
+			ID: id, UserID: u.ID, PageID: &in.PageID, Kind: KindPageMentioned, ActorUserID: in.Actor.UserID, ActorLabel: label,
+		})
+		if err != nil {
+			return nil, nil, fmt.Errorf("notify: insert: %w", err)
+		}
+		notified = append(notified, u.ID)
+		if slices.Contains(in.EmailUserIDs, u.ID) && slices.Contains(u.EmailNotifyKinds, EmailPreferenceKind(KindPageMentioned)) {
+			err := mail.Enqueue(ctx, tx, s.renderer, mail.Message{
+				Kind: "notification", To: u.Email, DedupeKey: "notif:" + id.String(),
+				Data: mail.NotificationData{Key: in.ProjectKey, Title: title, Summary: summary, Text: in.Excerpts[u.ID], Link: link,
+					Subject: summary, LinkLabel: "Buka halaman"},
+			})
+			if err != nil {
+				return nil, nil, err
+			}
+			emailed = append(emailed, u.ID)
+		}
+		if s.pub != nil {
+			db.OnCommit(ctx, func() {
+				s.pub.PublishUser(u.ID, frame{Type: "notification", Notification: Notification{
+					ID: id, Target: TargetPage, PageID: in.PageID.String(), PageTitle: in.PageTitle, ProjectKey: in.ProjectKey,
+					Kind: KindPageMentioned, ActorLabel: label, CreatedAt: created.Time,
+				}})
+			})
+		}
+	}
+	return notified, emailed, nil
+}
+
+// plainLine makes a name or title safe inside a subject and a sentence:
+// white space and control characters (line breaks: header injection) become
+// single spaces, and the characters that override text direction go.
+func plainLine(s string) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsControl(r):
+			return ' '
+		case r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:
+			return -1
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // summary builds the Indonesian one-line summary and the optional body text.

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -51,6 +52,9 @@ const (
 	// statement of a store, so that a store whose request is gone cannot keep
 	// the page or the project locked.
 	storeTimeouts = "SET LOCAL lock_timeout = '3s'; SET LOCAL statement_timeout = '5s'"
+	// mentionTimeouts are the store's limits from the mention hook on: it must
+	// never use up the time of the save it belongs to.
+	mentionTimeouts = "SET LOCAL lock_timeout = '1s'; SET LOCAL statement_timeout = '2s'"
 	// parseSlotWait bounds the wait for a parse slot (503 busy).
 	parseSlotWait = 3 * time.Second
 )
@@ -106,22 +110,27 @@ func (e *StaleError) Error() string {
 	return fmt.Sprintf("stale_store: content_rev is %d", e.ContentRev)
 }
 
-// MentionContext is what a save tells the mention notifier (§5.6.6). Old
-// (nil on the first save) and New are normalised documents; Added are the
-// ids New mentions and Old does not, in document order (never empty): use it
-// instead of parsing the documents, the page row is locked; ContentText is
-// New's stored text; Actor holds a validated write grant (G25).
+// MentionContext is what a save tells the mention notifier (§5.6.6). Added
+// are the ids the new document mentions and the old one did not, in document
+// order (never empty); ContentText is the new stored text. Actor is the last
+// editor of the save, with a validated write grant (G25); OnlyEditor says
+// that nobody else edited since the previous save, so it was Actor who typed
+// the mentions. Now is the time of the save.
 type MentionContext struct {
 	PageID, ProjectID     uuid.UUID
 	ProjectKey, PageTitle string
-	Old, New              json.RawMessage
 	Added                 []uuid.UUID
 	ContentText           string
 	Actor                 uuid.UUID
+	OnlyEditor            bool
+	Now                   time.Time
 }
 
 // MentionFunc notifies newly mentioned users inside the store's
-// transaction, after the page row is updated; an error rolls the save back.
+// transaction, after the page row is updated. It runs in a savepoint: an
+// error undoes what it wrote, is logged, and the save goes on (the text
+// matters more; those mentions are then not notified, because the next save
+// no longer sees them as new).
 // The ids in the documents are whatever an editor wrote: the function must
 // notify only users who can view the project. It holds the page lock and not
 // always the project lock: it must never lock the project row (nor emit an
@@ -216,6 +225,14 @@ func storePage(ctx context.Context, pool *pgxpool.Pool, req StoreRequest, d Stor
 	if err := in.parse(ctx, req.Content); err != nil {
 		return StoreResult{}, err
 	}
+	if d.Mentions != nil && len(in.mentions) > 0 && req.LastEditorID != nil && slices.Contains(chk.writers, *req.LastEditorID) {
+		if in.added, err = newMentions(ctx, q, page.ID, req.BaseRev, in.mentions); err != nil {
+			if ctx.Err() != nil {
+				return StoreResult{}, err
+			}
+			slog.Error("pages: reading the old mentions failed, the save goes on without notifications", "page_id", page.ID, "err", err)
+		}
+	}
 	withProject := eventDue(page, d.now())
 	for {
 		var res StoreResult
@@ -275,6 +292,9 @@ type prepared struct {
 	// so text typed by a user never reads as a mention.
 	text     string
 	mentions []uuid.UUID
+	// added are the mentions the document being replaced does not have; only
+	// filled when somebody is to be notified of them.
+	added []uuid.UUID
 }
 
 // decodeState decodes and bounds what is cheap to check.
@@ -405,22 +425,6 @@ func store(ctx context.Context, tx pgx.Tx, req StoreRequest, in *prepared, d Sto
 			editors = append(editors, id)
 		}
 	}
-	var old []byte
-	var added []uuid.UUID
-	if d.Mentions != nil && last != nil && len(in.mentions) > 0 {
-		if old, err = q.GetPageContent(ctx, page.ID); err != nil {
-			return StoreResult{}, fmt.Errorf("pages: old content: %w", err)
-		}
-		before := map[uuid.UUID]bool{}
-		for _, id := range richtext.PageMentions(old) {
-			before[id] = true
-		}
-		for _, id := range in.mentions {
-			if !before[id] {
-				added = append(added, id)
-			}
-		}
-	}
 	row, err := q.UpdatePageContent(ctx, dbq.UpdatePageContentParams{
 		ID: page.ID, BaseRev: req.BaseRev, YdocState: in.state, ContentSha256: in.sum[:], Content: in.content, ContentText: text,
 		Editors: editors, LastEditorID: last, Now: pgtype.Timestamptz{Time: now, Valid: true},
@@ -430,12 +434,22 @@ func store(ctx context.Context, tx pgx.Tx, req StoreRequest, in *prepared, d Sto
 		return StoreResult{}, fmt.Errorf("pages: save content: %w", err)
 	}
 	m := toMeta(row)
-	if len(added) > 0 {
-		if err := d.Mentions(ctx, tx, MentionContext{
-			PageID: page.ID, ProjectID: page.ProjectID, ProjectKey: page.ProjectKey, PageTitle: page.Title,
-			Old: old, New: in.content, Added: added, ContentText: text, Actor: *last,
-		}); err != nil {
-			return StoreResult{}, fmt.Errorf("pages: mentions: %w", err)
+	if last != nil && len(in.added) > 0 {
+		only := len(req.EditorIDs) > 0 && !slices.ContainsFunc(req.EditorIDs, func(id uuid.UUID) bool { return id != *last })
+		err := db.WithSavepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, mentionTimeouts); err != nil {
+				return err
+			}
+			return d.Mentions(ctx, tx, MentionContext{
+				PageID: page.ID, ProjectID: page.ProjectID, ProjectKey: page.ProjectKey, PageTitle: page.Title,
+				Added: in.added, ContentText: text, Actor: *last, OnlyEditor: only, Now: now,
+			})
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				return StoreResult{}, err
+			}
+			slog.Error("pages: mention notifications failed, the save goes on without them", "page_id", page.ID, "err", err)
 		}
 	}
 	if emits {
@@ -450,6 +464,28 @@ func store(ctx context.Context, tx pgx.Tx, req StoreRequest, in *prepared, d Sto
 		}
 	}
 	return StoreResult{ContentRev: m.ContentRev, Emitted: emits}, nil
+}
+
+// newMentions returns the ids of mentions that the page's document at rev
+// baseRev does not mention. It reads that document before any lock is taken:
+// the save only happens if the page is still at baseRev, so it is the
+// document the save replaces. Postgres walks the jsonb; Go never holds it.
+func newMentions(ctx context.Context, q *dbq.Queries, pageID uuid.UUID, baseRev int64, mentions []uuid.UUID) ([]uuid.UUID, error) {
+	old, err := q.ListPageMentionIDs(ctx, dbq.ListPageMentionIDsParams{PageID: pageID, ContentRev: baseRev})
+	if err != nil {
+		return nil, fmt.Errorf("pages: old mentions: %w", err)
+	}
+	before := make(map[string]bool, len(old))
+	for _, id := range old {
+		before[id] = true
+	}
+	var added []uuid.UUID
+	for _, id := range mentions {
+		if !before[id.String()] {
+			added = append(added, id)
+		}
+	}
+	return added, nil
 }
 
 // mentionNames are the current names of the mentioned users who can view the

@@ -40,7 +40,7 @@ type InternalDeps struct {
 	// Secret is COLLAB_TO_API_SECRET; requests must carry it as a Bearer.
 	Secret     []byte
 	Dispatcher *events.Dispatcher // wakes the dispatcher after a store (3b T7)
-	Notify     *notify.Service    // page mention notifications (3b T8)
+	Notify     *notify.Service    // page mention notifications; nil: none
 	BaseURL    string
 	Now        func() time.Time // nil: time.Now
 }
@@ -65,7 +65,7 @@ func NewInternal(d InternalDeps) http.Handler {
 		maxConns = int(d.Pool.Config().MaxConns)
 	}
 	stores, reads := inFlightCaps(maxConns)
-	pages.NewInternalHandlers(d.Pool, pages.StoreDeps{Dispatcher: d.Dispatcher, Now: d.Now}).
+	pages.NewInternalHandlers(d.Pool, pages.StoreDeps{Dispatcher: d.Dispatcher, Mentions: pages.NewMentionNotifier(d.Notify), Now: d.Now}).
 		Mount(r, limitInFlight(reads, readSlotWait), limitInFlight(stores, storeSlotWait))
 	return r
 }
