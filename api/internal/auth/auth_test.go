@@ -437,6 +437,26 @@ func TestLogoutDeletesSessionGrants(t *testing.T) {
 	assert.Equal(t, []uuid.UUID{id}, notifier.ids)
 }
 
+// Closing the tab right after "Keluar" ends the request, not the logout.
+func TestLogoutSurvivesClientHangup(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	uid := newUser(t, pool, "a@x.test", "Ani", "rahasia123")
+	disc := &fakeSessionDisc{}
+	h := server.New(server.Deps{Pool: pool, BaseURL: baseURL, SessionDisconnector: disc})
+	sessions, ctx := auth.NewSessions(pool), context.Background()
+	raw, err := sessions.Create(ctx, uid)
+	require.NoError(t, err)
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil).WithContext(gone)
+	req.Header.Set("Origin", baseURL)
+	req.AddCookie(&http.Cookie{Name: auth.CookieName, Value: raw})
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	_, err = sessions.SessionID(ctx, raw)
+	assert.ErrorIs(t, err, auth.ErrUnauthenticated)
+	assert.Len(t, disc.ids, 1)
+}
+
 // If the grants cannot be deleted the session stays too: never a revoked
 // session whose grants live on.
 func TestRevokeIsAtomic(t *testing.T) {

@@ -48,9 +48,11 @@ const (
 // typed their name.
 //
 // The limit: every notification counts against each validated editor of the
-// save, so nobody gets past their own limit through a co-editor. What a save
-// may still send is the largest allowance left among its editors, so nobody's
-// mention is dropped because a colleague has used up theirs.
+// save, whoever typed it. What a save may still send is the largest allowance
+// left among them, so a mention is not dropped because a colleague in the
+// same save has used up theirs. It also means that somebody at their limit
+// can still mention while a colleague with allowance left types in the same
+// save; alone they cannot.
 //
 // Locks: the caller holds the page row, which serialises the page's log; the
 // editors' advisory locks come after it, in key order, and make the limit
