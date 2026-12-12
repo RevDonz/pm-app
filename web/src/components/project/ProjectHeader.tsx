@@ -22,8 +22,8 @@ export function ProjectHeader({ project }: { project: Project }) {
   const onSettings = pathname.split("/")[3] === "settings";
   let intakePending = 0;
   for (const it of state.intake.values()) if (it.intake_state === "pending") intakePending++;
-  // Until the first snapshot a placeholder holds the row's height; then five tabs on protocol 3, else only Task.
-  // A snapshot in error keeps all five, so the current tab still reads as active.
+  // Until the first snapshot a placeholder holds the row's height; then the tabs the api's protocol has.
+  // A snapshot in error keeps them all, so the current tab still reads as active.
   const row = tabRowFor(state);
 
   return (
@@ -50,7 +50,7 @@ export function ProjectHeader({ project }: { project: Project }) {
           </Link>
         </div>
       </div>
-      {row === "placeholder" ? <ProjectTabsPlaceholder /> : <ProjectTabs projectKey={project.key} fase2={row === "all"} intakePending={intakePending} />}
+      {row === "placeholder" ? <ProjectTabsPlaceholder /> : <ProjectTabs projectKey={project.key} fase2={row !== "task"} fase3={row === "all"} intakePending={intakePending} />}
     </header>
   );
 }

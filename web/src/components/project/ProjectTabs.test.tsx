@@ -30,17 +30,17 @@ afterEach(() => {
 
 function render(pathname: string, props: Partial<React.ComponentProps<typeof ProjectTabs>> = {}) {
   nav.pathname = pathname;
-  act(() => root.render(<ProjectTabs projectKey="BIL" fase2 intakePending={0} {...props} />));
+  act(() => root.render(<ProjectTabs projectKey="BIL" fase2 fase3 intakePending={0} {...props} />));
   return [...host.querySelectorAll("a")];
 }
 const names = (links: HTMLAnchorElement[]) => links.map((a) => a.getAttribute("aria-label") ?? a.textContent);
 const current = (links: HTMLAnchorElement[]) => links.filter((a) => a.getAttribute("aria-current") === "page").map((a) => a.textContent);
 
 describe("ProjectTabs", () => {
-  test("tabs link to /p/KEY, /cycles, /modules, /intake, /archive with aria-current on the active one", () => {
+  test("tabs link to /p/KEY, /cycles, /modules, /intake, /pages, /archive with aria-current on the active one", () => {
     let links = render("/p/BIL");
-    expect(names(links)).toEqual(["Task", "Siklus", "Modul", "Intake", "Arsip"]);
-    expect(links.map((a) => a.getAttribute("href"))).toEqual(["/p/BIL", "/p/BIL/cycles", "/p/BIL/modules", "/p/BIL/intake", "/p/BIL/archive"]);
+    expect(names(links)).toEqual(["Task", "Siklus", "Modul", "Intake", "Halaman", "Arsip"]);
+    expect(links.map((a) => a.getAttribute("href"))).toEqual(["/p/BIL", "/p/BIL/cycles", "/p/BIL/modules", "/p/BIL/intake", "/p/BIL/pages", "/p/BIL/archive"]);
     expect(current(links)).toEqual(["Task"]);
     expect(host.querySelector("nav")?.getAttribute("aria-label")).toBe("Bagian proyek");
 
@@ -48,6 +48,8 @@ describe("ProjectTabs", () => {
     expect(current(render("/p/BIL/cycles/0192-abc"))).toEqual(["Siklus"]); // a cycle's own page keeps the tab
     expect(current(render("/p/BIL/modules"))).toEqual(["Modul"]);
     expect(current(render("/p/BIL/intake"))).toEqual(["Intake"]);
+    expect(current(render("/p/BIL/pages"))).toEqual(["Halaman"]);
+    expect(current(render("/p/BIL/pages/0192-abc"))).toEqual(["Halaman"]); // an open page, the trash
     expect(current(render("/p/BIL/archive"))).toEqual(["Arsip"]);
     // Settings and import are not a tab: none is current (the ⚙ link is).
     expect(current(render("/p/BIL/settings"))).toEqual([]);
@@ -73,24 +75,35 @@ describe("ProjectTabs", () => {
   });
 
   test("protocol-2 snapshot: only the Task tab", () => {
-    const links = render("/p/BIL", { fase2: false, intakePending: 3 });
+    const links = render("/p/BIL", { fase2: false, fase3: false, intakePending: 3 });
     expect(names(links)).toEqual(["Task"]);
     expect(current(links)).toEqual(["Task"]);
   });
 
-  test("tabRowFor: a placeholder while the snapshot loads; then five tabs on protocol 3, only Task below it or without access", () => {
-    expect(tabRowFor({ project: null, status: "loading", fase2: false })).toBe("placeholder");
-    expect(tabRowFor({ project: {}, status: "ready", fase2: true })).toBe("all");
-    expect(tabRowFor({ project: {}, status: "ready", fase2: false })).toBe("task");
-    // A reload keeps the last snapshot (and its protocol) on screen.
-    expect(tabRowFor({ project: {}, status: "error", fase2: true })).toBe("all");
-    expect(tabRowFor({ project: null, status: "forbidden", fase2: false })).toBe("task");
+  // Analitik (3a T15) comes between Halaman and Arsip when both lanes meet (X-13).
+  test("tabs: Halaman between Intake and Analitik/Arsip; hidden when fase3 is false; 7 placeholder pills", () => {
+    const order = names(render("/p/BIL"));
+    expect(order.indexOf("Halaman")).toBe(order.indexOf("Intake") + 1);
+    expect(order.at(-1)).toBe("Arsip");
+    expect(names(render("/p/BIL", { fase3: false }))).toEqual(["Task", "Siklus", "Modul", "Intake", "Arsip"]);
+    act(() => root.render(<ProjectTabsPlaceholder />));
+    expect(host.querySelectorAll("span")).toHaveLength(7);
   });
 
-  test("tabRowFor: while the snapshot is in error every project route keeps all tabs (the user can still move between them)", () => {
-    expect(tabRowFor({ project: null, status: "error", fase2: false })).toBe("all");
+  test("tabRowFor: a placeholder while the snapshot loads; then every tab on protocol 4, all but Halaman on 3, only Task below it or without access", () => {
+    expect(tabRowFor({ project: null, status: "loading", fase2: false, fase3: false })).toBe("placeholder");
+    expect(tabRowFor({ project: {}, status: "ready", fase2: true, fase3: true })).toBe("all");
+    expect(tabRowFor({ project: {}, status: "ready", fase2: true, fase3: false })).toBe("fase2");
+    expect(tabRowFor({ project: {}, status: "ready", fase2: false, fase3: false })).toBe("task");
+    // A reload keeps the last snapshot (and its protocol) on screen.
+    expect(tabRowFor({ project: {}, status: "error", fase2: true, fase3: true })).toBe("all");
+    expect(tabRowFor({ project: {}, status: "error", fase2: true, fase3: false })).toBe("fase2");
+  });
+
+  test("tabRowFor: while the snapshot is in error every project route (pages too) keeps all tabs (the user can still move between them)", () => {
+    expect(tabRowFor({ project: null, status: "error", fase2: false, fase3: false })).toBe("all");
     // No access: only Task.
-    expect(tabRowFor({ project: null, status: "forbidden", fase2: false })).toBe("task");
+    expect(tabRowFor({ project: null, status: "forbidden", fase2: false, fase3: false })).toBe("task");
   });
 
   test("the placeholder row has the tab row's height, no links, and is hidden from assistive technology", () => {

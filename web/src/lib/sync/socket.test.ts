@@ -16,6 +16,7 @@ import {
   openProject,
   retainProject,
   retryNow,
+  setPagePresence,
   setPresence,
   SILENCE_MS,
   type SocketStatus,
@@ -464,6 +465,47 @@ describe("socket", () => {
 
     ws.recv({ type: "presence", project_id: P, users: [{ user_id: "u2", item_id: "i3" }] });
     expect(getPresence(P)).toEqual([{ user_id: "u2", item_id: "i3" }]);
+  });
+
+  test("setPagePresence sends one debounced presence message with page_id", async () => {
+    const { ws } = await readyProject();
+    setPagePresence(P, "pg1");
+    await vi.advanceTimersByTimeAsync(100);
+    setPagePresence(P, "pg2");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(ws.ofType("presence")).toEqual([{ type: "presence", project_id: P, item_id: null, page_id: "pg2" }]);
+    // Unchanged: not resent. With an open task both keys travel together.
+    setPagePresence(P, "pg2");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(ws.ofType("presence")).toHaveLength(1);
+    setPresence(P, "i1");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(ws.ofType("presence").at(-1)).toEqual({ type: "presence", project_id: P, item_id: "i1", page_id: "pg2" });
+    // Leaving the page for another one at once (unmount, then mount) sends only the result.
+    setPagePresence(P, null);
+    setPagePresence(P, "pg3");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(ws.ofType("presence")).toHaveLength(3);
+    // Without a page the frame is the one a Fase 2 api knows.
+    setPresence(P, null);
+    setPagePresence(P, null);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(Object.keys(ws.ofType("presence").at(-1)!)).toEqual(["type", "project_id", "item_id"]);
+
+    ws.recv({ type: "presence", project_id: P, users: [{ user_id: "u2", item_id: null, page_id: "pg1" }] });
+    expect(getPresence(P)).toEqual([{ user_id: "u2", item_id: null, page_id: "pg1" }]);
+  });
+
+  test("reconnect re-sends the open page", async () => {
+    const { ws } = await readyProject();
+    setPagePresence(P, "pg1");
+    await vi.advanceTimersByTimeAsync(300);
+    ws.serverClose(1001);
+    await vi.advanceTimersByTimeAsync(500);
+    const ws2 = last();
+    ws2.open();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(ws2.ofType("presence")).toEqual([{ type: "presence", project_id: P, item_id: null, page_id: "pg1" }]);
   });
 
   test("project-level presence (item_id null) goes out after subscribe and after reconnect", async () => {

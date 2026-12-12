@@ -43,6 +43,8 @@ export type SocketStatus = "connecting" | "open" | "reconnecting" | "offline" | 
 export interface PresenceUser {
   user_id: string;
   item_id: string | null;
+  /** The page the user has open; absent from an api older than page presence. */
+  page_id?: string | null;
 }
 
 /** The part of the browser WebSocket this module uses (injectable for tests). */
@@ -138,8 +140,9 @@ interface Entry {
   /** Consecutive failed snapshot fetches. */
   fetchFailures: number;
   presenceItem: string | null;
-  /** What the server last got on this subscription; undefined: nothing yet. */
-  presenceSent: string | null | undefined;
+  presencePage: string | null;
+  /** The frame the server last got on this subscription, as JSON; undefined: nothing yet. */
+  presenceSent: string | undefined;
   presenceTimer: Timer | null;
 }
 
@@ -281,6 +284,7 @@ export function openProject(projectId: string, myUserId: string): ProjectSync {
     retryAttempt: 0,
     fetchFailures: 0,
     presenceItem: null,
+    presencePage: null,
     presenceSent: undefined,
     presenceTimer: null,
   };
@@ -318,6 +322,14 @@ export function setPresence(projectId: string, itemId: string | null): void {
   const e = entries.get(projectId);
   if (!e) return;
   e.presenceItem = itemId;
+  schedulePresence(projectId, e);
+}
+
+/** The page whose editor is open in the project (null: none). Goes out with the open item in the same debounced message. */
+export function setPagePresence(projectId: string, pageId: string | null): void {
+  const e = entries.get(projectId);
+  if (!e) return;
+  e.presencePage = pageId;
   schedulePresence(projectId, e);
 }
 
@@ -799,9 +811,13 @@ function schedulePresence(projectId: string, e: Entry) {
   if (e.presenceTimer) clearTimeout(e.presenceTimer);
   e.presenceTimer = setTimeout(() => {
     e.presenceTimer = null;
-    if (!e.subscribed || !isOpen() || e.presenceSent === e.presenceItem) return;
-    e.presenceSent = e.presenceItem;
-    send({ type: "presence", project_id: projectId, item_id: e.presenceItem }, presenceKey(projectId));
+    if (!e.subscribed || !isOpen()) return;
+    // page_id only while a page is open: without it the frame is the one every api version knows.
+    const frame = { type: "presence", project_id: projectId, item_id: e.presenceItem, ...(e.presencePage !== null && { page_id: e.presencePage }) };
+    const json = JSON.stringify(frame);
+    if (e.presenceSent === json) return;
+    e.presenceSent = json;
+    send(frame, presenceKey(projectId));
   }, PRESENCE_DEBOUNCE_MS);
 }
 

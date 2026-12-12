@@ -6,6 +6,7 @@
 // and a new title only; saving its content, moving, deleting and restoring it
 // stay quiet.
 
+import { pageTitle } from "@/lib/pages";
 import { deletedReason, REASON_ARCHIVED, type SyncEvent } from "@/lib/sync/ProjectSync";
 
 /**
@@ -35,7 +36,6 @@ export function remoteToastText(e: SyncEvent, who: string, key: string | undefin
   }
 }
 
-/** The title in a page event's payload; a page without one reads "Tanpa judul". */
 function titleOf(e: SyncEvent): string {
-  return (e.payload as { title?: string }).title?.trim() || "Tanpa judul";
+  return pageTitle({ title: (e.payload as { title?: string }).title ?? "" });
 }
