@@ -374,6 +374,56 @@ export async function ensureApiUp(): Promise<void> {
     .toBe(true);
 }
 
+const COLLAB_PID_FILE = path.resolve(__dirname, "../../.e2e-collab.pid");
+/** Collab's internal listener (loopback). Its /healthz needs no secret and is not behind Caddy. */
+const COLLAB_HEALTHZ = "http://127.0.0.1:8784/healthz";
+const readCollabPid = () => Number(readFileSync(COLLAB_PID_FILE, "utf8").trim());
+const collabHealthy = async (): Promise<boolean> => {
+  try {
+    return (await fetch(COLLAB_HEALTHZ)).status === 200;
+  } catch {
+    return false;
+  }
+};
+
+/** The pid killCollab() last stopped, until waitForNewCollab() saw its successor healthy. */
+let killedCollabPid: number | null = null;
+
+/**
+ * Signals the running collab server (scripts/e2e-collab.sh, started by `make e2e`, brings up
+ * a new one). SIGTERM: it stores every unsaved page first. SIGKILL: it does not. Returns the
+ * old pid.
+ */
+export function killCollab(signal: "SIGTERM" | "SIGKILL"): number {
+  const old = readCollabPid();
+  killedCollabPid = old;
+  process.kill(old, signal);
+  return old;
+}
+
+/** Resolves once a different collab process answers its health check. */
+export async function waitForNewCollab(old: number): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        try {
+          return readCollabPid() !== old && (await collabHealthy());
+        } catch {
+          return false;
+        }
+      },
+      { message: "collab restarted and healthy", timeout: 30_000, intervals: [200, 300, 500] },
+    )
+    .toBe(true);
+  if (killedCollabPid === old) killedCollabPid = null;
+}
+
+/** For afterEach in every spec that calls killCollab(), as ensureApiUp() is for killApi(). */
+export async function afterEachCollabUp(): Promise<void> {
+  if (killedCollabPid !== null) await waitForNewCollab(killedCollabPid);
+  await expect.poll(collabHealthy, { message: "collab healthy after the test", timeout: 30_000, intervals: [200, 300, 500] }).toBe(true);
+}
+
 declare global {
   interface Window {
     __cspViolation?: (line: string) => void;

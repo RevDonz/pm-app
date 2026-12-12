@@ -1,5 +1,6 @@
 # Dev/e2e reverse proxy. Runs with network_mode: host (see compose.dev.yml), so
-# it reaches the api (:8781) and Next (:8782) on 127.0.0.1. Loopback only: the
+# it reaches the api (:8781), Next (:8782) and collab (:8783) on 127.0.0.1. The internal
+# listeners of collab (:8784) and the api (:8790) are never routed here. Loopback only: the
 # dev/e2e admin password is public. Changes need a container restart (admin off).
 {
 	auto_https off
@@ -14,6 +15,9 @@ http://127.0.0.1:8780, http://localhost:8780 {
 	}
 	handle /ws {
 		reverse_proxy 127.0.0.1:8781
+	}
+	handle /collab* {
+		reverse_proxy 127.0.0.1:8783
 	}
 	handle {
 		reverse_proxy 127.0.0.1:8782
