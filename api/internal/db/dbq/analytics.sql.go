@@ -138,3 +138,110 @@ func (q *Queries) AnalyticsOverview(ctx context.Context, arg AnalyticsOverviewPa
 	}
 	return items, nil
 }
+
+const analyticsUserNames = `-- name: AnalyticsUserNames :many
+SELECT id, name FROM users WHERE id = ANY($1::uuid[])
+`
+
+type AnalyticsUserNamesRow struct {
+	ID   uuid.UUID `json:"id"`
+	Name string    `json:"name"`
+}
+
+// Names of the given users whatever their state (by_assignee keeps former
+// members and deactivated users under their own name).
+func (q *Queries) AnalyticsUserNames(ctx context.Context, ids []uuid.UUID) ([]AnalyticsUserNamesRow, error) {
+	rows, err := q.db.Query(ctx, analyticsUserNames, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AnalyticsUserNamesRow
+	for rows.Next() {
+		var i AnalyticsUserNamesRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAnalyticsHistory = `-- name: ListAnalyticsHistory :many
+WITH hit AS (
+    SELECT h.id, h.item_id, h.to_category, h.at
+    FROM item_status_history h
+    WHERE h.project_id = $1::uuid
+      AND h.at >= $2::timestamptz
+      AND h.at < $3::timestamptz
+      AND h.source <> 'reassign'
+      AND h.to_category IN ('done', 'cancelled')
+)
+SELECT hit.id, hit.item_id, hit.to_category, hit.at FROM hit
+UNION ALL
+SELECT pred.id, pred.item_id, pred.to_category, pred.at
+FROM hit
+CROSS JOIN LATERAL (
+    SELECT s.id, s.item_id, s.to_category, s.at
+    FROM item_status_history s
+    WHERE s.item_id = hit.item_id
+      AND s.at <= hit.at
+      AND (s.at < hit.at OR s.id < hit.id)
+      AND s.source <> 'reassign'
+    ORDER BY s.at DESC, s.id DESC
+    LIMIT 1
+) pred
+WHERE pred.to_category NOT IN ('done', 'cancelled') OR pred.at < $2::timestamptz
+`
+
+type ListAnalyticsHistoryParams struct {
+	ProjectID uuid.UUID          `json:"project_id"`
+	FromT     pgtype.Timestamptz `json:"from_t"`
+	ToT       pgtype.Timestamptz `json:"to_t"`
+}
+
+type ListAnalyticsHistoryRow struct {
+	ID         uuid.UUID          `json:"id"`
+	ItemID     uuid.UUID          `json:"item_id"`
+	ToCategory string             `json:"to_category"`
+	At         pgtype.Timestamptz `json:"at"`
+}
+
+// GET /api/projects/{id}/analytics (spec §5.5, G11): the project's status
+// history rows Compute's LAG rule needs for [from_t, to_t), without
+// 'reassign' rows (never counted and never a predecessor): the rows into
+// done or cancelled in the range (hit) and, for each, the item's row just
+// before it (pred), which may lie before from_t; a pred that is itself a hit
+// is not repeated. Between a hit and its pred the item has no other row, so
+// Go's LAG over the returned rows finds the same predecessor as over the
+// whole history. Deleted and intake items are not filtered out here: Compute
+// ignores rows of items outside its item set, and the join cost more than
+// their rows. Unordered: Go sorts. Served by
+// item_status_history_project_at_idx and ..._item_at_idx (0008).
+func (q *Queries) ListAnalyticsHistory(ctx context.Context, arg ListAnalyticsHistoryParams) ([]ListAnalyticsHistoryRow, error) {
+	rows, err := q.db.Query(ctx, listAnalyticsHistory, arg.ProjectID, arg.FromT, arg.ToT)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAnalyticsHistoryRow
+	for rows.Next() {
+		var i ListAnalyticsHistoryRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ItemID,
+			&i.ToCategory,
+			&i.At,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

@@ -208,52 +208,10 @@ func TestOverviewDefinitions(t *testing.T) {
 	a := e.item(p, "done", d(1), "due_date = $2", yesterday)
 	e.hist(p, a, "unstarted", "create", d(1))
 	e.hist(p, a, "done", "move", d(2))
-	// done -> started -> done: counts 2 (first done's predecessor is backlog).
-	b := e.item(p, "done", d(-30), "")
-	e.hist(p, b, "backlog", "create", d(-30))
-	e.hist(p, b, "done", "move", d(1))
-	e.hist(p, b, "started", "move", d(2))
-	e.hist(p, b, "done", "move", d(3))
-	// reassign rows: never counted and never a predecessor (F27/F30).
-	c := e.item(p, "done2", d(-30), "")
-	e.hist(p, c, "started", "create", d(-30))
-	e.hist(p, c, "done", "reassign", d(1)) // not counted
-	e.hist(p, c, "done", "move", d(2))     // predecessor is "started", not the reassign: counted
-	e.hist(p, c, "done2", "reassign", d(3))
-	// done -> cancelled -> done: counts 2 (a cancelled predecessor is not done).
-	k := e.item(p, "done", d(-30), "")
-	e.hist(p, k, "started", "create", d(-30))
-	e.hist(p, k, "done", "move", d(1))
-	e.hist(p, k, "cancelled", "move", d(2))
-	e.hist(p, k, "done", "move", d(3))
-	// Only a reassign row into done in the range: nothing counted.
-	r1 := e.item(p, "done", d(-30), "")
-	e.hist(p, r1, "started", "create", d(-30))
-	e.hist(p, r1, "done", "reassign", d(1))
-	// done (before the range), reassign into started, move into done: the
-	// predecessor is the earlier done, not the reassign row, so not counted.
-	r2 := e.item(p, "done", d(-30), "")
-	e.hist(p, r2, "started", "create", d(-30))
-	e.hist(p, r2, "done", "move", d(-5))
-	e.hist(p, r2, "started", "reassign", d(1))
-	e.hist(p, r2, "done", "move", d(2))
+	doneEdges(e, p, fromT, toT)
 	// The first row is already done: counted (G11, "baris pertama dihitung").
 	f := e.item(p, "done", d(4), "")
 	e.hist(p, f, "done", "create", d(4))
-	// A done transition at from-1s (outside), then done -> done2 inside: the
-	// predecessor outside the range is still read, so not counted.
-	g := e.item(p, "done2", d(-10), "")
-	e.hist(p, g, "started", "create", d(-10))
-	e.hist(p, g, "done", "move", fromT.Add(-time.Second))
-	e.hist(p, g, "done2", "move", d(1))
-	// Done exactly at from: counted (predecessor outside the range is "started").
-	h := e.item(p, "done", d(-10), "")
-	e.hist(p, h, "started", "create", d(-10))
-	e.hist(p, h, "done", "move", fromT)
-	// Done exactly at to_t (11 Dec 00:00 WIB): outside, not counted.
-	i := e.item(p, "done", d(-10), "")
-	e.hist(p, i, "started", "create", d(-10))
-	e.hist(p, i, "done", "move", toT)
 	// Intake pending and deleted items contribute nothing at all.
 	pend := e.item(p, "backlog", d(1), "intake_state = 'pending', due_date = $2", yesterday)
 	e.hist(p, pend, "done", "create", d(1))
@@ -304,6 +262,58 @@ func TestOverviewDefinitions(t *testing.T) {
 	require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
 	assert.Equal(t, apiErr{"invalid_range", "Rentang maksimal 366 hari."}, errOf(t, rec))
 	assert.Equal(t, http.StatusUnauthorized, get(e.h, nil, "/api/analytics/overview").Code)
+}
+
+// doneEdges writes the G11 edge items b, c, k, r1, r2, g, h and i of p for a
+// range [fromT, toT): 6 "done" (b 2, c 1, k 2, h 1) and 1 "cancelled" (k)
+// transitions inside it. Shared by TestOverviewDefinitions and
+// TestAnalyticsParityWithOverview.
+func doneEdges(e *env, p uuid.UUID, fromT, toT time.Time) {
+	e.t.Helper()
+	d := func(days int) time.Time { return fromT.Add(time.Duration(days) * 24 * time.Hour) }
+	// done -> started -> done: counts 2 (first done's predecessor is backlog).
+	b := e.item(p, "done", d(-30), "")
+	e.hist(p, b, "backlog", "create", d(-30))
+	e.hist(p, b, "done", "move", d(1))
+	e.hist(p, b, "started", "move", d(2))
+	e.hist(p, b, "done", "move", d(3))
+	// reassign rows: never counted and never a predecessor (F27/F30).
+	c := e.item(p, "done2", d(-30), "")
+	e.hist(p, c, "started", "create", d(-30))
+	e.hist(p, c, "done", "reassign", d(1)) // not counted
+	e.hist(p, c, "done", "move", d(2))     // predecessor is "started", not the reassign: counted
+	e.hist(p, c, "done2", "reassign", d(3))
+	// done -> cancelled -> done: counts 2 (a cancelled predecessor is not done).
+	k := e.item(p, "done", d(-30), "")
+	e.hist(p, k, "started", "create", d(-30))
+	e.hist(p, k, "done", "move", d(1))
+	e.hist(p, k, "cancelled", "move", d(2))
+	e.hist(p, k, "done", "move", d(3))
+	// Only a reassign row into done in the range: nothing counted.
+	r1 := e.item(p, "done", d(-30), "")
+	e.hist(p, r1, "started", "create", d(-30))
+	e.hist(p, r1, "done", "reassign", d(1))
+	// done (before the range), reassign into started, move into done: the
+	// predecessor is the earlier done, not the reassign row, so not counted.
+	r2 := e.item(p, "done", d(-30), "")
+	e.hist(p, r2, "started", "create", d(-30))
+	e.hist(p, r2, "done", "move", d(-5))
+	e.hist(p, r2, "started", "reassign", d(1))
+	e.hist(p, r2, "done", "move", d(2))
+	// A done transition at from-1s (outside), then done -> done2 inside: the
+	// predecessor outside the range is still read, so not counted.
+	g := e.item(p, "done2", d(-10), "")
+	e.hist(p, g, "started", "create", d(-10))
+	e.hist(p, g, "done", "move", fromT.Add(-time.Second))
+	e.hist(p, g, "done2", "move", d(1))
+	// Done exactly at from: counted (predecessor outside the range is "started").
+	h := e.item(p, "done", d(-10), "")
+	e.hist(p, h, "started", "create", d(-10))
+	e.hist(p, h, "done", "move", fromT)
+	// Done exactly at to_t (11 Dec 00:00 WIB): outside, not counted.
+	i := e.item(p, "done", d(-10), "")
+	e.hist(p, i, "started", "create", d(-10))
+	e.hist(p, i, "done", "move", toT)
 }
 
 // TestOverviewFollowsVisibilityFixture: every fixture user sees exactly the
@@ -466,12 +476,21 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 }
 
 // TestAnalyticsConcurrencyCap: at most MaxConcurrent (4) analytics queries run
-// at once over every user; one more gets 503 analytics_timeout after a short
-// wait instead of queueing for a pool connection.
+// at once over every user; one more gets 503 analytics_timeout after SlotWait
+// instead of queueing for a pool connection.
 func TestAnalyticsConcurrencyCap(t *testing.T) {
 	e := newEnv(t)
 	e.project("CC", "Konkurensi", false)
-	h := analytics.NewHandlers(e.pool, e.sess).WithClock(func() time.Time { return now }).
+	// Its own pool, sized explicitly: the MaxConcurrent blocked queries plus
+	// the extra request's session lookup need more connections than pgx's
+	// default pool (max(4, NumCPU)) has on a host with <= 4 CPUs, where the
+	// test would otherwise deadlock on the pool instead of reaching the cap.
+	cfg := e.pool.Config()
+	cfg.MaxConns = int32(analytics.MaxConcurrent) + 4
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	h := analytics.NewHandlers(pool, auth.NewSessions(pool)).WithClock(func() time.Time { return now }).
 		WithLimiter(httpx.NewRateLimiter(1000)).WithStatementTimeout(20 * time.Second)
 	require.Equal(t, 4, analytics.MaxConcurrent)
 	require.Equal(t, analytics.MaxConcurrent, analytics.Slots(h))
@@ -489,7 +508,9 @@ func TestAnalyticsConcurrencyCap(t *testing.T) {
 	start := time.Now()
 	rec := get(r, e.c, "/api/analytics/overview")
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
-	assert.Less(t, time.Since(start), 2*time.Second, "a short wait, no queue")
+	waited := time.Since(start)
+	assert.GreaterOrEqual(t, waited, analytics.SlotWait, "waits for a slot first")
+	assert.Less(t, waited, analytics.SlotWait+2*time.Second, "then gives up, no queue")
 	assert.Equal(t, apiErr{"analytics_timeout", "Analitik terlalu lama dihitung. Persempit rentang atau filter."}, errOf(t, rec))
 	assert.Equal(t, "1", rec.Header().Get("Retry-After"))
 

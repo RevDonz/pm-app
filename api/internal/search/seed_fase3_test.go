@@ -114,6 +114,19 @@ func TestSeedFase3OverviewShape(t *testing.T) {
 	assert.InDelta(t, 5, f3Int(t, pool, `SELECT count(*) FROM work_items WHERE project_id = ANY($1) AND deleted_at IS NOT NULL`, ids), 5)
 	assert.InDelta(t, 10, f3Int(t, pool, `SELECT count(*) FROM work_items WHERE project_id = ANY($1) AND intake_state = 'pending'`, ids), 8)
 
+	// Children: labels on every board or closed item (4/3 on average), one
+	// assignee (a project member) on 3 of 4, none on pending requests.
+	items := f3Int(t, pool, `SELECT count(*) FROM work_items WHERE project_id = ANY($1) AND intake_state IS NULL`, ids)
+	labels := f3Int(t, pool, `SELECT count(*) FROM work_item_labels l JOIN work_items w ON w.id = l.item_id
+		JOIN labels x ON x.id = l.label_id AND x.project_id = w.project_id WHERE w.project_id = ANY($1) AND w.intake_state IS NULL`, ids)
+	assignees := f3Int(t, pool, `SELECT count(*) FROM work_item_assignees a JOIN work_items w ON w.id = a.item_id
+		JOIN project_members m ON m.project_id = w.project_id AND m.user_id = a.user_id WHERE w.project_id = ANY($1) AND w.intake_state IS NULL`, ids)
+	assert.InDelta(t, float64(items)*4/3, labels, float64(items)*0.1)
+	assert.InDelta(t, float64(items)*3/4, assignees, float64(items)*0.1)
+	assert.Equal(t, labels, f3Int(t, pool, `SELECT count(*) FROM work_item_labels`), "every label row is of its item's project")
+	assert.Equal(t, assignees, f3Int(t, pool, `SELECT count(*) FROM work_item_assignees`), "every assignee is a member")
+	assert.Equal(t, 8, f3Int(t, pool, `SELECT count(DISTINCT user_id) FROM work_item_assignees`))
+
 	o1 := res.Projects[0]
 	today := wib.Today(now).Format(time.DateOnly)
 	assert.Equal(t, 12, f3Int(t, pool, `SELECT count(*) FROM cycles WHERE project_id = $1 AND end_date - start_date = 13 AND end_date < $2::date`, o1, today))
