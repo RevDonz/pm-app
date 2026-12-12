@@ -128,7 +128,8 @@ export function ListSortControl({ sort, onSortChange, compact = false }: { sort:
   const options = compact || sort?.key === "assignees" ? ALL_SORT_OPTIONS : SORT_OPTIONS;
   return (
     <div className="flex items-center gap-2">
-      <label htmlFor={id} className="text-sm font-semibold text-muted">
+      {/* In the toolbar below 1280 px the word is for screen readers only: the select shares a line with the count and the switcher. */}
+      <label htmlFor={id} className={cn("text-sm font-semibold text-muted", compact && "max-xl:sr-only")}>
         Urutkan
       </label>
       <select

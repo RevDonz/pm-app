@@ -2,20 +2,20 @@
 
 import { X } from "lucide-react";
 import { usePathname, useSearchParams } from "next/navigation";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Board } from "@/components/board/Board";
 import { BoardSkeleton } from "@/components/board/BoardSkeleton";
 import { useCreateItem } from "@/components/board/useCreateItem";
 import { ItemPanel } from "@/components/item/ItemPanel";
 import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
-import { ViewToggle, type View } from "@/components/board/ViewToggle";
+import { LayoutSwitcher } from "@/components/board/LayoutSwitcher";
 import { HiddenCreatedNotice, hiddenCreatedText } from "@/components/board/HiddenCreatedNotice";
 import { FilterBar, NoFilterMatches } from "@/components/filter/FilterBar";
 import { PhoneFilterBar } from "@/components/filter/FilterSheet";
 import { listSortFromSearch, ListSortControl, ListView, nextSortSearch, type ListSortUpdate } from "@/components/list/ListView";
 import { useRouteArchived, useRouteProject } from "@/components/project/routeProject";
-import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
+import { LoadFailed } from "@/components/ui/LoadFailed";
 import {
   EMPTY_FILTER,
   filterFromSearch,
@@ -29,6 +29,8 @@ import {
   type FilterUpdate,
   type MatchCtx,
 } from "@/lib/filter";
+import { offeredLayouts, type EnabledLayout, type Layout } from "@/lib/layouts";
+import { shownLayout } from "@/lib/views";
 import { useLookupInvalidation } from "@/lib/lookup";
 import { flashRemote } from "@/lib/remoteFlash";
 import { remoteToastText } from "@/lib/remoteToast";
@@ -44,6 +46,11 @@ import { useSavedViews } from "@/components/views/useSavedViews";
 import { ViewsMenu } from "@/components/views/ViewsMenu";
 import { useUser } from "@/lib/user-context";
 
+
+// The task tab's load states, the same for every layout (spec §5.0.7, G90).
+const TASKS_LOAD_FAILED = "Task tidak bisa dimuat.";
+const TASKS_LOAD_FAILED_HINT = "Periksa koneksi Anda, lalu coba lagi.";
+const TASKS_RESYNC_FAILED = "Gagal memuat ulang task. Mencoba lagi…";
 
 export default function ProjectPage() {
   return (
@@ -64,8 +71,9 @@ function ProjectScreen() {
   const search = useSearchParams();
   const pathname = usePathname();
   const narrow = useMediaQuery("(max-width: 767px)");
-  const asked = search.get("view");
-  const view: View = asked === "list" || asked === "board" ? asked : narrow ? "list" : "board";
+  // Any of the five layouts in the URL; one not built yet shows the default (R15).
+  const defaultLayout: EnabledLayout = narrow ? "list" : "board";
+  const view = shownLayout(search, defaultLayout);
   const workflow = useWorkflowDialogs(sync, state.statuses);
   const content = useRef<HTMLDivElement>(null);
   const me = useUser();
@@ -104,7 +112,7 @@ function ProjectScreen() {
   const views = useSavedViews({
     projectId: project.id,
     meId: me.id,
-    defaultLayout: narrow ? "list" : "board",
+    defaultLayout,
     archived: !!(state.project ?? project).archived_at,
     fase2: state.fase2,
     shared: state.views,
@@ -159,7 +167,7 @@ function ProjectScreen() {
   const clearFilter = useCallback(() => setFilter(EMPTY_FILTER), [setFilter]);
   // The view switch writes the URL at once (like the filter), so a filter typed right after the click keeps it.
   const pickView = useCallback(
-    (v: View) => {
+    (v: Layout) => {
       const q = new URLSearchParams(window.location.search);
       q.set("view", v);
       window.history.replaceState(null, "", `${pathname}?${searchString(q)}`);
@@ -276,8 +284,57 @@ function ProjectScreen() {
   // board is the single-column tab view and scrolls normally.
   const boardFills = view === "board";
   const loaded = state.project !== null;
-  // Row 3 of the header (spec §5.4): the Papan | Daftar switch is the toolbar's last control.
-  const viewToggle = <ViewToggle view={view} hrefFor={(v) => hrefWith({ view: v })} onPick={pickView} />;
+  // The toolbar's last control (spec §5.1): the layout switcher, offering the layouts built so far.
+  const viewToggle = <LayoutSwitcher layout={view} hrefFor={(v) => hrefWith({ view: v })} onPick={pickView} enabled={offeredLayouts()} phoneReadOnlyGantt />;
+
+  // One branch per enabled layout: adding a value to ENABLED_LAYOUTS without its branch here fails tsc.
+  const layouts: Record<EnabledLayout, () => ReactNode> = {
+    list: () => (
+      <ListView
+        project={project}
+        sync={sync}
+        resyncing={state.resyncing}
+        statuses={state.statuses}
+        items={visible}
+        members={state.members}
+        hrefFor={itemHref}
+        onOpen={openItem}
+        onQuickAdd={createItem}
+        quickAddDisabled={state.resyncing}
+        readOnly={archived}
+        dropInterceptor={workflow.interceptor}
+        sort={sort}
+        onSortChange={setSort}
+        filtered={filtered}
+        noMatches={noMatches}
+        createdNotice={createdNotice?.node}
+        meta={meta}
+        modules={state.fase2 ? state.modules : undefined}
+      />
+    ),
+    board: () => (
+      <Board
+        project={project}
+        sync={sync}
+        resyncing={state.resyncing}
+        statuses={state.statuses}
+        items={visible}
+        members={state.members}
+        hrefFor={itemHref}
+        onOpen={openItem}
+        onQuickAdd={createItem}
+        quickAddDisabled={state.resyncing}
+        readOnly={archived}
+        dropInterceptor={workflow.interceptor}
+        filtered={filtered}
+        noMatches={noMatches}
+        createdNotice={createdNotice}
+        meta={meta}
+        filterKey={filterKey}
+        archiveFrom={state.fase2 ? state.items : undefined}
+      />
+    ),
+  };
 
   return (
     <div data-fills={boardFills || undefined} className={cn("flex flex-col gap-4", boardFills && "md:min-h-0 md:flex-1")}>
@@ -293,9 +350,8 @@ function ProjectScreen() {
           trailing={viewToggle}
           {...filterSources}
           leading={state.fase2 ? <ViewsMenu views={views} /> : undefined}
-        >
-          {view === "list" && <ListSortControl sort={sort} onSortChange={setSort} compact />}
-        </FilterBar>
+          layoutControls={view === "list" ? <ListSortControl sort={sort} onSortChange={setSort} compact /> : undefined}
+        />
       )}
       {loaded && narrow && (
         <PhoneFilterBar
@@ -326,73 +382,19 @@ function ProjectScreen() {
 
       {state.status === "error" && loaded && (
         <p role="status" className="rounded-control bg-danger-bg px-3 py-2 text-sm font-semibold text-danger">
-          Gagal memuat ulang papan. Mencoba lagi…
+          {TASKS_RESYNC_FAILED}
         </p>
       )}
 
       {!loaded ? (
         state.status === "error" ? (
-          <section
-            aria-labelledby="load-failed-title"
-            className="mx-auto flex w-full max-w-md flex-col items-center gap-3 rounded-card border border-border bg-surface px-6 py-8 text-center shadow-card"
-          >
-            <h2 id="load-failed-title" className="text-lg font-bold">
-              Papan tidak bisa dimuat
-            </h2>
-            <p role="status" className="text-base text-text">
-              Periksa koneksi Anda, lalu coba lagi.
-            </p>
-            <Button onClick={() => retryProject(project.id)}>Coba lagi</Button>
-          </section>
+          <LoadFailed className="mx-auto w-full max-w-md" title={TASKS_LOAD_FAILED} hint={TASKS_LOAD_FAILED_HINT} onRetry={() => retryProject(project.id)} />
         ) : (
           <BoardSkeleton />
         )
       ) : (
         <div ref={content} aria-busy={state.resyncing || undefined} className={cn("transition-opacity duration-150 ease-out", boardFills && "md:flex md:min-h-0 md:flex-1 md:flex-col", state.resyncing && "opacity-60")}>
-          {view === "list" ? (
-            <ListView
-              project={project}
-              sync={sync}
-              resyncing={state.resyncing}
-              statuses={state.statuses}
-              items={visible}
-              members={state.members}
-              hrefFor={itemHref}
-              onOpen={openItem}
-              onQuickAdd={createItem}
-              quickAddDisabled={state.resyncing}
-              readOnly={archived}
-              dropInterceptor={workflow.interceptor}
-              sort={sort}
-              onSortChange={setSort}
-              filtered={filtered}
-              noMatches={noMatches}
-              createdNotice={createdNotice?.node}
-              meta={meta}
-              modules={state.fase2 ? state.modules : undefined}
-            />
-          ) : (
-            <Board
-              project={project}
-              sync={sync}
-              resyncing={state.resyncing}
-              statuses={state.statuses}
-              items={visible}
-              members={state.members}
-              hrefFor={itemHref}
-              onOpen={openItem}
-              onQuickAdd={createItem}
-              quickAddDisabled={state.resyncing}
-              readOnly={archived}
-              dropInterceptor={workflow.interceptor}
-              filtered={filtered}
-              noMatches={noMatches}
-              createdNotice={createdNotice}
-              meta={meta}
-              filterKey={filterKey}
-              archiveFrom={state.fase2 ? state.items : undefined}
-            />
-          )}
+          {layouts[view]()}
         </div>
       )}
       {/* Always mounted, so the hidden quick-add notice is announced when its text appears. */}

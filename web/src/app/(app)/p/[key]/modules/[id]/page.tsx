@@ -108,7 +108,7 @@ function ModuleScreen() {
   }
   if (!loaded) {
     return state.status === "error" ? (
-      <LoadFailed text="Modul tidak bisa dimuat." onRetry={() => retryProject(project.id)} />
+      <LoadFailed title="Modul tidak bisa dimuat." onRetry={() => retryProject(project.id)} />
     ) : (
       <p role="status" className="mx-auto mt-16 text-center text-lg font-semibold">
         Memuat…

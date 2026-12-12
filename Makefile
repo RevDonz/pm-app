@@ -2,7 +2,7 @@ COMPOSE_DEV := docker compose -f compose.dev.yml
 DEV_DATABASE_URL := postgres://pm:pm@localhost:55432/pm?sslmode=disable
 SQLC_VERSION := v1.31.1
 
-.PHONY: perf-board bench-search seed-search dev-up dev-down api test-api sqlc migrate rank-vectors web test-web e2e-reset e2e e2e-webkit
+.PHONY: perf-board bench-search bench-analytics seed-search seed-fase3 dev-up dev-down api test-api sqlc migrate rank-vectors web test-web e2e-reset e2e e2e-webkit
 
 dev-up:
 	$(COMPOSE_DEV) up -d --wait
@@ -32,6 +32,17 @@ bench-search:
 	cd api && PM_SEARCH_BENCH=1 TEST_DATABASE_URL='postgres://pm:pm@localhost:55432/postgres?sslmode=disable' \
 		go test ./internal/search/ -run '^TestSearchLatencyP95$$' -count=1 -timeout 30m -v
 
+# Analytics latency benchmark (spec §5.5) on the fase3 seed: p95 of
+# /api/analytics/overview within 800 ms, warm and cold, and warm p95 of
+# /api/projects/{id}/analytics within 300 ms over the default 90 days and over 12 months
+# with a filter, 400 ms over 12 months without one (controller ruling, 3a T7: target still
+# 300, logged as met or missed). Its cold p95 is only reported. Seeds a throwaway test_* database; never touches pm
+# or pm_e2e. PM_ANALYTICS_BENCH_CANDIDATE=1 also measures with the 0026 candidate index
+# toggled (3a R3); PM_ANALYTICS_BENCH_OUT=<file> saves the report.
+bench-analytics:
+	cd api && PM_ANALYTICS_BENCH=1 TEST_DATABASE_URL='postgres://pm:pm@localhost:55432/postgres?sslmode=disable' \
+		go test ./internal/analytics/ -run '^TestAnalyticsLatencyP95$$' -count=1 -timeout 30m -v
+
 # Board scale gate on a production build (T34): see scripts/perf-board.sh. Uses ports 8781/8782 like make e2e.
 perf-board:
 	./scripts/perf-board.sh
@@ -59,6 +70,10 @@ E2E_API_ENV := DATABASE_URL='$(E2E_DATABASE_URL)' BASE_URL=http://localhost:8780
 # Search-only seed (no intake mix, assignees, labels or confirmations).
 seed-search:
 	cd api && DATABASE_URL='$(E2E_DATABASE_URL)' go run ./cmd/seedsearch
+
+# Fase 3 seed (Board F3B + Overview F3O1..F3O9): items, relations, history, cycles.
+seed-fase3:
+	cd api && DATABASE_URL='$(E2E_DATABASE_URL)' go run ./cmd/seedsearch -preset fase3 -project-key F3
 
 e2e-reset:
 	$(COMPOSE_DEV) exec -T postgres psql -U pm -d postgres -v ON_ERROR_STOP=1 \

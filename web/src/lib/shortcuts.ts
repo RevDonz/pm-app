@@ -7,6 +7,7 @@
 
 import { useSyncExternalStore } from "react";
 import type { CommandId } from "@/components/palette/commands";
+import { ENABLED_LAYOUTS, LAYOUT_META } from "./layouts";
 
 /** localStorage key of the "Pintasan satu tombol" setting: "off" switches the single-key shortcuts off. */
 export const SHORTCUTS_KEY = "pm-shortcuts";
@@ -84,10 +85,9 @@ export function createChordMatcher(timeoutMs = CHORD_TIMEOUT_MS, now: () => numb
   };
 }
 
-/** The navigation sequences: G then the key → the palette command. */
+/** The navigation sequences: G then the key → the palette command. The layouts' come from the registry (enabled ones only, R15). */
 export const CHORDS: Readonly<Record<string, CommandId>> = {
-  "g b": "go-board",
-  "g l": "go-list",
+  ...Object.fromEntries(ENABLED_LAYOUTS.map((l) => [`g ${LAYOUT_META[l].chordKey}`, LAYOUT_META[l].command])),
   "g c": "go-cycles",
   "g m": "go-modules",
   "g t": "go-intake",

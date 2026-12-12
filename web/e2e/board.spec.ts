@@ -455,9 +455,9 @@ test("a failed first load offers a retry card", async ({ page }) => {
   const key = await newProject(page);
   await page.route("**/api/projects/*/snapshot", (r) => r.abort());
   await page.goto(`/p/${key}`);
-  await expect(page.getByRole("heading", { name: "Papan tidak bisa dimuat" })).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByText("Periksa koneksi Anda, lalu coba lagi.")).toBeVisible();
-  await expect(page.getByText("Gagal memuat ulang papan")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Task tidak bisa dimuat." })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("alert").filter({ hasText: "Task tidak bisa dimuat." })).toContainText("Periksa koneksi Anda, lalu coba lagi.");
+  await expect(page.getByText("Gagal memuat ulang task")).toHaveCount(0);
   await page.unroute("**/api/projects/*/snapshot");
   await page.getByRole("button", { name: "Coba lagi" }).click();
   await expect(page.getByRole("combobox", { name: "Tambah task di To Do" })).toBeVisible({ timeout: 10_000 });

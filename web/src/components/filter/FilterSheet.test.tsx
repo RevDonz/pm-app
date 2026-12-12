@@ -1,4 +1,5 @@
-import { act } from "react";
+import * as Menu from "@radix-ui/react-dropdown-menu";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { applyFilterUpdate, EMPTY_FILTER, type FilterSpecV1, type FilterUpdate } from "@/lib/filter";
@@ -200,4 +201,25 @@ test("FilterSheet: a status category from a link or a saved view shows as a remo
   expect([...dialog.querySelectorAll('ul[aria-label="Kategori status"] li')].map((li) => li.textContent)).toEqual(["Kategori: Selesai", "Kategori: Dibatalkan"]);
   act(() => dialog.querySelector<HTMLButtonElement>('button[aria-label="Hapus filter Kategori: Selesai"]')!.click());
   expect(url.spec.filters.categories).toEqual(["cancelled"]);
+});
+
+test("PhoneFilterBar `more`: a 44 px '⋯' button before the switcher opens the menu 'Lainnya'; no button without items (R28)", async () => {
+  const draw = (more?: ReactNode) =>
+    act(() => root.render(<PhoneFilterBar spec={EMPTY_FILTER} onChange={() => {}} members={[]} labels={[]} meId="me-id" shown={1} trailing={<nav>Tata letak</nav>} more={more} />));
+  const button = () => host.querySelector<HTMLButtonElement>('button[aria-label="Lainnya"]');
+  draw();
+  expect(button()).toBeNull();
+  const onSelect = vi.fn();
+  draw(<Menu.Item onSelect={onSelect}>Kolom…</Menu.Item>);
+  expect(button()!.className).toContain("size-11");
+  expect(button()!.nextElementSibling?.textContent).toBe("Tata letak");
+  await act(async () => {
+    button()!.focus();
+    button()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  });
+  const menu = document.querySelector('[role="menu"]')!;
+  expect(menu.getAttribute("aria-label")).toBe("Lainnya");
+  expect(menu.hasAttribute("aria-labelledby")).toBe(false);
+  await act(async () => (menu.querySelector('[role="menuitem"]') as HTMLElement).click());
+  expect(onSelect).toHaveBeenCalledTimes(1);
 });

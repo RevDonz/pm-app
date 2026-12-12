@@ -191,7 +191,7 @@ func TestEmailNotificationRespectsPreference(t *testing.T) {
 	e := newEnv(t)
 	on := e.user("on@x.test", "On", "member")
 	off := e.user("off@x.test", "Off", "member")
-	_, err := e.pool.Exec(context.Background(), `UPDATE users SET email_notify_kinds='{}', email_notifications=false WHERE id=$1`, off)
+	_, err := e.pool.Exec(context.Background(), `UPDATE users SET email_notify_kinds='{}' WHERE id=$1`, off)
 	require.NoError(t, err)
 	it := e.item(e.p, `"`)
 

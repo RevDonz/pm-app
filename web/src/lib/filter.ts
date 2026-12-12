@@ -5,6 +5,7 @@
 // vectors in api/internal/filter/testdata/cases.json.
 
 import { PRIORITY_LABEL, TYPE_NAME } from "./board";
+import { CATEGORY_LABEL } from "./statuses";
 import { addDays, formatDayMonth, formatDayMonthYear } from "./wib";
 import type { Cycle, Item, ItemType, Priority, StatusCategory } from "./types";
 
@@ -508,15 +509,8 @@ export interface FilterChip {
   deleted: boolean;
 }
 
-export const CATEGORY_NAME: Record<StatusCategory, string> = {
-  backlog: "Backlog",
-  unstarted: "Belum dimulai",
-  started: "Sedang dikerjakan",
-  review: "Review",
-  awaiting_confirmation: "Menunggu konfirmasi",
-  done: "Selesai",
-  cancelled: "Dibatalkan",
-};
+/** Category names in filter chips: the app's one list (spec §5.0.7). */
+export const CATEGORY_NAME: Record<StatusCategory, string> = CATEGORY_LABEL;
 export const DUE_PRESET_NAME: Record<(typeof DUE_PRESETS)[number], string> = {
   overdue: "Terlambat",
   today: "Hari ini",
