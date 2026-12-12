@@ -2,8 +2,8 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, test } from "vitest";
 import * as Y from "yjs";
-import { HttpApiClient, type ApiClient } from "../src/api.js";
-import { PREAUTH_PER_IP } from "../src/limits.js";
+import { HttpApiClient, type ApiClient, type CheckFailure } from "../src/api.js";
+import { DEFAULT_LIMITS, PREAUTH_PER_IP } from "../src/limits.js";
 import { FakeGo } from "./fakeApi.js";
 import {
   authFrame,
@@ -55,7 +55,10 @@ function samePage(r: Running, c: TestClaims, o: Partial<TestClaims> = {}): TestC
   return pageClaims(r.go, Date.now(), { pid: c.pid, prj: c.prj, ...o });
 }
 
-/** Resolves once no check was made for longer than the 5 s between re-checks; fails after 25 s. */
+/** The 5 s between re-checks of unverified connections, shortened. */
+const FAST = { unverifiedRecheckMs: 200 };
+
+/** Resolves once no check was made for several re-check intervals (FAST or shorter). */
 async function stopsAsking(r: Running): Promise<void> {
   let n = -1;
   let since = Date.now();
@@ -64,8 +67,8 @@ async function stopsAsking(r: Running): Promise<void> {
       n = r.go.checks.length;
       since = Date.now();
     }
-    return Date.now() - since > 5_500;
-  }, 25_000);
+    return Date.now() - since > 1_000;
+  }, 15_000);
 }
 
 const serverDoc = (r: Running, c: TestClaims) => r.collab.hocuspocus.documents.get(`page:${c.pid}`);
@@ -365,7 +368,7 @@ describe("access check on every connect (T16b)", () => {
   }, 30_000);
 
   test("a burst against a slow api (1.2 s per check, 60 connects): all get in, and those let in unchecked are checked soon after", async () => {
-    const r = await running();
+    const r = await running(testConfig(), { limits: FAST });
     const c = pageClaims(r.go, Date.now());
     const logs = captureLogs();
     cleanups.push(() => logs.restore());
@@ -384,10 +387,11 @@ describe("access check on every connect (T16b)", () => {
     await stopsAsking(r); // every answered connection is asked about no further
     expect(r.go.maxChecksInFlight).toBeLessThanOrEqual(2);
     expect(ps.slice(0, -1).every((p) => p.closeCodes.length === 0)).toBe(true);
-  }, 60_000);
+  }, 45_000);
 
-  test("api down at the connect, back a few seconds later: the revoked user and the stale writer are closed within about 5 s, the others stay", async () => {
-    const r = await running();
+  test("api down at the connect, back a few seconds later: the revoked user and the stale writer are closed at the next re-check (every 5 s), the others stay", async () => {
+    expect([DEFAULT_LIMITS.unverifiedRecheckMs, DEFAULT_LIMITS.unverifiedMaxBadMs]).toEqual([5_000, 30_000]);
+    const r = await running(testConfig(), { limits: FAST });
     const c = pageClaims(r.go, Date.now());
     const [gone, archived, fine, reader] = [samePage(r, c), samePage(r, c), samePage(r, c), samePage(r, c, { m: "r" })];
     const modes: Record<string, "write" | "read" | "none"> = { [gone.uid]: "none", [archived.uid]: "read", [reader.uid]: "read" };
@@ -396,17 +400,86 @@ describe("access check on every connect (T16b)", () => {
     const ps = [gone, archived, fine, reader].map((x) => open(r, x));
     for (const p of ps) expect(await p.outcome).toBe("synced");
     const before = r.go.checks.length;
-    await waitFor(() => r.go.checks.length > before, 8_000); // asked again while still down …
+    await waitFor(() => r.go.checks.length > before + 1); // asked again while still down …
     await sleep(200);
     expect(ps.flatMap((p) => p.closeCodes)).toEqual([]); // … which closes nobody
     r.go.checkDown = false;
-    const back = Date.now();
-    await waitFor(() => ps[0]!.closeCodes.includes(4403) && ps[1]!.closeCodes.includes(4403), 10_000);
-    expect(Date.now() - back).toBeLessThan(9_000); // ≈ 5 s, not the 60 s re-check
+    await waitFor(() => ps[0]!.closeCodes.includes(4403) && ps[1]!.closeCodes.includes(4403), 10_000); // not the 60 s re-check
     await sleep(200);
     expect([ps[2]!.closeCodes, ps[3]!.closeCodes]).toEqual([[], []]);
     await stopsAsking(r);
-  }, 45_000);
+  }, 30_000);
+
+  test("an unverified connection is closed 4503 after 30 s of bad answers in a row; any other result starts the clock again; verified ones stay; typed text is stored later", async () => {
+    let ahead = 0; // the clock is moved, the test does not wait 30 s
+    const r = await running(testConfig(), { now: () => Date.now() + ahead, limits: { unverifiedRecheckMs: 30 } });
+    const at = () => Date.now() + ahead;
+    const c = pageClaims(r.go, at());
+    const verified = open(r, c);
+    expect(await verified.outcome).toBe("synced");
+    r.go.checkDown = true;
+    const join = async () => {
+      r.go.checkFailure = "api_unreachable";
+      const p = open(r, pageClaims(r.go, at(), { pid: c.pid, prj: c.prj }));
+      expect(await p.outcome).toBe("synced");
+      return p;
+    };
+    /** Every re-check from now on fails like this; two of them have been handled. */
+    const answers = async (why: CheckFailure) => {
+      r.go.checkFailure = why;
+      const n = r.go.checks.length;
+      await waitFor(() => r.go.checks.length >= n + 3);
+    };
+
+    // Bad answers for 30 s: closed, not earlier.
+    const p = await join();
+    r.go.storeDown = true; // a wrong secret fails the saves too
+    p.doc.getText("t").insert(0, "typed before the close");
+    await waitFor(() => serverText(r, c) === "typed before the close");
+    await answers("bad_answer");
+    ahead += 29_000;
+    await answers("bad_answer");
+    expect(p.closeCodes).toEqual([]);
+    ahead += 1_500;
+    await waitFor(() => p.closeCodes.includes(4503));
+
+    // Unreachable or slow in between: the 30 s start again.
+    for (const other of ["api_unreachable", "api_slow"] as const) {
+      const q = await join();
+      await answers("bad_answer");
+      ahead += 20_000;
+      await answers(other);
+      await answers("bad_answer");
+      ahead += 20_000;
+      await answers("bad_answer");
+      expect(q.closeCodes, other).toEqual([]);
+      ahead += 11_000;
+      await waitFor(() => q.closeCodes.includes(4503));
+    }
+
+    // A real answer in between: verified, and bad answers no longer matter.
+    const s = await join();
+    await answers("bad_answer");
+    ahead += 20_000;
+    r.go.checkDown = false;
+    await stopsAsking(r);
+    r.go.checkDown = true;
+    r.go.checkFailure = "bad_answer";
+    ahead += 60_000;
+    await sleep(150);
+    expect(s.closeCodes).toEqual([]);
+    expect(verified.closeCodes).toEqual([]);
+
+    // Everybody leaves while the saves still fail; the text waits with the saver.
+    s.destroy();
+    verified.destroy();
+    await waitFor(() => r.collab.hocuspocus.documents.size === 0, 5_000);
+    expect(r.go.text(c.pid)).toBe("");
+    r.go.storeDown = false;
+    await r.collab.registry.flushAll(5_000);
+    expect(r.go.text(c.pid)).toBe("typed before the close");
+    expect(r.go.violations).toEqual([]);
+  }, 30_000);
 
   test("only an unreachable or slow api lets a connect in without an answer; a wrong secret, a 500 or a malformed answer closes 4503", async () => {
     // The real HTTP client against a server that answers check with a fixed reply.

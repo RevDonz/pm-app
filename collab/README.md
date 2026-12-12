@@ -58,7 +58,8 @@ Spec: `docs/superpowers/specs/2026-12-12-fase-3-design.md` §5.6.3, §5.6.4 and 
   out, and asked about again every 5 s until Go answers. If its token is older
   than a revocation collab heard of in the last 65 s (≤ 5 s slack) → 4503.
   Anything else (401 = wrong secret, 400, 500, a malformed answer: `bad_answer`,
-  logged as an error) → always 4503.
+  logged as an error) → always 4503; a connection accepted earlier without an
+  answer is closed 4503 after 30 s of nothing but bad answers.
 - **Load on Go:** connects share check calls, at most 2 in flight (Go has 4 slots
   for load and check). A socket with a valid token counts toward its user's 10
   from then on and no longer against the pre-auth sockets per IP and in all; the

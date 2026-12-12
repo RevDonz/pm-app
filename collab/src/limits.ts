@@ -61,6 +61,8 @@ export const REVOCATION_WINDOW_MS = 65_000;
 export const ACCESS_CHECK_TIMEOUT_MS = 2_000;
 /** A connection let in without an answer is checked again this often until Go answers. */
 export const UNVERIFIED_RECHECK_MS = 5_000;
+/** … and closed when Go gives nothing but bad answers (a wrong secret, a 500) for this long. */
+export const UNVERIFIED_MAX_BAD_MS = 30_000;
 
 /** Close codes (P12 table). */
 export const CLOSE = Object.freeze({
@@ -77,6 +79,8 @@ export const CLOSE = Object.freeze({
 export type Limits = {
   preauthTimeoutMs: number;
   accessCheckTimeoutMs: number;
+  unverifiedRecheckMs: number;
+  unverifiedMaxBadMs: number;
   preauthMaxMessages: number;
   preauthMaxBytes: number;
   preauthPerIp: number;
@@ -97,6 +101,8 @@ export type Limits = {
 export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
   preauthTimeoutMs: PREAUTH_TIMEOUT_MS,
   accessCheckTimeoutMs: ACCESS_CHECK_TIMEOUT_MS,
+  unverifiedRecheckMs: UNVERIFIED_RECHECK_MS,
+  unverifiedMaxBadMs: UNVERIFIED_MAX_BAD_MS,
   preauthMaxMessages: PREAUTH_MAX_MESSAGES,
   preauthMaxBytes: PREAUTH_MAX_BYTES,
   preauthPerIp: PREAUTH_PER_IP,

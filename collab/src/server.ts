@@ -19,7 +19,6 @@ import {
   MAX_MESSAGE_BYTES,
   REVOCATION_WINDOW_MS,
   SIZE_MEASURE_INTERVAL_MS,
-  UNVERIFIED_RECHECK_MS,
   WindowCounter,
   type Limits,
 } from "./limits.js";
@@ -115,6 +114,9 @@ type Revocation = { at: number; seq: number };
 /** Go's answer about opening a connection, or why there is no (current) one. */
 type Verdict = "allowed" | "refused" | CheckFailure;
 
+/** A connection let in without an answer; `badSince`: start of an unbroken run of bad answers. */
+type Unverified = { c: CollabContext; badSince: number | null };
+
 /** Per-socket state: admission, budgets, identity. */
 type Sock = {
   ws: WebSocket;
@@ -132,7 +134,7 @@ type Sock = {
   /** Per document: the last revocation noted before Go was asked about this connection. */
   checkedAt: Map<string, number>;
   /** Documents it was let into without an answer from Go: asked again every 5 s. */
-  unverified: Map<string, CollabContext>;
+  unverified: Map<string, Unverified>;
   /** Close sent: nothing it still sends is processed, and it no longer counts. */
   closing: boolean;
   /** Its slots (pre-auth, per user, per process) have been given back. */
@@ -289,14 +291,14 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
   // Runs only while some connection is unverified.
   let unverifiedTimer: NodeJS.Timeout | null = null;
   function markUnverified(sock: Sock, documentName: string, c: CollabContext): void {
-    sock.unverified.set(documentName, c);
+    sock.unverified.set(documentName, { c, badSince: null });
     if (unverifiedTimer) return;
     let running = false;
     unverifiedTimer = setInterval(() => {
       if (running) return;
       running = true;
       void recheckUnverified().finally(() => (running = false));
-    }, UNVERIFIED_RECHECK_MS).unref();
+    }, lim.unverifiedRecheckMs).unref();
   }
 
   function stopUnverified(): void {
@@ -306,17 +308,26 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
 
   /**
    * Asks again about the connections let in without an answer, through the same
-   * bounded calls as the connects. Still no usable answer: they stay, and are
-   * asked about again in 5 s.
+   * bounded calls as the connects. Unreachable or slow: they stay, and are asked
+   * about again in 5 s. Nothing but bad answers for 30 s (a wrong secret does not
+   * mend itself): closed 4503 like a connect would be; what was typed stays with
+   * the saver.
    */
   async function recheckUnverified(): Promise<void> {
-    const open = [...socks].flatMap((sock) => [...sock.unverified].map(([name, c]) => ({ sock, name, c })));
+    const open = [...socks].flatMap((sock) => [...sock.unverified].map(([name, entry]) => ({ sock, name, entry })));
     if (open.length === 0) return stopUnverified();
     let closed = 0;
     await Promise.all(
-      open.map(async ({ sock, name, c }) => {
-        const { verdict, seq } = await confirmAccess(c);
+      open.map(async ({ sock, name, entry }) => {
+        const { verdict, seq } = await confirmAccess(entry.c);
         if (sock.closed || sock.closing) return;
+        if (verdict === "bad_answer") {
+          entry.badSince ??= now();
+          if (now() - entry.badSince < lim.unverifiedMaxBadMs) return;
+          log.warn("collab connection closed", { code: CLOSE.BUSY, reason: "access_check_failed", check: verdict, ip: sock.ip });
+          return closeSock(sock, CLOSE.BUSY, "");
+        }
+        entry.badSince = null;
         if (verdict === "allowed") {
           sock.unverified.delete(name);
           sock.checkedAt.set(name, seq);
