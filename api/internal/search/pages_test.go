@@ -130,6 +130,9 @@ func TestSearchPagesExactTitleFirst(t *testing.T) {
 		e.page(p, fmt.Sprintf("Rapat bagian %d", i), strings.Repeat("rapat ", 30), "")
 		e.page(p, fmt.Sprintf("100%% bagian %d", i), "", "")
 	}
+	// Also when more pages than are ranked for their words are newer.
+	e.exec(`INSERT INTO pages (id, project_id, title, sort_key, content_text)
+	        SELECT gen_random_uuid(), $1, 'Rapat ke-' || g, 'a', '' FROM generate_series(1, 150) g`, p)
 	for q, want := range map[string]string{"rapat": "Rapat", "RAPAT": "Rapat", "100%": "100%"} {
 		hits := e.pages(e.c, q)
 		require.Len(t, hits, 5, q)
