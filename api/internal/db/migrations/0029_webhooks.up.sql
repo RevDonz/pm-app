@@ -44,8 +44,11 @@ CREATE TABLE webhooks (
     created_at        timestamptz NOT NULL DEFAULT now(),
     updated_at        timestamptz NOT NULL DEFAULT now()
 );
+-- The worker rewrites the cursor and the delivery state on every event. Free
+-- space per page, and no index on a column it writes, keep those updates HOT;
+-- it finds due webhooks by a scan of this small table (at most 10 per project).
+ALTER TABLE webhooks SET (fillfactor = 70);
 CREATE INDEX webhooks_project_idx ON webhooks (project_id);
-CREATE INDEX webhooks_due_idx ON webhooks (state, next_attempt_at);
 
 -- The delivery log: one row per attempt, the last 100 per webhook (the
 -- housekeeping job prunes). seq is NULL for a ping.
@@ -57,8 +60,8 @@ CREATE TABLE webhook_deliveries (
     event_type  text NOT NULL,
     attempt     int NOT NULL,
     status      int NULL,
-    error_kind  text NULL,
-    error       text NULL,
+    error_kind  text NULL CHECK (error_kind IN ('timeout','connect','blocked_address','redirect','http')),
+    error       text NULL CHECK (char_length(error) <= 500),
     duration_ms int NOT NULL,
     at          timestamptz NOT NULL DEFAULT now()
 );

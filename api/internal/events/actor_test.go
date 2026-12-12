@@ -52,12 +52,12 @@ func TestEmitWritesActorKindAndVia(t *testing.T) {
 	budi := e.User("budi@x.test", "Budi", "member")
 	tok := testutil.InsertAPIToken(t, e.Pool, budi, testutil.TokenOpts{})
 	it := e.Create("Judul")
-	awaiting := e.Awaiting("Mohon dicek")
+	awaiting, confirmed := e.Awaiting("Mohon dicek"), e.Awaiting("Sudah benar")
 	api := events.ViaAPI
 
 	// check runs act and asserts that every event it wrote, of which there is
-	// at least one of type want, is stored and read back as (kind, via).
-	check := func(name, want, kind string, via *string, act func()) {
+	// at least one of each type in want, is stored and read back as (kind, via).
+	check := func(name string, want []string, kind string, via *string, act func()) {
 		t.Helper()
 		since := lastSeq(t, e.Pool, e.P.ID)
 		act()
@@ -70,7 +70,7 @@ func TestEmitWritesActorKindAndVia(t *testing.T) {
 			assert.Equal(t, kind, *r.Kind, "%s: %s", name, r.Type)
 			assert.Equal(t, via, r.Via, "%s: %s", name, r.Type)
 		}
-		assert.Contains(t, types, want, name)
+		assert.Subset(t, types, want, name)
 		evs, err := events.LoadSince(t.Context(), e.Pool, e.P.ID, since, 100)
 		require.NoError(t, err)
 		require.Len(t, evs, len(rows))
@@ -85,19 +85,29 @@ func TestEmitWritesActorKindAndVia(t *testing.T) {
 	}
 
 	path := "/api/items/" + it.ID.String()
-	check("session PATCH", events.ItemUpdated, events.ActorMember, nil, func() {
+	check("session PATCH", []string{events.ItemUpdated}, events.ActorMember, nil, func() {
 		rec := e.Do("PATCH", path, `{"title":"Dari sesi"}`, e.C)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	})
-	check("token PATCH", events.ItemUpdated, events.ActorMember, &api, func() {
+	check("token PATCH", []string{events.ItemUpdated}, events.ActorMember, &api, func() {
 		rec := e.DoToken("PATCH", path, `{"title":"Dari token"}`, tok)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	})
-	check("requester reply", events.CommentCreated, events.ActorRequester, nil, func() {
+	check("requester reply", []string{events.CommentCreated}, events.ActorRequester, nil, func() {
 		rec := e.Do("POST", "/api/r/"+e.RequesterToken(awaiting.ID)+"/reply", `{"comment":"Masih salah"}`, nil)
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	})
-	check("expiry job", events.ItemUpdated, events.ActorSystem, nil, func() {
+	// Confirm goes through workflow.Move, the path the expiry job and the
+	// members' moves share: the item and the activity are the requester's.
+	check("requester confirm", []string{events.ItemUpdated, events.ActivityCreated}, events.ActorRequester, nil, func() {
+		var round uuid.UUID
+		require.NoError(t, e.Pool.QueryRow(t.Context(),
+			`SELECT id FROM confirmations WHERE item_id = $1 AND status = 'pending'`, confirmed.ID).Scan(&round))
+		rec := e.Do("POST", "/api/r/"+e.RequesterToken(confirmed.ID)+"/confirm", `{"confirmation_id":"`+round.String()+`"}`, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Equal(t, "done", e.Category(confirmed.ID))
+	})
+	check("expiry job", []string{events.ItemUpdated}, events.ActorSystem, nil, func() {
 		n, err := jobs.ExpireDue(t.Context(), e.Pool, e.WF, time.Now().Add(8*24*time.Hour))
 		require.NoError(t, err)
 		require.Equal(t, 1, n)
@@ -253,9 +263,17 @@ func TestWebhookTablesChecks(t *testing.T) {
 
 	// Deliveries: seq is NULL for a ping; they go with their webhook, and the
 	// webhook with its project.
-	_, err = pool.Exec(ctx, `INSERT INTO webhook_deliveries (id, webhook_id, delivery_id, event_type, attempt, duration_ms)
-		VALUES ($1, $2, 'd', 'webhook.ping', 1, 12)`, uuid.Must(uuid.NewV7()), id)
-	require.NoError(t, err)
+	deliver := func(kind, text any) error {
+		_, err := pool.Exec(ctx, `INSERT INTO webhook_deliveries (id, webhook_id, delivery_id, event_type, attempt, error_kind, error, duration_ms)
+			VALUES ($1, $2, 'd', 'webhook.ping', 1, $3, $4, 12)`, uuid.Must(uuid.NewV7()), id, kind, text)
+		return err
+	}
+	for _, kind := range []any{nil, "timeout", "connect", "blocked_address", "redirect", "http"} {
+		require.NoError(t, deliver(kind, long(500)), "%v", kind)
+	}
+	require.NoError(t, deliver(nil, nil))
+	requireCheckViolation(t, deliver("x", nil), "webhook_deliveries_error_kind_check")
+	requireCheckViolation(t, deliver("http", long(501)), "webhook_deliveries_error_check")
 	_, err = pool.Exec(ctx, `DELETE FROM projects WHERE id = $1`, p)
 	require.NoError(t, err)
 	var n int

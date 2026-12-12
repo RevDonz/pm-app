@@ -62,8 +62,11 @@ func TestWebhooksMigrationOnLiveData(t *testing.T) {
 	assert.Equal(t, log, logHash(), "up changes no event")
 	assert.Equal(t, node, filenode(), "up does not rewrite project_events")
 	assert.Equal(t, 2, one(`SELECT count(*) FROM project_events WHERE actor_kind IS NULL AND actor_via IS NULL`), "no backfill")
-	assert.Equal(t, 3, one(`SELECT count(*) FROM pg_indexes
-		WHERE indexname IN ('webhooks_project_idx', 'webhooks_due_idx', 'webhook_deliveries_recent_idx')`))
+	assert.Equal(t, 2, one(`SELECT count(*) FROM pg_indexes
+		WHERE indexname IN ('webhooks_project_idx', 'webhook_deliveries_recent_idx')`))
+	assert.Equal(t, 2, one(`SELECT count(*) FROM pg_indexes WHERE tablename = 'webhooks'`),
+		"the primary key and project_id only: the worker rewrites the other columns on every delivery")
+	assert.Equal(t, 1, one(`SELECT count(*) FROM pg_class WHERE relname = 'webhooks' AND 'fillfactor=70' = ANY (reloptions)`))
 	// After an image rollback Fase 2 writes into this schema.
 	require.NoError(t, fase2Insert(p, 3, &u))
 	require.NoError(t, exec(`INSERT INTO project_events (project_id, seq, type, actor_kind, actor_via) VALUES ($1, 4, 'x', 'member', 'api')`, p))
