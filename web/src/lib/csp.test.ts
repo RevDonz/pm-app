@@ -60,6 +60,9 @@ describe("rejected Host warning", () => {
       const line = String(warn.mock.calls[1][0]);
       expect(line).not.toContain("\n"); // JSON-quoted: a raw newline cannot forge a log line
       expect(line.length).toBeLessThan(300);
+      // Two long values that differ only past the cut are one entry: the set keeps the cut value.
+      cspHeader(N, { host: `x\n${"y".repeat(500)}z`, secure: false, dev: false });
+      expect(warn).toHaveBeenCalledTimes(2);
     } finally {
       warn.mockRestore();
     }

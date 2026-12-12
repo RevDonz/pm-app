@@ -37,9 +37,10 @@ const MAX_WARNED_HOSTS = 100;
  * front that rewrites Host, or a client's garbage). JSON-quoted and cut to 120 characters so it cannot forge lines.
  */
 function warnRejectedHost(host: string): void {
-  if (warnedHosts.has(host) || warnedHosts.size >= MAX_WARNED_HOSTS) return;
-  warnedHosts.add(host);
-  console.warn(`csp: Host ${JSON.stringify(host.slice(0, 120))} is not a plain host[:port]; connect-src allows 'self' only`);
+  const shown = host.slice(0, 120); // also the key: the set holds at most 100 short strings
+  if (warnedHosts.has(shown) || warnedHosts.size >= MAX_WARNED_HOSTS) return;
+  warnedHosts.add(shown);
+  console.warn(`csp: Host ${JSON.stringify(shown)} is not a plain host[:port]; connect-src allows 'self' only`);
 }
 
 /**
