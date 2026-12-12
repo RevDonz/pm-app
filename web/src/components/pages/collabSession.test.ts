@@ -376,6 +376,20 @@ describe("losing the connection", () => {
     expect(input(s).inSync).toBe(true);
   });
 
+  test("back from the back/forward cache: connected and on the page again", async () => {
+    const s = await connected();
+    showMe(s);
+    await later(300);
+    window.dispatchEvent(new Event("pagehide"));
+    server.closeAll();
+    await later(5);
+    window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+    await later(300);
+    expect(input(s).inSync).toBe(true);
+    expect(server.sockets).toHaveLength(2);
+    expect([...server.awareness.states.values()]).toEqual([{ user: { id: ME, name: "Sari", color: "#047857" } }]);
+  });
+
   test("coming back to the tab after a moment keeps the connection", async () => {
     await connected();
     await later(5_000);

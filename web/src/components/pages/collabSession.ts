@@ -178,6 +178,7 @@ export class CollabSession implements KeptPage {
     this.online = navigator.onLine !== false;
     window.addEventListener("online", this.onOnline);
     window.addEventListener("offline", this.onOffline);
+    window.addEventListener("pagehide", this.onPageHide, true); // before the provider's
     window.addEventListener("pageshow", this.onPageShow);
     document.addEventListener("visibilitychange", this.onVisible);
     this.changed();
@@ -213,6 +214,7 @@ export class CollabSession implements KeptPage {
     for (const name of [...this.timers.keys()]) this.clear(name);
     window.removeEventListener("online", this.onOnline);
     window.removeEventListener("offline", this.onOffline);
+    window.removeEventListener("pagehide", this.onPageHide, true);
     window.removeEventListener("pageshow", this.onPageShow);
     document.removeEventListener("visibilitychange", this.onVisible);
     this.connection?.destroy();
@@ -491,10 +493,16 @@ export class CollabSession implements KeptPage {
     if (document.visibilityState !== "visible") return;
     if (!this.inSync || Date.now() - (this.connection?.lastHeard() ?? 0) > WAKE_MS) this.again();
   };
-  /** Back from the back/forward cache: the provider took us off the page when it was put there. */
-  private onPageShow = (e: PageTransitionEvent): void => {
-    if (e.persisted) this.again();
+  /** Into the back/forward cache, perhaps: the provider takes us off the page. */
+  private onPageHide = (): void => {
+    this.hiddenAs = this.connection?.provider.awareness?.getLocalState() ?? null;
   };
+  private onPageShow = (e: PageTransitionEvent): void => {
+    if (!e.persisted) return;
+    if (this.hiddenAs) this.connection?.provider.awareness?.setLocalState(this.hiddenAs);
+    this.again();
+  };
+  private hiddenAs: Record<string, unknown> | null = null;
 
   /** Connects now, whatever the state of the old connection. */
   private again(): void {
