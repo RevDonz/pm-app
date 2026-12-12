@@ -16,6 +16,7 @@ import (
 	"pmapp/internal/intake"
 	"pmapp/internal/mail"
 	"pmapp/internal/storage"
+	"pmapp/internal/webhooks"
 	"pmapp/internal/workflow"
 )
 
@@ -38,7 +39,7 @@ type PruneFunc func(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time
 //	0x706d_0005 attachment-sweep, every 6 h (below; Fase 2)
 //	0x706d_0007 webhook-worker leader (Fase 3c; session lock on a dedicated
 //	            pool connection)
-//	0x706d_0008 webhook-housekeeping, every 10 min (Fase 3c)
+//	0x706d_0008 webhook-housekeeping, every 10 min (below; Fase 3c)
 //	0x706d_0009 token-housekeeping, daily (below; Fase 3c)
 //	0x706d_0010 admin set (members.lockAdminSet, api/internal/members/users.go)
 //	0x706d_0011 personal saved views (views.lockPersonalViews,
@@ -62,6 +63,7 @@ const (
 	lockAutoArchive     int64 = 0x706d_0003
 	lockUnsnooze        int64 = 0x706d_0004
 	lockAttachmentSweep int64 = 0x706d_0005
+	lockWebhooks        int64 = 0x706d_0008
 	lockTokens          int64 = 0x706d_0009
 )
 
@@ -83,7 +85,7 @@ type Deps struct {
 // DefaultJobs is the production schedule: auto-close every minute, unsnooze
 // intake requests every 10 minutes, reconcile and auto-archive every hour,
 // event and sent-email pruning every 6 hours, ended API tokens deleted every
-// day, and, when d.Store is set, the attachment sweep every 6 hours (last in
+// day, webhook housekeeping every 10 minutes, and, when d.Store is set, the attachment sweep every 6 hours (last in
 // the list). New jobs go after the existing ones and before the sweep (tests
 // address the existing ones by index).
 func DefaultJobs(d Deps) []Job {
@@ -165,6 +167,11 @@ func DefaultJobs(d Deps) []Job {
 				slog.Info("jobs: ended api tokens deleted", "count", n)
 			}
 			return err
+		}},
+		// Its first run, seconds after the api starts, also finds what a Fase 2
+		// image pruned during a rollback without looking at the cursors.
+		{Name: "webhook-housekeeping", LockID: lockWebhooks, Interval: 10 * time.Minute, Run: func(ctx context.Context) error {
+			return webhooks.Housekeep(ctx, pool, time.Now())
 		}},
 	}
 	if d.Store != nil {

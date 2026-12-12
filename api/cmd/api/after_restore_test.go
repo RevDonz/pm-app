@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -107,4 +108,33 @@ func TestRevokeTokensCommand(t *testing.T) {
 
 	assert.Equal(t, 7, count(`SELECT event_seq::int FROM projects`), "the event seq is not advanced")
 	assert.Equal(t, 1, count(`SELECT count(*) FROM sessions`), "sessions are not touched")
+}
+
+// A backup may bring back a webhook that was deleted because its URL leaked:
+// after a restore all of them wait for an admin.
+func TestAfterRestorePausesWebhooks(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	ctx := context.Background()
+	owner := insertUser(t, pool, "a@x.test")
+	testutil.InsertAPIToken(t, pool, owner, testutil.TokenOpts{})
+	var out bytes.Buffer
+	require.NoError(t, runAfterRestore(ctx, pool, &out, false))
+	assert.Contains(t, out.String(), "no webhooks")
+
+	_, err := pool.Exec(ctx, `WITH p AS (INSERT INTO projects (id, key, name, created_by, event_seq) VALUES (gen_random_uuid(), 'BIL', 'P', $1, 7) RETURNING id)
+		INSERT INTO webhooks (id, project_id, owner_user_id, url, secret, state, last_seq)
+		SELECT gen_random_uuid(), p.id, $1, 'https://x.example.com/RAHASIA', 'whsec_x', s, 5 FROM p, unnest(ARRAY['active','failing']) s`, owner)
+	require.NoError(t, err)
+	out.Reset()
+	require.NoError(t, runAfterRestore(ctx, pool, &out, false))
+	s := out.String()
+	assert.Contains(t, s, "2 webhook(s) paused")
+	assert.NotContains(t, s, "RAHASIA")
+	assert.Less(t, strings.Index(s, "event seq of"), strings.Index(s, "webhook(s) paused"))
+	assert.Less(t, strings.Index(s, "webhook(s) paused"), strings.Index(s, "active API token(s)"))
+	var n int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM webhooks w JOIN projects p ON p.id = w.project_id
+		WHERE w.state = 'paused' AND w.paused_reason = 'restore' AND w.last_seq = p.event_seq
+		  AND w.gap_from_seq = 6 AND w.gap_to_seq = p.event_seq AND w.gap_reason = 'restore' AND NOT w.gap_notified`).Scan(&n))
+	assert.Equal(t, 2, n)
 }

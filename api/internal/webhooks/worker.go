@@ -370,25 +370,15 @@ func (w *Worker) begin(ctx context.Context, conn *pgxpool.Conn, id uuid.UUID) (h
 		gapTo = h.ProjectSeq
 	}
 	if gapTo > h.LastSeq {
-		n, err := q.RecordWebhookGap(ctx, dbq.RecordWebhookGapParams{ID: h.ID, Version: h.Version, Prev: h.LastSeq, ToSeq: gapTo, At: tstz(w.cfg.Now())})
+		row, err := q.RecordWebhookGap(ctx, dbq.RecordWebhookGapParams{ID: h.ID, Version: h.Version, Prev: h.LastSeq, ToSeq: gapTo, At: tstz(w.cfg.Now())})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return h, nil, w.why(ctx, q, &h)
+		}
 		if err != nil {
 			return h, nil, fmt.Errorf("webhooks: record gap: %w", err)
 		}
-		if n == 0 {
-			return h, nil, w.why(ctx, q, &h)
-		}
-		slog.Warn("webhook events no longer in the log, gap recorded", "webhook_id", h.ID, "project_id", h.ProjectID, "from_seq", h.LastSeq+1, "to_seq", gapTo)
-		row, err := q.GetWebhookForDelivery(ctx, h.ID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return h, nil, errRoundOver
-		}
-		if err != nil {
-			return h, nil, fmt.Errorf("webhooks: reload after gap: %w", err)
-		}
-		if row.State != stateActive || row.Version != h.Version {
-			return h, nil, errRoundOver
-		}
-		h = hook{row}
+		logGap(h.ID, h.ProjectID, h.LastSeq+1, gapTo)
+		h = hook{dbq.GetWebhookForDeliveryRow(row)}
 	}
 	return h, evs, nil
 }
@@ -433,14 +423,23 @@ func (w *Worker) why(ctx context.Context, q *dbq.Queries, h *hook) error {
 }
 
 func (w *Worker) ownerLost(ctx context.Context, q *dbq.Queries, h *hook) error {
-	n, err := q.MarkWebhookOwnerLost(ctx, dbq.MarkWebhookOwnerLostParams{ID: h.ID, Version: h.Version})
+	if err := markOwnerLost(ctx, q, h.ID, h.ProjectID, h.Version); err != nil {
+		return err
+	}
+	return errRoundOver
+}
+
+// markOwnerLost stops a webhook whose owner is deactivated or cannot see the
+// project, unless it changed since version.
+func markOwnerLost(ctx context.Context, q *dbq.Queries, id, projectID uuid.UUID, version int64) error {
+	n, err := q.MarkWebhookOwnerLost(ctx, dbq.MarkWebhookOwnerLostParams{ID: id, Version: version})
 	if err != nil {
 		return fmt.Errorf("webhooks: owner lost: %w", err)
 	}
 	if n > 0 {
-		slog.Warn("webhook stopped: its owner is deactivated or cannot see the project", "webhook_id", h.ID, "project_id", h.ProjectID)
+		slog.Warn("webhook stopped: its owner is deactivated or cannot see the project", "webhook_id", id, "project_id", projectID)
 	}
-	return errRoundOver
+	return nil
 }
 
 // advance moves the cursor past events that need no POST.

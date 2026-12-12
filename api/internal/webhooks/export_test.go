@@ -119,5 +119,12 @@ func SetRnd(w *Worker, f func() float64) { w.rnd = f }
 // Call it before Run.
 func SetHold(w *Worker, min, max time.Duration) { w.holdMin, w.holdMax = min, max }
 
+// SetTrimBatch changes how many rows one DELETE of the delivery log touches.
+func SetTrimBatch(n int32) (restore func()) {
+	old := trimBatch
+	trimBatch = n
+	return func() { trimBatch = old }
+}
+
 // LockLeader is the advisory key of the worker's leader.
 const LockLeader = lockLeader

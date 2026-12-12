@@ -159,6 +159,7 @@ func adminAfterRestore(args []string) error {
 
 // runAfterRestore pushes every project's event seq past anything a client may
 // hold, so stale clients get resync_required (see events.RestoreSeqJump).
+// Webhooks are paused and moved to the new seqs (webhooks.AfterRestore).
 // Then it lists the active API tokens: one revoked after the backup was taken
 // is active again in the restored database. revoke ends them all.
 func runAfterRestore(ctx context.Context, pool *pgxpool.Pool, out io.Writer, revoke bool) error {
@@ -167,6 +168,15 @@ func runAfterRestore(ctx context.Context, pool *pgxpool.Pool, out io.Writer, rev
 		return err
 	}
 	fmt.Fprintf(out, "event seq of %d project(s) advanced by %d; clients will reload their boards\n", n, events.RestoreSeqJump)
+	hooks, err := webhooks.AfterRestore(ctx, pool)
+	if err != nil {
+		return err
+	}
+	if hooks == 0 {
+		fmt.Fprintln(out, "no webhooks")
+	} else {
+		fmt.Fprintf(out, "%d webhook(s) paused; one deleted after the backup was taken is back, so check each URL in the project settings before pressing Lanjutkan\n", hooks)
+	}
 	tokens, err := apitokens.ListActive(ctx, pool)
 	if err != nil {
 		return err

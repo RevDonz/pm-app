@@ -244,11 +244,12 @@ type ListDueWebhooksRow struct {
 }
 
 // The webhook delivery worker (spec §5.9.3, api/internal/webhooks/worker.go).
-// Two queries here return the signing secrets, which nothing else does: their
-// rows are copied into webhooks.hook and never logged or serialised.
+// Two queries here, and RecordWebhookGap, return the signing secrets, which
+// nothing else does: their rows are copied into webhooks.hook and never logged
+// or serialised.
 //
-// "version" moves with every change an admin makes (and every change of
-// state), never with the worker's own cursor and retry writes. Each result is
+// "version" moves with every change an admin makes, every change of state and
+// every recorded gap, never with the worker's own results. Each result is
 // written only while the webhook is active and has the version the delivery
 // was made under, so a pause, a resume or a new URL is never overwritten.
 // Whoever else moves last_seq must bump version too: an unexpected last_seq
@@ -373,40 +374,6 @@ func (q *Queries) RecordWebhookFailure(ctx context.Context, arg RecordWebhookFai
 		arg.Error,
 		arg.State,
 		arg.PausedReason,
-		arg.ID,
-		arg.Version,
-		arg.Prev,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const recordWebhookGap = `-- name: RecordWebhookGap :execrows
-UPDATE webhooks SET
-    gap_from_seq = CASE WHEN gap_notified THEN last_seq + 1 ELSE LEAST(gap_from_seq, last_seq + 1) END,
-    gap_to_seq = $1::bigint,
-    gap_reason = CASE WHEN NOT gap_notified AND gap_reason = 'restore' THEN 'restore' ELSE 'pruned' END,
-    gap_at = $2, gap_notified = false, last_seq = $1::bigint
-WHERE id = $3 AND state = 'active' AND version = $4 AND last_seq = $5
-`
-
-type RecordWebhookGapParams struct {
-	ToSeq   int64              `json:"to_seq"`
-	At      pgtype.Timestamptz `json:"at"`
-	ID      uuid.UUID          `json:"id"`
-	Version int64              `json:"version"`
-	Prev    int64              `json:"prev"`
-}
-
-// The events up to to_seq are gone from the log (pruned): the cursor moves
-// past them. A gap the receiver was not told about yet grows; 'restore' says
-// more than 'pruned' and stays.
-func (q *Queries) RecordWebhookGap(ctx context.Context, arg RecordWebhookGapParams) (int64, error) {
-	result, err := q.db.Exec(ctx, recordWebhookGap,
-		arg.ToSeq,
-		arg.At,
 		arg.ID,
 		arg.Version,
 		arg.Prev,

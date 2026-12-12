@@ -26,10 +26,31 @@ WHERE p.id = $1;
 SELECT id, event_seq FROM projects;
 
 -- name: ListEventPruneCutoffs :many
-SELECT project_id, max(seq)::bigint AS max_seq
-FROM project_events
-WHERE created_at < $1
-GROUP BY project_id;
+-- Per project with events older than older_than, the highest seq to delete:
+-- the highest of those events (cut), as before Fase 3, unless a webhook has
+-- not got that far. Then only up to the slowest cursor (held), but at least
+-- up to the hard limits: the highest event older than hard_older_than, and
+-- all but the last hold_events. Never past cut: the limits bound what a
+-- webhook holds back and take nothing away inside the retention.
+--
+-- It reads project_events through project_events_created_idx, only what is
+-- past the retention, and one small scan of webhooks. GREATEST skips NULLs.
+SELECT t.project_id,
+       (CASE WHEN h.held IS NULL THEN t.cut
+             ELSE LEAST(t.cut, GREATEST(h.held, t.hard_cut, p.event_seq - sqlc.arg(hold_events)::bigint))
+        END)::bigint AS max_seq
+FROM (
+    SELECT project_id, max(seq) AS cut, max(seq) FILTER (WHERE created_at < sqlc.arg(hard_older_than)::timestamptz) AS hard_cut
+    FROM project_events
+    WHERE created_at < sqlc.arg(older_than)::timestamptz
+    GROUP BY project_id
+) t
+JOIN projects p ON p.id = t.project_id
+LEFT JOIN (
+    SELECT project_id, min(last_seq) AS held FROM webhooks
+    WHERE state IN ('active', 'failing', 'owner_lost')
+    GROUP BY project_id
+) h ON h.project_id = t.project_id;
 
 -- name: PruneProjectEventsUpTo :execrows
 -- Deletes up to batch_size of the oldest events of one project with seq <= max_seq.

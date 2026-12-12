@@ -1,9 +1,10 @@
 -- The webhook delivery worker (spec §5.9.3, api/internal/webhooks/worker.go).
--- Two queries here return the signing secrets, which nothing else does: their
--- rows are copied into webhooks.hook and never logged or serialised.
+-- Two queries here, and RecordWebhookGap, return the signing secrets, which
+-- nothing else does: their rows are copied into webhooks.hook and never logged
+-- or serialised.
 --
--- "version" moves with every change an admin makes (and every change of
--- state), never with the worker's own cursor and retry writes. Each result is
+-- "version" moves with every change an admin makes, every change of state and
+-- every recorded gap, never with the worker's own results. Each result is
 -- written only while the webhook is active and has the version the delivery
 -- was made under, so a pause, a resume or a new URL is never overwritten.
 -- Whoever else moves last_seq must bump version too: an unexpected last_seq
@@ -100,17 +101,6 @@ UPDATE webhooks w SET
         SELECT duration_ms FROM webhook_deliveries
         WHERE webhook_id = w.id AND seq IS NOT NULL AND webhook_deliveries.attempt > 0 ORDER BY at DESC LIMIT 20) d)
 WHERE w.id = sqlc.arg(id) AND w.state = 'active' AND version = sqlc.arg(version) AND last_seq = sqlc.arg(prev);
-
--- name: RecordWebhookGap :execrows
--- The events up to to_seq are gone from the log (pruned): the cursor moves
--- past them. A gap the receiver was not told about yet grows; 'restore' says
--- more than 'pruned' and stays.
-UPDATE webhooks SET
-    gap_from_seq = CASE WHEN gap_notified THEN last_seq + 1 ELSE LEAST(gap_from_seq, last_seq + 1) END,
-    gap_to_seq = sqlc.arg(to_seq)::bigint,
-    gap_reason = CASE WHEN NOT gap_notified AND gap_reason = 'restore' THEN 'restore' ELSE 'pruned' END,
-    gap_at = sqlc.arg(at), gap_notified = false, last_seq = sqlc.arg(to_seq)::bigint
-WHERE id = sqlc.arg(id) AND state = 'active' AND version = sqlc.arg(version) AND last_seq = sqlc.arg(prev);
 
 -- name: NoteWebhookStalled :execrows
 -- Shows a fault on our side that does not go away. It is no attempt and no

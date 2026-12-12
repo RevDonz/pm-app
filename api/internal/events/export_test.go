@@ -1,6 +1,16 @@
 package events
 
-import "context"
+import (
+	"context"
+	"time"
+
+	"pmapp/internal/db/dbq"
+)
+
+// PruneCutoffs is the query of Prune.
+func PruneCutoffs(ctx context.Context, q dbq.DBTX, olderThan time.Time) ([]dbq.ListEventPruneCutoffsRow, error) {
+	return pruneCutoffs(ctx, q, olderThan)
+}
 
 // PollOnce runs one dispatch cycle synchronously. Not for use alongside Run.
 func (d *Dispatcher) PollOnce(ctx context.Context) error { return d.poll(ctx) }

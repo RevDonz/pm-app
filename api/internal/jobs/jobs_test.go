@@ -317,7 +317,7 @@ func TestDefaultJobsPruneCutoffIs30Days(t *testing.T) {
 		return 0, nil
 	}
 	js := jobs.DefaultJobs(jobs.Deps{Pool: e.pool, Workflow: e.wf, Prune: prune})
-	require.Len(t, js, 5)
+	require.Len(t, js, 6)
 	require.Equal(t, time.Minute, js[0].Interval)
 	require.Equal(t, 6*time.Hour, js[1].Interval)
 	locks := map[int64]string{}
@@ -539,8 +539,8 @@ func TestDefaultJobsTokenHousekeeping(t *testing.T) {
 	ds, err := storage.NewDiskStore(t.TempDir())
 	require.NoError(t, err)
 	js := jobs.DefaultJobs(jobs.Deps{Pool: e.pool, Workflow: e.wf, Store: ds})
-	require.Len(t, js, 6)
-	assert.Equal(t, "attachment-sweep", js[5].Name)
+	require.Len(t, js, 7)
+	assert.Equal(t, "attachment-sweep", js[6].Name)
 	j := js[4]
 	assert.Equal(t, "token-housekeeping", j.Name)
 	assert.Equal(t, 24*time.Hour, j.Interval)
@@ -561,4 +561,23 @@ func TestDefaultJobsTokenHousekeeping(t *testing.T) {
 	var n int
 	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT count(*) FROM api_tokens`).Scan(&n))
 	assert.Equal(t, 1, n)
+}
+
+// X-4: after the existing jobs and before the optional sweep.
+func TestDefaultJobsWebhookHousekeeping(t *testing.T) {
+	e := newEnv(t)
+	js := jobs.DefaultJobs(jobs.Deps{Pool: e.pool, Workflow: e.wf})
+	j := js[len(js)-1]
+	assert.Equal(t, "webhook-housekeeping", j.Name)
+	assert.Equal(t, 10*time.Minute, j.Interval)
+	assert.EqualValues(t, 0x706d_0008, j.LockID)
+
+	// It records what a prune by a Fase 2 image left behind.
+	_, err := e.pool.Exec(context.Background(), `WITH p AS (UPDATE projects SET event_seq = 9 RETURNING id, created_by),
+		d AS (DELETE FROM project_events)
+		INSERT INTO webhooks (id, project_id, owner_user_id, url, secret, state, last_seq)
+		SELECT gen_random_uuid(), id, created_by, 'https://x.example.com', 's', 'active', 4 FROM p LIMIT 1`)
+	require.NoError(t, err)
+	require.NoError(t, j.Run(context.Background()))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM webhooks WHERE gap_from_seq = 5 AND gap_to_seq = 9 AND gap_reason = 'pruned' AND last_seq = 9`))
 }

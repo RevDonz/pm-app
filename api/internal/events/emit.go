@@ -21,6 +21,14 @@ import (
 // ErrProjectNotFound is returned when the event's project does not exist.
 var ErrProjectNotFound = errors.New("events: project not found")
 
+// What Prune keeps beyond the retention for a webhook that still has to
+// deliver it (G40): events at most this much older, and at most the last this
+// many of a project. Past that the webhook gets a gap (webhooks.DetectGaps).
+const (
+	CursorHold             = 7 * 24 * time.Hour
+	CursorHoldEvents int64 = 200_000
+)
+
 // pruneBatchSize bounds the rows one Prune DELETE touches, to keep locks short.
 var pruneBatchSize int32 = 5000
 
@@ -182,11 +190,17 @@ func MinRetainedSeq(ctx context.Context, q dbq.DBTX, projectID uuid.UUID) (int64
 // monotonic in seq. To keep the retained range contiguous, Prune deletes per
 // project every event up to the highest seq older than olderThan; a few
 // slightly younger events below that seq may go with it.
+//
+// A webhook in state active, failing or owner_lost holds back the events after
+// its cursor, up to CursorHold and CursorHoldEvents. A paused one does not:
+// nobody is waiting for it. Without webhooks the result is that of the
+// retention alone. No lock here makes a mutation wait: the cutoffs are a plain
+// read, and Emit only inserts above the rows being deleted.
 func Prune(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time) (int64, error) {
 	q := dbq.New(pool)
-	cutoffs, err := q.ListEventPruneCutoffs(ctx, pgtype.Timestamptz{Time: olderThan, Valid: true})
+	cutoffs, err := pruneCutoffs(ctx, pool, olderThan)
 	if err != nil {
-		return 0, fmt.Errorf("events: prune cutoffs: %w", err)
+		return 0, err
 	}
 	var total int64
 	for _, c := range cutoffs {
@@ -204,6 +218,20 @@ func Prune(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time) (int64,
 		}
 	}
 	return total, nil
+}
+
+// pruneCutoffs returns, per project with events older than olderThan, the
+// highest seq to delete.
+func pruneCutoffs(ctx context.Context, q dbq.DBTX, olderThan time.Time) ([]dbq.ListEventPruneCutoffsRow, error) {
+	rows, err := dbq.New(q).ListEventPruneCutoffs(ctx, dbq.ListEventPruneCutoffsParams{
+		OlderThan:     pgtype.Timestamptz{Time: olderThan, Valid: true},
+		HardOlderThan: pgtype.Timestamptz{Time: olderThan.Add(-CursorHold), Valid: true},
+		HoldEvents:    CursorHoldEvents,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("events: prune cutoffs: %w", err)
+	}
+	return rows, nil
 }
 
 func nilIfZero[T comparable](v T) *T {
