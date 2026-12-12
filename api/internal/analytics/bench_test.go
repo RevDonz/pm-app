@@ -130,9 +130,10 @@ func explainSQL(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) strin
 // times GET /api/analytics/overview over the last 12 months for a user who
 // sees all 11 projects (the bulk seed sets no due dates, so overdue is 0 and
 // its predicate is not exercised here): p95 of 50 calls, warm and cold (R24), must stay
-// within 800 ms. GET /api/projects/{id}/analytics of the Heavy project over
-// the same 12 months, with and without a filter, must stay within 300 ms
-// warm (cold is reported). Logs EXPLAIN (ANALYZE, BUFFERS) of the overview
+// within 800 ms. GET /api/projects/{id}/analytics of the Heavy project (with
+// labels and assignees) over the same 12 months and over the default 90
+// days, with and without a filter, must stay within 300 ms warm (cold is
+// reported). Logs EXPLAIN (ANALYZE, BUFFERS) of the overview
 // and of the two per-project history statements.
 // Skipped unless PM_ANALYTICS_BENCH=1 (make bench-analytics).
 //
@@ -164,7 +165,8 @@ func TestAnalyticsLatencyP95(t *testing.T) {
 	logf := func(format string, args ...any) { fmt.Fprintf(&out, format+"\n", args...) }
 	logf("seed: %s, %d items, %d history rows", time.Since(start).Round(time.Millisecond), res.Items, res.History)
 	// What autovacuum does on a live database once the bulk load settles.
-	for _, tbl := range []string{"work_items", "item_status_history", "projects", "project_members", "statuses"} {
+	for _, tbl := range []string{"work_items", "item_status_history", "projects", "project_members", "statuses",
+		"work_item_labels", "work_item_assignees", "labels", "users", "item_scope_history", "cycles"} {
 		_, err = pool.Exec(ctx, "VACUUM (ANALYZE) "+tbl)
 		require.NoError(t, err)
 	}
@@ -208,15 +210,19 @@ func TestAnalyticsLatencyP95(t *testing.T) {
 	}
 	base := report("schema as migrated")
 
-	// Per project (3a T7): the Heavy project, 12 months, without and with a
-	// filter, warm and cold (R24: a fresh pool and an empty velocity cache).
-	heavy := url.Values{"from": {wib.Format(from)}, "to": {wib.Format(today)}}
-	filtered := url.Values{"from": {wib.Format(from)}, "to": {wib.Format(today)},
-		"filter": {`{"v":1,"filters":{"type":["bug","feature"],"priority":["medium","high","urgent"]}}`}}
+	// Per project (3a T7): the Heavy project over 12 months and over the
+	// default 90 days (R9: no from/to), without and with a filter, warm and
+	// cold (R24: a fresh pool and an empty velocity cache).
+	const typePriority = `{"v":1,"filters":{"type":["bug","feature"],"priority":["medium","high","urgent"]}}`
+	year := url.Values{"from": {wib.Format(from)}, "to": {wib.Format(today)}}
+	yearFiltered := url.Values{"from": {wib.Format(from)}, "to": {wib.Format(today)}, "filter": {typePriority}}
 	for _, c := range []struct {
 		label string
 		q     url.Values
-	}{{"project, no filter", heavy}, {"project, filter type+priority", filtered}} {
+	}{
+		{"project, 12 months, no filter", year}, {"project, 12 months, filter type+priority", yearFiltered},
+		{"project, 90 days (default), no filter", url.Values{}}, {"project, 90 days (default), filter type+priority", url.Values{"filter": {typePriority}}},
+	} {
 		p := "/api/projects/" + res.Heavy.String() + "/analytics?" + c.q.Encode()
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, p, nil)
@@ -228,6 +234,8 @@ func TestAnalyticsLatencyP95(t *testing.T) {
 		assert.Positive(t, rep.Totals.Done, c.label)
 		assert.Positive(t, rep.Totals.Created, c.label)
 		assert.Len(t, rep.Velocity.Cycles, 6, c.label)
+		assert.Len(t, rep.ByAssignee, 9, "%s: 8 members and Tanpa penerima", c.label)
+		assert.Len(t, rep.ByLabel, 5, c.label)
 		warm, cold := measure(t, dbURL, pool, cookie, p)
 		logf("\n== %s (%s)\ntotals %+v, velocity %s %d cycles\nwarm n=%d %s\ncold n=%d %s", c.label, res.HeavyKey,
 			rep.Totals, rep.Velocity.Metric, len(rep.Velocity.Cycles), benchCalls, warm, benchCalls, cold)
@@ -237,11 +245,17 @@ func TestAnalyticsLatencyP95(t *testing.T) {
 		// with an empty velocity cache: the first request after a deploy.
 		assert.LessOrEqual(t, warm.p95, projectBudget, "%s: warm p95", c.label)
 	}
-	fromTs := pgtype.Timestamptz{Time: from, Valid: true}
-	logf("\n-- EXPLAIN (ANALYZE, BUFFERS) ListAnalyticsHistory\n%s", explainSQL(t, pool, dbq.ListAnalyticsHistorySQL,
-		res.Heavy, fromTs, pgtype.Timestamptz{Time: today.AddDate(0, 0, 1), Valid: true}))
-	logf("\n-- EXPLAIN (ANALYZE, BUFFERS) ListAnalyticsPredecessors\n%s", explainSQL(t, pool, dbq.ListAnalyticsPredecessorsSQL,
-		res.Heavy, fromTs))
+	toTs := pgtype.Timestamptz{Time: today.AddDate(0, 0, 1), Valid: true}
+	for _, r := range []struct {
+		label string
+		from  time.Time
+	}{{"12 months", from}, {"90 days", today.AddDate(0, 0, -89)}} {
+		fromTs := pgtype.Timestamptz{Time: r.from, Valid: true}
+		logf("\n-- EXPLAIN (ANALYZE, BUFFERS) ListAnalyticsHistory, %s\n%s", r.label,
+			explainSQL(t, pool, dbq.ListAnalyticsHistorySQL, res.Heavy, fromTs, toTs))
+		logf("\n-- EXPLAIN (ANALYZE, BUFFERS) ListAnalyticsPredecessors, %s\n%s", r.label,
+			explainSQL(t, pool, dbq.ListAnalyticsPredecessorsSQL, res.Heavy, fromTs))
+	}
 	if os.Getenv("PM_ANALYTICS_BENCH_CANDIDATE") == "1" {
 		ddl, label := candidateDDL, "with the candidate index"
 		if hasIndex() {
