@@ -1,8 +1,6 @@
 package server
 
 import (
-	"bytes"
-	"io"
 	"net/http"
 	"time"
 
@@ -15,9 +13,12 @@ import (
 	"pmapp/internal/pages"
 )
 
-// MaxInternalBody bounds every request body on the internal listener (a
-// store carries a Yjs state ≤ 2 MiB in base64 plus the document JSON).
-const MaxInternalBody = 6 << 20
+// In-flight cap of the internal listener: below the pool's 20 connections,
+// and it bounds the request bodies held in memory (store: ≤ 6 MiB each).
+const (
+	maxInternalInFlight = 16
+	internalSlotWait    = 5 * time.Second
+)
 
 // InternalDeps are what the internal (collab → Go) listener needs.
 type InternalDeps struct {
@@ -33,7 +34,8 @@ type InternalDeps struct {
 // NewInternal is the handler of the api's internal listener
 // (INTERNAL_HTTP_ADDR, §5.6.4): its own chi router, never mounted under /api
 // and never routed by Caddy, no session and no Origin check. Every request
-// needs the Bearer secret (401) and a body of at most MaxInternalBody (413
+// needs the Bearer secret (401), then a slot (at most maxInternalInFlight at
+// once, else 503 busy); each endpoint bounds its own body (413
 // body_too_large); unknown routes answer JSON 404.
 func NewInternal(d InternalDeps) http.Handler {
 	r := chi.NewRouter()
@@ -43,34 +45,45 @@ func NewInternal(d InternalDeps) http.Handler {
 	r.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteError(w, &httpx.Error{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "Metode tidak diizinkan"})
 	})
-	r.Use(pages.RequireBearer(d.Secret), limitBody(MaxInternalBody))
+	r.Use(pages.RequireBearer(d.Secret), limitInFlight(maxInternalInFlight, internalSlotWait))
 	pages.NewInternalHandlers(d.Pool, d.Now).Mount(r)
 	return r
 }
 
-// limitBody reads the whole body up front, at most limit bytes: a declared
-// or actual larger body is 413 body_too_large before any handler runs.
-func limitBody(limit int64) func(http.Handler) http.Handler {
-	tooLarge := &httpx.Error{Status: http.StatusRequestEntityTooLarge, Code: "body_too_large", Message: "Permintaan terlalu besar."}
+// limitInFlight runs at most n requests at once; one that finds no slot
+// within wait answers 503 busy (collab retries with backoff). It sits behind
+// the Bearer check, so only collab can take slots, and before the body is
+// read, so waiting requests hold no buffer.
+func limitInFlight(n int, wait time.Duration) func(http.Handler) http.Handler {
+	slots := make(chan struct{}, n)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.ContentLength > limit {
-				httpx.WriteError(w, tooLarge)
+			t := time.NewTimer(wait)
+			defer t.Stop()
+			select {
+			case slots <- struct{}{}:
+			case <-t.C:
+				httpx.WriteError(w, &httpx.Error{Status: http.StatusServiceUnavailable, Code: "busy", Message: "Server internal sedang sibuk."})
+				return
+			case <-r.Context().Done():
 				return
 			}
-			if r.Body != nil {
-				b, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
-				if err != nil {
-					httpx.WriteError(w, &httpx.Error{Status: http.StatusBadRequest, Code: "invalid_body", Message: "Permintaan tidak terbaca."})
-					return
-				}
-				if int64(len(b)) > limit {
-					httpx.WriteError(w, tooLarge)
-					return
-				}
-				r.Body = io.NopCloser(bytes.NewReader(b))
-			}
+			defer func() { <-slots }()
 			next.ServeHTTP(w, r)
 		})
+	}
+}
+
+// NewInternalServer is NewInternal on addr (INTERNAL_HTTP_ADDR) with
+// timeouts: a stuck peer never holds a connection or a slot for long. The
+// write timeout covers the slot wait, the 3 s lock_timeout of a store and
+// the save itself, and is longer than collab's own 10 s client timeout.
+func NewInternalServer(addr string, d InternalDeps) *http.Server {
+	return &http.Server{
+		Addr: addr, Handler: NewInternal(d),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       90 * time.Second,
 	}
 }

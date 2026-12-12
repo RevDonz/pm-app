@@ -27,9 +27,7 @@ const (
 	pathPrefix = "/api/r/"
 )
 
-func errRateLimited() *httpx.Error {
-	return &httpx.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "Terlalu banyak permintaan. Coba lagi sebentar lagi."}
-}
+func errRateLimited() *httpx.Error { return httpx.ErrRateLimited() }
 
 // Handlers serves /api/r/{token}. It never looks at the session cookie.
 type Handlers struct {

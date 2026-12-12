@@ -115,7 +115,7 @@ func Load() (Config, error) {
 		errs = append(errs, fmt.Errorf("TRUSTED_PROXIES: %w", err))
 	}
 	c.TrustedProxies = proxies
-	errs = append(errs, checkCollab(c)...)
+	errs = append(errs, c.checkCollab()...)
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
 	}
@@ -184,10 +184,10 @@ func parseCIDRs(s string) ([]netip.Prefix, error) {
 
 // checkCollab applies the collab rules (3b Global Constraints): all five
 // variables or none; each secret at least 32 bytes, not a ganti- placeholder,
-// and pairwise different; INTERNAL_HTTP_ADDR an explicit host:port, never a
-// wildcard (the listener must not be reachable from the public network);
-// COLLAB_INTERNAL_URL an http(s) URL with a host.
-func checkCollab(c Config) []error {
+// and pairwise different; INTERNAL_HTTP_ADDR per checkInternalAddr;
+// COLLAB_INTERNAL_URL an origin like BASE_URL (normalizeBaseURL), stored
+// normalised.
+func (c *Config) checkCollab() []error {
 	vars := []struct{ name, val string }{
 		{"INTERNAL_HTTP_ADDR", c.InternalHTTPAddr}, {"COLLAB_INTERNAL_URL", c.CollabInternalURL},
 		{"COLLAB_TOKEN_SECRET", c.CollabTokenSecret}, {"COLLAB_TO_API_SECRET", c.CollabToAPISecret},
@@ -212,8 +212,11 @@ func checkCollab(c Config) []error {
 	if err := checkInternalAddr(c.InternalHTTPAddr); err != nil {
 		errs = append(errs, fmt.Errorf("INTERNAL_HTTP_ADDR %q: %w", c.InternalHTTPAddr, err))
 	}
-	if u, err := url.Parse(c.CollabInternalURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		errs = append(errs, fmt.Errorf("COLLAB_INTERNAL_URL %q must be an http(s) URL with a host", c.CollabInternalURL))
+	// The value is not echoed: it may carry userinfo.
+	if u, err := normalizeBaseURL(c.CollabInternalURL); err != nil {
+		errs = append(errs, fmt.Errorf("COLLAB_INTERNAL_URL: %w", err))
+	} else {
+		c.CollabInternalURL = u
 	}
 	secrets := vars[2:]
 	for i, s := range secrets {
@@ -232,17 +235,29 @@ func checkCollab(c Config) []error {
 	return errs
 }
 
-// checkInternalAddr requires host:port with an explicit, non-wildcard host.
+// checkInternalAddr requires an IP literal and a port from 1 to 65535, and
+// accepts only loopback and private addresses: the internal listener must
+// not be reachable from outside, so wildcards (also IPv4-mapped or zoned)
+// and public addresses are refused, and so are host names (they could
+// resolve to anything).
 func checkInternalAddr(addr string) error {
 	host, port, err := net.SplitHostPort(addr)
-	if err != nil || port == "" {
-		return errors.New("must be host:port")
+	if err != nil {
+		return errors.New("must be ip:port")
 	}
-	if host == "" {
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return errors.New("must have a port from 1 to 65535")
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return errors.New("must name an IP address (127.0.0.1 in dev), not a host name or every interface")
+	}
+	ip = ip.WithZone("").Unmap()
+	if ip.IsUnspecified() {
 		return errors.New("must not listen on every interface: name the address (127.0.0.1 in dev)")
 	}
-	if ip, err := netip.ParseAddr(host); err == nil && ip.IsUnspecified() {
-		return errors.New("must not listen on every interface: name the address (127.0.0.1 in dev)")
+	if !ip.IsLoopback() && !ip.IsPrivate() {
+		return errors.New("must be a loopback or private address")
 	}
 	return nil
 }

@@ -50,6 +50,11 @@ func ErrPayloadTooLarge() *Error {
 	return &Error{Status: http.StatusRequestEntityTooLarge, Code: "payload_too_large", Message: "Permintaan terlalu besar"}
 }
 
+// ErrRateLimited is 429 rate_limited with the general message.
+func ErrRateLimited() *Error {
+	return &Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "Terlalu banyak permintaan. Coba lagi sebentar lagi."}
+}
+
 // ErrInvalidJSON is 400 invalid_json: a body that is not valid JSON or has
 // a field the endpoint does not know.
 func ErrInvalidJSON() *Error {

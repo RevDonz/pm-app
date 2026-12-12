@@ -289,3 +289,112 @@ func TestCheckLimit(t *testing.T) {
 	rec = e.callInternal("/internal/collab/check", pairs(500))
 	require.Equal(t, 200, rec.Code)
 }
+
+// A grant alone is not enough: load answers no_grant (and no content) once
+// the grant's session, user or view access is gone, even before the next
+// check deletes the grant.
+func TestLoadNeedsAuthorisedGrant(t *testing.T) {
+	e := newEnv(t)
+	mia := e.user("m@x.test", "Mia", "member")
+	c := e.login("m@x.test")
+	sess := e.sessionOf(c)
+	priv := e.project(e.c, "PRV", true)
+	e.exec(`INSERT INTO project_members (project_id, user_id) VALUES ($1, $2)`, priv, mia)
+	rec := e.createRaw(priv, e.c, `{"title":"Rahasia"}`)
+	var hp struct{ Page meta }
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &hp))
+	pub := e.create(`{"title":"Publik"}`)
+	for _, id := range []uuid.UUID{hp.Page.ID, pub.ID} {
+		e.exec(`UPDATE pages SET ydoc_state = 'RAHASIA'::bytea WHERE id = $1`, id)
+		e.grantFor(id, mia, sess, "write", time.Now().Add(time.Hour))
+	}
+	require.Equal(t, 200, e.load(hp.Page.ID).Code)
+	refused := func(id uuid.UUID, why string) {
+		t.Helper()
+		rec := e.load(id)
+		require.Equal(t, 403, rec.Code, why)
+		assert.Equal(t, "no_grant", errOf(t, rec).Code, why)
+		assert.NotContains(t, rec.Body.String(), "RAHASIA", why)
+		assert.Empty(t, rec.Header().Get("X-Page-Project"), why)
+	}
+	e.exec(`DELETE FROM project_members WHERE project_id = $1 AND user_id = $2`, priv, mia)
+	refused(hp.Page.ID, "member removed")
+
+	require.Equal(t, 200, e.load(pub.ID).Code)
+	e.exec(`UPDATE projects SET is_private = true WHERE id = $1`, e.pid)
+	e.exec(`DELETE FROM project_members WHERE project_id = $1 AND user_id = $2`, e.pid, mia)
+	refused(pub.ID, "project made private")
+	e.exec(`UPDATE projects SET is_private = false WHERE id = $1`, e.pid)
+	require.Equal(t, 200, e.load(pub.ID).Code)
+	e.exec(`UPDATE users SET deactivated_at = now() WHERE id = $1`, mia)
+	refused(pub.ID, "user deactivated")
+	e.exec(`UPDATE users SET deactivated_at = NULL WHERE id = $1`, mia)
+	e.exec(`UPDATE sessions SET expires_at = now() - interval '1 second' WHERE id = $1`, sess)
+	refused(pub.ID, "session expired")
+	e.exec(`DELETE FROM sessions WHERE id = $1`, sess)
+	refused(pub.ID, "session gone")
+}
+
+// Refusals are logged for the operator, but a probe loop cannot flood the log.
+func TestLoadRefusalsLoggedRateLimited(t *testing.T) {
+	e := newEnv(t)
+	logs := captureLog(t)
+	h := e.internal()
+	for i := 0; i < 40; i++ {
+		req := httptest.NewRequest("POST", "/internal/collab/load", strings.NewReader(`{"page_id":"`+uuid.Must(uuid.NewV7()).String()+`"}`))
+		req.Header.Set("Authorization", "Bearer "+string(testCollabToAPI))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		require.Equal(t, 404, rec.Code)
+	}
+	n := strings.Count(logs.String(), "collab: load refused")
+	assert.Greater(t, n, 0)
+	assert.LessOrEqual(t, n, 10)
+	assert.Contains(t, logs.String(), "code=page_not_found")
+}
+
+func TestInternalRouteBodyLimits(t *testing.T) {
+	e := newEnv(t)
+	for path, limit := range map[string]int{"/internal/collab/load": 1 << 10, "/internal/collab/check": 256 << 10} {
+		rec := e.callInternal(path, strings.Repeat(" ", limit+1))
+		assert.Equal(t, 413, rec.Code, path)
+		assert.Contains(t, rec.Body.String(), "body_too_large", path)
+		rec = e.callInternal(path, strings.Repeat(" ", limit))
+		assert.Equal(t, 400, rec.Code, "%s: at the limit the body is read (and is not JSON)", path)
+	}
+	// The cap counts the pages too, so pages without users cannot multiply.
+	var pages []string
+	for i := 0; i < 501; i++ {
+		pages = append(pages, `{"page_id":"p","users":[]}`)
+	}
+	rec := e.callInternal("/internal/collab/check", `{"checks":[`+strings.Join(pages, ",")+`]}`)
+	require.Equal(t, 422, rec.Code)
+	assert.Equal(t, "too_many_pairs", errOf(t, rec).Code)
+	rec = e.callInternal("/internal/collab/check", `{"checks":[`+strings.Join(pages[:500], ",")+`]}`)
+	assert.Equal(t, 200, rec.Code)
+}
+
+// A token re-issued while a check runs keeps its grant: the check locks the
+// grants first and evaluates after, and deletes only rows it locked.
+func TestCheckKeepsReissuedGrant(t *testing.T) {
+	e := newEnv(t)
+	p := e.create(`{"title":"Terbit ulang"}`)
+	sess := e.sessionOf(e.c)
+	e.grantFor(p.ID, e.admin, sess, "read", time.Now().Add(-time.Minute)) // expired: would be none
+	ctx := context.Background()
+	tx, err := e.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback(ctx) //nolint:errcheck
+	_, err = tx.Exec(ctx, `UPDATE collab_grants SET mode = 'write', issued_at = now(), expires_at = now() + interval '12 hours' WHERE page_id = $1`, p.ID)
+	require.NoError(t, err)
+
+	done := make(chan []checkPage, 1)
+	go func() {
+		done <- e.check(checkPage{PageID: p.ID.String(), Users: []checkUser{{UserID: e.admin.String(), SessionID: sess.String()}}})
+	}()
+	e.waitBlocked(1)
+	require.NoError(t, tx.Commit(ctx))
+	res := <-done
+	assert.Equal(t, "write", res[0].Users[0].Mode)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM collab_grants WHERE page_id = $1 AND expires_at > now()`, p.ID))
+}

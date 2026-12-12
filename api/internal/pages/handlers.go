@@ -89,7 +89,7 @@ func (h *Handlers) collabToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.tokenLimit.Allow(user.ID.String()) {
-		httpx.WriteError(w, errRateLimited())
+		httpx.WriteError(w, httpx.ErrRateLimited())
 		return
 	}
 	var out CollabToken

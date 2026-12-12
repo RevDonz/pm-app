@@ -128,7 +128,11 @@ WHERE id = ANY(sqlc.arg(ids)::uuid[]) AND deleted_at IS NULL
 RETURNING id, version;
 
 -- name: DeleteCollabGrantsForPages :exec
-DELETE FROM collab_grants WHERE page_id = ANY(sqlc.arg(page_ids)::uuid[]);
+-- Locked in id order first, like every writer of several grants (check,
+-- housekeeping), so they cannot deadlock on each other.
+DELETE FROM collab_grants WHERE id IN (
+    SELECT g.id FROM collab_grants g WHERE g.page_id = ANY(sqlc.arg(page_ids)::uuid[]) ORDER BY g.id FOR UPDATE
+);
 
 -- name: LockPageAny :one
 -- Locks one page row, live or in the trash (restore), after the project lock.
@@ -233,7 +237,20 @@ WHERE notified_at < sqlc.arg(cutoff)::timestamptz
   AND (emailed_at IS NULL OR emailed_at < sqlc.arg(cutoff)::timestamptz);
 
 -- name: DeleteExpiredCollabGrants :execrows
-DELETE FROM collab_grants WHERE expires_at < now();
+-- In id order, skipping rows a check or a token holds (the next run takes
+-- them).
+DELETE FROM collab_grants WHERE id IN (
+    SELECT g.id FROM collab_grants g WHERE g.expires_at < now() ORDER BY g.id FOR UPDATE SKIP LOCKED
+);
+
+-- name: LockLiveSession :one
+-- The caller's session, live and of an active user, locked against its
+-- deletion (logout, deactivation, password reset): issuing a token either
+-- commits before that (which then deletes the grant, T9) or sees no row.
+SELECT s.id FROM sessions s
+JOIN users u ON u.id = s.user_id
+WHERE s.id = sqlc.arg(session_id) AND s.user_id = sqlc.arg(user_id) AND s.expires_at > now() AND u.deactivated_at IS NULL
+FOR KEY SHARE OF s;
 
 -- name: GetLivePageForGrant :one
 -- The live page a collab token is asked for, with its project and whether
@@ -255,12 +272,39 @@ ON CONFLICT (page_id, user_id, session_id)
 DO UPDATE SET project_id = EXCLUDED.project_id, mode = EXCLUDED.mode, issued_at = now(), expires_at = EXCLUDED.expires_at;
 
 -- name: GetPageForLoad :one
--- What POST /internal/collab/load needs, in P5 order: the page (404),
--- deleted (410), any live grant (403), then its Yjs state.
-SELECT p.project_id, (p.deleted_at IS NOT NULL)::boolean AS deleted, p.content_rev, p.ydoc_state,
-       EXISTS (SELECT 1 FROM collab_grants g WHERE g.page_id = p.id AND g.expires_at > now())::boolean AS has_grant
+-- Whether POST /internal/collab/load may answer, in P5 order: the page
+-- (404), deleted (410), an authorised live grant (403): one whose session is
+-- still live, whose user is active and can still view the project (a grant
+-- outlives those by up to a check). The content is read only afterwards
+-- (GetPageState).
+SELECT p.project_id, (p.deleted_at IS NOT NULL)::boolean AS deleted,
+       EXISTS (
+           SELECT 1 FROM collab_grants g
+           JOIN sessions s ON s.id = g.session_id AND s.user_id = g.user_id
+           JOIN users u ON u.id = g.user_id
+           WHERE g.page_id = p.id AND g.expires_at > now() AND s.expires_at > now()
+             AND u.deactivated_at IS NULL AND pm_can_view_project(p.project_id, g.user_id)
+       )::boolean AS has_grant
 FROM pages p
 WHERE p.id = $1;
+
+-- name: GetPageState :one
+-- The Yjs state of a live page with the content_rev it belongs to.
+SELECT content_rev, ydoc_state FROM pages WHERE id = $1 AND deleted_at IS NULL;
+
+-- name: LockCollabGrants :many
+-- The existing grants of a check's triples, locked in id order before the
+-- check evaluates them, so a token re-issued meanwhile waits or is seen.
+SELECT g.id, g.page_id, g.user_id, g.session_id
+FROM collab_grants g
+JOIN (
+    SELECT a.page_id, b.user_id, c.session_id
+    FROM unnest(sqlc.arg(page_ids)::uuid[]) WITH ORDINALITY AS a(page_id, idx)
+    JOIN unnest(sqlc.arg(user_ids)::uuid[]) WITH ORDINALITY AS b(user_id, idx) ON b.idx = a.idx
+    JOIN unnest(sqlc.arg(session_ids)::uuid[]) WITH ORDINALITY AS c(session_id, idx) ON c.idx = a.idx
+) x ON g.page_id = x.page_id AND g.user_id = x.user_id AND g.session_id = x.session_id
+ORDER BY g.id
+FOR UPDATE OF g;
 
 -- name: CheckCollabPairs :many
 -- The mode of each (page, user, session) of a check (G76, P4), in input
@@ -292,24 +336,15 @@ LEFT JOIN projects pr ON pr.id = p.project_id
 ORDER BY x.idx;
 
 -- name: ExtendCollabGrants :exec
--- Live grants of the given triples get the checked mode and a new expiry.
+-- Grants (locked by LockCollabGrants) get the checked mode and a new expiry.
 UPDATE collab_grants g
 SET mode = x.mode, expires_at = sqlc.arg(expires_at)::timestamptz
 FROM (
-    SELECT a.page_id, b.user_id, c.session_id, d.mode
-    FROM unnest(sqlc.arg(page_ids)::uuid[]) WITH ORDINALITY AS a(page_id, idx)
-    JOIN unnest(sqlc.arg(user_ids)::uuid[]) WITH ORDINALITY AS b(user_id, idx) ON b.idx = a.idx
-    JOIN unnest(sqlc.arg(session_ids)::uuid[]) WITH ORDINALITY AS c(session_id, idx) ON c.idx = a.idx
-    JOIN unnest(sqlc.arg(modes)::text[]) WITH ORDINALITY AS d(mode, idx) ON d.idx = a.idx
+    SELECT a.id, b.mode
+    FROM unnest(sqlc.arg(ids)::uuid[]) WITH ORDINALITY AS a(id, idx)
+    JOIN unnest(sqlc.arg(modes)::text[]) WITH ORDINALITY AS b(mode, idx) ON b.idx = a.idx
 ) x
-WHERE g.page_id = x.page_id AND g.user_id = x.user_id AND g.session_id = x.session_id AND g.expires_at > now();
+WHERE g.id = x.id;
 
--- name: DeleteCollabGrantPairs :exec
-DELETE FROM collab_grants g
-USING (
-    SELECT a.page_id, b.user_id, c.session_id
-    FROM unnest(sqlc.arg(page_ids)::uuid[]) WITH ORDINALITY AS a(page_id, idx)
-    JOIN unnest(sqlc.arg(user_ids)::uuid[]) WITH ORDINALITY AS b(user_id, idx) ON b.idx = a.idx
-    JOIN unnest(sqlc.arg(session_ids)::uuid[]) WITH ORDINALITY AS c(session_id, idx) ON c.idx = a.idx
-) x
-WHERE g.page_id = x.page_id AND g.user_id = x.user_id AND g.session_id = x.session_id;
+-- name: DeleteCollabGrantsByID :exec
+DELETE FROM collab_grants WHERE id = ANY(sqlc.arg(ids)::uuid[]);

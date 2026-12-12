@@ -225,10 +225,12 @@ func TestCollabConfigAllOrNothing(t *testing.T) {
 	t.Setenv("INTERNAL_HTTP_ADDR", "127.0.0.1:8790")
 	_, err = config.Load()
 	require.Error(t, err)
-	for _, v := range []string{"COLLAB_INTERNAL_URL", "COLLAB_TOKEN_SECRET", "COLLAB_TO_API_SECRET", "API_TO_COLLAB_SECRET"} {
-		assert.Contains(t, err.Error(), v)
-	}
-	assert.NotContains(t, err.Error(), "INTERNAL_HTTP_ADDR is", "the one that is set is not reported missing")
+	set, rest, ok := strings.Cut(err.Error(), " set but ")
+	require.True(t, ok, err.Error())
+	missing, _, ok := strings.Cut(rest, " missing")
+	require.True(t, ok, err.Error())
+	assert.Equal(t, "collab: INTERNAL_HTTP_ADDR", set)
+	assert.Equal(t, "COLLAB_INTERNAL_URL, COLLAB_TOKEN_SECRET, COLLAB_TO_API_SECRET, API_TO_COLLAB_SECRET", missing)
 
 	clearEnv(t)
 	collabEnv(t)
@@ -248,6 +250,10 @@ func TestCollabSecretsRules(t *testing.T) {
 		"equal":       {"COLLAB_TO_API_SECRET": strings.Repeat("a", 32)},
 		"placeholder": {"API_TO_COLLAB_SECRET": "ganti-" + strings.Repeat("x", 40)},
 		"bad url":     {"COLLAB_INTERNAL_URL": "ftp://x"},
+		"userinfo":    {"COLLAB_INTERNAL_URL": "http://u:p@127.0.0.1:8784"},
+		"path":        {"COLLAB_INTERNAL_URL": "http://127.0.0.1:8784/internal"},
+		"query":       {"COLLAB_INTERNAL_URL": "http://127.0.0.1:8784?x=1"},
+		"fragment":    {"COLLAB_INTERNAL_URL": "http://127.0.0.1:8784#x"},
 	} {
 		clearEnv(t)
 		collabEnv(t)
@@ -263,7 +269,8 @@ func TestCollabSecretsRules(t *testing.T) {
 }
 
 func TestInternalAddrNotWildcard(t *testing.T) {
-	for _, addr := range []string{":8790", "0.0.0.0:8790", "[::]:8790", "8790", "127.0.0.1"} {
+	for _, addr := range []string{":8790", "0.0.0.0:8790", "[::]:8790", "8790", "127.0.0.1", "[::ffff:0.0.0.0]:8790", "[::%lo]:8790",
+		"localhost:8790", "api:8790", "8.8.8.8:8790", "169.254.1.1:8790", "127.0.0.1:0", "127.0.0.1:http"} {
 		clearEnv(t)
 		collabEnv(t)
 		t.Setenv("INTERNAL_HTTP_ADDR", addr)
@@ -271,7 +278,7 @@ func TestInternalAddrNotWildcard(t *testing.T) {
 		require.Error(t, err, addr)
 		assert.Contains(t, err.Error(), "INTERNAL_HTTP_ADDR", addr)
 	}
-	for _, addr := range []string{"127.0.0.1:8790", "172.30.81.2:8790"} {
+	for _, addr := range []string{"127.0.0.1:8790", "172.30.81.2:8790", "[::1]:8790", "[fd00::2]:8790"} {
 		clearEnv(t)
 		collabEnv(t)
 		t.Setenv("INTERNAL_HTTP_ADDR", addr)
@@ -279,4 +286,13 @@ func TestInternalAddrNotWildcard(t *testing.T) {
 		require.NoError(t, err, addr)
 		assert.Equal(t, addr, c.InternalHTTPAddr)
 	}
+}
+
+func TestCollabInternalURLNormalised(t *testing.T) {
+	clearEnv(t)
+	collabEnv(t)
+	t.Setenv("COLLAB_INTERNAL_URL", "HTTP://Collab.Local:8784/")
+	c, err := config.Load()
+	require.NoError(t, err)
+	assert.Equal(t, "http://collab.local:8784", c.CollabInternalURL)
 }

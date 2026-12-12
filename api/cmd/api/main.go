@@ -277,13 +277,9 @@ func serve() error {
 	// Caddy); without it pages are read-only (G50).
 	var internalSrv *http.Server
 	if cfg.CollabEnabled() {
-		internalSrv = &http.Server{
-			Addr: cfg.InternalHTTPAddr,
-			Handler: server.NewInternal(server.InternalDeps{
-				Pool: pool, Secret: []byte(cfg.CollabToAPISecret), Dispatcher: dispatcher, Notify: notifier, BaseURL: cfg.BaseURL,
-			}),
-			ReadHeaderTimeout: 10 * time.Second,
-		}
+		internalSrv = server.NewInternalServer(cfg.InternalHTTPAddr, server.InternalDeps{
+			Pool: pool, Secret: []byte(cfg.CollabToAPISecret), Dispatcher: dispatcher, Notify: notifier, BaseURL: cfg.BaseURL,
+		})
 		go func() { errc <- internalSrv.ListenAndServe() }()
 		slog.Info("internal collab listener", "addr", cfg.InternalHTTPAddr)
 	} else {

@@ -1,11 +1,13 @@
 package pages
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -21,8 +23,49 @@ import (
 	"pmapp/internal/httpx"
 )
 
-// MaxCheckPairs bounds one POST /internal/collab/check (≤ 500 pairs).
-const MaxCheckPairs = 500
+// Limits of the internal endpoints.
+const (
+	// MaxCheckPairs bounds one POST /internal/collab/check: at most 500
+	// pairs, and at most 500 pages (so pages without users count too).
+	MaxCheckPairs = 500
+	// Body limits per endpoint (413 body_too_large); store has its own
+	// (3b T7, up to MaxInternalBody).
+	maxLoadBody  = 1 << 10
+	maxCheckBody = 256 << 10
+	// MaxInternalBody is the largest body any internal endpoint takes: a
+	// store's Yjs state ≤ 2 MiB in base64 plus its document JSON.
+	MaxInternalBody = 6 << 20
+	// refusalLogsPerMinute bounds the log lines per refusal code, so a probe
+	// loop cannot flood the log.
+	refusalLogsPerMinute = 10
+)
+
+// LimitBody reads the whole body up front, at most limit bytes: a declared
+// or actual larger body is 413 body_too_large before the handler runs.
+func LimitBody(limit int64) func(http.Handler) http.Handler {
+	tooLarge := &httpx.Error{Status: http.StatusRequestEntityTooLarge, Code: "body_too_large", Message: "Permintaan terlalu besar."}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.ContentLength > limit {
+				httpx.WriteError(w, tooLarge)
+				return
+			}
+			if r.Body != nil {
+				b, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+				if err != nil {
+					httpx.WriteError(w, &httpx.Error{Status: http.StatusBadRequest, Code: "invalid_body", Message: "Permintaan tidak terbaca."})
+					return
+				}
+				if int64(len(b)) > limit {
+					httpx.WriteError(w, tooLarge)
+					return
+				}
+				r.Body = io.NopCloser(bytes.NewReader(b))
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
 
 // RequireBearer admits only requests with "Authorization: Bearer <secret>"
 // (COLLAB_TO_API_SECRET), compared in constant time (as SHA-256 digests, so
@@ -54,15 +97,12 @@ func errTooManyPairs() *httpx.Error {
 	return &httpx.Error{Status: http.StatusUnprocessableEntity, Code: "too_many_pairs", Message: "Maksimal 500 pasangan per pemeriksaan."}
 }
 
-func errInternalJSON() *httpx.Error {
-	return &httpx.Error{Status: http.StatusBadRequest, Code: "invalid_json", Message: "Format JSON tidak valid"}
-}
-
 // InternalHandlers serves the collab → Go endpoints on the internal listener
 // (server.NewInternal mounts them behind RequireBearer and the body limit).
 type InternalHandlers struct {
-	pool *pgxpool.Pool
-	now  func() time.Time
+	pool    *pgxpool.Pool
+	now     func() time.Time
+	refused *httpx.RateLimiter // bounds the refusal log lines, per code
 }
 
 // NewInternalHandlers returns the internal handlers; now may be nil (time.Now).
@@ -70,13 +110,26 @@ func NewInternalHandlers(pool *pgxpool.Pool, now func() time.Time) *InternalHand
 	if now == nil {
 		now = time.Now
 	}
-	return &InternalHandlers{pool: pool, now: now}
+	return &InternalHandlers{pool: pool, now: now, refused: httpx.NewRateLimiter(refusalLogsPerMinute)}
+}
+
+// refuse logs a refused load (at most refusalLogsPerMinute lines per code)
+// and answers e.
+func (h *InternalHandlers) refuse(w http.ResponseWriter, endpoint string, id string, e *httpx.Error) {
+	if h.refused.Allow(endpoint + ":" + e.Code) {
+		if e.Code == "no_grant" {
+			slog.Warn("collab: request without grant", "endpoint", endpoint, "page_id", id)
+		} else {
+			slog.Warn("collab: load refused", "endpoint", endpoint, "page_id", id, "code", e.Code)
+		}
+	}
+	httpx.WriteError(w, e)
 }
 
 // Mount registers POST /internal/collab/load and /internal/collab/check.
 func (h *InternalHandlers) Mount(r chi.Router) {
-	r.Post("/internal/collab/load", h.load)
-	r.Post("/internal/collab/check", h.check)
+	r.With(LimitBody(maxLoadBody)).Post("/internal/collab/load", h.load)
+	r.With(LimitBody(maxCheckBody)).Post("/internal/collab/check", h.check)
 }
 
 // decode reads one JSON value (unknown fields refused); the body size is
@@ -85,7 +138,7 @@ func decode(r *http.Request, dst any) *httpx.Error {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		return errInternalJSON()
+		return httpx.ErrInvalidJSON()
 	}
 	return nil
 }
@@ -102,8 +155,11 @@ func (h *InternalHandlers) fail(w http.ResponseWriter, r *http.Request, err erro
 
 // load answers the page's Yjs state (empty when never edited) with
 // X-Page-Project and X-Content-Rev, in P5 order: 404 page_not_found when
-// there is no such page, 410 page_deleted, 403 no_grant (logged as a
-// security warning: collab only loads pages someone was granted).
+// there is no such page, 410 page_deleted, 403 no_grant without an
+// authorised live grant (its session live, its user active and able to view
+// the project). Refusals are logged: collab only loads pages someone was
+// granted. The state is read only after the decision, in the same
+// REPEATABLE READ snapshot.
 func (h *InternalHandlers) load(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		PageID string `json:"page_id"`
@@ -114,31 +170,43 @@ func (h *InternalHandlers) load(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := uuid.Parse(req.PageID)
 	if err != nil {
-		httpx.WriteError(w, ErrPageNotFound())
+		h.refuse(w, "load", "invalid", ErrPageNotFound())
 		return
 	}
-	row, err := dbq.New(h.pool).GetPageForLoad(r.Context(), id)
+	var page dbq.GetPageForLoadRow
+	var state dbq.GetPageStateRow
+	err = db.WithTxIso(r.Context(), h.pool, pgx.RepeatableRead, func(ctx context.Context, tx pgx.Tx) error {
+		q := dbq.New(tx)
+		var err error
+		page, err = q.GetPageForLoad(ctx, id)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return ErrPageNotFound()
+		case err != nil:
+			return err
+		case page.Deleted:
+			return errPageDeleted()
+		case !page.HasGrant:
+			return errNoGrant()
+		}
+		state, err = q.GetPageState(ctx, id)
+		return err
+	})
+	var he *httpx.Error
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		httpx.WriteError(w, ErrPageNotFound())
+	case errors.As(err, &he):
+		h.refuse(w, "load", id.String(), he)
 		return
 	case err != nil:
 		h.fail(w, r, err)
 		return
-	case row.Deleted:
-		httpx.WriteError(w, errPageDeleted())
-		return
-	case !row.HasGrant:
-		slog.Warn("collab: request without grant", "endpoint", "load", "page_id", id)
-		httpx.WriteError(w, errNoGrant())
-		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("X-Page-Project", row.ProjectID.String())
-	w.Header().Set("X-Content-Rev", strconv.FormatInt(row.ContentRev, 10))
-	w.Header().Set("Content-Length", strconv.Itoa(len(row.YdocState)))
+	w.Header().Set("X-Page-Project", page.ProjectID.String())
+	w.Header().Set("X-Content-Rev", strconv.FormatInt(state.ContentRev, 10))
+	w.Header().Set("Content-Length", strconv.Itoa(len(state.YdocState)))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(row.YdocState)
+	_, _ = w.Write(state.YdocState)
 }
 
 type checkUserIn struct {
@@ -172,6 +240,10 @@ func (h *InternalHandlers) check(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var pairs []CheckPair
+	if len(req.Checks) > MaxCheckPairs {
+		httpx.WriteError(w, errTooManyPairs())
+		return
+	}
 	for _, c := range req.Checks {
 		for _, u := range c.Users {
 			if len(pairs) == MaxCheckPairs {

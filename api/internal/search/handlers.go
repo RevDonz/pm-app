@@ -47,9 +47,7 @@ func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions) *Handlers {
 		searchLimiter: httpx.NewRateLimiter(PerMinute), lookupLimiter: httpx.NewRateLimiter(PerMinute)}
 }
 
-func errRateLimited() *httpx.Error {
-	return &httpx.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "Terlalu banyak permintaan. Coba lagi sebentar lagi."}
-}
+func errRateLimited() *httpx.Error { return httpx.ErrRateLimited() }
 
 func errTimeout() *httpx.Error {
 	return &httpx.Error{Status: http.StatusServiceUnavailable, Code: "search_timeout",

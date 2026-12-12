@@ -21,10 +21,6 @@ func errCollabDisabled() *httpx.Error {
 	return &httpx.Error{Status: http.StatusServiceUnavailable, Code: "collab_disabled", Message: "Edit bersama belum diaktifkan di server ini."}
 }
 
-func errRateLimited() *httpx.Error {
-	return &httpx.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "Terlalu banyak permintaan. Coba lagi sebentar lagi."}
-}
-
 func errNoSession() *httpx.Error {
 	return &httpx.Error{Status: http.StatusUnauthorized, Code: "unauthenticated", Message: "Silakan masuk terlebih dahulu"}
 }
@@ -38,12 +34,20 @@ type CollabToken struct {
 	Mode      string    `json:"mode"`     // "write" | "read"
 }
 
-// issueCollabToken runs in one transaction (§5.6.3): the page is live and
+// issueCollabToken runs in one transaction (§5.6.3): the session is still
+// live and its user active, locked FOR KEY SHARE so that a logout,
+// deactivation or password reset either waits for this grant (and then
+// deletes it) or has already removed the session (401); the page is live and
 // visible (else 404 page_not_found, identical for hidden and unknown), the
 // mode is write unless the project is archived, the grant of (page, user,
 // session) is upserted for GrantTTL (P4), and the token is signed.
 func issueCollabToken(ctx context.Context, tx pgx.Tx, secret []byte, user auth.User, id uuid.UUID, now time.Time) (CollabToken, error) {
 	q := dbq.New(tx)
+	if _, err := q.LockLiveSession(ctx, dbq.LockLiveSessionParams{SessionID: user.SessionID, UserID: user.ID}); errors.Is(err, pgx.ErrNoRows) {
+		return CollabToken{}, errNoSession()
+	} else if err != nil {
+		return CollabToken{}, fmt.Errorf("pages: session: %w", err)
+	}
 	page, err := q.GetLivePageForGrant(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CollabToken{}, ErrPageNotFound()
@@ -85,9 +89,14 @@ type CheckPair struct {
 	PageID, UserID, SessionID string
 }
 
-// checkModes returns each pair's mode (G76, P4) and, in the same
-// transaction, extends the live grants of write/read pairs to now +
-// GrantTTL with that mode and deletes the grants of none pairs. A pair
+// triple identifies one collab_grants row (P4).
+type triple struct{ page, user, session uuid.UUID }
+
+// checkModes returns each pair's mode (G76, P4). In one transaction it
+// locks the pairs' existing grants (in id order), evaluates every pair after
+// that, extends the locked grants of write/read pairs to now + GrantTTL with
+// that mode, and deletes the locked grants of none pairs. A grant re-issued
+// meanwhile is therefore either waited for and seen, or left alone. A pair
 // whose ids are not UUIDs is none. check never creates a grant.
 func checkModes(ctx context.Context, tx pgx.Tx, pairs []CheckPair, now time.Time) ([]string, error) {
 	modes := make([]string, len(pairs))
@@ -108,39 +117,47 @@ func checkModes(ctx context.Context, tx pgx.Tx, pairs []CheckPair, now time.Time
 		return modes, nil
 	}
 	q := dbq.New(tx)
+	locked, err := q.LockCollabGrants(ctx, dbq.LockCollabGrantsParams{PageIds: pageIDs, UserIds: userIDs, SessionIds: sessionIDs})
+	if err != nil {
+		return nil, fmt.Errorf("pages: lock grants: %w", err)
+	}
+	grant := make(map[triple]uuid.UUID, len(locked))
+	for _, g := range locked {
+		grant[triple{g.PageID, g.UserID, g.SessionID}] = g.ID
+	}
 	rows, err := q.CheckCollabPairs(ctx, dbq.CheckCollabPairsParams{PageIds: pageIDs, UserIds: userIDs, SessionIds: sessionIDs})
 	if err != nil {
 		return nil, fmt.Errorf("pages: check: %w", err)
 	}
-	var keep, drop struct {
-		pages, users, sessions []uuid.UUID
-		modes                  []string
-	}
+	var keep, drop []uuid.UUID
+	var keepModes []string
+	seen := map[uuid.UUID]bool{}
 	for _, r := range rows {
 		k := int(r.Idx) - 1 // WITH ORDINALITY counts from 1
 		if k < 0 || k >= len(idx) {
 			continue
 		}
 		modes[idx[k]] = r.Mode
-		if r.Mode == GrantNone {
-			drop.pages, drop.users, drop.sessions = append(drop.pages, pageIDs[k]), append(drop.users, userIDs[k]), append(drop.sessions, sessionIDs[k])
+		id, ok := grant[triple{pageIDs[k], userIDs[k], sessionIDs[k]}]
+		if !ok || seen[id] {
 			continue
 		}
-		keep.pages, keep.users, keep.sessions = append(keep.pages, pageIDs[k]), append(keep.users, userIDs[k]), append(keep.sessions, sessionIDs[k])
-		keep.modes = append(keep.modes, r.Mode)
+		seen[id] = true
+		if r.Mode == GrantNone {
+			drop = append(drop, id)
+		} else {
+			keep, keepModes = append(keep, id), append(keepModes, r.Mode)
+		}
 	}
-	if len(keep.pages) > 0 {
+	if len(keep) > 0 {
 		if err := q.ExtendCollabGrants(ctx, dbq.ExtendCollabGrantsParams{
-			ExpiresAt: pgtype.Timestamptz{Time: now.Add(GrantTTL), Valid: true},
-			PageIds:   keep.pages, UserIds: keep.users, SessionIds: keep.sessions, Modes: keep.modes,
+			ExpiresAt: pgtype.Timestamptz{Time: now.Add(GrantTTL), Valid: true}, Ids: keep, Modes: keepModes,
 		}); err != nil {
 			return nil, fmt.Errorf("pages: extend grants: %w", err)
 		}
 	}
-	if len(drop.pages) > 0 {
-		if err := q.DeleteCollabGrantPairs(ctx, dbq.DeleteCollabGrantPairsParams{
-			PageIds: drop.pages, UserIds: drop.users, SessionIds: drop.sessions,
-		}); err != nil {
+	if len(drop) > 0 {
+		if err := q.DeleteCollabGrantsByID(ctx, drop); err != nil {
 			return nil, fmt.Errorf("pages: delete grants: %w", err)
 		}
 	}

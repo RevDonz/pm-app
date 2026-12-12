@@ -274,3 +274,42 @@ func TestCollabTokenModesAndRefusals(t *testing.T) {
 	assert.Equal(t, apiErr{"collab_disabled", "Edit bersama belum diaktifkan di server ini."}, errOf(t, rec))
 	assert.Empty(t, d.grants(q.ID))
 }
+
+// A logout that commits while the token is being issued wins: the token tx
+// locks the session row first, so it waits for the logout, sees no session
+// and answers 401 without a grant.
+func TestCollabTokenLosesToConcurrentLogout(t *testing.T) {
+	e := newCollabEnv(t)
+	e.user("m@x.test", "Mia", "member")
+	mia := e.login("m@x.test")
+	p := e.create(`{"title":"Balapan"}`)
+	ctx := context.Background()
+	tx, err := e.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback(ctx) //nolint:errcheck
+	_, err = tx.Exec(ctx, `DELETE FROM sessions WHERE id = $1`, e.sessionOf(mia))
+	require.NoError(t, err)
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec, _ := e.collabToken(p.ID, mia)
+		done <- rec
+	}()
+	e.waitBlocked(1)
+	require.NoError(t, tx.Commit(ctx))
+	rec := <-done
+	require.Equal(t, 401, rec.Code, rec.Body.String())
+	assert.Equal(t, "unauthenticated", errOf(t, rec).Code)
+	assert.Empty(t, e.grants(p.ID))
+}
+
+// waitBlocked waits until n backends of this test's database wait on a lock.
+func (e *env) waitBlocked(n int) {
+	e.t.Helper()
+	require.Eventually(e.t, func() bool {
+		var got int
+		err := e.pool.QueryRow(context.Background(), `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&got)
+		return err == nil && got >= n
+	}, 10*time.Second, 10*time.Millisecond)
+}

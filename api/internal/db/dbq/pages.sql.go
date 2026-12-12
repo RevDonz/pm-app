@@ -84,41 +84,36 @@ func (q *Queries) CountLiveProjectPages(ctx context.Context, projectID uuid.UUID
 	return count, err
 }
 
-const deleteCollabGrantPairs = `-- name: DeleteCollabGrantPairs :exec
-DELETE FROM collab_grants g
-USING (
-    SELECT a.page_id, b.user_id, c.session_id
-    FROM unnest($1::uuid[]) WITH ORDINALITY AS a(page_id, idx)
-    JOIN unnest($2::uuid[]) WITH ORDINALITY AS b(user_id, idx) ON b.idx = a.idx
-    JOIN unnest($3::uuid[]) WITH ORDINALITY AS c(session_id, idx) ON c.idx = a.idx
-) x
-WHERE g.page_id = x.page_id AND g.user_id = x.user_id AND g.session_id = x.session_id
+const deleteCollabGrantsByID = `-- name: DeleteCollabGrantsByID :exec
+DELETE FROM collab_grants WHERE id = ANY($1::uuid[])
 `
 
-type DeleteCollabGrantPairsParams struct {
-	PageIds    []uuid.UUID `json:"page_ids"`
-	UserIds    []uuid.UUID `json:"user_ids"`
-	SessionIds []uuid.UUID `json:"session_ids"`
-}
-
-func (q *Queries) DeleteCollabGrantPairs(ctx context.Context, arg DeleteCollabGrantPairsParams) error {
-	_, err := q.db.Exec(ctx, deleteCollabGrantPairs, arg.PageIds, arg.UserIds, arg.SessionIds)
+func (q *Queries) DeleteCollabGrantsByID(ctx context.Context, ids []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteCollabGrantsByID, ids)
 	return err
 }
 
 const deleteCollabGrantsForPages = `-- name: DeleteCollabGrantsForPages :exec
-DELETE FROM collab_grants WHERE page_id = ANY($1::uuid[])
+DELETE FROM collab_grants WHERE id IN (
+    SELECT g.id FROM collab_grants g WHERE g.page_id = ANY($1::uuid[]) ORDER BY g.id FOR UPDATE
+)
 `
 
+// Locked in id order first, like every writer of several grants (check,
+// housekeeping), so they cannot deadlock on each other.
 func (q *Queries) DeleteCollabGrantsForPages(ctx context.Context, pageIds []uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteCollabGrantsForPages, pageIds)
 	return err
 }
 
 const deleteExpiredCollabGrants = `-- name: DeleteExpiredCollabGrants :execrows
-DELETE FROM collab_grants WHERE expires_at < now()
+DELETE FROM collab_grants WHERE id IN (
+    SELECT g.id FROM collab_grants g WHERE g.expires_at < now() ORDER BY g.id FOR UPDATE SKIP LOCKED
+)
 `
 
+// In id order, skipping rows a check or a token holds (the next run takes
+// them).
 func (q *Queries) DeleteExpiredCollabGrants(ctx context.Context) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteExpiredCollabGrants)
 	if err != nil {
@@ -131,32 +126,22 @@ const extendCollabGrants = `-- name: ExtendCollabGrants :exec
 UPDATE collab_grants g
 SET mode = x.mode, expires_at = $1::timestamptz
 FROM (
-    SELECT a.page_id, b.user_id, c.session_id, d.mode
-    FROM unnest($2::uuid[]) WITH ORDINALITY AS a(page_id, idx)
-    JOIN unnest($3::uuid[]) WITH ORDINALITY AS b(user_id, idx) ON b.idx = a.idx
-    JOIN unnest($4::uuid[]) WITH ORDINALITY AS c(session_id, idx) ON c.idx = a.idx
-    JOIN unnest($5::text[]) WITH ORDINALITY AS d(mode, idx) ON d.idx = a.idx
+    SELECT a.id, b.mode
+    FROM unnest($2::uuid[]) WITH ORDINALITY AS a(id, idx)
+    JOIN unnest($3::text[]) WITH ORDINALITY AS b(mode, idx) ON b.idx = a.idx
 ) x
-WHERE g.page_id = x.page_id AND g.user_id = x.user_id AND g.session_id = x.session_id AND g.expires_at > now()
+WHERE g.id = x.id
 `
 
 type ExtendCollabGrantsParams struct {
-	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
-	PageIds    []uuid.UUID        `json:"page_ids"`
-	UserIds    []uuid.UUID        `json:"user_ids"`
-	SessionIds []uuid.UUID        `json:"session_ids"`
-	Modes      []string           `json:"modes"`
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+	Ids       []uuid.UUID        `json:"ids"`
+	Modes     []string           `json:"modes"`
 }
 
-// Live grants of the given triples get the checked mode and a new expiry.
+// Grants (locked by LockCollabGrants) get the checked mode and a new expiry.
 func (q *Queries) ExtendCollabGrants(ctx context.Context, arg ExtendCollabGrantsParams) error {
-	_, err := q.db.Exec(ctx, extendCollabGrants,
-		arg.ExpiresAt,
-		arg.PageIds,
-		arg.UserIds,
-		arg.SessionIds,
-		arg.Modes,
-	)
+	_, err := q.db.Exec(ctx, extendCollabGrants, arg.ExpiresAt, arg.Ids, arg.Modes)
 	return err
 }
 
@@ -237,32 +222,33 @@ func (q *Queries) GetPageContent(ctx context.Context, id uuid.UUID) ([]byte, err
 }
 
 const getPageForLoad = `-- name: GetPageForLoad :one
-SELECT p.project_id, (p.deleted_at IS NOT NULL)::boolean AS deleted, p.content_rev, p.ydoc_state,
-       EXISTS (SELECT 1 FROM collab_grants g WHERE g.page_id = p.id AND g.expires_at > now())::boolean AS has_grant
+SELECT p.project_id, (p.deleted_at IS NOT NULL)::boolean AS deleted,
+       EXISTS (
+           SELECT 1 FROM collab_grants g
+           JOIN sessions s ON s.id = g.session_id AND s.user_id = g.user_id
+           JOIN users u ON u.id = g.user_id
+           WHERE g.page_id = p.id AND g.expires_at > now() AND s.expires_at > now()
+             AND u.deactivated_at IS NULL AND pm_can_view_project(p.project_id, g.user_id)
+       )::boolean AS has_grant
 FROM pages p
 WHERE p.id = $1
 `
 
 type GetPageForLoadRow struct {
-	ProjectID  uuid.UUID `json:"project_id"`
-	Deleted    bool      `json:"deleted"`
-	ContentRev int64     `json:"content_rev"`
-	YdocState  []byte    `json:"ydoc_state"`
-	HasGrant   bool      `json:"has_grant"`
+	ProjectID uuid.UUID `json:"project_id"`
+	Deleted   bool      `json:"deleted"`
+	HasGrant  bool      `json:"has_grant"`
 }
 
-// What POST /internal/collab/load needs, in P5 order: the page (404),
-// deleted (410), any live grant (403), then its Yjs state.
+// Whether POST /internal/collab/load may answer, in P5 order: the page
+// (404), deleted (410), an authorised live grant (403): one whose session is
+// still live, whose user is active and can still view the project (a grant
+// outlives those by up to a check). The content is read only afterwards
+// (GetPageState).
 func (q *Queries) GetPageForLoad(ctx context.Context, id uuid.UUID) (GetPageForLoadRow, error) {
 	row := q.db.QueryRow(ctx, getPageForLoad, id)
 	var i GetPageForLoadRow
-	err := row.Scan(
-		&i.ProjectID,
-		&i.Deleted,
-		&i.ContentRev,
-		&i.YdocState,
-		&i.HasGrant,
-	)
+	err := row.Scan(&i.ProjectID, &i.Deleted, &i.HasGrant)
 	return i, err
 }
 
@@ -347,6 +333,23 @@ func (q *Queries) GetPageRevision(ctx context.Context, id uuid.UUID) (GetPageRev
 		&i.CreatedAt,
 		&i.Content,
 	)
+	return i, err
+}
+
+const getPageState = `-- name: GetPageState :one
+SELECT content_rev, ydoc_state FROM pages WHERE id = $1 AND deleted_at IS NULL
+`
+
+type GetPageStateRow struct {
+	ContentRev int64  `json:"content_rev"`
+	YdocState  []byte `json:"ydoc_state"`
+}
+
+// The Yjs state of a live page with the content_rev it belongs to.
+func (q *Queries) GetPageState(ctx context.Context, id uuid.UUID) (GetPageStateRow, error) {
+	row := q.db.QueryRow(ctx, getPageState, id)
+	var i GetPageStateRow
+	err := row.Scan(&i.ContentRev, &i.YdocState)
 	return i, err
 }
 
@@ -683,6 +686,59 @@ func (q *Queries) ListUserNames(ctx context.Context, ids []uuid.UUID) ([]ListUse
 	return items, nil
 }
 
+const lockCollabGrants = `-- name: LockCollabGrants :many
+SELECT g.id, g.page_id, g.user_id, g.session_id
+FROM collab_grants g
+JOIN (
+    SELECT a.page_id, b.user_id, c.session_id
+    FROM unnest($1::uuid[]) WITH ORDINALITY AS a(page_id, idx)
+    JOIN unnest($2::uuid[]) WITH ORDINALITY AS b(user_id, idx) ON b.idx = a.idx
+    JOIN unnest($3::uuid[]) WITH ORDINALITY AS c(session_id, idx) ON c.idx = a.idx
+) x ON g.page_id = x.page_id AND g.user_id = x.user_id AND g.session_id = x.session_id
+ORDER BY g.id
+FOR UPDATE OF g
+`
+
+type LockCollabGrantsParams struct {
+	PageIds    []uuid.UUID `json:"page_ids"`
+	UserIds    []uuid.UUID `json:"user_ids"`
+	SessionIds []uuid.UUID `json:"session_ids"`
+}
+
+type LockCollabGrantsRow struct {
+	ID        uuid.UUID `json:"id"`
+	PageID    uuid.UUID `json:"page_id"`
+	UserID    uuid.UUID `json:"user_id"`
+	SessionID uuid.UUID `json:"session_id"`
+}
+
+// The existing grants of a check's triples, locked in id order before the
+// check evaluates them, so a token re-issued meanwhile waits or is seen.
+func (q *Queries) LockCollabGrants(ctx context.Context, arg LockCollabGrantsParams) ([]LockCollabGrantsRow, error) {
+	rows, err := q.db.Query(ctx, lockCollabGrants, arg.PageIds, arg.UserIds, arg.SessionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LockCollabGrantsRow
+	for rows.Next() {
+		var i LockCollabGrantsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PageID,
+			&i.UserID,
+			&i.SessionID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockDeleteBatch = `-- name: LockDeleteBatch :many
 SELECT id, parent_id, sort_key FROM pages
 WHERE project_id = $1 AND delete_batch = $2::uuid AND deleted_at IS NOT NULL
@@ -753,6 +809,28 @@ func (q *Queries) LockLiveChildPages(ctx context.Context, arg LockLiveChildPages
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockLiveSession = `-- name: LockLiveSession :one
+SELECT s.id FROM sessions s
+JOIN users u ON u.id = s.user_id
+WHERE s.id = $1 AND s.user_id = $2 AND s.expires_at > now() AND u.deactivated_at IS NULL
+FOR KEY SHARE OF s
+`
+
+type LockLiveSessionParams struct {
+	SessionID uuid.UUID `json:"session_id"`
+	UserID    uuid.UUID `json:"user_id"`
+}
+
+// The caller's session, live and of an active user, locked against its
+// deletion (logout, deactivation, password reset): issuing a token either
+// commits before that (which then deletes the grant, T9) or sees no row.
+func (q *Queries) LockLiveSession(ctx context.Context, arg LockLiveSessionParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockLiveSession, arg.SessionID, arg.UserID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const lockPage = `-- name: LockPage :one
