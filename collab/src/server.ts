@@ -6,7 +6,7 @@ import { Hocuspocus, type WebSocketLike } from "@hocuspocus/server";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import * as Y from "yjs";
 import { AccessChecker } from "./access.js";
-import type { ApiClient, LoadResult } from "./api.js";
+import type { ApiClient, CheckFailure, LoadResult } from "./api.js";
 import { filterAwareness } from "./awareness.js";
 import { clientIp, rateKey } from "./clientip.js";
 import type { Config } from "./config.js";
@@ -19,6 +19,7 @@ import {
   MAX_MESSAGE_BYTES,
   REVOCATION_WINDOW_MS,
   SIZE_MEASURE_INTERVAL_MS,
+  UNVERIFIED_RECHECK_MS,
   WindowCounter,
   type Limits,
 } from "./limits.js";
@@ -111,8 +112,8 @@ export type CollabDeps = {
 /** When collab heard of a revocation, and its number. */
 type Revocation = { at: number; seq: number };
 
-/** Go's answer about opening a connection; "unknown": no (current) answer in time. */
-type Verdict = "allowed" | "refused" | "unknown";
+/** Go's answer about opening a connection, or why there is no (current) one. */
+type Verdict = "allowed" | "refused" | CheckFailure;
 
 /** Per-socket state: admission, budgets, identity. */
 type Sock = {
@@ -130,6 +131,8 @@ type Sock = {
   docs: Set<string>;
   /** Per document: the last revocation noted before Go was asked about this connection. */
   checkedAt: Map<string, number>;
+  /** Documents it was let into without an answer from Go: asked again every 5 s. */
+  unverified: Map<string, CollabContext>;
   /** Close sent: nothing it still sends is processed, and it no longer counts. */
   closing: boolean;
   /** Its slots (pre-auth, per user, per process) have been given back. */
@@ -220,7 +223,7 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     socks.delete(sock);
     if (sock.preTimer) clearTimeout(sock.preTimer);
     releasePreauth(sock);
-    if (sock.authed && sock.userId) {
+    if (sock.userId) {
       const set = socksByUser.get(sock.userId);
       set?.delete(sock);
       if (set && set.size === 0) socksByUser.delete(sock.userId);
@@ -268,19 +271,62 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
   /**
    * Asks Go whether the connection may be opened in its mode; asks again when a
    * revocation that may concern it was noted meanwhile, because the answer may
-   * predate it. `seq` is the last revocation the answer covers. No answer in
-   * time, or none that covers every revocation: `unknown`.
+   * predate it. `seq` is the last revocation the answer covers. No answer that
+   * covers every revocation in time: `api_slow`.
    */
   async function confirmAccess(c: CollabContext): Promise<{ verdict: Verdict; seq: number }> {
     const until = Date.now() + lim.accessCheckTimeoutMs;
     for (;;) {
       const seq = revocations;
       const mode = await access.check({ pageId: c.pageId, userId: c.userId, sessionId: c.sessionId });
-      if (mode === null) return { verdict: "unknown", seq };
+      if (mode !== "write" && mode !== "read" && mode !== "none") return { verdict: mode, seq };
       if (mode === "none" || (mode === "read" && c.mode === "write")) return { verdict: "refused", seq };
       if (!revokedAfter(c, seq)) return { verdict: "allowed", seq };
-      if (Date.now() >= until) return { verdict: "unknown", seq };
+      if (Date.now() >= until) return { verdict: "api_slow", seq };
     }
+  }
+
+  // Runs only while some connection is unverified.
+  let unverifiedTimer: NodeJS.Timeout | null = null;
+  function markUnverified(sock: Sock, documentName: string, c: CollabContext): void {
+    sock.unverified.set(documentName, c);
+    if (unverifiedTimer) return;
+    let running = false;
+    unverifiedTimer = setInterval(() => {
+      if (running) return;
+      running = true;
+      void recheckUnverified().finally(() => (running = false));
+    }, UNVERIFIED_RECHECK_MS).unref();
+  }
+
+  function stopUnverified(): void {
+    if (unverifiedTimer) clearInterval(unverifiedTimer);
+    unverifiedTimer = null;
+  }
+
+  /**
+   * Asks again about the connections let in without an answer, through the same
+   * bounded calls as the connects. Still no usable answer: they stay, and are
+   * asked about again in 5 s.
+   */
+  async function recheckUnverified(): Promise<void> {
+    const open = [...socks].flatMap((sock) => [...sock.unverified].map(([name, c]) => ({ sock, name, c })));
+    if (open.length === 0) return stopUnverified();
+    let closed = 0;
+    await Promise.all(
+      open.map(async ({ sock, name, c }) => {
+        const { verdict, seq } = await confirmAccess(c);
+        if (sock.closed || sock.closing) return;
+        if (verdict === "allowed") {
+          sock.unverified.delete(name);
+          sock.checkedAt.set(name, seq);
+        } else if (verdict === "refused") {
+          closeSock(sock, CLOSE.FORBIDDEN, "");
+          closed += 1;
+        }
+      }),
+    );
+    if (closed > 0) log.info("collab unverified connections closed", { sockets: closed });
   }
 
   function unreserve(name: string): void {
@@ -319,8 +365,8 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
   }
 
   /** Refuses the connection: the reason reaches the provider (P12), then the socket closes with the code. */
-  function refuse(sock: Sock | undefined, code: number, why: string): never {
-    log.warn("collab connection refused", { code, reason: why, ip: sock?.ip ?? "" });
+  function refuse(sock: Sock | undefined, code: number, why: string, check?: CheckFailure): never {
+    log.warn("collab connection refused", { code, reason: why, check, ip: sock?.ip ?? "" });
     // The reason goes out first (Hocuspocus sends it when the hook throws), then the close.
     if (sock) {
       sock.closing = true;
@@ -361,6 +407,14 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       if ((sock.userId && sock.userId !== claims.uid) || (sock.sessionId && sock.sessionId !== claims.sid)) {
         refuse(sock, CLOSE.UNAUTHORIZED, "identity_changed");
       }
+      // G77: at most 10 connections per user, those still waiting for Go included
+      // (a pile of saved tokens must not hold more sockets than that).
+      let userSocks = socksByUser.get(claims.uid);
+      if (!userSocks?.has(sock) && (userSocks?.size ?? 0) >= lim.maxConnPerUser) {
+        refuse(sock, CLOSE.RATE_LIMITED, "per_user");
+      }
+      if (!userSocks) socksByUser.set(claims.uid, (userSocks = new Set()));
+      userSocks.add(sock);
       // Fixed before anything is awaited: a second token on this socket meets it.
       sock.userId = claims.uid;
       sock.sessionId = claims.sid;
@@ -375,21 +429,18 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
         mode: claims.m === "w" ? "write" : "read",
       };
       // Every connect is checked with Go: a saved token outlives a revocation
-      // whose push was lost. Without an answer, only a token older than a
-      // revocation collab knows of is refused (an api restart locks nobody out).
+      // whose push was lost. With the api unreachable or slow, only a token older
+      // than a revocation collab knows of is refused (an api restart locks nobody
+      // out); the others are let in and asked about again every 5 s. Any other
+      // failure (a wrong secret, a 500) never lets anybody in.
       const { verdict, seq } = await confirmAccess(context);
       if (sock.closed || sock.closing) throw { reason: AUTH_REFUSED_REASON };
       if (verdict === "refused") refuse(sock, CLOSE.FORBIDDEN, "revoked");
-      if (verdict === "unknown") {
-        if (revokedSinceIssue(context, claims.exp)) refuse(sock, CLOSE.BUSY, "revocation_check_failed");
-        log.warn("collab connection accepted without an access check", { reason: "api_unavailable" });
-      }
+      if (verdict === "bad_answer") refuse(sock, CLOSE.BUSY, "access_check_failed", verdict);
+      const verified = verdict === "allowed";
+      if (!verified && revokedSinceIssue(context, claims.exp)) refuse(sock, CLOSE.BUSY, "revocation_check_failed", verdict);
       // From here to the end nothing is awaited, so connects that waited for Go
       // together cannot pass a limit together.
-      // G77: at most 10 connections per user.
-      if (!sock.authed && (socksByUser.get(claims.uid)?.size ?? 0) >= lim.maxConnPerUser) {
-        refuse(sock, CLOSE.RATE_LIMITED, "per_user");
-      }
       // Plan addition (AppSec L2): at most 20 distinct documents per user.
       const userDocs = docsByUser.get(claims.uid);
       if (!userDocs?.has(documentName) && (userDocs?.size ?? 0) >= lim.maxDocsPerUser) refuse(sock, CLOSE.RATE_LIMITED, "docs_per_user");
@@ -415,9 +466,6 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       if (!sock.authed) {
         sock.authed = true;
         if (sock.preTimer) clearTimeout(sock.preTimer);
-        let set = socksByUser.get(claims.uid);
-        if (!set) socksByUser.set(claims.uid, (set = new Set()));
-        set.add(sock);
       }
       if (!sock.docs.has(documentName)) {
         sock.docs.add(documentName);
@@ -426,6 +474,10 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
         docs.set(documentName, (docs.get(documentName) ?? 0) + 1);
       }
       sock.checkedAt.set(documentName, seq);
+      if (!verified) {
+        log.warn("collab connection accepted without an access check", { reason: verdict });
+        markUnverified(sock, documentName, context);
+      }
       sock.socketId = socketId;
       sockBySocketId.set(socketId, sock);
       // Read mode: Hocuspocus answers every update with "not applied".
@@ -583,15 +635,19 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
         const answer = await confirmAccess(context);
         verdict = answer.verdict;
         sock.checkedAt.set(documentName, answer.seq);
+        if (verdict === "allowed") sock.unverified.delete(documentName);
       }
       if (verdict === "allowed" && !sock.closing) continue; // once more: the document may have been unloaded meanwhile
-      // Not attached, so nobody may be left on the document. A colleague checked
-      // in the same call attaches first, within this turn of the event loop.
+      // Not attached, so nobody may be left on the document. Not at once: a
+      // colleague checked in the same call attaches in this turn of the event loop,
+      // and Hocuspocus's createDocument returns an existing document without
+      // looking at unloadingDocuments, so an immediate unload could interleave with
+      // that attach and destroy the document under the colleague.
       setImmediate(() => void hocuspocus.unloadDocument(document));
       // Being closed (e.g. for another page on this socket) but maybe still open: send nothing.
       if (sock.closing) throw { reason: AUTH_REFUSED_REASON };
       if (verdict === "refused") refuse(sock, CLOSE.FORBIDDEN, "revoked");
-      refuse(sock, CLOSE.BUSY, "revocation_check_failed");
+      refuse(sock, CLOSE.BUSY, "revocation_check_failed", verdict === "allowed" ? undefined : verdict);
     }
   };
 
@@ -657,6 +713,7 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       ipKey,
       docs: new Set(),
       checkedAt: new Map(),
+      unverified: new Map(),
       closing: false,
       released: false,
       conn: null,
@@ -991,6 +1048,7 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
         // 1. No new connections, no more re-checks.
         closing = true;
         rechecker.stop();
+        stopUnverified();
         const closed = new Promise<void>((resolve) => server.close(() => resolve()));
         server.closeAllConnections();
         // 2. Close the existing ones, so no edit arrives after the final stores

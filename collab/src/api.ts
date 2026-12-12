@@ -53,10 +53,30 @@ export type CheckPair = { pageId: string; userId: string; sessionId: string };
 
 export type CheckResult = CheckPair & { mode: "write" | "read" | "none" };
 
+/**
+ * Why `check` gave no usable answer:
+ * - `api_unreachable`: no connection, or 502/504;
+ * - `api_slow`: no answer in time, or 503 (Go's slots are full);
+ * - `bad_answer`: everything else (401 wrong secret, 400, 500, a redirect, a
+ *   body that is not a check answer, an unknown client error). Only the first
+ *   two may ever let a connection in without an answer.
+ */
+export type CheckFailure = "api_unreachable" | "api_slow" | "bad_answer";
+
+export class CheckError extends Error {
+  constructor(
+    readonly reason: CheckFailure,
+    detail: string,
+  ) {
+    super(`check failed: ${detail}`);
+    this.name = "CheckError";
+  }
+}
+
 export interface ApiClient {
   load(pageId: string): Promise<LoadResult>;
   store(req: StoreRequest): Promise<StoreOutcome>;
-  /** Rejects without an answer: network, timeout (`timeoutMs`, else the client's own), any status but 200. */
+  /** Rejects with a CheckError when there is no usable answer within `timeoutMs` (else the client's own timeout). */
   check(pairs: CheckPair[], timeoutMs?: number): Promise<CheckResult[]>;
 }
 
@@ -161,22 +181,33 @@ export class HttpApiClient implements ApiClient {
       users.push({ user_id: p.userId, session_id: p.sessionId });
       byPage.set(p.pageId, users);
     }
-    const res = await this.post("/internal/collab/check", {
-      checks: [...byPage].map(([page_id, users]) => ({ page_id, users })),
-    }, timeoutMs);
-    if (!res) throw new Error("check failed: network");
-    if (res.status !== 200) {
-      await res.body?.cancel();
-      throw new Error(`check failed: ${res.status}`);
+    let text: string;
+    try {
+      const res = await this.send(
+        "/internal/collab/check",
+        { checks: [...byPage].map(([page_id, users]) => ({ page_id, users })) },
+        timeoutMs ?? this.timeoutMs,
+      );
+      if (res.status !== 200) {
+        void res.body?.cancel().catch(() => {});
+        const reason = res.status === 503 ? "api_slow" : res.status === 502 || res.status === 504 ? "api_unreachable" : "bad_answer";
+        throw new CheckError(reason, String(res.status));
+      }
+      if (Number(res.headers.get("content-length") ?? "0") > MAX_RESPONSE_BYTES) {
+        void res.body?.cancel().catch(() => {});
+        throw new CheckError("bad_answer", "answer too large");
+      }
+      text = await res.text(); // an answer cut off halfway throws like a lost connection
+    } catch (err) {
+      throw err instanceof CheckError ? err : asCheckError(err);
     }
-    const body = await readJson(res);
     const out: CheckResult[] = [];
-    const results = Array.isArray(body?.results) ? body.results : null;
-    if (!results) throw new Error("check failed: malformed answer");
-    for (const r of results as Array<Record<string, unknown>>) {
-      if (typeof r.page_id !== "string" || !Array.isArray(r.users)) continue;
-      for (const u of r.users as Array<Record<string, unknown>>) {
-        if (typeof u.user_id !== "string" || typeof u.session_id !== "string") continue;
+    const results = parseObject(text)?.results;
+    if (!Array.isArray(results)) throw new CheckError("bad_answer", "malformed answer");
+    for (const r of results as Array<Record<string, unknown> | null>) {
+      if (!r || typeof r.page_id !== "string" || !Array.isArray(r.users)) continue;
+      for (const u of r.users as Array<Record<string, unknown> | null>) {
+        if (!u || typeof u.user_id !== "string" || typeof u.session_id !== "string") continue;
         const mode = u.mode === "write" || u.mode === "read" ? u.mode : "none";
         out.push({ pageId: r.page_id, userId: u.user_id, sessionId: u.session_id, mode });
       }
@@ -185,19 +216,49 @@ export class HttpApiClient implements ApiClient {
   }
 
   /** POST JSON; null on a network failure or timeout. */
-  private async post(path: string, body: unknown, timeoutMs = this.timeoutMs): Promise<Response | null> {
+  private async post(path: string, body: unknown): Promise<Response | null> {
     try {
-      return await fetch(`${this.base}${path}`, {
-        method: "POST",
-        headers: { Authorization: this.auth, "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs),
-        redirect: "error",
-      });
+      return await this.send(path, body, this.timeoutMs);
     } catch {
       return null;
     }
   }
+
+  private send(path: string, body: unknown, timeoutMs: number): Promise<Response> {
+    return fetch(`${this.base}${path}`, {
+      method: "POST",
+      headers: { Authorization: this.auth, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+      redirect: "manual", // never followed (the secret stays here); a 3xx is an unexpected status
+    });
+  }
+}
+
+/** fetch's `cause.code` when no connection could be made or it was lost. */
+const NETWORK_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ECONNABORTED",
+  "EPIPE",
+  "EHOSTUNREACH",
+  "EHOSTDOWN",
+  "ENETUNREACH",
+  "ENETDOWN",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "UND_ERR_SOCKET",
+]);
+const TIMEOUT_CODES = new Set(["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]);
+
+/** What fetch threw. Only known network errors and timeouts count as such; the rest is `bad_answer`. */
+function asCheckError(err: unknown): CheckError {
+  const name = err instanceof Error ? err.name : "";
+  if (name === "TimeoutError" || name === "AbortError") return new CheckError("api_slow", "timeout");
+  const code = String((err as { cause?: { code?: unknown } } | null)?.cause?.code ?? "");
+  if (TIMEOUT_CODES.has(code)) return new CheckError("api_slow", "timeout");
+  if (NETWORK_CODES.has(code)) return new CheckError("api_unreachable", "network");
+  return new CheckError("bad_answer", "unexpected client error");
 }
 
 function isRev(v: unknown): v is number {
@@ -220,9 +281,12 @@ async function readBody(res: Response): Promise<Uint8Array | null> {
 
 async function readJson(res: Response): Promise<Record<string, unknown> | null> {
   const buf = await readBody(res);
-  if (!buf) return null;
+  return buf ? parseObject(Buffer.from(buf).toString("utf8")) : null;
+}
+
+function parseObject(text: string): Record<string, unknown> | null {
   try {
-    const v: unknown = JSON.parse(Buffer.from(buf).toString("utf8"));
+    const v: unknown = JSON.parse(text);
     return typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
   } catch {
     return null;

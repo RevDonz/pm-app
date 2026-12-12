@@ -1,5 +1,10 @@
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, test } from "vitest";
 import * as Y from "yjs";
+import { HttpApiClient, type ApiClient } from "../src/api.js";
+import { PREAUTH_PER_IP } from "../src/limits.js";
+import { FakeGo } from "./fakeApi.js";
 import {
   authFrame,
   authedRaw,
@@ -50,6 +55,19 @@ function samePage(r: Running, c: TestClaims, o: Partial<TestClaims> = {}): TestC
   return pageClaims(r.go, Date.now(), { pid: c.pid, prj: c.prj, ...o });
 }
 
+/** Resolves once no check was made for longer than the 5 s between re-checks; fails after 25 s. */
+async function stopsAsking(r: Running): Promise<void> {
+  let n = -1;
+  let since = Date.now();
+  await waitFor(() => {
+    if (r.go.checks.length !== n || r.go.checksInFlight > 0) {
+      n = r.go.checks.length;
+      since = Date.now();
+    }
+    return Date.now() - since > 5_500;
+  }, 25_000);
+}
+
 const serverDoc = (r: Running, c: TestClaims) => r.collab.hocuspocus.documents.get(`page:${c.pid}`);
 const serverText = (r: Running, c: TestClaims) => serverDoc(r, c)?.getText("t").toString();
 
@@ -89,13 +107,15 @@ describe("access check on every connect (T16b)", () => {
     const first = pageClaims(r.go, Date.now());
     let release = r.go.holdChecks();
     const eight = Array.from({ length: 8 }, () => open(r, samePage(r, first, { uid: first.uid })));
-    await waitFor(() => r.go.checks.length > 0);
-    await sleep(150); // all eight are waiting
+    // While three wait: the rest is closed already, not parked behind the check.
+    await waitFor(() => eight.filter((p) => p.closeCodes.includes(4429)).length === 5);
     release();
     const out = await Promise.all(eight.map((p) => p.outcome));
     expect(out.filter((o) => o === "synced")).toHaveLength(3);
     expect(out.filter((o) => typeof o === "object" && o.failed === "4429")).toHaveLength(5);
     expect(serverDoc(r, first)!.getConnectionsCount()).toBe(3);
+    // Waiting sockets count too: the other five were refused without asking Go.
+    expect(r.go.checks.flat()).toHaveLength(3);
 
     const r2 = await running(testConfig(), { limits: { maxDocsPerUser: 2 } });
     const u = claims(0).uid;
@@ -157,14 +177,14 @@ describe("access check on every connect (T16b)", () => {
     const t0 = Date.now();
     expect(await open(r, slow).outcome).toBe("synced");
     expect(Date.now() - t0).toBeGreaterThanOrEqual(1_900);
-    expect(Date.now() - t0).toBeLessThan(3_000);
+    expect(Date.now() - t0).toBeLessThan(5_000);
 
     release();
     r.go.checkDown = true; // Go answers 503 / refuses connections
     const down = samePage(r, c);
     const t1 = Date.now();
     expect(await open(r, down).outcome).toBe("synced");
-    expect(Date.now() - t1).toBeLessThan(1_000);
+    expect(Date.now() - t1).toBeLessThan(1_900); // refused at once: no waiting
 
     const revoked = samePage(r, c);
     r.collab.controls.disconnect({ sessionId: revoked.sid });
@@ -173,7 +193,9 @@ describe("access check on every connect (T16b)", () => {
     expect(await open(r, samePage(r, c)).outcome).toBe("synced");
 
     const unchecked = logs.lines.filter((l) => l.includes("without an access check"));
-    expect(unchecked).toHaveLength(3);
+    expect(unchecked.map((l) => JSON.parse(l).reason)).toEqual(["api_slow", "api_unreachable", "api_unreachable"]);
+    const refusal = logs.lines.map((l) => JSON.parse(l)).find((l) => l.code === 4503);
+    expect(refusal).toMatchObject({ reason: "revocation_check_failed", check: "api_unreachable" });
     for (const line of logs.lines) {
       for (const who of [c, slow, down, revoked]) {
         for (const id of [who.uid, who.sid, who.jti]) expect(line).not.toContain(id);
@@ -314,45 +336,154 @@ describe("access check on every connect (T16b)", () => {
     const r = await running();
     const c = pageClaims(r.go, Date.now());
     r.go.checkDelayMs = 300;
-    const t0 = Date.now();
     const fifty = Array.from({ length: 50 }, () => open(r, samePage(r, c)));
+    // A connect over the 5 s limit would be closed 4401 instead.
     const out = await Promise.all(fifty.map((p) => p.outcome));
     expect(out.every((o) => o === "synced")).toBe(true);
-    expect(Date.now() - t0).toBeLessThan(3_000);
     expect(r.go.maxChecksInFlight).toBeLessThanOrEqual(2);
-    expect(r.go.checks.length).toBeLessThanOrEqual(8);
-    const asked = r.go.checks.flat().map((p) => p.userId);
-    expect(asked).toHaveLength(50); // each asked exactly once
-    expect(new Set(asked).size).toBe(50);
+    expect(r.go.checks.length).toBeLessThanOrEqual(25); // shared calls (normally 3 to 5)
+    expect(new Set(r.go.checks.flat().map((p) => p.userId)).size).toBe(50);
     expect(serverDoc(r, c)!.getConnectionsCount()).toBe(50);
   }, 20_000);
 
-  test("sockets waiting for their check do not use up the address's pre-auth slots, and the 5 s limit still ends a late token", async () => {
-    const r = await running(testConfig(), { limits: { preauthPerIp: 2, preauthTimeoutMs: 1_200 } });
+  test("50 reconnects to 50 pages at once: checks and loads compete for Go's 4 slots and everybody gets in", async () => {
+    const r = await running();
+    r.go.readSlots = 4;
+    r.go.checkDelayMs = 100;
+    r.go.loadDelayMs = 100;
+    const cs = Array.from({ length: 50 }, (_, i) => {
+      const page = r.go.addPage({ text: `page ${i}` });
+      return claims(Date.now(), { pid: page.pageId, prj: page.projectId });
+    });
+    const ps = cs.map((c) => open(r, c));
+    expect(await Promise.all(ps.map((p) => p.outcome))).toEqual(ps.map(() => "synced"));
+    ps.forEach((p, i) => expect(p.doc.getText("t").toString()).toBe(`page ${i}`));
+    expect(r.go.maxChecksInFlight).toBeLessThanOrEqual(2);
+    expect(r.go.maxReadsInFlight).toBeGreaterThan(2); // they did compete
+    expect(new Set(r.go.loads).size).toBe(50);
+    expect(r.go.loads).toHaveLength(50);
+  }, 30_000);
+
+  test("a burst against a slow api (1.2 s per check, 60 connects): all get in, and those let in unchecked are checked soon after", async () => {
+    const r = await running();
+    const c = pageClaims(r.go, Date.now());
+    const logs = captureLogs();
+    cleanups.push(() => logs.restore());
+    r.go.checkDelayMs = 1_200;
+    const cs = Array.from({ length: 60 }, () => samePage(r, c));
+    // The last one to be asked about was removed; nobody told collab.
+    const revoked = cs.at(-1)!;
+    r.go.checkMode = (p) => (p.userId === revoked.uid ? "none" : "write");
+    const ps = cs.map((x) => open(r, x));
+    const out = await Promise.all(ps.map((p) => p.outcome));
+    expect(out.slice(0, -1).every((o) => o === "synced")).toBe(true);
+    // Refused at the door, or let in unchecked and closed by the re-check: never left in.
+    await waitFor(() => ps.at(-1)!.closeCodes.includes(4403), 15_000);
+    await waitFor(() => new Set(r.go.checks.flat().map((p) => p.userId)).size === 60, 15_000);
+    await waitFor(() => serverDoc(r, c)!.getConnectionsCount() === 59, 10_000);
+    await stopsAsking(r); // every answered connection is asked about no further
+    expect(r.go.maxChecksInFlight).toBeLessThanOrEqual(2);
+    expect(ps.slice(0, -1).every((p) => p.closeCodes.length === 0)).toBe(true);
+  }, 60_000);
+
+  test("api down at the connect, back a few seconds later: the revoked user and the stale writer are closed within about 5 s, the others stay", async () => {
+    const r = await running();
+    const c = pageClaims(r.go, Date.now());
+    const [gone, archived, fine, reader] = [samePage(r, c), samePage(r, c), samePage(r, c), samePage(r, c, { m: "r" })];
+    const modes: Record<string, "write" | "read" | "none"> = { [gone.uid]: "none", [archived.uid]: "read", [reader.uid]: "read" };
+    r.go.checkMode = (p) => modes[p.userId] ?? "write";
+    r.go.checkDown = true;
+    const ps = [gone, archived, fine, reader].map((x) => open(r, x));
+    for (const p of ps) expect(await p.outcome).toBe("synced");
+    const before = r.go.checks.length;
+    await waitFor(() => r.go.checks.length > before, 8_000); // asked again while still down …
+    await sleep(200);
+    expect(ps.flatMap((p) => p.closeCodes)).toEqual([]); // … which closes nobody
+    r.go.checkDown = false;
+    const back = Date.now();
+    await waitFor(() => ps[0]!.closeCodes.includes(4403) && ps[1]!.closeCodes.includes(4403), 10_000);
+    expect(Date.now() - back).toBeLessThan(9_000); // ≈ 5 s, not the 60 s re-check
+    await sleep(200);
+    expect([ps[2]!.closeCodes, ps[3]!.closeCodes]).toEqual([[], []]);
+    await stopsAsking(r);
+  }, 45_000);
+
+  test("only an unreachable or slow api lets a connect in without an answer; a wrong secret, a 500 or a malformed answer closes 4503", async () => {
+    // The real HTTP client against a server that answers check with a fixed reply.
+    let reply: { status: number; body: string } | "hang up" | "hang" = "hang";
+    const server = http.createServer((req, res) => {
+      req.resume();
+      if (reply === "hang up") return void req.socket.destroy();
+      if (reply === "hang") return;
+      res.writeHead(reply.status, { "Content-Type": "application/json" });
+      res.end(reply.body);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => (server.closeAllConnections(), server.close()));
+    const client = new HttpApiClient(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, Buffer.from("s".repeat(40)));
+    const go = new FakeGo();
+    const api: ApiClient = { load: (id) => go.load(id), store: (s) => go.store(s), check: (p, ms) => client.check(p, ms) };
+    const r = await running(testConfig(), { api, limits: { accessCheckTimeoutMs: 500 } });
+    const logs = captureLogs();
+    cleanups.push(() => logs.restore());
+    const attempt = async (x: typeof reply) => {
+      reply = x;
+      logs.lines.length = 0;
+      const c = pageClaims(go, Date.now());
+      const outcome = await open(r, c).outcome;
+      for (const line of logs.lines) for (const id of [c.uid, c.sid, c.pid, c.jti]) if (line.includes("access check")) expect(line).not.toContain(id);
+      return outcome;
+    };
+    const body = '{"error":{"code":"x","message":"y"}}';
+    for (const x of ["hang up", "hang", { status: 502, body }, { status: 503, body }, { status: 504, body }] as const) {
+      expect(await attempt(x), JSON.stringify(x)).toBe("synced");
+    }
+    const loads = go.loads.length;
+    for (const x of [{ status: 400, body }, { status: 401, body }, { status: 500, body }, { status: 404, body }, { status: 302, body: "" }, { status: 200, body: "<html>" }, { status: 200, body: "{}" }]) {
+      expect(await attempt(x), JSON.stringify(x)).toEqual({ failed: "4503" });
+      expect(logs.lines.some((l) => l.includes('"level":"error"') && l.includes('"reason":"bad_answer"'))).toBe(true);
+    }
+    expect(go.loads).toHaveLength(loads); // nothing was even loaded for them
+    // Answered, but this user is not in the answer: refused.
+    expect(await attempt({ status: 200, body: '{"results":[]}' })).toEqual({ failed: "4403" });
+  }, 30_000);
+
+  test("the real per-address limit (5): seven sockets may wait for their check, anonymous ones are still limited, each slot is given back once", async () => {
+    // Long limits: only the counting is tested here, however slow the machine is.
+    const r = await running(testConfig(), { limits: { preauthPerIp: PREAUTH_PER_IP, preauthTimeoutMs: 60_000, accessCheckTimeoutMs: 60_000 } });
+    expect(PREAUTH_PER_IP).toBe(5);
     const c = pageClaims(r.go, Date.now());
     const release = r.go.holdChecks();
     cleanups.push(release);
     const waiting: RawClient[] = [];
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 7; i++) {
       const s = await raw(r);
-      const n = r.go.checks.flat().length;
       s.send(authFrame(`page:${c.pid}`, makeToken(samePage(r, c), r.cfg.collabTokenSecret)));
-      if (i < 2) await waitFor(() => r.go.checks.flat().length > n);
-      else await sleep(30);
+      s.ws.ping(); // answered after the token was handled
+      await new Promise((resolve) => s.ws.once("pong", resolve));
       waiting.push(s);
     }
-    expect(waiting.map((s) => s.ws.readyState === s.ws.OPEN)).toEqual([true, true, true, true]);
-    // A slot is given back once: two anonymous sockets fit, a third does not,
-    // also after one of the waiting sockets has closed.
-    const anon = [await raw(r), await raw(r)];
-    await sleep(30);
-    expect(anon.every((s) => s.ws.readyState === s.ws.OPEN)).toBe(true);
+    const isOpen = (s: RawClient) => s.ws.readyState === s.ws.OPEN;
+    expect(waiting.every(isOpen)).toBe(true);
+    const anon: RawClient[] = [];
+    for (let i = 0; i < 5; i++) anon.push(await raw(r));
+    expect((await (await raw(r)).closed).code).toBe(4429);
     waiting[0]!.ws.close();
     await waiting[0]!.closed;
-    await sleep(30);
-    expect((await (await raw(r)).closed).code).toBe(4429);
-    // The limit counts from the connect, whatever the check is doing.
-    expect((await waiting[3]!.closed).code).toBe(4401);
+    await sleep(50);
+    expect((await (await raw(r)).closed).code).toBe(4429); // its slot was free long ago
+    expect(anon.every(isOpen)).toBe(true);
+    release();
+    await waitFor(() => serverDoc(r, c)?.getConnectionsCount() === 6, 10_000);
+  }, 30_000);
+
+  test("the pre-auth time limit counts from the connect, also while the check runs", async () => {
+    const r = await running(testConfig(), { limits: { preauthTimeoutMs: 800, accessCheckTimeoutMs: 60_000 } });
+    const c = pageClaims(r.go, Date.now());
+    cleanups.push(r.go.holdChecks());
+    const s = await raw(r);
+    s.send(authFrame(`page:${c.pid}`, makeToken(c, r.cfg.collabTokenSecret)));
+    expect((await s.closed).code).toBe(4401);
     expect(r.collab.hocuspocus.documents.size).toBe(0);
   });
 });

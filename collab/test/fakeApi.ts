@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import * as Y from "yjs";
-import type { ApiClient, CheckPair, CheckResult, LoadResult, StoreOutcome, StoreRequest } from "../src/api.js";
+import { CheckError, type ApiClient, type CheckFailure, type CheckPair, type CheckResult, type LoadResult, type StoreOutcome, type StoreRequest } from "../src/api.js";
 
 /** One page as the Go api holds it. */
 export type FakePage = {
@@ -123,7 +123,18 @@ export class FakeGo implements ApiClient {
     const gate = this.loadGate;
     const answer = this.decideLoad(pageId);
     if (gate) await gate;
+    if (this.loadDelayMs > 0) await this.inReadSlot(this.loadDelayMs);
     return answer;
+  }
+
+  /** Takes one of Go's read slots for `ms`. */
+  private async inReadSlot(ms: number): Promise<void> {
+    while (this.reads >= this.readSlots) await new Promise<void>((r) => this.readQueue.push(r));
+    this.reads += 1;
+    this.maxReadsInFlight = Math.max(this.maxReadsInFlight, this.reads);
+    await new Promise((r) => setTimeout(r, ms));
+    this.reads -= 1;
+    this.readQueue.shift()?.();
   }
 
   private decideLoad(pageId: string): LoadResult {
@@ -192,6 +203,14 @@ export class FakeGo implements ApiClient {
   checkMode: ((p: CheckPair) => CheckResult["mode"]) | null = null;
   /** Only checks fail; loads and stores work. */
   checkDown = false;
+  /** How a failing check fails. */
+  checkFailure: CheckFailure = "api_unreachable";
+  /** Go's slots shared by load and check (4 in Go; unlimited unless set). */
+  readSlots = Infinity;
+  maxReadsInFlight = 0;
+  loadDelayMs = 0;
+  private reads = 0;
+  private readQueue: Array<() => void> = [];
   /** How long every check takes. */
   checkDelayMs = 0;
   checksInFlight = 0;
@@ -221,8 +240,8 @@ export class FakeGo implements ApiClient {
       const down = this.down || this.checkDown;
       const answer = pairs.map((p) => ({ ...p, mode: this.decideCheck(p) }));
       if (gate) await gate;
-      if (this.checkDelayMs > 0) await new Promise((r) => setTimeout(r, this.checkDelayMs));
-      if (down) throw new Error("check failed: 503");
+      if (this.checkDelayMs > 0) await this.inReadSlot(this.checkDelayMs);
+      if (down) throw new CheckError(this.checkFailure, "scripted");
       return answer;
     } finally {
       this.checksInFlight -= 1;

@@ -1,4 +1,4 @@
-import { MAX_CHECK_PAIRS, type ApiClient, type CheckPair, type CheckResult } from "./api.js";
+import { CheckError, MAX_CHECK_PAIRS, type ApiClient, type CheckFailure, type CheckPair, type CheckResult } from "./api.js";
 import { log } from "./log.js";
 
 /**
@@ -8,7 +8,10 @@ import { log } from "./log.js";
  */
 export const MAX_CONNECT_CHECKS_IN_FLIGHT = 2;
 
-type Waiter = { pair: CheckPair; done: boolean; finish(mode: CheckResult["mode"] | null): void };
+/** Go's mode for the pair, or why there is none. */
+export type AccessAnswer = CheckResult["mode"] | CheckFailure;
+
+type Waiter = { pair: CheckPair; done: boolean; finish(answer: AccessAnswer): void };
 
 /**
  * Asks Go's `check` about connections being opened. Many tabs reconnecting
@@ -28,22 +31,22 @@ export class AccessChecker {
   ) {}
 
   /**
-   * The pair's mode, or null when Go gave no answer within `timeoutMs`, the
+   * The pair's mode; `api_slow` when Go gave no answer within `timeoutMs`, the
    * wait for a free call included. A pair the answer leaves out is `none`.
    */
-  check(pair: CheckPair): Promise<CheckResult["mode"] | null> {
+  check(pair: CheckPair): Promise<AccessAnswer> {
     return new Promise((resolve) => {
       const waiter: Waiter = {
         pair,
         done: false,
-        finish: (mode) => {
+        finish: (answer) => {
           if (waiter.done) return;
           waiter.done = true;
           clearTimeout(timer);
-          resolve(mode);
+          resolve(answer);
         },
       };
-      const timer = setTimeout(() => waiter.finish(null), this.timeoutMs);
+      const timer = setTimeout(() => waiter.finish("api_slow"), this.timeoutMs);
       this.queue.push(waiter);
       this.schedule();
     });
@@ -72,14 +75,18 @@ export class AccessChecker {
       const results = await Promise.race([
         this.api.check([...pairs.values()], this.timeoutMs),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error("check failed: timeout")), this.timeoutMs);
+          timer = setTimeout(() => reject(new CheckError("api_slow", "timeout")), this.timeoutMs);
         }),
       ]);
       const mode = new Map(results.map((r) => [key(r), r.mode]));
       for (const w of batch) w.finish(mode.get(key(w.pair)) ?? "none");
     } catch (err) {
-      log.warn("collab access check failed", { pairs: pairs.size, error: err instanceof Error ? err : String(err) });
-      for (const w of batch) w.finish(null);
+      // Anything the client did not classify is a bad answer: it must not let anybody in.
+      const reason = err instanceof CheckError ? err.reason : "bad_answer";
+      const fields = { reason, pairs: pairs.size, error: err instanceof Error ? err : String(err) };
+      if (reason === "bad_answer") log.error("collab access check failed", fields);
+      else log.warn("collab access check failed", fields);
+      for (const w of batch) w.finish(reason);
     } finally {
       clearTimeout(timer);
       this.inFlight -= 1;

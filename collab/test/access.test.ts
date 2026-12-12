@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, test } from "vitest";
 import { AccessChecker, MAX_CONNECT_CHECKS_IN_FLIGHT } from "../src/access.js";
-import type { CheckPair, CheckResult } from "../src/api.js";
+import { CheckError, type CheckPair, type CheckResult } from "../src/api.js";
 import { ACCESS_CHECK_TIMEOUT_MS, PREAUTH_TIMEOUT_MS } from "../src/limits.js";
-import { sleep, waitFor } from "./helpers.js";
+import { captureLogs, sleep, waitFor } from "./helpers.js";
 
-type Call = { pairs: CheckPair[]; timeoutMs: number | undefined; answer(r: CheckResult[]): void; fail(): void };
+type Call = { pairs: CheckPair[]; timeoutMs: number | undefined; answer(r: CheckResult[]): void; fail(err: Error): void };
 
 /** A Go that answers when the test says so. */
 function manual(): { calls: Call[]; check(pairs: CheckPair[], timeoutMs?: number): Promise<CheckResult[]> } {
@@ -13,7 +13,7 @@ function manual(): { calls: Call[]; check(pairs: CheckPair[], timeoutMs?: number
   return {
     calls,
     check: (pairs, timeoutMs) =>
-      new Promise((resolve, reject) => calls.push({ pairs, timeoutMs, answer: resolve, fail: () => reject(new Error("check failed: 503")) })),
+      new Promise((resolve, reject) => calls.push({ pairs, timeoutMs, answer: resolve, fail: reject })),
   };
 }
 
@@ -65,25 +65,52 @@ describe("AccessChecker", () => {
 
   test("the time limit includes the wait for a free call; a hung call gives its slot back", async () => {
     const go = manual();
-    const ac = new AccessChecker(go, 400);
+    const ac = new AccessChecker(go, 1_000);
     const hung = [ac.check(pair())];
     await waitFor(() => go.calls.length === 1);
     hung.push(ac.check(pair()));
     await waitFor(() => go.calls.length === 2);
-    await sleep(100);
+    await sleep(500);
     const t0 = Date.now();
     const queued = ac.check(pair()); // no call is free
-    expect(await Promise.all(hung)).toEqual([null, null]);
-    expect(await queued).toBeNull();
-    expect(Date.now() - t0).toBeLessThan(600); // 400, not 300 in the queue + 400 for a call
-    // Free again after the hung calls; a failed call is no answer either.
+    expect(await Promise.all(hung)).toEqual(["api_slow", "api_slow"]);
+    expect(await queued).toBe("api_slow");
+    expect(Date.now() - t0).toBeLessThan(1_400); // 1,000, not 500 in the queue + 1,000 for a call
+    // Free again after the hung calls.
     await sleep(50);
     const n = go.calls.length;
     const last = pair();
-    const failed = ac.check(last);
+    const answered = ac.check(last);
     await waitFor(() => go.calls.length > n);
     expect(go.calls.at(-1)!.pairs).toEqual([last]);
-    go.calls.at(-1)!.fail();
-    expect(await failed).toBeNull();
+    all(go.calls.at(-1)!, "write");
+    expect(await answered).toBe("write");
+  });
+
+  test("a failed call says why; an error nobody classified is a bad answer, logged as an error", async () => {
+    const logs = captureLogs();
+    try {
+      const go = manual();
+      const ac = new AccessChecker(go, 5_000);
+      const cases = [
+        [new CheckError("api_unreachable", "network"), "api_unreachable", "warn"],
+        [new CheckError("api_slow", "503"), "api_slow", "warn"],
+        [new CheckError("bad_answer", "401"), "bad_answer", "error"],
+        [new Error("a bug in the client"), "bad_answer", "error"],
+      ] as const;
+      for (const [err, reason, level] of cases) {
+        const n = go.calls.length;
+        const p = pair();
+        const asked = ac.check(p);
+        await waitFor(() => go.calls.length > n);
+        go.calls.at(-1)!.fail(err);
+        expect(await asked).toBe(reason);
+        const line = logs.lines.at(-1)!;
+        expect(JSON.parse(line)).toMatchObject({ level, msg: "collab access check failed", reason, pairs: 1 });
+        for (const id of Object.values(p)) expect(line).not.toContain(id);
+      }
+    } finally {
+      logs.restore();
+    }
   });
 });

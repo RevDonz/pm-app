@@ -1,14 +1,17 @@
 import http from "node:http";
+import net from "node:net";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, test } from "vitest";
-import { HttpApiClient } from "../src/api.js";
+import { HttpApiClient, type CheckFailure, type CheckPair } from "../src/api.js";
 import { randomSecret } from "./helpers.js";
 
 type Seen = { method: string; path: string; auth: string; type: string; body: Buffer };
 type Reply = { status: number; headers?: Record<string, string>; body?: string | Buffer; delayMs?: number };
 
 const servers: http.Server[] = [];
+const raws: net.Server[] = [];
 afterEach(async () => {
+  for (const s of raws.splice(0)) s.close();
   for (const s of servers.splice(0)) {
     s.closeAllConnections();
     await new Promise((r) => s.close(r));
@@ -170,8 +173,69 @@ describe("HttpApiClient", () => {
     // The caller's own, shorter timeout (the connect check).
     const hung = new HttpApiClient((await fakeInternal(() => ({ status: 200, body: '{"results":[]}', delayMs: 2_000 }))).url, Buffer.from(randomSecret()));
     const t0 = Date.now();
-    await expect(hung.check(pairs, 100)).rejects.toThrow(/network/);
+    await expect(hung.check(pairs, 100)).rejects.toMatchObject({ reason: "api_slow" });
     expect(Date.now() - t0).toBeLessThan(1_500);
     await expect(api.check(Array.from({ length: 501 }, () => pairs[0]!))).rejects.toThrow(/500/);
+  });
+
+  test("check without a usable answer: network, 502, 504 → api_unreachable; timeout, 503 → api_slow; anything else → bad_answer", async () => {
+    const pairs: CheckPair[] = [{ pageId: PAGE, userId: USER, sessionId: SESSION }];
+    const secret = Buffer.from(randomSecret());
+    const reason = async (url: string, timeoutMs = 5_000, key = secret): Promise<CheckFailure | "answered"> => {
+      try {
+        await new HttpApiClient(url, key).check(pairs, timeoutMs);
+        return "answered";
+      } catch (e) {
+        return (e as { reason: CheckFailure }).reason;
+      }
+    };
+    let reply: Reply = { status: 200 };
+    const f = await fakeInternal(() => reply);
+    const good = JSON.stringify({ results: [{ page_id: PAGE, users: [{ user_id: USER, session_id: SESSION, mode: "write" }] }] });
+    const statuses: Array<[number, CheckFailure]> = [
+      [502, "api_unreachable"], [504, "api_unreachable"], [503, "api_slow"],
+      [400, "bad_answer"], [401, "bad_answer"], [403, "bad_answer"], [404, "bad_answer"], [422, "bad_answer"], [429, "bad_answer"],
+      [500, "bad_answer"], [201, "bad_answer"], [204, "bad_answer"],
+    ];
+    for (const [status, want] of statuses) {
+      reply = { status, ...(status === 204 ? {} : { body: good }) };
+      expect(await reason(f.url), String(status)).toBe(want);
+    }
+    // A redirect is not followed (the secret goes nowhere else) and is no answer.
+    const elsewhere = await fakeInternal(() => ({ status: 200, body: good }));
+    reply = { status: 307, headers: { Location: `${elsewhere.url}/internal/collab/check` } };
+    expect(await reason(f.url)).toBe("bad_answer");
+    expect(elsewhere.seen).toHaveLength(0);
+    // 200, but not a check answer.
+    for (const body of ["", "<html>", "null", "[]", "{}", '{"results":{}}', good.slice(0, -5)]) {
+      reply = { status: 200, body };
+      expect(await reason(f.url), body).toBe("bad_answer");
+    }
+    reply = { status: 200, body: good };
+    expect(await reason(f.url)).toBe("answered");
+    reply = { status: 200, body: good, delayMs: 2_000 };
+    expect(await reason(f.url, 100)).toBe("api_slow");
+
+    // Below HTTP: raw servers.
+    const raw = async (onData: (s: net.Socket) => void): Promise<string> => {
+      const server = net.createServer((s) => {
+        s.on("error", () => {});
+        s.once("data", () => onData(s));
+      });
+      raws.push(server);
+      await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    };
+    const head = `HTTP/1.1 200 OK\r\nContent-Length: ${good.length}\r\n\r\n`;
+    expect(await reason(await raw((s) => s.destroy()))).toBe("api_unreachable"); // hung up before answering
+    expect(await reason(await raw((s) => s.end(head + good.slice(0, 20))))).toBe("api_unreachable"); // cut off halfway
+    expect(await reason(await raw((s) => s.write(head + good.slice(0, 20))), 200)).toBe("api_slow"); // stuck halfway
+    expect(await reason(await raw((s) => s.end("220 smtp ready\r\n")))).toBe("bad_answer"); // not HTTP at all
+    const closed = await raw(() => {});
+    await new Promise((r) => raws.at(-1)!.close(r));
+    expect(await reason(closed)).toBe("api_unreachable"); // connection refused
+    // The client's own mistakes never count as "unreachable".
+    expect(await reason(f.url, 1_000, Buffer.from("rahasia\nsalah"))).toBe("bad_answer");
+    expect(await reason("http://127.0.0.1:1", 1_000)).toBe("bad_answer"); // a port fetch refuses to use
   });
 });

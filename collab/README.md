@@ -52,13 +52,17 @@ Spec: `docs/superpowers/specs/2026-12-12-fase-3-design.md` §5.6.3, §5.6.4 and 
   project was archived). The answer is asked for again when a
   recheck/disconnect/evict that concerns the connection arrives meanwhile, also
   while its document loads (before it is attached).
-- **No answer from Go within 2 s:** the connection is accepted (a short api
-  restart locks nobody out; the 60 s re-check follows), unless its token is older
+- **No answer from Go.** Unreachable (no connection, 502, 504: log reason
+  `api_unreachable`) or slow (no answer within 2 s, queueing included, or 503:
+  `api_slow`): the connection is accepted, so a short api restart locks nobody
+  out, and asked about again every 5 s until Go answers. If its token is older
   than a revocation collab heard of in the last 65 s (≤ 5 s slack) → 4503.
+  Anything else (401 = wrong secret, 400, 500, a malformed answer: `bad_answer`,
+  logged as an error) → always 4503.
 - **Load on Go:** connects share check calls, at most 2 in flight (Go has 4 slots
-  for load and check). A socket with a valid token no longer counts against the
-  pre-auth sockets per IP and in all, but the 5 s, 8 messages and 64 KiB limits
-  run until it is admitted.
+  for load and check). A socket with a valid token counts toward its user's 10
+  from then on and no longer against the pre-auth sockets per IP and in all; the
+  5 s, 8 messages and 64 KiB limits run until it is admitted.
 - **Limits** (`src/limits.ts`): pre-auth 5 s, 8 messages, 64 KiB, 5 sockets per IP
   (IPv6 per /64; the spec's 20 lowered by ruling), 100 in all; 10 sockets and 20
   documents per user; 500 sockets per process; 30 messages/s and 4 MiB/min per

@@ -59,6 +59,8 @@ export const REVOCATION_WINDOW_MS = 65_000;
  * time, so the whole check stays below 2 × 2 s < PREAUTH_TIMEOUT_MS.
  */
 export const ACCESS_CHECK_TIMEOUT_MS = 2_000;
+/** A connection let in without an answer is checked again this often until Go answers. */
+export const UNVERIFIED_RECHECK_MS = 5_000;
 
 /** Close codes (P12 table). */
 export const CLOSE = Object.freeze({

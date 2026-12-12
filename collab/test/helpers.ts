@@ -104,6 +104,9 @@ export function wsWithOrigin(origin: string): typeof WebSocket {
   return class extends WebSocket {
     constructor(url: string | URL, protocols?: string | string[]) {
       super(url, protocols, { origin });
+      // Destroying a provider while it reconnects aborts the handshake; `ws` then
+      // emits an error after the provider has removed its own listeners.
+      this.on("error", () => {});
     }
   } as unknown as typeof WebSocket;
 }
