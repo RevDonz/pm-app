@@ -152,6 +152,8 @@ const nextPlace: KeyboardCoordinateGetter = (event, { currentCoordinates: at, co
 
 // Module constants, like the board's: new sensor options would give every chip new listeners.
 const MOUSE = { activationConstraint: { distance: 6 } };
+/** The day's popover lies over other days: a chip from it has to travel this far before a drop means a day. */
+const LIST_TRAVEL = 24;
 const TOUCH = { activationConstraint: { delay: 250, tolerance: 8 } };
 const KEYBOARD = { coordinateGetter: nextPlace, scrollBehavior: "auto" as const, keyboardCodes: { start: ["Space"], cancel: ["Escape"], end: ["Space", "Enter"] } };
 
@@ -218,9 +220,10 @@ export function useCalendarDnd({ items, locked, moveDue, onMoved }: CalendarDndO
     cur.current = { item, place, node: activatorEvent.type.startsWith("touch") && activatorEvent.target instanceof Node ? activatorEvent.target : null };
     setDragged({ item, place });
   }
-  function onDragEnd({ over }: DragEndEvent) {
+  function onDragEnd({ over, delta }: DragEndEvent) {
     const d = cur.current;
-    const due = target(over);
+    const unmoved = d?.place === "list" && delta && Math.hypot(delta.x, delta.y) < LIST_TRAVEL;
+    const due = unmoved ? undefined : target(over);
     if (d) ended.current = { key: d.item.key, due };
     finish();
     if (!d || due === undefined) return;

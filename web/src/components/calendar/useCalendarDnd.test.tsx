@@ -246,3 +246,17 @@ test("an archived project moves nothing", async () => {
   await act(async () => void (await mover.moveDue("i1", "2026-12-18")));
   expect(bodies()).toEqual([]);
 });
+
+test("a popover chip let go where it was picked up moves nothing: its popover covers another day", async () => {
+  const it = item(1, { due_date: "2026-12-08" });
+  mount([it]);
+  serve(it);
+  const drop = (delta: { x: number; y: number }) => act(async () => dnd.onDragEnd({ active: active("i1", "list"), over: { id: "2026-12-15" }, delta } as unknown as DragEndEvent));
+  start("i1", "list");
+  await drop({ x: 6, y: 4 });
+  expect(bodies()).toEqual([]);
+  expect(say("onDragEnd", "2026-12-15")).toBe("Pemindahan BIL-1 dibatalkan.");
+  start("i1", "list");
+  await drop({ x: 0, y: 80 });
+  expect(bodies()).toEqual([{ due_date: "2026-12-15" }]);
+});

@@ -12,7 +12,7 @@ const rendered = vi.hoisted(() => ({ chips: [] as string[], days: [] as string[]
 const mocks = vi.hoisted(() => ({ apiFetch: vi.fn() }));
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: mocks.apiFetch }));
 vi.mock("next/link", () => ({
-  default: ({ onNavigate, href, className, tabIndex, title, children }: ComponentProps<"a"> & { onNavigate?: (e: { preventDefault: () => void }) => void }) => {
+  default: ({ onNavigate, onKeyDown, "aria-describedby": describedBy, href, className, tabIndex, title, children }: ComponentProps<"a"> & { onNavigate?: (e: { preventDefault: () => void }) => void }) => {
     rendered.chips.push(href ?? "");
     return (
       <a
@@ -20,6 +20,8 @@ vi.mock("next/link", () => ({
         className={className}
         tabIndex={tabIndex}
         title={title}
+        aria-describedby={describedBy}
+        onKeyDown={onKeyDown}
         onClick={(e) => {
           e.preventDefault();
           onNavigate?.({ preventDefault: () => {} });
@@ -595,6 +597,31 @@ test("⋯ Pindah ke tanggal… moves the task, its start along, and the focus go
   expect(sync.getState().items.get("i1")!.due_date).toBe("2026-12-18");
   expect(document.activeElement).toBe(chips("2026-12-18")[0].querySelector("a"));
   expect(getSnackbar()!.action!.label).toBe("Urungkan");
+});
+
+test("an untouched date dialog writes nothing, also after someone else moved the task", async () => {
+  const sync = liveView([item(1, "2026-12-22")]);
+  await choose(button("Menu BIL-1", grid()), "Pindah ke tanggal…");
+  act(() => sync.onEvent({ seq: 11, type: "item.updated", entity_id: "i1", version: 2, actor_user_id: "u2", client_mutation_id: null, payload: item(1, "2026-12-28", { version: 2 }) } as never));
+  await submit();
+  await settle();
+  expect(dialog()).toBeNull();
+  expect(bodies()).toEqual([]);
+  expect(sync.getState().items.get("i1")!.due_date).toBe("2026-12-28");
+});
+
+test("a chip in the day's popover is not lifted by Space: ⋯ is its keyboard path", async () => {
+  liveView([item(1, "2026-12-22")]);
+  const inCell = chips("2026-12-22")[0].querySelector("a")!;
+  expect(inCell.getAttribute("aria-describedby")).not.toBeNull();
+  await focus(day("2026-12-22"));
+  await act(async () => void enter(day("2026-12-22")));
+  await tick();
+  const listed = dialog()!.querySelector<HTMLElement>("[data-item-id] a")!;
+  expect(listed.getAttribute("aria-describedby")).toBeNull();
+  const space = new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true });
+  await act(async () => void listed.dispatchEvent(space));
+  expect(space.defaultPrevented).toBe(false);
 });
 
 test("⋯ Hapus tenggat: the task leaves the grid, the focus stays on its day and the counter knows", async () => {

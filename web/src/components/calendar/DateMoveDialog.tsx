@@ -28,7 +28,8 @@ export function DateMoveDialog({ item, sync, onMove, onClose, returnFocus }: Dat
   }, [gone, onClose]);
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
-  const [value, setValue] = useState(item.due_date ?? "");
+  const [opened] = useState(item.due_date ?? "");
+  const [value, setValue] = useState(opened);
   const [error, setError] = useState<string | null>(null);
   const due = parseDueInput(value);
   const start = live && due.ok && due.value ? moveDuePatch(live, due.value).shiftedStart : null;
@@ -40,6 +41,8 @@ export function DateMoveDialog({ item, sync, onMove, onClose, returnFocus }: Dat
       input.current?.focus();
       return;
     }
+    // Untouched: a change of mind. Never write the old date back over someone else's move.
+    if (due.value === opened) return onClose();
     onMove(item, due.value);
   }
   return (

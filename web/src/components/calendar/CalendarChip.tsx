@@ -174,10 +174,14 @@ function MovableChip({ actions, top, ...chip }: CalendarChipProps & { size: Chip
     disabled,
     attributes: { roleDescription: "bisa diseret" },
   });
+  // No keyboard lift from the day's popover: it covers other days, and the arrows would count from one of
+  // those, not from the task's own. ⋯ "Pindah ke tanggal…" is the keyboard path there.
+  const keys = size !== "list";
+  const pointer = listeners && { onMouseDown: listeners.onMouseDown, onTouchStart: listeners.onTouchStart };
   return (
     <ChipItem itemId={item.id} size={size} top={top} className={cn(isDragging && "opacity-40")}>
       <span ref={setNodeRef} className="block min-w-0 flex-1">
-        <ChipLink {...chip} activatorRef={setActivatorNodeRef} listeners={listeners} roleDescription={disabled ? undefined : attributes["aria-roledescription"]} describedBy={disabled ? undefined : attributes["aria-describedby"]} />
+        <ChipLink {...chip} activatorRef={setActivatorNodeRef} listeners={keys ? listeners : pointer} roleDescription={disabled ? undefined : attributes["aria-roledescription"]} describedBy={disabled || !keys ? undefined : attributes["aria-describedby"]} />
       </span>
       <ChipMenu
         item={item}
