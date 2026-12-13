@@ -282,7 +282,8 @@ test("768, 1024 and 1280 px: the month header is one line and the grid fits; axe
     if (width === 768) {
       // Two lines there: the whole key, without an ellipsis.
       const keys = await grid(a).locator("[data-item-id] a > :first-child").evaluateAll((els) => els.map((e) => [e.textContent, e.scrollWidth - e.clientWidth]));
-      expect(keys.length).toBeGreaterThan(4);
+      // At most two chips a day: 5 keys, or 4 when yesterday ("Lewat") falls on d(10) or d(12).
+      expect(keys.length).toBeGreaterThan(3);
       expect(keys.filter(([, over]) => Number(over) > 0)).toEqual([]);
     }
     for (const theme of ["light", "dark"]) {
