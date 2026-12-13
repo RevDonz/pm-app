@@ -78,7 +78,7 @@ function ModuleScreen() {
   const lead = mod?.lead_user_id ? state.members.find((m) => m.id === mod.lead_user_id) : undefined;
 
   const create = useCreateItem(project, sync);
-  const quickAdd = useCallback((text: string, statusId: string | null) => create(text, statusId, undefined, undefined, moduleId), [create, moduleId]);
+  const quickAdd = useCallback((text: string, statusId: string | null) => create(text, statusId, { module_id: moduleId }), [create, moduleId]);
   const target = useMemo<AddTarget | null>(() => (mod ? moduleAddTarget(mod, () => sync.getState()) : null), [mod, sync]);
 
   // The task panel, like the board's: ?item=KEY through the history API (no server round trip).

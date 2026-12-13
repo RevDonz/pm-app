@@ -120,9 +120,9 @@ test("open categories and chart series stay apart for deuteranopia (Machado 2009
   expect(deltaE76(lab(deuteranopia(rgb("#1f77b4"))), lab(deuteranopia(rgb("#ff7f0e"))))).toBeGreaterThan(10);
 });
 
-test("--surface-muted is #f1f1f7 light and #181925 dark; --chart-grid is var(--border)", () => {
+test("--surface-muted is #f1f1f7 light and #13141c dark; --chart-grid is var(--border)", () => {
   expect(block(THEMES[0])["--surface-muted"]).toBe("#f1f1f7");
-  expect(block(THEMES[1])["--surface-muted"]).toBe("#181925");
+  expect(block(THEMES[1])["--surface-muted"]).toBe("#13141c");
   for (const sel of THEMES) expect(block(sel)["--chart-grid"], sel).toBe("var(--border)");
   expect(css).toMatch(/--color-surface-muted:\s*var\(--surface-muted\);/);
   expect(css).toMatch(/--color-chart-grid:\s*var\(--chart-grid\);/);

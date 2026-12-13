@@ -117,7 +117,7 @@ test("768 and 1280 px: the toolbar has no extra row", async ({ a, project }) => 
   const maxRows: Record<number, number> = { 768: 3, 1024: 3, 1280: 2 };
   for (const width of [768, 1024, 1280]) {
     await a.setViewportSize({ width, height: 900 });
-    for (const view of ["board", "list", "spreadsheet"]) {
+    for (const view of ["board", "list", "spreadsheet", "calendar"]) {
       await a.goto(`/p/${project.key}?view=${view}&type=bug&due=overdue${view === "board" ? "" : "&sort=-due"}`);
       await expect(toolbar(a).getByRole("button", { name: "Hapus filter", exact: true })).toBeVisible();
       await expect(switcher(a).getByRole("link")).toHaveCount(LAYOUTS.length);
@@ -144,6 +144,11 @@ test("768 and 1280 px: the toolbar has no extra row", async ({ a, project }) => 
       const s = (await switcher(a).boundingBox())!;
       expect(Math.abs(c.y + c.height / 2 - (s.y + s.height / 2)), `${width}px ${view}: count and switcher on one line`).toBeLessThan(8);
       expect(c.x + c.width).toBeLessThanOrEqual(s.x + 1);
+      if (view === "calendar") {
+        // The month is navigated in its own header (spec §5.1): one line, and none of it in the toolbar.
+        await expect(toolbar(a).getByRole("button", { name: /^Bulan / })).toHaveCount(0);
+        expect((await a.locator("[data-month-nav]").boundingBox())!.height, `${width}px: month header`).toBeLessThanOrEqual(40);
+      }
       await expectNoPageOverflow(a);
     }
   }

@@ -15,7 +15,7 @@ import { QuickAdd, useNewTaskHotkey } from "@/components/board/QuickAdd";
 import { AttachmentsChip, BlockedChip, DueChip, ParentLine, PointsChip, SubtasksChip } from "@/components/board/MetaChips";
 import { MoveMenu } from "@/components/board/MoveMenu";
 import { PriorityChip } from "@/components/board/PriorityChip";
-import { isTempItem } from "@/components/board/useCreateItem";
+import { isTempItem, type CreateExtra } from "@/components/board/useCreateItem";
 import { defaultInterceptor, useMoveItem, type DropInterceptor } from "@/components/board/useMoveItem";
 import { EmptyProject } from "@/components/board/EmptyProject";
 import { useMediaQuery } from "@/lib/useMediaQuery";
@@ -94,8 +94,8 @@ export interface ListViewProps {
   hrefFor: (item: Item) => string;
   /** Opens a row on a plain click instead of following `href` (see Card's onOpen). */
   onOpen?: (item: Item) => void;
-  /** `cycleId` / `moduleId`: the `cycle` / `module` prop's id, sent by the quick add on that page. */
-  onQuickAdd: (text: string, statusId: string | null, cycleId?: string, moduleId?: string) => Promise<string | null>;
+  /** `extra`: the `cycle` / `module` prop's id, sent by the quick add on that page. */
+  onQuickAdd: (text: string, statusId: string | null, extra?: CreateExtra) => Promise<string | null>;
   quickAddDisabled: boolean;
   /** An archived project: no quick add, no first-task button, no moves. */
   readOnly?: boolean;
@@ -297,7 +297,7 @@ export function ListView({
                 members={members}
                 disabled={quickAddDisabled}
                 inputRef={input}
-                onSubmit={(text) => onQuickAdd(text, target?.id ?? null, cycle?.id, module?.id)}
+                onSubmit={(text) => onQuickAdd(text, target?.id ?? null, { cycle_id: cycle?.id, module_id: module?.id })}
               />
               {target && (
                 <p className="mt-1 text-xs text-muted">
