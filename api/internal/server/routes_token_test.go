@@ -111,7 +111,7 @@ func TestEveryRouteOutsideTableRejectsToken(t *testing.T) {
 		raw := e.token(e.UID, testutil.TokenOpts{Scope: scope})
 		checked := 0
 		for _, rt := range walk(t, e.H) {
-			if inTable(rt) {
+			if inTable(rt) || rt.pattern == "/mcp" { // the token door of its own: internal/mcpserver
 				continue
 			}
 			checked++

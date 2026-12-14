@@ -541,6 +541,14 @@ deploy/smoke.sh https://pm.example.co.id
 - Event ditahan untuk webhook yang tertinggal paling lama 37 hari; sesudah itu webhook menerima `webhook.gap`.
 - Rahasia webhook tersimpan apa adanya di database: bila dump bocor, putar rahasia setiap webhook.
 
+**MCP untuk alat AI** (`/mcp`, dilayani `api`; tidak ada service, migrasi, atau variabel `.env` baru):
+
+- Saat memasang: bangun ulang `api`, lalu `$DC restart caddy` (rute `/mcp` baru di Caddyfile), lalu `deploy/smoke.sh`.
+- **nginx di host tidak perlu diubah**: `location /` sudah meneruskan `/mcp` berikut header `Authorization`.
+- Hanya token API pribadi (scope, batas proyek, dan batas laju sama dengan REST; satu panggilan MCP dihitung satu permintaan). `Origin` selain `BASE_URL` ditolak; tidak ada CORS.
+- Hubungkan Claude Code: `claude mcp add --transport http flow https://pm.example.co.id/mcp --header "Authorization: Bearer <token>"`. Contoh klien lain ada di `/docs/api`.
+- Alat AI tidak bisa menghapus apa pun, membagikan halaman, mengirim email ke pemohon, atau menulis isi halaman. Membuat halaman kosong lewat MCP (termasuk di Halaman umum, untuk token `write` tanpa batas proyek) tersedia walaupun REST tidak membuka penulisan halaman untuk token.
+
 **Impor Jira/Linear** (menu proyek › Impor, admin): satu impor atau pratinjau sekaligus per server; impor besar menahan penulisan di proyek itu sampai sekitar 1 menit (orang lain melihat "Proyek sedang sibuk"); nama pelapor dari CSV ikut tersimpan di deskripsi task.
 
 **Sesudah restore** di 3c: `admin after-restore` juga men-**jeda semua webhook** dan menampilkan token yang hidup lagi (token yang dicabut sesudah backup aktif kembali); `--revoke-tokens` mencabut semuanya. Api harus berhenti selama perintah berjalan; bila ia keluar dengan error, **jangan** nyalakan api, jalankan lagi (aman diulang). Sebelum melanjutkan sebuah webhook: periksa URL dan pemiliknya, lalu segera putar rahasianya (pemutaran sesudah backup ikut batal). Reset password dari backup lama menghidupkan password lama: untuk akun yang dibajak jalankan `admin reset-password` lagi.
@@ -751,7 +759,7 @@ Log aplikasi (`logs api`) tidak mencatat path rute bertoken. Semua container mem
 
 ## Pemeriksaan cepat
 
-`deploy/smoke.sh [-k] [--no-collab] BASE_URL` memeriksa `/api/healthz`, header `Referrer-Policy: no-referrer` pada `/r/*`, HSTS, penolakan `Origin` asing, bahwa `/ws` sampai ke api (upgrade tanpa sesi dijawab 401), bahwa `/collab` sampai ke collab dan ditutup setelah 5 detik tanpa token, dan bahwa listener internal tidak terjangkau dari luar. Perintahnya sama untuk kedua varian compose. Pakai `--no-collab` bila collab sengaja dimatikan: `/collab` lalu harus mati. Pakai `-k` hanya untuk uji lokal dengan sertifikat internal Caddy.
+`deploy/smoke.sh [-k] [--no-collab] BASE_URL` memeriksa `/api/healthz`, header `Referrer-Policy: no-referrer` pada `/r/*`, HSTS, penolakan `Origin` asing, bahwa `/ws` sampai ke api (upgrade tanpa sesi dijawab 401), bahwa `/collab` sampai ke collab dan ditutup setelah 5 detik tanpa token, dan bahwa listener internal tidak terjangkau dari luar, serta bahwa `/mcp` menolak panggilan tanpa token dan `Origin` asing. Perintahnya sama untuk kedua varian compose. Pakai `--no-collab` bila collab sengaja dimatikan: `/collab` lalu harus mati. Pakai `-k` hanya untuk uji lokal dengan sertifikat internal Caddy.
 
 ## Uji lokal (tanpa domain)
 

@@ -98,6 +98,11 @@ func checkParent(ctx context.Context, q *dbq.Queries, projectID, parentID uuid.U
 			return errHasSubPages()
 		}
 	}
+	// A token never publishes anything: under a public page even an empty
+	// sub-page shows its title to the world.
+	if user.Token != nil && p.IsPublic {
+		return auth.TokenNotAllowed("Membuat sub-halaman di bawah halaman publik hanya bisa lewat aplikasi.")
+	}
 	if !mayPlaceUnder(user, p) {
 		return errPublicParent()
 	}

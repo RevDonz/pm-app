@@ -72,6 +72,11 @@ http://{$DOMAIN} {
 		}
 	}
 
+	# MCP for AI tools (api; personal API token only).
+	handle /mcp {
+		reverse_proxy api:8781
+	}
+
 	# WebSocket upgrade (reverse_proxy proxies it natively).
 	handle /ws {
 		reverse_proxy api:8781 {

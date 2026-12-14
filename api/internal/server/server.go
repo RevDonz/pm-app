@@ -30,6 +30,7 @@ import (
 	"pmapp/internal/intake"
 	"pmapp/internal/items"
 	"pmapp/internal/mail"
+	"pmapp/internal/mcpserver"
 	"pmapp/internal/members"
 	"pmapp/internal/modules"
 	"pmapp/internal/notify"
@@ -171,6 +172,11 @@ func New(deps Deps) http.Handler {
 		// Outside /api: the handler checks Origin itself, before the upgrade.
 		r.Method(http.MethodGet, "/ws", realtime.Handler(deps.Hub, sessions, deps.Pool, deps.BaseURL))
 	}
+	// One gate for both token doors, /api and /mcp: shared rate limits.
+	gate := auth.NewTokenGate(tokens, deps.TrustedProxies)
+	// The MCP endpoint (outside /api): tokens only; it serves its tools by
+	// calling the /api routes of MCPRoutes on this router.
+	r.Handle("/mcp", mcpserver.New(gate, r, deps.BaseURL, auth.NewTokenPolicy(MCPRoutes), projects.SystemID))
 	r.Route("/api", func(r chi.Router) {
 		// The principal (spec §5.8.2): a Bearer token, checked and bound to
 		// TokenRoutes, or else exactly the old rule — every mutating /api
@@ -178,7 +184,7 @@ func New(deps Deps) http.Handler {
 		// RequireUser. Later routes mount here and inherit it.
 		// requester.Headers first: the public page's no-referrer/no-store
 		// headers must be on its 403s too.
-		r.Use(requester.Headers, pages.ShareHeaders, auth.Principal(tokens, deps.BaseURL, deps.TrustedProxies))
+		r.Use(requester.Headers, pages.ShareHeaders, gate.Principal(deps.BaseURL))
 		r.With(auth.NoToken).Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 			httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		})

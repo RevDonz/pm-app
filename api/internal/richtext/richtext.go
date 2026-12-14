@@ -176,6 +176,13 @@ func DocFromText(s string) json.RawMessage {
 	}
 }
 
+// WholeDocFromText is DocFromText for a caller that must not lose text: ok is
+// false where DocFromText would cut.
+func WholeDocFromText(s string) (doc json.RawMessage, ok bool) {
+	doc = docFromText(s)
+	return doc, len(doc) <= MaxDocBytes
+}
+
 func docFromText(s string) json.RawMessage {
 	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
 	var paras []any

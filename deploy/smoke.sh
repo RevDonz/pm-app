@@ -133,5 +133,14 @@ code=$(curl "${CURL_OPTS[@]}" -o /dev/null -w '%{http_code}' -H 'Authorization: 
 code=${code:-000}
 if [[ "$code" == "200" ]]; then ok "GET /api/healthz with Basic auth -> 200"; else fail "GET /api/healthz with Basic auth -> $code, expected 200"; fi
 
+# 11. MCP (/mcp): routed to the api, refuses a call without a token, and refuses a foreign Origin.
+ping='{"jsonrpc":"2.0","id":1,"method":"ping"}'
+code=$(curl "${CURL_OPTS[@]}" -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d "$ping" "$BASE/mcp" 2>/dev/null) || true
+code=${code:-000}
+if [[ "$code" == "401" ]]; then ok "POST /mcp without token -> 401"; else fail "POST /mcp without token -> $code, expected 401 (does the proxy route /mcp to the api?)"; fi
+code=$(curl "${CURL_OPTS[@]}" -o /dev/null -w '%{http_code}' -X POST -H 'Origin: https://evil.example' -H 'Content-Type: application/json' -d "$ping" "$BASE/mcp" 2>/dev/null) || true
+code=${code:-000}
+if [[ "$code" == "403" ]]; then ok "POST /mcp with a foreign Origin -> 403"; else fail "POST /mcp with a foreign Origin -> $code, expected 403"; fi
+
 if ((fails > 0)); then echo "$fails check(s) failed" >&2; exit 1; fi
 echo "all checks passed"

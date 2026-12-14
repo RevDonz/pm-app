@@ -33,7 +33,8 @@ func internalError() *httpx.Error {
 // RequireUser authenticates a route group. A token principal (placed by
 // Principal) is bound to the token route table: chi's matched route pattern
 // plus method must be in s's TokenPolicy (else 403 token_not_allowed) with a
-// scope the token has (else 403 token_read_only). Chi runs group middleware
+// scope the token has (else 403 token_read_only). A request made InProcess is
+// bound to the table it carries instead. Chi runs group middleware
 // after the route matched, so the pattern is complete here. Any other request
 // resolves the pm_session cookie and is rejected with 401 when it is not
 // valid; a user already in the context without a token grant is ignored.
@@ -41,7 +42,11 @@ func RequireUser(s *Sessions) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if u, ok := UserFrom(r.Context()); ok && u.Token != nil {
-				if e := s.tokenPolicy.authorize(u.Token, r); e != nil {
+				policy := s.tokenPolicy
+				if in, ok := inProcessFrom(r.Context()); ok {
+					policy = in.policy
+				}
+				if e := policy.authorize(u.Token, r); e != nil {
 					httpx.WriteError(w, e)
 					return
 				}

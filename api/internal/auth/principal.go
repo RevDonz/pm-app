@@ -111,6 +111,100 @@ func ipLimitKey(ip string) string {
 	return netip.PrefixFrom(a, 64).Masked().String()
 }
 
+// TokenGate authenticates personal API tokens and keeps their limits (spec
+// §5.8.2, G34, G80). One instance serves every door a token comes in by (/api
+// and /mcp), so they share the same counters.
+type TokenGate struct {
+	tokens       TokenLookup
+	trusted      []netip.Prefix
+	invalidPerIP *httpx.RateLimiter
+	known        *knownTokens
+	perToken     *httpx.RateLimiter
+	perUser      *httpx.RateLimiter
+}
+
+// NewTokenGate returns a gate over tokens; trusted are the proxies whose
+// X-Forwarded-For names the client.
+func NewTokenGate(tokens TokenLookup, trusted []netip.Prefix) *TokenGate {
+	return &TokenGate{tokens: tokens, trusted: trusted,
+		invalidPerIP: httpx.NewRateLimiter(InvalidTokenPerMinutePerIP),
+		known:        newKnownTokens(knownTokenCap, knownTokenTTL),
+		perToken:     httpx.NewRateLimiter(TokenRequestsPerMinute),
+		perUser:      httpx.NewRateLimiter(UserTokenRequestsPerMinute)}
+}
+
+// Authenticate resolves the Bearer credentials raw of r to the token's owner,
+// with role member and its Token grant, and counts the request. When ok is
+// false it has written the answer. A value that fails the token format or
+// checksum is 401 invalid_token without a lookup (and is not counted: it
+// costs nothing). A lookup that finds no live token is 401 invalid_token /
+// token_expired and counts toward the client IP's limit (IPv6: its /64); a
+// limited IP gets 429 without a lookup, except for tokens validated in the
+// last 10 minutes, so one broken script behind a shared NAT does not lock out
+// the working ones. Those still get their lookup, so a revocation applies at
+// once. Live tokens are limited per token and per user (429 + Retry-After).
+// The token is never logged. Scope is the caller's to enforce.
+func (g *TokenGate) Authenticate(w http.ResponseWriter, r *http.Request, raw string) (User, bool) {
+	if !token.ValidAPI(raw) {
+		writeUnauthorized(w, errInvalidToken()) // no lookup, so not counted
+		return User{}, false
+	}
+	ip := httpx.ClientIP(r, g.trusted)
+	ipKey := ipLimitKey(ip)
+	digest := sha256.Sum256([]byte(raw))
+	wasKnown := g.known.has(digest)
+	if limited, wait := g.invalidPerIP.Exceeded(ipKey); limited && !wasKnown {
+		writeRateLimited(w, wait)
+		return User{}, false
+	}
+	// refuse answers a lookup that found no live token: the token is
+	// forgotten, and the miss counts toward the IP's limit. A token that was
+	// live minutes ago (revoked or expired since) is told so with its 401,
+	// even from a limited IP, and is not counted: its client learns to stop
+	// instead of retrying a 429.
+	refuse := func(e *httpx.Error) {
+		g.known.drop(digest)
+		if wasKnown {
+			writeUnauthorized(w, e)
+			return
+		}
+		if ok, wait := g.invalidPerIP.Reserve(ipKey); !ok {
+			writeRateLimited(w, wait)
+			return
+		}
+		writeUnauthorized(w, e)
+	}
+	u, err := g.tokens.LookupToken(r.Context(), raw)
+	switch {
+	case errors.Is(err, ErrTokenInvalid):
+		refuse(errInvalidToken())
+		return User{}, false
+	case errors.Is(err, ErrTokenExpired):
+		refuse(errTokenExpired())
+		return User{}, false
+	case err != nil:
+		slog.Error("token lookup failed", "err", err)
+		httpx.WriteError(w, internalError())
+		return User{}, false
+	case u.Token == nil:
+		slog.Error("token lookup returned no grant", "user_id", u.ID)
+		httpx.WriteError(w, internalError())
+		return User{}, false
+	}
+	g.known.add(digest)
+	u.Role = "member" // G80, whatever the lookup returned
+	if ok, wait := g.perToken.Reserve(u.Token.ID.String()); !ok {
+		writeRateLimited(w, wait)
+		return User{}, false
+	}
+	if ok, wait := g.perUser.Reserve(u.ID.String()); !ok {
+		writeRateLimited(w, wait)
+		return User{}, false
+	}
+	g.tokens.RecordUse(u.Token.ID, ip)
+	return u, true
+}
+
 // Principal is the root middleware of /api (spec §5.8.2). It replaces
 // httpx.RequireOrigin there and runs after requester.Headers.
 //
@@ -119,92 +213,38 @@ func ipLimitKey(ip string) string {
 // bad_origin), and the session cookie is read later by RequireUser.
 //
 // With a Bearer header the cookie is never read: the Cookie header is
-// removed, so no code downstream can fall back to a session. A value that
-// fails the token format or checksum is 401 invalid_token without a lookup
-// (and is not counted: it costs nothing). A lookup that finds no live token
-// is 401 invalid_token / token_expired and counts toward the client IP's
-// limit (IPv6: its /64); a limited IP gets 429 without a lookup, except for
-// tokens validated in the last 10 minutes, so one broken script behind a
-// shared NAT does not lock out the working ones. Those still get their
-// lookup, so a revocation applies at once. Live tokens are limited per token
-// and per user (429 + Retry-After). A read token may only GET/HEAD (403
+// removed, so no code downstream can fall back to a session. The token goes
+// through Authenticate. A read token may only GET/HEAD (403
 // token_read_only). The Origin check is skipped only here, after the token
 // proved valid. The owner is placed in the context with role member and its
 // Token grant; RequireUser then binds the request to the token route table.
 // Events the request writes are marked as made through the API (G62).
-// Neither the header nor the token is ever logged.
-func Principal(tokens TokenLookup, baseURL string, trusted []netip.Prefix) func(http.Handler) http.Handler {
+//
+// A request the api makes to itself (InProcess) is already authenticated and
+// counted; the scope rule applies to it all the same.
+func (g *TokenGate) Principal(baseURL string) func(http.Handler) http.Handler {
 	origin := httpx.RequireOrigin(baseURL)
-	invalidPerIP := httpx.NewRateLimiter(InvalidTokenPerMinutePerIP)
-	known := newKnownTokens(knownTokenCap, knownTokenTTL)
-	perToken := httpx.NewRateLimiter(TokenRequestsPerMinute)
-	perUser := httpx.NewRateLimiter(UserTokenRequestsPerMinute)
 	return func(next http.Handler) http.Handler {
 		sessionPath := origin(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			raw, ok := BearerToken(r.Header.Get("Authorization"))
-			if !ok {
-				sessionPath.ServeHTTP(w, r)
-				return
-			}
-			r.Header.Del("Cookie") // never mixed with a session, whatever happens next
-			if !token.ValidAPI(raw) {
-				writeUnauthorized(w, errInvalidToken()) // no lookup, so not counted
-				return
-			}
-			ip := httpx.ClientIP(r, trusted)
-			ipKey := ipLimitKey(ip)
-			digest := sha256.Sum256([]byte(raw))
-			wasKnown := known.has(digest)
-			if limited, wait := invalidPerIP.Exceeded(ipKey); limited && !wasKnown {
-				writeRateLimited(w, wait)
-				return
-			}
-			// refuse answers a lookup that found no live token: the token is
-			// forgotten, and the miss counts toward the IP's limit. A token
-			// that was live minutes ago (revoked or expired since) is told so
-			// with its 401, even from a limited IP, and is not counted: its
-			// client learns to stop instead of retrying a 429.
-			refuse := func(e *httpx.Error) {
-				known.drop(digest)
-				if wasKnown {
-					writeUnauthorized(w, e)
+			var u User
+			if in, ok := inProcessFrom(r.Context()); ok {
+				r.Header.Del("Cookie")
+				if u = in.user; u.Token == nil {
+					httpx.WriteError(w, internalError())
 					return
 				}
-				if ok, wait := invalidPerIP.Reserve(ipKey); !ok {
-					writeRateLimited(w, wait)
+			} else {
+				raw, ok := BearerToken(r.Header.Get("Authorization"))
+				if !ok {
+					sessionPath.ServeHTTP(w, r)
 					return
 				}
-				writeUnauthorized(w, e)
+				r.Header.Del("Cookie") // never mixed with a session, whatever happens next
+				if u, ok = g.Authenticate(w, r, raw); !ok {
+					return
+				}
 			}
-			u, err := tokens.LookupToken(r.Context(), raw)
-			switch {
-			case errors.Is(err, ErrTokenInvalid):
-				refuse(errInvalidToken())
-				return
-			case errors.Is(err, ErrTokenExpired):
-				refuse(errTokenExpired())
-				return
-			case err != nil:
-				slog.Error("token lookup failed", "err", err)
-				httpx.WriteError(w, internalError())
-				return
-			case u.Token == nil:
-				slog.Error("token lookup returned no grant", "user_id", u.ID)
-				httpx.WriteError(w, internalError())
-				return
-			}
-			known.add(digest)
-			u.Role = "member" // G80, whatever the lookup returned
-			if ok, wait := perToken.Reserve(u.Token.ID.String()); !ok {
-				writeRateLimited(w, wait)
-				return
-			}
-			if ok, wait := perUser.Reserve(u.ID.String()); !ok {
-				writeRateLimited(w, wait)
-				return
-			}
-			tokens.RecordUse(u.Token.ID, ip)
 			if u.Token.Scope != ScopeWrite && r.Method != http.MethodGet && r.Method != http.MethodHead {
 				httpx.WriteError(w, ErrTokenReadOnly())
 				return
@@ -212,6 +252,12 @@ func Principal(tokens TokenLookup, baseURL string, trusted []netip.Prefix) func(
 			next.ServeHTTP(w, r.WithContext(events.WithActorVia(WithUser(r.Context(), u), events.ViaAPI)))
 		})
 	}
+}
+
+// Principal is NewTokenGate(tokens, trusted).Principal(baseURL), for a door
+// of its own.
+func Principal(tokens TokenLookup, baseURL string, trusted []netip.Prefix) func(http.Handler) http.Handler {
+	return NewTokenGate(tokens, trusted).Principal(baseURL)
 }
 
 // NoToken guards a route that runs without a session (login, logout, invites,
