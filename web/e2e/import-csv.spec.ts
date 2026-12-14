@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   ADMIN_STATE_FILE,
   cardIn,
+  collectCspViolations,
   createMember,
   createProject,
   expectNoPageOverflow,
@@ -56,6 +57,7 @@ async function pick(page: Page, project: TestProject, source: "Jira" | "Linear",
 }
 
 test("Jira sample through all five steps, then Buka papan shows the tasks", async ({ admin: page, project }) => {
+  const violations = await collectCspViolations(page);
   let previews = 0;
   page.on("request", (r) => {
     if (r.url().endsWith("/import/jira/preview")) previews++;
@@ -100,6 +102,7 @@ test("Jira sample through all five steps, then Buka papan shows the tasks", asyn
   // Resolution Won't Fix: cancelled, not Done. That column starts collapsed.
   await page.getByRole("button", { name: /^Dibatalkan/ }).click();
   await expect(cardIn(page, "Dibatalkan", /Tombol bayar mati/)).toBeVisible();
+  expect(await violations()).toEqual([]);
 });
 
 test("Linear sample: triage issue lands in Intake (badge)", async ({ admin: page, project }) => {

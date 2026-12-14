@@ -1,7 +1,7 @@
 import { expect, test as base, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { ADMIN_STATE_FILE, cardIn, createMember, createProject, ORIGIN, WIDE, type E2EUser, type StorageState, type TestProject } from "./helpers";
+import { ADMIN_STATE_FILE, cardIn, collectCspViolations, createMember, createProject, ORIGIN, WIDE, type E2EUser, type StorageState, type TestProject } from "./helpers";
 
 const FIXTURE = path.resolve(__dirname, "fixtures/trello-board.json");
 const NOT_IMPORTED =
@@ -34,6 +34,7 @@ test.beforeAll(async ({ browser }) => {
 });
 
 test("trello import creates cards in mapped columns", async ({ admin: page, project }) => {
+  const violations = await collectCspViolations(page);
   await page.goto(`/p/${project.key}/settings`);
   await page.getByRole("link", { name: "Impor…" }).click();
   await expect(page).toHaveURL(`/p/${project.key}/import`);
@@ -72,6 +73,7 @@ test("trello import creates cards in mapped columns", async ({ admin: page, proj
   await expect(cardIn(page, "In Progress", /Perbaiki login/)).toBeVisible();
   await expect(cardIn(page, "Done", /Riset awal/)).toBeVisible();
   await expect(page.getByRole("link", { name: /Kartu arsip/ })).toHaveCount(0);
+  expect(await violations()).toEqual([]);
 });
 
 test("Trello imported twice reports duplicates", async ({ admin: page, project }) => {
