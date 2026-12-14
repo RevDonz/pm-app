@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, type APIRequestContext, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 
@@ -123,10 +123,10 @@ export interface TestProject {
 }
 
 /** A fresh project per test, so specs never depend on each other. Admin only. */
-export async function createProject(request: APIRequestContext, prefix = "R"): Promise<TestProject> {
+export async function createProject(request: APIRequestContext, prefix = "R", { isPrivate = false } = {}): Promise<TestProject> {
   const key = prefix + uniq().toUpperCase().replace(/[^A-Z0-9]/g, "X");
   const name = `Papan ${key}`;
-  const res = await request.post("/api/projects", { headers: { Origin: ORIGIN }, data: { name, key, emoji: "🧪", is_private: false } });
+  const res = await request.post("/api/projects", { headers: { Origin: ORIGIN }, data: { name, key, emoji: "🧪", is_private: isPrivate } });
   expect(res.status(), await res.text()).toBe(201);
   const body = await res.json();
   return { id: body.id ?? body.project?.id, key, name };
@@ -374,6 +374,18 @@ export async function ensureApiUp(): Promise<void> {
     .toBe(true);
 }
 
+const API_HOLD_FILE = path.resolve(__dirname, "../../.e2e-api.hold");
+
+/** While held, the supervisor does not start a new api after killApi(): an outage that lasts until releaseApi(). */
+export function holdApi(): void {
+  writeFileSync(API_HOLD_FILE, "");
+}
+
+/** Lets the supervisor start the api again. Also for afterEach: harmless when nothing is held. */
+export function releaseApi(): void {
+  rmSync(API_HOLD_FILE, { force: true });
+}
+
 const COLLAB_PID_FILE = path.resolve(__dirname, "../../.e2e-collab.pid");
 /** Collab's internal listener (loopback). Its /healthz needs no secret and is not behind Caddy. */
 const COLLAB_HEALTHZ = "http://127.0.0.1:8784/healthz";
@@ -452,4 +464,63 @@ export async function collectCspViolations(page: Page): Promise<() => Promise<st
     if (msg.text().includes("Content Security Policy")) seen.push(`console ${msg.type()}: ${msg.text()}`);
   });
   return async () => [...seen];
+}
+
+// --- pages (Halaman)
+
+export async function createPage(request: APIRequestContext, projectId: string, title: string, parentId?: string): Promise<string> {
+  const res = await request.post(`/api/projects/${projectId}/pages`, { headers: { Origin: ORIGIN }, data: { title, parent_id: parentId } });
+  expect(res.status(), await res.text()).toBe(201);
+  return (await res.json()).page.id;
+}
+
+/** The text of an open page. */
+export const pageBox = (page: Page): Locator => page.getByRole("textbox", { name: "Isi halaman" });
+
+/** The chip says "Tersimpan": the server has stored everything typed in this tab. */
+export async function expectSaved(page: Page, timeout = 20_000): Promise<void> {
+  await expect(page.locator('[data-editor-status="saved"]')).toBeVisible({ timeout });
+}
+
+/** Opens a page and waits until it can be written in and is stored. */
+export async function openEditor(page: Page, projectKey: string, pageId: string): Promise<void> {
+  await page.goto(`/p/${projectKey}/pages/${pageId}`);
+  await expect(pageBox(page)).toHaveAttribute("contenteditable", "true", { timeout: 30_000 });
+  await expectSaved(page);
+}
+
+/** The paragraphs of the editor, without the names on other people's carets. */
+export const editorLines = (page: Page): Promise<string[]> =>
+  pageBox(page).evaluate((root) =>
+    [...root.querySelectorAll("p")].map((line) => {
+      const copy = line.cloneNode(true) as HTMLElement;
+      copy.querySelectorAll("[data-caret], img").forEach((e) => e.remove());
+      return copy.textContent!.replaceAll("\u2060", "");
+    }),
+  );
+
+type PageNode = { type: string; text?: string; content?: PageNode[] };
+
+/** The paragraphs of the page as GET /api/pages/{id} holds them (P28). */
+export async function storedLines(request: APIRequestContext, pageId: string): Promise<string[]> {
+  const res = await request.get(`/api/pages/${pageId}`);
+  expect(res.status(), await res.text()).toBe(200);
+  const { content } = (await res.json()) as { content: PageNode | null };
+  const out: string[] = [];
+  const walk = (n: PageNode) => {
+    if (n.type === "paragraph") out.push((n.content ?? []).map((c) => c.text ?? "").join(""));
+    else n.content?.forEach(walk);
+  };
+  if (content) walk(content);
+  return out;
+}
+
+const marker = (prefix: "a" | "b", n: number) => `${prefix}${String(n).padStart(4, "0")} `;
+
+/** "a0001 a0002 … " */
+export const markerText = (prefix: "a" | "b", count: number): string => Array.from({ length: count }, (_, i) => marker(prefix, i + 1)).join("");
+
+/** Types numbered words at the caret, one key every `gapMs`, so a lost, doubled or moved character shows. */
+export async function typeMarkers(page: Page, prefix: "a" | "b", count: number, gapMs: number): Promise<void> {
+  await page.keyboard.type(markerText(prefix, count), { delay: gapMs });
 }
