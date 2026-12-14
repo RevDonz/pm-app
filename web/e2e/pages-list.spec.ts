@@ -134,6 +134,7 @@ test("create, rename, sub-page, drag, move and delete: the other browser follows
   // Hapus takes the sub-pages along; the focus goes to the next row; Urungkan brings them back.
   await menuOf(a, "Spesifikasi").click();
   await a.getByRole("menuitem", { name: "Hapus" }).click();
+  await a.getByRole("dialog", { name: 'Hapus halaman "Spesifikasi"?' }).getByRole("button", { name: "Hapus" }).click();
   await expect.poll(() => tree(b), FAST).toEqual(["Notulen rapat"]);
   await expect(a).toHaveURL(new RegExp(`/p/${project.key}/pages$`)); // the open page was one of them
   await expect(menuOf(a, "Notulen rapat")).toBeFocused();
@@ -177,6 +178,7 @@ test("a refused delete of the open page leaves the user on it", async ({ a, proj
   );
   await menuOf(a, "Satu").click();
   await a.getByRole("menuitem", { name: "Hapus" }).click();
+  await a.getByRole("dialog").getByRole("button", { name: "Hapus" }).click();
   await expect(a.locator("[data-snackbar]")).toContainText("Tidak boleh.");
   expect(a.url()).toBe(url);
   await expect(a.getByRole("heading", { name: "Satu" })).toBeVisible();

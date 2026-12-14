@@ -131,7 +131,7 @@ test("the overlay's Navigasi group lists the enabled layouts first, then the pro
   const nav = [...help()!.querySelectorAll("section")].find((s) => s.querySelector("h3")?.textContent === "Navigasi (G lalu …)")!;
   const rows = [...nav.querySelectorAll("dl > div")].map((r) => `${r.querySelector("dt")!.textContent}=${r.querySelector("dd")!.textContent}`);
   expect(rows.slice(0, ENABLED_LAYOUTS.length)).toEqual(ENABLED_LAYOUTS.map((l) => `Ke ${LAYOUT_META[l].label}=Glalu${LAYOUT_META[l].chordKey.toUpperCase()}`));
-  expect(rows.at(-1)).toBe("Buka Inbox=GlaluI");
+  expect(rows.slice(ENABLED_LAYOUTS.length)).toEqual(["Ke Siklus=GlaluC", "Ke Modul=GlaluM", "Ke Intake=GlaluT", "Ke Halaman=GlaluH", "Ke Analitik=GlaluR", "Ke Arsip=GlaluA", "Buka Inbox=GlaluI"]);
 });
 
 test("the overlay's Tabel group (§5.1)", () => {

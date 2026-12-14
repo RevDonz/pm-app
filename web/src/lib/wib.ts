@@ -46,9 +46,14 @@ export function formatDayMonth(date: string): string {
   return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
 }
 
+/** "Sel" */
+export function weekdayOf(date: string): string {
+  return WEEKDAYS[parse(date).getUTCDay()];
+}
+
 /** "Sel, 22 Des" */
 export function formatWeekdayDayMonth(date: string): string {
-  return `${WEEKDAYS[parse(date).getUTCDay()]}, ${formatDayMonth(date)}`;
+  return `${weekdayOf(date)}, ${formatDayMonth(date)}`;
 }
 
 /** "3 Des 2026" */

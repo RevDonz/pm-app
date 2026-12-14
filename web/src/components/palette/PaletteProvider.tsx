@@ -22,6 +22,7 @@ import { pickViewOnPage } from "@/components/views/useSavedViews";
 import { DeleteTaskDialog, type DeleteTaskState } from "@/components/item/DeleteTaskDialog";
 import { useItemPatch, type FieldName } from "@/components/item/useItemPatch";
 import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
+import { useCreatePage } from "@/components/pages/useCreatePage";
 import { cn } from "@/components/ui/cn";
 import { toastBottom } from "@/components/ui/Snackbar";
 import { RESYNC_MESSAGE } from "@/lib/api";
@@ -231,6 +232,8 @@ interface Scope {
   levelOptions: (level: LevelId) => LevelOption[];
   onTaskCommand: (id: CommandId) => void;
   onTaskOption: (level: LevelId, id: string) => void;
+  /** "Halaman baru" */
+  newPage: () => void;
 }
 
 const TASK_COMMANDS: ReadonlySet<CommandId> = new Set(["status", "assign", "assign-me", "priority", "labels", "cycle", "copy-link", "archive", "delete"]);
@@ -301,6 +304,7 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
   const mover = useMoveItem(project, sync, workflow.interceptor);
   const item = usePaletteTask(st.items, st.intake, itemKey, project.id);
   const patch = useItemPatch(sync, item?.id ?? "");
+  const { create: createPage } = useCreatePage({ sync, projectId: project.id, base: commandHref("go-pages", project.key)! });
   const [notice, setNotice] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<DeleteTaskState | null>(null);
   const pathname = usePathname();
@@ -437,6 +441,7 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
       buildCommands({
         projectKey: project.key,
         fase2: st.fase2,
+        fase3: st.fase3,
         task: item ? { item, statuses, items: localItems, projectArchived } : null,
         shortcutsHelp,
         projectArchived,
@@ -445,6 +450,8 @@ function ProjectScope(props: RootProps & { project: Project; taskPage: boolean; 
       levelOptions(level, { item, statuses, members: st.members, labels: st.labels, cycles: st.cycles.values(), meId: me.id, theme: me.theme }),
     onTaskCommand,
     onTaskOption,
+    // An open task sheet closes through its own flow first, like for "Buat task baru".
+    newPage: () => void afterTaskPanelCloses(() => void createPage(null)),
   };
 
   return (
@@ -550,6 +557,8 @@ function PaletteView({ state, dispatch, opener, help, scope, runnerRef, openPale
     switch (id) {
       case "new-task":
         return newTask();
+      case "new-page":
+        return scope?.newPage();
       case "shortcuts":
         return help?.();
     }
@@ -570,7 +579,7 @@ function PaletteView({ state, dispatch, opener, help, scope, runnerRef, openPale
     else scope?.onTaskOption(level, id);
   };
 
-  const commands = scope ? scope.commands(help !== null) : buildCommands({ projectKey: null, fase2: false, task: null, shortcutsHelp: help !== null });
+  const commands = scope ? scope.commands(help !== null) : buildCommands({ projectKey: null, fase2: false, fase3: false, task: null, shortcutsHelp: help !== null });
   const [oneKey] = useSingleKeyShortcuts();
   const meTheme = me.theme;
 
@@ -612,6 +621,11 @@ function PaletteView({ state, dispatch, opener, help, scope, runnerRef, openPale
       }
       recent={recent && recent.session === state.session ? recent.entries : null}
       onOpenTask={onOpenTask}
+      onOpenPage={(hit) => {
+        const href = `${commandHref("go-pages", hit.project.key)}/${encodeURIComponent(hit.page.id)}`;
+        if (href !== pathname) router.push(href);
+        else if (opener.current instanceof HTMLElement) opener.current.focus(); // it is on screen: back to where they were
+      }}
       onOpenProject={(p) => router.push(`/p/${encodeURIComponent(p.key)}`)}
       onOpenView={(v) => {
         // On the project page: its own pick (like the views menu); from another page of the project, navigate there.

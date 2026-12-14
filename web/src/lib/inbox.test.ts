@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { Notification } from "@/lib/types";
-import { groupByItem, mergeLive, notificationText } from "./inbox";
+import { groupByTarget, mergeLive, notificationText } from "./inbox";
 
 function n(over: Partial<Notification> = {}): Notification {
   return {
@@ -19,6 +19,11 @@ function n(over: Partial<Notification> = {}): Notification {
   };
 }
 
+/** A page notification as the api sends it (TestPageNotificationListed). */
+function pageNote(over: Partial<Notification> = {}): Notification {
+  return n({ target: "page", item_id: "", item_key: "", item_title: "", page_id: "pg1", page_title: "Rapat <Mingguan>", kind: "page_mentioned", actor_label: "Admin", ...over });
+}
+
 describe("notificationText", () => {
   const table: Array<[string, Partial<Notification>, string]> = [
     ["assigned", { kind: "assigned" }, "Andi menugaskan Anda"],
@@ -29,6 +34,8 @@ describe("notificationText", () => {
     ["status_changed without data", { kind: "status_changed", data: null }, "Andi mengubah status"],
     ["status_changed with junk data", { kind: "status_changed", data: "x" }, "Andi mengubah status"],
     ["no actor", { kind: "mentioned", actor_label: null }, "Seseorang menyebut Anda"],
+    ["page_mentioned", { kind: "page_mentioned" }, "Andi menyebut Anda"],
+    ["page_mentioned by several editors at once", { kind: "page_mentioned", actor_label: null }, "Seseorang menyebut Anda"],
     ["unknown kind", { kind: "something_new" }, "Andi memperbarui"],
   ];
   test.each(table)("%s", (_name, over, want) => {
@@ -36,7 +43,7 @@ describe("notificationText", () => {
   });
 });
 
-describe("groupByItem", () => {
+describe("groupByTarget", () => {
   test("groups by project + item key, newest group first, newest row first inside", () => {
     const list = [
       n({ id: "a", item_key: "BIL-1", created_at: "2026-12-10T12:00:00Z" }),
@@ -44,16 +51,29 @@ describe("groupByItem", () => {
       n({ id: "c", item_key: "BIL-1", created_at: "2026-12-10T10:00:00Z" }),
       n({ id: "d", item_key: "BIL-1", project_key: "OPS", created_at: "2026-12-10T09:00:00Z" }),
     ];
-    const groups = groupByItem(list);
-    expect(groups.map((g) => [g.projectKey, g.itemKey, g.rows.map((r) => r.id)])).toEqual([
-      ["BIL", "BIL-1", ["a", "c"]],
-      ["BIL", "BIL-2", ["b"]],
-      ["OPS", "BIL-1", ["d"]],
+    const groups = groupByTarget(list); // without target: a Fase 2 api
+    expect(groups.map((g) => [g.id, g.target, g.href, g.itemKey, g.rows.map((r) => r.id)])).toEqual([
+      ["item:BIL/BIL-1", "item", "/p/BIL?item=BIL-1", "BIL-1", ["a", "c"]],
+      ["item:BIL/BIL-2", "item", "/p/BIL?item=BIL-2", "BIL-2", ["b"]],
+      ["item:OPS/BIL-1", "item", "/p/OPS?item=BIL-1", "BIL-1", ["d"]],
     ]);
     expect(groups[0].title).toBe("Judul");
   });
+  test("groupByTarget groups page notifications per page and links to /p/KEY/pages/<id>", () => {
+    const groups = groupByTarget([
+      pageNote({ id: "a", page_title: "Judul baru" }),
+      n({ id: "b", target: "item", page_id: "", page_title: "" }),
+      pageNote({ id: "c" }),
+      pageNote({ id: "d", page_id: "pg2", page_title: "  ", project_key: "OPS" }),
+    ]);
+    expect(groups.map((g) => [g.id, g.target, g.href, g.title, g.rows.map((r) => r.id)])).toEqual([
+      ["page:pg1", "page", "/p/BIL/pages/pg1", "Judul baru", ["a", "c"]], // the newest row's title
+      ["item:BIL/BIL-1", "item", "/p/BIL?item=BIL-1", "Judul", ["b"]],
+      ["page:pg2", "page", "/p/OPS/pages/pg2", "Tanpa judul", ["d"]],
+    ]);
+  });
   test("empty list gives no groups", () => {
-    expect(groupByItem([])).toEqual([]);
+    expect(groupByTarget([])).toEqual([]);
   });
 });
 

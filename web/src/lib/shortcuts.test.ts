@@ -163,6 +163,7 @@ describe("sequences", () => {
     expect(seq("c")).toEqual({ kind: "command", id: "go-cycles" });
     expect(seq("m")).toEqual({ kind: "command", id: "go-modules" });
     expect(seq("t")).toEqual({ kind: "command", id: "go-intake" });
+    expect(seq("h")).toEqual({ kind: "command", id: "go-pages" });
     expect(seq("r")).toEqual({ kind: "command", id: "go-analytics" });
     expect(seq("i")).toEqual({ kind: "command", id: "go-inbox" });
     // G N: swallowed, so the quick add does not take focus as well.
@@ -362,7 +363,7 @@ test("pageQuickAdd: only the page's own (in main), shown and enabled; never an i
 
 test("palette: Ke Analitik in a project, Ke Analitik semua proyek outside", async () => {
   const { buildCommands, commandHref } = await import("@/components/palette/commands");
-  const go = (projectKey: string | null, fase2 = true) => buildCommands({ projectKey, fase2, task: null, shortcutsHelp: false }).filter((c) => c.id === "go-analytics");
+  const go = (projectKey: string | null, fase2 = true) => buildCommands({ projectKey, fase2, fase3: false, task: null, shortcutsHelp: false }).filter((c) => c.id === "go-analytics");
   const rest = { id: "go-analytics", keys: ["G", "R"], keywords: "laporan statistik grafik" };
   expect(go("BIL")).toEqual([{ ...rest, label: "Ke Analitik" }]);
   expect(go(null)).toEqual([{ ...rest, label: "Ke Analitik semua proyek" }]);
@@ -375,7 +376,7 @@ describe("layout navigation", () => {
     const { buildCommands, commandHref } = await import("@/components/palette/commands");
     const { CHORDS } = await import("./shortcuts");
     const { ENABLED_LAYOUTS, isEnabledLayout, LAYOUT_META, LAYOUTS } = await import("./layouts");
-    const cmds = buildCommands({ projectKey: "BIL", fase2: true, task: null, shortcutsHelp: false });
+    const cmds = buildCommands({ projectKey: "BIL", fase2: true, fase3: false, task: null, shortcutsHelp: false });
     const daftar = cmds.find((c) => c.id === "go-list")!;
     expect(daftar).toMatchObject({ label: "Ke Daftar", keys: ["G", "L"], keywords: "list baris" });
     for (const l of LAYOUTS) {

@@ -99,7 +99,7 @@ export function TaskPicker({
   const askedQ = asked === "" ? "" : (parseParentKey(asked, projectKey) ?? asked);
   const archive = useQuery({
     queryKey: ["task-picker", projectId, askedQ],
-    queryFn: ({ signal }) => searchItems({ q: askedQ, projectId, scope: "archived", limit: PICKER_MAX, signal }),
+    queryFn: async ({ signal }) => (await searchItems({ q: askedQ, projectId, scope: "archived", limit: PICKER_MAX, signal })).results,
     enabled: askedQ !== "",
     staleTime: ARCHIVE_STALE_MS,
     retry: false,

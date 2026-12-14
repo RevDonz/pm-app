@@ -7,6 +7,7 @@ import { apiFetch, newMutationId } from "./api";
 import { compareInstant } from "./instant";
 import type { PresenceUser } from "./sync/socket";
 import type { Json, Member, PageMeta, TrashedPage } from "./types";
+import { formatDayMonth, todayWIB } from "./wib";
 
 // --- REST (spec §5.6.2). Writes take the caller's mutation id, the one its optimistic patch has in the store.
 
@@ -159,8 +160,16 @@ export function changedText(p: PageMeta, members: ReadonlyMap<string, Member>, m
   const content = p.content_updated_at !== null && compareInstant(p.content_updated_at, p.updated_at) > 0;
   const at = content ? p.content_updated_at! : p.updated_at;
   const by = content ? p.content_updated_by : p.updated_by;
-  const who = by === null ? "" : ` oleh ${by === meId ? "Anda" : (members.get(by)?.name ?? "anggota lain")}`;
-  return `Diubah ${relativeTime(at, now)}${who}`;
+  return `Diubah ${relativeTime(at, now)}${byWhom(by, members, meId)}`;
+}
+
+function byWhom(id: string | null, members: ReadonlyMap<string, Member>, meId: string): string {
+  return id === null ? "" : ` oleh ${id === meId ? "Anda" : (members.get(id)?.name ?? "anggota lain")}`;
+}
+
+/** "Dihapus 3 Des oleh Budi" (the day in WIB). */
+export function deletedText(p: TrashedPage, members: ReadonlyMap<string, Member>, meId: string): string {
+  return `Dihapus ${formatDayMonth(todayWIB(Date.parse(p.deleted_at)))}${byWhom(p.deleted_by, members, meId)}`;
 }
 
 /** Who else has each page open, from the project's presence (an api before page presence sends no page_id). */

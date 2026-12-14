@@ -12,17 +12,20 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { LoadFailed } from "@/components/ui/LoadFailed";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { cn } from "@/components/ui/cn";
-import { buildPageTree, fetchTrash, filterPageTree, keepOpenBy, pagesOpenBy, pageTrashKey } from "@/lib/pages";
+import { buildPageTree, fetchTrash, filterPageTree, keepOpenBy, pagesOpenBy, pageTrashKey, siblingsOf } from "@/lib/pages";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import { retryProject } from "@/lib/sync/socket";
 import { useProject } from "@/lib/sync/useProject";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import { useNow } from "@/lib/useNow";
 import { useUser } from "@/lib/user-context";
+import type { PageMeta } from "@/lib/types";
+import { DeletePageDialog } from "./DeletePageDialog";
 import { MovePageDialog } from "./MovePageDialog";
 import { NewPageButton } from "./NewPageButton";
 import { PageTree, type PageTreeActions } from "./PageTree";
-import { focusPageSoon, usePageActions } from "./usePageActions";
+import { PagesShellContext, type PagesShellValue } from "./pagesShellContext";
+import { ANY_NEW_BUTTON, focusPageSoon, menuSelector, usePageActions } from "./usePageActions";
 
 /** Deletes come one event per page: ask for the trash once they have settled. */
 const TRASH_REFRESH_MS = 300;
@@ -98,6 +101,8 @@ export function PagesShell({ children }: { children: ReactNode }) {
   // Forgotten for good (adjusted while rendering): neither may come back by itself when its page does.
   if (drawerOn !== null && drawerOn !== openId) setDrawerOn(null);
   if (moving !== null && loaded && !state.pages.has(moving)) setMoving(null);
+  const [deleting, setDeleting] = useState<{ id: string; focusBack: string } | null>(null);
+  if (deleting !== null && loaded && (archived || !state.pages.has(deleting.id))) setDeleting(null);
 
   const show = useCallback((parentId: string) => {
     setCollapsed((cur) => {
@@ -126,13 +131,15 @@ export function PagesShell({ children }: { children: ReactNode }) {
   const kept = keepOpenBy(openBy, openNow);
   if (kept !== openBy) setOpenBy(kept);
   const me = useMemo(() => ({ id: user.id, admin: user.role === "admin" }), [user.id, user.role]);
+  const askDelete = useCallback((p: PageMeta, focusBack = menuSelector(p.id)) => setDeleting({ id: p.id, focusBack }), []);
+  const shell = useMemo<PagesShellValue>(() => ({ askDelete }), [askDelete]);
   const actions = useMemo<PageTreeActions>(
     () => ({
       addSub: (p) => void create(p),
       openMove: (p) => setMoving(p.id),
       shift,
       reorder,
-      remove: (p) => void remove(p),
+      remove: (p) => askDelete(p),
       toggle: (id) =>
         setCollapsed((cur) => {
           const next = new Set(cur);
@@ -141,7 +148,7 @@ export function PagesShell({ children }: { children: ReactNode }) {
         }),
       navigated: () => setDrawerOn(null),
     }),
-    [create, shift, reorder, remove],
+    [create, shift, reorder, askDelete],
   );
 
   const forbidden = state.status === "forbidden" && (
@@ -165,6 +172,8 @@ export function PagesShell({ children }: { children: ReactNode }) {
   const inDrawer = !wide && !phone && openId !== null;
   const drawerOpen = inDrawer && drawerOn === openId;
   const movingPage = moving ? state.pages.get(moving) : undefined;
+  const deletingPage = deleting ? state.pages.get(deleting.id) : undefined;
+  const deletingSubs = deletingPage ? siblingsOf(state.pages.values(), deletingPage.id) : [];
   const failed = !loaded && state.status === "error";
   const loadFailed = <LoadFailed title="Halaman tidak bisa dimuat." onRetry={() => retryProject(project.id)} />;
   const newButton = archived ? undefined : <NewPageButton onCreate={() => void create(null)} busy={creating} />;
@@ -281,7 +290,7 @@ export function PagesShell({ children }: { children: ReactNode }) {
             )}
             {/* The list is not on screen to say it (phone, drawer). */}
             {failed && !split && !drawerOpen && loadFailed}
-            {children}
+            <PagesShellContext.Provider value={shell}>{children}</PagesShellContext.Provider>
           </div>
         ) : (
           split && (
@@ -311,6 +320,17 @@ export function PagesShell({ children }: { children: ReactNode }) {
       </Dialog>
 
       {movingPage && <MovePageDialog page={movingPage} tree={tree} onMove={(parentId) => changeParent(movingPage, parentId)} onClose={() => setMoving(null)} />}
+      {deletingPage && (
+        <DeletePageDialog
+          page={deletingPage}
+          subPages={deletingSubs.length}
+          people={openBy.get(deletingPage.id) ?? []}
+          subPeople={[...new Set(deletingSubs.flatMap((p) => openBy.get(p.id) ?? []))]}
+          onConfirm={() => void remove(deletingPage, deleting!.focusBack)}
+          onClose={() => setDeleting(null)}
+          returnFocus={() => focusPageSoon(deleting!.focusBack, ANY_NEW_BUTTON)}
+        />
+      )}
       <p role="status" data-pages-announce="" className="sr-only">
         {announcement}
       </p>

@@ -50,3 +50,42 @@ test("load more sends the cursor, an empty last page ends the list without dupli
   expect(more()).toBeUndefined();
   expect(host.textContent!.match(/Judul 1/g)).toHaveLength(1);
 });
+
+test("page notification row shows 'Budi menyebut Anda' and 'Tanpa judul' for a blank title", async () => {
+  const pageNote = (id: string, over: Partial<Notification>): Notification => ({
+    ...note(id), target: "page", item_id: "", item_key: "", item_title: "", page_id: "pg1", page_title: "", kind: "page_mentioned", actor_label: "Budi", ...over,
+  });
+  let unread = 4;
+  const sent: unknown[] = [];
+  mocks.apiFetch.mockImplementation(async (path: string, init?: { json?: { ids?: string[] } }) => {
+    if (path.startsWith("/api/notifications?")) return { notifications: [pageNote("1", {}), note("2"), pageNote("3", { page_id: "pg2", page_title: "Rapat <Mingguan>" }), pageNote("4", {})], next_cursor: null };
+    sent.push(init?.json);
+    return { unread_count: --unread };
+  });
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <InboxPage />
+      </QueryClientProvider>,
+    );
+  });
+  await vi.waitFor(() => expect(host.querySelectorAll("h2")).toHaveLength(3));
+  const groups = [...host.querySelectorAll<HTMLElement>("ul[aria-label=Notifikasi] > li")];
+  expect(groups.map((g) => g.querySelector("h2")!.textContent)).toEqual(["Halaman Tanpa judul", "BIL-2Judul 2", "Halaman Rapat <Mingguan>"]);
+  expect(groups.map((g) => g.querySelector("h2 svg") !== null)).toEqual([true, false, true]);
+  expect(groups.map((g) => g.querySelectorAll("a").length)).toEqual([2, 1, 1]);
+  expect(groups.map((g) => g.querySelector("a")!.getAttribute("href"))).toEqual(["/p/BIL/pages/pg1", "/p/BIL?item=BIL-2", "/p/BIL/pages/pg2"]);
+  expect(groups[0].querySelector("a")!.textContent).toContain("Budi menyebut Anda");
+  expect(groups[1].querySelector("a")!.textContent).toContain("Sari menugaskan Anda");
+
+  // Opening one marks it read, by its id; its neighbour about the same page stays unread.
+  const links = groups[0].querySelectorAll("a");
+  links[0].addEventListener("click", (e) => e.preventDefault());
+  await act(async () => links[0].click());
+  expect(sent).toEqual([{ ids: ["1"] }]);
+  expect(links[0].textContent).not.toContain("Belum dibaca");
+  expect(links[1].textContent).toContain("Belum dibaca");
+  await act(async () => [...host.querySelectorAll("button")].find((b) => b.textContent === "Tandai semua dibaca")!.click());
+  expect(sent[1]).toEqual({ all: true });
+  expect(host.textContent).not.toContain("Belum dibaca");
+});
