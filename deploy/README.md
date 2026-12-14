@@ -524,7 +524,7 @@ $DC up -d --build --no-deps web
 deploy/smoke.sh https://pm.example.co.id
 ```
 
-**Token API** (Pengaturan › Token API; admin melihat semua di Admin › Token API; dokumentasi di `/docs/api`):
+**Token API** (Pengaturan › Token API; admin melihat semua di Pengaturan › Semua token; dokumentasi di `/docs/api`):
 
 - Token bekerja sebagai pemiliknya dengan peran anggota, hanya pada endpoint di dokumen OpenAPI. Endpoint admin, collab, sharing, webhook, dan impor selalu 403; `/ws` hanya menerima sesi login (token dijawab 401). Lewat token tidak bisa mengisi data pemohon atau membuat email ke pemohon.
 - Token yang dibatasi proyek tidak menjangkau Halaman umum. Token tanpa batas proyek bisa **membaca** Halaman umum (halaman itu memang terbuka untuk semua akun).
@@ -557,6 +557,13 @@ deploy/smoke.sh https://pm.example.co.id
 ```
 
 Selama versi lama berjalan: permintaan dengan token ditolak (401, atau 403 untuk penulisan); webhook berhenti dan dilanjutkan dari posisi terakhir sesudah maju lagi (bila pruning versi lama sudah membuang event, penerima mendapat `webhook.gap`); reset password di versi lama **tidak** men-jeda webhook, jadi periksa webhook sesudah maju lagi; menonaktifkan lalu mengaktifkan akun di versi lama tidak mencabut tokennya (diterima). Restore yang dikerjakan dengan image lama pada dump 3c membiarkan webhook aktif: jalankan `admin after-restore` sekali lagi dengan image 3c sebelum api melayani.
+
+### Daftar stakeholder
+
+Pengaturan › Stakeholder (hanya admin mengubah; semua anggota bisa memilih dari daftar saat mengisi Pemohon). Halaman admin lama `/admin/members` dan `/admin/tokens` dialihkan ke tab di Pengaturan.
+
+- Migrasi `0033` jalan otomatis saat api start dan hanya menambah satu tabel (`stakeholders`). Tidak ada variabel `.env` baru. Pasang `api` dulu, baru `web`.
+- **Kembali ke image api sebelumnya** aman tanpa menurunkan database: tabelnya diabaikan, dan task menyimpan sendiri nama serta email pemohonnya. Menurunkan `0033` menghapus daftar itu.
 
 ### Rollback dari Fase 3
 

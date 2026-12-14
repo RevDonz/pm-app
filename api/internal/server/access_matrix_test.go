@@ -130,6 +130,7 @@ func idRoutes(p privateProject) map[string]struct {
 var notProjectRoutes = map[string]bool{
 	"PATCH /api/users/{id}": true, "DELETE /api/users/{id}": true,
 	"DELETE /api/me/tokens/{id}": true, "DELETE /api/admin/tokens/{id}": true,
+	"PATCH /api/stakeholders/{id}": true, "DELETE /api/stakeholders/{id}": true,
 }
 
 func (c *contract) privateProject() privateProject {

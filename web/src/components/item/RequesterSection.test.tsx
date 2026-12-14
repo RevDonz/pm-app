@@ -1,3 +1,4 @@
+import { withProviders } from "@/components/testProviders";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -41,7 +42,7 @@ test("closing the panel with an unsaved requester name asks first: the section r
   const onDirtyChange = vi.fn();
   act(() =>
     root.render(
-      <RequesterSection item={item} sync={new ProjectSync("p1", "u-me")} save={async () => true} clearError={() => {}} disabled={false} onDirtyChange={onDirtyChange} />,
+      withProviders(<RequesterSection item={item} sync={new ProjectSync("p1", "u-me")} save={async () => true} clearError={() => {}} disabled={false} onDirtyChange={onDirtyChange} />),
     ),
   );
   expect(onDirtyChange).toHaveBeenLastCalledWith(false);

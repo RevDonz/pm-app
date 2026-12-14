@@ -40,6 +40,7 @@ import (
 	"pmapp/internal/relations"
 	"pmapp/internal/requester"
 	"pmapp/internal/search"
+	"pmapp/internal/stakeholders"
 	"pmapp/internal/statuses"
 	"pmapp/internal/storage"
 	"pmapp/internal/views"
@@ -201,6 +202,8 @@ func New(deps Deps) http.Handler {
 		pages.NewHandlers(deps.Pool, sessions, deps.Dispatcher).WithCollab(deps.Collab).WithBaseURL(deps.BaseURL).Mount(r)
 		views.NewHandlers(deps.Pool, sessions, deps.Dispatcher, viewsPub).Mount(r)
 		attachmentsH.Mount(r)
+		// The requester picker's list: session only, not in TokenRoutes.
+		stakeholders.NewHandlers(deps.Pool, sessions).Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		// Webhook management: session only, not in TokenRoutes.
 		webhooks.NewHandlers(deps.Pool, sessions, renderer, deps.WebhookGuard, deps.WebhookNotifier, deps.WebhookWorker).Mount(r)

@@ -9,6 +9,7 @@ export const SETTINGS_TABS = [
   { id: "akun", label: "Akun", admin: false },
   { id: "token", label: "Token API", admin: false },
   { id: "user", label: "User", admin: true },
+  { id: "stakeholder", label: "Stakeholder", admin: true },
   { id: "semua-token", label: "Semua token", admin: true },
 ] as const;
 

@@ -73,7 +73,7 @@ describe("tab Pengaturan", () => {
 
   test("an admin also sees User and Semua token", async () => {
     await render("admin", "tab=user");
-    expect(tabs().map((a) => a.textContent)).toEqual(["Akun", "Token API", "User", "Semua token"]);
+    expect(tabs().map((a) => a.textContent)).toEqual(["Akun", "Token API", "User", "Stakeholder", "Semua token"]);
     expect(current()).toEqual(["User"]);
     expect(headings()).toContain("Anggota");
     expect(headings()).not.toContain("Profil");
@@ -87,11 +87,12 @@ describe("tab Pengaturan", () => {
     expect(current()).toEqual(["Akun"]);
   });
 
-  test.each(["user", "semua-token"])("a member at ?tab=%s is refused and no admin data is fetched", async (tab) => {
+  test.each(["user", "stakeholder", "semua-token"])("a member at ?tab=%s is refused and no admin data is fetched", async (tab) => {
     await render("member", `tab=${tab}`);
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("Anda tidak punya akses");
     const paths = mocks.apiFetch.mock.calls.map((c) => c[0]);
     expect(paths).not.toContain("/api/users");
+    expect(paths).not.toContain("/api/stakeholders");
     expect(paths).not.toContain("/api/admin/tokens");
   });
 });

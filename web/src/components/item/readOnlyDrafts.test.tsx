@@ -1,4 +1,6 @@
+import { QueryClient } from "@tanstack/react-query";
 import { act, useEffect } from "react";
+import { withProviders } from "@/components/testProviders";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ProjectSync } from "@/lib/sync/ProjectSync";
@@ -58,10 +60,14 @@ test("a comment draft open when the task turns read-only is dropped: no longer d
 
 test("an unsaved requester name is dropped when the task turns read-only; no note when nothing was typed", () => {
   const onDirtyChange = vi.fn();
+  const qc = new QueryClient();
   const draw = (readOnly: boolean) =>
     act(() =>
       root.render(
-        <RequesterSection item={item} sync={new ProjectSync("p1", "u-me")} save={async () => true} clearError={() => {}} disabled={false} onDirtyChange={onDirtyChange} readOnly={readOnly} />,
+        withProviders(
+          <RequesterSection item={item} sync={new ProjectSync("p1", "u-me")} save={async () => true} clearError={() => {}} disabled={false} onDirtyChange={onDirtyChange} readOnly={readOnly} />,
+          { qc },
+        ),
       ),
     );
   draw(false);

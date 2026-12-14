@@ -1,7 +1,9 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ApiError } from "@/lib/api";
+import { stakeholdersKey } from "@/lib/stakeholders";
 import { ProjectSync, type SyncEvent } from "@/lib/sync/ProjectSync";
 import type { Item, Project, Snapshot } from "@/lib/types";
 import { isTempItem, useCreateItem } from "./useCreateItem";
@@ -63,6 +65,27 @@ afterEach(() => {
 const ids = (s: ProjectSync) => [...s.getState().items.values()].map((i) => i.id);
 
 describe("quick-add create", () => {
+  test("req: of a stakeholder carries the stakeholder's name", async () => {
+    const qc = new QueryClient();
+    qc.setQueryData(stakeholdersKey, [{ id: "s1", name: "Budi Santoso", email: "bs01@kantor.id" }]);
+    const sync = setup();
+    function Probe() {
+      create = useCreateItem(project, sync);
+      return null;
+    }
+    act(() => root.render(<QueryClientProvider client={qc}><Probe /></QueryClientProvider>));
+    let temp: Item | undefined;
+    mocks.apiFetch.mockImplementation(async () => {
+      temp = [...sync.getState().items.values()].find((i) => i.id.startsWith("tmp-"));
+      throw new ApiError(422, "x", "x");
+    });
+    await create("Cetak req:BS01@kantor.id", "s-todo");
+    expect(mocks.apiFetch.mock.calls[0][1].json).toMatchObject({ requester_email: "bs01@kantor.id", requester_name: "Budi Santoso" });
+    expect(temp?.requester?.name).toBe("Budi Santoso");
+    await create("Cetak req:lain@kantor.id", "s-todo");
+    expect("requester_name" in mocks.apiFetch.mock.calls[1][1].json && mocks.apiFetch.mock.calls[1][1].json.requester_name !== undefined).toBe(false);
+  });
+
   test("a sub-task sends parent_id and no cycle_id; the temporary card guesses the parent's open cycle only", async () => {
     const cycle = (id: string, end: string) => ({ id, project_id: "p1", name: id, goal: null, start_date: "2020-01-01", end_date: end, version: 1, created_at: "2020-01-01T00:00:00Z" });
     const sync = setup([item("parent", { cycle_id: "c-open" }), item("old", { cycle_id: "c-ended" })], {

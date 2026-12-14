@@ -7,6 +7,7 @@ import { AdminTokens } from "@/components/admin/AdminTokens";
 import { Members } from "@/components/admin/Members";
 import { AccountSettings } from "@/components/settings/AccountSettings";
 import { ApiTokens } from "@/components/settings/ApiTokens";
+import { StakeholderSettings } from "@/components/settings/StakeholderSettings";
 import { settingsTab, SettingsTabs, type SettingsTabId } from "@/components/settings/SettingsTabs";
 
 /** /settings?tab=…: the person's own settings, and for admins the organisation's. */
@@ -26,6 +27,8 @@ function Panel({ tab }: { tab: SettingsTabId }) {
       return <ApiTokens />;
     case "user":
       return <Members />;
+    case "stakeholder":
+      return <StakeholderSettings />;
     case "semua-token":
       return <AdminTokens />;
   }

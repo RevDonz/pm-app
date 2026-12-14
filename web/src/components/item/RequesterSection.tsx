@@ -1,12 +1,16 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, apiFetch, newMutationId, RESYNC_MESSAGE } from "@/lib/api";
 import { daysLeft } from "@/lib/board";
 import { checkName, NO_EMAIL_NOTE, checkRequesterEmail, confirmationLabel, emailStatusText } from "@/lib/requester";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Requester } from "@/lib/types";
+import { isNewEmail, useRememberStakeholder, useStakeholders, type Stakeholder } from "@/lib/stakeholders";
 import { useNow } from "@/lib/useNow";
+import { useUser } from "@/lib/user-context";
+import { RememberCheckbox } from "@/components/stakeholders/RememberCheckbox";
+import { StakeholderPicker } from "@/components/stakeholders/StakeholderPicker";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { PATCH_TIMEOUT_MS, type FieldName } from "./useItemPatch";
@@ -51,6 +55,14 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
   const [local, setLocal] = useState<{ name?: string; email?: string }>({});
   const [resending, setResending] = useState(false);
   const [resendMsg, setResendMsg] = useState<string | null>(null);
+  // Admins may keep a requester they typed here: the checkbox appears once they have typed one.
+  const admin = useUser().role === "admin";
+  const stakeholders = useStakeholders(!readOnly).data;
+  const remember = useRememberStakeholder();
+  const [typed, setTyped] = useState(false);
+  /** The email this checkbox saved (or is saving). */
+  const [remembered, setRemembered] = useState<string | null>(null);
+  const [rememberError, setRememberError] = useState<string | null>(null);
 
   // The task became read-only with an unsaved name or email (archived by someone else): drop it and say so.
   const [dropped, setDropped] = useState(false);
@@ -68,9 +80,13 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
   // Leaving (another item, the panel closing after "Buang") must not leave the flag raised.
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
+  // A pick from the list supersedes a commit still on its way: that one's failure must not bring its draft back.
+  const picks = useRef(0);
+
   const commitEmail = async () => {
     if (emailDraft === null) return;
     const draft = emailDraft;
+    const pickedBefore = picks.current;
     const c = checkRequesterEmail(draft, { required: false });
     if (!c.ok) return setLocal((l) => ({ ...l, email: c.error }));
     setEmailDraft(null);
@@ -83,12 +99,13 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
         ? { name: r.name, email: "", confirmation: null, last_email: null }
         : null;
     const ok = await save("requester", { requester_email: c.value === "" ? null : c.value }, { requester: optimistic });
-    if (!ok) setEmailDraft(draft); // keep what was typed, the message says what is wrong
+    if (!ok && picks.current === pickedBefore) setEmailDraft(draft); // keep what was typed, the message says what is wrong
   };
 
   const commitName = async () => {
     if (nameDraft === null) return;
     const draft = nameDraft;
+    const pickedBefore = picks.current;
     const bad = checkName(draft);
     if (bad) return setLocal((l) => ({ ...l, name: bad }));
     setNameDraft(null);
@@ -97,7 +114,38 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
     if (clean === (r?.name ?? "")) return;
     const name = clean || (r?.email ?? "").split("@")[0];
     const ok = await save("requester", { requester_name: clean }, { requester: name ? { name, email: r?.email ?? "", confirmation: r?.confirmation ?? null, last_email: r?.last_email ?? null } : null });
-    if (!ok) setNameDraft(draft);
+    if (!ok && picks.current === pickedBefore) setNameDraft(draft);
+  };
+
+  const pick = async (s: Stakeholder) => {
+    picks.current += 1;
+    setNameDraft(null);
+    setEmailDraft(null);
+    setLocal({});
+    setTyped(false);
+    clearError("requester");
+    if (s.name === r?.name && s.email === r?.email) return;
+    const requester: Requester = { name: s.name, email: s.email, confirmation: r?.confirmation ?? null, last_email: r?.last_email ?? null };
+    await save("requester", { requester_name: s.name, requester_email: s.email }, { requester });
+  };
+
+  const candidate = (emailDraft ?? r?.email ?? "").trim().toLowerCase();
+  const justSaved = remembered !== null && remembered === candidate;
+  const offerRemember = admin && typed && !readOnly && !!stakeholders && (justSaved || isNewEmail(stakeholders, candidate));
+  // The checkbox turns into a sentence once saved: there is nothing to untick.
+  const savedText = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (justSaved) savedText.current?.focus();
+  }, [justSaved]);
+  const keep = async (on: boolean) => {
+    if (!on) return;
+    setRemembered(candidate);
+    setRememberError(null);
+    const failed = await remember(nameDraft ?? r?.name ?? "", candidate);
+    if (failed) {
+      setRemembered(null);
+      setRememberError(failed);
+    }
   };
 
   const resend = async () => {
@@ -116,7 +164,7 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
     }
   };
 
-  const enter = (commit: () => void) => (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const enter = (e: React.KeyboardEvent<HTMLInputElement>, commit: () => void) => {
     if (e.key === "Enter") {
       e.preventDefault();
       commit();
@@ -152,15 +200,21 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
         </dl>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2">
+          <div className="empty:hidden sm:col-span-2">
+            <StakeholderPicker disabled={disabled} onPick={(s) => void pick(s)} />
+          </div>
           <Input
             label="Nama pemohon"
             value={nameDraft ?? r?.name ?? ""}
             disabled={disabled}
             autoComplete="off"
             error={local.name}
-            onChange={(e) => setNameDraft(e.target.value)}
+            onChange={(e) => {
+              setNameDraft(e.target.value);
+              setTyped(true);
+            }}
             onBlur={() => void commitName()}
-            onKeyDown={enter(() => void commitName())}
+            onKeyDown={(e) => enter(e, () => void commitName())}
           />
           <Input
             label="Email pemohon"
@@ -172,12 +226,31 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
             error={emailError}
             onChange={(e) => {
               setEmailDraft(e.target.value);
+              setTyped(true);
+              setRememberError(null);
               setLocal((l) => ({ ...l, email: undefined }));
               clearError("requester");
             }}
             onBlur={() => void commitEmail()}
-            onKeyDown={enter(() => void commitEmail())}
+            onKeyDown={(e) => enter(e, () => void commitEmail())}
           />
+        </div>
+      )}
+
+      {offerRemember && (
+        <div className="flex flex-col gap-1">
+          {justSaved ? (
+            <p ref={savedText} tabIndex={-1} role="status" className="text-sm font-semibold text-success">
+              Tersimpan di daftar stakeholder.
+            </p>
+          ) : (
+            <RememberCheckbox checked={false} onChange={(on) => void keep(on)} disabled={disabled} />
+          )}
+          {rememberError && (
+            <p role="alert" className="text-xs font-semibold text-danger">
+              {rememberError}
+            </p>
+          )}
         </div>
       )}
 

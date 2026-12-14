@@ -18,8 +18,8 @@ import (
 // public page links and the system project of the general pages.
 const productionVersion = 29
 
-// TestIntegrationMigrationsOverProduction applies the token, webhook and
-// import migrations to a database at 0029 with rows of everything that
+// TestIntegrationMigrationsOverProduction applies the token, webhook,
+// import and stakeholder migrations to a database at 0029 with rows of everything that
 // deployment added, takes them down to 0029 and up again. golang-migrate
 // skips a number below the database's version without a word, so every
 // migration added after that deployment must be above it.
@@ -57,7 +57,7 @@ func TestIntegrationMigrationsOverProduction(t *testing.T) {
 	added := func() string {
 		t.Helper()
 		return str(`SELECT concat_ws('/',
-			(SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('api_tokens', 'api_token_projects', 'webhooks', 'webhook_deliveries')),
+			(SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('api_tokens', 'api_token_projects', 'webhooks', 'webhook_deliveries', 'stakeholders')),
 			(SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public'
 				AND (table_name, column_name) IN (('project_events', 'actor_kind'), ('project_events', 'actor_via'), ('work_items', 'import_source'), ('work_items', 'import_ref'))),
 			(SELECT count(*) FROM pg_proc WHERE proname = 'pm_principal_project_ids'))`)
@@ -66,8 +66,8 @@ func TestIntegrationMigrationsOverProduction(t *testing.T) {
 	require.Equal(t, "0/0/0", added())
 
 	require.NoError(t, db.Migrate(url))
-	assert.Equal(t, "4/4/1", added(), "no migration was skipped")
-	assert.Equal(t, "32", str(`SELECT version::text FROM schema_migrations WHERE NOT dirty`))
+	assert.Equal(t, "5/4/1", added(), "no migration was skipped")
+	assert.Equal(t, "33", str(`SELECT version::text FROM schema_migrations WHERE NOT dirty`))
 	assert.Equal(t, before, kept(), "up changes no row")
 
 	// Down with rows in the new tables: they go with them.
@@ -81,6 +81,6 @@ func TestIntegrationMigrationsOverProduction(t *testing.T) {
 	assert.Equal(t, before, kept(), "down changes no row")
 
 	require.NoError(t, db.Migrate(url))
-	assert.Equal(t, "4/4/1", added())
+	assert.Equal(t, "5/4/1", added())
 	assert.Equal(t, before, kept())
 }
