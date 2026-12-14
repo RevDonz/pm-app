@@ -1,6 +1,13 @@
 // Pure helpers for the inbox page (spec §6.5 "Inbox notifikasi").
 
+import { COMMENTS_HASH } from "@/lib/panelSections";
 import type { Notification } from "@/lib/types";
+
+/** The task a notification is about; one about a comment points into the comments. */
+export function notificationHref(n: Notification): string {
+  const comment = (n.data as { comment_id?: unknown } | null)?.comment_id;
+  return `/p/${encodeURIComponent(n.project_key)}?item=${encodeURIComponent(n.item_key)}${typeof comment === "string" ? COMMENTS_HASH : ""}`;
+}
 
 /** One Indonesian sentence per notification kind. The excerpt is shown separately. */
 export function notificationText(n: Notification): string {

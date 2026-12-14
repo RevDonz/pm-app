@@ -62,7 +62,8 @@ export interface CommandPaletteProps {
   levelOptions: (level: LevelId) => LevelOption[];
   /** "Terakhir dibuka", resolved; null while resolving. */
   recent: RecentEntry[] | null;
-  onOpenTask: (item: Item, project: ProjectRef) => void;
+  /** `inComments`: the hit is in a comment, so the panel should show that section. */
+  onOpenTask: (item: Item, project: ProjectRef, inComments?: boolean) => void;
   onOpenProject: (p: Project) => void;
   onOpenView: (v: SavedView) => void;
   onCommand: (id: CommandId) => void;
@@ -469,7 +470,9 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
         result: true,
         node: <TaskLine row={row} q={text} project={project} foreign={foreign} status={status} />,
         select: () => {
-          if (project) choose({ kind: "task", key: row.item.key }, () => onOpenTask(row.item, project));
+          if (!project) return;
+          const open = row.match === "comment" ? () => onOpenTask(row.item, project, true) : () => onOpenTask(row.item, project);
+          choose({ kind: "task", key: row.item.key }, open);
         },
       };
     };

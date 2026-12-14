@@ -156,6 +156,13 @@ export async function moveViaApi(request: APIRequestContext, itemId: string, sta
 }
 
 /** The board column (a region named after its status) on a desktop-width page. */
+/** Unfolds a section of the task panel (Aktivitas starts folded). */
+export async function openSection(panel: Locator, title: string): Promise<void> {
+  const head = panel.locator(`[data-panel-section="${title}"] h3 button`);
+  if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
+  await expect(head).toHaveAttribute("aria-expanded", "true");
+}
+
 /** All seven columns side by side (the board scrolls sideways below this width). */
 export const WIDE = { width: 2600, height: 900 };
 

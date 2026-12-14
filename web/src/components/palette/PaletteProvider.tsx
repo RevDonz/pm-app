@@ -31,6 +31,7 @@ import { copyTaskLink } from "@/lib/taskLink";
 import { deleteItem } from "@/lib/deleteItem";
 import { searchString } from "@/lib/filter";
 import { usePersonalViews, viewToSearch } from "@/lib/views";
+import { COMMENTS_HASH } from "@/lib/panelSections";
 import { INITIAL_PALETTE, paletteKeyAction, paletteReducer, whenFound, type LevelId, type PaletteAction, type PaletteState } from "@/lib/palette";
 import { useProjects } from "@/lib/queries";
 import { pushRecent, recentKeys, resolveRecent, type RecentEntry } from "@/lib/recentItems";
@@ -506,15 +507,16 @@ function PaletteView({ state, dispatch, opener, help, scope, runnerRef, openPale
   }, [pathname]);
   useEffect(() => () => waiting.current?.cancel(), []);
 
-  const onOpenTask = (it: Item, project: ProjectRef) => {
+  const onOpenTask = (it: Item, project: ProjectRef, inComments = false) => {
+    const hash = inComments ? COMMENTS_HASH : "";
     pushRecent(me.id, it.key);
     const path = `/p/${encodeURIComponent(project.key)}`;
     if (pathname === path) {
       // Like a card click: keep the filter in the URL, no server round trip.
       const q = new URLSearchParams(window.location.search);
       q.set("item", it.key);
-      window.history.pushState(null, "", `${path}?${searchString(q)}`);
-    } else router.push(`${path}?item=${encodeURIComponent(it.key)}`);
+      window.history.pushState(null, "", `${path}?${searchString(q)}${hash}`);
+    } else router.push(`${path}?item=${encodeURIComponent(it.key)}${hash}`);
   };
 
   const newTask = () => {

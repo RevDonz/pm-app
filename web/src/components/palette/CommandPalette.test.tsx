@@ -180,7 +180,8 @@ test("comment snippet renders as text with <mark> segments, never HTML", async (
     ],
   };
   fetchMock.mockImplementation(async () => jsonResponse({ results: [r] }));
-  render();
+  const onOpenTask = vi.fn();
+  render({ onOpenTask });
   type("faktur");
   act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS));
   await flush();
@@ -191,6 +192,10 @@ test("comment snippet renders as text with <mark> segments, never HTML", async (
   expect(row.textContent).toContain("Bayar <b>vendor</b>");
   const marks = [...row.querySelectorAll("mark")].map((m) => m.textContent);
   expect(marks).toContain("faktur");
+  // A hit in a comment opens the task with its comments shown.
+  key("Enter");
+  act(() => vi.advanceTimersByTime(0));
+  expect(onOpenTask).toHaveBeenCalledWith(expect.anything(), expect.anything(), true);
 });
 
 test("focus returns to [data-panel-heading] after opening a task", async () => {

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
-import { formatWhen, groupByItem, mergeLive, notificationText } from "@/lib/inbox";
+import { formatWhen, groupByItem, mergeLive, notificationHref, notificationText } from "@/lib/inbox";
 import { notificationStore, useNotifications } from "@/lib/sync/notifications";
 import type { Notification, UnreadCount } from "@/lib/types";
 import { Button } from "@/components/ui/Button";
@@ -153,7 +153,7 @@ export default function InboxPage() {
                   return (
                     <li key={n.id} className="border-b border-border last:border-b-0">
                       <Link
-                        href={`/p/${encodeURIComponent(n.project_key)}?item=${encodeURIComponent(n.item_key)}`}
+                        href={notificationHref(n)}
                         onClick={() => open(n)}
                         className={cn(
                           "flex min-h-11 items-start gap-3 px-4 py-3 hover:bg-bg",
