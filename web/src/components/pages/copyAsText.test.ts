@@ -77,3 +77,17 @@ test("what no editor can show does not stop it: every text is copied", () => {
   }
   expect(copyAsText(nested)).toContain("atas");
 });
+
+// {toString: 1} is a value that String() and Number() cannot turn into anything: they throw.
+const HOSTILE = { toString: 1, valueOf: 1 };
+
+test("attribute values that cannot be made a string or a number do not stop the copy", () => {
+  const doc = page(
+    p(el("mention", { id: HOSTILE })),
+    el("orderedList", { start: HOSTILE }, el("listItem", {}, p(txt("satu")))),
+  );
+  expect(copyAsText(doc, members)).toBe("@Anggota tidak dikenal\n1. satu");
+  expect(
+    pageText({ type: "doc", content: [{ type: HOSTILE as never, content: [{ type: "text", text: "a" }] }, { type: "paragraph", content: [{ type: "mention", attrs: { id: HOSTILE as never } }] }, { type: "orderedList", attrs: { start: HOSTILE as never }, content: [{ type: "listItem", content: [{ type: "text", text: "b" }] }] }] }, members),
+  ).toBe("a\n@Anggota tidak dikenal\n1. b");
+});

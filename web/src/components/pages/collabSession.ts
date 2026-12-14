@@ -3,6 +3,7 @@
 //   - nothing that was typed is lost while this tab lives: not by a dropped connection, a restarted server, a
 //     session that ended, or another screen in this tab;
 //   - "Tersimpan" is only said when the server has stored everything that was typed here.
+// And what was typed only ever leaves on a token of the person who typed it (ownToken).
 //
 // Nothing from REST ever goes into `doc`: the same text typed by two authors would be there twice.
 
@@ -17,6 +18,7 @@ import {
   DISCONNECTED_WARN_MS,
   NO_FLAGS,
   statelessAction,
+  tokenUserId,
   unsyncedAfter,
   type CloseAction,
   type CollabInput,
@@ -244,7 +246,7 @@ export class CollabSession implements KeptPage {
     if (!this.connection) {
       let t: Awaited<ReturnType<typeof fetchCollabToken>>;
       try {
-        t = await fetchCollabToken(this.pageId, this.abort.signal);
+        t = await this.ownToken();
       } catch (err) {
         if (turn === this.turn) this.tokenFailed(err);
         return;
@@ -272,6 +274,17 @@ export class CollabSession implements KeptPage {
     this.changed();
   }
 
+  /**
+   * A token for the person whose document this is, or none. It is made for whoever the browser's cookie names
+   * now, which after a sign-in from another tab (or a logout and a sign-in) is someone else, and collab would take
+   * the text as theirs. So that counts as the end of the session: the text stays here, for its owner.
+   */
+  private async ownToken() {
+    const t = await fetchCollabToken(this.pageId, this.abort.signal);
+    if (tokenUserId(t.token) !== this.userId) throw new ApiError(401, "unauthenticated", "Sesi Anda berakhir.");
+    return t;
+  }
+
   /** For every socket a new token: it is valid once, for a minute. */
   private async token(): Promise<string> {
     const first = this.firstToken;
@@ -279,7 +292,7 @@ export class CollabSession implements KeptPage {
     if (first && Date.now() - first.at < TOKEN_FRESH_MS) return first.token;
     const turn = this.turn;
     try {
-      const t = await fetchCollabToken(this.pageId, this.abort.signal);
+      const t = await this.ownToken();
       if (turn === this.turn) this.mode = t.mode;
       return t.token;
     } catch (err) {

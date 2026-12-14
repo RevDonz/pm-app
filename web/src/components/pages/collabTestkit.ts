@@ -247,6 +247,11 @@ export class FakeSocket {
   }
 }
 
+/** A collab token as the api makes it (the MAC is not one: the client cannot check it). `n` tells two apart. */
+export function tokenFor(userId: string, n = 0): string {
+  return `v1.${btoa(JSON.stringify({ uid: userId, jti: String(n) })).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_")}.mac`;
+}
+
 /** Adds a paragraph to a page, as typing does (no provider origin). */
 export function type(doc: Y.Doc, text: string) {
   const p = new Y.XmlElement("paragraph");

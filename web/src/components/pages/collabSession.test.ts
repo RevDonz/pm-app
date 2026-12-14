@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { bannerFor, chipFor } from "@/lib/collab";
 import { unsentPages } from "@/lib/unsentPages";
 import { pageSession, type CollabSession } from "./collabSession";
-import { FakeCollab, lines, type } from "./collabTestkit";
+import { FakeCollab, lines, tokenFor, type } from "./collabTestkit";
 import { BUDI, SARI } from "./pageTestkit";
 
 const PAGE = "01937a2c-1b2c-7d3e-8f40-000000000001";
@@ -16,6 +16,8 @@ let content: unknown;
 /** Replaces the api's answer for a path that ends like this. */
 let answers: Record<string, () => Response | Promise<Response>>;
 let calls: string[];
+/** Who the browser's cookie belongs to when a token is asked for. */
+let signedIn: string;
 let releases: (() => void)[];
 
 beforeEach(() => {
@@ -25,6 +27,7 @@ beforeEach(() => {
   content = null;
   answers = {};
   calls = [];
+  signedIn = ME;
   releases = [];
   let n = 0;
   vi.stubGlobal("WebSocket", server.WebSocket);
@@ -34,7 +37,7 @@ beforeEach(() => {
     const aborted = new Promise<Response>((_, no) => init.signal?.addEventListener("abort", () => no(new DOMException("", "AbortError"))));
     aborted.catch(() => {});
     if (answers[what]) return Promise.race([answers[what](), aborted]);
-    return Promise.resolve(what === "token" ? json({ token: `t${++n}`, expires_at: "", url: "/collab", document: `page:${PAGE}`, mode }) : json({ page: { id: PAGE }, content, mode }));
+    return Promise.resolve(what === "token" ? json({ token: tokenFor(signedIn, ++n), expires_at: "", url: "/collab", document: `page:${PAGE}`, mode }) : json({ page: { id: PAGE }, content, mode }));
   });
 });
 afterEach(() => {
@@ -77,7 +80,7 @@ describe("opening", () => {
     expect(input(s)).toMatchObject({ opened: true, syncedOnce: false, inSync: false });
     await later(50);
     expect(server.sockets.map((x) => x.url)).toEqual(["ws://localhost:3000/collab"]);
-    expect(server.tokens).toEqual(["t1"]);
+    expect(server.tokens).toEqual([tokenFor(ME, 1)]);
     expect(calls).toEqual(["token"]);
     expect(lines(s.doc)).toEqual(["halo"]);
     expect(input(s)).toMatchObject({ syncedOnce: true, inSync: true, unsynced: false, mode: "write" });
@@ -119,7 +122,7 @@ describe("opening", () => {
       if (n === 1) return refused(500, "internal");
       if (n === 2) return new Promise<Response>(() => {});
       delete answers.token;
-      return json({ token: "t", expires_at: "", url: "/collab", document: `page:${PAGE}`, mode });
+      return json({ token: tokenFor(ME), expires_at: "", url: "/collab", document: `page:${PAGE}`, mode });
     };
     const s = open();
     await later(1_000);
@@ -180,7 +183,7 @@ describe("what counts as saved", () => {
     const s = await connected();
     answers.token = async () => {
       await held;
-      return json({ token: "t9", expires_at: "", url: "/collab", document: `page:${PAGE}`, mode });
+      return json({ token: tokenFor(ME, 9), expires_at: "", url: "/collab", document: `page:${PAGE}`, mode });
     };
     server.closeAll();
     for (let i = 0; i < 60; i++) {
@@ -284,7 +287,7 @@ describe("losing the connection", () => {
       await later(5_000);
       expect(input(s).inSync).toBe(true);
     }
-    expect(server.tokens).toEqual(["t1", "t2", "t3", "t4", "t5"]);
+    expect(server.tokens).toEqual([1, 2, 3, 4, 5].map((n) => tokenFor(ME, n)));
   });
 
   test("a token that does not come leaves nothing behind for the next socket", async () => {
@@ -637,7 +640,7 @@ describe("leaving the page", () => {
     const s = open();
     await later(10);
     s.away();
-    free(json({ token: "t", expires_at: "", url: "/collab", document: `page:${PAGE}`, mode }));
+    free(json({ token: tokenFor(ME), expires_at: "", url: "/collab", document: `page:${PAGE}`, mode }));
     await later(60_000);
     expect(server.sockets).toEqual([]);
     expect(calls).toEqual(["token"]);
@@ -741,6 +744,82 @@ describe("leaving the page", () => {
     await later(300);
     expect(lines(server.doc)).toEqual(["satu"]);
     expect(server.awareness.states.size).toBe(1);
+  });
+});
+
+describe("another person signs in from another browser tab: the cookie is theirs, the unsent text is not", () => {
+  /** Sari's page, cut off from collab, with a line that only this tab has. */
+  async function cutOff(onUnsent = () => {}) {
+    const s = open(onUnsent);
+    await later(50);
+    server.down = true;
+    server.closeAll();
+    type(s.doc, "rahasia");
+    return s;
+  }
+  async function back() {
+    server.down = false;
+    await later(60_000);
+  }
+  /** Not sent, not even offered to collab, and nothing more is asked in the other person's name. */
+  async function keptBack(s: CollabSession) {
+    expect(server.text()).toBe("");
+    expect(server.tokens).toEqual([tokenFor(ME, 1)]);
+    expect(server.open).toEqual([]);
+    expect(input(s).sessionEnded).toBe(true);
+    expect(lines(s.doc)).toEqual(["rahasia"]);
+    const n = calls.length;
+    window.dispatchEvent(new Event("online"));
+    await later(60_000);
+    expect(calls).toHaveLength(n);
+  }
+
+  test("while the page is open: collab comes back, and nothing is sent on their token", async () => {
+    const s = await cutOff();
+    signedIn = BUDI;
+    await back();
+    await keptBack(s);
+    expect(chip(s)).toBe("Sesi Anda berakhir. Salin isi Anda, lalu masuk lagi.");
+    expect(asksOnClose()).toBe(true);
+  });
+
+  test("after the page was left: the kept text is not sent either", async () => {
+    const s = await cutOff();
+    s.away();
+    signedIn = BUDI;
+    await back();
+    await keptBack(s);
+  });
+
+  test("after the owner's own logout: opening the page again sends nothing; the owner's next sign-in does", async () => {
+    const s = await cutOff();
+    answers.token = () => refused(401, "unauthenticated");
+    await back();
+    expect(input(s).sessionEnded).toBe(true);
+    s.away(); // the connection is gone: the next one is made from the start
+    delete answers.token;
+    signedIn = BUDI;
+    const again = open();
+    expect(again.doc).toBe(s.doc);
+    await later(60_000);
+    expect(server.text()).toBe("");
+    expect(server.sockets.filter((x) => x.authed && x.received.includes(0))).toHaveLength(1); // the first, before the text
+    expect(input(again).sessionEnded).toBe(true);
+    expect(again.getSnapshot().provider).toBeNull();
+
+    again.away();
+    signedIn = ME;
+    open();
+    await later(50);
+    expect(lines(server.doc)).toEqual(["rahasia"]);
+  });
+
+  test("a token whose owner cannot be read is nobody's", async () => {
+    answers.token = () => json({ token: "bukan-token", expires_at: "", url: "/collab", document: `page:${PAGE}`, mode });
+    const s = open();
+    await later(60_000);
+    expect(server.sockets).toEqual([]);
+    expect(input(s).sessionEnded).toBe(true);
   });
 });
 

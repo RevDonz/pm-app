@@ -201,3 +201,16 @@ export function statelessAction(payload: string): StatelessAction | null {
       return null;
   }
 }
+
+/**
+ * The uid claim of a collab token ("v1.<claims as base64url JSON>.<mac>"): whose text the socket that shows it
+ * will write. null: it cannot be read. No check of the token; that is collab's.
+ */
+export function tokenUserId(token: string): string | null {
+  try {
+    const claims = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))) as { uid?: unknown } | null;
+    return typeof claims?.uid === "string" ? claims.uid : null;
+  } catch {
+    return null;
+  }
+}

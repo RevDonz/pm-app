@@ -35,16 +35,19 @@ function fromJson(v: unknown): Node {
   const n = (typeof v === "object" && v !== null ? v : {}) as { type?: unknown; text?: unknown; attrs?: unknown; content?: unknown };
   if (typeof n.text === "string") return text(n.text);
   const kids = Array.isArray(n.content) ? n.content : [];
-  return { type: String(n.type), attrs: (n.attrs ?? {}) as Record<string, unknown>, kids: () => kids.map(fromJson) };
+  return { type: typeof n.type === "string" ? n.type : "", attrs: (n.attrs ?? {}) as Record<string, unknown>, kids: () => kids.map(fromJson) };
 }
 
 const text = (s: string): Node => ({ type: "text", attrs: {}, text: s, kids: () => [] });
 const INLINE = new Set(["text", "mention", "hardBreak"]);
+// Attribute values come from the shared document: anything at all, also objects that String() and Number() throw on.
+const memberId = (v: unknown) => (typeof v === "string" ? v.toLowerCase() : "");
+const startAt = (v: unknown) => (typeof v === "number" && v) || 1;
 
 function render(nodes: Node[], members: ReadonlyMap<string, Member>): string {
   const out: string[] = [];
   const inline = (n: Node) =>
-    n.type === "hardBreak" ? "\n" : n.type === "mention" ? `@${members.get(String(n.attrs.id).toLowerCase())?.name ?? "Anggota tidak dikenal"}` : (n.text ?? "");
+    n.type === "hardBreak" ? "\n" : n.type === "mention" ? `@${members.get(memberId(n.attrs.id))?.name ?? "Anggota tidak dikenal"}` : (n.text ?? "");
   /** `lead` stands before the first line, `rest` (its width, or a quote's mark) before the others. */
   const blocks = (list: Node[], lead: string, rest: string, depth: number) => {
     let first = lead;
@@ -69,7 +72,7 @@ function render(nodes: Node[], members: ReadonlyMap<string, Member>): string {
       const kids = n.type === "orderedList" || n.type === "bulletList" || n.type === "taskList" ? n.kids() : null;
       if (kids) {
         kids.forEach((k, i) => {
-          const mark = n.type === "orderedList" ? `${(Number(n.attrs.start) || 1) + i}. ` : n.type === "taskList" ? (k.attrs.checked === true ? "[x] " : "[ ] ") : "- ";
+          const mark = n.type === "orderedList" ? `${startAt(n.attrs.start) + i}. ` : n.type === "taskList" ? (k.attrs.checked === true ? "[x] " : "[ ] ") : "- ";
           below(k, first + mark, rest + " ".repeat(mark.length));
           first = rest;
         });

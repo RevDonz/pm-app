@@ -665,3 +665,33 @@ test("task items: a tick goes into the document; the checkbox says what it ticks
   expect(editor.state.doc.child(0).child(0).attrs).toEqual({ checked: true });
   expect(input().checked).toBe(true);
 });
+
+// data-pm-slice carries the nodes around a copied piece with their attributes as JSON, past every parseHTML.
+test("pasted attribute values are cleaned, also the ones a crafted data-pm-slice carries", () => {
+  const doc = new Y.Doc();
+  const { editor } = mount(doc);
+  const marked = (tag: string, context: unknown[], inner: string) => `<${tag} data-pm-slice='0 0 ${JSON.stringify(context)}'>${inner}</${tag}>`;
+  const hostileValue = { toString: 1 };
+  // Each at the end of the page, into an empty paragraph of its own.
+  for (const html of [
+    marked("span", ["heading", { level: hostileValue }], "judul"),
+    marked("p", ["orderedList", { start: hostileValue }, "listItem", null], "satu"),
+    marked("span", ["codeBlock", { language: `x"><b>` }], "kode"),
+    marked("p", ["taskList", null, "taskItem", { checked: hostileValue }], "tugas"),
+    marked("p", ["blockquote", null], `<span data-type="mention" data-id="${BUDI}"></span> ada`),
+  ]) {
+    editor.commands.insertContentAt(editor.state.doc.content.size, { type: "paragraph" });
+    editor.commands.focus("end");
+    paste(editor, html);
+  }
+  const found: Record<string, unknown[]> = {};
+  editor.state.doc.descendants((n) => {
+    for (const [name, value] of Object.entries(n.attrs)) (found[`${n.type.name}.${name}`] ??= []).push(value);
+  });
+  expect(found["heading.level"]).toEqual([1]);
+  expect(found["orderedList.start"]).toEqual([1]);
+  expect(found["codeBlock.language"]).toEqual([null]);
+  expect(found["taskItem.checked"]).toEqual([false]);
+  expect(found["mention.id"]).toEqual([BUDI]); // a real one stays
+  expect(JSON.stringify(doc.getXmlFragment("default").toJSON())).not.toContain("[object");
+});

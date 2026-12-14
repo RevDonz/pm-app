@@ -34,7 +34,8 @@ async function copy(text: string, near: HTMLElement): Promise<boolean> {
  * browser refuses to copy, the text itself is shown to be copied by hand.
  */
 export function CopyTextButton({ text, ...rest }: { text: () => string } & Omit<ButtonProps, "onClick" | "children">) {
-  const [result, setResult] = useState<{ ok: boolean; text: string; n: number } | null>(null);
+  // text null: the page could not even be turned into text.
+  const [result, setResult] = useState<{ ok: boolean; text: string | null; n: number } | null>(null);
   const id = useId();
   return (
     <>
@@ -43,8 +44,13 @@ export function CopyTextButton({ text, ...rest }: { text: () => string } & Omit<
         {...rest}
         onClick={async (e) => {
           const near = e.currentTarget;
-          const t = text();
-          const ok = await copy(t, near);
+          let t: string | null = null;
+          try {
+            t = text();
+          } catch (err) {
+            console.error(err);
+          }
+          const ok = t !== null && (await copy(t, near));
           setResult((r) => ({ ok, text: t, n: (r?.n ?? 0) + 1 }));
         }}
       >
@@ -53,9 +59,9 @@ export function CopyTextButton({ text, ...rest }: { text: () => string } & Omit<
       </Button>
       <span role="status" className="text-sm font-semibold empty:hidden">
         {/* Keyed: copying a second time is announced again. */}
-        {result && <span key={result.n}>{result.ok ? "Isi disalin." : "Isi tidak bisa disalin otomatis. Blok teks di bawah ini, lalu salin."}</span>}
+        {result && <span key={result.n}>{result.ok ? "Isi disalin." : result.text === null ? "Isi tidak bisa disalin." : "Isi tidak bisa disalin otomatis. Blok teks di bawah ini, lalu salin."}</span>}
       </span>
-      {result && !result.ok && (
+      {result && !result.ok && result.text !== null && (
         <label htmlFor={id} className="w-full basis-full text-sm">
           <span className="sr-only">Isi halaman</span>
           <textarea id={id} readOnly rows={6} value={result.text} onFocus={(e) => e.currentTarget.select()} className="w-full rounded-control border border-border-strong bg-surface p-2 text-base text-text" />

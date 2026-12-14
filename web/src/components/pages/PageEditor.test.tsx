@@ -12,7 +12,7 @@ import { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Member, PageMeta, Project, Snapshot, User } from "@/lib/types";
 import { unsentPages } from "@/lib/unsentPages";
 import { UserProvider } from "@/lib/user-context";
-import { FakeCollab, lines, type } from "./collabTestkit";
+import { FakeCollab, lines, tokenFor, type } from "./collabTestkit";
 import { PageEditor } from "./PageEditor";
 import { BUDI, member, SARI as ME } from "./pageTestkit";
 
@@ -79,7 +79,7 @@ beforeEach(() => {
     const what = url.endsWith("/collab-token") ? "token" : `${init.method ?? "GET"}`;
     calls.push({ what, ...(init.body ? { body: JSON.parse(String(init.body)) } : {}) });
     if (answers[what]) return Promise.resolve(answers[what](init));
-    if (what === "token") return Promise.resolve(json({ token: "t", expires_at: "", url: "/collab", document: `page:${PAGE}`, mode }));
+    if (what === "token") return Promise.resolve(json({ token: tokenFor(ME), expires_at: "", url: "/collab", document: `page:${PAGE}`, mode }));
     if (what === "PATCH") return Promise.resolve(json({ page: meta({ version: 100 + calls.length, title: JSON.parse(String(init.body)).title }) }));
     return Promise.resolve(json({ page: meta(), content, mode }));
   });

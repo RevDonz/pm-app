@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
-import { afterAccessCheck, authFailureAction, bannerFor, chipFor, closeAction, NO_FLAGS, statelessAction, unsyncedAfter, type CollabInput } from "./collab";
+import { afterAccessCheck, authFailureAction, bannerFor, chipFor, closeAction, NO_FLAGS, statelessAction, tokenUserId, unsyncedAfter, type CollabInput } from "./collab";
 
 const CONNECTING = "Menyambungkan… Isi ditampilkan hanya baca sampai tersambung.";
 const RECONNECTING = "Menyambung ulang… Perubahan Anda aman di tab ini.";
@@ -203,4 +203,10 @@ test("close reason `schema`: the server does not know what is in this tab's docu
   const flags = { ...NO_FLAGS, schema: true };
   expect(bannerFor({ ...ok, flags })).toEqual({ kind: "schema", text: "Halaman ini dibuka dengan versi aplikasi yang berbeda. Salin isi Anda, lalu muat ulang.", tone: "danger" });
   expect(chipFor({ ...dropped, unsynced: true, flags })).toBeNull();
+});
+
+test("tokenUserId reads the uid of a token as Go signs it (its golden vector)", () => {
+  const vector = JSON.parse(readFileSync(path.resolve(import.meta.dirname, "../../../api/internal/pages/testdata/collab-token-vector.json"), "utf8")) as { token: string; claims: { uid: string } };
+  expect(tokenUserId(vector.token)).toBe(vector.claims.uid);
+  for (const bad of ["", "t", "v1.%%%.mac", `v1.${btoa("null")}.mac`, `v1.${btoa('{"uid":1}')}.mac`]) expect(tokenUserId(bad)).toBeNull();
 });

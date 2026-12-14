@@ -58,8 +58,9 @@ describe.skipIf(!ready)("a page against the real collab server", { timeout: 30_0
         return now.collab.controls;
       },
       project: c.prj as string,
-      as(userId: string) {
-        const s = new CollabSession(c.pid, userId, true);
+      /** One more tab of the person the tokens are for. */
+      as() {
+        const s = new CollabSession(c.pid, c.uid, true);
         const leave = s.retain({ onUnsent: () => {} });
         cleanup.push(() => {
           leave();
@@ -84,17 +85,16 @@ describe.skipIf(!ready)("a page against the real collab server", { timeout: 30_0
   const chip = (s: CollabSession) => chipFor(s.getSnapshot().input)?.text ?? null;
   const synced = (s: CollabSession) => until(() => s.getSnapshot().input.inSync);
   const saved = (s: CollabSession) => until(() => chip(s) === "Tersimpan");
-  const A = "11111111-1111-4111-8111-111111111111";
   const B = "22222222-2222-4222-8222-222222222222";
 
   test("type, store, saved; a second person sees it; both type at once", async () => {
     const w = await world();
-    const a = w.as(A);
+    const a = w.as();
     await synced(a);
     type(a.doc, "satu");
     expect(chip(a)).toBe("Menyimpan…");
     await saved(a);
-    const b = w.as(B);
+    const b = w.as();
     await synced(b);
     expect(lines(b.doc)).toEqual(["satu"]);
     for (let i = 0; i < 10; i++) {
@@ -110,8 +110,8 @@ describe.skipIf(!ready)("a page against the real collab server", { timeout: 30_0
 
   test("the server restarts while two people type, one line a moment: every line once, for both, and stored", async () => {
     const w = await world();
-    const a = w.as(A);
-    const b = w.as(B);
+    const a = w.as();
+    const b = w.as();
     await synced(a);
     await synced(b);
     let n = 0;
@@ -135,7 +135,7 @@ describe.skipIf(!ready)("a page against the real collab server", { timeout: 30_0
     const want = Array.from({ length: n }, (_, i) => [`a${i}`, `b${i}`]).flat().sort();
     expect([...lines(a.doc)].sort()).toEqual(want);
     expect(lines(b.doc)).toEqual(lines(a.doc));
-    const c = w.as(A);
+    const c = w.as();
     await synced(c);
     expect(lines(c.doc)).toEqual(lines(a.doc));
     expect(w.tokens).toBeGreaterThanOrEqual(5); // a new one for every connect
@@ -143,20 +143,20 @@ describe.skipIf(!ready)("a page against the real collab server", { timeout: 30_0
 
   test("typed while the server is away, then the page is left: it still arrives", async () => {
     const w = await world();
-    const a = w.as(A);
+    const a = w.as();
     await synced(a);
     await w.stop();
     type(a.doc, "luring");
     a.away();
     await wait(300);
     await w.start();
-    const b = w.as(B);
+    const b = w.as();
     await until(() => lines(b.doc).includes("luring"));
   });
 
   test("a paste over 1 MiB: 1009, its banner, the text stays, no second try", async () => {
     const w = await world();
-    const a = w.as(A);
+    const a = w.as();
     await synced(a);
     type(a.doc, "x".repeat(1_100_000));
     await until(() => bannerFor(a.getSnapshot().input)?.kind === "too-large");
@@ -168,7 +168,7 @@ describe.skipIf(!ready)("a page against the real collab server", { timeout: 30_0
 
   test("deleted by a colleague: 4410 with their id", async () => {
     const w = await world();
-    const a = w.as(A);
+    const a = w.as();
     await synced(a);
     w.controls.evict(w.page, B);
     await until(() => a.getSnapshot().ended !== null);
@@ -177,7 +177,7 @@ describe.skipIf(!ready)("a page against the real collab server", { timeout: 30_0
 
   test("access taken away: 4403, then the api's 404", async () => {
     const w = await world();
-    const a = w.as(A);
+    const a = w.as();
     await synced(a);
     w.go.checkMode = () => "none";
     w.status = 404;
@@ -188,7 +188,7 @@ describe.skipIf(!ready)("a page against the real collab server", { timeout: 30_0
 
   test("the project is archived just after typing: the text is stored, the page goes on read-only, no alarm", async () => {
     const w = await world();
-    const a = w.as(A);
+    const a = w.as();
     await synced(a);
     type(a.doc, "terakhir");
     await wait(400);
@@ -207,7 +207,7 @@ describe.skipIf(!ready)("a page against the real collab server", { timeout: 30_0
   test("a busy server: the chip says so, and the page opens once there is room", async () => {
     const w = await world();
     w.go.down = true;
-    const a = w.as(A);
+    const a = w.as();
     await until(() => chip(a) === "Server sedang sibuk. Mencoba lagi…");
     w.go.down = false;
     await synced(a);

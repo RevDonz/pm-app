@@ -20,7 +20,7 @@ import Link from "@tiptap/extension-link";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import Mention from "@tiptap/extension-mention";
 import { Placeholder } from "@tiptap/extensions";
-import type { DOMOutputSpec, Mark, Node as PMNode } from "@tiptap/pm/model";
+import { Fragment, Slice, type DOMOutputSpec, type Mark, type Node as PMNode } from "@tiptap/pm/model";
 import { Plugin, type Transaction } from "@tiptap/pm/state";
 import { DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
@@ -205,6 +205,39 @@ function strict(ext: AnyExtension, allowed: Record<string, Shape>): AnyExtension
   ];
 }
 
+// --- pasted content
+
+/** The value an attribute of a page may have, by node and attribute name. */
+const ATTR_VALUES: Record<string, Record<string, (v: unknown) => unknown>> = {
+  heading: { level: headingLevel },
+  orderedList: { start: listStart },
+  codeBlock: { language: codeLanguage },
+  taskItem: { checked: (v) => v === true },
+  mention: { id: mentionId },
+};
+
+/**
+ * parseHTML checks what comes from elements, but data-pm-slice (on a copied piece) names the nodes around it with
+ * their attributes as JSON, which ProseMirror takes as they are and Yjs would hand to every colleague.
+ */
+function cleanPasted(fragment: Fragment): Fragment {
+  const out: PMNode[] = [];
+  fragment.forEach((node) => {
+    const marks = node.marks.filter((m) => m.type.name !== "link" || isAllowedPageHref(m.attrs.href));
+    if (node.isText) return void out.push(node.mark(marks));
+    const attrs = { ...node.attrs };
+    for (const [name, value] of Object.entries(ATTR_VALUES[node.type.name] ?? {})) attrs[name] = value(attrs[name]);
+    if (node.type.name === "mention" && attrs.id === null) return; // nobody: the api would drop it too
+    out.push(node.type.create(attrs, cleanPasted(node.content), marks));
+  });
+  return Fragment.fromArray(out);
+}
+
+const PasteClean = Extension.create({
+  name: "pasteClean",
+  addProseMirrorPlugins: () => [new Plugin({ props: { transformPasted: (slice) => new Slice(cleanPasted(slice.content), slice.openStart, slice.openEnd) } })],
+});
+
 // --- the extensions
 
 export interface PageExtensionOptions {
@@ -273,6 +306,7 @@ export function pageExtensions({ members, placeholder, mentions, collaboration }
     ),
     ...strict(TaskList, allowed),
     ...strict(PageTaskItem, allowed),
+    PasteClean,
     ...(placeholder ? [Placeholder.configure({ placeholder })] : []),
     ...(collaboration
       ? [
