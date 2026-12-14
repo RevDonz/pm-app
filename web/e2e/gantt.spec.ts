@@ -188,13 +188,13 @@ test("at every scale a bar starts at its date's tick, rows follow the header and
   const monday = weekWIB().from;
   const month = `${today.slice(0, 8)}01`;
   const offset = (date: string) => Math.round((Date.parse(date) - Date.parse(today)) / 864e5);
-  for (const [gz, start] of [["day", day(2)], ["week", addDays(monday, 7)], ["month", month]] as const) {
+  for (const [gz, start, px] of [["day", day(2), 32], ["week", addDays(monday, 7), 14], ["month", month, 4]] as const) {
     const [one, two] = await seed(a, project, [{ title: `Satu ${gz}`, start: offset(start), due: offset(start) + 20 }, { title: `Dua ${gz}`, start: offset(start) + 22, due: offset(start) + 40 }]);
     await block(a, one, two);
     await open(a, project, `&gz=${gz}&q=${gz}`);
     await expect(a.locator("path[data-arrow]")).toHaveCount(1);
     const m = await a.evaluate(
-      ([oneId, twoId, start, today]) => {
+      ([oneId, twoId, start, today, px]) => {
         const rect = (s: string) => document.querySelector(s)!.getBoundingClientRect();
         const b1 = rect(`[data-gantt-bar="${oneId}"]`);
         const b2 = rect(`[data-gantt-bar="${twoId}"]`);
@@ -210,10 +210,11 @@ test("at every scale a bar starts at its date's tick, rows follow the header and
           from: [from.x - b1.right, from.y - (b1.top + b1.height / 2)],
           to: [to.x - b2.left, to.y - (b2.top + b2.height / 2)],
           rows: [rows[0].top - rect("[data-gantt-axis]").bottom, rows[1].top - rows[0].bottom],
-          today: day ? line.left + line.width / 2 - (day.left + day.width / 2) : 0,
+          // The middle of today, also when its tick is a whole week or month (today a Monday, or the 1st).
+          today: day ? line.left + line.width / 2 - (day.left + Number(px) / 2) : 0,
         };
       },
-      [one.id, two.id, start, today],
+      [one.id, two.id, start, today, String(px)],
     );
     for (const [what, off] of Object.entries(m)) for (const px of [off].flat()) expect(Math.abs(px), `${gz}: ${what} ${JSON.stringify(m)}`).toBeLessThanOrEqual(1);
   }

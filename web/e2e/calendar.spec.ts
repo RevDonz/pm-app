@@ -296,15 +296,20 @@ test("768, 1024 and 1280 px: the month header is one line and the grid fits; axe
 test("archived project: no drag, no tray, no +, no quick add; tasks still open", async ({ a, project }) => {
   await seed(a, project, [{ title: "Arsip kasir", due: d(10) }]);
   expect((await a.request.post(`/api/projects/${project.id}/archive`, { headers: H })).status()).toBeLessThan(300);
-  await open(a, project);
-  await expect(a.getByRole("button", { name: /^Tambah task/ })).toHaveCount(0);
-  // Nothing to move it with either.
-  await expect(a.getByRole("button", { name: /^Menu / })).toHaveCount(0);
-  await expect(a.locator("[data-tray], [data-tray-button]")).toHaveCount(0);
-  await expect(a.getByRole("link", { name: /Arsip kasir/ })).not.toHaveAttribute("aria-roledescription");
-  await expect(a.locator("[data-quick-add]")).toHaveCount(0);
-  await day(a, d(10)).getByRole("link", { name: /Arsip kasir/ }).click();
-  await expect(a.getByRole("dialog", { name: /Arsip kasir/ })).toBeVisible();
+  try {
+    await open(a, project);
+    await expect(a.getByRole("button", { name: /^Tambah task/ })).toHaveCount(0);
+    // Nothing to move it with either.
+    await expect(a.getByRole("button", { name: /^Menu / })).toHaveCount(0);
+    await expect(a.locator("[data-tray], [data-tray-button]")).toHaveCount(0);
+    await expect(a.getByRole("link", { name: /Arsip kasir/ })).not.toHaveAttribute("aria-roledescription");
+    await expect(a.locator("[data-quick-add]")).toHaveCount(0);
+    await day(a, d(10)).getByRole("link", { name: /Arsip kasir/ }).click();
+    await expect(a.getByRole("dialog", { name: /Arsip kasir/ })).toBeVisible();
+  } finally {
+    // header.spec.ts runs later and counts the archived projects in the sidebar.
+    expect((await a.request.post(`/api/projects/${project.id}/unarchive`, { headers: H })).status()).toBeLessThan(300);
+  }
 });
 
 test("390px agenda with sticky day headers", async ({ browser, project }) => {
