@@ -107,6 +107,9 @@ export async function openYClient(request: APIRequestContext, pageId: string): P
     delay: 500,
     minDelay: 500,
     maxDelay: 4_000,
+    // This client shows no `user` in awareness, so collab passes none of it back and an idle socket hears
+    // nothing. The library would hang up after 30 s and hide whether the server closes it (re-check: 65 s).
+    messageReconnectTimeout: 150_000,
   });
   socket.on("close", ({ event }: { event: SocketClose }) => closes.push({ code: event.code, reason: String(event.reason ?? "") }));
   const provider = new HocuspocusProvider({

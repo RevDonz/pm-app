@@ -2,7 +2,7 @@ COMPOSE_DEV := docker compose -f compose.dev.yml
 DEV_DATABASE_URL := postgres://pm:pm@localhost:55432/pm?sslmode=disable
 SQLC_VERSION := v1.31.1
 
-.PHONY: perf-board bench-search bench-analytics bench-pages seed-search seed-fase3 dev-up dev-down api test-api collab test-collab sqlc migrate rank-vectors web test-web e2e-reset e2e e2e-webkit
+.PHONY: perf-board bench-search bench-analytics bench-pages seed-search seed-fase3 dev-up dev-down api test-api collab test-collab sqlc migrate rank-vectors web test-web e2e-reset e2e e2e-webkit e2e-collab-recheck
 
 dev-up:
 	$(COMPOSE_DEV) up -d --wait
@@ -125,6 +125,11 @@ e2e-reset:
 # into ~/.cache/ms-playwright/webkit-*/minibrowser-wpe/sys/lib, as there is no sudo.
 e2e-webkit:
 	$(MAKE) e2e E2E_WEBKIT=1 PW_ARGS=--project=webkit
+
+# The "notifier lost" criterion (spec §8, plan P23): an api that pushes nothing to collab
+# (COLLAB_NOTIFY=off, dev only), so only collab's 60 s re-check ends a connection. About 5 min.
+e2e-collab-recheck:
+	@COLLAB_NOTIFY=off PM_COLLAB_NOTIFY_OFF=1 $(MAKE) --no-print-directory e2e PW_ARGS=e2e/pages-recheck.spec.ts
 
 # Starts with e2e-reset, then runs the api, collab and the web with Playwright, and stops
 # them again: see scripts/e2e.sh. Refuses while another one runs on this account (any
