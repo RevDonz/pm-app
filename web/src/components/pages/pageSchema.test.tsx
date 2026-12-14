@@ -695,3 +695,87 @@ test("pasted attribute values are cleaned, also the ones a crafted data-pm-slice
   expect(found["mention.id"]).toEqual([BUDI]); // a real one stays
   expect(JSON.stringify(doc.getXmlFragment("default").toJSON())).not.toContain("[object");
 });
+
+// T22b: two people typing in the same empty line each made their own Y.XmlText in it, and y-tiptap joined the
+// two by rewriting them: letters got lost or came twice. So an empty text block never is without one.
+describe("an empty text block holds an empty text, so two people type into the same one (T22b)", () => {
+  /** Two tabs of one page; what one writes reaches the other only at `meet()`, as with a slow network. */
+  function pair(start: (editor: Editor) => void) {
+    const [a, b] = [new Y.Doc(), new Y.Doc()];
+    const first = mount(a);
+    start(first.editor);
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(a), "remote");
+    const second = mount(b);
+    const meet = () => {
+      const [ofA, ofB] = [Y.encodeStateAsUpdate(a, Y.encodeStateVector(b)), Y.encodeStateAsUpdate(b, Y.encodeStateVector(a))];
+      Y.applyUpdate(b, ofA, "remote");
+      Y.applyUpdate(a, ofB, "remote");
+    };
+    return { a, b, first, second, meet };
+  }
+  /** The position inside the n-th empty text block. */
+  function emptyLine(editor: Editor, n = 0): number {
+    const at: number[] = [];
+    editor.state.doc.descendants((node, pos) => {
+      if (node.isTextblock && node.childCount === 0) at.push(pos + 1);
+    });
+    return at[n];
+  }
+  const textsPerBlock = (type: Y.XmlFragment): number[] =>
+    type.toArray().flatMap((c) => {
+      if (!(c instanceof Y.XmlElement)) return [];
+      if (["paragraph", "heading", "codeBlock"].includes(c.nodeName)) return [c.toArray().filter((k) => k instanceof Y.XmlText).length];
+      return textsPerBlock(c);
+    });
+
+  const STARTS: [string, (editor: Editor) => void][] = [
+    ["a new line after Enter", (e) => void e.chain().insertContent("atas").splitBlock().run()],
+    ["a line above the first, Enter at its start", (e) => void e.chain().insertContent("atas").setTextSelection(1).splitBlock().run()],
+    ["a new list item", (e) => void e.chain().toggleBulletList().insertContent("satu").splitListItem("listItem").run()],
+    ["a new task", (e) => void e.chain().toggleTaskList().insertContent("satu").splitListItem("taskItem").run()],
+    ["a heading just chosen", (e) => void e.chain().insertContent("atas").splitBlock().setHeading({ level: 2 }).run()],
+    ["a line emptied again", (e) => void e.chain().insertContent("a").setHardBreak().insertContent("b").setTextSelection({ from: 1, to: 4 }).deleteSelection().run()],
+  ];
+
+  test.each(STARTS)("%s: both type at once, every letter is there once, on both sides", async (_what, start) => {
+    const { a, first, second, meet } = pair(start);
+    expect(textsPerBlock(a.getXmlFragment("default"))).not.toContain(0);
+    first.editor.commands.insertContentAt(emptyLine(first.editor), "aaa");
+    second.editor.commands.insertContentAt(emptyLine(second.editor), "bbb");
+    meet();
+    await drawn();
+    const text = first.editor.state.doc.textContent;
+    expect(second.editor.state.doc.textContent).toBe(text);
+    expect(text.match(/aaa/g)).toHaveLength(1);
+    expect(text.match(/bbb/g)).toHaveLength(1);
+    // Letter by letter from here on, as people type.
+    first.editor.commands.insertContent("c");
+    second.editor.commands.insertContent("d");
+    meet();
+    await drawn();
+    expect(second.editor.state.doc.textContent).toBe(first.editor.state.doc.textContent);
+    expect(first.editor.state.doc.textContent).toHaveLength(text.length + 2);
+  });
+
+  test("Ctrl+Z still takes back only what this person did, and the new line with its text goes in one step", () => {
+    const doc = new Y.Doc();
+    receive(doc, el("paragraph", {}, txt("Budi")));
+    const { editor } = mount(doc);
+    editor.chain().setTextSelection(5).splitBlock().run();
+    const f = () => doc.getXmlFragment("default");
+    expect(textsPerBlock(f())).toEqual([1, 1]);
+    editor.commands.undo();
+    expect(f().length).toBe(1);
+    expect(f().toString()).toBe("<paragraph>Budi</paragraph>");
+    editor.commands.redo();
+    expect(textsPerBlock(f())).toEqual([1, 1]);
+  });
+
+  test("an empty line from somebody else is left alone: filling it here too would make two texts", () => {
+    const doc = new Y.Doc();
+    const { editor } = mount(doc);
+    receive(doc, el("paragraph"));
+    expect(textsPerBlock(doc.getXmlFragment("default"))).toEqual([0]);
+    expect(editor.isEditable).toBe(true);
+  });
+});

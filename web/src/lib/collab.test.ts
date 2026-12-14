@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
 import { afterAccessCheck, authFailureAction, bannerFor, chipFor, closeAction, NO_FLAGS, statelessAction, tokenUserId, unsyncedAfter, type CollabInput } from "./collab";
@@ -173,9 +173,9 @@ test.each<[string, Partial<CollabInput>, unknown]>([
   expect(bannerFor({ ...ok, ...over })).toEqual(want);
 });
 
-// The other side of the wire. collab/ comes with the lane merge; until then this is skipped.
+// The other side of the wire.
 const COLLAB = path.resolve(import.meta.dirname, "../../../collab/src");
-describe.skipIf(!existsSync(COLLAB))(`the collab server's own lists (skipped without ${COLLAB})`, () => {
+describe("the collab server's own lists", () => {
   const read = (name: string) => readFileSync(path.join(COLLAB, name), "utf8");
 
   test("every close code has its action", () => {
@@ -187,13 +187,12 @@ describe.skipIf(!existsSync(COLLAB))(`the collab server's own lists (skipped wit
     });
   });
 
-  // Absent before 3b T16d.
   test("every close that an update causes has its action", () => {
     const limits = read("limits.ts");
     const codes = Object.fromEntries([...limits.matchAll(/^  ([A-Z_]+): (\d+),/gm)].map((m) => [m[1], Number(m[2])]));
     const table = limits.match(/export const CLOSE_UPDATE = Object\.freeze\(\{([\s\S]*?)\n\}\);/)?.[1];
-    if (table === undefined) return;
-    const actions = [...table.matchAll(/code: (?:CLOSE\.(\w+)|(\d+)), reason: "(\w+)"/g)].map(([, name, code, reason]) => [reason, closeAction(name ? codes[name] : Number(code), reason).kind]);
+    expect(table).toBeDefined();
+    const actions = [...table!.matchAll(/code: (?:CLOSE\.(\w+)|(\d+)), reason: "(\w+)"/g)].map(([, name, code, reason]) => [reason, closeAction(name ? codes[name] : Number(code), reason).kind]);
     expect(Object.fromEntries(actions)).toEqual({ malformed: "reconnect", refused: "refused", schema: "schema", resync: "reconnect", work: "reconnect" });
   });
 

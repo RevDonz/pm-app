@@ -15,9 +15,16 @@ import { EditorBoundary } from "./EditorBoundary";
 import { PageMenu } from "./PageMenu";
 import { PageTextSkeleton } from "./PageTextSkeleton";
 import { PageTitleInput } from "./PageTitleInput";
+import { usePagesShell } from "./pagesShellContext";
+import { focusPageSoon } from "./usePageActions";
 
 // TipTap, Yjs and the provider: only for who opens a page.
 const CollabEditor = dynamic(() => import("./CollabEditor"), { ssr: false, loading: () => <PageTextSkeleton /> });
+// Its preview draws with the page schema (TipTap): a chunk for who opens it.
+const PageHistorySheet = dynamic(() => import("./PageHistorySheet").then((m) => m.PageHistorySheet), { ssr: false });
+
+/** The ⋯ of the open page: it gets the focus back from what its menu opened. */
+const PAGE_MENU = "[data-page-actions]";
 
 /**
  * An open page (spec §5.6.9): where it is, its title, its ⋯ menu, and below them the text (CollabEditor). Give
@@ -28,6 +35,8 @@ export function PageEditor({ pageId }: { pageId: string }) {
   const archived = useRouteArchived();
   const { pages, members: memberList, project: loaded, status, sync } = useProject(project.id);
   const me = useUser();
+  const { askDelete } = usePagesShell();
+  const [history, setHistory] = useState(false);
   const members = useMemo(() => new Map(memberList.map((m) => [m.id, m])), [memberList]);
   const projectHref = `/p/${encodeURIComponent(project.key)}`;
 
@@ -106,8 +115,13 @@ export function PageEditor({ pageId }: { pageId: string }) {
             </li>
           </ol>
         </nav>
-        {/* T23: onHistory opens PageHistorySheet, onDelete the delete dialog (and canDelete: creator or admin); an archived project has no onDelete. */}
-        {known && <PageMenu />}
+        {known && (
+          <PageMenu
+            onHistory={() => setHistory(true)}
+            onDelete={archived ? undefined : () => askDelete(shown, PAGE_MENU)}
+            canDelete={shown.created_by === me.id || me.role === "admin"}
+          />
+        )}
       </div>
       <h2 id="page-heading" ref={heading} tabIndex={-1} style={{ outline: "none" }} className={archived ? "text-2xl font-bold break-words" : "sr-only"}>
         {title}
@@ -117,6 +131,7 @@ export function PageEditor({ pageId }: { pageId: string }) {
       <EditorBoundary fallback={<LoadFailed title="Halaman tidak bisa dibuka." onRetry={() => window.location.reload()} />}>
         <CollabEditor pageId={pageId} projectId={project.id} projectHref={projectHref} title={title} members={members} me={me} />
       </EditorBoundary>
+      {history && known && <PageHistorySheet page={shown} members={members} onClose={() => setHistory(false)} returnFocus={() => focusPageSoon(PAGE_MENU)} />}
     </article>
   );
 }

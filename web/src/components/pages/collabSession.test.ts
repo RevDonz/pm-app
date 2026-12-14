@@ -593,6 +593,8 @@ describe("refusals", () => {
 
   test("4403 again and again although GET says write: the wait grows", async () => {
     await connected();
+    // The wait is jittered (0.75–1×): pinned to the middle, or a run of short draws makes 12 sockets of a growing wait.
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
     server.refuse = 4403;
     server.closeAll();
     await later(30_000);

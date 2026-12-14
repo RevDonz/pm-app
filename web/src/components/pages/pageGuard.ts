@@ -95,6 +95,27 @@ export function guardPage(document: Y.Doc, origin: unknown): () => void {
   return () => document.off("beforeObserverCalls", onTransaction);
 }
 
+/**
+ * Gives every empty text block that this change made or emptied an empty Y.XmlText (T22b). Without one, two
+ * people who start to type in the same empty line each make their own, and y-tiptap joins two texts by
+ * rewriting them: letters get lost or come twice. For own changes only, in their transaction: a colleague's
+ * block filled here as well would have two texts again.
+ */
+export function fillEmptyBlocks(tr: Y.Transaction, isTextBlock: (name: string) => boolean): void {
+  const isNew = (item: Y.Item) => item.id.clock >= (tr.beforeState.get(item.id.client) ?? 0);
+  const todo = ([...tr.changed.keys()] as unknown[]).filter((t) => t instanceof Y.XmlFragment);
+  for (let type = todo.pop(); type; type = todo.pop()) {
+    if (type._item?.deleted) continue;
+    if (type instanceof Y.XmlElement && type.length === 0 && isTextBlock(type.nodeName)) {
+      type.insert(0, [new Y.XmlText()]);
+      continue;
+    }
+    for (let item = type._start; item; item = item.right) {
+      if (!item.deleted && isNew(item) && item.content instanceof Y.ContentType && item.content.type instanceof Y.XmlElement) todo.push(item.content.type);
+    }
+  }
+}
+
 /** The level of a node of the page; null when it is not (or no longer) in it. */
 function levelOf(type: Y.XmlFragment, root: Y.XmlFragment): number | null {
   let level = 1;

@@ -22,14 +22,14 @@ import Mention from "@tiptap/extension-mention";
 import { Placeholder } from "@tiptap/extensions";
 import { Fragment, Slice, type DOMOutputSpec, type Mark, type Node as PMNode } from "@tiptap/pm/model";
 import { Plugin, type Transaction } from "@tiptap/pm/state";
-import { DecorationSet } from "@tiptap/pm/view";
+import { DecorationSet, type EditorView } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
 import type { SuggestionOptions } from "@tiptap/suggestion";
 import { yCursorPlugin, yCursorPluginKey, ySyncPluginKey } from "@tiptap/y-tiptap";
 import type * as Y from "yjs";
 import { openLinks } from "@/components/ui/openLinks";
 import type { Member } from "@/lib/types";
-import { fitsSchema, guardPage, MAX_PAGE_DEPTH, PAGE_FIELD, prunePage } from "./pageGuard";
+import { fillEmptyBlocks, fitsSchema, guardPage, MAX_PAGE_DEPTH, PAGE_FIELD, prunePage } from "./pageGuard";
 
 export { MAX_PAGE_DEPTH } from "./pageGuard";
 
@@ -341,14 +341,40 @@ const PageGuard = Extension.create<GuardOptions>({
     const { document, provider } = this.options;
     return [
       new Plugin({
-        view: () => {
+        view: (view) => {
           prunePage(document, provider);
-          return { destroy: guardPage(document, provider) };
+          const unguard = guardPage(document, provider);
+          const unfill = fillOwnBlocks(document, view);
+          return {
+            destroy: () => {
+              unfill();
+              unguard();
+            },
+          };
         },
       }),
     ];
   },
 });
+
+/**
+ * Adds fillEmptyBlocks to every change that y-tiptap writes into the document: in the same transaction, so it
+ * leaves in the same message and undo takes it back with the rest. The binding has no hook for this.
+ */
+function fillOwnBlocks(document: Y.Doc, view: EditorView): () => void {
+  const binding = ySyncPluginKey.getState(view.state)?.binding as unknown as { _prosemirrorChanged: (...args: unknown[]) => void } | undefined;
+  if (!binding) return () => {};
+  const write = binding._prosemirrorChanged;
+  const isTextBlock = (name: string) => view.state.schema.nodes[name]?.isTextblock === true;
+  binding._prosemirrorChanged = (...args) =>
+    document.transact(() => {
+      write.apply(binding, args);
+      fillEmptyBlocks(document._transaction!, isTextBlock);
+    }, ySyncPluginKey);
+  return () => {
+    binding._prosemirrorChanged = write;
+  };
+}
 
 /**
  * A page without any block is no misfit: two people who delete each other's last paragraph make one, and so does

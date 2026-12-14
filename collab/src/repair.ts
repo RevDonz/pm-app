@@ -20,11 +20,11 @@ import { hasRoom, isMark, isPlain, markValueFits, mayHold, ruleOf, TEXT } from "
  */
 
 /** Part of every hash: change it with any rule below, or two versions make different nodes with the same ids. */
-const RULES = "pm-page-3";
+const RULES = "pm-page-4";
 /** Live repairs: a local change that Hocuspocus stores and broadcasts, with no author. */
 export const REPAIR_ORIGIN = Object.freeze({ source: "local" as const, context: {}, repair: true });
-/** What one repair adds to the encoded page at most (an item with its paragraph takes 45 bytes). */
-export const FILL_BYTES = 48;
+/** What one repair adds to the encoded page at most (an item with its paragraph and its text takes 49 bytes). */
+export const FILL_BYTES = 52;
 /** A stored page that nests deeper is not opened: Yjs overflows the stack when it deletes such a tree. */
 export const HARD_DEPTH = 256;
 
@@ -65,7 +65,8 @@ export function applyAndFill(doc: Y.Doc, update: Uint8Array, created: Y.ID[], or
 
 /** What the schema wants in front of everything else in `type`; null when nothing is missing. */
 function missing(type: AnyType, root: Y.XmlFragment): (() => Y.XmlElement) | null {
-  const paragraph = () => node("paragraph");
+  // With its (empty) text: see fillEmptyBlocks in web/src/components/pages/pageGuard.ts.
+  const paragraph = () => node("paragraph", [new Y.XmlText()]);
   // A page that nobody has ever written on stays empty: the editor makes its first paragraph.
   if (type === root) return type._length === 0 && type._start !== null ? paragraph : null;
   const rule = type instanceof Y.XmlElement ? ruleOf(type.nodeName) : null;

@@ -219,11 +219,11 @@ describe("the gate in the running server", () => {
     const c = pageWith(r, HELLO());
     const client = await raw(r, c);
     const tab = copyOf(serverDoc(r, c));
-    const quotes = () => edit(tab, (root) => root.push(Array.from({ length: 30_000 }, () => el("blockquote"))));
+    const quotes = () => edit(tab, (root) => root.push(Array.from({ length: 27_000 }, () => el("blockquote"))));
     client.update(quotes());
-    await waitFor(() => page(serverDoc(r, c)).length === 30_001, 20_000);
+    await waitFor(() => page(serverDoc(r, c)).length === 27_001, 20_000);
     client.update(quotes());
-    await waitFor(() => client.received.some((b) => b.includes('"page_full"')) || page(serverDoc(r, c)).length === 60_001, 20_000);
+    await waitFor(() => client.received.some((b) => b.includes('"page_full"')) || page(serverDoc(r, c)).length === 54_001, 20_000);
     expect(Y.encodeStateAsUpdate(serverDoc(r, c)).byteLength).toBeLessThanOrEqual(MAX_DOC_STATE_BYTES);
     expect(misfit(serverDoc(r, c))).toBeNull();
     expect(client.code).toBe(0);

@@ -14,11 +14,13 @@ import { unsentPages } from "@/lib/unsentPages";
 import { UserProvider } from "@/lib/user-context";
 import { FakeCollab, lines, tokenFor, type } from "./collabTestkit";
 import { PageEditor } from "./PageEditor";
+import { DELETE_HELP } from "./PageRowMenu";
+import { PagesShellContext } from "./pagesShellContext";
 import { BUDI, member, SARI as ME } from "./pageTestkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const h = vi.hoisted(() => ({ push: vi.fn(), sync: null as unknown, presence: vi.fn() }));
+const h = vi.hoisted(() => ({ push: vi.fn(), sync: null as unknown, presence: vi.fn(), askDelete: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: h.push }) }));
 vi.mock("next/link", () => ({ default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> }));
 vi.mock("@/lib/sync/useProject", () => ({
@@ -70,13 +72,14 @@ beforeEach(() => {
   answers = {};
   h.push.mockReset();
   h.presence.mockReset();
+  h.askDelete.mockReset();
   window.matchMedia = ((q: string) => {
     const max = /max-width: (\d+)px/.exec(q);
     return { matches: !max || width <= Number(max[1]), addEventListener: () => {}, removeEventListener: () => {} };
   }) as unknown as typeof window.matchMedia;
   vi.stubGlobal("WebSocket", server.WebSocket);
   vi.stubGlobal("fetch", (url: string, init: RequestInit = {}) => {
-    const what = url.endsWith("/collab-token") ? "token" : `${init.method ?? "GET"}`;
+    const what = url.endsWith("/collab-token") ? "token" : url.endsWith("/revisions") ? "revisions" : `${init.method ?? "GET"}`;
     calls.push({ what, ...(init.body ? { body: JSON.parse(String(init.body)) } : {}) });
     if (answers[what]) return Promise.resolve(answers[what](init));
     if (what === "token") return Promise.resolve(json({ token: tokenFor(ME), expires_at: "", url: "/collab", document: `page:${PAGE}`, mode }));
@@ -108,15 +111,17 @@ function load(pages: PageMeta[] = [meta()], members: Member[] = [member(ME, "Sar
 }
 const event = (typ: string, p: Partial<PageMeta> & { id: string }, actor = BUDI, cmid: string | null = null) =>
   act(() => sync.onEvent({ seq: ++seq, type: typ, entity_id: p.id, version: p.version ?? null, client_mutation_id: cmid, actor_user_id: actor, payload: p } as never));
-function render({ archived = false, strict = false, onRender }: { archived?: boolean; strict?: boolean; onRender?: (id: string) => void } = {}) {
+function render({ archived = false, strict = false, admin = false, onRender }: { archived?: boolean; strict?: boolean; admin?: boolean; onRender?: (id: string) => void } = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tree = (
     <QueryClientProvider client={qc}>
-      <UserProvider value={user}>
+      <UserProvider value={admin ? { ...user, role: "admin" } : user}>
         <TooltipProvider>
           <RouteProjectContext.Provider value={{ project, archived }}>
             <Profiler id="page" onRender={(id) => onRender?.(id)}>
-              <PageEditor key={PAGE} pageId={PAGE} />
+              <PagesShellContext.Provider value={{ askDelete: h.askDelete }}>
+                <PageEditor key={PAGE} pageId={PAGE} />
+              </PagesShellContext.Provider>
             </Profiler>
           </RouteProjectContext.Provider>
         </TooltipProvider>
@@ -717,16 +722,65 @@ describe("the title", () => {
   });
 });
 
-test("⋯ copies the link; Riwayat and Hapus halaman come with T23", async () => {
+const openMenu = () => act(() => void button("Aksi halaman").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+const menuItems = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+
+test("⋯ is Riwayat · Salin tautan · Hapus halaman; it copies the link", async () => {
   const texts = clipboard();
   window.history.replaceState(null, "", `/p/BIL/pages/${PAGE}`);
   await opened();
-  act(() => void button("Aksi halaman").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
-  expect([...document.querySelectorAll('[role="menuitem"]')].map((m) => m.textContent)).toEqual(["Salin tautan"]);
+  openMenu();
+  expect(menuItems().map((m) => m.textContent)).toEqual(["Riwayat", "Salin tautan", "Hapus halaman"]);
   await act(async () => button("Salin tautan").click());
   expect(texts).toEqual([`http://localhost:3000/p/BIL/pages/${PAGE}`]);
   expect(getSnackbar()?.text).toBe("Tautan halaman disalin.");
   window.history.replaceState(null, "", "/");
+});
+
+test("Riwayat opens the history of this page; closing it gives the focus back to ⋯", async () => {
+  Element.prototype.scrollIntoView = () => {};
+  answers.revisions = () => json({ revisions: [] });
+  await opened();
+  openMenu();
+  act(() => button("Riwayat").click());
+  await act(async () => void (await vi.dynamicImportSettled()));
+  await later(100);
+  expect($('[role="dialog"]')!.textContent).toContain("Belum ada riwayat.");
+  expect(calls.map((c) => c.what)).toContain("revisions");
+  act(() => button("Tutup", $('[role="dialog"]')!).click());
+  await later(100);
+  expect($('[role="dialog"]')).toBeNull();
+  expect(document.activeElement).toBe(button("Aksi halaman"));
+});
+
+test.each([
+  ["its creator", ME, false],
+  ["an admin", BUDI, true],
+])("Hapus halaman asks with the list's dialog, the focus to come back to ⋯: %s", async (_who, createdBy, admin) => {
+  load([meta({ created_by: createdBy })]);
+  render({ admin });
+  await later(100);
+  openMenu();
+  act(() => button("Hapus halaman").click());
+  expect(h.askDelete).toHaveBeenCalledWith(expect.objectContaining({ id: PAGE }), "[data-page-actions]");
+});
+
+test("somebody else's page: Hapus halaman says why not, and asks nothing", async () => {
+  load([meta({ created_by: BUDI })]);
+  render();
+  await later(100);
+  openMenu();
+  const item = menuItems().at(-1)!;
+  expect(item.textContent).toBe(`Hapus halaman${DELETE_HELP}`);
+  expect(item.getAttribute("aria-disabled")).toBe("true");
+  act(() => item.click());
+  expect(h.askDelete).not.toHaveBeenCalled();
+});
+
+test("an archived project: the history can be read, nothing can be deleted", async () => {
+  await opened({ archived: true });
+  openMenu();
+  expect(menuItems().map((m) => m.textContent)).toEqual(["Riwayat", "Salin tautan"]);
 });
 
 // The page is left with a line that collab never got, and a colleague deletes it meanwhile.

@@ -1,7 +1,7 @@
 import { yDocToProsemirrorJSON } from "@tiptap/y-tiptap";
 import { describe, expect, test } from "vitest";
 import * as Y from "yjs";
-import { pageContent } from "../src/content.js";
+import { pageContent, textOf } from "../src/content.js";
 import { FILL_BYTES, HARD_DEPTH, nestsTooDeep, normalizePage } from "../src/repair.js";
 import { chars, copyOf, docOf, edit, el, json, misfit, p, page, Room, textIn, txt } from "./ydoc.js";
 
@@ -47,6 +47,16 @@ describe("what simultaneous edits leave empty is filled", () => {
     copy.apply(Y.encodeStateAsUpdate(tabs[0]!));
     expect(json(copy.doc)).toEqual(json(room.doc));
     expect(copy.filled).toBe(0);
+  });
+
+  // Without one, two people who start to type in the new line each make their own, and y-tiptap joins the two by rewriting them (3b T22b).
+  test.each(cases)("%s: the new paragraph holds an empty text, one for everybody", (_what, make, edits) => {
+    const room = new Room(make());
+    const tabs = atOnce(room, ...edits);
+    for (const doc of [room.doc, ...tabs]) {
+      const empty = [...page(doc).createTreeWalker((t) => t instanceof Y.XmlElement && t.nodeName === "paragraph" && textOf(t) === "")] as Y.XmlElement[];
+      expect(empty.map((block) => block.toArray().map((kid) => kid.constructor))).toEqual([[Y.XmlText]]);
+    }
   });
 
   test("two processes fill the same place: their states merge into one node", () => {
