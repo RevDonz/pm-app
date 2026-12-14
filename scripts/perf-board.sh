@@ -4,6 +4,10 @@
 # "Hapus filter" must show no long task over 100 ms and an interaction (press to next frame) under 100 ms.
 #
 #   make perf-board
+#   make perf-board LAYOUT=spreadsheet|calendar|gantt|analytics
+#
+# With LAYOUT (--layout) the run is web/e2e/layouts.perf.spec.ts instead: the gates of that layout (or of the
+# Analitik page) on the seeded fase3-board project.
 #
 # It uses ports 8781 (api) and 8782 (web) behind the dev Caddy on 8780, like `make e2e`: run it alone (on the
 # shared dev host: inside the same lock as `make e2e`). It creates and drops the database pm_perf_board, builds
@@ -11,6 +15,16 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 DB=pm_perf_board
+LAYOUT=""
+if [ $# -gt 0 ]; then
+  case "$1 ${2:-}" in
+    "--layout spreadsheet" | "--layout calendar" | "--layout gantt" | "--layout analytics") LAYOUT=$2 ;;
+    *)
+      echo "usage: $0 [--layout spreadsheet|calendar|gantt|analytics]" >&2
+      exit 2
+      ;;
+  esac
+fi
 COMPOSE=(docker compose -f "$ROOT/compose.dev.yml")
 TMP=$(mktemp -d)
 API_PID=""
@@ -56,4 +70,8 @@ done
 curl -fsS http://localhost:8780/api/healthz >/dev/null || { echo "api not healthy via :8780"; cat "$TMP/api.log"; exit 1; }
 
 cd "$ROOT/web"
-E2E_PERF_PROD=1 npx playwright test e2e/board.perf.spec.ts
+if [ -n "$LAYOUT" ]; then
+  E2E_PERF_PROD=1 E2E_PERF_LAYOUT="$LAYOUT" npx playwright test e2e/layouts.perf.spec.ts
+else
+  E2E_PERF_PROD=1 npx playwright test e2e/board.perf.spec.ts
+fi

@@ -10,6 +10,7 @@ import { monthOf } from "@/lib/calendar";
 import { parseQuickAdd } from "@/lib/quickadd";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Member, Project, Status, StatusCategory } from "@/lib/types";
+import { useLayoutReady } from "@/lib/useLayoutReady";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import { useSameMap } from "@/lib/useSameMap";
 import { AgendaView, NO_MATCH_THIS_MONTH } from "./AgendaView";
@@ -68,6 +69,7 @@ export function CalendarView({
   const categoryOf = useCallback((it: Item): StatusCategory => categories.get(it.status_id) ?? "backlog", [categories]);
   const input = useRef<HTMLInputElement | null>(null);
   useNewTaskHotkey(() => input.current);
+  useLayoutReady("calendar", items.size > 0);
 
   // The tray "Tanpa tenggat": always beside the grid where there is room, else opened from the month header.
   const trayFixed = useMediaQuery("(min-width: 1280px)");

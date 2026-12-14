@@ -44,8 +44,9 @@ bench-analytics:
 		go test ./internal/analytics/ -run '^TestAnalyticsLatencyP95$$' -count=1 -timeout 30m -v
 
 # Board scale gate on a production build (T34): see scripts/perf-board.sh. Uses ports 8781/8782 like make e2e.
+# LAYOUT=spreadsheet|calendar|gantt|analytics runs that layout's gates instead (e2e/layouts.perf.spec.ts).
 perf-board:
-	./scripts/perf-board.sh
+	./scripts/perf-board.sh $(if $(LAYOUT),--layout $(LAYOUT))
 
 sqlc:
 	cd api && go run github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VERSION) generate

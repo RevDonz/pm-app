@@ -11,6 +11,7 @@ import { sortListRows, type ListViewProps } from "@/components/list/ListView";
 import { cn } from "@/components/ui/cn";
 import { compareItems, sortedStatuses } from "@/lib/board";
 import type { Cycle, Item, Label } from "@/lib/types";
+import { useLayoutReady } from "@/lib/useLayoutReady";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import { useNow } from "@/lib/useNow";
 import { useSameMap } from "@/lib/useSameMap";
@@ -159,6 +160,7 @@ export function SheetView({
     rangeExtractor,
   });
   useLayoutEffect(() => virtualizer.measure(), [virtualizer, rowHeight]);
+  useLayoutReady("spreadsheet", virtualizer.getVirtualItems().length > 0);
   useLayoutEffect(() => watchSideways(scroller.current!), []);
 
   // --- focus: the tab stop's element may mount, move or go away with any render.
