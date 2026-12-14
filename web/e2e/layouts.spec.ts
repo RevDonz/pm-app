@@ -103,6 +103,7 @@ test("a saved view keeps its layout and reopening it restores it", async ({ a, p
 });
 
 test("768 and 1280 px: the toolbar has no extra row", async ({ a, project }) => {
+  test.slow(); // five layouts × three widths, each a first load on the dev server
   // Spec §5.1 "Toolbar per tata letak": never a fourth line at 768–1279, two lines at 1280. Every line of
   // controls counts, also the ones the chips wrap onto inside their own list.
   const maxRows: Record<number, number> = { 768: 3, 1024: 3, 1280: 2 };
