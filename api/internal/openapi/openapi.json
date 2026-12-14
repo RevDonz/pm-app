@@ -2715,7 +2715,7 @@
         "responses": {
           "200": {
             "content": {
-              "application/octet-stream": {
+              "*/*": {
                 "schema": {
                   "format": "binary",
                   "type": "string"
@@ -3113,7 +3113,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
+                  "anyOf": [
                     {
                       "$ref": "#/components/schemas/Item"
                     },
@@ -3194,7 +3194,7 @@
                 }
               }
             },
-            "description": "Isian tidak valid. Kode: use_move, invalid_description, invalid_bug_field, requester_required, invalid_title, invalid_type, invalid_priority, invalid_due_date, invalid_start_date, invalid_dates, invalid_estimate, invalid_assignee, invalid_label, invalid_module, invalid_parent, invalid_cycle, invalid_requester_name, invalid_requester_email, invalid_mutation_id."
+            "description": "Isian tidak valid. Kode: use_move, invalid_description, invalid_bug_field, invalid_title, invalid_type, invalid_priority, invalid_due_date, invalid_start_date, invalid_dates, invalid_estimate, invalid_assignee, invalid_label, invalid_module, invalid_parent, invalid_cycle, invalid_mutation_id."
           },
           "429": {
             "content": {
@@ -3246,8 +3246,6 @@
           "invalid_mutation_id",
           "invalid_parent",
           "invalid_priority",
-          "invalid_requester_email",
-          "invalid_requester_name",
           "invalid_start_date",
           "invalid_title",
           "invalid_token",
@@ -3260,7 +3258,6 @@
           "project_busy",
           "rate_limited",
           "reload_required",
-          "requester_required",
           "system_project",
           "token_expired",
           "token_not_allowed",
@@ -3487,7 +3484,7 @@
                 }
               }
             },
-            "description": "Isian tidak valid. Kode: invalid_body, empty_comment, too_many_mentions, requester_required, invalid_mutation_id."
+            "description": "Isian tidak valid. Kode: invalid_body, empty_comment, too_many_mentions, invalid_mutation_id."
           },
           "429": {
             "content": {
@@ -3537,7 +3534,6 @@
           "project_archived",
           "project_busy",
           "rate_limited",
-          "requester_required",
           "system_project",
           "token_expired",
           "token_not_allowed",
@@ -4558,7 +4554,7 @@
                 }
               }
             },
-            "description": "Isian tidak valid. Kode: invalid_status, invalid_initial_status, invalid_sort_key, invalid_title, invalid_type, invalid_priority, invalid_due_date, invalid_start_date, invalid_dates, invalid_estimate, invalid_assignee, invalid_label, invalid_module, invalid_parent, invalid_cycle, invalid_requester_name, invalid_requester_email, invalid_mutation_id."
+            "description": "Isian tidak valid. Kode: invalid_status, invalid_initial_status, invalid_sort_key, invalid_title, invalid_type, invalid_priority, invalid_due_date, invalid_start_date, invalid_dates, invalid_estimate, invalid_assignee, invalid_label, invalid_module, invalid_parent, invalid_cycle, invalid_mutation_id."
           },
           "429": {
             "content": {
@@ -4609,8 +4605,6 @@
           "invalid_mutation_id",
           "invalid_parent",
           "invalid_priority",
-          "invalid_requester_email",
-          "invalid_requester_name",
           "invalid_sort_key",
           "invalid_start_date",
           "invalid_status",
