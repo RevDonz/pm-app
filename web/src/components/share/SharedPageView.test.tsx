@@ -67,7 +67,7 @@ test("the shared page, read only, with its sub-pages; only the share api is call
   await show(null);
   expect(h1()).toBe("Panduan");
   expect(host.textContent).toContain("Isi induk");
-  expect(host.querySelector("[contenteditable], input, textarea, button")).toBeNull();
+  expect(host.querySelector("[contenteditable], input, textarea, button:not([aria-controls])")).toBeNull(); // only the phone's list button
   const a = host.querySelector('a[href="https://example.com/"]')!;
   expect(a.getAttribute("rel")).toBe("noopener noreferrer nofollow");
   expect(navLinks()).toEqual([
@@ -96,7 +96,9 @@ test("a dead link says only that; a link that dies while reading takes the page 
 
 test("a sub-page that is gone keeps the way back", async () => {
   await show("s9");
-  expect(h1()).toBe("Halaman tidak tersedia.");
+  expect(h1()).toBe("Sub-halaman tidak tersedia.");
+  expect(host.textContent).toContain("Sub-halaman ini sudah dihapus atau dipindahkan.");
+  expect(host.textContent).not.toContain("Tautan ini sudah dimatikan");
   expect(host.querySelector(`a[href="/s/${TOKEN}"]`)).not.toBeNull();
 });
 
@@ -130,4 +132,24 @@ test("a sub-page shared by itself has no way to anything else", async () => {
   expect(h1()).toBe("Lampiran");
   expect(host.querySelector("nav")).toBeNull();
   expect([...host.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(["https://example.com/"]); // only the author's own link
+});
+
+test("phones: the list of sub-pages is folded away, and choosing one folds it again", async () => {
+  await show(null);
+  const toggle = () => host.querySelector<HTMLButtonElement>("nav button")!;
+  const list = () => host.querySelector("nav ul")!;
+  expect(toggle().textContent).toBe("Daftar halaman (3)");
+  expect(toggle().className).toContain("md:hidden");
+  expect(toggle().getAttribute("aria-controls")).toBe(list().id);
+  const folded = () => [toggle().getAttribute("aria-expanded"), list().classList.contains("max-md:hidden")];
+  expect(folded()).toEqual(["false", true]);
+  act(() => toggle().click());
+  expect(folded()).toEqual(["true", false]);
+  const link = host.querySelector<HTMLAnchorElement>("nav a[href$='p=s1']")!;
+  link.addEventListener("click", (e) => e.preventDefault()); // jsdom does not navigate
+  act(() => link.click());
+  expect(folded()).toEqual(["false", true]);
+  await show("s1");
+  expect(folded()).toEqual(["false", true]);
+  expect(h1()).toBe("Lampiran");
 });

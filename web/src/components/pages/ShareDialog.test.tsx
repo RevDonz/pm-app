@@ -147,6 +147,9 @@ test("a page with sub-pages lists them first, marking those somebody else made; 
   expect(dialog().textContent).toContain("2 sub-halaman ini juga akan bisa dibaca publik");
   expect(listed()).toEqual(["Lampiran", "Tanpa judul · dibuat oleh Budi"]);
   expect(document.activeElement).toBe(button("Batal"));
+  // The list scrolls: a keyboard must be able to get into it.
+  const list = dialog().querySelector("ul")!;
+  expect([list.tabIndex, list.getAttribute("aria-label")]).toEqual([0, "Sub-halaman yang ikut dibagikan"]);
   await act(async () => button("Batal")!.click());
   await settle();
   expect(calls.filter((c) => c.startsWith("POST"))).toEqual([]);
@@ -177,4 +180,50 @@ test("a sub-page added after the list was shown: the new list is asked again", a
   await settle();
   expect(bodies).toEqual([["s1"], ["s1", "s9"]]);
   expect(toggle().checked).toBe(true);
+});
+
+test("the sharing state cannot be read: said, with a retry that brings the switch", async () => {
+  const good = fetch;
+  vi.stubGlobal("fetch", () => Promise.resolve(new Response(JSON.stringify({ error: { code: "internal", message: "Server sedang bermasalah." } }), { status: 500 })));
+  await show();
+  expect(dialog().querySelector("[role=alert]")!.textContent).toContain("Server sedang bermasalah.");
+  expect(dialog().querySelector('input[role="switch"]')).toBeNull();
+  vi.stubGlobal("fetch", good);
+  await act(async () => button("Coba lagi")!.click());
+  await settle();
+  expect(calls).toEqual(["GET /api/pages/a/share"]);
+  expect(toggle().checked).toBe(false);
+  expect(dialog().querySelector("[role=alert]")).toBeNull();
+  expect(button("Coba lagi")).toBeUndefined();
+  expect(document.activeElement).toBe(toggle()); // the button is gone: the focus is not lost with it
+});
+
+const failing = () => Promise.resolve(new Response(JSON.stringify({ error: { code: "internal", message: "Server sedang bermasalah." } }), { status: 500 }));
+
+test("a retry that fails too leaves the focus on the message, and a later read does not pull it away", async () => {
+  const good = fetch;
+  vi.stubGlobal("fetch", failing);
+  const props = await show();
+  await act(async () => button("Coba lagi")!.click());
+  await settle();
+  expect(document.activeElement!.getAttribute("role")).toBe("alert"); // FormError takes it: Coba lagi is next
+  vi.stubGlobal("fetch", good);
+  dialog().querySelector<HTMLButtonElement>('button[aria-label="Tutup"]')!.focus();
+  await show({ ...props, page: { ...page, version: 2 } });
+  expect(document.activeElement!.getAttribute("aria-label")).toBe("Tutup");
+  expect(dialog().querySelector("[role=alert]")).toBeNull();
+});
+
+test("a switch that answers takes away the message of a failed read", async () => {
+  const good = fetch;
+  await show();
+  vi.stubGlobal("fetch", failing);
+  await show({ page: { ...page, version: 2 } });
+  expect(button("Coba lagi")).toBeDefined();
+  vi.stubGlobal("fetch", good);
+  await act(async () => toggle().click());
+  await settle();
+  expect(toggle().checked).toBe(true);
+  expect(dialog().querySelector("[role=alert]")).toBeNull();
+  expect(button("Coba lagi")).toBeUndefined();
 });
