@@ -194,6 +194,13 @@ Domain lama menjawab 308 ke path yang sama di domain baru, dengan `Referrer-Poli
 - Email yang sudah terkirim tetap bekerja lewat redirect. Sertifikat dan DNS domain lama harus tetap ada selama tautan lama ingin hidup.
 - Tanpa `REDIRECT_DOMAIN` tidak ada yang berubah.
 
+
+**Sebelum dan sesudah pindah**
+- Backup dan titik rollback dulu, termasuk salinan `.env` (`umask 077; cp .env ../pm-app-env.sebelum`). Rollback harus mengembalikan `.env` juga: kode lama dengan `DOMAIN` baru membuat domain lama menjadi halaman kosong.
+- Minta tim menutup semua tab Halaman. Tab lama tidak bisa menyimpan setelah pindah (POST dan WebSocket dijawab 308), jadi ketikan yang belum tersinkron bisa hilang.
+- `BASE_URL` juga dibaca `collab`: buat ulang semuanya dengan `$DC up -d`, jangan hanya api dan web.
+- Domain di belakang Cloudflare: matikan header keamanan bawaan zona (Managed Transforms "Add security headers") atau samakan HSTS-nya; kalau tidak, header dari Caddy tertimpa dan `smoke.sh` gagal di cek HSTS dan `Referrer-Policy`.
+
 ## Update (restart bergulir)
 
 ```bash
@@ -364,7 +371,7 @@ Satu checklist untuk semuanya, dari Fase 2 (database `0023`) **atau** dari rilis
 | 3a | `0024`-`0026` | - | [3a: tampilan dan analitik](#3a-tampilan-dan-analitik) |
 | 3b | `0027` | tiga [rahasia collab](#rahasia-collab) | [Halaman dan collab](#halaman-dan-collab) |
 | tautan publik, Halaman umum | `0028`-`0029` | - | [Tautan publik halaman](#tautan-publik-halaman), [Halaman umum](#halaman-umum) |
-| 3c | `0030`-`0032` | - (opsional `WEBHOOK_ALLOW_HOSTS`) | [Token API, webhook, dan impor](#token-api-webhook-dan-impor) |
+| 3c | `0030`-`0033` | - (opsional `WEBHOOK_ALLOW_HOSTS`) | [Token API, webhook, dan impor](#token-api-webhook-dan-impor) |
 
 **Setelah update ini, kembali ke Fase 1.1 tidak mungkin lagi** tanpa restore backup pra-Fase 2: migrasi `0024` menghapus kolom yang masih dibaca image 1.1.
 
@@ -525,7 +532,7 @@ Menu **Halaman** di sidebar berisi halaman di luar proyek (notulen, tutorial, pe
 
 ### Token API, webhook, dan impor
 
-**Memasang di atas Fase 3 yang sudah berjalan** (database `0029`): tidak perlu `down`, tidak ada variabel `.env` wajib, Caddy dan collab tidak berubah, versi protokol tetap. Migrasi `0030`–`0032` hanya menambah tabel, kolom, dan fungsi. Jangan memasang selagi `pg_dump` atau `backup.sh` berjalan (migrasi menunggu kunci backup, dan semua penulisan antre di belakangnya).
+**Memasang di atas Fase 3 yang sudah berjalan** (database `0029`): tidak perlu `down`, tidak ada variabel `.env` wajib, versi protokol tetap. Migrasi `0030`–`0033` hanya menambah tabel, kolom, dan fungsi. Caddy berubah (rute `/mcp`): bangun `api`, `web`, dan `collab`, lalu `$DC up -d` (bukan hanya `restart caddy`, supaya variabel baru terbaca). Jangan memasang selagi `pg_dump` atau `backup.sh` berjalan (migrasi menunggu kunci backup, dan semua penulisan antre di belakangnya).
 
 ```bash
 git rev-parse HEAD > ../pm-app-pra-3c.commit      # commit yang sedang berjalan
