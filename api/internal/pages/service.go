@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"pmapp/internal/auth"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
@@ -46,10 +47,20 @@ func emit(ctx context.Context, tx pgx.Tx, typ string, m Meta, payload any, actor
 	return err
 }
 
+// mayPlaceUnder reports whether user may put a page under parent. A public
+// page takes its sub-pages with it, so under one only its creator or an admin
+// may (the same people who may share it). Every path that gives a page a
+// parent asks this: Create, Update and Restore. What is under it already stays
+// every writer's.
+func mayPlaceUnder(user auth.User, parent dbq.GetLivePageParentRow) bool {
+	return !parent.IsPublic || user.Role == "admin" || (parent.CreatedBy != nil && *parent.CreatedBy == user.ID)
+}
+
 // checkParent enforces one level of sub-pages (G16) under the project lock:
 // the parent is another live page of the project and is itself top level;
-// a page being moved (self) must have no live sub-pages.
-func checkParent(ctx context.Context, q *dbq.Queries, projectID, parentID uuid.UUID, self *uuid.UUID) error {
+// a page being moved (self) must have no live sub-pages; and user may put a
+// page there (mayPlaceUnder, 403).
+func checkParent(ctx context.Context, q *dbq.Queries, projectID, parentID uuid.UUID, self *uuid.UUID, user auth.User) error {
 	if self != nil && parentID == *self {
 		return errParentElsewhere()
 	}
@@ -72,13 +83,17 @@ func checkParent(ctx context.Context, q *dbq.Queries, projectID, parentID uuid.U
 			return errHasSubPages()
 		}
 	}
+	if !mayPlaceUnder(user, p) {
+		return errPublicParent()
+	}
 	return nil
 }
 
 // Create stores a page and emits page.created (payload Meta). The caller's
 // tx took the project lock with mutation.RequireWrite, which serialises the
 // page limit, the parent rule and the sibling order.
-func Create(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in CreateInput, actor uuid.UUID, cmid string) (Meta, error) {
+func Create(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in CreateInput, user auth.User, cmid string) (Meta, error) {
+	actor := user.ID
 	q := dbq.New(tx)
 	n, err := q.CountLiveProjectPages(ctx, projectID)
 	if err != nil {
@@ -88,7 +103,7 @@ func Create(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in CreateInput,
 		return Meta{}, errTooManyPages()
 	}
 	if in.ParentID != nil {
-		if err := checkParent(ctx, q, projectID, *in.ParentID, nil); err != nil {
+		if err := checkParent(ctx, q, projectID, *in.ParentID, nil, user); err != nil {
 			return Meta{}, err
 		}
 	}
@@ -114,7 +129,8 @@ func Create(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in CreateInput,
 // row, validates, bumps version and emits page.updated with the changed
 // fields. A patch that changes nothing returns the current Meta without a
 // version bump or event. A missing or deleted page is 404 page_not_found.
-func Update(ctx context.Context, tx pgx.Tx, id uuid.UUID, p Patch, actor uuid.UUID, cmid string) (Meta, error) {
+func Update(ctx context.Context, tx pgx.Tx, id uuid.UUID, p Patch, user auth.User, cmid string) (Meta, error) {
+	actor := user.ID
 	q := dbq.New(tx)
 	cur, err := q.LockPage(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -132,7 +148,7 @@ func Update(ctx context.Context, tx pgx.Tx, id uuid.UUID, p Patch, actor uuid.UU
 	}
 	parentChanged := !ptrs.Equal(parent, cur.ParentID)
 	if parentChanged && parent != nil {
-		if err := checkParent(ctx, q, cur.ProjectID, *parent, &id); err != nil {
+		if err := checkParent(ctx, q, cur.ProjectID, *parent, &id, user); err != nil {
 			return Meta{}, err
 		}
 	}

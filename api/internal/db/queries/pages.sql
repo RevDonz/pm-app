@@ -45,9 +45,10 @@ FOR NO KEY UPDATE;
 SELECT count(*) FROM pages WHERE project_id = $1 AND deleted_at IS NULL;
 
 -- name: GetLivePageParent :one
--- A live page of the project and its own parent (one-level rule, G16). No
--- row: the page is missing, deleted or in another project.
-SELECT id, parent_id FROM pages
+-- A live page of the project and its own parent (one-level rule, G16), and
+-- who may put pages under it (pages.mayPlaceUnder). No row: the page is
+-- missing, deleted or in another project.
+SELECT id, parent_id, created_by, (share_token_hash IS NOT NULL)::boolean AS is_public FROM pages
 WHERE id = sqlc.arg(id) AND project_id = sqlc.arg(project_id) AND deleted_at IS NULL;
 
 -- name: PageHasLiveChildren :one

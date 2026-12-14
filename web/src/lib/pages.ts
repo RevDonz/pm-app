@@ -139,11 +139,42 @@ export function filterPageTree(tree: PageNode[], q: string): PageNode[] {
   return tree.map((n) => ({ page: n.page, children: n.children.filter(hit) })).filter((n) => n.children.length > 0 || hit(n.page));
 }
 
+/** Who is looking, for what they may do with a page. */
+export interface Viewer {
+  id: string;
+  admin: boolean;
+}
+
+/**
+ * May they put a page under `parent`? A public page takes its sub-pages with it, so only its creator or an admin
+ * may (the api's rule, pages.mayPlaceUnder).
+ */
+export function mayPlaceUnder(parent: PageMeta, me: Viewer): boolean {
+  return !parent.is_public || me.admin || parent.created_by === me.id;
+}
+
+export interface MoveTarget {
+  id: string | null;
+  label: string;
+  /** Under it the page becomes public. */
+  public?: boolean;
+  /** Public, and not theirs to put pages under. */
+  blocked?: boolean;
+}
+
 /** "Pindahkan ke…": the top level, and the pages it can go under (none for a page with sub-pages). */
-export function moveTargets(page: PageMeta, tree: PageNode[]): { id: string | null; label: string }[] {
-  const out: { id: string | null; label: string }[] = [{ id: null, label: "Tingkat atas" }];
+export function moveTargets(page: PageMeta, tree: PageNode[], me: Viewer): MoveTarget[] {
+  const out: MoveTarget[] = [{ id: null, label: "Tingkat atas" }];
   if (tree.some((n) => n.page.id === page.id && n.children.length > 0)) return out;
-  for (const n of tree) if (n.page.parent_id === null && n.page.id !== page.id) out.push({ id: n.page.id, label: pageTitle(n.page) });
+  for (const n of tree) {
+    if (n.page.parent_id !== null || n.page.id === page.id) continue;
+    out.push({
+      id: n.page.id,
+      label: pageTitle(n.page),
+      ...(n.page.is_public && { public: true }),
+      ...(!mayPlaceUnder(n.page, me) && { blocked: true }),
+    });
+  }
   return out;
 }
 

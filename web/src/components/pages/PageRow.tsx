@@ -51,6 +51,8 @@ export interface PageRowProps {
   first: boolean;
   last: boolean;
   canDelete: boolean;
+  /** Under a public page only its creator or an admin adds sub-pages. */
+  canAddSub?: boolean;
   /** Reordering is possible; the handle's dnd-kit wiring. */
   sortable: boolean;
   handleRef: (el: HTMLElement | null) => void;
@@ -63,7 +65,7 @@ export interface PageRowProps {
  * with plain props, so a colleague's content save, about once a minute per
  * page being written, renders the one row whose "Diubah …" it changes.
  */
-export const PageRow = memo(function PageRow({ page, sub, isPublic = false, href, selected, changed, openBy, toggleRoom, subs, writable, first, last, canDelete, sortable, handleRef, handleListeners, actions }: PageRowProps) {
+export const PageRow = memo(function PageRow({ page, sub, isPublic = false, href, selected, changed, openBy, toggleRoom, subs, writable, first, last, canDelete, canAddSub = true, sortable, handleRef, handleListeners, actions }: PageRowProps) {
   const title = pageTitle(page);
   return (
     <div
@@ -133,7 +135,7 @@ export const PageRow = memo(function PageRow({ page, sub, isPublic = false, href
           {openBy && <OpenBy people={openBy} />}
         </div>
       </div>
-      {writable && <PageRowMenu page={page} sub={sub} order={sortable ? { first, last } : null} canDelete={canDelete} actions={actions} />}
+      {writable && <PageRowMenu page={page} sub={sub} order={sortable ? { first, last } : null} canDelete={canDelete} canAddSub={canAddSub} actions={actions} />}
     </div>
   );
 });

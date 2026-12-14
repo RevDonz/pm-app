@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/richtext"
@@ -177,7 +178,7 @@ func seedPages(ctx context.Context, pool *pgxpool.Pool, o SeedOptions, editor, s
 			if i%5 == 4 {
 				in.ParentID = &parent
 			}
-			m, err := Create(ctx, tx, o.ProjectID, in, editor, "")
+			m, err := Create(ctx, tx, o.ProjectID, in, auth.User{ID: editor}, "")
 			if err != nil {
 				return err
 			}

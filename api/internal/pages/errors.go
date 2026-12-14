@@ -39,6 +39,12 @@ func errHasSubPages() *httpx.Error {
 	return unprocessable("invalid_parent", "Halaman yang punya sub-halaman tidak bisa dijadikan sub-halaman.")
 }
 
+// errPublicParent: putting a page under a public page publishes it.
+func errPublicParent() *httpx.Error {
+	return &httpx.Error{Status: http.StatusForbidden, Code: "public_parent",
+		Message: "Halaman induk ini dibagikan ke publik. Hanya pembuatnya atau admin yang bisa menaruh halaman di bawahnya."}
+}
+
 // errParentElsewhere also answers a parent that is missing, deleted, or the
 // page itself: in every case the parent is not another live page of the
 // same project.

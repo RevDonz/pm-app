@@ -91,6 +91,14 @@ test("share a page, read it without an account, switch it off and get a new link
   await expect(publicLink(b)).toHaveValue(first);
   await b.keyboard.press("Escape");
 
+  // Nor may they publish a page by putting it under this one.
+  await b.getByRole("button", { name: "Aksi lain untuk Panduan klien", exact: true }).click();
+  await expect(b.getByRole("menuitem", { name: /Sub-halaman baru/ })).toHaveAttribute("aria-disabled", "true");
+  await b.keyboard.press("Escape");
+  const refused = await b.request.post(`/api/projects/${project.id}/pages`, { headers: { Origin: ORIGIN }, data: { title: "Selundupan", parent_id: root } });
+  expect(refused.status()).toBe(403);
+  expect((await refused.json()).error.code).toBe("public_parent");
+
   // The stranger, on a phone.
   const res = await stranger.request.get(first);
   expect(res.status()).toBe(200);

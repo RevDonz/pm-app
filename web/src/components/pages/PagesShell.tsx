@@ -319,7 +319,7 @@ export function PagesShell({ children }: { children: ReactNode }) {
         <div className="min-h-0 flex-1 overflow-y-auto p-3">{drawerOpen && list}</div>
       </Dialog>
 
-      {movingPage && <MovePageDialog page={movingPage} tree={tree} onMove={(parentId) => changeParent(movingPage, parentId)} onClose={() => setMoving(null)} />}
+      {movingPage && <MovePageDialog page={movingPage} tree={tree} me={me} onMove={(parentId) => changeParent(movingPage, parentId)} onClose={() => setMoving(null)} />}
       {deletingPage && (
         <DeletePageDialog
           page={deletingPage}

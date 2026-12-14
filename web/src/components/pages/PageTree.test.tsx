@@ -236,3 +236,20 @@ test("a public page says Publik in the list, and so do its sub-pages; switching 
   render([{ ...pages[0], is_public: false, version: 2 }, pages[1], pages[2]]);
   expect(marked()).toEqual([]);
 });
+
+test("Sub-halaman baru under a public page is for its creator or an admin; others read why not", async () => {
+  const theirs = page("a", { is_public: true, created_by: "u2" });
+  render([theirs]);
+  await openMenu("a");
+  const blocked = item("Sub-halaman baru");
+  expect(blocked.getAttribute("aria-disabled")).toBe("true");
+  expect(blocked.textContent).toContain("Halaman ini publik: hanya pembuatnya atau admin yang bisa menambah sub-halaman.");
+  act(() => blocked.click());
+  expect(actions.addSub).not.toHaveBeenCalled();
+
+  act(() => root.render(null));
+  render([theirs], { me: { id: "u-me", admin: true } });
+  await openMenu("a");
+  act(() => item("Sub-halaman baru").click());
+  expect(actions.addSub).toHaveBeenCalledTimes(1);
+});

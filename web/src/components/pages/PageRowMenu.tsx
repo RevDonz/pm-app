@@ -9,6 +9,7 @@ import type { PageMeta } from "@/lib/types";
 import type { PageTreeActions } from "./PageTree";
 
 export const DELETE_HELP = "Hanya pembuat halaman atau admin yang bisa menghapusnya.";
+const ADD_SUB_HELP = "Halaman ini publik: hanya pembuatnya atau admin yang bisa menambah sub-halaman.";
 
 const itemClass = "flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-3 text-sm font-semibold outline-none md:min-h-9";
 const plain = "text-text data-[highlighted]:bg-bg";
@@ -22,6 +23,7 @@ export interface PageRowMenuProps {
   /** Its place among its siblings; null: no reordering (a filtered list). */
   order: { first: boolean; last: boolean } | null;
   canDelete: boolean;
+  canAddSub?: boolean;
   actions: PageTreeActions;
 }
 
@@ -71,7 +73,7 @@ export function PageRowMenu(props: PageRowMenuProps) {
  * to reorder without dragging, on phones the only one; the menu stays open so
  * a page can go several places) and Hapus.
  */
-function RealMenu({ page, sub, order, canDelete, actions }: PageRowMenuProps) {
+function RealMenu({ page, sub, order, canDelete, canAddSub = true, actions }: PageRowMenuProps) {
   const step = (dir: -1 | 1, atEnd: boolean, label: string, Icon: typeof ArrowUp) => (
     <Menu.Item
       aria-disabled={atEnd || undefined}
@@ -96,12 +98,25 @@ function RealMenu({ page, sub, order, canDelete, actions }: PageRowMenuProps) {
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Content align="end" sideOffset={4} collisionPadding={8} className="z-[60] min-w-52 max-w-[min(18rem,calc(100vw-2rem))] rounded-card border border-border bg-surface p-1 shadow-card">
-          {!sub && (
-            <Menu.Item onSelect={() => actions.addSub(page)} className={cn(itemClass, plain)}>
-              <FilePlus2 aria-hidden className="size-4 text-muted" />
-              Sub-halaman baru
-            </Menu.Item>
-          )}
+          {!sub &&
+            (canAddSub ? (
+              <Menu.Item onSelect={() => actions.addSub(page)} className={cn(itemClass, plain)}>
+                <FilePlus2 aria-hidden className="size-4 text-muted" />
+                Sub-halaman baru
+              </Menu.Item>
+            ) : (
+              <Menu.Item
+                aria-disabled="true"
+                onSelect={(e) => e.preventDefault()}
+                className="flex min-h-11 cursor-not-allowed items-start gap-2 rounded-control px-3 py-2 text-sm outline-none data-[highlighted]:bg-bg md:min-h-9"
+              >
+                <FilePlus2 aria-hidden className="mt-0.5 size-4 shrink-0 text-muted/70" />
+                <span className="flex min-w-0 flex-col gap-0.5">
+                  <span className="font-semibold text-muted">Sub-halaman baru</span>
+                  <span className="text-xs leading-snug text-muted">{ADD_SUB_HELP}</span>
+                </span>
+              </Menu.Item>
+            ))}
           <Menu.Item onSelect={() => actions.openMove(page)} className={cn(itemClass, plain)}>
             <FolderInput aria-hidden className="size-4 text-muted" />
             Pindahkan ke…

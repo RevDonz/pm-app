@@ -5,7 +5,7 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-
 import { CSS } from "@dnd-kit/utilities";
 import { memo, useCallback, useMemo } from "react";
 import { cn } from "@/components/ui/cn";
-import { changedText, pageTitle, type PageNode } from "@/lib/pages";
+import { changedText, mayPlaceUnder, pageTitle, type PageNode } from "@/lib/pages";
 import type { Member, PageMeta } from "@/lib/types";
 import { PageRow } from "./PageRow";
 
@@ -178,6 +178,7 @@ const Branch = memo(function Branch({ page, subPages, sub = false, parentPublic 
         first={first}
         last={last}
         canDelete={me.admin || page.created_by === me.id}
+        canAddSub={mayPlaceUnder(page, me)}
         sortable={sortable}
         handleRef={setActivatorNodeRef}
         handleListeners={listeners}

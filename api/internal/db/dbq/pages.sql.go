@@ -230,7 +230,7 @@ func (q *Queries) GetLivePageForGrant(ctx context.Context, id uuid.UUID) (GetLiv
 }
 
 const getLivePageParent = `-- name: GetLivePageParent :one
-SELECT id, parent_id FROM pages
+SELECT id, parent_id, created_by, (share_token_hash IS NOT NULL)::boolean AS is_public FROM pages
 WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL
 `
 
@@ -240,16 +240,24 @@ type GetLivePageParentParams struct {
 }
 
 type GetLivePageParentRow struct {
-	ID       uuid.UUID  `json:"id"`
-	ParentID *uuid.UUID `json:"parent_id"`
+	ID        uuid.UUID  `json:"id"`
+	ParentID  *uuid.UUID `json:"parent_id"`
+	CreatedBy *uuid.UUID `json:"created_by"`
+	IsPublic  bool       `json:"is_public"`
 }
 
-// A live page of the project and its own parent (one-level rule, G16). No
-// row: the page is missing, deleted or in another project.
+// A live page of the project and its own parent (one-level rule, G16), and
+// who may put pages under it (pages.mayPlaceUnder). No row: the page is
+// missing, deleted or in another project.
 func (q *Queries) GetLivePageParent(ctx context.Context, arg GetLivePageParentParams) (GetLivePageParentRow, error) {
 	row := q.db.QueryRow(ctx, getLivePageParent, arg.ID, arg.ProjectID)
 	var i GetLivePageParentRow
-	err := row.Scan(&i.ID, &i.ParentID)
+	err := row.Scan(
+		&i.ID,
+		&i.ParentID,
+		&i.CreatedBy,
+		&i.IsPublic,
+	)
 	return i, err
 }
 

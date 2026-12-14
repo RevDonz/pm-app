@@ -173,7 +173,7 @@ func (h *Handlers) restore(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		out, moved, err = Restore(ctx, tx, pid, id, user.ID, cmid)
+		out, moved, err = Restore(ctx, tx, pid, id, user, cmid)
 		return err
 	}) {
 		return
@@ -299,7 +299,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		if e := mutation.RequireWrite(ctx, tx, user, pid); e != nil {
 			return e
 		}
-		out, err = Create(ctx, tx, pid, in, user.ID, cmid)
+		out, err = Create(ctx, tx, pid, in, user, cmid)
 		return err
 	}) {
 		return
@@ -402,7 +402,7 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 		if _, err := requirePageWrite(ctx, tx, user, id); err != nil {
 			return err
 		}
-		out, err = Update(ctx, tx, id, p, user.ID, cmid)
+		out, err = Update(ctx, tx, id, p, user, cmid)
 		return err
 	}) {
 		return
