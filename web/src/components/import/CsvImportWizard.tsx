@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { FormError } from "@/components/ui/FormError";
 import {
   ALL_DUPLICATES,
+  allStatusesMapped,
   buildMapping,
   checkCsvFile,
   defaultMemberMap,
@@ -26,7 +27,7 @@ import {
   type Preview,
   type Result,
 } from "@/lib/csvImport";
-import { importErrorText, SOURCE_NAME } from "@/lib/importRun";
+import { HOLDS, importErrorText, SOURCE_NAME } from "@/lib/importRun";
 import type { LabelMode } from "@/lib/trello";
 import type { Member, Project, Status } from "@/lib/types";
 import { FileDrop } from "./FileDrop";
@@ -43,9 +44,6 @@ const MODULES_LABEL: Record<CsvSource, string> = {
   jira: "Buat modul dari Epic dan Komponen",
   linear: "Buat modul dari Project",
 };
-/** Measured: 5,000 issues with 20,000 comments hold the project for about 9 s (T11); a busy server takes longer. */
-const HOLDS = "Impor besar menahan perubahan di proyek ini hingga sekitar 10 detik.";
-const HOLDS_MORE = "Bisa lebih lama saat server sibuk. Selama itu perubahan anggota lain menunggu.";
 const MAP_ALL = "Petakan semua status dulu.";
 const UNREADABLE = "Berkas tidak bisa dibaca dari perangkat ini. Pilih berkasnya lagi.";
 
@@ -84,7 +82,10 @@ export function CsvImportWizard({ project, source, statuses, members, userId, on
   const [includeArchived, setIncludeArchived] = useState(false);
   const [triageToIntake, setTriageToIntake] = useState(true);
   const request = useRef<AbortController | null>(null);
-  const { run, start, dismissError, reset } = useImportRun<Result>({ userId, projectId: project.id, source });
+  const { run, start, dismissError, forget, reset } = useImportRun<Result>({ userId, projectId: project.id, source });
+
+  // A preview holds the api's one import slot: leaving the page gives it back. (An import is never aborted.)
+  useEffect(() => () => request.current?.abort(), []);
 
   const p = read?.preview ?? null;
   const targets = useMemo(() => importTargets(statuses), [statuses]);
@@ -141,6 +142,7 @@ export function CsvImportWizard({ project, source, statuses, members, userId, on
 
   function pick(f: File) {
     const bad = checkCsvFile(f);
+    reset(); // what happened to the last file's import is not about this one
     setRead(null);
     setRetry(false);
     setFile(bad ? null : f);
@@ -188,8 +190,19 @@ export function CsvImportWizard({ project, source, statuses, members, userId, on
 
   function submit() {
     if (!read) return;
+    // "Impor lagi" after a lost answer: a status deleted since then has to be mapped again first.
+    if (!allStatusesMapped(read.preview, statusMap, triageToIntake)) return go(1);
     const mapping = buildMapping({ statusMap, memberMap, labelMode, createModules, includeArchived, triageToIntake });
     void start(() => runImport(project.id, source, read.file, mapping));
+  }
+
+  /** A refusal about the file itself: step Berkas keeps the reason and asks for another one. */
+  function needsOtherFile() {
+    const why = importErrorText(run.error);
+    go(0);
+    setRead(null);
+    setRetry(false);
+    setFileError(why);
   }
 
   function another() {
@@ -371,7 +384,7 @@ export function CsvImportWizard({ project, source, statuses, members, userId, on
           <StepHeading focusKey={run.uncertain || run.error !== null ? "after" : "4"}>Tinjau dan impor</StepHeading>
           {/* On top, where the focus lands: what happened to the last attempt. */}
           <FormError message={run.error === null ? null : importErrorText(run.error)} />
-          {run.uncertain && <Uncertain boardHref={boardHref} onAgain={submit} />}
+          {run.uncertain && <Uncertain boardHref={boardHref} onOpenBoard={forget} onAgain={submit} />}
           <div className="flex flex-col gap-2">
             <p data-testid="review" className="font-semibold">
               {reviewText(p)}
@@ -393,9 +406,7 @@ export function CsvImportWizard({ project, source, statuses, members, userId, on
             />
           </div>
           <Warnings warnings={p.warnings} />
-          <p className="rounded-control border border-border bg-bg px-3 py-2 text-sm">
-            <span className="font-semibold">{HOLDS}</span> {HOLDS_MORE}
-          </p>
+          <p className="rounded-control border border-border bg-bg px-3 py-2 text-sm font-semibold">{HOLDS}</p>
           {mapAll}
           <StepNav
             onBack={() => go(3)}
@@ -404,7 +415,7 @@ export function CsvImportWizard({ project, source, statuses, members, userId, on
                 ? undefined
                 : missing.length > 0
                   ? { label: "Ke langkah Status", onClick: () => go(1) }
-                  : (nextAfterError(run.error, go) ?? { label: run.error === null ? importLabel(p) : "Coba lagi", onClick: submit })
+                  : (nextAfterError(run.error, go, needsOtherFile) ?? { label: run.error === null ? importLabel(p) : "Coba lagi", onClick: submit })
             }
           />
         </>
@@ -414,9 +425,9 @@ export function CsvImportWizard({ project, source, statuses, members, userId, on
 }
 
 /** A refusal that another step can fix leads there instead of offering the same request again. */
-function nextAfterError(err: unknown, go: (step: number) => void) {
+function nextAfterError(err: unknown, go: (step: number) => void, needsOtherFile: () => void) {
   const to = err === null ? null : errorStep(err);
-  return to === null ? null : { label: `Ke langkah ${STEPS[to]}`, onClick: () => go(to) };
+  return to === null ? null : { label: `Ke langkah ${STEPS[to]}`, onClick: () => (to === 0 ? needsOtherFile() : go(to)) };
 }
 
 function cyclesText(p: Preview): string {

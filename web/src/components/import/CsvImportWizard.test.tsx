@@ -150,6 +150,20 @@ describe("Berkas", () => {
     expect(button("Lanjut")!.disabled).toBe(false);
   });
 
+  test("leaving the page stops a preview that is still running, so it frees the api's import slot", async () => {
+    render();
+    await pick(csv());
+    let signal: AbortSignal | undefined;
+    fetchMock.mockImplementationOnce((_url, init) => {
+      signal = init.signal!;
+      return new Promise(() => {});
+    });
+    await click("Lanjut");
+    expect(signal!.aborted).toBe(false);
+    act(() => root.render(null));
+    expect(signal!.aborted).toBe(true);
+  });
+
   test("a file of another kind cannot be sent again: it needs another file", async () => {
     render();
     await pick(csv());
@@ -336,9 +350,19 @@ describe("Tinjau", () => {
     render();
     await toReview();
     expect(host.querySelector('[data-testid="review"]')!.textContent).toBe("12 issue, 3 komentar, 2 sudah pernah diimpor");
-    expect(host.textContent).toContain("Impor besar menahan perubahan di proyek ini hingga sekitar 10 detik.");
+    expect(host.textContent).toContain("Impor besar menahan perubahan di proyek ini hingga satu menit.");
     expect(host.textContent).toContain("Induk issue tidak ada di berkas");
     expect(host.textContent).toContain("Kolom yang tidak diimpor: Watchers (1).");
+    expect(button("Impor 10 task")).toBeTruthy();
+  });
+
+  test("a double click on Lanjut does not go on to press the button that appears under the pointer", async () => {
+    render();
+    await toReview();
+    const sent = fetchMock.mock.calls.length;
+    act(() => void button("Impor 10 task")!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 })));
+    await settle();
+    expect(fetchMock).toHaveBeenCalledTimes(sent);
     expect(button("Impor 10 task")).toBeTruthy();
   });
 
@@ -416,6 +440,65 @@ describe("Tinjau", () => {
     fetchMock.mockResolvedValueOnce(json(done));
     await click("Coba lagi");
     expect(host.querySelector('[data-testid="import-result"]')).toBeTruthy();
+  });
+
+  test("uncertain, then a status goes away: Impor lagi sends nothing incomplete and leads to the Status step", async () => {
+    render();
+    await toReview();
+    await click("Kembali");
+    await click("Kembali");
+    await click("Kembali");
+    choose("Aneh", "done");
+    await click("Lanjut");
+    await click("Lanjut");
+    await click("Lanjut");
+    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await click("Impor 10 task");
+    const sent = fetchMock.mock.calls.length;
+
+    render("jira", { statuses: statuses.slice(0, 2) }); // "Done" was deleted meanwhile
+    await click("Impor lagi");
+    expect(fetchMock).toHaveBeenCalledTimes(sent);
+    expect(selectOf("Aneh").value).toBe("");
+    expect(readImportMark("me", "p1")).toBe("jira");
+  });
+
+  test("uncertain belongs to the file it happened to: another file has its own Impor button, the tab mark stays", async () => {
+    render();
+    await toReview();
+    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await click("Impor 10 task");
+    for (let i = 0; i < 4; i++) await click("Kembali");
+    await pick(csv("lain.csv"));
+    fetchMock.mockResolvedValueOnce(json(preview()));
+    for (let i = 0; i < 4; i++) await click("Lanjut");
+    expect(host.textContent).not.toContain("Impor belum pasti selesai.");
+    expect(readImportMark("me", "p1")).toBe("jira");
+    // The second file is refused: that says nothing about the first one, so a reload still warns.
+    fetchMock.mockResolvedValueOnce(refusal(429, "import_busy", "Impor lain sedang berjalan. Coba lagi sebentar lagi."));
+    await click("Impor 10 task");
+    expect(readImportMark("me", "p1")).toBe("jira");
+  });
+
+  test("Buka papan on the uncertain card ends the warning for this tab", async () => {
+    render();
+    await toReview();
+    fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await click("Impor 10 task");
+    const board = link("Buka papan")!;
+    board.addEventListener("click", (e) => e.preventDefault()); // jsdom does not navigate
+    act(() => board.click());
+    expect(readImportMark("me", "p1")).toBeNull();
+  });
+
+  test("a refusal about the file keeps its reason on step Berkas and asks for another file", async () => {
+    render();
+    await toReview();
+    fetchMock.mockResolvedValueOnce(refusal(422, "invalid_csv", "Berkas CSV tidak bisa dibaca."));
+    await click("Impor 10 task");
+    await click("Ke langkah Berkas");
+    expect(host.querySelector('[role="alert"]')!.textContent).toContain("Berkas CSV tidak bisa dibaca.");
+    expect(button("Lanjut")!.disabled).toBe(true);
   });
 
   test("too_many_labels leads back to Opsi", async () => {

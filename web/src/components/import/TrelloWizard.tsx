@@ -4,7 +4,7 @@ import { useCallback, useId, useMemo, useRef, useState } from "react";
 import { FormError } from "@/components/ui/FormError";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
 import { deletedText, num, resultText } from "@/lib/csvImport";
-import { FILE_TOO_LARGE, IMPORT_DEADLINE_MS, importErrorText, withDeadline } from "@/lib/importRun";
+import { FILE_TOO_LARGE, HOLDS, IMPORT_DEADLINE_MS, importErrorText, withDeadline } from "@/lib/importRun";
 import {
   MAX_EXPORT_BYTES,
   buildImportBody,
@@ -28,8 +28,6 @@ const NOT_TRELLO = "Berkas bukan ekspor papan Trello.";
 /** What a Trello import cannot bring over; stated on the review step. */
 const NOT_IMPORTED =
   "Checklist, lampiran, dan tautan kartu tidak ikut diimpor. Trello hanya mengekspor ±1000 aktivitas terbaru, jadi komentar lama pada papan besar bisa tidak lengkap.";
-/** The Trello importer writes card by card, slower than the CSV one. */
-const HOLDS = "Impor besar menahan perubahan di proyek ini hingga satu menit.";
 
 interface Result {
   imported_items: number;
@@ -60,7 +58,7 @@ export function TrelloWizard({ project, statuses, members, userId, onStep }: Wiz
   const [people, setMemberMap] = useState<Record<string, string | null>>({});
   const [includeArchived, setIncludeArchived] = useState(false);
   const [labelMode, setLabelMode] = useState<LabelMode>("create");
-  const { run, start, dismissError, reset } = useImportRun<Result>({ userId, projectId: project.id, source: "trello" });
+  const { run, start, dismissError, forget, reset } = useImportRun<Result>({ userId, projectId: project.id, source: "trello" });
 
   const parsed = board?.parsed ?? null;
   const turn = useRef(0);
@@ -85,6 +83,7 @@ export function TrelloWizard({ project, statuses, members, userId, onStep }: Wiz
   };
 
   async function pick(f: File) {
+    reset(); // what happened to the last file's import is not about this one
     setFile(null);
     setBoard(null);
     setFileError(null);
@@ -253,7 +252,7 @@ export function TrelloWizard({ project, statuses, members, userId, onStep }: Wiz
         <>
           <StepHeading focusKey={run.uncertain || run.error !== null ? "after" : "4"}>Tinjau dan impor</StepHeading>
           <FormError message={run.error === null ? null : errorText(run.error)} />
-          {run.uncertain && <Uncertain boardHref={boardHref} onAgain={submit} />}
+          {run.uncertain && <Uncertain boardHref={boardHref} onOpenBoard={forget} onAgain={submit} />}
           <div data-testid="review">
             <ReviewList
               lines={[

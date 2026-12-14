@@ -31,10 +31,10 @@ afterEach(() => {
   host.remove();
 });
 
-const render = ({ role = "admin" as Role, archived = false } = {}) =>
+const render = ({ role = "admin" as Role, archived = false, userId = "u1" } = {}) =>
   act(() =>
     root.render(
-      <UserProvider value={user(role)}>
+      <UserProvider value={{ ...user(role), id: userId }}>
         <RouteProjectContext.Provider value={{ project, archived }}>
           <ImportPage />
         </RouteProjectContext.Provider>
@@ -64,6 +64,17 @@ test("the sources are radios; another source and back keeps the chosen file", as
   expect(visible(host.querySelector('[data-testid="picked-file"]')!)).toBe(false);
   act(() => radio("Jira").click());
   expect(visible(host.querySelector('[data-testid="picked-file"]')!)).toBe(true);
+});
+
+test("another account in the same tab starts from nothing: no file or preview of the first one", async () => {
+  render();
+  act(() => radio("Jira").click());
+  const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(input, "files", { value: [new File(["x"], "ekspor.csv")] });
+  await act(async () => void input.dispatchEvent(new Event("change", { bubbles: true })));
+  render({ userId: "u2" });
+  expect(host.querySelector('[data-testid="picked-file"]')).toBeNull();
+  expect(radio("Jira").checked).toBe(false);
 });
 
 test("an archived project says so and hides the wizard without losing it", () => {

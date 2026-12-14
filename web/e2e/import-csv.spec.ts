@@ -88,7 +88,7 @@ test("Jira sample through all five steps, then Buka papan shows the tasks", asyn
   await next(page).click();
 
   await expect(page.getByTestId("review")).toHaveText("12 issue, 3 komentar");
-  await expect(page.getByText(/Impor besar menahan perubahan di proyek ini hingga sekitar 10 detik\./)).toBeVisible();
+  await expect(page.getByText(/Impor besar menahan perubahan di proyek ini hingga satu menit\./)).toBeVisible();
   await page.getByRole("button", { name: "Impor 12 task" }).click();
   await expect(page.getByTestId("import-result")).toHaveText("12 task diimpor, 3 komentar.");
   await expect(page.getByText(/Dibuat baru: .*label, .*modul/)).toBeVisible();
@@ -128,19 +128,23 @@ test("importing the same file again reports all as duplicates, also after deleti
   await next(page).click();
   await next(page).click();
 
-  // The first import reaches the server, but its answer is lost on the way back.
-  const url = `**/api/projects/${project.id}/import/jira`;
-  await page.route(url, async (route) => {
-    await route.fetch();
-    await route.abort("connectionreset");
-  });
+  // The first import reaches the server, but its answer is lost on the way back. Lost inside the page: a
+  // request replayed with route.fetch() may not carry the file part of a multipart body.
+  await page.evaluate((path) => {
+    const real = window.fetch;
+    window.fetch = async (input, init) => {
+      const res = await real(input, init);
+      if (String(input) !== path) return res;
+      window.fetch = real;
+      throw new TypeError("Failed to fetch");
+    };
+  }, `/api/projects/${project.id}/import/jira`);
   await page.getByRole("button", { name: "Impor 12 task" }).click();
   await expect(page.getByText(UNCERTAIN)).toBeVisible();
   await expect(page.getByRole("link", { name: "Buka papan" })).toBeVisible();
   expect((await snapshot(page.request, project.id)).items).toHaveLength(12);
 
   // Again, as the text says: nothing doubles.
-  await page.unroute(url);
   await page.getByRole("button", { name: "Impor lagi" }).click();
   await expect(page.getByTestId("import-result")).toHaveText(ALL_DUPLICATES);
   const items = (await snapshot(page.request, project.id)).items;

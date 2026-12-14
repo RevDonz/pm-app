@@ -33,7 +33,7 @@ const SEARCH_FROM = 12;
 /** Rows drawn at once (each has a select with every target); the rest on request or by searching. */
 const PAGE = 100;
 
-const grid = "md:grid md:grid-cols-[minmax(0,1fr)_7rem_minmax(0,20rem)] md:items-center md:gap-4";
+const grid = "md:grid md:grid-cols-[minmax(0,1fr)_7rem_minmax(0,1fr)] md:items-center md:gap-4";
 
 /**
  * Source name · count · target, as a table from md up and as cards on phones (spec §5.10.4). Native selects:

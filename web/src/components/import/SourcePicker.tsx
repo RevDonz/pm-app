@@ -32,7 +32,7 @@ export function SourcePicker({ value, onChange }: { value: ImportSource | null; 
             />
             <span className="flex flex-col">
               <span className="font-semibold">{SOURCE_NAME[s]}</span>
-              <span id={`import-source-${s}`} className="text-sm text-muted">
+              <span id={`import-source-${s}`} className={cn("text-sm", value === s ? "text-text" : "text-muted")}>
                 {FILE_KIND[s]}
               </span>
             </span>

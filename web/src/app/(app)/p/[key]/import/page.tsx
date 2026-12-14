@@ -26,7 +26,7 @@ export default function ImportPage() {
   const me = useUser();
   const project = useRouteProject();
   if (me.role !== "admin") return <Message title="Anda tidak punya akses">Hanya admin yang bisa mengimpor task. Minta admin menjalankannya.</Message>;
-  return <Import project={project} userId={me.id} />;
+  return <Import key={me.id} project={project} userId={me.id} />;
 }
 
 /**

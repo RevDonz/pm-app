@@ -10,6 +10,8 @@ export const SOURCE_NAME: Record<ImportSource, string> = { trello: "Trello", jir
 export const UNCERTAIN =
   "Impor belum pasti selesai. Buka papan untuk memeriksa. Mengimpor lagi aman: task yang sudah masuk akan dilewati.";
 export const RUNNING = "Mengimpor… Jangan tutup tab ini.";
+/** The note on every source's review step (§5.10.4, exact copy). */
+export const HOLDS = "Impor besar menahan perubahan di proyek ini hingga satu menit.";
 export const FILE_TOO_LARGE = "Berkas terlalu besar (maks. 20 MB).";
 
 /** The api allows 2 minutes for the upload, 30 s for the project lock, then the import itself (about 10 s at its limit). */

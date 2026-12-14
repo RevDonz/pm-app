@@ -96,8 +96,9 @@ export function StepNav({
             Kembali
           </Button>
         )}
+        {/* The second click of a double click lands on the next step's button, which may be Impor: ignored. */}
         {next && (
-          <Button onClick={next.onClick} disabled={next.disabled} loading={next.loading} className="max-md:flex-1">
+          <Button onClick={(e) => e.detail <= 1 && next.onClick()} disabled={next.disabled} loading={next.loading} className="max-md:flex-1">
             {next.label}
           </Button>
         )}

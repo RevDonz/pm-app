@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { clearImportMark, isUncertain, markImport, type ImportSource } from "@/lib/importRun";
+import { clearImportMark, isUncertain, markImport, readImportMark, type ImportSource } from "@/lib/importRun";
 
 export interface ImportRun<R> {
   /** When the running import started (Date.now()), or null. */
@@ -36,6 +36,8 @@ export function useImportRun<R>({ userId, projectId, source }: { userId: string;
     if (lock.current) return;
     lock.current = true;
     const before = run.uncertain;
+    // Another file's lost import, set aside when this one was picked: a refusal here says nothing about it.
+    const prior = readImportMark(userId, projectId);
     markImport(userId, projectId, source);
     setRun({ since: Date.now(), error: null, uncertain: before, result: null });
     try {
@@ -44,7 +46,10 @@ export function useImportRun<R>({ userId, projectId, source }: { userId: string;
       setRun({ ...IDLE, result });
     } catch (err) {
       const lost = isUncertain(err);
-      if (!lost && !before) clearImportMark(userId, projectId);
+      if (!lost && !before) {
+        if (prior) markImport(userId, projectId, prior);
+        else clearImportMark(userId, projectId);
+      }
       setRun({ since: null, error: lost ? null : err, uncertain: lost || before, result: null });
     } finally {
       lock.current = false;
@@ -56,7 +61,9 @@ export function useImportRun<R>({ userId, projectId, source }: { userId: string;
     start,
     /** The refusal was read (the user goes to another step). */
     dismissError: () => setRun((r) => (r.error === null ? r : { ...r, error: null })),
-    /** Back to the beginning for another file. */
+    /** The user saw for themselves (Buka papan): a later visit starts clean. */
+    forget: () => clearImportMark(userId, projectId),
+    /** Back to the beginning for another file. The tab mark of a lost import stays. */
     reset: () => setRun(IDLE),
   };
 }
