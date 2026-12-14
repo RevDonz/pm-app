@@ -486,7 +486,7 @@ func (q *Queries) GetPageState(ctx context.Context, id uuid.UUID) (GetPageStateR
 }
 
 const getSharedPage = `-- name: GetSharedPage :one
-SELECT p.id, p.project_id, p.title, p.content
+SELECT p.id, p.project_id, p.title, p.content_rev
 FROM pages p
 JOIN projects pr ON pr.id = p.project_id
 WHERE p.share_token_hash = $1::bytea AND p.deleted_at IS NULL AND pr.archived_at IS NULL
@@ -494,10 +494,10 @@ WHERE p.share_token_hash = $1::bytea AND p.deleted_at IS NULL AND pr.archived_at
 `
 
 type GetSharedPageRow struct {
-	ID        uuid.UUID `json:"id"`
-	ProjectID uuid.UUID `json:"project_id"`
-	Title     string    `json:"title"`
-	Content   []byte    `json:"content"`
+	ID         uuid.UUID `json:"id"`
+	ProjectID  uuid.UUID `json:"project_id"`
+	Title      string    `json:"title"`
+	ContentRev int64     `json:"content_rev"`
 }
 
 // What a public link opens. One answer, no row, for an unknown or revoked
@@ -509,13 +509,13 @@ func (q *Queries) GetSharedPage(ctx context.Context, shareTokenHash []byte) (Get
 		&i.ID,
 		&i.ProjectID,
 		&i.Title,
-		&i.Content,
+		&i.ContentRev,
 	)
 	return i, err
 }
 
 const getSharedSubPage = `-- name: GetSharedSubPage :one
-SELECT title, content FROM pages
+SELECT title, content_rev FROM pages
 WHERE id = $1 AND project_id = $2 AND parent_id = $3::uuid AND deleted_at IS NULL
 `
 
@@ -526,15 +526,15 @@ type GetSharedSubPageParams struct {
 }
 
 type GetSharedSubPageRow struct {
-	Title   string `json:"title"`
-	Content []byte `json:"content"`
+	Title      string `json:"title"`
+	ContentRev int64  `json:"content_rev"`
 }
 
 // One live sub-page of a shared page, and of no other.
 func (q *Queries) GetSharedSubPage(ctx context.Context, arg GetSharedSubPageParams) (GetSharedSubPageRow, error) {
 	row := q.db.QueryRow(ctx, getSharedSubPage, arg.ID, arg.ProjectID, arg.ParentID)
 	var i GetSharedSubPageRow
-	err := row.Scan(&i.Title, &i.Content)
+	err := row.Scan(&i.Title, &i.ContentRev)
 	return i, err
 }
 

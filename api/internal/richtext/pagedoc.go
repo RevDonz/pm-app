@@ -109,6 +109,19 @@ type PageDoc struct {
 
 // ParsePageDoc is NormalizePageDoc keeping the tree.
 func ParsePageDoc(raw json.RawMessage) (*PageDoc, error) {
+	out, err := parsePageTree(raw)
+	if err != nil {
+		return nil, err
+	}
+	b, err := encodePageDoc(out)
+	if err != nil {
+		return nil, err
+	}
+	return &PageDoc{JSON: b, root: out}, nil
+}
+
+// parsePageTree reads raw and builds the normalised tree.
+func parsePageTree(raw json.RawMessage) (map[string]any, error) {
 	if len(raw) > MaxPageDocBytes {
 		return nil, ErrPageDocTooLarge
 	}
@@ -130,11 +143,7 @@ func ParsePageDoc(raw json.RawMessage) (*PageDoc, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err := encodePageDoc(out)
-	if err != nil {
-		return nil, err
-	}
-	return &PageDoc{JSON: b, root: out}, nil
+	return out, nil
 }
 
 // encodePageDoc writes a normalised tree as canonical JSON. Not json.Marshal:
@@ -166,12 +175,12 @@ func PublicPageDoc(raw json.RawMessage, mentionText string) (json.RawMessage, er
 	if err := json.Compact(&compact, raw); err != nil {
 		return nil, ErrInvalidPageDoc
 	}
-	d, err := ParsePageDoc(compact.Bytes())
+	root, err := parsePageTree(compact.Bytes())
 	if err != nil {
 		return nil, err
 	}
-	hideMentions(d.root, mentionText)
-	return encodePageDoc(d.root)
+	hideMentions(root, mentionText) // before encoding: written once
+	return encodePageDoc(root)
 }
 
 // hideMentions rewrites the mention nodes of a normalised tree in place.

@@ -21,6 +21,8 @@ type Load =
   | { kind: "loading" }
   | { kind: "gone" }
   | { kind: "failed" }
+  /** Too many are opening documents right now (503); the link is fine. */
+  | { kind: "busy" }
   /** `page` null: this sub-page is not there (any more). */
   | { kind: "ready"; root: SharedRoot; page: SharedPage | null };
 
@@ -45,7 +47,8 @@ export function SharedPageView({ token, sub }: { token: string; sub: string | nu
         const page = sub === null ? root : await fetchSharedSub(token, sub, ctl.signal).catch((err) => (isGone(err) ? null : Promise.reject(err)));
         next = { kind: "ready", root, page };
       } catch (err) {
-        next = { kind: isGone(err) ? "gone" : "failed" };
+        const busy = err instanceof ApiError && err.status === 503;
+        next = { kind: isGone(err) ? "gone" : busy ? "busy" : "failed" };
       }
       if (!ctl.signal.aborted) setLoaded({ key, load: next });
     })();
@@ -64,10 +67,15 @@ export function SharedPageView({ token, sub }: { token: string; sub: string | nu
       </Frame>
     );
   }
-  if (load.kind === "failed") {
+  if (load.kind === "failed" || load.kind === "busy") {
+    const busy = load.kind === "busy";
     return (
       <Frame>
-        <LoadFailed title="Halaman tidak bisa dimuat." hint="Periksa sambungan, atau tunggu sebentar." onRetry={() => setAttempt((n) => n + 1)} />
+        <LoadFailed
+          title={busy ? "Halaman sedang ramai dibuka." : "Halaman tidak bisa dimuat."}
+          hint={busy ? "Tautannya masih berlaku. Coba lagi sebentar lagi." : "Periksa sambungan, atau tunggu sebentar."}
+          onRetry={() => setAttempt((n) => n + 1)}
+        />
       </Frame>
     );
   }

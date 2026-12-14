@@ -29,3 +29,17 @@ func SetStoreDeadline(t interface{ Cleanup(func()) }, d time.Duration) {
 	storeDeadline = d
 	t.Cleanup(func() { storeDeadline = old })
 }
+
+// SetShareRender sets how long a public request waits for a render slot, and
+// runs before inside every render.
+func SetShareRender(h *ShareHandlers, wait time.Duration, before func()) {
+	render := h.render
+	h.wait = wait
+	h.render = func(content []byte) ([]byte, error) {
+		before()
+		return render(content)
+	}
+}
+
+// SetShareCache bounds the rendered documents h keeps and hands out.
+func SetShareCache(h *ShareHandlers, bytes int) { h.cache = newRenderCache(bytes) }

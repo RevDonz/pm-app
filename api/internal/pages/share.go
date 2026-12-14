@@ -8,6 +8,7 @@ package pages
 // dead answers the same bytes, so nothing tells whether a page exists.
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -15,7 +16,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -57,22 +61,12 @@ type Share struct {
 	URL      *string `json:"url"`
 }
 
-// SharedPage is all a public reader gets of one page.
-type SharedPage struct {
-	Title   string          `json:"title"`
-	Content json.RawMessage `json:"content"` // allow-listed; null: never edited
-}
-
-// SharedSubPage names one sub-page that goes with the shared page.
+// SharedSubPage names one sub-page that goes with the shared page. A public
+// answer is {"title","content"}, for the page the link points at also
+// "subpages" (see writeShared), and nothing else.
 type SharedSubPage struct {
 	ID    uuid.UUID `json:"id"`
 	Title string    `json:"title"`
-}
-
-// SharedRoot is the page a link points at, with its sub-pages.
-type SharedRoot struct {
-	SharedPage
-	Subpages []SharedSubPage `json:"subpages"`
 }
 
 func (h *Handlers) shareOf(raw *string) Share {
@@ -204,14 +198,23 @@ func EndAllShares(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
 // ShareHandlers serves the public routes. It never looks at the session cookie.
 type ShareHandlers struct {
 	pool    *pgxpool.Pool
-	limiter *httpx.RateLimiter // per client IP
+	limiter *httpx.RateLimiter // per client IP (IPv6: per /64)
 	trusted []netip.Prefix
 	mut     *mutation.Runner
+
+	busy   chan struct{} // one per request being served
+	slots  chan struct{} // one per render running
+	wait   time.Duration
+	cache  *renderCache
+	render func(content []byte) ([]byte, error)
 }
 
 func NewShareHandlers(pool *pgxpool.Pool, trusted []netip.Prefix) *ShareHandlers {
 	return &ShareHandlers{pool: pool, limiter: httpx.NewRateLimiter(SharePerMinute), trusted: trusted,
-		mut: mutation.NewRunner(pool, nil, "share").LogRouteOnly()}
+		mut:   mutation.NewRunner(pool, nil, "share").LogRouteOnly(),
+		busy:  make(chan struct{}, ShareInFlight),
+		slots: make(chan struct{}, ShareRenderSlots), wait: shareRenderWait, cache: newRenderCache(shareCacheBytes),
+		render: renderPublic}
 }
 
 // Mount registers the public routes on r (the /api router). The server
@@ -239,7 +242,7 @@ func ShareHeaders(next http.Handler) http.Handler {
 
 func (h *ShareHandlers) rateLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !h.limiter.Allow(httpx.ClientIP(r, h.trusted)) {
+		if !h.limiter.Allow(httpx.RateKey(httpx.ClientIP(r, h.trusted))) {
 			httpx.WriteError(w, httpx.ErrRateLimited())
 			return
 		}
@@ -259,88 +262,199 @@ func shareHash(raw string) ([]byte, bool) {
 	return token.Hash(raw), true
 }
 
-// open runs fn with the page the request's link points at, in one snapshot,
-// so a link switched off or a page deleted is gone for the whole answer. It
-// writes the error and reports false when there is none.
-func (h *ShareHandlers) open(w http.ResponseWriter, r *http.Request, fn func(ctx context.Context, q *dbq.Queries, p dbq.GetSharedPageRow) error) bool {
-	hash, ok := shareHash(chi.URLParam(r, "token"))
-	if !ok {
-		httpx.WriteError(w, errShareNotFound())
-		return false
-	}
-	err := db.WithTxIso(r.Context(), h.pool, pgx.RepeatableRead, func(ctx context.Context, tx pgx.Tx) error {
-		q := dbq.New(tx)
-		p, err := q.GetSharedPage(ctx, hash)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errShareNotFound()
-		}
-		if err != nil {
-			return fmt.Errorf("share: page: %w", err)
-		}
-		return fn(ctx, q, p)
-	})
-	if err != nil {
-		h.mut.WriteError(w, r, err)
-		return false
-	}
-	return true
+// sharedView is what a request may see now, without the document itself.
+type sharedView struct {
+	key   renderKey
+	title string
+	subs  []SharedSubPage // nil for a sub-page
 }
 
-// publicPage is a stored page as a stranger may read it. A document that
-// cannot be rebuilt from the allow-list is not sent at all.
-func publicPage(title string, content []byte) (SharedPage, error) {
-	out := SharedPage{Title: title}
+// look checks the link and finds the page asked for: the shared page (sub
+// nil) or one of its sub-pages.
+func look(ctx context.Context, q *dbq.Queries, hash []byte, sub *uuid.UUID) (sharedView, error) {
+	p, err := q.GetSharedPage(ctx, hash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return sharedView{}, errShareNotFound()
+	}
+	if err != nil {
+		return sharedView{}, fmt.Errorf("share: page: %w", err)
+	}
+	if sub != nil {
+		s, err := q.GetSharedSubPage(ctx, dbq.GetSharedSubPageParams{ID: *sub, ProjectID: p.ProjectID, ParentID: p.ID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return sharedView{}, errShareNotFound()
+		}
+		if err != nil {
+			return sharedView{}, fmt.Errorf("share: sub-page: %w", err)
+		}
+		return sharedView{key: renderKey{*sub, s.ContentRev}, title: s.Title}, nil
+	}
+	rows, err := q.ListSharedSubPages(ctx, dbq.ListSharedSubPagesParams{ProjectID: p.ProjectID, ParentID: p.ID})
+	if err != nil {
+		return sharedView{}, fmt.Errorf("share: sub-pages: %w", err)
+	}
+	v := sharedView{key: renderKey{p.ID, p.ContentRev}, title: p.Title, subs: []SharedSubPage{}}
+	for _, r := range rows {
+		v.subs = append(v.subs, SharedSubPage{ID: r.ID, Title: r.Title})
+	}
+	return v, nil
+}
+
+// view runs look, and then also when more is to be read, in one snapshot: a
+// link switched off or a page deleted is gone for all of it.
+func (h *ShareHandlers) view(ctx context.Context, hash []byte, sub *uuid.UUID, then func(ctx context.Context, q *dbq.Queries, v sharedView) error) (sharedView, error) {
+	var v sharedView
+	err := db.WithTxIso(ctx, h.pool, pgx.RepeatableRead, func(ctx context.Context, tx pgx.Tx) error {
+		q := dbq.New(tx)
+		var err error
+		if v, err = look(ctx, q, hash, sub); err != nil || then == nil {
+			return err
+		}
+		return then(ctx, q, v)
+	})
+	return v, err
+}
+
+// renderPublic is a stored document as a stranger may read it (nil: never
+// edited). One that cannot be rebuilt from the allow-list is not sent at all.
+func renderPublic(content []byte) ([]byte, error) {
 	if content == nil {
-		return out, nil
+		return nil, nil
 	}
 	doc, err := richtext.PublicPageDoc(content, publicMention)
 	if err != nil {
-		return SharedPage{}, fmt.Errorf("share: document: %w", err)
+		return nil, fmt.Errorf("share: document: %w", err)
 	}
-	out.Content = doc
-	return out, nil
+	return doc, nil
 }
 
-func (h *ShareHandlers) root(w http.ResponseWriter, r *http.Request) {
-	var out SharedRoot
-	if !h.open(w, r, func(ctx context.Context, q *dbq.Queries, p dbq.GetSharedPageRow) error {
-		page, err := publicPage(p.Title, p.Content)
-		if err != nil {
-			return err
+var errShareBusy = &httpx.Error{Status: http.StatusServiceUnavailable, Code: "share_busy", Message: "Halaman sedang ramai dibuka. Coba lagi sebentar lagi."}
+
+// document is the page asked for with its rendered document: from the cache,
+// else rendered in one of the slots, after checking the link once more (it may
+// have been switched off while waiting). The stored document is read only with
+// a slot held, and rendered with no transaction open. release, set whenever err
+// is nil, says the document has been sent.
+func (h *ShareHandlers) document(ctx context.Context, hash []byte, sub *uuid.UUID) (v sharedView, doc []byte, release func(), err error) {
+	if v, err = h.view(ctx, hash, sub, nil); err != nil {
+		return v, nil, nil, err
+	}
+	if doc, release, ok := h.cache.acquire(v.key); ok {
+		return v, doc, release, nil
+	}
+	timer := time.NewTimer(h.wait)
+	defer timer.Stop()
+	select {
+	case h.slots <- struct{}{}:
+		defer func() { <-h.slots }()
+	case <-timer.C:
+		return v, nil, nil, errShareBusy
+	case <-ctx.Done():
+		return v, nil, nil, ctx.Err()
+	}
+	var content []byte
+	v, err = h.view(ctx, hash, sub, func(ctx context.Context, q *dbq.Queries, v sharedView) error {
+		var cached bool
+		if doc, release, cached = h.cache.acquire(v.key); cached { // rendered while we waited
+			return nil
 		}
-		subs, err := q.ListSharedSubPages(ctx, dbq.ListSharedSubPagesParams{ProjectID: p.ProjectID, ParentID: p.ID})
-		if err != nil {
-			return fmt.Errorf("share: sub-pages: %w", err)
-		}
-		out = SharedRoot{SharedPage: page, Subpages: []SharedSubPage{}}
-		for _, s := range subs {
-			out.Subpages = append(out.Subpages, SharedSubPage{ID: s.ID, Title: s.Title})
+		var err error
+		if content, err = q.GetPageContent(ctx, v.key.page); err != nil {
+			return fmt.Errorf("share: content: %w", err)
 		}
 		return nil
-	}) {
-		return
+	})
+	if err != nil {
+		if release != nil {
+			release()
+		}
+		return v, nil, nil, err
 	}
-	httpx.WriteJSON(w, http.StatusOK, out)
+	if release != nil {
+		return v, doc, release, nil
+	}
+	if doc, err = h.render(content); err != nil {
+		return v, nil, nil, err
+	}
+	var ok bool
+	// Cloned: the cache counts bytes, not spare capacity.
+	if doc, release, ok = h.cache.add(v.key, bytes.Clone(doc)); !ok {
+		return v, nil, nil, errShareBusy
+	}
+	return v, doc, release, nil
 }
 
+func (h *ShareHandlers) root(w http.ResponseWriter, r *http.Request) { h.serve(w, r, nil) }
+
 func (h *ShareHandlers) sub(w http.ResponseWriter, r *http.Request) {
-	id, idErr := uuid.Parse(chi.URLParam(r, "id"))
-	var out SharedPage
-	if !h.open(w, r, func(ctx context.Context, q *dbq.Queries, p dbq.GetSharedPageRow) error {
-		if idErr != nil {
-			return errShareNotFound()
-		}
-		s, err := q.GetSharedSubPage(ctx, dbq.GetSharedSubPageParams{ID: id, ProjectID: p.ProjectID, ParentID: p.ID})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errShareNotFound()
-		}
-		if err != nil {
-			return fmt.Errorf("share: sub-page: %w", err)
-		}
-		out, err = publicPage(s.Title, s.Content)
-		return err
-	}) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteError(w, errShareNotFound())
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, out)
+	h.serve(w, r, &id)
+}
+
+func (h *ShareHandlers) serve(w http.ResponseWriter, r *http.Request, sub *uuid.UUID) {
+	hash, ok := shareHash(chi.URLParam(r, "token"))
+	if !ok {
+		httpx.WriteError(w, errShareNotFound())
+		return
+	}
+	select {
+	case h.busy <- struct{}{}:
+		defer func() { <-h.busy }()
+	default:
+		h.fail(w, r, errShareBusy)
+		return
+	}
+	v, doc, release, err := h.document(r.Context(), hash, sub)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	defer release()
+	// A reader that does not take the answer loses it. Lifted again after, for
+	// the next request on this connection; an error here only means the writer
+	// has no deadlines (tests).
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Now().Add(ShareWriteTimeout))
+	if writeShared(w, v, doc) && !errors.Is(rc.Flush(), os.ErrDeadlineExceeded) {
+		_ = rc.SetWriteDeadline(time.Time{})
+	}
+}
+
+func (h *ShareHandlers) fail(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, errShareBusy) {
+		w.Header().Set("Retry-After", strconv.Itoa(int(shareRenderWait/time.Second)))
+	}
+	if r.Context().Err() == nil { // else the reader has gone
+		h.mut.WriteError(w, r, err)
+	}
+}
+
+// writeShared writes the answer around the document without copying it: the
+// bytes are the cache's own, so many readers of a large page cost little. It
+// reports whether all of it was written.
+func writeShared(w http.ResponseWriter, v sharedView, doc []byte) bool {
+	title, _ := json.Marshal(v.title)
+	head := append(append([]byte(`{"title":`), title...), `,"content":`...)
+	var tail []byte
+	if v.subs != nil {
+		subs, _ := json.Marshal(v.subs)
+		tail = append(append(tail, `,"subpages":`...), subs...)
+	}
+	tail = append(tail, "}\n"...)
+	if doc == nil {
+		doc = []byte("null")
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(head)+len(doc)+len(tail)))
+	w.WriteHeader(http.StatusOK)
+	for _, part := range [][]byte{head, doc, tail} {
+		if _, err := w.Write(part); err != nil {
+			return false
+		}
+	}
+	return true
 }

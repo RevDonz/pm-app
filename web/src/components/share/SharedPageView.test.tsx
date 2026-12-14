@@ -110,3 +110,16 @@ test("a failed load can be tried again", async () => {
   await settle();
   expect(h1()).toBe("Panduan");
 });
+
+test("a busy server is said kindly, and trying again shows the page", async () => {
+  const good = answers;
+  answers = { [`/api/share/${TOKEN}`]: { status: 503, body: { error: { code: "share_busy", message: "Halaman sedang ramai dibuka. Coba lagi sebentar lagi." } } } };
+  await show(null);
+  const alert = host.querySelector("[role=alert]")!;
+  expect(alert.textContent).toContain("Halaman sedang ramai dibuka.");
+  expect(alert.textContent).toContain("Tautannya masih berlaku. Coba lagi sebentar lagi.");
+  answers = good;
+  await act(async () => [...host.querySelectorAll("button")].find((b) => b.textContent === "Coba lagi")!.click());
+  await settle();
+  expect(h1()).toBe("Panduan");
+});

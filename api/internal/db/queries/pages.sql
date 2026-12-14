@@ -554,7 +554,7 @@ WHERE share_token IS NOT NULL;
 -- name: GetSharedPage :one
 -- What a public link opens. One answer, no row, for an unknown or revoked
 -- link, a deleted page, a deleted parent and an archived project.
-SELECT p.id, p.project_id, p.title, p.content
+SELECT p.id, p.project_id, p.title, p.content_rev
 FROM pages p
 JOIN projects pr ON pr.id = p.project_id
 WHERE p.share_token_hash = sqlc.arg(share_token_hash)::bytea AND p.deleted_at IS NULL AND pr.archived_at IS NULL
@@ -568,5 +568,5 @@ ORDER BY sort_key, id;
 
 -- name: GetSharedSubPage :one
 -- One live sub-page of a shared page, and of no other.
-SELECT title, content FROM pages
+SELECT title, content_rev FROM pages
 WHERE id = sqlc.arg(id) AND project_id = sqlc.arg(project_id) AND parent_id = sqlc.arg(parent_id)::uuid AND deleted_at IS NULL;
