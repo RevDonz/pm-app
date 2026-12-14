@@ -97,6 +97,7 @@ const EMPTY: ProjectAnalytics = {
   by_label: [],
   created_vs_done: [{ start: "2026-12-07", created: 0, done: 0, cancelled: 0 }],
   velocity: { metric: "count", cycles: [], average_last_3: null },
+  progress: { done: 0, total: 0, modules: [] },
 };
 const CYCLE = { id: "c1", name: "Siklus 12", start_date: "2026-11-15", end_date: "2026-11-28", committed: 8, completed: 6 };
 
@@ -179,10 +180,10 @@ test("OverviewScreen shows every number of the report in its own place; a row ke
   const report: OverviewAnalytics = {
     range: { from: "2026-11-13", to: "2026-12-12", bucket: "day" },
     generated_at: "2026-12-12T03:42:00Z",
-    totals: { open: 1101, overdue: 1202, created: 1303, done: 1404 },
+    totals: { open: 1101, overdue: 1202, created: 1303, done: 1404, progress_done: 34, progress_total: 50 },
     projects: [
-      { id: "p1", key: "BIL", name: "Billing", emoji: "💳", open: 901, overdue: 802, created: 703, done: 604 },
-      { id: "p2", key: "WEB", name: "Web", emoji: "🌐", open: 200, overdue: 400, created: 600, done: 800 },
+      { id: "p1", key: "BIL", name: "Billing", emoji: "💳", open: 901, overdue: 802, created: 703, done: 604, progress_done: 34, progress_total: 50 },
+      { id: "p2", key: "WEB", name: "Web", emoji: "🌐", open: 200, overdue: 400, created: 600, done: 800, progress_done: 0, progress_total: 0 },
     ],
   };
   await open("/analytics?range=30", <OverviewScreen />);
@@ -193,12 +194,14 @@ test("OverviewScreen shows every number of the report in its own place; a row ke
     ["30 hari terakhir, termasuk arsip", "Dibuat", "1.303"],
     ["30 hari terakhir, termasuk arsip", "Selesai", "1.404"],
   ]);
-  expect(host.textContent).toContain("Terbuka dan Lewat tenggat: saat ini. Dibuat dan Selesai: 30 hari terakhir.");
+  expect(host.textContent).toContain("Progres, Terbuka, dan Lewat tenggat: saat ini. Dibuat dan Selesai: 30 hari terakhir.");
   expect([...host.querySelectorAll("tr")].map((tr) => texts(tr.children))).toEqual([
-    ["Proyek", "Terbuka", "Lewat tenggat", "Dibuat", "Selesai"],
-    ["💳BillingBIL", "901", "802", "703", "604"],
-    ["🌐WebWEB", "200", "400", "600", "800"],
+    ["Proyek", "Progres", "Terbuka", "Lewat tenggat", "Dibuat", "Selesai"],
+    ["💳BillingBIL", "68% · 34 dari 50 task", "901", "802", "703", "604"],
+    ["🌐WebWEB", "Belum ada task", "200", "400", "600", "800"],
   ]);
+  expect(host.querySelector('section[aria-labelledby="overall-progress"]')!.textContent).toContain("68% · 34 dari 50 task");
+  expect([...host.querySelectorAll('[role="progressbar"]')].map((b) => b.getAttribute("aria-label"))).toEqual(["Progres semua proyek", "Progres Billing"]);
   const links = () => [...host.querySelectorAll("tbody a")].map((a) => a.getAttribute("href"));
   expect(links()).toEqual(["/p/BIL/analytics?range=30", "/p/WEB/analytics?range=30"]);
 
@@ -206,6 +209,14 @@ test("OverviewScreen shows every number of the report in its own place; a row ke
   expect(links()[0]).toBe("/p/BIL/analytics?from=2026-01-05&to=2026-02-01");
   await act(async () => window.history.replaceState(null, "", "/analytics"));
   expect(links()[0]).toBe("/p/BIL/analytics");
+
+  // By share, the most first; a project without tasks is last.
+  const sortBy = () => [...host.querySelectorAll("th button")].find((b) => b.textContent === "Progres")! as HTMLButtonElement;
+  const names = () => [...host.querySelectorAll("tbody tr")].map((tr) => tr.getAttribute("data-project"));
+  await act(async () => sortBy().click());
+  expect(names()).toEqual(["BIL", "WEB"]);
+  await act(async () => sortBy().click());
+  expect(names()).toEqual(["WEB", "BIL"]);
 });
 
 test("clearing a filter that had no matches never says the project is empty, also when the next request fails", async () => {
@@ -265,6 +276,19 @@ test("the people's card keeps its table when nobody has open tasks but someone f
   expect(card(title).textContent).toContain("Tidak ada task terbuka.");
   expect(await table(title)).toEqual([["Penerima tugas", "Terbuka", "Poin terbuka", "Selesai"], ["Orang 17", "0", "0", "3"]]);
   expect(button("Lihat sebagai tabel", card("Task terbuka per label"))).toBeUndefined();
+});
+
+test("the progress card stays when the range or the filter leaves nothing else to show", async () => {
+  await open("/p/BIL/analytics", <AnalyticsScreen />);
+  // Only archived done tasks, finished long ago: an empty report, but not an empty project.
+  await calls[0].answer({ ...EMPTY, progress: { done: 7, total: 7, modules: [] } });
+  expect(host.textContent).toContain("Belum ada task untuk dianalisis.");
+  expect(card("Progres").textContent).toContain("100% · 7 dari 7 task");
+  await act(async () => window.history.replaceState(null, "", "/p/BIL/analytics?q=zzz"));
+  await wait(REQUEST_DEBOUNCE_MS);
+  await calls[1].answer({ ...EMPTY, progress: { done: 7, total: 7, modules: [] } });
+  expect(host.textContent).toContain("Tidak ada task yang cocok dengan filter.");
+  expect(card("Progres").textContent).toContain("100% · 7 dari 7 task");
 });
 
 test("pressing the bucket that is already on asks for nothing", async () => {

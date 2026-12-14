@@ -23,6 +23,9 @@ type OverviewProject struct {
 	Overdue int64     `json:"overdue"`
 	Created int64     `json:"created"`
 	Done    int64     `json:"done"`
+	// Progress as of now (Progress's definition), not of the range.
+	ProgressDone  int64 `json:"progress_done"`
+	ProgressTotal int64 `json:"progress_total"`
 }
 
 // OverviewTotals sums the overview's project rows (R11).
@@ -31,6 +34,9 @@ type OverviewTotals struct {
 	Overdue int64 `json:"overdue"`
 	Created int64 `json:"created"`
 	Done    int64 `json:"done"`
+
+	ProgressDone  int64 `json:"progress_done"`
+	ProgressTotal int64 `json:"progress_total"`
 }
 
 // OverviewAnalytics is the body of GET /api/analytics/overview (spec §5.5).
@@ -66,6 +72,8 @@ func LoadOverview(ctx context.Context, q *dbq.Queries, user auth.User, r Range, 
 		out.Totals.Overdue += row.Overdue
 		out.Totals.Created += row.Created
 		out.Totals.Done += row.Done
+		out.Totals.ProgressDone += row.ProgressDone
+		out.Totals.ProgressTotal += row.ProgressTotal
 	}
 	return out, nil
 }

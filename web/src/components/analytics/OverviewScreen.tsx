@@ -6,18 +6,23 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
 import { cn } from "@/components/ui/cn";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { ProgressBar } from "@/components/ui/ProgressBar";
 import { rangeCaption, rangeFromSearch, rangeToSearch, useOverviewAnalytics, type OverviewProject } from "@/lib/analytics";
 import { searchString } from "@/lib/filter";
 import { formatNumber } from "@/lib/number";
+import { progressPercent, progressText } from "@/lib/progress";
 import { useTodayWIB } from "@/lib/useNow";
 import { OverviewSkeleton } from "./AnalyticsSkeleton";
+import { CHART_CARD } from "./ChartCard";
 import { RangeControl } from "./RangeControl";
 import { AnalyticsHeading, ReportFrame, Updated } from "./states";
 import { NOW_CAPTION, StatCards, withArchive } from "./StatCards";
 
-type SortKey = "name" | "open" | "overdue" | "created" | "done";
+type SortKey = "name" | "progress" | "open" | "overdue" | "created" | "done";
 const COLUMNS: { key: SortKey; label: string }[] = [
   { key: "name", label: "Proyek" },
+  // Second, so it is on screen beside the name on a phone.
+  { key: "progress", label: "Progres" },
   { key: "open", label: "Terbuka" },
   { key: "overdue", label: "Lewat tenggat" },
   { key: "created", label: "Dibuat" },
@@ -52,6 +57,7 @@ export function OverviewScreen() {
             <EmptyState role="status" icon={BarChart3} text="Belum ada proyek yang bisa Anda lihat." />
           ) : (
             <>
+              {report.totals.progress_total !== undefined && <OverallProgress done={report.totals.progress_done ?? 0} total={report.totals.progress_total} />}
               <StatCards
                 groups={[
                   { caption: NOW_CAPTION, stats: [{ label: "Terbuka", value: report.totals.open }, { label: "Lewat tenggat", value: report.totals.overdue }] },
@@ -59,7 +65,7 @@ export function OverviewScreen() {
                 ]}
               />
               <div className="flex flex-col gap-1.5">
-                <p className="text-sm text-muted">{`Terbuka dan Lewat tenggat: saat ini. Dibuat dan Selesai: ${rangeCaption(shown)}.`}</p>
+                <p className="text-sm text-muted">{`Progres, Terbuka, dan Lewat tenggat: saat ini. Dibuat dan Selesai: ${rangeCaption(shown)}.`}</p>
                 <ProjectTable projects={report.projects} rangeQuery={rangeQuery} />
               </div>
             </>
@@ -70,19 +76,40 @@ export function OverviewScreen() {
   );
 }
 
+/** Every listed project's tasks together, as of now. */
+function OverallProgress({ done, total }: { done: number; total: number }) {
+  return (
+    <section aria-labelledby="overall-progress" className={CHART_CARD}>
+      <div className="flex flex-col gap-0.5">
+        <h2 id="overall-progress" className="text-base font-semibold text-text">
+          Progres semua proyek
+        </h2>
+        <p className="text-sm text-muted">Saat ini, termasuk arsip. Task yang dibatalkan tidak dihitung; rentang tidak berlaku.</p>
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <p className="text-lg font-bold tabular-nums text-text">{progressText(done, total)}</p>
+        <ProgressBar done={done} total={total} label="Progres semua proyek" />
+      </div>
+    </section>
+  );
+}
+
+/** What the Progres column sorts by: the share, a project without tasks lowest. */
+const share = (p: OverviewProject) => progressPercent(p.progress_done ?? 0, p.progress_total ?? 0) ?? -1;
+
 function ProjectTable({ projects, rangeQuery }: { projects: OverviewProject[]; rangeQuery: string }) {
   // The api's own order is most open first.
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "open", desc: true });
   const rows = useMemo(() => {
     const { key, desc } = sort;
     const byName = (a: OverviewProject, b: OverviewProject) => a.name.localeCompare(b.name, "id") || a.key.localeCompare(b.key);
-    const by = (a: OverviewProject, b: OverviewProject) => (key === "name" ? byName(a, b) : a[key] - b[key]);
+    const by = (a: OverviewProject, b: OverviewProject) => (key === "name" ? byName(a, b) : key === "progress" ? share(a) - share(b) : a[key] - b[key]);
     return [...projects].sort((a, b) => (desc ? -1 : 1) * by(a, b) || byName(a, b));
   }, [projects, sort]);
   const frozen = "sticky left-0 z-[1] bg-inherit max-md:border-r max-md:border-r-border";
   return (
     <div className="overflow-x-auto rounded-card border border-border bg-surface [container-type:inline-size]">
-      <table className="w-full min-w-[34rem] border-separate border-spacing-0 text-left text-sm">
+      <table className="w-full min-w-[45rem] border-separate border-spacing-0 text-left text-sm">
         <caption className="sr-only">Angka per proyek</caption>
         <thead>
           <tr className="bg-surface">
@@ -97,7 +124,7 @@ function ProjectTable({ projects, rangeQuery }: { projects: OverviewProject[]; r
                     onClick={() => setSort((s) => (s.key === key ? { key, desc: !s.desc } : { key, desc: key !== "name" }))}
                     className={cn(
                       "flex min-h-11 w-full items-center gap-1 whitespace-nowrap px-3 text-xs font-semibold uppercase tracking-wide hover:text-text md:min-h-10",
-                      key !== "name" && "justify-end",
+                      key !== "name" && key !== "progress" && "justify-end",
                       on ? "text-text" : "text-muted",
                     )}
                   >
@@ -127,6 +154,12 @@ function ProjectTable({ projects, rangeQuery }: { projects: OverviewProject[]; r
                   <span className="shrink-0 text-xs font-semibold text-muted max-md:hidden">{p.key}</span>
                 </Link>
               </th>
+              <td className="w-48 min-w-44 px-3 py-2">
+                <span className="flex flex-col gap-1">
+                  <span className="whitespace-nowrap">{progressText(p.progress_done ?? 0, p.progress_total ?? 0)}</span>
+                  <ProgressBar done={p.progress_done ?? 0} total={p.progress_total ?? 0} label={`Progres ${p.name}`} />
+                </span>
+              </td>
               {([p.open, p.overdue, p.created, p.done] as const).map((v, i) => (
                 <td key={i} className="px-3 py-2 text-right">
                   {formatNumber(v)}

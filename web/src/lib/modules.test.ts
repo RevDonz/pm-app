@@ -3,9 +3,7 @@ import { ApiError } from "./api";
 import {
   moduleBody,
   moduleErrorText,
-  moduleProgressOf,
-  moduleProgressText,
-  moduleShare,
+  moduleTasks,
   pointsProgressText,
   pointsShare,
   sortModules,
@@ -13,18 +11,16 @@ import {
   validateModuleDraft,
   withModule,
 } from "./modules";
-import type { Item, Module, Status } from "./types";
+import type { Module } from "./types";
 
 function mod(id: string, name: string): Module {
   return { id, project_id: "p", name, description: null, lead_user_id: null, start_date: null, target_date: null, version: 1, created_at: "2026-12-01T00:00:00Z" };
 }
 
-test("moduleProgressText: total 20, done 12, cancelled 0 → '12 dari 20 task selesai'; cancelled leave the denominator", () => {
-  expect(moduleProgressText({ total: 20, done: 12, cancelled: 0 })).toBe("12 dari 20 task selesai");
-  expect(moduleProgressText({ total: 20, done: 12, cancelled: 3 })).toBe("12 dari 17 task selesai");
-  // Edges: no task at all, every task cancelled.
-  expect(moduleProgressText({ total: 0, done: 0, cancelled: 0 })).toBe("Belum ada task");
-  expect(moduleProgressText({ total: 2, done: 0, cancelled: 2 })).toBe("Semua dibatalkan");
+test("moduleTasks: done of total − cancelled, the analytics' progress definition", () => {
+  expect(moduleTasks({ total: 20, done: 12, cancelled: 0 })).toEqual({ done: 12, total: 20 });
+  expect(moduleTasks({ total: 20, done: 12, cancelled: 3 })).toEqual({ done: 12, total: 17 });
+  expect(moduleTasks({ total: 2, done: 0, cancelled: 2 })).toEqual({ done: 0, total: 0 });
 });
 
 test("targetText('2027-01-20') → 'Target 20 Jan'", () => {
@@ -35,40 +31,11 @@ test("targetText('2027-01-20') → 'Target 20 Jan'", () => {
 });
 
 describe("progress", () => {
-  const statuses = [
-    { id: "s-todo", category: "unstarted" },
-    { id: "s-done", category: "done" },
-    { id: "s-cancel", category: "cancelled" },
-    { id: "s-wait", category: "awaiting_confirmation" },
-  ] as Status[];
-  const it = (id: string, status: string, modules: string[] | undefined, points?: number): Item =>
-    ({ id, status_id: status, ...(modules ? { module_ids: modules } : {}), ...(points !== undefined ? { estimate_points: points } : {}) }) as Item;
-
-  test("moduleProgressOf counts the module's board tasks; cancelled points leave the denominator", () => {
-    const items = new Map(
-      [
-        it("a", "s-todo", ["m1"], 3),
-        it("b", "s-done", ["m1", "m2"], 5),
-        it("c", "s-cancel", ["m1"], 8),
-        it("d", "s-wait", ["m1"]),
-        it("e", "s-done", ["m2"], 2),
-        it("f", "s-done", undefined, 13), // module_ids absent = no module (F3)
-      ].map((x) => [x.id, x]),
-    );
-    const p = moduleProgressOf(items.values(), statuses, "m1");
-    expect(p).toEqual({ total: 4, done: 1, cancelled: 1, points_total: 16, points_done: 5, points_cancelled: 8 });
-    expect(moduleProgressText(p)).toBe("1 dari 3 task selesai");
-    expect(pointsProgressText(p)).toBe("5 dari 8 poin selesai");
-    expect(moduleShare(p)).toBeCloseTo(1 / 3);
-  });
-
-  test("pointsProgressText without points; moduleShare without tasks", () => {
+  test("pointsProgressText without points", () => {
     expect(pointsProgressText({ points_total: 0, points_done: 0, points_cancelled: 0 })).toBe("Belum ada estimasi poin");
     expect(pointsProgressText({ points_total: 8, points_done: 0, points_cancelled: 8 })).toBe("Semua dibatalkan");
     expect(pointsShare({ points_total: 16, points_done: 5, points_cancelled: 8 })).toBeCloseTo(5 / 8);
     expect(pointsShare({ points_total: 0, points_done: 0, points_cancelled: 0 })).toBe(0);
-    expect(moduleShare({ total: 0, done: 0, cancelled: 0 })).toBe(0);
-    expect(moduleShare({ total: 2, done: 0, cancelled: 2 })).toBe(0);
   });
 });
 

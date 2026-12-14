@@ -28,6 +28,8 @@ export function useCycleProgress(projectId: string, today: string, enabled: bool
     queryFn: ({ signal }) => apiFetch<ProgressAnswer>(`/api/projects/${encodeURIComponent(projectId)}/progress`, { signal }),
     enabled,
     placeholderData: keepPreviousData,
+    // Only pages that show it listen for the events that change it (useCycleInvalidation): ask again on opening.
+    refetchOnMount: "always",
     refetchOnWindowFocus: false,
   });
 }

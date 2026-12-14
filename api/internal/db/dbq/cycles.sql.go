@@ -745,7 +745,7 @@ SELECT m.id AS module_id,
 FROM modules m
 LEFT JOIN work_item_modules wm ON wm.module_id = m.id
 LEFT JOIN work_items w ON w.id = wm.item_id
-     AND w.deleted_at IS NULL AND w.archived_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
+     AND w.deleted_at IS NULL AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
 LEFT JOIN statuses s ON s.id = w.status_id
 WHERE m.project_id = $1
 GROUP BY m.id
@@ -762,8 +762,9 @@ type ModuleProgressRow struct {
 	PointsCancelled int32     `json:"points_cancelled"`
 }
 
-// Per module of the project, its tasks ON THE BOARD (ruling F28: soft-deleted,
-// archived and intake items are not counted) by category, and their points
+// Per module of the project, its tasks (soft-deleted and intake items are not
+// counted; archived ones are, so progress does not drop after archiving) by
+// category, and their points
 // (null as 0). Modules without tasks are listed with zeros. points_total is
 // the raw sum over every counted task, cancelled ones included; clients that
 // leave cancelled tasks out of the denominator subtract points_cancelled.

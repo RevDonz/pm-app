@@ -61,6 +61,7 @@ type Input struct {
 	Items    []items.DTO
 	Statuses []StatusInfo
 	Labels   []LabelInfo
+	Modules  []ModuleInfo // by name; only progress reads them
 	Users    map[uuid.UUID]string
 	History  []HistoryRow
 	Range    Range
@@ -130,6 +131,7 @@ type Report struct {
 	ByLabel       []LabelCount    `json:"by_label"`
 	CreatedVsDone []SeriesPoint   `json:"created_vs_done"`
 	Velocity      cycles.Velocity `json:"velocity"`
+	Progress      Progress        `json:"progress"`
 }
 
 // Compute aggregates the project analytics of in (spec §5.5), a pure
@@ -172,6 +174,7 @@ func Compute(in Input) Report {
 	for _, s := range in.Statuses {
 		category[s.ID] = s.Category
 	}
+	out.Progress = progressOf(in.Items, category, in.Modules)
 	today := wib.Format(in.Today)
 
 	kept := make(map[uuid.UUID]*items.DTO, len(in.Items))

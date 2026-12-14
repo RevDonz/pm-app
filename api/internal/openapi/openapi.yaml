@@ -2991,6 +2991,7 @@ components:
             - done
         modules:
           type: array
+          description: Task yang dihapus dan task di Intake tidak dihitung; task yang diarsipkan dihitung. Progres = done ÷ (total − cancelled).
           items:
             type: object
             properties:
@@ -3228,6 +3229,39 @@ components:
           - metric
           - cycles
           - average_last_3
+        progress:
+          type: object
+          description: 'Progres saat ini: task selesai dibagi semua task. Task dibatalkan, Intake, dan terhapus tidak dihitung; task selesai yang diarsipkan dihitung. Tidak terpengaruh rentang atau filter.'
+          properties:
+            done:
+              type: integer
+            total:
+              type: integer
+            modules:
+              type: array
+              description: Semua modul menurut nama, lalu "Tanpa modul" (module_id null) bila ada task-nya. Task dengan beberapa modul dihitung di setiap modul.
+              items:
+                type: object
+                properties:
+                  module_id:
+                    type: string
+                    format: uuid
+                    nullable: true
+                  name:
+                    type: string
+                  done:
+                    type: integer
+                  total:
+                    type: integer
+                required:
+                - module_id
+                - name
+                - done
+                - total
+          required:
+          - done
+          - total
+          - modules
       required:
       - range
       - generated_at
@@ -3238,6 +3272,7 @@ components:
       - by_label
       - created_vs_done
       - velocity
+      - progress
     AnalyticsOverview:
       type: object
       properties:
@@ -3275,11 +3310,19 @@ components:
               type: integer
             done:
               type: integer
+            progress_done:
+              type: integer
+              description: Task selesai saat ini, termasuk arsip.
+            progress_total:
+              type: integer
+              description: Semua task saat ini, tanpa yang dibatalkan, di Intake, atau dihapus.
           required:
           - open
           - overdue
           - created
           - done
+          - progress_done
+          - progress_total
         projects:
           type: array
           items:
@@ -3302,6 +3345,10 @@ components:
                 type: integer
               done:
                 type: integer
+              progress_done:
+                type: integer
+              progress_total:
+                type: integer
             required:
             - id
             - key
@@ -3311,6 +3358,8 @@ components:
             - overdue
             - created
             - done
+            - progress_done
+            - progress_total
       required:
       - range
       - generated_at

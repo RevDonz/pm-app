@@ -83,6 +83,10 @@ func LoadReport(ctx context.Context, q *dbq.Queries, user auth.User, projectID u
 	if err != nil {
 		return Report{}, fmt.Errorf("analytics: labels: %w", err)
 	}
+	mods, err := q.ListProjectModules(ctx, projectID)
+	if err != nil {
+		return Report{}, fmt.Errorf("analytics: modules: %w", err)
+	}
 	cys, err := q.ListProjectCycles(ctx, projectID)
 	if err != nil {
 		return Report{}, fmt.Errorf("analytics: cycles: %w", err)
@@ -101,6 +105,9 @@ func LoadReport(ctx context.Context, q *dbq.Queries, user auth.User, projectID u
 	}
 	for _, l := range lbs {
 		in.Labels = append(in.Labels, LabelInfo{ID: l.ID, Name: l.Name, Color: l.Color})
+	}
+	for _, m := range mods {
+		in.Modules = append(in.Modules, ModuleInfo{ID: m.ID, Name: m.Name})
 	}
 	day := today.Format(time.DateOnly)
 	for _, c := range cys {

@@ -153,6 +153,9 @@ type row struct {
 	Overdue int       `json:"overdue"`
 	Created int       `json:"created"`
 	Done    int       `json:"done"`
+	// Progress, as of now (not the range).
+	ProgressDone  int `json:"progress_done"`
+	ProgressTotal int `json:"progress_total"`
 }
 
 type overviewResp struct {
@@ -167,6 +170,9 @@ type overviewResp struct {
 		Overdue int `json:"overdue"`
 		Created int `json:"created"`
 		Done    int `json:"done"`
+
+		ProgressDone  int `json:"progress_done"`
+		ProgressTotal int `json:"progress_total"`
 	} `json:"totals"`
 	Projects []row `json:"projects"`
 }
@@ -242,7 +248,7 @@ func TestOverviewDefinitions(t *testing.T) {
 	assert.Equal(t, "2026-12-12T03:00:00Z", out.GeneratedAt)
 	require.Len(t, out.Projects, 2)
 	got := out.Projects[0]
-	assert.Equal(t, row{ID: p, Key: "DEF", Name: "Definisi", Emoji: "📦", Open: 6, Overdue: 2, Created: 6, Done: 9}, got)
+	assert.Equal(t, row{ID: p, Key: "DEF", Name: "Definisi", Emoji: "📦", Open: 6, Overdue: 2, Created: 6, Done: 9, ProgressDone: 10, ProgressTotal: 17}, got)
 	assert.Equal(t, row{ID: empty, Key: "KSG", Name: "Kosong", Emoji: "📦"}, out.Projects[1], "a project with no items has a zero row")
 	assert.Equal(t, 6, out.Totals.Open)
 	assert.Equal(t, 2, out.Totals.Overdue)
@@ -256,7 +262,7 @@ func TestOverviewDefinitions(t *testing.T) {
 	assert.Equal(t, "week", def.Range.Bucket)
 	// The range moves the "created" and "done" columns only.
 	narrow := overview(t, e.h, e.c, "?from=2026-12-02&to=2026-12-02")
-	assert.Equal(t, row{ID: p, Key: "DEF", Name: "Definisi", Emoji: "📦", Open: 6, Overdue: 2, Created: 3, Done: 2}, narrow.Projects[0],
+	assert.Equal(t, row{ID: p, Key: "DEF", Name: "Definisi", Emoji: "📦", Open: 6, Overdue: 2, Created: 3, Done: 2, ProgressDone: 10, ProgressTotal: 17}, narrow.Projects[0],
 		"2 Dec WIB: created a, arc and the cancelled item (pending, snoozed, deleted excluded); done b's and k's first")
 
 	rec := get(e.h, e.c, "/api/analytics/overview?from=2026-12-10&to=2026-12-01")

@@ -744,7 +744,7 @@ Tabel `work_item_modules (item_id, module_id)` PK, dengan index `(module_id)`.
 
 **UI:**
 - `/p/[key]/modules`:
-  - kartu berisi nama, penanggung jawab (avatar), target "Target 20 Jan", dan progres "12 dari 20 task selesai";
+  - kartu berisi nama, penanggung jawab (avatar), target "Target 20 Jan", dan progres "68% · 34 dari 50 task" (definisi progres: Fase 3 §5.5);
   - tombol **Buat modul**;
   - kosong: "Belum ada modul. Kelompokkan task per fitur atau bagian aplikasi.";
   - memuat: skeleton kartu. Gagal: "Modul tidak bisa dimuat." + **Coba lagi**.

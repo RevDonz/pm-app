@@ -6,7 +6,7 @@ import type { Module } from "@/lib/types";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 // The page around the panel, reduced to what this test needs: a project store whose module can disappear.
-const env = vi.hoisted(() => ({ state: null as unknown, mounts: 0 }));
+const env = vi.hoisted(() => ({ state: null as unknown, mounts: 0, progress: { data: undefined as unknown, isError: false } }));
 vi.mock("next/navigation", () => ({
   useParams: () => ({ key: "BIL", id: "m1" }),
   usePathname: () => "/p/BIL/modules/m1",
@@ -15,6 +15,7 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("next/link", () => ({ default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a> }));
 vi.mock("@/components/project/routeProject", () => ({ useRouteProject: () => ({ id: "p1", key: "BIL", name: "Billing" }), useRouteArchived: () => false }));
+vi.mock("@/components/cycles/useCycleData", () => ({ useCycleProgress: () => env.progress, useCycleInvalidation: () => {} }));
 vi.mock("@/lib/sync/useProject", () => ({ useProject: () => env.state }));
 vi.mock("@/lib/lookup", () => ({ useLookupInvalidation: () => {} }));
 vi.mock("@/lib/useNow", () => ({ useTodayWIB: () => "2026-12-12" }));
@@ -76,4 +77,21 @@ test("a module deleted elsewhere shows the notice and keeps the open task panel 
   expect(host.textContent).toContain("Modul tidak ditemukan.");
   expect(env.mounts).toBe(1);
   expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Komentar"]')!.value).toBe("Setengah jadi");
+});
+
+test("the progress is the api's (archived tasks counted), not a count of the board tasks below", () => {
+  env.state = stateWith(new Map([["m1", mod]]));
+  env.progress = { isError: false, data: { cycles: [], modules: [{ module_id: "m1", total: 51, done: 34, cancelled: 1, points_total: 8, points_done: 5, points_cancelled: 0 }] } };
+  act(() => root.render(<ModulePage />));
+  expect(host.querySelector('[data-module-progress="Task"]')!.textContent).toBe("68% · 34 dari 50 task");
+  expect(host.querySelector('[data-module-progress="Poin"]')!.textContent).toBe("5 dari 8 poin selesai");
+  const bar = host.querySelector('[role="progressbar"]')!;
+  expect([bar.getAttribute("aria-label"), bar.getAttribute("aria-valuenow")]).toEqual(["Progres task Pembayaran", "68"]);
+
+  env.progress = { isError: false, data: { cycles: [], modules: [] } };
+  act(() => root.render(<ModulePage />));
+  expect(host.querySelector('[data-module-progress="Task"]')!.textContent).toBe("Belum ada task");
+  env.progress = { isError: true, data: undefined };
+  act(() => root.render(<ModulePage />));
+  expect(host.textContent).toContain("Progres tidak bisa dimuat.");
 });
