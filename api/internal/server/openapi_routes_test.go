@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"pmapp/internal/pages"
 	"pmapp/internal/projects"
 	"pmapp/internal/server"
 	"pmapp/internal/storage"
@@ -111,6 +112,7 @@ func newContract(t *testing.T) *contract {
 	store, err := storage.NewDiskStore(t.TempDir())
 	require.NoError(t, err)
 	e.H = server.New(server.Deps{Pool: e.Pool, BaseURL: apienv.BaseURL, Workflow: e.WF, Store: store,
+		Collab:         pages.CollabConfig{Enabled: true, TokenSecret: internalSecret},
 		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}})
 	c := &contract{tokenEnv: e, t: t, doc: loadSpec(t), seen: map[string]bool{}, passed: map[string]bool{}}
 	today := time.Now().UTC().Add(7 * time.Hour).Format(time.DateOnly)
