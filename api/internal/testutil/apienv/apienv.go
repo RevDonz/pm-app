@@ -58,7 +58,7 @@ func New(t *testing.T, key string, now func() time.Time) *Env {
 	t.Helper()
 	pool := testutil.NewTestDB(t)
 	e := &Env{T: t, Pool: pool}
-	e.WF = workflow.New(mail.NewRenderer("pm-app", BaseURL), BaseURL, nil)
+	e.WF = workflow.New(mail.NewRenderer("Flow", BaseURL), BaseURL, nil)
 	e.H = server.New(server.Deps{
 		Pool: pool, BaseURL: BaseURL, Workflow: e.WF, Now: now,
 		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")},

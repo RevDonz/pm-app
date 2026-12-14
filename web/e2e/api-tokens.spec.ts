@@ -73,7 +73,7 @@ const withToken = async (request: APIRequestContext, secret: string) =>
 test("create a read token, copy it, call /api/projects with it, revoke it, the call answers 401", async ({ page, member, request }) => {
   const violations = await collectCspViolations(page);
   const name = `Laporan ${uniq()}`;
-  await page.goto("/settings");
+  await page.goto("/settings?tab=token");
   await expect(section(page).getByText("Belum ada token.")).toBeVisible();
   const secret = await createInUi(page, name, member.password);
 
@@ -116,7 +116,7 @@ test("create a read token, copy it, call /api/projects with it, revoke it, the c
 });
 
 test("wrong password shows 'Password salah.'", async ({ page, member }) => {
-  await page.goto("/settings");
+  await page.goto("/settings?tab=token");
   const d = await openForm(page, "Salah", "bukan-password");
   await d.getByRole("button", { name: "Buat token" }).click();
   await expect(d.getByText("Password salah.")).toBeVisible();
@@ -130,7 +130,7 @@ test("a token for chosen projects: at least one, and their keys in the list", as
   const admin = await browser.newContext({ baseURL: ORIGIN, storageState: adminState });
   const project = await createProject(admin.request, "T");
   await admin.close();
-  await page.goto("/settings");
+  await page.goto("/settings?tab=token");
   const d = await openForm(page, "Per proyek", member.password);
   await d.getByLabel("Pilih proyek…").check();
   await d.getByRole("button", { name: "Buat token" }).click();
@@ -144,7 +144,7 @@ test("a token for chosen projects: at least one, and their keys in the list", as
 
 test("the new-token email reaches Mailpit", async ({ page, member }) => {
   const name = `Surat ${uniq()}`;
-  await page.goto("/settings");
+  await page.goto("/settings?tab=token");
   const secret = await createInUi(page, name, member.password);
   let id = "";
   await expect
@@ -158,13 +158,13 @@ test("the new-token email reaches Mailpit", async ({ page, member }) => {
 test("inactive group shows 'Dicabut {date}'", async ({ page, ctx, member }) => {
   const { id } = await createViaApi(ctx.request, "Skrip lama", member.password);
   expect((await ctx.request.delete(`/api/me/tokens/${id}`, { headers: { Origin: ORIGIN } })).status()).toBe(204);
-  await page.goto("/settings");
+  await page.goto("/settings?tab=token");
   const row = section(page).getByRole("list", { name: "Tidak aktif (30 hari terakhir)" }).getByRole("listitem").filter({ hasText: "Skrip lama" });
   await expect(row).toContainText(`Dicabut ${formatDayMonth(todayWIB())}`);
   await expect(row.getByRole("button")).toHaveCount(0);
 });
 
-test("admin revokes a member's token from Admin › Token API with the exact dialog copy", async ({ browser, ctx, page, member, request }) => {
+test("admin revokes a member's token from Pengaturan › Semua token with the exact dialog copy", async ({ browser, ctx, page, member, request }) => {
   const name = `Bot ${uniq()}`;
   const { secret } = await createViaApi(ctx.request, name, member.password);
   expect(await withToken(request, secret)).toBe(200);
@@ -173,12 +173,12 @@ test("admin revokes a member's token from Admin › Token API with the exact dia
   try {
     const a = await admin.newPage();
     const violations = await collectCspViolations(a);
-    await a.goto("/admin/members");
-    const tabs = a.getByRole("navigation", { name: "Bagian admin" });
-    await expect(tabs.getByRole("link", { name: "Anggota" })).toHaveAttribute("aria-current", "page");
-    await tabs.getByRole("link", { name: "Token API" }).click();
-    await expect(a).toHaveURL(/\/admin\/tokens$/);
-    await expect(a.getByRole("navigation", { name: "Navigasi utama" }).getByRole("link", { name: "Admin" })).toHaveAttribute("aria-current", "page");
+    await a.goto("/settings?tab=user");
+    const tabs = a.getByRole("navigation", { name: "Bagian pengaturan" });
+    await expect(tabs.getByRole("link", { name: "User" })).toHaveAttribute("aria-current", "page");
+    await tabs.getByRole("link", { name: "Semua token" }).click();
+    await expect(a).toHaveURL(/\/settings\?tab=semua-token$/);
+    await expect(a.getByRole("navigation", { name: "Navigasi utama" }).getByRole("link", { name: "Pengaturan" })).toHaveAttribute("aria-current", "page");
     const row = a.getByRole("row").filter({ hasText: name });
     await expect(row).toContainText(member.email);
     await row.getByRole("button", { name: `Cabut token "${name}" milik ${member.name}` }).click();
@@ -194,17 +194,17 @@ test("admin revokes a member's token from Admin › Token API with the exact dia
   } finally {
     await admin.close();
   }
-  await page.goto("/settings");
+  await page.goto("/settings?tab=token");
   await expect(section(page).getByText(`Dicabut admin ${formatDayMonth(todayWIB())}`)).toBeVisible();
   // A member has no such page.
-  await page.goto("/admin/tokens");
+  await page.goto("/settings?tab=semua-token");
   await expect(page.getByText("Anda tidak punya akses")).toBeVisible();
 });
 
 test("390px: tokens as cards, dialog as sheet, Salin 44px", async ({ page, ctx, member }) => {
   await createViaApi(ctx.request, "Kartu pertama dengan nama yang cukup panjang untuk dua baris", member.password);
   await page.setViewportSize(PHONE);
-  await page.goto("/settings");
+  await page.goto("/settings?tab=token");
   await expect(section(page).getByRole("table")).toHaveCount(0);
   const card = section(page).getByRole("list", { name: "Token aktif" }).getByRole("listitem");
   await expect(card).toContainText("Kedaluwarsa");
@@ -230,7 +230,7 @@ for (const theme of ["light", "dark"] as const) {
       // Selectors only: the node's HTML would put the token in the report.
       expect(r.violations.map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.target.join(" ")) })), what).toEqual([]);
     };
-    await page.goto("/settings");
+    await page.goto("/settings?tab=token");
     await openForm(page, "Cek axe", "x");
     await form(page).getByLabel("Pilih proyek…").check();
     await form(page).getByRole("button", { name: "Buat token" }).click(); // with its error texts

@@ -7,7 +7,12 @@ import { Input } from "@/components/ui/Input";
 import type { MoveExtras } from "@/components/board/useMoveItem";
 import { checkName, NO_EMAIL_NOTE, checkNote, checkRequesterEmail, noteLength, NOTE_MAX } from "@/lib/requester";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
+import { isNewEmail, useRememberStakeholder, useStakeholders } from "@/lib/stakeholders";
+import { showSnackbar } from "@/lib/snackbar";
 import type { Item } from "@/lib/types";
+import { useUser } from "@/lib/user-context";
+import { RememberCheckbox } from "@/components/stakeholders/RememberCheckbox";
+import { StakeholderPicker } from "@/components/stakeholders/StakeholderPicker";
 import { useItemPatch } from "./useItemPatch";
 
 export interface AwaitingDialogProps {
@@ -39,6 +44,11 @@ export function AwaitingDialog({ item, sync, onResolve, onCloseWithout, busy: mo
   const busy = saving || moving;
   // The requester typed here is saved once; a second Kirim after a failed move only resends the move.
   const savedFor = useRef("");
+  const admin = useUser().role === "admin";
+  const stakeholders = useStakeholders(!known).data;
+  const rememberStakeholder = useRememberStakeholder();
+  const [remember, setRemember] = useState(false);
+  const offerRemember = admin && !known && !!stakeholders && isNewEmail(stakeholders, email);
 
   const recipient = known || email.trim().toLowerCase();
   const noteText = note.trim();
@@ -70,6 +80,10 @@ export function AwaitingDialog({ item, sync, onResolve, onCloseWithout, busy: mo
       setSaving(false);
       if (!saved) return; // the server's message is in patch.errors.requester
       savedFor.current = `${cleanName}\n${cleanEmail}`;
+      if (remember && offerRemember) {
+        // The move goes on either way; the dialog closes, so a failure is said in the snackbar.
+        void rememberStakeholder(cleanName, cleanEmail).then((failed) => failed && showSnackbar({ text: failed }));
+      }
     }
     onResolve(noteText ? { completion_note: noteText } : {});
   };
@@ -81,6 +95,10 @@ export function AwaitingDialog({ item, sync, onResolve, onCloseWithout, busy: mo
       open
       onOpenChange={(open) => !open && !busy && onResolve(null)}
       title="Kirim konfirmasi ke pemohon"
+      onEscapeKeyDown={(e) => {
+        // Esc belongs to the open stakeholder list.
+        if ((e.target as HTMLElement | null)?.closest?.("[data-esc-scope]")) e.preventDefault();
+      }}
       description={`Pemohon diminta memeriksa dan mengonfirmasi ${item.key}. Tanpa respons dalam 7 hari, task ditutup otomatis.`}
       className="max-h-[calc(100dvh-32px)] overflow-y-auto"
     >
@@ -94,6 +112,15 @@ export function AwaitingDialog({ item, sync, onResolve, onCloseWithout, busy: mo
       >
         {!known && (
           <div className="flex flex-col gap-3">
+            <StakeholderPicker
+              disabled={busy}
+              onPick={(s) => {
+                setName(s.name);
+                setEmail(s.email);
+                setErrors((cur) => ({ ...cur, name: undefined, email: undefined }));
+                patch.clearError("requester");
+              }}
+            />
             <Input label="Nama pemohon" value={name} autoComplete="off" error={errors.name} onChange={(e) => setName(e.target.value)} />
             <Input
               label="Email pemohon"
@@ -108,6 +135,7 @@ export function AwaitingDialog({ item, sync, onResolve, onCloseWithout, busy: mo
                 patch.clearError("requester");
               }}
             />
+            {offerRemember && <RememberCheckbox checked={remember} onChange={setRemember} disabled={busy} />}
           </div>
         )}
 

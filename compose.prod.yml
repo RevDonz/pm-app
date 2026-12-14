@@ -54,7 +54,7 @@ services:
       # `frontend` (accepted: it needs a session like anybody else, and its X-Forwarded-For is ignored).
       HTTP_ADDR: ":8781"
       BASE_URL: ${BASE_URL:?isi BASE_URL di .env}
-      APP_NAME: ${APP_NAME:-pm-app}
+      APP_NAME: ${APP_NAME:-Flow}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USERNAME: ${SMTP_USERNAME:-}
@@ -143,6 +143,8 @@ services:
   web:
     build: ./web
     restart: unless-stopped
+    environment:
+      APP_NAME: ${APP_NAME:-Flow} # the visible name, the same as the api's
     <<: *hardening
     networks: [frontend]
     logging: *logging

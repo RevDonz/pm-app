@@ -4,6 +4,8 @@ import { ChevronDown } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useEffect, useId, useState } from "react";
+import { useAppName } from "@/components/brand/AppNameProvider";
+import { BrandLogo } from "@/components/brand/Logo";
 import { PageTextSkeleton } from "@/components/pages/PageTextSkeleton";
 import { cn } from "@/components/ui/cn";
 import { LoadFailed } from "@/components/ui/LoadFailed";
@@ -35,6 +37,7 @@ const isGone = (err: unknown) => err instanceof ApiError && err.status === 404;
  */
 export function SharedPageView({ token, sub }: { token: string; sub: string | null }) {
   const [attempt, setAttempt] = useState(0);
+  const appName = useAppName();
   // Phones: whether the list of sub-pages is unfolded. Wider screens always show it.
   const [listOpen, setListOpen] = useState(false);
   const listId = useId();
@@ -61,8 +64,8 @@ export function SharedPageView({ token, sub }: { token: string; sub: string | nu
 
   const title = load.kind === "ready" && load.page ? pageTitle(load.page) : null;
   useEffect(() => {
-    if (title) document.title = `${title} · pm-app`;
-  }, [title]);
+    if (title) document.title = `${title} · ${appName}`;
+  }, [title, appName]);
 
   if (load.kind === "loading") {
     return (
@@ -143,8 +146,12 @@ export function SharedPageView({ token, sub }: { token: string; sub: string | nu
 }
 
 function Frame({ children }: { children: React.ReactNode }) {
+  const appName = useAppName();
   return (
     <main className="mx-auto w-full max-w-[760px] px-4 py-8">
+      <header className="mb-6 flex text-lg font-bold">
+        <BrandLogo name={appName} className="h-8" />
+      </header>
       {children}
       <p className="mt-10 border-t border-border pt-3 text-xs text-muted">Halaman ini dibagikan untuk dibaca saja.</p>
     </main>

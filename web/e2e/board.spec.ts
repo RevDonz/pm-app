@@ -417,6 +417,9 @@ test("the empty project shows one call to action that focuses the To Do quick ad
   await page.goto(`/p/${key}`);
   await expect(page.getByText("Belum ada task")).toHaveCount(1);
   await expect(page.getByText(/Tekan N/)).toBeVisible();
+  // Below the columns: the board stands where it does with tasks.
+  const column = (await page.getByRole("combobox", { name: "Tambah task di To Do" }).boundingBox())!;
+  expect((await page.getByRole("heading", { name: "Belum ada task" }).boundingBox())!.y).toBeGreaterThan(column.y + column.height);
   await page.getByRole("button", { name: "Tambah task pertama" }).click();
   await expect(page.getByRole("combobox", { name: "Tambah task di To Do" })).toBeFocused();
 });

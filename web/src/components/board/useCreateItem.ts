@@ -1,10 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
+import { useCallback, useContext, useEffect, useRef } from "react";
 import { ApiError, apiFetch, newMutationId, WRITE_TIMEOUT_MS } from "@/lib/api";
 import { compareItems } from "@/lib/board";
 import { parseQuickAdd } from "@/lib/quickadd";
 import { between } from "@/lib/rank";
+import { stakeholdersKey, type Stakeholder } from "@/lib/stakeholders";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Project } from "@/lib/types";
 import { useUser } from "@/lib/user-context";
@@ -60,6 +62,8 @@ export function useCreateItem(
 ) {
   const intake = !!opts?.intake; // --- T31
   const me = useUser();
+  // Read only: the list is cached once quick add has offered it for a "req:".
+  const queries = useContext(QueryClientContext);
   const created = useRef(onCreated);
   useEffect(() => {
     created.current = onCreated;
@@ -96,6 +100,7 @@ export function useCreateItem(
       const prev = unsure.current.get(retryKey);
       const cmid = prev && Date.now() - prev.at < REUSE_WINDOW_MS ? prev.cmid : newMutationId();
       const now = new Date().toISOString();
+      const requesterName = queries?.getQueryData<Stakeholder[]>(stakeholdersKey)?.find((s) => s.email === parsed.requesterEmail)?.name;
       const temp: Item = {
         id: TEMP_PREFIX + cmid,
         project_id: project.id,
@@ -113,7 +118,7 @@ export function useCreateItem(
         label_ids: [],
         created_by: me.id,
         requester: parsed.requesterEmail
-          ? { name: parsed.requesterEmail.split("@")[0], email: parsed.requesterEmail, confirmation: null, last_email: null }
+          ? { name: requesterName ?? parsed.requesterEmail.split("@")[0], email: parsed.requesterEmail, confirmation: null, last_email: null }
           : null,
         bug: null,
         version: 0,
@@ -140,6 +145,7 @@ export function useCreateItem(
             priority: parsed.priority,
             assignee_ids: parsed.assigneeIds.length ? parsed.assigneeIds : undefined,
             requester_email: parsed.requesterEmail,
+            requester_name: requesterName,
             sort_key: sortKey,
             parent_id: parentId,
             ...(cycleId ? { cycle_id: cycleId } : {}),
@@ -171,6 +177,6 @@ export function useCreateItem(
       }
       return null;
     },
-    [me.id, project.id, project.key, sync, intake],
+    [me.id, project.id, project.key, sync, intake, queries],
   );
 }

@@ -1,3 +1,4 @@
+import { withProviders } from "@/components/testProviders";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -64,7 +65,7 @@ describe("AwaitingDialog", () => {
   function mount(item: Item) {
     const onResolve = vi.fn();
     const onCloseWithout = vi.fn();
-    act(() => root.render(<AwaitingDialog item={item} sync={syncWith(item)} onResolve={onResolve} onCloseWithout={onCloseWithout} />));
+    act(() => root.render(withProviders(<AwaitingDialog item={item} sync={syncWith(item)} onResolve={onResolve} onCloseWithout={onCloseWithout} />)));
     return { onResolve, onCloseWithout };
   }
 
@@ -230,7 +231,7 @@ describe("the awaiting dialog around a failed move", () => {
       move = useMoveItem(project, sync, interceptor).move;
       return <>{dialogs}</>;
     }
-    act(() => root.render(<Flow />));
+    act(() => root.render(withProviders(<Flow />)));
     return { sync, start: () => act(() => void move(item.id, status.id, null)) };
   }
 

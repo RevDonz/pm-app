@@ -3,7 +3,7 @@ import { ApiError } from "./api";
 import { checkComment, deriveView, errorText, formatDeadline, MSG_NETWORK, statusLabel, type PublicView } from "./requesterPage";
 
 const base: PublicView = {
-  app_name: "pm-app", key: "BIL-1", title: "Cetak ulang", status_category: "awaiting_confirmation",
+  app_name: "Flow", key: "BIL-1", title: "Cetak ulang", status_category: "awaiting_confirmation",
   note: null, confirmation: { id: "c1", status: "pending", expires_at: "2026-12-18T03:00:00Z" }, thread: [], can_reply: true,
 };
 const conf = (id: string, status: string) => ({ id, status, expires_at: "2026-12-18T03:00:00Z" });

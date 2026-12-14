@@ -1,4 +1,4 @@
-// Personal API tokens (spec §5.8.5): types, texts and queries of Pengaturan › Token API and Admin › Token API.
+// Personal API tokens (spec §5.8.5): types, texts and queries of Pengaturan › Token API and Pengaturan › Semua token.
 // The token itself is in one answer (POST /api/me/tokens) and goes from there into the dialog that shows it:
 // it is never put in a query or a mutation, whose caches would keep it.
 

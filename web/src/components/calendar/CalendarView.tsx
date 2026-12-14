@@ -85,7 +85,8 @@ export function CalendarView({
   const whereTo = created !== null && !createdNotice && !trayFixed && !trayOpen;
 
   const monthHasTask = useMemo(() => [...items.values()].some((it) => it.due_date && monthOf(it.due_date) === month), [items, month]);
-  const nothing = items.size > 0 ? null : filtered ? noMatches : <EmptyProject onAdd={() => input.current?.focus()} readOnly={readOnly} />;
+  const nothing = items.size === 0 && filtered ? noMatches : null;
+  const empty = items.size === 0 && !filtered ? <EmptyProject onAdd={() => input.current?.focus()} readOnly={readOnly} /> : null;
   const shared = { month, today, onMonthChange, items, categoryOf, hrefFor, onOpen };
 
   return (
@@ -136,7 +137,7 @@ export function CalendarView({
         </div>
       )}
       {narrow ? (
-        <AgendaView {...shared} filtered={filtered} notice={nothing ?? undefined} />
+        <AgendaView {...shared} filtered={filtered} notice={nothing ?? empty ?? undefined} />
       ) : (
         <MonthGrid
           {...shared}
@@ -154,11 +155,13 @@ export function CalendarView({
             setTrayOpen(open);
           }}
           readOnly={readOnly}
+          footer={empty}
           notice={
             nothing ??
             (!monthHasTask ? (
               <p role="status" className="rounded-control border border-border bg-surface px-3 py-2 text-sm text-muted">
-                {filtered ? NO_MATCH_THIS_MONTH : "Tidak ada task bertenggat di bulan ini."}
+                {/* The card for an empty project is below the grid, maybe off screen: say it here too. */}
+                {filtered ? NO_MATCH_THIS_MONTH : empty ? "Belum ada task di proyek ini." : "Tidak ada task bertenggat di bulan ini."}
               </p>
             ) : null)
           }

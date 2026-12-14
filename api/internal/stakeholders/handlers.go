@@ -1,0 +1,175 @@
+// Package stakeholders serves the list of people who can be picked as a
+// task's requester. Every signed-in user reads it (for the picker); only
+// admins change it. None of its routes is in server.TokenRoutes, so no API
+// token reaches it, and nothing public reads it. A task stores its own copy of
+// the requester, so nothing here ever touches a task.
+package stakeholders
+
+import (
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"pmapp/internal/auth"
+	"pmapp/internal/db/dbq"
+	"pmapp/internal/httpx"
+	"pmapp/internal/items"
+)
+
+const maxNameRunes = 100 // the requester name limit of a task
+
+// Entry is one stakeholder.
+type Entry struct {
+	ID    uuid.UUID `json:"id"`
+	Name  string    `json:"name"`
+	Email string    `json:"email"`
+}
+
+type Handlers struct {
+	pool     *pgxpool.Pool
+	sessions *auth.Sessions
+}
+
+func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions) *Handlers {
+	return &Handlers{pool: pool, sessions: sessions}
+}
+
+// Mount registers the routes on r (the /api router).
+func (h *Handlers) Mount(r chi.Router) {
+	r.Group(func(r chi.Router) {
+		r.Use(auth.RequireUser(h.sessions))
+		r.Get("/stakeholders", h.list)
+		r.Group(func(r chi.Router) {
+			r.Use(auth.RequireAdmin)
+			r.Post("/stakeholders", h.create)
+			r.Patch("/stakeholders/{id}", h.update)
+			r.Delete("/stakeholders/{id}", h.remove)
+		})
+	})
+}
+
+func apiErr(status int, code, msg string) *httpx.Error {
+	return &httpx.Error{Status: status, Code: code, Message: msg}
+}
+
+func errNotFound() *httpx.Error {
+	return apiErr(http.StatusNotFound, "stakeholder_not_found", "Stakeholder tidak ditemukan")
+}
+
+// fail writes err as the answer; the log line never carries a name or email
+// (pgx errors name the constraint, not the values).
+func fail(w http.ResponseWriter, op string, err error) {
+	var pg *pgconn.PgError
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		httpx.WriteError(w, errNotFound())
+	case errors.As(err, &pg) && pg.ConstraintName == "stakeholders_email_key":
+		httpx.WriteError(w, apiErr(http.StatusConflict, "stakeholder_email_exists", "Email sudah ada di daftar stakeholder"))
+	default:
+		slog.Error("stakeholders: "+op, "err", err)
+		httpx.WriteError(w, apiErr(http.StatusInternalServerError, "internal", "Terjadi kesalahan pada server"))
+	}
+}
+
+// decode reads {name, email}: the name trimmed, the email as a task stores a
+// requester email (trimmed, lowercase, a bare address).
+func decode(r *http.Request) (name, email string, e *httpx.Error) {
+	var req struct {
+		Name  string `json:"name"`
+		Email string `json:"email"`
+	}
+	if e := httpx.DecodeJSON(r, &req); e != nil {
+		return "", "", e
+	}
+	name = strings.TrimSpace(req.Name)
+	if n := utf8.RuneCountInString(name); n < 1 || n > maxNameRunes || strings.ContainsFunc(name, unicode.IsControl) {
+		return "", "", apiErr(http.StatusUnprocessableEntity, "invalid_name", "Nama harus 1 sampai 100 karakter")
+	}
+	email, err := items.NormalizeRequesterEmail(req.Email)
+	if err != nil || len(email) < 3 {
+		return "", "", apiErr(http.StatusUnprocessableEntity, "invalid_email", "Format email tidak valid")
+	}
+	return name, email, nil
+}
+
+func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
+	rows, err := dbq.New(h.pool).ListStakeholders(r.Context())
+	if err != nil {
+		fail(w, "list", err)
+		return
+	}
+	out := make([]Entry, len(rows))
+	for i, row := range rows {
+		out[i] = Entry(row)
+	}
+	w.Header().Set("Cache-Control", "no-store") // personal data
+	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
+	name, email, e := decode(r)
+	if e != nil {
+		httpx.WriteError(w, e)
+		return
+	}
+	row, err := dbq.New(h.pool).CreateStakeholder(r.Context(), dbq.CreateStakeholderParams{ID: uuid.Must(uuid.NewV7()), Name: name, Email: email})
+	if err != nil {
+		fail(w, "create", err)
+		return
+	}
+	logChange(r, "added", row.ID)
+	httpx.WriteJSON(w, http.StatusCreated, Entry(row))
+}
+
+func (h *Handlers) update(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteError(w, errNotFound())
+		return
+	}
+	name, email, e := decode(r)
+	if e != nil {
+		httpx.WriteError(w, e)
+		return
+	}
+	row, err := dbq.New(h.pool).UpdateStakeholder(r.Context(), dbq.UpdateStakeholderParams{ID: id, Name: name, Email: email})
+	if err != nil {
+		fail(w, "update", err)
+		return
+	}
+	logChange(r, "changed", id)
+	httpx.WriteJSON(w, http.StatusOK, Entry(row))
+}
+
+func (h *Handlers) remove(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		httpx.WriteError(w, errNotFound())
+		return
+	}
+	n, err := dbq.New(h.pool).DeleteStakeholder(r.Context(), id)
+	if err == nil && n == 0 {
+		err = pgx.ErrNoRows
+	}
+	if err != nil {
+		fail(w, "delete", err)
+		return
+	}
+	logChange(r, "deleted", id)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// logChange records who changed which entry (ids only).
+func logChange(r *http.Request, what string, id uuid.UUID) {
+	u, _ := auth.UserFrom(r.Context())
+	slog.Info("stakeholder "+what, "stakeholder_id", id, "user_id", u.ID)
+}

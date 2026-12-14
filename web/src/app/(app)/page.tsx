@@ -14,7 +14,7 @@ export default function HomePage() {
       <p className="text-base">Pilih proyek di sidebar untuk mulai bekerja.</p>
       <p className="text-sm text-muted">
         {user.role === "admin"
-          ? "Belum ada proyek? Admin dapat membuatnya lewat menu Admin."
+          ? "Belum ada proyek? Buat lewat Proyek baru di sidebar."
           : "Belum melihat proyek? Minta admin menambahkan Anda ke sebuah proyek."}
       </p>
     </div>

@@ -6,6 +6,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { startSocket, useSocketStatus } from "@/lib/sync/socket";
 import { toastQueue } from "@/lib/toasts";
 import { useUser } from "@/lib/user-context";
+import { useAppName } from "@/components/brand/AppNameProvider";
+import { BrandLogo } from "@/components/brand/Logo";
 import { PaletteProvider, usePalette } from "@/components/palette/PaletteProvider";
 import { ShortcutsProvider } from "@/components/shortcuts/ShortcutsProvider"; // Task 37
 import { Dialog } from "@/components/ui/Dialog";
@@ -32,6 +34,7 @@ function Shell({ children }: { children: ReactNode }) {
   const [drawer, setDrawer] = useState(false);
   const queryClient = useQueryClient();
   const user = useUser();
+  const appName = useAppName();
   const socket = useSocketStatus();
 
   // One realtime connection for the signed-in app.
@@ -70,7 +73,9 @@ function Shell({ children }: { children: ReactNode }) {
             >
               <Menu aria-hidden className="size-5" />
             </button>
-            <span className="text-lg font-bold">pm-app</span>
+            <span className="flex min-w-0 text-lg font-bold">
+              <BrandLogo name={appName} className="h-6" />
+            </span>
             <PaletteButton />
           </header>
           {/*

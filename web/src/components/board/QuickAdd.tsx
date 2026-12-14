@@ -2,7 +2,10 @@
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type Ref } from "react";
 import { afterTaskPanelCloses, isShortcutBlocked, singleKeyShortcutsOn } from "@/lib/shortcuts";
+import { EMAIL, parseQuickAdd } from "@/lib/quickadd";
+import { matchStakeholders, type Stakeholder } from "@/lib/stakeholders";
 import type { Member } from "@/lib/types";
+import { RequesterAssist, type RequesterState } from "@/components/stakeholders/RequesterAssist";
 import { cn } from "@/components/ui/cn";
 
 const MAX_SUGGESTIONS = 5;
@@ -10,6 +13,12 @@ const MAX_SUGGESTIONS = 5;
 /** The "@xyz" word at the end of the text, if any. */
 function pendingHandle(text: string): string | null {
   const m = /(?:^|\s)@([\w.-]*)$/.exec(text);
+  return m ? m[1].toLowerCase() : null;
+}
+
+/** The word after `req:` at the end of the text ("" right after the colon), if any. */
+function pendingRequester(text: string): string | null {
+  const m = /(?:^|\s)req:\s*([^\s]*)$/i.exec(text);
   return m ? m[1].toLowerCase() : null;
 }
 
@@ -32,7 +41,8 @@ export interface QuickAddProps {
 
 /**
  * One-line task entry. Enter submits and the input keeps focus for the next
- * entry; "@" offers the project's members (arrow keys + Enter or Tab to pick).
+ * entry; "@" offers the project's members and "req:" the stakeholders (arrow
+ * keys + Enter or Tab to pick).
  */
 export function QuickAdd({ label, members, onSubmit, disabled = false, inputRef, className, placeholder = "+ Tambah task…", defaultText = "", onTextChange }: QuickAddProps) {
   const [text, setText] = useState(defaultText);
@@ -50,16 +60,29 @@ export function QuickAdd({ label, members, onSubmit, disabled = false, inputRef,
   const listId = `${id}-suggest`;
   const errId = `${id}-error`;
 
+  // The stakeholder list and the admin's checkbox; only there while the line has a "req:".
+  const hasRequester = /(^|\s)req:/i.test(text);
+  const [requester, setRequester] = useState<RequesterState>({ list: [] });
+  const stakeholders: Stakeholder[] = hasRequester ? requester.list : [];
   const handle = pendingHandle(text);
-  const suggestions =
-    handle === null || dismissed
-      ? []
-      : members.filter((m) => m.handle.toLowerCase().startsWith(handle)).slice(0, MAX_SUGGESTIONS);
+  const wanted = pendingRequester(text);
+  const suggestions: Array<{ id: string; main: string; sub: string; insert: () => void }> = dismissed
+    ? []
+    : handle !== null
+      ? members
+          .filter((m) => m.handle.toLowerCase().startsWith(handle))
+          .slice(0, MAX_SUGGESTIONS)
+          .map((m) => ({ id: m.id, main: `@${m.handle}`, sub: m.name, insert: () => pick(/@[\w.-]*$/, `@${m.handle} `) }))
+      : wanted !== null && !stakeholders.some((s) => s.email === wanted)
+        ? matchStakeholders(stakeholders, wanted)
+            .slice(0, MAX_SUGGESTIONS)
+            .map((s) => ({ id: s.id, main: s.name, sub: s.email, insert: () => pick(/(req:)\s*[^\s]*$/i, `$1${s.email} `) }))
+        : [];
   const open = suggestions.length > 0;
   const activeIdx = Math.min(active, suggestions.length - 1);
 
-  function pick(m: Member) {
-    setText((t) => t.replace(/@[\w.-]*$/, `@${m.handle} `));
+  function pick(tail: RegExp, replacement: string) {
+    setText((t) => t.replace(tail, replacement));
     setDismissed(false);
     setActive(-1);
   }
@@ -70,10 +93,15 @@ export function QuickAdd({ label, members, onSubmit, disabled = false, inputRef,
     busy.current = true;
     setError(null);
     try {
+      // What the checkbox says now: the line may have changed by the time the task is made.
+      const remember = hasRequester ? requester.remember : undefined;
+      const email = remember ? parseQuickAdd(value, { members }).requesterEmail : undefined;
       const err = await onSubmit(value);
       if (err) {
         setError(err);
       } else {
+        const failed = remember && email ? await remember(email) : null;
+        if (failed) setError(`Task dibuat. ${failed}`);
         // Keep whatever was typed meanwhile.
         setText((cur) => (cur.trim() === value ? "" : cur));
       }
@@ -95,9 +123,11 @@ export function QuickAdd({ label, members, onSubmit, disabled = false, inputRef,
         setActive(activeIdx <= 0 ? suggestions.length - 1 : activeIdx - 1);
         return;
       }
-      if (e.key === "Tab" || (e.key === "Enter" && activeIdx >= 0)) {
+      // Tab leaves a complete typed email alone (on to the checkbox), unless a suggestion was arrowed to.
+      const typedEmail = handle === null && EMAIL.test(wanted ?? "");
+      if ((e.key === "Tab" && (activeIdx >= 0 || !typedEmail)) || (e.key === "Enter" && activeIdx >= 0)) {
         e.preventDefault();
-        pick(suggestions[Math.max(0, activeIdx)]);
+        suggestions[Math.max(0, activeIdx)].insert();
         return;
       }
       if (e.key === "Escape") {
@@ -113,67 +143,71 @@ export function QuickAdd({ label, members, onSubmit, disabled = false, inputRef,
   }
 
   return (
-    <div className={cn("relative", className)}>
-      <input
-        ref={inputRef}
-        type="text"
-        role="combobox"
-        aria-label={label}
-        aria-autocomplete="list"
-        aria-expanded={open}
-        aria-controls={open ? listId : undefined}
-        aria-activedescendant={open && activeIdx >= 0 ? `${id}-opt-${activeIdx}` : undefined}
-        aria-invalid={error ? true : undefined}
-        aria-describedby={error ? errId : undefined}
-        autoComplete="off"
-        enterKeyHint="send"
-        // The N shortcut's fallback target on pages without their own (components/shortcuts).
-        data-quick-add=""
-        disabled={disabled}
-        value={text}
-        placeholder={placeholder}
-        onChange={(e) => {
-          setText(e.target.value);
-          setError(null);
-          setDismissed(false);
-          setActive(-1);
-        }}
-        onKeyDown={onKeyDown}
-        className={cn(
-          "min-h-11 w-full rounded-control border bg-surface px-3 text-base text-text placeholder:text-muted md:min-h-9",
-          "transition-colors duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-60",
-          error ? "border-danger" : "border-border-strong hover:border-muted",
+    <div className={className}>
+      {/* The suggestions hang under the input, not under what may follow it. */}
+      <div className="relative">
+        <input
+          ref={inputRef}
+          type="text"
+          role="combobox"
+          aria-label={label}
+          aria-autocomplete="list"
+          aria-expanded={open}
+          aria-controls={open ? listId : undefined}
+          aria-activedescendant={open && activeIdx >= 0 ? `${id}-opt-${activeIdx}` : undefined}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errId : undefined}
+          autoComplete="off"
+          enterKeyHint="send"
+          // The N shortcut's fallback target on pages without their own (components/shortcuts).
+          data-quick-add=""
+          disabled={disabled}
+          value={text}
+          placeholder={placeholder}
+          onChange={(e) => {
+            setText(e.target.value);
+            setError(null);
+            setDismissed(false);
+            setActive(-1);
+          }}
+          onKeyDown={onKeyDown}
+          className={cn(
+            "min-h-11 w-full rounded-control border bg-surface px-3 text-base text-text placeholder:text-muted md:min-h-9",
+            "transition-colors duration-150 ease-out disabled:cursor-not-allowed disabled:opacity-60",
+            error ? "border-danger" : "border-border-strong hover:border-muted",
+          )}
+        />
+        {open && (
+          <ul
+            id={listId}
+            role="listbox"
+            aria-label={handle !== null ? "Anggota proyek" : "Stakeholder"}
+            className="absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden rounded-control border border-border bg-surface shadow-card"
+          >
+            {suggestions.map((s, i) => (
+              <li
+                key={s.id}
+                id={`${id}-opt-${i}`}
+                role="option"
+                aria-selected={i === activeIdx}
+                // mousedown keeps the input focused
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  s.insert();
+                }}
+                className={cn(
+                  "flex min-h-11 cursor-pointer items-center gap-2 px-3 text-base md:min-h-9",
+                  i === activeIdx ? "bg-accent/15 text-accent-text" : "hover:bg-bg",
+                )}
+              >
+                <span className="shrink-0 font-semibold">{s.main}</span>
+                <span className="truncate text-muted">{s.sub}</span>
+              </li>
+            ))}
+          </ul>
         )}
-      />
-      {open && (
-        <ul
-          id={listId}
-          role="listbox"
-          aria-label="Anggota proyek"
-          className="absolute left-0 right-0 top-full z-20 mt-1 overflow-hidden rounded-control border border-border bg-surface shadow-card"
-        >
-          {suggestions.map((m, i) => (
-            <li
-              key={m.id}
-              id={`${id}-opt-${i}`}
-              role="option"
-              aria-selected={i === activeIdx}
-              // mousedown keeps the input focused
-              onMouseDown={(e) => {
-                e.preventDefault();
-                pick(m);
-              }}
-              className={cn(
-                "flex min-h-11 cursor-pointer items-center gap-2 px-3 text-base md:min-h-9",
-                i === activeIdx ? "bg-accent/15 text-accent-text" : "hover:bg-bg",
-              )}
-            >
-              <span className="font-semibold">@{m.handle}</span>
-              <span className="truncate text-muted">{m.name}</span>
-            </li>
-          ))}
-        </ul>
-      )}
+      </div>
+      {hasRequester && <RequesterAssist email={parseQuickAdd(text, { members }).requesterEmail} onChange={setRequester} />}
       {error && (
         <p id={errId} role="alert" className="mt-1 text-xs font-semibold text-danger">
           {error}

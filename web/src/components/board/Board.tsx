@@ -445,9 +445,6 @@ export function Board({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
-      {projectEmpty && (
-        <EmptyProject onAdd={addFirst} readOnly={readOnly} />
-      )}
       {filtered && items.size === 0 && noMatches}
       {error && (
         <p role="alert" className="flex items-start gap-2 rounded-control bg-danger-bg py-1 pl-3 pr-1 text-sm font-semibold text-danger">
@@ -542,7 +539,10 @@ export function Board({
             </div>
           </div>
         ) : (
-          <div className="relative flex min-h-0 flex-1 flex-col">
+          <div
+            // An empty project: the row keeps to its columns, so the card below sits right under them.
+            className={cn("relative flex flex-col", projectEmpty ? "shrink-0" : "min-h-0 flex-1")}
+          >
             <div ref={row} onScroll={measureEdges} className="relative flex min-h-0 flex-1 items-start gap-3 overflow-x-auto overscroll-x-contain pb-4">
               {ordered.map((s) => renderColumn(s, false))}
             </div>
@@ -562,6 +562,8 @@ export function Board({
           {activeItem && activeCategory ? <CardPreview item={activeItem} category={activeCategory} members={memberMap} now={now} meta={meta?.get(activeItem.id)} /> : null}
         </DragOverlay>
       </DndContext>
+      {/* Below the columns, so the board stands where it always does, with tasks or without. */}
+      {projectEmpty && <EmptyProject onAdd={addFirst} readOnly={readOnly} />}
     </div>
   );
 }

@@ -154,7 +154,7 @@ test("every Fase 1–3a screen loads without a CSP violation", async ({ browser,
     await visit(a, `/p/${project.key}/settings`, a.getByRole("heading", { name: "Pengaturan proyek", level: 2 }));
     await visit(a, `/p/${project.key}/import`, a.getByRole("heading", { name: /^Impor task ke/ }));
     await visit(a, "/inbox", a.getByRole("heading", { name: "Inbox", exact: true }));
-    await visit(a, "/admin/members", a.getByRole("heading", { name: "Anggota", exact: true }));
+    await visit(a, "/settings?tab=user", a.getByRole("heading", { name: "Anggota", exact: true }));
     await live(a);
 
     // Settings: the theme toggles once (and back), then a reload runs the inline theme script with the new value.

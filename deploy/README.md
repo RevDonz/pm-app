@@ -81,7 +81,7 @@ SMTP_FROM=pm-app@example.co.id
 ```
 
 - `SMTP_HOST` kosong = pengiriman email **dimatikan**; email menumpuk di antrean (outbox) dan terkirim nanti setelah SMTP diisi.
-- Bila `SMTP_HOST` diisi, `SMTP_FROM` **wajib** berupa alamat email yang valid (`pm-app@example.co.id` atau `PM App <pm-app@example.co.id>`); kalau tidak, api menolak start.
+- Bila `SMTP_HOST` diisi, `SMTP_FROM` **wajib** berupa alamat email yang valid (`pm-app@example.co.id` atau `Flow <pm-app@example.co.id>`); kalau tidak, api menolak start.
 - **`SMTP_USERNAME` kosong berarti email dikirim tanpa login**, untuk relay yang mengenali server ini dari alamat IP-nya (mis. relay Google Workspace: `SMTP_HOST=smtp-relay.gmail.com`, `SMTP_PORT=587`, `SMTP_FROM` beralamat di domain kantor). TLS tetap wajib: bila server tidak menawarkan STARTTLS, email tidak dikirim. Pengecualian hanya `localhost`/`127.0.0.1` (Mailpit), yang memakai SMTP biasa.
 - Setelah mengubah `.env`: `$DC up -d api`.
 - **Lupa password** mengirim paling banyak 3 email per alamat per jam, diam-diam (jawaban ke peminta selalu sama). Orang lain yang tahu alamat seseorang bisa menghabiskan kuota itu, sehingga permintaan pemiliknya sendiri dalam jam yang sama tidak menghasilkan email baru (tautan di email terakhir yang sudah masuk tetap berlaku). Ini disengaja untuk mencegah banjir email. Bila ada yang terkunci karena ini, tunggu satu jam atau pakai `admin reset-password` (lihat [Operator](#operator)).
@@ -179,6 +179,21 @@ deploy/smoke.sh https://DOMAIN_KAMU
 
 Vhost contoh mematikan `access_log` dan menurunkan `error_log` ke `crit`, karena log error nginx level `error` memuat baris request (URL bertoken). Rentang IP Cloudflare di contoh diambil dari <https://www.cloudflare.com/ips-v4> dan `/ips-v6`; periksa lagi sesekali.
 
+### Pindah domain
+
+Untuk memindahkan aplikasi ke domain baru tanpa mematikan tautan lama (hanya varian di belakang reverse proxy):
+
+1. Arahkan DNS domain baru ke server, pasang sertifikat dan vhost nginx untuknya (seperti di atas). **Biarkan vhost domain lama**: ia tetap meneruskan ke `127.0.0.1:8787` dengan `Host` aslinya.
+2. Di `.env`: `DOMAIN` dan `BASE_URL` menjadi domain baru, `REDIRECT_DOMAIN` domain lama (tanpa `https://`; tidak boleh sama dengan `DOMAIN`). `APP_NAME`: hapus, atau isi `Flow` bila `.env` masih memuat `pm-app`.
+3. `$DC up -d --build`, lalu `deploy/smoke.sh https://DOMAIN_BARU` dan `curl -sI https://DOMAIN_LAMA/p/X | grep -i '^location'`.
+
+Domain lama menjawab 308 ke path yang sama di domain baru, dengan `Referrer-Policy: no-referrer`; URL tidak dicatat di log. Yang perlu diketahui:
+
+- Sesi login tidak ikut pindah: semua orang masuk sekali lagi. Tema, draf, dan pengaturan yang disimpan browser per domain juga mulai dari awal.
+- Skrip dengan token API harus diganti ke domain baru: kebanyakan klien HTTP membuang header `Authorization` saat dialihkan ke host lain.
+- Email yang sudah terkirim tetap bekerja lewat redirect. Sertifikat dan DNS domain lama harus tetap ada selama tautan lama ingin hidup.
+- Tanpa `REDIRECT_DOMAIN` tidak ada yang berubah.
+
 ## Update (restart bergulir)
 
 ```bash
@@ -240,7 +255,7 @@ Update ini menjalankan migrasi `0007`–`0011` (otomatis saat api start). Ikuti 
 Perubahan yang terlihat setelah update:
 
 - Papan kini memuat ringkasan kartu tanpa isi deskripsi; deskripsi dimuat saat panel task dibuka. Data tidak berubah, hanya bentuk respons.
-- Admin bisa mengubah peran anggota (Admin › Anggota). Menurunkan admin menjadi anggota juga membatalkan undangan yang ia kirim dan belum dipakai, sama seperti menonaktifkan.
+- Admin bisa mengubah peran anggota (Pengaturan › User). Menurunkan admin menjadi anggota juga membatalkan undangan yang ia kirim dan belum dipakai, sama seperti menonaktifkan.
 - Preferensi email kini per jenis notifikasi (kolom `users.email_notify_kinds`, migrasi 0010), dan kolom itulah yang berlaku setelah update. Anggota yang sebelumnya menyalakan email sekarang hanya menerima email untuk penugasan, mention, dan balasan pemohon secara default; komentar dan perubahan status bisa dinyalakan lagi di Pengaturan > Notifikasi. Anggota yang sebelumnya mematikan email tetap tidak menerima email apa pun. Kolom lama `users.email_notifications` masih diisi (`true` bila minimal satu jenis aktif) untuk klien yang masih membacanya, dan dihapus di Fase 3 (migrasi `0024`). Kolom ini **tidak** membuat rollback ke Fase 1 aman; lihat di bawah.
 
 ### Rollback dari Fase 1.1 ke Fase 1
@@ -524,7 +539,7 @@ $DC up -d --build --no-deps web
 deploy/smoke.sh https://pm.example.co.id
 ```
 
-**Token API** (Pengaturan › Token API; admin melihat semua di Admin › Token API; dokumentasi di `/docs/api`):
+**Token API** (Pengaturan › Token API; admin melihat semua di Pengaturan › Semua token; dokumentasi di `/docs/api`):
 
 - Token bekerja sebagai pemiliknya dengan peran anggota, hanya pada endpoint di dokumen OpenAPI. Endpoint admin, collab, sharing, webhook, dan impor selalu 403; `/ws` hanya menerima sesi login (token dijawab 401). Lewat token tidak bisa mengisi data pemohon atau membuat email ke pemohon.
 - Token yang dibatasi proyek tidak menjangkau Halaman umum. Token tanpa batas proyek bisa **membaca** Halaman umum (halaman itu memang terbuka untuk semua akun).
@@ -557,6 +572,13 @@ deploy/smoke.sh https://pm.example.co.id
 ```
 
 Selama versi lama berjalan: permintaan dengan token ditolak (401, atau 403 untuk penulisan); webhook berhenti dan dilanjutkan dari posisi terakhir sesudah maju lagi (bila pruning versi lama sudah membuang event, penerima mendapat `webhook.gap`); reset password di versi lama **tidak** men-jeda webhook, jadi periksa webhook sesudah maju lagi; menonaktifkan lalu mengaktifkan akun di versi lama tidak mencabut tokennya (diterima). Restore yang dikerjakan dengan image lama pada dump 3c membiarkan webhook aktif: jalankan `admin after-restore` sekali lagi dengan image 3c sebelum api melayani.
+
+### Daftar stakeholder
+
+Pengaturan › Stakeholder (hanya admin mengubah; semua anggota bisa memilih dari daftar saat mengisi Pemohon). Halaman admin lama `/admin/members` dan `/admin/tokens` dialihkan ke tab di Pengaturan.
+
+- Migrasi `0033` jalan otomatis saat api start dan hanya menambah satu tabel (`stakeholders`). Tidak ada variabel `.env` baru. Pasang `api` dulu, baru `web`.
+- **Kembali ke image api sebelumnya** aman tanpa menurunkan database: tabelnya diabaikan, dan task menyimpan sendiri nama serta email pemohonnya. Menurunkan `0033` menghapus daftar itu.
 
 ### Rollback dari Fase 3
 

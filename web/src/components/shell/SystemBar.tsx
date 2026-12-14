@@ -4,7 +4,8 @@ import { usePathname } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { isAppOutdated, subscribeAppOutdated } from "@/lib/protocol";
 import { getSocketStatus, retryNow, subscribeSocketStatus, type SocketStatus } from "@/lib/sync/socket";
-import { RECOVERED_TEXT, SYS_SHORT_TEXT, SYS_TEXT, pickSysMessage, showDelay, sysMessageOn, type SysMessage } from "@/lib/sysbar";
+import { RECOVERED_TEXT, SYS_SHORT_TEXT, pickSysMessage, showDelay, sysMessageOn, sysText, type SysMessage } from "@/lib/sysbar";
+import { useAppName } from "@/components/brand/AppNameProvider";
 import { cn } from "@/components/ui/cn";
 
 // --- the current notice, shared by every reader ----------------------------------
@@ -112,6 +113,7 @@ export function useRecovered(msg: SysMessage | null): boolean {
  */
 export function SystemBar() {
   const path = usePathname();
+  const appName = useAppName();
   const notice = useSysMessage();
   const msg = sysMessageOn(path, notice);
   // Of the notice itself: opening the page editor hides one, which is no recovery.
@@ -157,16 +159,16 @@ export function SystemBar() {
       >
         {msg && (
           <div className="relative flex min-h-11 flex-wrap items-center gap-x-2 px-4 py-1 md:h-full md:min-h-0 md:flex-nowrap md:py-0">
-            <p className="min-w-0 flex-1 py-1 font-medium max-md:basis-full md:truncate md:py-0" title={SYS_TEXT[msg]}>
+            <p className="min-w-0 flex-1 py-1 font-medium max-md:basis-full md:truncate md:py-0" title={sysText(msg, appName)}>
               {SYS_SHORT_TEXT[msg] ? (
                 <>
-                  <span className="md:sr-only">{SYS_TEXT[msg]}</span>
+                  <span className="md:sr-only">{sysText(msg, appName)}</span>
                   <span aria-hidden="true" className="hidden md:inline">
                     {SYS_SHORT_TEXT[msg]}
                   </span>
                 </>
               ) : (
-                SYS_TEXT[msg]
+                sysText(msg, appName)
               )}
             </p>
             {(msg === "failing" || msg === "outdated") && (

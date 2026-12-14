@@ -15,7 +15,8 @@
 #   (nginx: `proxy_set_header X-Forwarded-For $remote_addr;`), never append.
 #
 # Everything else (no access log, redacting error-log filter, security headers)
-# is identical to deploy/Caddyfile. Keep the two files in sync.
+# is identical to deploy/Caddyfile. Keep the two files in sync. Only this file has
+# the optional redirect from an old domain (REDIRECT_DOMAIN).
 
 {
 	# No admin API socket: config changes need `docker compose restart caddy`.
@@ -40,6 +41,22 @@
 			}
 		}
 	}
+}
+
+# The domain the app used to live on (optional, REDIRECT_DOMAIN): every link there, tokens and all,
+# answers 308 to the same path on DOMAIN, so the host proxy needs no change. Unset, the placeholder
+# matches no request. No access log, and the error log filter above drops the URI here too.
+http://{$REDIRECT_DOMAIN:redirect.invalid} {
+	header {
+		# The URL can carry a token (/r, /s, /invite, /reset-password): no Referer, no cached copy.
+		Referrer-Policy no-referrer
+		Cache-Control no-store
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+	# Only a normal path: an odd request-target (no leading slash) could read as another host after DOMAIN.
+	@path path /*
+	redir @path https://{$DOMAIN}{uri} 308
 }
 
 http://{$DOMAIN} {

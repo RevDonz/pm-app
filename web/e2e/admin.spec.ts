@@ -87,7 +87,7 @@ async function inviteToken(to: string): Promise<string> {
 test("admin invites member who accepts via email link", async ({ a, browser }) => {
   const email = `undangan-${uniq()}@e2e.test`;
   const name = `Citra ${uniq()}`;
-  await a.goto("/admin/members");
+  await a.goto("/settings?tab=user");
   await expect(a.getByRole("heading", { name: "Anggota", exact: true })).toBeVisible();
 
   // A bad address is refused with the server's text and nothing is sent.
@@ -119,10 +119,11 @@ test("admin invites member who accepts via email link", async ({ a, browser }) =
   await login.getByLabel("Password").fill("rahasia123");
   await login.getByRole("button", { name: "Masuk" }).click();
   await expect(login.getByRole("heading", { name: "Navigasi utama" })).toBeVisible();
-  // A member sees no admin entry and no access to the members page.
-  await expect(login.getByRole("link", { name: "Admin" })).toHaveCount(0);
-  await login.goto("/admin/members");
+  // A member sees no admin tab and no access to the members tab.
+  await expect(login.getByRole("link", { name: "Admin", exact: true })).toHaveCount(0);
+  await login.goto("/settings?tab=user");
   await expect(login.getByText("Anda tidak punya akses")).toBeVisible();
+  await expect(login.getByRole("navigation", { name: "Bagian pengaturan" }).getByRole("link", { name: "User" })).toHaveCount(0);
   await fresh.close();
 
   // The address is taken now.
@@ -147,7 +148,7 @@ test("deactivated member socket is kicked to login", async ({ a, browser, projec
   await live(b);
   await expect(b).toHaveURL(new RegExp(`/p/${project.key}$`));
 
-  await a.goto("/admin/members");
+  await a.goto("/settings?tab=user");
   await a.getByRole("button", { name: `Nonaktifkan ${victim.name}` }).click();
   const dialog = a.getByRole("dialog", { name: "Nonaktifkan anggota" });
   await expect(dialog).toContainText(`Nonaktifkan ${victim.name}? Ia akan langsung keluar dari semua perangkat.`);
@@ -430,7 +431,7 @@ async function usersOf(page: Page): Promise<{ id: string; name: string; role: st
 test("admin promotes a member to Admin and back", async ({ a }) => {
   const who = await createMember(a.context().browser()!, adminState, "Eka");
   promoted.add(who.name);
-  await a.goto("/admin/members");
+  await a.goto("/settings?tab=user");
   const select = a.getByLabel(`Peran ${who.name}`);
   await expect(select).toHaveValue("member");
   await select.focus();
@@ -448,7 +449,7 @@ test("admin promotes a member to Admin and back", async ({ a }) => {
 
 test("the last admin has Anggota disabled with a hint", async ({ a }) => {
   expect((await usersOf(a)).filter((u) => u.role === "admin")).toHaveLength(1);
-  await a.goto("/admin/members");
+  await a.goto("/settings?tab=user");
   const own = a.getByLabel("Peran Admin E2E");
   await expect(own).toHaveValue("admin");
   await expect(own.locator("option[value=member]")).toBeDisabled();
@@ -458,7 +459,7 @@ test("the last admin has Anggota disabled with a hint", async ({ a }) => {
 test("a refused role change shows the server's reason in the row (409 last_admin, then 403)", async ({ a }) => {
   const who = await createMember(a.context().browser()!, adminState, "Gita");
   promoted.add(who.name); // the PATCH is answered by the route below, but should one slip through, it is undone
-  await a.goto("/admin/members");
+  await a.goto("/settings?tab=user");
   const select = a.getByLabel(`Peran ${who.name}`);
   const row = a.getByRole("listitem").filter({ has: select });
   await expect(select).toHaveValue("member");
@@ -482,13 +483,13 @@ test("a refused role change shows the server's reason in the row (409 last_admin
 test("demoting yourself asks first and lands on the home page", async ({ a, browser }) => {
   const who = await createMember(browser, adminState, "Fani");
   promoted.add(who.name);
-  await a.goto("/admin/members");
+  await a.goto("/settings?tab=user");
   await a.getByLabel(`Peran ${who.name}`).selectOption("admin");
   await expect(a.getByLabel(`Peran ${who.name}`)).toHaveValue("admin");
 
   const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: who.state, viewport: { width: 1280, height: 800 } });
   const b = await ctx.newPage();
-  await b.goto("/admin/members");
+  await b.goto("/settings?tab=user");
   const select = b.getByLabel(`Peran ${who.name}`);
   await expect(select).toHaveValue("admin");
 
@@ -505,8 +506,8 @@ test("demoting yourself asks first and lands on the home page", async ({ a, brow
   await expect(b).toHaveURL(/\/$/);
   await expect(b.getByRole("heading", { name: "Navigasi utama" })).toBeVisible();
   await expect(b.getByText("Anda tidak punya akses")).toHaveCount(0);
-  await expect(b.getByRole("link", { name: "Admin" })).toHaveCount(0);
-  await b.goto("/admin/members");
+  await expect(b.getByRole("link", { name: "Admin", exact: true })).toHaveCount(0);
+  await b.goto("/settings?tab=user");
   await expect(b.getByText("Anda tidak punya akses")).toBeVisible();
   await ctx.close();
 });

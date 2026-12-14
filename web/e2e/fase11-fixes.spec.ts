@@ -116,12 +116,12 @@ test("390px: the failing bar keeps its text readable and its buttons on their ow
   await expect(sysbar(p).getByRole("button", { name: "Muat ulang" })).toBeVisible();
 });
 
-test("Admin › Anggota: names stay readable on phones, the role select matches the button on desktop", async ({ browser, open }) => {
+test("Pengaturan › User: names stay readable on phones, the role select matches the button on desktop", async ({ browser, open }) => {
   const member = await createMember(browser, adminState, "Anggota");
   const row = (p: Page) => p.getByRole("listitem").filter({ has: p.getByRole("combobox", { name: `Peran ${member.name}` }) });
 
   const phone = await open({ viewport: PHONE, isMobile: true, hasTouch: true });
-  await phone.goto("/admin/members");
+  await phone.goto("/settings?tab=user");
   const r = row(phone);
   await expect(r).toBeVisible();
   const name = r.getByText(member.name, { exact: true });
@@ -132,7 +132,7 @@ test("Admin › Anggota: names stay readable on phones, the role select matches 
   expect(Math.abs(selectBox.x - nameBox.x)).toBeLessThanOrEqual(2); // aligned with it
 
   const desk = await open();
-  await desk.goto("/admin/members");
+  await desk.goto("/settings?tab=user");
   const d = row(desk);
   const sel = (await d.getByRole("combobox").boundingBox())!;
   const btn = (await d.getByRole("button", { name: `Nonaktifkan ${member.name}` }).boundingBox())!;

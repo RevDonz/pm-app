@@ -9,7 +9,7 @@ import { useReturnFocus } from "@/components/settings/useReturnFocus";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { LoadFailed } from "@/components/ui/LoadFailed";
 
-/** Admin › Token API (spec §5.8.5): every active token of the organisation, with its owner. */
+/** Pengaturan › Semua token (spec §5.8.5): every active token of the organisation, with its owner. */
 export function AdminTokens() {
   const query = useAdminTokens();
   const [revoking, setRevoking] = useState<AdminTokenDTO | null>(null);
@@ -18,9 +18,9 @@ export function AdminTokens() {
 
   return (
     <div className="flex flex-col gap-4">
-      <h1 ref={heading} tabIndex={-1} className="self-start text-2xl font-bold">
-        Token API
-      </h1>
+      <h2 ref={heading} tabIndex={-1} className="self-start text-lg font-semibold">
+        Semua token API
+      </h2>
       {query.isPending && <TokenListSkeleton />}
       {query.isError && !query.data && <LoadFailed title="Token tidak bisa dimuat." onRetry={() => void query.refetch()} busy={query.isFetching} />}
       {query.data?.length === 0 && <EmptyState icon={KeyRound} text="Belum ada token API di organisasi ini." />}

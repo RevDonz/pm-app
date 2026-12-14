@@ -40,6 +40,7 @@ import (
 	"pmapp/internal/relations"
 	"pmapp/internal/requester"
 	"pmapp/internal/search"
+	"pmapp/internal/stakeholders"
 	"pmapp/internal/statuses"
 	"pmapp/internal/storage"
 	"pmapp/internal/views"
@@ -104,7 +105,7 @@ func New(deps Deps) http.Handler {
 	authH := auth.NewHandlers(deps.Pool, sessions, deps.TrustedProxies).WithSessionDisconnector(deps.SessionDisconnector)
 	renderer := deps.Mail
 	if renderer == nil {
-		renderer = mail.NewRenderer("pm-app", deps.BaseURL)
+		renderer = mail.NewRenderer("Flow", deps.BaseURL)
 	}
 	membersH := members.NewHandlers(deps.Pool, sessions, renderer, deps.Disconnector, deps.BaseURL, deps.TrustedProxies).
 		WithWebhooksChanged(deps.WebhookNotifier.RefreshSoon) // nil-safe
@@ -201,6 +202,8 @@ func New(deps Deps) http.Handler {
 		pages.NewHandlers(deps.Pool, sessions, deps.Dispatcher).WithCollab(deps.Collab).WithBaseURL(deps.BaseURL).Mount(r)
 		views.NewHandlers(deps.Pool, sessions, deps.Dispatcher, viewsPub).Mount(r)
 		attachmentsH.Mount(r)
+		// The requester picker's list: session only, not in TokenRoutes.
+		stakeholders.NewHandlers(deps.Pool, sessions).Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
 		// Webhook management: session only, not in TokenRoutes.
 		webhooks.NewHandlers(deps.Pool, sessions, renderer, deps.WebhookGuard, deps.WebhookNotifier, deps.WebhookWorker).Mount(r)
@@ -210,7 +213,7 @@ func New(deps Deps) http.Handler {
 			csvimport.Source{Name: csvimport.SourceLinear, Parse: linear.Parse, ErrNot: linear.ErrNotLinear,
 				NotCode: "not_linear_csv", NotMessage: linear.MsgNotLinear},
 		).Mount(r)
-		openapi.Mount(r, auth.RequireUser(sessions))
+		openapi.Mount(r, auth.RequireUser(sessions), renderer.AppName())
 		requesterH.Mount(r)                                             // public: no session
 		pages.NewShareHandlers(deps.Pool, deps.TrustedProxies).Mount(r) // public: no session
 	})

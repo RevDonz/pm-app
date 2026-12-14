@@ -128,7 +128,7 @@ test("outdated shows the update text with Muat ulang", () => {
   expect(bar().textContent).toBe("");
   act(() => setServerProtocol(PROTOCOL_VERSION + 1));
   expect(bar().textContent).toContain(
-    "Versi baru pm-app sudah tersedia. Muat ulang supaya semua fitur berjalan normal. Draf Anda tetap aman.",
+    "Versi baru Flow sudah tersedia. Muat ulang supaya semua fitur berjalan normal. Draf Anda tetap aman.",
   );
   expect(bar().className).toContain("bg-accent/15");
   expect(bar().className).toContain("text-accent-text");
@@ -162,7 +162,7 @@ test("failing on a phone: the buttons get their own row under the text; on deskt
 test("outdated on desktop shows the short copy; the full copy stays for screen readers, the tooltip and phones", () => {
   act(() => root.render(<SystemBar />));
   act(() => setServerProtocol(PROTOCOL_VERSION + 1));
-  const long = "Versi baru pm-app sudah tersedia. Muat ulang supaya semua fitur berjalan normal. Draf Anda tetap aman.";
+  const long = "Versi baru Flow sudah tersedia. Muat ulang supaya semua fitur berjalan normal. Draf Anda tetap aman.";
   const short = "Versi baru tersedia. Muat ulang; draf Anda tetap aman.";
   const p = bar().querySelector("p")!;
   expect(p.title).toBe(long);
