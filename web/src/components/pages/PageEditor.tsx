@@ -33,7 +33,7 @@ const PageHistorySheet = dynamic(() => import("./PageHistorySheet").then((m) => 
 const PAGE_MENU = "[data-page-actions]";
 const SHARE_BUTTON = "[data-page-share]";
 
-const titleIn = (page: HTMLElement | null, stored: string) => pageTitle({ title: page?.querySelector<HTMLInputElement>("[data-page-title]")?.value ?? stored });
+const titleIn = (page: HTMLElement | null, stored: string) => pageTitle({ title: page?.querySelector<HTMLTextAreaElement>("[data-page-title]")?.value ?? stored });
 
 /**
  * An open page (spec §5.6.9): where it is, its title, its ⋯ menu, and below them the text (CollabEditor). Give

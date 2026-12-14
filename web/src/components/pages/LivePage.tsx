@@ -99,7 +99,9 @@ export function LivePage({ doc, provider, members, me, editable, onMisfit, onEdi
 
   return (
     <div ref={(el) => env.setBox(el)} className="relative">
-      <EditorContent editor={editor} className="text-base text-text" />
+      {/* Cuts off the name on a colleague's caret at the right edge, which would else scroll the page sideways. The
+          margins keep the clip clear of the focus rings and of the wide touch area of a task's checkbox (left). */}
+      <EditorContent editor={editor} className="-ml-5 -mr-1 overflow-x-clip pr-1 pl-5 text-base text-text" />
       {popup && <MentionListbox popup={popup} id={listId} />}
     </div>
   );

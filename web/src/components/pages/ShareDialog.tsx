@@ -35,16 +35,19 @@ export function ShareDialog({ page, parent, meId, subPages, canManage, archived,
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<boolean | null>(null);
+  // Why the sharing state could not be read; `attempt` reads it again.
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   // Sub-pages waiting for the yes; `changed`: the list is not the one they were shown first.
   const [asking, setAsking] = useState<{ subs: ShareSubPage[]; changed: boolean } | null>(null);
   // Back from the question, the switch takes the focus again, once it is enabled (not while the link is switching).
   const toggle = useRef<HTMLInputElement>(null);
   const answered = useRef(false);
   useEffect(() => {
-    if (!answered.current || asking || busy) return;
+    if (!answered.current || asking || busy || !share) return;
     answered.current = false;
     toggle.current?.focus();
-  }, [asking, busy]);
+  }, [asking, busy, share]);
   // Only the newest answer counts: a read that started before a switch must not undo it on screen.
   const newest = useRef(0);
   const linkId = useId();
@@ -55,12 +58,26 @@ export function ShareDialog({ page, parent, meId, subPages, canManage, archived,
     const n = ++newest.current;
     const ctl = new AbortController();
     fetchShare(page.id, ctl.signal)
-      .then((s) => n === newest.current && setState(s))
+      .then((s) => {
+        if (n !== newest.current) return;
+        setState(s);
+        setLoadError(null);
+      })
       .catch((err) => {
-        if (n === newest.current && !ctl.signal.aborted) setError(apiErrorText(err, "Gagal memuat status berbagi."));
+        if (n !== newest.current || ctl.signal.aborted) return;
+        // A later read that works must not pull the focus to the switch.
+        answered.current = false;
+        setLoadError(apiErrorText(err, "Gagal memuat status berbagi."));
       });
     return () => ctl.abort();
-  }, [page.id, page.version]);
+  }, [page.id, page.version, attempt]);
+
+  const retry = () => {
+    setLoadError(null);
+    // The button goes away: the switch takes the focus once it is there.
+    answered.current = true;
+    setAttempt((n) => n + 1);
+  };
 
   /** Runs one switch of the link; only its answer counts, not an older read's. */
   const run = async (failed: string, work: (show: (s: PageShare) => void) => Promise<void>) => {
@@ -70,7 +87,11 @@ export function ShareDialog({ page, parent, meId, subPages, canManage, archived,
     setCopied(null);
     const n = ++newest.current;
     try {
-      await work((s) => n === newest.current && setState(s));
+      await work((s) => {
+        if (n !== newest.current) return;
+        setState(s);
+        setLoadError(null); // newer than the read that failed
+      });
     } catch (err) {
       const subs = unconfirmed(err);
       if (subs) setAsking({ subs, changed: true });
@@ -127,7 +148,8 @@ export function ShareDialog({ page, parent, meId, subPages, canManage, archived,
               Daftar sub-halaman berubah. Periksa lagi.
             </p>
           )}
-          <ul className="max-h-60 min-h-0 overflow-y-auto rounded-control border border-border">
+          {/* Focusable: a keyboard scrolls it, to see all that is about to be published. */}
+          <ul tabIndex={0} aria-label="Sub-halaman yang ikut dibagikan" className="max-h-60 min-h-0 overflow-y-auto rounded-control border border-border">
             {asking.subs.map((s) => (
               <li key={s.id} className="border-b border-border px-3 py-2 text-sm break-words [overflow-wrap:anywhere] last:border-b-0">
                 <span className="font-semibold">{pageTitle(s)}</span>
@@ -151,7 +173,7 @@ export function ShareDialog({ page, parent, meId, subPages, canManage, archived,
             </p>
           )}
           {share === null ? (
-            !error && (
+            !error && !loadError && (
               <div role="status" aria-busy="true">
                 <span className="sr-only">Memuat…</span>
                 <Skeleton className="h-11 rounded-control" />
@@ -200,7 +222,12 @@ export function ShareDialog({ page, parent, meId, subPages, canManage, archived,
             </div>
           )}
           {note && <p className="text-sm text-muted">{note}</p>}
-          <FormError message={error} />
+          <FormError message={error ?? loadError} />
+          {loadError && (
+            <Button variant="secondary" onClick={retry} className="self-start">
+              Coba lagi
+            </Button>
+          )}
         </div>
       )}
     </Dialog>

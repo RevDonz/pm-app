@@ -9,6 +9,8 @@ import { patchPage as pagePatch, type ProjectSync } from "@/lib/sync/ProjectSync
 const TITLE_SAVE_MS = 600;
 const MAX_TITLE = 200;
 const NO_ANSWER = "server tidak merespons. Coba lagi.";
+/** A title is one line of text that wraps on screen: no break is ever part of it. */
+const oneLine = (s: string) => s.replace(/(\r\n|[\r\n\u2028\u2029])+/g, " ");
 
 /**
  * The page's title, saved 600 ms after the last letter. What is typed here is never replaced by somebody else's
@@ -73,43 +75,57 @@ export function PageTitleInput({ pageId, title, sync, onEnter }: { pageId: strin
     };
   }, []);
 
+  const value = oneLine(draft ?? title);
+
   return (
     <div>
-      <input
-        data-page-title=""
-        aria-label="Judul halaman"
-        aria-invalid={error !== null || undefined}
-        aria-describedby={error ? errorId : undefined}
-        value={draft ?? title}
-        maxLength={MAX_TITLE}
-        placeholder="Tanpa judul"
-        autoComplete="off"
-        onFocus={() => {
-          saver.current.focused = true;
-          setDraft((d) => d ?? title);
-        }}
-        onChange={(e) => {
-          const s = saver.current;
-          setDraft(e.target.value);
-          s.wanted = e.target.value;
-          clearTimeout(s.timer);
-          s.timer = setTimeout(() => void save.current(), TITLE_SAVE_MS);
-        }}
-        onBlur={() => {
-          const s = saver.current;
-          s.focused = false;
-          if (s.wanted === null) setDraft(null);
-          else void save.current();
-        }}
-        onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing) return;
-          if (e.key !== "Enter") return;
-          e.preventDefault();
-          void save.current();
-          onEnter();
-        }}
-        className="w-full min-w-0 rounded-control bg-transparent text-2xl font-bold text-text placeholder:text-muted"
-      />
+      {/* The field grows with its text: an unseen copy of it sizes the grid cell they share. */}
+      <div data-mirror={value} className="grid text-2xl font-bold after:invisible after:col-start-1 after:row-start-1 after:min-w-0 after:whitespace-pre-wrap after:[overflow-wrap:anywhere] after:content-[attr(data-mirror)_'_']">
+        <textarea
+          rows={1}
+          data-page-title=""
+          aria-label="Judul halaman"
+          aria-invalid={error !== null || undefined}
+          aria-describedby={error ? errorId : undefined}
+          value={value}
+          maxLength={MAX_TITLE}
+          placeholder="Tanpa judul"
+          autoComplete="off"
+          onFocus={() => {
+            saver.current.focused = true;
+            setDraft((d) => d ?? title);
+          }}
+          onChange={(e) => {
+            const s = saver.current;
+            const el = e.target;
+            const next = oneLine(el.value);
+            if (next !== el.value) {
+              // A pasted or dropped break becomes a space; the caret stays behind what was put in.
+              const caret = oneLine(el.value.slice(0, el.selectionStart)).length;
+              el.value = next;
+              el.setSelectionRange(caret, caret);
+            }
+            setDraft(next);
+            s.wanted = next;
+            clearTimeout(s.timer);
+            s.timer = setTimeout(() => void save.current(), TITLE_SAVE_MS);
+          }}
+          onBlur={() => {
+            const s = saver.current;
+            s.focused = false;
+            if (s.wanted === null) setDraft(null);
+            else void save.current();
+          }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key !== "Enter") return;
+            e.preventDefault();
+            void save.current();
+            onEnter();
+          }}
+          className="col-start-1 row-start-1 w-full min-w-0 resize-none overflow-hidden rounded-control bg-transparent text-text [overflow-wrap:anywhere] placeholder:text-muted"
+        />
+      </div>
       {error && (
         <p id={errorId} role="alert" className="mt-1 text-sm font-semibold text-danger">
           {error}
