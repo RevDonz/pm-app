@@ -1045,7 +1045,7 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
         return filled;
       };
       // Copying a page takes too long to do it for every key.
-      if (saver.dirty && !isSmall(update, decoded, 0)) before = Y.encodeStateAsUpdate(doc);
+      if (saver.dirty && !isSmall(update, decoded, docBytes.get(pageId) ?? 0)) before = Y.encodeStateAsUpdate(doc);
       applying = true;
       const filled = isSmall(update, decoded, docBytes.get(pageId) ?? 0) ? apply() : withDeadline(lim.updateMs, apply);
       if (filled > 0) {

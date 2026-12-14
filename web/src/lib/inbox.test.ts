@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { Notification } from "@/lib/types";
-import { groupByTarget, mergeLive, notificationText } from "./inbox";
+import { groupByTarget, mergeLive, notificationHref, notificationText } from "./inbox";
 
 function n(over: Partial<Notification> = {}): Notification {
   return {
@@ -86,5 +86,18 @@ describe("mergeLive", () => {
   test("keeps the list as is when nothing is new", () => {
     const list = [n({ id: "a" })];
     expect(mergeLive(list, [n({ id: "a" })])).toBe(list);
+  });
+});
+
+describe("notificationHref", () => {
+  test("a notification about a comment points into the comments", () => {
+    for (const kind of ["commented", "mentioned", "requester_replied"] as const) {
+      expect(notificationHref(n({ kind, data: { comment_id: "c1" } }))).toBe("/p/BIL?item=BIL-1#komentar");
+    }
+  });
+  test("any other notification points at the task", () => {
+    for (const data of [null, "x", {}, { to: "Done" }]) {
+      expect(notificationHref(n({ kind: "status_changed", data }))).toBe("/p/BIL?item=BIL-1");
+    }
   });
 });

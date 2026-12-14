@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import {
   ADMIN_STATE_FILE,
   cardIn,
+  openSection,
   createItem,
   createMember,
   createProject,
@@ -76,6 +77,7 @@ test("edit title and description persists", async ({ a, project }) => {
   const meBody = await (await a.request.get("/api/me")).json();
   const me = meBody.user ?? meBody;
   await openPanel(a, project, "Judul awal");
+  await openSection(panel(a), "Aktivitas");
 
   // Title: commit on Enter.
   const title = panel(a).getByRole("textbox", { name: "Judul" });
@@ -214,7 +216,8 @@ test("activity appears live on second user's open panel", async ({ a, b, project
   await expect(panel(b).getByText(`${ADMIN_NAME} juga membuka task ini`)).toBeVisible();
   await expect(panel(a).getByText(`${member.name} juga membuka task ini`)).toBeVisible();
 
-  // The history so far, loaded on open.
+  // The history so far, loaded on open; Aktivitas starts folded.
+  await openSection(panel(b), "Aktivitas");
   const log = panel(b).getByRole("list", { name: "Daftar aktivitas" });
   await expect(log.getByText(`${ADMIN_NAME} membuat task ini`)).toBeVisible();
 
@@ -242,6 +245,25 @@ test("activity appears live on second user's open panel", async ({ a, b, project
   // A closes the panel: B no longer sees the presence line.
   await a.keyboard.press("Escape");
   await expect(panel(b).getByText("juga membuka task ini")).toBeHidden();
+});
+
+test("Aktivitas starts folded; each section's fold is remembered across a reload", async ({ a, project }) => {
+  await seed(a, project, "Lipatan");
+  await openPanel(a, project, "Lipatan");
+  const head = (title: string) => panel(a).locator(`[data-panel-section="${title}"] h3 button`);
+  await expect(head("Aktivitas")).toHaveAttribute("aria-expanded", "false");
+  await expect(head("Komentar")).toHaveAttribute("aria-expanded", "true");
+  await expect(panel(a).getByRole("list", { name: "Daftar aktivitas" })).toHaveCount(0);
+
+  // By keyboard: a header is a real button.
+  await head("Aktivitas").focus();
+  await a.keyboard.press("Enter");
+  await expect(panel(a).getByRole("list", { name: "Daftar aktivitas" })).toBeVisible();
+  await head("Komentar").focus();
+  await a.keyboard.press("Space");
+  await a.reload();
+  await expect(head("Aktivitas")).toHaveAttribute("aria-expanded", "true");
+  await expect(head("Komentar")).toHaveAttribute("aria-expanded", "false");
 });
 
 test("bug fields appear only for bugs and save together", async ({ a, project }) => {
@@ -315,6 +337,7 @@ test("unsaved description is never dropped silently", async ({ a, project }) => 
 test("due date saves once, on Enter, not per typed digit", async ({ a, project }) => {
   const item = await seed(a, project, "Tenggat");
   await openPanel(a, project, "Tenggat");
+  await openSection(panel(a), "Aktivitas");
   const due = panel(a).getByLabel("Tenggat");
   await due.focus();
   await a.keyboard.type("12252026"); // mm/dd/yyyy: the year arrives one digit at a time

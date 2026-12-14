@@ -162,7 +162,7 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, in Input) error {
 	if in.Excerpt != "" {
 		liveExcerpt = &in.Excerpt
 	}
-	link := fmt.Sprintf("%s/p/%s?item=%s", s.baseURL, url.PathEscape(item.ProjectKey), url.QueryEscape(itemKey))
+	link := itemLink(s.baseURL, item.ProjectKey, itemKey, raw)
 
 	var frames []struct {
 		user  uuid.UUID
@@ -317,6 +317,20 @@ func plainLine(s string) string {
 		return r
 	}, s)
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// itemLink is the task's address in an email. A notification about a comment
+// points into the comments (the web panel opens that section even when the
+// reader keeps it folded).
+func itemLink(baseURL, projectKey, itemKey string, data json.RawMessage) string {
+	link := fmt.Sprintf("%s/p/%s?item=%s", baseURL, url.PathEscape(projectKey), url.QueryEscape(itemKey))
+	var d struct {
+		CommentID string `json:"comment_id"`
+	}
+	if json.Unmarshal(data, &d) == nil && d.CommentID != "" {
+		link += "#komentar"
+	}
+	return link
 }
 
 // summary builds the Indonesian one-line summary and the optional body text.

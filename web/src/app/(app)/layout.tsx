@@ -17,7 +17,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (unauthenticated) {
-      const here = pathname + window.location.search;
+      const here = pathname + window.location.search + window.location.hash; // a link into a section keeps its #
       router.replace("/login?next=" + encodeURIComponent(here));
     }
   }, [unauthenticated, pathname, router]);
