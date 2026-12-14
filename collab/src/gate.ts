@@ -14,6 +14,11 @@ import { hasRoom, isMark, isPlain, isReserved, markValueFits, mayHold, ruleOf, T
  *
  * One pass over the update's structs, without recursion; what is in the document
  * already is looked up, never walked through.
+ *
+ * Nothing that passes may make Yjs keep a struct waiting (`pendingStructs`: its
+ * retry crashed the process) or fail half way. Yjs looks at everything a struct
+ * refers to, also when the struct is known already, and takes its parent from
+ * those references, also when only its end is new.
  */
 
 export type Decoded = ReturnType<typeof Y.decodeUpdate>;
@@ -44,13 +49,23 @@ function gap(): never {
   throw new Stop({ kind: "gap" });
 }
 
-export function inspectUpdate(doc: Y.Doc, decoded: Decoded, field = "default"): Verdict {
+export function inspectUpdate(doc: Y.Doc, update: Uint8Array, decoded: Decoded = Y.decodeUpdate(update), field = "default"): Verdict {
   try {
-    return new Inspection(doc, decoded, field).run();
+    return new Inspection(doc, decoded, sections(update), field).run();
   } catch (err) {
     if (err instanceof Stop) return err.verdict;
     throw err;
   }
+}
+
+/** The number of per-client sections the update says it has: its first varUint. */
+function sections(update: Uint8Array): number {
+  let n = 0;
+  for (let i = 0, factor = 1; i < update.length; i++, factor *= 128) {
+    n += (update[i]! & 0x7f) * factor;
+    if (update[i]! < 0x80) break;
+  }
+  return n;
 }
 
 class Inspection {
@@ -59,13 +74,14 @@ class Inspection {
   private readonly structs: Decoded["structs"];
   /** Each client's structs: one block without holes, from index `first` to `last`. */
   private readonly blocks = new Map<number, { first: number; last: number; end: number }>();
-  private readonly places: Array<Place | "busy" | undefined>;
+  private readonly places: Array<Place | undefined>;
   /** The home that a node offers to what is in it. */
   private readonly homes = new Map<unknown, Home>();
 
   constructor(
     doc: Y.Doc,
     private readonly decoded: Decoded,
+    private readonly sectionCount: number,
     private readonly field: string,
   ) {
     this.store = doc.store;
@@ -77,17 +93,21 @@ class Inspection {
 
   run(): Verdict {
     this.readBlocks();
+    this.checkReferences();
     const created: Y.ID[] = [];
     const made: unknown[] = [];
     const used = new Set<Home>();
     for (let i = 0; i < this.structs.length; i++) {
       const s = this.structs[i]!;
-      if (!(s instanceof Y.Item) || s.id.clock + s.length <= this.state(s.id.client)) continue;
+      const state = this.state(s.id.client);
+      if (!(s instanceof Y.Item) || s.id.clock + s.length <= state) continue;
       const place = this.placeOf(i);
-      if (s.origin && s.rightOrigin && s.id.clock >= this.state(s.id.client)) {
+      if (s.origin && s.rightOrigin) {
         const right = this.placeOfId(s.rightOrigin);
-        if (place !== GONE && right !== GONE && (right.home !== place.home || right.sub !== place.sub)) refuse("neighbours with different parents");
+        if (place !== GONE && right !== GONE && !samePlace(right, place)) refuse("neighbours with different parents");
       }
+      // Its beginning is known: the rest has to continue exactly there.
+      if (s.id.clock < state && place !== GONE && !samePlace(this.known(Y.createID(s.id.client, state - 1)), place)) refuse("a change that continues somewhere else");
       if (s.content instanceof Y.ContentDeleted) continue;
       const name = s.content instanceof Y.ContentType ? nameOf(s.content.type) : null;
       if (place !== GONE) this.check(s.content, name, place);
@@ -117,12 +137,14 @@ class Inspection {
       if (!block) {
         if (clock > this.state(client)) missing = true;
         this.blocks.set(client, { first: i, last: i, end: clock + s.length });
-      } else if (block.last !== i - 1) refuse("a client twice");
-      else {
+      } else {
         block.last = i;
         block.end = clock + s.length;
       }
     }
+    // One section for each client, as Yjs writes it: of two it applies only the
+    // last, while the structs read here are those of both.
+    if (this.sectionCount !== this.blocks.size) refuse("a client twice");
     if (missing) gap();
     for (const [client, deletions] of this.decoded.ds.clients) {
       for (const d of deletions) {
@@ -134,6 +156,50 @@ class Inspection {
 
   private arrives(client: number, clock: number): boolean {
     return clock < this.state(client) || clock < (this.blocks.get(client)?.end ?? 0);
+  }
+
+  /**
+   * Everything a struct refers to is there or comes with the update, is earlier
+   * when it is the same client's, and nothing waits for itself over a circle.
+   */
+  private checkReferences(): void {
+    for (const s of this.structs) {
+      if (!(s instanceof Y.Item)) continue;
+      for (const ref of refsOf(s)) {
+        if (ref.client === s.id.client && ref.clock >= s.id.clock) refuse("it refers to itself");
+        if (!this.arrives(ref.client, ref.clock)) gap();
+      }
+    }
+    // Between the changes of one client there can be no circle.
+    if (this.blocks.size < 2) return;
+    const seen = new Uint8Array(this.structs.length); // 1: waits for what is above it, 2: done
+    for (let first = 0; first < this.structs.length; first++) {
+      const stack = [first];
+      while (stack.length > 0) {
+        const i = stack[stack.length - 1]!;
+        if (seen[i]) {
+          seen[i] = 2;
+          stack.pop();
+          continue;
+        }
+        seen[i] = 1;
+        for (const next of this.waitsFor(i)) {
+          if (seen[next] === 1) refuse("a circle");
+          if (!seen[next]) stack.push(next);
+        }
+      }
+    }
+  }
+
+  /** The new structs that Yjs applies before this one. */
+  private waitsFor(i: number): number[] {
+    const s = this.structs[i]!;
+    const out: number[] = [];
+    if (this.blocks.get(s.id.client)!.first < i) out.push(i - 1);
+    if (s instanceof Y.Item) {
+      for (const ref of refsOf(s)) if (ref.client !== s.id.client && ref.clock >= this.state(ref.client)) out.push(this.indexOf(ref));
+    }
+    return out;
   }
 
   /** The index of the new struct with this id. */
@@ -148,52 +214,40 @@ class Inspection {
   }
 
   private placeOfId(id: Y.ID): Place {
-    if (!this.arrives(id.client, id.clock)) gap();
     return id.clock < this.state(id.client) ? this.known(id) : this.placeOf(this.indexOf(id));
   }
 
-  /** What Yjs derives a struct's place from: its left neighbour, else the right one (`sibling`), else its parent. */
-  private reference(s: Y.Item): { id: Y.ID; sibling: boolean } | null {
-    const state = this.state(s.id.client);
-    // The first part of it is known: the rest follows that.
-    if (s.id.clock < state) return { id: Y.createID(s.id.client, state - 1), sibling: true };
-    for (const id of [s.origin, s.rightOrigin, s.parent as unknown]) {
-      if (id instanceof Y.ID && id.client === s.id.client && id.clock >= s.id.clock) refuse("it refers to itself");
-    }
-    const sibling = s.origin ?? s.rightOrigin;
-    if (sibling) return { id: sibling, sibling: true };
-    return (s.parent as unknown) instanceof Y.ID ? { id: s.parent as unknown as Y.ID, sibling: false } : null;
-  }
-
-  /** Follows the references to something known, then comes back with the answer. */
+  /**
+   * Follows what Yjs derives a struct's place from (its left neighbour, else the
+   * right one, else its parent) to something known, then comes back with the
+   * answer. There is no circle: see checkReferences.
+   */
   private placeOf(index: number): Place {
     const path: Array<{ i: number; s: Y.Item; sibling: boolean }> = [];
     let place: Place | undefined;
     let below: Y.Item | undefined; // the new struct that `place` belongs to
     for (let i = index; ; ) {
       const done = this.places[i];
-      if (done === "busy") refuse("a circle");
       const s = this.structs[i]!;
       if (done || !(s instanceof Y.Item)) {
-        place = (done as Place | undefined) ?? GONE;
+        place = done ?? GONE;
         below = s instanceof Y.Item ? s : undefined;
         break;
       }
-      const ref = this.reference(s);
+      const neighbour = s.origin ?? s.rightOrigin;
+      const ref = neighbour ?? ((s.parent as unknown) instanceof Y.ID ? (s.parent as unknown as Y.ID) : null);
       if (!ref) {
         place = this.places[i] = { home: ROOT, sub: s.parentSub };
         below = s;
         break;
       }
-      if (!this.arrives(ref.id.client, ref.id.clock)) gap();
-      if (ref.id.clock < this.state(ref.id.client)) {
-        place = this.places[i] = ref.sibling ? this.known(ref.id) : this.inside(Y.getItem(this.store, ref.id) as Y.Item | Y.GC, null, s.parentSub);
+      if (ref.clock < this.state(ref.client)) {
+        place = this.places[i] = neighbour ? this.known(ref) : this.inside(Y.getItem(this.store, ref) as Y.Item | Y.GC, null, s.parentSub);
         below = s;
         break;
       }
-      this.places[i] = "busy";
-      path.push({ i, s, sibling: ref.sibling });
-      i = this.indexOf(ref.id);
+      path.push({ i, s, sibling: neighbour !== null });
+      i = this.indexOf(ref);
     }
     for (let at = path.length - 1; at >= 0; at--) {
       const { i, s, sibling } = path[at]!;
@@ -249,6 +303,13 @@ class Inspection {
     } else if (!(content instanceof Y.ContentString) || home.name !== TEXT) refuse("content that is no text");
   }
 }
+
+/** What a struct names: Yjs wants all of it before it applies the struct. */
+function refsOf(s: Y.Item): Y.ID[] {
+  return [s.origin, s.rightOrigin, s.parent as unknown].filter((id): id is Y.ID => id instanceof Y.ID);
+}
+
+const samePlace = (a: Place, b: Place) => a.home === b.home && a.sub === b.sub;
 
 function offered(name: string, around: Home): Home {
   const rule = ruleOf(around.name);

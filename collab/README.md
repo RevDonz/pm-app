@@ -78,7 +78,11 @@ Spec: `docs/superpowers/specs/2026-12-12-fase-3-design.md` §5.6.3, §5.6.4 and 
   never moves or renames a node, so what may stand where is settled when a node
   is made, and simultaneous edits cannot break it: an update with a node, mark,
   value or place that no editor of ours makes, in another root than `default`, or
-  with text below level 64 is refused as a whole and its sender closed.
+  with text below level 64 is refused as a whole and its sender closed. So is
+  one that Yjs would keep waiting or could apply only half: a struct that refers
+  to a later change, a circle between two clients' changes, a known change whose
+  new end stands somewhere else. Should one pass all the same, collab sees that
+  something is left waiting and throws the page away (see Time).
   - 4406 `schema`: a node or mark this version does not know, which a tab of a
     newer version sends after a rollback. Connecting again cannot help.
   - 4400 `refused`: everything else (`malformed`: it does not decode).
@@ -94,7 +98,8 @@ Spec: `docs/superpowers/specs/2026-12-12-fase-3-design.md` §5.6.3, §5.6.4 and 
   in `repair.ts` with any of its rules.
 - **Time.** One update may take 4 s (then it is stopped in the middle, the page is
   thrown away and loaded from Go again, and everybody on it connects again: 4503;
-  the tabs still have what was not saved) and one person's updates 10 s per minute
+  what was accepted and not stored yet is kept when the update that did it was
+  more than a few keys, and else is in the tabs, which send it again) and one person's updates 10 s per minute
   on all sockets together (then 4429 `work` until some of it has run off). Reading a
   stored page may take 5 s (else 4503).
 - Codes and reasons of these closes: `CLOSE_UPDATE` in `src/limits.ts`.

@@ -65,6 +65,8 @@ const PAGE_FULL = encodeStateless({ type: "page_full" });
 const PAGE_BUSY = encodeStateless({ type: "page_busy" });
 /** A Go token's lifetime: its issue time is exp − 60 s. */
 const TOKEN_LIFETIME_MS = 60_000;
+/** Below this, deleting all there is takes well under the time limit of an update. */
+const SMALL_PAGE_BYTES = 128 * 1024;
 /**
  * A token issued up to this long after a revocation still counts as older than
  * it: exp has whole seconds and the Go and collab clocks may differ (the exp
@@ -374,12 +376,19 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
    * An update could not be applied completely: the document in memory cannot be
    * trusted any more. It is thrown away, everybody connects again and the page is
    * loaded from Go; what was not saved yet is in the tabs, which send it again.
+   * `before`, the page as it was before that update, is kept and stored when
+   * there was something unsaved: its writer's tab may be gone.
    */
-  function abandon(pageId: string): void {
+  function abandon(pageId: string, before: Uint8Array | null): void {
     const name = docName(pageId);
     const document = hocuspocus.documents.get(name);
     closePage(pageId, CLOSE.BUSY, "");
-    registry.drop(pageId);
+    const saver = registry.get(pageId);
+    if (before && saver) {
+      const copy = new Y.Doc();
+      Y.applyUpdate(copy, before, DB_ORIGIN);
+      registry.retain(pageId, copy, saver);
+    } else registry.drop(pageId);
     forget(pageId);
     // Now, so that nobody who comes back meets it while its last socket is closing.
     hocuspocus.documents.delete(name);
@@ -1012,6 +1021,8 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     };
     if (work.spent(person, Date.now())) return refuseWith(CLOSE_UPDATE.work, "too_much_work");
     const started = performance.now();
+    let applying = false;
+    let before: Uint8Array | null = null;
     try {
       const decoded = decode(update);
       if (!decoded) return refuseWith(CLOSE_UPDATE.malformed, "malformed_update");
@@ -1020,15 +1031,23 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
         own.sendStateless(PAGE_FULL);
         return "refused";
       }
-      const verdict = inspectUpdate(doc, decoded);
+      const verdict = inspectUpdate(doc, update, decoded);
       if (verdict.kind === "gap") return "gap";
       if (verdict.kind === "refused") return refuseWith(verdict.schema ? CLOSE_UPDATE.schema : CLOSE_UPDATE.hostile, verdict.reason);
       if (!fits(pageId, doc, own, update, verdict.empty * FILL_BYTES)) return "refused";
       // Applied here, with Hocuspocus's own connection origin (same broadcast,
       // attribution and store hooks), so a failure is seen: y-protocols swallows
       // apply errors. The message Hocuspocus then handles re-applies nothing.
-      const apply = () => applyAndFill(doc, update, verdict.created, { source: "connection" as const, connection: own });
-      const filled = isSmall(update, decoded) ? apply() : withDeadline(lim.updateMs, apply);
+      const apply = () => {
+        const filled = applyAndFill(doc, update, verdict.created, { source: "connection" as const, connection: own });
+        // The gate lets nothing in that Yjs would keep for later; its retry of such things has crashed the process.
+        if (doc.store.pendingStructs || doc.store.pendingDs) throw new Error("the update was not applied completely");
+        return filled;
+      };
+      // Copying a page takes too long to do it for every key.
+      if (saver.dirty && !isSmall(update, decoded, 0)) before = Y.encodeStateAsUpdate(doc);
+      applying = true;
+      const filled = isSmall(update, decoded, docBytes.get(pageId) ?? 0) ? apply() : withDeadline(lim.updateMs, apply);
       if (filled > 0) {
         docBytes.set(pageId, (docBytes.get(pageId) ?? 0) + filled * FILL_BYTES);
         log.info("collab page repaired", { pageId, reason: "update", filled });
@@ -1037,11 +1056,13 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     } catch (err) {
       const late = ranOut(err);
       log.error("collab update failed", { pageId, ip: sock.ip, error: late ? "took too long" : err instanceof Error ? err : String(err) });
+      // Before the apply the document has not been touched: only the sender goes.
+      if (!applying) return refuseWith(CLOSE_UPDATE.hostile, "it could not be looked at");
       if (late) {
         work.add(person, lim.workMsPerMin, Date.now());
         closeSock(sock, CLOSE_UPDATE.work.code, CLOSE_UPDATE.work.reason);
       }
-      abandon(pageId);
+      abandon(pageId, before);
       return "refused";
     } finally {
       work.add(person, performance.now() - started, Date.now());
@@ -1317,11 +1338,15 @@ function decode(update: Uint8Array): Decoded | null {
   }
 }
 
-/** A few keystrokes: no need to watch the time (starting a deadline costs 0.4 ms). Deleting a whole page takes 12 bytes. */
-function isSmall(update: Uint8Array, { ds }: Decoded): boolean {
+/**
+ * A few keystrokes in a small page: no need to watch the time (starting a
+ * deadline costs 0.4 ms). In a large page a few bytes can be a lot of work: one
+ * deletion takes a whole quote with everything in it along.
+ */
+function isSmall(update: Uint8Array, { ds }: Decoded, pageBytes: number): boolean {
   let deleted = 0;
   for (const ranges of ds.clients.values()) for (const d of ranges) deleted += d.len;
-  return update.byteLength < 256 && deleted < 2_000;
+  return update.byteLength < 256 && deleted < 2_000 && pageBytes < SMALL_PAGE_BYTES;
 }
 
 /**

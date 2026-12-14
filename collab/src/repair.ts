@@ -20,7 +20,7 @@ import { hasRoom, isMark, isPlain, markValueFits, mayHold, ruleOf, TEXT } from "
  */
 
 /** Part of every hash: change it with any rule below, or two versions make different nodes with the same ids. */
-const RULES = "pm-page-2";
+const RULES = "pm-page-3";
 /** Live repairs: a local change that Hocuspocus stores and broadcasts, with no author. */
 export const REPAIR_ORIGIN = Object.freeze({ source: "local" as const, context: {}, repair: true });
 /** What one repair adds to the encoded page at most (an item with its paragraph takes 45 bytes). */
@@ -136,8 +136,13 @@ export function normalizePage(doc: Y.Doc, origin: unknown, field = "default"): {
     for (const item of kids(type)) {
       const child = typeOf(item);
       if (child instanceof Y.XmlText && mayHold(name, TEXT)) {
+        // Two texts that only now touch become one: people typing in two get every word twice.
+        const into = run.length > 0 && stays instanceof Y.XmlText ? stays : null;
         endRun();
-        stays = child;
+        if (into) {
+          copies.push(() => append(into, child, name));
+          bad.push(item);
+        } else stays = child;
         for (let n = child._start; n; n = n.right) if (!n.deleted && !fitsInText(n.content, name)) bad.push(n);
       } else if (child instanceof Y.XmlElement && mayHold(name, child.nodeName) && hasRoom(child.nodeName, level + 1) && (ruleOf(child.nodeName)!.kind !== "leaf" || child.length === 0)) {
         endRun();
@@ -158,6 +163,15 @@ export function normalizePage(doc: Y.Doc, origin: unknown, field = "default"): {
     }, origin);
   }
   return { converted: bad.length, filled: fillEmpty(doc, found, origin, field) };
+}
+
+/** The characters of `from`, with the marks that fit in `parent`, at the end of `into`. */
+function append(into: Y.XmlText, from: Y.XmlText, parent: string): void {
+  for (const { insert, attributes = {} } of from.toDelta() as Array<{ insert: unknown; attributes?: Record<string, unknown> }>) {
+    if (typeof insert !== "string") continue;
+    const marks = Object.entries(attributes).filter(([mark, value]) => parent !== "codeBlock" && isMark(mark) && markValueFits(mark, value));
+    into.insert(into.length, insert, Object.fromEntries(marks));
+  }
 }
 
 function fitsInText(content: Y.Item["content"], parent: string): boolean {

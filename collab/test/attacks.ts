@@ -99,9 +99,26 @@ export function attacks(): Attack[] {
     ["neighbours with different parents", (doc) => wire({ client: 9, clock: 0, structs: [[7 | ORIGIN | RIGHT, ...id((page(doc).get(0) as Y.XmlElement)._item!.id), ...id(firstText(doc)._item!.id), 3, ...str("paragraph")]] })],
     ["a node that refers to itself", () => wire({ client: 9, clock: 0, structs: [paragraphAfter({ client: 9, clock: 0 })] })],
     ["two nodes that refer to each other", () => wire({ client: 9, clock: 0, structs: [paragraphAfter({ client: 8, clock: 0 })] }, { client: 8, clock: 0, structs: [paragraphAfter({ client: 9, clock: 0 })] })],
-    ["one client's changes twice (Yjs uses the last, a reader may see the first)", () => wire({ client: 9, clock: 0, structs: [inRoot("paragraph")] }, { client: 9, clock: 0, structs: [inRoot("text")] })],
+    // Yjs keeps only the last section of a client; a reader of the decoded structs sees them all.
+    ["one client in two sections", () => wire({ client: 9, clock: 0, structs: [inRoot("paragraph")] }, { client: 9, clock: 1, structs: [inRoot("paragraph")] })],
+    ["a second, empty section of a client", () => wire({ client: 9, clock: 0, structs: [inRoot("paragraph")] }, { client: 9, clock: 0, structs: [] })],
+    // A reader of both sections finds the quote under id 9:0, Yjs the paragraph: a paragraph in a paragraph.
+    ["a paragraph in a paragraph behind a harmless section of the same client", () =>
+      wire(
+        { client: 9, clock: 0, structs: Array.from({ length: 8 }, () => inRoot("blockquote")) },
+        { client: 9, clock: 0, structs: [inRoot("paragraph"), [7, 0, ...id({ client: 9, clock: 0 }), 3, ...str("paragraph")], [0, ...varUint(100)]] },
+      )],
     ["a deletion of nothing", (doc) => Uint8Array.from([0, 1, ...varUint(firstText(doc)._start!.id.client), 1, 1, 0])],
     ["a text of no characters", (doc) => wire({ client: 9, clock: 0, structs: [[4 | ORIGIN, ...id(firstText(doc)._start!.lastId), ...str("")]] })],
+    // A circle through a right neighbour, which the place of a struct does not come from: Yjs would keep both waiting for ever.
+    ["a circle through a right neighbour", (doc) =>
+      wire(
+        { client: 9, clock: 0, structs: [[7 | ORIGIN | RIGHT, ...id((page(doc).get(0) as Y.XmlElement)._item!.id), ...id({ client: 8, clock: 0 }), 3, ...str("paragraph")]] },
+        { client: 8, clock: 0, structs: [paragraphAfter({ client: 9, clock: 0 })] },
+      )],
+    // The next three start where a known change does, so Yjs looks at them although their beginning is not new.
+    ["a known change that names a later one of its own", (doc) => wire({ ...firstText(doc)._start!.id, structs: [[4 | ORIGIN, ...id({ client: firstText(doc)._start!.id.client, clock: 1_000_000 }), ...str("h")]] })],
+    ["a known change that continues somewhere else", (doc) => wire({ ...firstText(doc)._start!.id, structs: [[4 | ORIGIN, ...id((page(doc).get(0) as Y.XmlElement)._item!.id), ...str("X".repeat(10_000))]] })],
     // A struct whose first five characters are known ("hello") and whose rest is no text.
     ["the unknown rest of a known change is something else", (doc) => wire({ ...firstText(doc)._start!.id, structs: [[8, 1, ...str("default"), 7, ...Array<number>(7).fill(126)]] })],
   ];

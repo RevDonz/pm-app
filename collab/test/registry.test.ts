@@ -295,9 +295,9 @@ describe("collab load and save through the api", () => {
 });
 
 describe("DocRegistry", () => {
-  function saverOn(go: FakeGo, pageId: string, doc = new Y.Doc()) {
+  function saverOn(go: FakeGo, pageId: string, doc = new Y.Doc(), sleep: (ms: number) => Promise<void> = async () => {}) {
     Y.applyUpdate(doc, go.pages.get(pageId)!.state, DB_ORIGIN);
-    const saver = new DocSaver({ pageId, doc, api: go, broadcast: () => {}, close: () => {}, sleep: async () => {} });
+    const saver = new DocSaver({ pageId, doc, api: go, broadcast: () => {}, close: () => {}, sleep });
     saver.baseRev = go.pages.get(pageId)!.rev;
     return { doc, saver };
   }
@@ -339,7 +339,8 @@ describe("DocRegistry", () => {
       const [refused, waiting] = [go.addPage({ text: "a" }), go.addPage({ text: "a" })];
       go.storeScript = [{ kind: "rejected" }, { kind: "rejected" }];
       for (const page of [refused, waiting]) {
-        const { doc, saver } = saverOn(go, page.pageId);
+        // A sleep that lets timers run: the one that waits for Go tries for ever.
+        const { doc, saver } = saverOn(go, page.pageId, new Y.Doc(), () => new Promise((r) => setTimeout(r, 10)));
         reg.track(page.pageId, saver, page.projectId);
         textIn(doc).insert(1, "b");
         saver.markDirty();

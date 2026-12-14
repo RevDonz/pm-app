@@ -161,6 +161,15 @@ describe("a stored page of another version or a broken one", () => {
     expect(Y.encodeStateAsUpdate(twin)).toEqual(Y.encodeStateAsUpdate(doc));
   });
 
+  test("what stood around something that is taken out of a paragraph becomes one text, with its marks: with two, people typing there get every word twice", () => {
+    const doc = docOf(p(txt("ab", { bold: {} }), el("emoji", {}, txt(":)")), txt("cd"), el("image"), txt("ef", { italic: {} }), el("image"), txt("gh", { glow: {} })), el("codeBlock", {}, txt("i"), el("image"), txt("j", { bold: {} })));
+    normalizePage(doc, "load");
+    const [first, code] = page(doc).toArray() as Y.XmlElement[];
+    expect([first!.length, code!.length]).toEqual([1, 1]);
+    expect((first!.get(0) as Y.XmlText).toDelta()).toEqual([{ insert: "ab", attributes: { bold: {} } }, { insert: ":)cd" }, { insert: "ef", attributes: { italic: {} } }, { insert: "gh" }]);
+    expect((code!.get(0) as Y.XmlText).toDelta()).toEqual([{ insert: "ij" }]);
+  });
+
   test("what people write at the same time elsewhere on the page stays, and so does what they add to the result", () => {
     const start = docOf(p(txt("top")), el("callout", {}, p(txt("in"))));
     const tab = copyOf(start); // has it open while collab restarts

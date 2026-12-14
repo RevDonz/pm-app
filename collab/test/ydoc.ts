@@ -115,7 +115,7 @@ export class Room {
   }
   /** Returns the broadcast; null when the update was refused or has to wait. */
   apply(update: Uint8Array): Uint8Array | null {
-    const verdict = inspectUpdate(this.doc, Y.decodeUpdate(update));
+    const verdict = inspectUpdate(this.doc, update);
     if (verdict.kind !== "ok") {
       this.refused.push(verdict.kind === "gap" ? "gap" : verdict.reason);
       return null;

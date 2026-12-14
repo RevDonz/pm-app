@@ -84,50 +84,24 @@ describe("the gate in the running server", () => {
     expect(anna.closeCodes).toEqual([]);
   }, 60_000);
 
-  test("AppSec 1: 150,000 nodes that wait for a missing part, then another change: the process lives and nothing waits in the document", async () => {
-    const r = await running();
-    const c = pageWith(r, docOf(p()));
-    const evil = await raw(r, c);
-    const g = copyOf(serverDoc(r, c));
-    edit(g, (root) => root.push([p()])); // never sent
-    const half = () => edit(g, (root) => root.push(Array.from({ length: 75_000 }, () => new Y.XmlElement("p"))));
-    evil.update(half());
-    evil.update(half());
-    evil.update(edit(copyOf(serverDoc(r, c)), (root) => root.push([p()])));
-    expect((await evil.closed).code).toBeGreaterThanOrEqual(4400);
-    expect(serverDoc(r, c)?.store.pendingStructs ?? null).toBeNull();
-    const anna = open(r, also(r, c));
-    expect(await anna.outcome).toBe("synced");
-  }, 20_000);
-
-  test.each([true, false])("AppSec 2: deep nesting in another root (then a tiny deletion: %s) never gets in; a colleague's text is stored", async (andDelete) => {
+  test("AppSec 1: a struct that would have to wait (a circle, a missing part behind a known one) never does, and the page stays up", async () => {
     const r = await running();
     const c = pageWith(r, HELLO());
     const anna = open(r, c);
     expect(await anna.outcome).toBe("synced");
-    const evil = await raw(r, also(r, c));
-    const doc = copyOf(serverDoc(r, c));
-    let into: Y.XmlFragment = doc.getXmlFragment("x");
-    const top = new Y.XmlElement("b");
-    for (let round = 0; round < 25; round++) {
-      evil.update(
-        edit(doc, () => {
-          for (let i = 0; i < 200; i++) {
-            const e = round + i === 0 ? top : new Y.XmlElement("b");
-            into.insert(0, [e]);
-            into = e;
-          }
-        }),
-      );
+    const broken = serverDoc(r, c);
+    for (const what of ["a circle through a right neighbour", "a known change that names a later one of its own", "a known change that continues somewhere else"]) {
+      const make = attacks().find(([name]) => name === what)![1];
+      const evil = await raw(r, also(r, c));
+      evil.update(make(copyOf(broken)));
+      expect((await evil.closed).code, what).toBe(4400);
     }
-    if (andDelete) evil.update(deletion(top._item!.id));
-    expect((await evil.closed).code).toBe(4400);
-    expect([...serverDoc(r, c).share.keys()]).toEqual(["default"]);
-    textIn(anna.doc).insert(5, "!");
-    await waitFor(() => pageText(stored(r, c)) === "hello!", 10_000);
-  }, 20_000);
+    expect([broken.store.pendingStructs, broken.store.pendingDs]).toEqual([null, null]);
+    expect(serverDoc(r, c)).toBe(broken);
+    expect(anna.closeCodes).toEqual([]);
+  });
 
-  test("AppSec 3: no small message stops the event loop, and who keeps causing work is closed", async () => {
+  test("AppSec 3: a few messages that touch thousands of children in front of 60,000 deleted ones do not stop the event loop", async () => {
     const r = await running();
     // A quote with 60,000 deleted and 8,000 live children.
     const doc = new Y.Doc();
@@ -188,6 +162,42 @@ describe("the gate in the running server", () => {
     expect((await again.closed).code).toBe(4429);
     expect(serverDoc(r, c)).toBeDefined();
   }, 60_000);
+
+  test("a page that is thrown away keeps what was accepted and not stored yet, also when its writer has left", async () => {
+    const r = await running({ limits: { updateMs: 1_000 } });
+    const doc = new Y.Doc();
+    doc.clientID = 5;
+    edit(doc, (root) => root.push([p(txt("top"))]));
+    const first = page(doc).get(0) as Y.XmlElement;
+    const run = copyOf(doc);
+    run.clientID = 1;
+    Y.applyUpdate(doc, edit(run, (root) => root.push(Array.from({ length: 20_000 }, () => p()))));
+    const c = pageWith(r, doc);
+    const anna = open(r, c);
+    expect(await anna.outcome).toBe("synced");
+    const evil = await raw(r, also(r, c));
+    r.go.storeDown = true;
+    textIn(anna.doc).insert(3, " Anna");
+    await waitFor(() => pageText(serverDoc(r, c)) === "top Anna");
+    anna.destroy();
+    await waitFor(() => serverDoc(r, c).getConnectionsCount() === 1);
+    evil.update(sameOrigin(first._item!.id, 2_000));
+    expect((await evil.closed).code).toBe(4429);
+    r.go.storeDown = false;
+    const budi = open(r, also(r, c));
+    expect(await budi.outcome).toBe("synced");
+    await waitFor(() => pageText(budi.doc) === "top Anna");
+    await waitFor(() => pageText(stored(r, c)) === "top Anna", 15_000);
+  }, 60_000);
+
+  test("one deletion of a few bytes that takes a large part of the page along is timed like a large update", async () => {
+    const r = await running({ limits: { updateMs: 1 } });
+    const c = pageWith(r, docOf(el("blockquote", {}, ...Array.from({ length: 20_000 }, () => p(txt("x"))))));
+    const evil = await raw(r, c);
+    const quote = (page(serverDoc(r, c)).get(0) as Y.XmlElement)._item!.id;
+    evil.update(deletion(quote));
+    expect((await evil.closed).code).toBe(4429);
+  }, 30_000);
 
   test("AppSec 4: a million text nodes at the root leave nothing behind in memory", async () => {
     const r = await running();

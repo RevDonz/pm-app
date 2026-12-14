@@ -4,13 +4,14 @@ import { inspectUpdate, type Verdict } from "../src/gate.js";
 import { applyAndFill } from "../src/repair.js";
 import { MAX_DOC_STATE_BYTES } from "../src/limits.js";
 import { attacks, sameOrigin } from "./attacks.js";
+import { varUint } from "./helpers.js";
 import { copyOf, docOf, edit, el, misfit, p, page, random, Room, textIn, txt } from "./ydoc.js";
 
 const MUTATIONS_FROM = Number(process.env.MUTATIONS_FROM ?? 1);
 const MUTATIONS = Number(process.env.MUTATIONS ?? 3_000);
 
 
-const inspect = (doc: Y.Doc, update: Uint8Array): Verdict => inspectUpdate(doc, Y.decodeUpdate(update));
+const inspect = (doc: Y.Doc, update: Uint8Array): Verdict => inspectUpdate(doc, update);
 const HELLO = () => docOf(p(txt("hello")));
 /** The state of a whole document as an update for an empty one. */
 const whole = (...kids: unknown[]) => inspect(new Y.Doc(), Y.encodeStateAsUpdate(docOf(...kids)));
@@ -94,6 +95,41 @@ describe("the gate", () => {
     expect(doc.store.pendingDs).toBeNull();
   });
 
+  test("a change that is known already still may not wait for something: Yjs looks at what it refers to", () => {
+    const doc = HELLO();
+    const first = (page(doc).get(0) as Y.XmlElement).get(0) as Y.XmlText;
+    // "h" again, this time behind a change that nobody has made.
+    const { client, clock } = first._start!.id;
+    const update = Uint8Array.from([1, 1, ...varUint(client), ...varUint(clock), 0x84, 77, 5, 1, "h".charCodeAt(0), 0]);
+    expect(inspect(doc, update)).toEqual({ kind: "gap" });
+  });
+
+  test("a change that arrives twice, the second time joined to what followed it, is let in", () => {
+    const doc = HELLO();
+    const tab = copyOf(doc);
+    const room = new Room(doc);
+    const quote = () => page(tab).get(page(tab).length - 1) as Y.XmlElement;
+    const sent = [
+      edit(tab, (root) => {
+        textIn(tab).insert(5, " one");
+        root.push([el("blockquote", {}, p(txt("a")))]);
+      }),
+      edit(tab, () => {
+        textIn(tab).insert(9, " two");
+        quote().push([p(txt("b"))]);
+      }),
+    ];
+    expect(room.apply(sent[0]!)).not.toBeNull();
+    expect(room.apply(Y.mergeUpdates(sent))).not.toBeNull();
+    // Also when what it is in has been deleted and collected meanwhile.
+    room.apply(edit(copyOf(doc), (root) => root.delete(0, root.length)));
+    const late = edit(tab, () => textIn(tab).insert(13, " three"));
+    expect(room.apply(Y.mergeUpdates([...sent, late]))).not.toBeNull();
+    expect(room.refused).toEqual([]);
+    expect(doc.store.pendingStructs).toBeNull();
+    expect(misfit(doc)).toBeNull();
+  });
+
   test("what hangs on something that was deleted meanwhile is let in (it dies on arrival), but not a hostile type", () => {
     const doc = docOf(p(txt("a")), el("blockquote", {}, p(txt("b"))));
     const tab = copyOf(doc);
@@ -141,7 +177,7 @@ describe("the gate", () => {
         count.malformed += 1;
         continue;
       }
-      const verdict = inspectUpdate(doc, decoded);
+      const verdict = inspectUpdate(doc, update, decoded);
       count[verdict.kind] += 1;
       if (verdict.kind !== "ok") continue;
       const at = `seed ${seed}: ${String(update)}`;
@@ -175,7 +211,7 @@ describe("the gate", () => {
     const time = (doc: Y.Doc, u: Uint8Array, kind = "ok") => {
       const decoded = Y.decodeUpdate(u);
       const start = performance.now();
-      expect(inspectUpdate(doc, decoded).kind).toBe(kind);
+      expect(inspectUpdate(doc, u, decoded).kind).toBe(kind);
       return performance.now() - start;
     };
     const keys = Array.from({ length: 50 }, (_, i) => edit(tab, (root) => ((root.get(10_000) as Y.XmlElement).get(0) as Y.XmlText).insert(i, "k")));
