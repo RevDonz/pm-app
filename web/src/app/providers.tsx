@@ -4,8 +4,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { syncSystemTheme } from "@/lib/theme";
 import { ApiError } from "@/lib/api";
+import { AppNameProvider } from "@/components/brand/AppNameProvider";
 
-export function Providers({ children }: { children: React.ReactNode }) {
+export function Providers({ appName, children }: { appName: string; children: React.ReactNode }) {
   const [client] = useState(
     () =>
       new QueryClient({
@@ -19,5 +20,9 @@ export function Providers({ children }: { children: React.ReactNode }) {
       }),
   );
   useEffect(() => syncSystemTheme(), []);
-  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+  return (
+    <AppNameProvider value={appName}>
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    </AppNameProvider>
+  );
 }

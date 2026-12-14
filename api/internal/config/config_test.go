@@ -31,7 +31,7 @@ func TestLoadDefaults(t *testing.T) {
 	c, err := config.Load()
 	require.NoError(t, err)
 	assert.Equal(t, ":8781", c.HTTPAddr)
-	assert.Equal(t, "pm-app", c.AppName)
+	assert.Equal(t, "Flow", c.AppName)
 	assert.False(t, c.CookieSecure)
 	assert.Equal(t, "postgres://x", c.DatabaseURL)
 	assert.Equal(t, "http://localhost:8780", c.BaseURL)

@@ -9,6 +9,8 @@ import { useArchivedProjects, useProjects } from "@/lib/queries";
 import { useNotifications } from "@/lib/sync/notifications";
 import { openProject } from "@/lib/sync/socket";
 import { useUser } from "@/lib/user-context";
+import { useAppName } from "@/components/brand/AppNameProvider";
+import { BrandLogo } from "@/components/brand/Logo";
 import { useCreatePage } from "@/components/pages/useCreatePage";
 import { usePalette } from "@/components/palette/PaletteProvider";
 import { cn } from "@/components/ui/cn";
@@ -128,6 +130,7 @@ function GeneralPages({ onNavigate }: { onNavigate?: () => void }) {
 /** Sidebar body. Rendered inline on desktop and inside a drawer under 768px. */
 export function Sidebar({ onNavigate, onClose }: { onNavigate?: () => void; onClose?: () => void }) {
   const user = useUser();
+  const appName = useAppName();
   const projects = useProjects();
   const count = useNotifications().unreadCount; // live over the socket
   const [newProject, setNewProject] = useState(false);
@@ -135,10 +138,9 @@ export function Sidebar({ onNavigate, onClose }: { onNavigate?: () => void; onCl
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center justify-between gap-2 pr-2">
-        <h2 className="flex items-center gap-2 px-4 pb-2 pt-4 text-lg font-bold">
-          <span aria-hidden className="size-6 rounded-control bg-gradient-to-br from-accent to-accent-2" />
+        <h2 className="flex min-w-0 items-center gap-2 px-4 pb-2 pt-4 text-lg font-bold">
           <span className="sr-only">Navigasi utama – </span>
-          pm-app
+          <BrandLogo name={appName} className="h-7" />
         </h2>
         {onClose && (
           <button

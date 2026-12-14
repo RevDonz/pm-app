@@ -38,23 +38,23 @@ describe("the print copy", () => {
   });
 
   test("printPage names the PDF after the page and gives the tab's title back", () => {
-    document.title = "Halaman · pm-app";
+    document.title = "Halaman · Flow";
     const print = vi.fn(() => expect(document.title).toBe("Rapat 1 2"));
     window.print = print;
     printPage("Rapat 1/2", null, members);
     expect(print).toHaveBeenCalledTimes(1);
     expect(copy()!.querySelector("h1")!.textContent).toBe("Rapat 1/2");
     window.dispatchEvent(new Event("afterprint"));
-    expect(document.title).toBe("Halaman · pm-app");
+    expect(document.title).toBe("Halaman · Flow");
   });
 
   test("removePrintCopy takes it away, and the title back where afterprint never came", () => {
-    document.title = "pm-app";
+    document.title = "Flow";
     window.print = vi.fn();
     printPage("A", null, members);
     printPage("A", null, members);
     removePrintCopy();
     expect(copy()).toBeNull();
-    expect(document.title).toBe("pm-app");
+    expect(document.title).toBe("Flow");
   });
 });

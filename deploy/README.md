@@ -81,7 +81,7 @@ SMTP_FROM=pm-app@example.co.id
 ```
 
 - `SMTP_HOST` kosong = pengiriman email **dimatikan**; email menumpuk di antrean (outbox) dan terkirim nanti setelah SMTP diisi.
-- Bila `SMTP_HOST` diisi, `SMTP_FROM` **wajib** berupa alamat email yang valid (`pm-app@example.co.id` atau `PM App <pm-app@example.co.id>`); kalau tidak, api menolak start.
+- Bila `SMTP_HOST` diisi, `SMTP_FROM` **wajib** berupa alamat email yang valid (`pm-app@example.co.id` atau `Flow <pm-app@example.co.id>`); kalau tidak, api menolak start.
 - **`SMTP_USERNAME` kosong berarti email dikirim tanpa login**, untuk relay yang mengenali server ini dari alamat IP-nya (mis. relay Google Workspace: `SMTP_HOST=smtp-relay.gmail.com`, `SMTP_PORT=587`, `SMTP_FROM` beralamat di domain kantor). TLS tetap wajib: bila server tidak menawarkan STARTTLS, email tidak dikirim. Pengecualian hanya `localhost`/`127.0.0.1` (Mailpit), yang memakai SMTP biasa.
 - Setelah mengubah `.env`: `$DC up -d api`.
 - **Lupa password** mengirim paling banyak 3 email per alamat per jam, diam-diam (jawaban ke peminta selalu sama). Orang lain yang tahu alamat seseorang bisa menghabiskan kuota itu, sehingga permintaan pemiliknya sendiri dalam jam yang sama tidak menghasilkan email baru (tautan di email terakhir yang sudah masuk tetap berlaku). Ini disengaja untuk mencegah banjir email. Bila ada yang terkunci karena ini, tunggu satu jam atau pakai `admin reset-password` (lihat [Operator](#operator)).
@@ -178,6 +178,21 @@ deploy/smoke.sh https://DOMAIN_KAMU
 ```
 
 Vhost contoh mematikan `access_log` dan menurunkan `error_log` ke `crit`, karena log error nginx level `error` memuat baris request (URL bertoken). Rentang IP Cloudflare di contoh diambil dari <https://www.cloudflare.com/ips-v4> dan `/ips-v6`; periksa lagi sesekali.
+
+### Pindah domain
+
+Untuk memindahkan aplikasi ke domain baru tanpa mematikan tautan lama (hanya varian di belakang reverse proxy):
+
+1. Arahkan DNS domain baru ke server, pasang sertifikat dan vhost nginx untuknya (seperti di atas). **Biarkan vhost domain lama**: ia tetap meneruskan ke `127.0.0.1:8787` dengan `Host` aslinya.
+2. Di `.env`: `DOMAIN` dan `BASE_URL` menjadi domain baru, `REDIRECT_DOMAIN` domain lama (tanpa `https://`; tidak boleh sama dengan `DOMAIN`). `APP_NAME`: hapus, atau isi `Flow` bila `.env` masih memuat `pm-app`.
+3. `$DC up -d --build`, lalu `deploy/smoke.sh https://DOMAIN_BARU` dan `curl -sI https://DOMAIN_LAMA/p/X | grep -i '^location'`.
+
+Domain lama menjawab 308 ke path yang sama di domain baru, dengan `Referrer-Policy: no-referrer`; URL tidak dicatat di log. Yang perlu diketahui:
+
+- Sesi login tidak ikut pindah: semua orang masuk sekali lagi. Tema, draf, dan pengaturan yang disimpan browser per domain juga mulai dari awal.
+- Skrip dengan token API harus diganti ke domain baru: kebanyakan klien HTTP membuang header `Authorization` saat dialihkan ke host lain.
+- Email yang sudah terkirim tetap bekerja lewat redirect. Sertifikat dan DNS domain lama harus tetap ada selama tautan lama ingin hidup.
+- Tanpa `REDIRECT_DOMAIN` tidak ada yang berubah.
 
 ## Update (restart bergulir)
 

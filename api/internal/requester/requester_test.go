@@ -41,7 +41,7 @@ func TestRequesterGetBody(t *testing.T) {
 	e := newEnv(t)
 	d, raw, cid := e.awaiting("")
 	v := decodeView(t, e.get(raw))
-	assert.Equal(t, "pm-app", v.AppName)
+	assert.Equal(t, "Flow", v.AppName)
 	assert.Equal(t, d.Key, v.Key)
 	assert.Equal(t, "Laporan bulanan", v.Title)
 	assert.Equal(t, "awaiting_confirmation", v.StatusCategory)

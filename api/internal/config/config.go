@@ -69,7 +69,7 @@ func Load() (Config, error) {
 		DatabaseURL:  os.Getenv("DATABASE_URL"),
 		HTTPAddr:     getenv("HTTP_ADDR", ":8781"),
 		BaseURL:      os.Getenv("BASE_URL"),
-		AppName:      getenv("APP_NAME", "pm-app"),
+		AppName:      getenv("APP_NAME", "Flow"),
 		SMTPHost:     os.Getenv("SMTP_HOST"),
 		SMTPUsername: os.Getenv("SMTP_USERNAME"),
 		SMTPPassword: os.Getenv("SMTP_PASSWORD"),

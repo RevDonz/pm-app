@@ -11,6 +11,9 @@ services:
       - ./deploy/Caddyfile.behind-proxy:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    environment:
+      # The old domain, answered with a redirect to DOMAIN. Unset (or empty): a name nothing ever asks for.
+      REDIRECT_DOMAIN: ${REDIRECT_DOMAIN:-redirect.invalid}
 
   api:
     environment:

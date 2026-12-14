@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import { Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
 import { Providers } from "./providers";
+import { appName } from "@/lib/appName";
 import { themeInitScript } from "@/lib/theme";
 
 const jakarta = Plus_Jakarta_Sans({
@@ -11,10 +12,16 @@ const jakarta = Plus_Jakarta_Sans({
   display: "swap",
 });
 
-export const metadata: Metadata = {
-  title: { default: "pm-app", template: "%s · pm-app" },
-  description: "Manajemen proyek tim, realtime.",
-};
+// A function, so APP_NAME is read when the request comes, not when the image is built.
+export function generateMetadata(): Metadata {
+  const name = appName();
+  return {
+    title: { default: name, template: `%s · ${name}` },
+    applicationName: name,
+    appleWebApp: { title: name },
+    description: "Manajemen proyek tim, realtime.",
+  };
+}
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
   // The per-request nonce from src/proxy.ts (app-wide CSP). Reading headers() renders every page per request,
@@ -27,7 +34,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         <script nonce={nonce} dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
       <body className="min-h-full">
-        <Providers>{children}</Providers>
+        <Providers appName={appName()}>{children}</Providers>
       </body>
     </html>
   );

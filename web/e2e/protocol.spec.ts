@@ -52,7 +52,7 @@ test("a server protocol above the bundle shows the update bar", async ({ page, p
   });
   await page.goto(`/p/${project.key}`);
   await live(page);
-  await expect(sysbar(page)).toContainText("Versi baru pm-app sudah tersedia");
+  await expect(sysbar(page)).toContainText("Versi baru Flow sudah tersedia");
   await expect(sysbar(page).getByRole("button", { name: "Muat ulang" })).toBeVisible();
   expect(rewritten).toBeGreaterThan(0);
 });

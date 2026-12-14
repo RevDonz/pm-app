@@ -17,8 +17,11 @@ export const SYS_TEXT: Record<SysMessage, string> = {
   reconnecting: "Menyambung ulang… Data akan diperbarui otomatis.",
   offline: "Anda sedang offline. Data diperbarui lagi saat koneksi kembali.",
   failing: "Belum bisa tersambung ke server. Data mungkin belum terbaru.",
-  outdated: "Versi baru pm-app sudah tersedia. Muat ulang supaya semua fitur berjalan normal. Draf Anda tetap aman.",
+  outdated: "Versi baru {app} sudah tersedia. Muat ulang supaya semua fitur berjalan normal. Draf Anda tetap aman.",
 };
+
+/** SYS_TEXT with the app's name in it. */
+export const sysText = (msg: SysMessage, appName: string): string => SYS_TEXT[msg].replace("{app}", () => appName);
 
 /**
  * Shorter copy for the 24 px desktop strip, where the full text would be cut

@@ -105,7 +105,7 @@ func New(deps Deps) http.Handler {
 	authH := auth.NewHandlers(deps.Pool, sessions, deps.TrustedProxies).WithSessionDisconnector(deps.SessionDisconnector)
 	renderer := deps.Mail
 	if renderer == nil {
-		renderer = mail.NewRenderer("pm-app", deps.BaseURL)
+		renderer = mail.NewRenderer("Flow", deps.BaseURL)
 	}
 	membersH := members.NewHandlers(deps.Pool, sessions, renderer, deps.Disconnector, deps.BaseURL, deps.TrustedProxies).
 		WithWebhooksChanged(deps.WebhookNotifier.RefreshSoon) // nil-safe
@@ -213,7 +213,7 @@ func New(deps Deps) http.Handler {
 			csvimport.Source{Name: csvimport.SourceLinear, Parse: linear.Parse, ErrNot: linear.ErrNotLinear,
 				NotCode: "not_linear_csv", NotMessage: linear.MsgNotLinear},
 		).Mount(r)
-		openapi.Mount(r, auth.RequireUser(sessions))
+		openapi.Mount(r, auth.RequireUser(sessions), renderer.AppName())
 		requesterH.Mount(r)                                             // public: no session
 		pages.NewShareHandlers(deps.Pool, deps.TrustedProxies).Mount(r) // public: no session
 	})

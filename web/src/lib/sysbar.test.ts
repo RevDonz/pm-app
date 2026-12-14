@@ -42,7 +42,7 @@ test("offline and outdated show at once", () => {
     reconnecting: "Menyambung ulang… Data akan diperbarui otomatis.",
     offline: "Anda sedang offline. Data diperbarui lagi saat koneksi kembali.",
     failing: "Belum bisa tersambung ke server. Data mungkin belum terbaru.",
-    outdated: "Versi baru pm-app sudah tersedia. Muat ulang supaya semua fitur berjalan normal. Draf Anda tetap aman.",
+    outdated: "Versi baru {app} sudah tersedia. Muat ulang supaya semua fitur berjalan normal. Draf Anda tetap aman.",
   });
   expect(SYS_SHORT_TEXT).toEqual({ outdated: "Versi baru tersedia. Muat ulang; draf Anda tetap aman." });
 });
