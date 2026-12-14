@@ -25,6 +25,7 @@ export type CommandId =
   | "go-analytics"
   | "go-archive"
   | "go-inbox"
+  | "go-docs"
   | "theme"
   | "shortcuts"
   | "status"
@@ -144,6 +145,7 @@ export function buildCommands(ctx: CommandContext): CommandSpec[] {
   // Outside a project the same command (and G lalu R) goes to the page of every project.
   if (!ctx.projectKey) out.push({ id: "go-analytics", label: "Ke Analitik semua proyek", keys: ["G", "R"], keywords: "laporan statistik grafik" });
   out.push({ id: "go-inbox", label: "Buka Inbox", keys: ["G", "I"], keywords: "notifikasi" });
+  out.push({ id: "go-docs", label: "Dokumentasi API", keywords: "token webhook openapi developer curl" });
   out.push({ id: "theme", label: "Ganti tema", level: "theme", keywords: "terang gelap sistem mode" });
   if (ctx.shortcutsHelp) out.push({ id: "shortcuts", label: "Pintasan keyboard", keys: ["?"], keywords: "bantuan shortcut" });
   return out;
@@ -182,6 +184,8 @@ export function commandHref(id: CommandId, key: string): string | null {
       return `${base}/archive`;
     case "go-inbox":
       return "/inbox";
+    case "go-docs":
+      return "/docs/api";
     default:
       return null;
   }
