@@ -10,8 +10,8 @@ import { ADMIN_STATE_FILE, ORIGIN, snapshot } from "./helpers";
 // 1 200 open tasks and 300 "memblokir" relations.
 //
 // Production gate: `make perf-board LAYOUT=spreadsheet|calendar|gantt|analytics` (scripts/perf-board.sh). Under
-// `make e2e` (next dev, React's development build) the same steps run with every time budget × 3, as a net
-// against regressions. On the shared dev host run it inside the E2E lock, like make e2e.
+// `make e2e` (next dev, React's development build) the same steps run and only the structure is gated (rows,
+// arrows): times of a development build on a shared host are logged, not judged (amends R23's × 3). On the shared dev host run it inside the E2E lock, like make e2e.
 //
 // The pages' own User Timing marks are the clocks: `pm:snapshot` (ProjectSync applied a snapshot),
 // `pm:layout-ready:{layout}` (the layout committed its rows) and the `pm:gantt-arrows` measures. The other
@@ -23,8 +23,7 @@ test.use({ trace: "off", screenshot: "only-on-failure" });
 
 const PROD = !!process.env.E2E_PERF_PROD;
 const ONLY = process.env.E2E_PERF_LAYOUT;
-const SCALE = PROD ? 1 : 3;
-const LONG_TASK = 50 * SCALE;
+const LONG_TASK = 50;
 const PREFIX = "LP";
 const KEY = `${PREFIX}B`;
 const DESKTOP = { width: 1440, height: 900 };
@@ -157,9 +156,10 @@ function log(name: string, result: object): void {
   test.info().annotations.push({ type: "layout-perf", description: `${name} ${line}` });
 }
 
-/** Every sample within its budget. */
+/** Every sample within its budget; a development build only logs them. */
 function gate(what: string, samples: number[], budget: number): void {
   expect(samples.length, what).toBeGreaterThan(0);
+  if (!PROD) return;
   expect.soft(Math.max(...samples), `${what}: ${samples.join(", ")} ms, budget ${budget} ms`).toBeLessThanOrEqual(budget);
 }
 
@@ -218,11 +218,11 @@ test.describe("layout gates", () => {
 
     log("spreadsheet", { loads, scroll, scrollLongestTask: scrollLong, edits, gridNodes: dom.nodes, gridIconNodes: dom.icons });
     for (const l of loads) expect(l.rows, "rows on screen at pm:layout-ready").toBeGreaterThan(0);
-    gate("pm:snapshot → pm:layout-ready:spreadsheet", loads.map((l) => l.ready), 150 * SCALE);
+    gate("pm:snapshot → pm:layout-ready:spreadsheet", loads.map((l) => l.ready), 150);
     expect(scroll.travelled, "the scroll reached the end").toBeGreaterThan(40_000);
     gate("longest task while scrolling", [scrollLong], LONG_TASK);
     expect(scroll.maxRows, "[role=row] in the DOM").toBeLessThanOrEqual(60);
-    gate("title edit → new text", edits, 50 * SCALE);
+    gate("title edit → new text", edits, 50);
   });
 
   test.describe("Kalender", () => {
@@ -286,9 +286,9 @@ test.describe("layout gates", () => {
 
       log("calendar", { loads, months, drops });
       for (const l of loads) expect(l.rows, "chips on screen at pm:layout-ready").toBeGreaterThan(0);
-      gate("› → the new month's chips", months, 100 * SCALE);
+      gate("› → the new month's chips", months, 100);
       expect(drops.length, "drops measured").toBe(4);
-      gate("drop → chip in the new day", drops, 50 * SCALE);
+      gate("drop → chip in the new day", drops, 50);
     });
   });
 
@@ -375,9 +375,9 @@ test.describe("layout gates", () => {
 
     log("gantt", { loads, moves, frameGapsMs: frames, dragLongestTask: dragLong, arrowMeasures: arrows.length, arrowsMax: Math.max(...arrows) });
     for (const l of loads) expect(l.rows, "rows on screen at pm:layout-ready").toBeGreaterThan(0);
-    gate("pm:snapshot → pm:layout-ready:gantt", loads.map((l) => l.ready), 200 * SCALE);
+    gate("pm:snapshot → pm:layout-ready:gantt", loads.map((l) => l.ready), 200);
     gate("longest task while dragging a bar", [dragLong], LONG_TASK);
-    gate("pm:gantt-arrows", arrows, 10 * SCALE);
+    gate("pm:gantt-arrows", arrows, 10);
   });
 
   test("Analitik: from the Task tab to the cards and five charts", async ({ browser }) => {
@@ -412,6 +412,6 @@ test.describe("layout gates", () => {
       }
     }
     log("analytics", { samples });
-    gate("Task tab → Analitik rendered", samples, 1_000 * SCALE);
+    gate("Task tab → Analitik rendered", samples, 1_000);
   });
 });

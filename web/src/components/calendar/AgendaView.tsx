@@ -96,9 +96,14 @@ export function AgendaView({ month, today, onMonthChange, items, categoryOf, hre
           <div key={week[0]} className="grid w-full shrink-0 snap-start grid-cols-7 py-1">
             {week.map((date, i) => {
               const n = count.get(date) ?? 0;
+              // A column header, not part of the day button's label (WCAG 2.5.3: its name is the date in words).
+              const letter = (
+                <span aria-hidden className="text-xs text-muted">
+                  {WEEKDAYS[i][0]}
+                </span>
+              );
               const face = (
                 <>
-                  <span className="text-xs text-muted">{WEEKDAYS[i][0]}</span>
                   <span
                     className={cn(
                       "inline-flex size-7 items-center justify-center rounded-full text-sm tabular-nums",
@@ -114,16 +119,20 @@ export function AgendaView({ month, today, onMonthChange, items, categoryOf, hre
               if (monthOf(date) !== month)
                 return (
                   <span key={date} aria-hidden className={cn(box, "justify-start pt-1.5")}>
-                    <span className="text-xs text-muted">{WEEKDAYS[i][0]}</span>
+                    {letter}
                   </span>
                 );
               return n > 0 ? (
-                <button key={date} type="button" aria-label={dayCellLabel(date, n)} aria-current={date === today ? "date" : undefined} onClick={() => goTo(date)} className={cn(box, "outline-offset-[-2px]! active:bg-bg")}>
-                  {face}
-                </button>
+                <div key={date} className={box}>
+                  {letter}
+                  <button type="button" aria-label={dayCellLabel(date, n)} aria-current={date === today ? "date" : undefined} onClick={() => goTo(date)} className="flex min-h-11 w-full flex-col items-center justify-center gap-0.5 rounded-control outline-offset-[-2px]! active:bg-bg">
+                    {face}
+                  </button>
+                </div>
               ) : (
                 // Nothing to go to: not a button, and the list below says the same.
                 <span key={date} aria-hidden className={box}>
+                  {letter}
                   {face}
                 </span>
               );
