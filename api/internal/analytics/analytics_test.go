@@ -387,8 +387,7 @@ func TestOverviewPlanInlinesVisibility(t *testing.T) {
 }
 
 // TestOverviewHonoursTheToken: the overview follows the request principal,
-// not the bare owner. The route itself is not in server.TokenRoutes, so a
-// token is refused there.
+// not the bare owner, both in LoadOverview and over HTTP.
 func TestOverviewHonoursTheToken(t *testing.T) {
 	e := newEnv(t)
 	a, b := e.project("AA", "Satu", false), e.project("BB", "Dua", true)
@@ -425,8 +424,14 @@ func TestOverviewHonoursTheToken(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+raw)
 		rec := httptest.NewRecorder()
 		e.h.ServeHTTP(rec, req)
-		require.Equal(t, http.StatusForbidden, rec.Code, name)
-		assert.Equal(t, "token_not_allowed", errOf(t, rec).Code, name)
+		require.Equal(t, http.StatusOK, rec.Code, "%s: %s", name, rec.Body.String())
+		var out analytics.OverviewAnalytics
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+		ids := []uuid.UUID{}
+		for _, p := range out.Projects {
+			ids = append(ids, p.ID)
+		}
+		assert.ElementsMatch(t, c.want, ids, "%s: over HTTP", name)
 	}
 }
 

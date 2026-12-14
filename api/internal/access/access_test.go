@@ -251,6 +251,9 @@ func TestEveryTokenRouteEnforcesBoundary(t *testing.T) {
 	f.Exec(`INSERT INTO item_relations (id, project_id, from_item_id, to_item_id, kind, created_by) VALUES ($1, $2, $3, $4, 'relates_to', $5)`,
 		relB, f.B.ID, itemB.ID, otherB.ID, f.UID)
 	statusB := f.StatusIn(f.B.ID, "started")
+	pageB := uuid.Must(uuid.NewV7())
+	f.Exec(`INSERT INTO pages (id, project_id, title, sort_key, created_by, updated_by) VALUES ($1, $2, 'Di B', 'a0', $3, $3)`,
+		pageB, f.B.ID, f.UID)
 	_, raw := f.principal(f.UID, testutil.TokenOpts{ProjectIDs: []uuid.UUID{f.P.ID}})
 
 	bodies := map[string]string{
@@ -278,6 +281,8 @@ func TestEveryTokenRouteEnforcesBoundary(t *testing.T) {
 			id = cycleB
 		case strings.HasPrefix(tr.Pattern, "/api/relations/"):
 			id = relB
+		case strings.HasPrefix(tr.Pattern, "/api/pages/"):
+			id = pageB
 		default:
 			t.Fatalf("no id of B for %s", tr.Pattern)
 		}
@@ -291,7 +296,7 @@ func TestEveryTokenRouteEnforcesBoundary(t *testing.T) {
 		require.Equal(t, http.StatusForbidden, rec.Code, "%s: %s", key, rec.Body.String())
 		assert.JSONEq(t, `{"error":{"code":"token_project_forbidden","message":"Token ini tidak berlaku untuk proyek ini."}}`, rec.Body.String(), key)
 	}
-	assert.Equal(t, 14, checked)
+	assert.Equal(t, 17, checked)
 	assert.Equal(t, before, f.Count(`SELECT count(*) FROM project_events`), "no write happened")
 	assert.Equal(t, 1, f.Count(`SELECT count(*) FROM item_relations`))
 	assert.Zero(t, f.Count(`SELECT count(*) FROM comments`))
