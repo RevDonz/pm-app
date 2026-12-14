@@ -16,6 +16,9 @@ http://127.0.0.1:8780, http://localhost:8780 {
 	handle /ws {
 		reverse_proxy 127.0.0.1:8781
 	}
+	handle /mcp {
+		reverse_proxy 127.0.0.1:8781
+	}
 	handle /collab* {
 		reverse_proxy 127.0.0.1:8783
 	}
