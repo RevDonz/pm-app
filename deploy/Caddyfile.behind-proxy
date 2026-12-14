@@ -58,8 +58,9 @@ http://{$DOMAIN} {
 		defer
 	}
 
-	# The requester page carries its token in the URL: never send a Referer.
-	@requester path /r/*
+	# The requester page (/r) and a shared page (/s) carry their token in the URL:
+	# never send a Referer.
+	@requester path /r/* /s/*
 	header @requester {
 		Referrer-Policy no-referrer
 		defer

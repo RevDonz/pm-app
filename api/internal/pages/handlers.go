@@ -32,6 +32,7 @@ type Handlers struct {
 	collab     CollabConfig
 	tokenLimit *httpx.RateLimiter
 	now        func() time.Time
+	baseURL    string // the origin public share links start with
 }
 
 // NewHandlers returns the page handlers; d may be nil.
@@ -52,6 +53,12 @@ func (h *Handlers) WithCollab(c CollabConfig) *Handlers {
 	return h
 }
 
+// WithBaseURL sets the public origin of share links. It returns h.
+func (h *Handlers) WithBaseURL(u string) *Handlers {
+	h.baseURL = u
+	return h
+}
+
 // Mount registers the routes on r (the /api router).
 func (h *Handlers) Mount(r chi.Router) {
 	r.Group(func(r chi.Router) {
@@ -66,6 +73,9 @@ func (h *Handlers) Mount(r chi.Router) {
 		r.Get("/pages/{id}/revisions", h.revisions)
 		r.Get("/page-revisions/{id}", h.revision)
 		r.Post("/pages/{id}/collab-token", h.collabToken)
+		r.Get("/pages/{id}/share", h.getShare)
+		r.Post("/pages/{id}/share", h.enableShare)
+		r.Delete("/pages/{id}/share", h.disableShare)
 	})
 }
 

@@ -101,5 +101,25 @@ case "$code" in
   *) ok "GET /internal/collab/load is not routed (-> $code)" ;;
 esac
 
+# 9. Public page links (/s/{token}): reachable without a session, kept out of caches, Referer and search
+#    engines; a link that does not exist is 404 share_not_found. Switching one on or off needs a session.
+token=$(printf 'A%.0s' {1..43})
+for path in "s/$token" "api/share/$token"; do
+  label="GET /${path%/*}/<no such link>"
+  out=$(curl "${CURL_OPTS[@]}" -D - -w '\n%{http_code}' "$BASE/$path" 2>/dev/null | tr -d "\r") || out=""
+  code="${out##*$'\n'}"
+  if [[ "$path" == api/* ]]; then
+    if [[ "$code" == "404" && "$out" == *share_not_found* ]]; then ok "$label -> 404 share_not_found"; else fail "$label -> ${code:-000}, expected 404 share_not_found"; fi
+  else
+    if [[ "$code" == "200" ]]; then ok "$label without session -> 200"; else fail "$label without session -> ${code:-000}, expected 200"; fi
+  fi
+  for h in '^referrer-policy: no-referrer$' '^cache-control:.*no-store' '^x-robots-tag:.*noindex'; do
+    if grep -qi "$h" <<<"$out"; then ok "$label has ${h#^}"; else fail "$label lacks ${h#^}"; fi
+  done
+done
+code=$(curl "${CURL_OPTS[@]}" -o /dev/null -w '%{http_code}' "$BASE/api/pages/00000000-0000-7000-8000-000000000000/share" 2>/dev/null) || true
+code=${code:-000}
+if [[ "$code" == "401" ]]; then ok "GET /api/pages/<id>/share without session -> 401"; else fail "GET /api/pages/<id>/share without session -> $code, expected 401"; fi
+
 if ((fails > 0)); then echo "$fails check(s) failed" >&2; exit 1; fi
 echo "all checks passed"

@@ -66,6 +66,20 @@ type matrixRoute struct {
 
 func always(code int) func(bool) int { return func(bool) int { return code } }
 
+// adminOnly: the fixture's pages were created by AdminMember, so anybody else
+// who sees them but is no admin gets 403.
+func adminOnly(code int) func(bool) int {
+	return func(admin bool) int {
+		if admin {
+			return code
+		}
+		return 403
+	}
+}
+
+// publicRoutes take a link token instead of a session (share_test.go).
+var publicRoutes = []string{"GET /api/share/{token}", "GET /api/share/{token}/pages/{id}"}
+
 var (
 	errMatrixProject = apiErr{"project_not_found", "Proyek tidak ditemukan"}
 	errMatrixPage    = apiErr{"page_not_found", "Halaman tidak ditemukan."}
@@ -94,6 +108,11 @@ func accessMatrix() map[string]matrixRoute {
 			}
 			return 403
 		}, wantArchived: always(409)},
+		// The public link: whoever reads the page sees it; only its creator or an
+		// admin switches it, off also in an archived project.
+		"GET /api/pages/{id}/share":         {id: live, gone: trashed, notFound: errMatrixPage, bodies: none, want: always(200), wantArchived: always(200)},
+		"POST /api/pages/{id}/share":        {id: live, gone: trashed, notFound: errMatrixPage, bodies: none, want: adminOnly(200), wantArchived: always(409)},
+		"DELETE /api/pages/{id}/share":      {id: live, gone: trashed, notFound: errMatrixPage, bodies: none, want: adminOnly(200), wantArchived: adminOnly(200)},
 		"POST /api/pages/{id}/restore":      {id: trashed, notFound: errMatrixPage, bodies: none, want: always(200), wantArchived: always(409)},
 		"POST /api/pages/{id}/collab-token": {id: live, gone: trashed, notFound: errMatrixPage, bodies: none, want: always(200), wantArchived: always(200)},
 		"GET /api/pages/{id}/revisions":     {id: live, gone: trashed, notFound: errMatrixPage, bodies: none, want: always(200), wantArchived: always(200)},
@@ -157,8 +176,8 @@ func TestPagesAccessMatrix(t *testing.T) {
 	e := newCollabEnv(t)
 	f := testutil.NewVisFixture(t, e.pool)
 	matrix := accessMatrix()
-	require.Equal(t, slices.Sorted(maps.Keys(matrix)), pagesRoutes(t, e.h),
-		"every Pages route has an entry in accessMatrix, and every entry is a route")
+	require.Equal(t, slices.Sorted(slices.Values(slices.Concat(slices.Collect(maps.Keys(matrix)), publicRoutes))), pagesRoutes(t, e.h),
+		"every Pages route has an entry in accessMatrix or publicRoutes, and every entry is a route")
 
 	isAdmin := map[uuid.UUID]bool{f.AdminMember: true, f.AdminNonMember: true}
 	userName := map[uuid.UUID]string{f.Member: "Member", f.NonMember: "NonMember", f.AdminMember: "AdminMember", f.AdminNonMember: "AdminNonMember", f.Removed: "Removed"}

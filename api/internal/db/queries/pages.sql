@@ -7,7 +7,7 @@
 -- name: ListProjectPages :many
 -- The live pages of a project: GET /api/projects/{id}/pages and the snapshot.
 -- Top-level pages first, then each parent's children, in sibling order.
-SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
+SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content, (share_token_hash IS NOT NULL)::boolean AS is_public,
        created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
 FROM pages
 WHERE project_id = $1 AND deleted_at IS NULL
@@ -16,7 +16,7 @@ ORDER BY parent_id NULLS FIRST, sort_key, id;
 -- name: GetPageMeta :one
 -- One live page by id: GET /api/pages/{id}. No row: missing or deleted.
 -- Same columns as ListProjectPages, so pages.toMeta converts every row.
-SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
+SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content, (share_token_hash IS NOT NULL)::boolean AS is_public,
        created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
 FROM pages
 WHERE id = $1 AND deleted_at IS NULL;
@@ -35,7 +35,7 @@ SELECT project_id FROM pages WHERE id = $1 AND deleted_at IS NULL;
 -- name: LockPage :one
 -- Locks one live page row after the project lock (lock order: project, then
 -- page). No row: missing or deleted.
-SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
+SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content, (share_token_hash IS NOT NULL)::boolean AS is_public,
        created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
 FROM pages
 WHERE id = $1 AND deleted_at IS NULL
@@ -96,7 +96,7 @@ LIMIT 1;
 -- name: InsertPage :one
 INSERT INTO pages (id, project_id, parent_id, title, sort_key, created_by, updated_by)
 VALUES ($1, $2, $3, $4, $5, $6, $6)
-RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
+RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content, (share_token_hash IS NOT NULL)::boolean AS is_public,
           created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at;
 
 -- name: UpdatePageMeta :one
@@ -104,7 +104,7 @@ RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydo
 UPDATE pages
 SET title = $2, parent_id = $3, sort_key = $4, updated_by = $5, updated_at = now(), version = version + 1
 WHERE id = $1
-RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
+RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content, (share_token_hash IS NOT NULL)::boolean AS is_public,
           created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at;
 
 -- name: GetPageProjectIDAny :one
@@ -121,9 +121,11 @@ FOR NO KEY UPDATE;
 
 -- name: SoftDeletePages :many
 -- Moves pages to the trash as one batch: version + 1 (P30). Returns each
--- page's new version for its page.deleted event.
+-- page's new version for its page.deleted event. A public link ends here, for
+-- good.
 UPDATE pages
-SET deleted_at = now(), deleted_by = sqlc.arg(deleted_by)::uuid, delete_batch = sqlc.arg(delete_batch)::uuid, version = version + 1
+SET deleted_at = now(), deleted_by = sqlc.arg(deleted_by)::uuid, delete_batch = sqlc.arg(delete_batch)::uuid, version = version + 1,
+    share_token = NULL, share_token_hash = NULL, shared_by = NULL, shared_at = NULL
 WHERE id = ANY(sqlc.arg(ids)::uuid[]) AND deleted_at IS NULL
 RETURNING id, version;
 
@@ -174,11 +176,13 @@ SELECT EXISTS (
 );
 
 -- name: RestorePage :one
--- Takes one page out of the trash under parent with key: version + 1.
+-- Takes one page out of the trash under parent with key: version + 1. Never
+-- public again by itself (an older image deletes without ending the link).
 UPDATE pages
-SET deleted_at = NULL, deleted_by = NULL, delete_batch = NULL, parent_id = $2, sort_key = $3, version = version + 1
+SET deleted_at = NULL, deleted_by = NULL, delete_batch = NULL, parent_id = $2, sort_key = $3, version = version + 1,
+    share_token = NULL, share_token_hash = NULL, shared_by = NULL, shared_at = NULL
 WHERE id = $1
-RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
+RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content, (share_token_hash IS NOT NULL)::boolean AS is_public,
           created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at;
 
 -- name: ListProjectTrashPages :many
@@ -186,7 +190,7 @@ RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydo
 -- first. The metadata columns only; ListProjectTrashDeletions carries
 -- deleted_at/deleted_by for the same rows (one REPEATABLE READ tx), so every
 -- metadata row keeps the one shape pages.toMeta converts.
-SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
+SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content, (share_token_hash IS NOT NULL)::boolean AS is_public,
        created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
 FROM pages
 WHERE project_id = $1 AND deleted_at IS NOT NULL AND deleted_at > now() - interval '30 days'
@@ -469,7 +473,7 @@ SET ydoc_state = sqlc.arg(ydoc_state)::bytea, content_sha256 = sqlc.arg(content_
     last_hourly_revision_at = CASE WHEN sqlc.arg(hourly)::boolean THEN sqlc.arg(now)::timestamptz ELSE last_hourly_revision_at END,
     last_shrink_revision_at = CASE WHEN sqlc.arg(shrinks)::boolean THEN sqlc.arg(now)::timestamptz ELSE last_shrink_revision_at END
 WHERE id = sqlc.arg(id) AND content_rev = sqlc.arg(base_rev)::bigint AND deleted_at IS NULL
-RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
+RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content, (share_token_hash IS NOT NULL)::boolean AS is_public,
           created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at;
 
 -- name: ListPageMentionIDs :many
@@ -520,3 +524,49 @@ SELECT sqlc.arg(page_id), u.id, sqlc.arg(now)::timestamptz,
 FROM unnest(sqlc.arg(notified)::uuid[]) AS u(id)
 ON CONFLICT (page_id, user_id)
 DO UPDATE SET notified_at = EXCLUDED.notified_at, emailed_at = COALESCE(EXCLUDED.emailed_at, page_mention_log.emailed_at);
+
+-- name: GetPageShare :one
+-- The public link of one live page (NULL = not public), for members.
+SELECT project_id, share_token FROM pages WHERE id = $1 AND deleted_at IS NULL;
+
+-- name: LockPageShare :one
+-- GetPageShare with the row locked (after the project lock), and the creator:
+-- what switching the link checks.
+SELECT created_by, share_token FROM pages WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE;
+
+-- name: SetPageShare :one
+-- Switches the public link on (all set) or off (all NULL): version + 1, but
+-- updated_at and updated_by stay, the page itself did not change.
+UPDATE pages
+SET share_token = sqlc.narg(share_token), share_token_hash = sqlc.narg(share_token_hash),
+    shared_by = sqlc.narg(shared_by), shared_at = CASE WHEN sqlc.narg(share_token)::text IS NULL THEN NULL ELSE now() END,
+    version = version + 1
+WHERE id = sqlc.arg(id)
+RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content, (share_token_hash IS NOT NULL)::boolean AS is_public,
+          created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at;
+
+-- name: EndAllPageShares :execrows
+-- After a database restore: links switched off since the backup would be
+-- alive again, so all of them end.
+UPDATE pages SET share_token = NULL, share_token_hash = NULL, shared_by = NULL, shared_at = NULL, version = version + 1
+WHERE share_token IS NOT NULL;
+
+-- name: GetSharedPage :one
+-- What a public link opens. One answer, no row, for an unknown or revoked
+-- link, a deleted page, a deleted parent and an archived project.
+SELECT p.id, p.project_id, p.title, p.content
+FROM pages p
+JOIN projects pr ON pr.id = p.project_id
+WHERE p.share_token_hash = sqlc.arg(share_token_hash)::bytea AND p.deleted_at IS NULL AND pr.archived_at IS NULL
+  AND (p.parent_id IS NULL OR EXISTS (SELECT 1 FROM pages up WHERE up.id = p.parent_id AND up.deleted_at IS NULL));
+
+-- name: ListSharedSubPages :many
+-- The live sub-pages that go with a shared page, in list order: id and title.
+SELECT id, title FROM pages
+WHERE project_id = sqlc.arg(project_id) AND parent_id = sqlc.arg(parent_id)::uuid AND deleted_at IS NULL
+ORDER BY sort_key, id;
+
+-- name: GetSharedSubPage :one
+-- One live sub-page of a shared page, and of no other.
+SELECT title, content FROM pages
+WHERE id = sqlc.arg(id) AND project_id = sqlc.arg(project_id) AND parent_id = sqlc.arg(parent_id)::uuid AND deleted_at IS NULL;

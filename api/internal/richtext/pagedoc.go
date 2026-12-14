@@ -130,20 +130,61 @@ func ParsePageDoc(raw json.RawMessage) (*PageDoc, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Not json.Marshal: it escapes <, > and & to six bytes each, which would
-	// let ~350 KB of code cross MaxPageDocBytes and fail the next pass. The
-	// output is JSON for jsonb, never HTML.
+	b, err := encodePageDoc(out)
+	if err != nil {
+		return nil, err
+	}
+	return &PageDoc{JSON: b, root: out}, nil
+}
+
+// encodePageDoc writes a normalised tree as canonical JSON. Not json.Marshal:
+// it escapes <, > and & to six bytes each, which would let ~350 KB of code
+// cross MaxPageDocBytes and fail the next pass. The output is JSON for jsonb
+// and API responses, never HTML.
+func encodePageDoc(root map[string]any) (json.RawMessage, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(out); err != nil {
+	if err := enc.Encode(root); err != nil {
 		return nil, ErrInvalidPageDoc
 	}
 	b := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 	if len(b) > MaxPageDocBytes {
 		return nil, ErrPageDocTooLarge
 	}
-	return &PageDoc{JSON: b, root: out}, nil
+	return b, nil
+}
+
+// PublicPageDoc is the document as a stranger may read it (public share
+// links): rebuilt from the allow-list by ParsePageDoc, whatever was stored,
+// and every mention replaced by the plain text mentionText, so no user id or
+// name leaves.
+func PublicPageDoc(raw json.RawMessage, mentionText string) (json.RawMessage, error) {
+	// Compacted first: jsonb comes back with spaces, which would push a stored
+	// document near MaxPageDocBytes over it.
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, raw); err != nil {
+		return nil, ErrInvalidPageDoc
+	}
+	d, err := ParsePageDoc(compact.Bytes())
+	if err != nil {
+		return nil, err
+	}
+	hideMentions(d.root, mentionText)
+	return encodePageDoc(d.root)
+}
+
+// hideMentions rewrites the mention nodes of a normalised tree in place.
+func hideMentions(n map[string]any, text string) {
+	if n["type"] == "mention" {
+		n["type"], n["text"] = "text", text
+		delete(n, "attrs")
+		return
+	}
+	kids, _ := n["content"].([]any)
+	for _, k := range kids {
+		hideMentions(k.(map[string]any), text)
+	}
 }
 
 // Text is PlainText of the document with every mention rendered as "@" +

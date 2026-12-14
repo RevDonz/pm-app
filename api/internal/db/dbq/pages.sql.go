@@ -142,6 +142,21 @@ func (q *Queries) DeleteExpiredCollabGrants(ctx context.Context) (int64, error) 
 	return result.RowsAffected(), nil
 }
 
+const endAllPageShares = `-- name: EndAllPageShares :execrows
+UPDATE pages SET share_token = NULL, share_token_hash = NULL, shared_by = NULL, shared_at = NULL, version = version + 1
+WHERE share_token IS NOT NULL
+`
+
+// After a database restore: links switched off since the backup would be
+// alive again, so all of them end.
+func (q *Queries) EndAllPageShares(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, endAllPageShares)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const extendCollabGrants = `-- name: ExtendCollabGrants :exec
 UPDATE collab_grants g
 SET mode = x.mode, expires_at = $1::timestamptz
@@ -351,7 +366,7 @@ func (q *Queries) GetPageForStore(ctx context.Context, id uuid.UUID) (GetPageFor
 }
 
 const getPageMeta = `-- name: GetPageMeta :one
-SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
+SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content, (share_token_hash IS NOT NULL)::boolean AS is_public,
        created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
 FROM pages
 WHERE id = $1 AND deleted_at IS NULL
@@ -366,6 +381,7 @@ type GetPageMetaRow struct {
 	Version          int64              `json:"version"`
 	ContentRev       int64              `json:"content_rev"`
 	HasContent       bool               `json:"has_content"`
+	IsPublic         bool               `json:"is_public"`
 	CreatedBy        *uuid.UUID         `json:"created_by"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedBy        *uuid.UUID         `json:"updated_by"`
@@ -388,6 +404,7 @@ func (q *Queries) GetPageMeta(ctx context.Context, id uuid.UUID) (GetPageMetaRow
 		&i.Version,
 		&i.ContentRev,
 		&i.HasContent,
+		&i.IsPublic,
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedBy,
@@ -434,6 +451,23 @@ func (q *Queries) GetPageRevision(ctx context.Context, id uuid.UUID) (GetPageRev
 	return i, err
 }
 
+const getPageShare = `-- name: GetPageShare :one
+SELECT project_id, share_token FROM pages WHERE id = $1 AND deleted_at IS NULL
+`
+
+type GetPageShareRow struct {
+	ProjectID  uuid.UUID `json:"project_id"`
+	ShareToken *string   `json:"share_token"`
+}
+
+// The public link of one live page (NULL = not public), for members.
+func (q *Queries) GetPageShare(ctx context.Context, id uuid.UUID) (GetPageShareRow, error) {
+	row := q.db.QueryRow(ctx, getPageShare, id)
+	var i GetPageShareRow
+	err := row.Scan(&i.ProjectID, &i.ShareToken)
+	return i, err
+}
+
 const getPageState = `-- name: GetPageState :one
 SELECT content_rev, ydoc_state FROM pages WHERE id = $1 AND deleted_at IS NULL
 `
@@ -448,6 +482,59 @@ func (q *Queries) GetPageState(ctx context.Context, id uuid.UUID) (GetPageStateR
 	row := q.db.QueryRow(ctx, getPageState, id)
 	var i GetPageStateRow
 	err := row.Scan(&i.ContentRev, &i.YdocState)
+	return i, err
+}
+
+const getSharedPage = `-- name: GetSharedPage :one
+SELECT p.id, p.project_id, p.title, p.content
+FROM pages p
+JOIN projects pr ON pr.id = p.project_id
+WHERE p.share_token_hash = $1::bytea AND p.deleted_at IS NULL AND pr.archived_at IS NULL
+  AND (p.parent_id IS NULL OR EXISTS (SELECT 1 FROM pages up WHERE up.id = p.parent_id AND up.deleted_at IS NULL))
+`
+
+type GetSharedPageRow struct {
+	ID        uuid.UUID `json:"id"`
+	ProjectID uuid.UUID `json:"project_id"`
+	Title     string    `json:"title"`
+	Content   []byte    `json:"content"`
+}
+
+// What a public link opens. One answer, no row, for an unknown or revoked
+// link, a deleted page, a deleted parent and an archived project.
+func (q *Queries) GetSharedPage(ctx context.Context, shareTokenHash []byte) (GetSharedPageRow, error) {
+	row := q.db.QueryRow(ctx, getSharedPage, shareTokenHash)
+	var i GetSharedPageRow
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Title,
+		&i.Content,
+	)
+	return i, err
+}
+
+const getSharedSubPage = `-- name: GetSharedSubPage :one
+SELECT title, content FROM pages
+WHERE id = $1 AND project_id = $2 AND parent_id = $3::uuid AND deleted_at IS NULL
+`
+
+type GetSharedSubPageParams struct {
+	ID        uuid.UUID `json:"id"`
+	ProjectID uuid.UUID `json:"project_id"`
+	ParentID  uuid.UUID `json:"parent_id"`
+}
+
+type GetSharedSubPageRow struct {
+	Title   string `json:"title"`
+	Content []byte `json:"content"`
+}
+
+// One live sub-page of a shared page, and of no other.
+func (q *Queries) GetSharedSubPage(ctx context.Context, arg GetSharedSubPageParams) (GetSharedSubPageRow, error) {
+	row := q.db.QueryRow(ctx, getSharedSubPage, arg.ID, arg.ProjectID, arg.ParentID)
+	var i GetSharedSubPageRow
+	err := row.Scan(&i.Title, &i.Content)
 	return i, err
 }
 
@@ -475,7 +562,7 @@ func (q *Queries) GetSiblingSortKey(ctx context.Context, arg GetSiblingSortKeyPa
 const insertPage = `-- name: InsertPage :one
 INSERT INTO pages (id, project_id, parent_id, title, sort_key, created_by, updated_by)
 VALUES ($1, $2, $3, $4, $5, $6, $6)
-RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
+RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content, (share_token_hash IS NOT NULL)::boolean AS is_public,
           created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
 `
 
@@ -497,6 +584,7 @@ type InsertPageRow struct {
 	Version          int64              `json:"version"`
 	ContentRev       int64              `json:"content_rev"`
 	HasContent       bool               `json:"has_content"`
+	IsPublic         bool               `json:"is_public"`
 	CreatedBy        *uuid.UUID         `json:"created_by"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedBy        *uuid.UUID         `json:"updated_by"`
@@ -524,6 +612,7 @@ func (q *Queries) InsertPage(ctx context.Context, arg InsertPageParams) (InsertP
 		&i.Version,
 		&i.ContentRev,
 		&i.HasContent,
+		&i.IsPublic,
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedBy,
@@ -734,7 +823,7 @@ func (q *Queries) ListPageRevisions(ctx context.Context, pageID uuid.UUID) ([]Li
 
 const listProjectPages = `-- name: ListProjectPages :many
 
-SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
+SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content, (share_token_hash IS NOT NULL)::boolean AS is_public,
        created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
 FROM pages
 WHERE project_id = $1 AND deleted_at IS NULL
@@ -750,6 +839,7 @@ type ListProjectPagesRow struct {
 	Version          int64              `json:"version"`
 	ContentRev       int64              `json:"content_rev"`
 	HasContent       bool               `json:"has_content"`
+	IsPublic         bool               `json:"is_public"`
 	CreatedBy        *uuid.UUID         `json:"created_by"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedBy        *uuid.UUID         `json:"updated_by"`
@@ -783,6 +873,7 @@ func (q *Queries) ListProjectPages(ctx context.Context, projectID uuid.UUID) ([]
 			&i.Version,
 			&i.ContentRev,
 			&i.HasContent,
+			&i.IsPublic,
 			&i.CreatedBy,
 			&i.CreatedAt,
 			&i.UpdatedBy,
@@ -832,7 +923,7 @@ func (q *Queries) ListProjectTrashDeletions(ctx context.Context, projectID uuid.
 }
 
 const listProjectTrashPages = `-- name: ListProjectTrashPages :many
-SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
+SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content, (share_token_hash IS NOT NULL)::boolean AS is_public,
        created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
 FROM pages
 WHERE project_id = $1 AND deleted_at IS NOT NULL AND deleted_at > now() - interval '30 days'
@@ -848,6 +939,7 @@ type ListProjectTrashPagesRow struct {
 	Version          int64              `json:"version"`
 	ContentRev       int64              `json:"content_rev"`
 	HasContent       bool               `json:"has_content"`
+	IsPublic         bool               `json:"is_public"`
 	CreatedBy        *uuid.UUID         `json:"created_by"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedBy        *uuid.UUID         `json:"updated_by"`
@@ -878,6 +970,7 @@ func (q *Queries) ListProjectTrashPages(ctx context.Context, projectID uuid.UUID
 			&i.Version,
 			&i.ContentRev,
 			&i.HasContent,
+			&i.IsPublic,
 			&i.CreatedBy,
 			&i.CreatedAt,
 			&i.UpdatedBy,
@@ -885,6 +978,43 @@ func (q *Queries) ListProjectTrashPages(ctx context.Context, projectID uuid.UUID
 			&i.ContentUpdatedBy,
 			&i.ContentUpdatedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSharedSubPages = `-- name: ListSharedSubPages :many
+SELECT id, title FROM pages
+WHERE project_id = $1 AND parent_id = $2::uuid AND deleted_at IS NULL
+ORDER BY sort_key, id
+`
+
+type ListSharedSubPagesParams struct {
+	ProjectID uuid.UUID `json:"project_id"`
+	ParentID  uuid.UUID `json:"parent_id"`
+}
+
+type ListSharedSubPagesRow struct {
+	ID    uuid.UUID `json:"id"`
+	Title string    `json:"title"`
+}
+
+// The live sub-pages that go with a shared page, in list order: id and title.
+func (q *Queries) ListSharedSubPages(ctx context.Context, arg ListSharedSubPagesParams) ([]ListSharedSubPagesRow, error) {
+	rows, err := q.db.Query(ctx, listSharedSubPages, arg.ProjectID, arg.ParentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSharedSubPagesRow
+	for rows.Next() {
+		var i ListSharedSubPagesRow
+		if err := rows.Scan(&i.ID, &i.Title); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1074,7 +1204,7 @@ func (q *Queries) LockLiveSession(ctx context.Context, arg LockLiveSessionParams
 }
 
 const lockPage = `-- name: LockPage :one
-SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
+SELECT id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content, (share_token_hash IS NOT NULL)::boolean AS is_public,
        created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
 FROM pages
 WHERE id = $1 AND deleted_at IS NULL
@@ -1090,6 +1220,7 @@ type LockPageRow struct {
 	Version          int64              `json:"version"`
 	ContentRev       int64              `json:"content_rev"`
 	HasContent       bool               `json:"has_content"`
+	IsPublic         bool               `json:"is_public"`
 	CreatedBy        *uuid.UUID         `json:"created_by"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedBy        *uuid.UUID         `json:"updated_by"`
@@ -1112,6 +1243,7 @@ func (q *Queries) LockPage(ctx context.Context, id uuid.UUID) (LockPageRow, erro
 		&i.Version,
 		&i.ContentRev,
 		&i.HasContent,
+		&i.IsPublic,
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedBy,
@@ -1218,6 +1350,24 @@ type LockPageMentionsParams struct {
 func (q *Queries) LockPageMentions(ctx context.Context, arg LockPageMentionsParams) error {
 	_, err := q.db.Exec(ctx, lockPageMentions, arg.Class, arg.EditorIds)
 	return err
+}
+
+const lockPageShare = `-- name: LockPageShare :one
+SELECT created_by, share_token FROM pages WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE
+`
+
+type LockPageShareRow struct {
+	CreatedBy  *uuid.UUID `json:"created_by"`
+	ShareToken *string    `json:"share_token"`
+}
+
+// GetPageShare with the row locked (after the project lock), and the creator:
+// what switching the link checks.
+func (q *Queries) LockPageShare(ctx context.Context, id uuid.UUID) (LockPageShareRow, error) {
+	row := q.db.QueryRow(ctx, lockPageShare, id)
+	var i LockPageShareRow
+	err := row.Scan(&i.CreatedBy, &i.ShareToken)
+	return i, err
 }
 
 const logPageMentions = `-- name: LogPageMentions :exec
@@ -1463,9 +1613,10 @@ func (q *Queries) PurgeDeletedPages(ctx context.Context, arg PurgeDeletedPagesPa
 
 const restorePage = `-- name: RestorePage :one
 UPDATE pages
-SET deleted_at = NULL, deleted_by = NULL, delete_batch = NULL, parent_id = $2, sort_key = $3, version = version + 1
+SET deleted_at = NULL, deleted_by = NULL, delete_batch = NULL, parent_id = $2, sort_key = $3, version = version + 1,
+    share_token = NULL, share_token_hash = NULL, shared_by = NULL, shared_at = NULL
 WHERE id = $1
-RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
+RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content, (share_token_hash IS NOT NULL)::boolean AS is_public,
           created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
 `
 
@@ -1484,6 +1635,7 @@ type RestorePageRow struct {
 	Version          int64              `json:"version"`
 	ContentRev       int64              `json:"content_rev"`
 	HasContent       bool               `json:"has_content"`
+	IsPublic         bool               `json:"is_public"`
 	CreatedBy        *uuid.UUID         `json:"created_by"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedBy        *uuid.UUID         `json:"updated_by"`
@@ -1492,7 +1644,8 @@ type RestorePageRow struct {
 	ContentUpdatedAt pgtype.Timestamptz `json:"content_updated_at"`
 }
 
-// Takes one page out of the trash under parent with key: version + 1.
+// Takes one page out of the trash under parent with key: version + 1. Never
+// public again by itself (an older image deletes without ending the link).
 func (q *Queries) RestorePage(ctx context.Context, arg RestorePageParams) (RestorePageRow, error) {
 	row := q.db.QueryRow(ctx, restorePage, arg.ID, arg.ParentID, arg.SortKey)
 	var i RestorePageRow
@@ -1505,6 +1658,72 @@ func (q *Queries) RestorePage(ctx context.Context, arg RestorePageParams) (Resto
 		&i.Version,
 		&i.ContentRev,
 		&i.HasContent,
+		&i.IsPublic,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedBy,
+		&i.UpdatedAt,
+		&i.ContentUpdatedBy,
+		&i.ContentUpdatedAt,
+	)
+	return i, err
+}
+
+const setPageShare = `-- name: SetPageShare :one
+UPDATE pages
+SET share_token = $1, share_token_hash = $2,
+    shared_by = $3, shared_at = CASE WHEN $1::text IS NULL THEN NULL ELSE now() END,
+    version = version + 1
+WHERE id = $4
+RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content, (share_token_hash IS NOT NULL)::boolean AS is_public,
+          created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
+`
+
+type SetPageShareParams struct {
+	ShareToken     *string    `json:"share_token"`
+	ShareTokenHash []byte     `json:"share_token_hash"`
+	SharedBy       *uuid.UUID `json:"shared_by"`
+	ID             uuid.UUID  `json:"id"`
+}
+
+type SetPageShareRow struct {
+	ID               uuid.UUID          `json:"id"`
+	ProjectID        uuid.UUID          `json:"project_id"`
+	ParentID         *uuid.UUID         `json:"parent_id"`
+	Title            string             `json:"title"`
+	SortKey          string             `json:"sort_key"`
+	Version          int64              `json:"version"`
+	ContentRev       int64              `json:"content_rev"`
+	HasContent       bool               `json:"has_content"`
+	IsPublic         bool               `json:"is_public"`
+	CreatedBy        *uuid.UUID         `json:"created_by"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedBy        *uuid.UUID         `json:"updated_by"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	ContentUpdatedBy *uuid.UUID         `json:"content_updated_by"`
+	ContentUpdatedAt pgtype.Timestamptz `json:"content_updated_at"`
+}
+
+// Switches the public link on (all set) or off (all NULL): version + 1, but
+// updated_at and updated_by stay, the page itself did not change.
+func (q *Queries) SetPageShare(ctx context.Context, arg SetPageShareParams) (SetPageShareRow, error) {
+	row := q.db.QueryRow(ctx, setPageShare,
+		arg.ShareToken,
+		arg.ShareTokenHash,
+		arg.SharedBy,
+		arg.ID,
+	)
+	var i SetPageShareRow
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.ParentID,
+		&i.Title,
+		&i.SortKey,
+		&i.Version,
+		&i.ContentRev,
+		&i.HasContent,
+		&i.IsPublic,
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedBy,
@@ -1541,7 +1760,8 @@ func (q *Queries) SiblingKeyTaken(ctx context.Context, arg SiblingKeyTakenParams
 
 const softDeletePages = `-- name: SoftDeletePages :many
 UPDATE pages
-SET deleted_at = now(), deleted_by = $1::uuid, delete_batch = $2::uuid, version = version + 1
+SET deleted_at = now(), deleted_by = $1::uuid, delete_batch = $2::uuid, version = version + 1,
+    share_token = NULL, share_token_hash = NULL, shared_by = NULL, shared_at = NULL
 WHERE id = ANY($3::uuid[]) AND deleted_at IS NULL
 RETURNING id, version
 `
@@ -1558,7 +1778,8 @@ type SoftDeletePagesRow struct {
 }
 
 // Moves pages to the trash as one batch: version + 1 (P30). Returns each
-// page's new version for its page.deleted event.
+// page's new version for its page.deleted event. A public link ends here, for
+// good.
 func (q *Queries) SoftDeletePages(ctx context.Context, arg SoftDeletePagesParams) ([]SoftDeletePagesRow, error) {
 	rows, err := q.db.Query(ctx, softDeletePages, arg.DeletedBy, arg.DeleteBatch, arg.Ids)
 	if err != nil {
@@ -1622,7 +1843,7 @@ SET ydoc_state = $1::bytea, content_sha256 = $2::bytea,
     last_hourly_revision_at = CASE WHEN $9::boolean THEN $7::timestamptz ELSE last_hourly_revision_at END,
     last_shrink_revision_at = CASE WHEN $10::boolean THEN $7::timestamptz ELSE last_shrink_revision_at END
 WHERE id = $11 AND content_rev = $12::bigint AND deleted_at IS NULL
-RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
+RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content, (share_token_hash IS NOT NULL)::boolean AS is_public,
           created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
 `
 
@@ -1650,6 +1871,7 @@ type UpdatePageContentRow struct {
 	Version          int64              `json:"version"`
 	ContentRev       int64              `json:"content_rev"`
 	HasContent       bool               `json:"has_content"`
+	IsPublic         bool               `json:"is_public"`
 	CreatedBy        *uuid.UUID         `json:"created_by"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedBy        *uuid.UUID         `json:"updated_by"`
@@ -1687,6 +1909,7 @@ func (q *Queries) UpdatePageContent(ctx context.Context, arg UpdatePageContentPa
 		&i.Version,
 		&i.ContentRev,
 		&i.HasContent,
+		&i.IsPublic,
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedBy,
@@ -1701,7 +1924,7 @@ const updatePageMeta = `-- name: UpdatePageMeta :one
 UPDATE pages
 SET title = $2, parent_id = $3, sort_key = $4, updated_by = $5, updated_at = now(), version = version + 1
 WHERE id = $1
-RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content,
+RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydoc_state IS NOT NULL)::boolean AS has_content, (share_token_hash IS NOT NULL)::boolean AS is_public,
           created_by, created_at, updated_by, updated_at, content_updated_by, content_updated_at
 `
 
@@ -1722,6 +1945,7 @@ type UpdatePageMetaRow struct {
 	Version          int64              `json:"version"`
 	ContentRev       int64              `json:"content_rev"`
 	HasContent       bool               `json:"has_content"`
+	IsPublic         bool               `json:"is_public"`
 	CreatedBy        *uuid.UUID         `json:"created_by"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedBy        *uuid.UUID         `json:"updated_by"`
@@ -1749,6 +1973,7 @@ func (q *Queries) UpdatePageMeta(ctx context.Context, arg UpdatePageMetaParams) 
 		&i.Version,
 		&i.ContentRev,
 		&i.HasContent,
+		&i.IsPublic,
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedBy,

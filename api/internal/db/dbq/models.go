@@ -226,6 +226,10 @@ type Page struct {
 	DeletedBy            *uuid.UUID         `json:"deleted_by"`
 	DeleteBatch          *uuid.UUID         `json:"delete_batch"`
 	SearchVec            interface{}        `json:"search_vec"`
+	ShareToken           *string            `json:"share_token"`
+	ShareTokenHash       []byte             `json:"share_token_hash"`
+	SharedBy             *uuid.UUID         `json:"shared_by"`
+	SharedAt             pgtype.Timestamptz `json:"shared_at"`
 }
 
 type PageMentionLog struct {

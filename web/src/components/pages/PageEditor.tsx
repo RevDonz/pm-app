@@ -1,12 +1,16 @@
 "use client";
 
+import { Globe } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouteArchived, useRouteProject } from "@/components/project/routeProject";
+import { Button } from "@/components/ui/Button";
+import { Chip } from "@/components/ui/Chip";
 import { LoadFailed } from "@/components/ui/LoadFailed";
 import { Skeleton } from "@/components/ui/Skeleton";
-import { pageTitle, takeNewPage } from "@/lib/pages";
+import { publicVia } from "@/lib/pageShare";
+import { pageTitle, siblingsOf, takeNewPage } from "@/lib/pages";
 import { setPagePresence } from "@/lib/sync/socket";
 import { useProject } from "@/lib/sync/useProject";
 import type { PageMeta } from "@/lib/types";
@@ -15,6 +19,7 @@ import { EditorBoundary } from "./EditorBoundary";
 import { PageMenu } from "./PageMenu";
 import { PageTextSkeleton } from "./PageTextSkeleton";
 import { PageTitleInput } from "./PageTitleInput";
+import { ShareDialog } from "./ShareDialog";
 import { usePagesShell } from "./pagesShellContext";
 import { focusPageSoon } from "./usePageActions";
 
@@ -25,6 +30,7 @@ const PageHistorySheet = dynamic(() => import("./PageHistorySheet").then((m) => 
 
 /** The ⋯ of the open page: it gets the focus back from what its menu opened. */
 const PAGE_MENU = "[data-page-actions]";
+const SHARE_BUTTON = "[data-page-share]";
 
 /**
  * An open page (spec §5.6.9): where it is, its title, its ⋯ menu, and below them the text (CollabEditor). Give
@@ -37,6 +43,8 @@ export function PageEditor({ pageId }: { pageId: string }) {
   const me = useUser();
   const { askDelete } = usePagesShell();
   const [history, setHistory] = useState(false);
+  // Where the focus goes when the share dialog closes; null: it is closed.
+  const [sharing, setSharing] = useState<string | null>(null);
   const members = useMemo(() => new Map(memberList.map((m) => [m.id, m])), [memberList]);
   const projectHref = `/p/${encodeURIComponent(project.key)}`;
 
@@ -51,6 +59,7 @@ export function PageEditor({ pageId }: { pageId: string }) {
   const known = page !== undefined;
   // Gone with the page: it may not come back by itself when the page is restored.
   if (history && !known) setHistory(false);
+  if (sharing !== null && !known) setSharing(null);
   useEffect(() => {
     if (!known) return;
     setPagePresence(project.id, pageId);
@@ -94,6 +103,8 @@ export function PageEditor({ pageId }: { pageId: string }) {
   }
 
   const title = pageTitle(shown);
+  const via = publicVia(shown, parent);
+  const canManage = shown.created_by === me.id || me.role === "admin";
   return (
     <article ref={root} aria-labelledby="page-heading" className="flex w-full max-w-[760px] flex-col gap-2 xl:mx-auto">
       <div className="flex min-h-9 items-center gap-2">
@@ -117,12 +128,24 @@ export function PageEditor({ pageId }: { pageId: string }) {
             </li>
           </ol>
         </nav>
+        {known && via && (
+          <Chip tone="accent" data-page-public="" title={via === "parent" ? "Publik lewat halaman induk" : "Siapa pun yang punya tautan bisa membaca"} className="shrink-0">
+            <Globe aria-hidden className="size-3" />
+            Publik
+          </Chip>
+        )}
         {known && (
-          <PageMenu
-            onHistory={() => setHistory(true)}
-            onDelete={archived ? undefined : () => askDelete(shown, PAGE_MENU)}
-            canDelete={shown.created_by === me.id || me.role === "admin"}
-          />
+          <>
+            <Button variant="secondary" data-page-share="" onClick={() => setSharing(SHARE_BUTTON)} className="shrink-0 text-sm">
+              Bagikan
+            </Button>
+            <PageMenu
+              onShare={() => setSharing(PAGE_MENU)}
+              onHistory={() => setHistory(true)}
+              onDelete={archived ? undefined : () => askDelete(shown, PAGE_MENU)}
+              canDelete={canManage}
+            />
+          </>
         )}
       </div>
       <h2 id="page-heading" ref={heading} tabIndex={-1} style={{ outline: "none" }} className={archived ? "text-2xl font-bold break-words" : "sr-only"}>
@@ -133,6 +156,17 @@ export function PageEditor({ pageId }: { pageId: string }) {
       <EditorBoundary fallback={<LoadFailed title="Halaman tidak bisa dibuka." onRetry={() => window.location.reload()} />}>
         <CollabEditor pageId={pageId} projectId={project.id} projectHref={projectHref} title={title} members={members} me={me} />
       </EditorBoundary>
+      {sharing !== null && (
+        <ShareDialog
+          page={shown}
+          parent={parent}
+          subPages={siblingsOf(pages.values(), shown.id).length}
+          canManage={canManage}
+          archived={archived}
+          onClose={() => setSharing(null)}
+          returnFocus={() => focusPageSoon(sharing)}
+        />
+      )}
       {history && <PageHistorySheet page={shown} members={members} onClose={() => setHistory(false)} returnFocus={() => focusPageSoon(PAGE_MENU)} />}
     </article>
   );

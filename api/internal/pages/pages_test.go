@@ -128,7 +128,7 @@ type meta struct {
 }
 
 var metaKeys = []string{"id", "project_id", "parent_id", "title", "sort_key", "version", "content_rev", "has_content",
-	"created_by", "created_at", "updated_by", "updated_at", "content_updated_by", "content_updated_at"}
+	"created_by", "created_at", "updated_by", "updated_at", "content_updated_by", "content_updated_at", "is_public"}
 
 func keysOf(t *testing.T, raw json.RawMessage) []string {
 	t.Helper()

@@ -119,6 +119,8 @@ interface BranchProps {
   page: PageMeta;
   subPages: PageMeta[];
   sub?: boolean;
+  /** Its parent page has a public link, which takes it along. */
+  parentPublic?: boolean;
   toggleRoom: boolean;
   first: boolean;
   last: boolean;
@@ -131,6 +133,7 @@ const NO_PAGES: PageMeta[] = [];
 function sameBranch(a: BranchProps, b: BranchProps): boolean {
   return (
     a.page === b.page &&
+    a.parentPublic === b.parentPublic &&
     a.toggleRoom === b.toggleRoom &&
     a.first === b.first &&
     a.last === b.last &&
@@ -141,7 +144,7 @@ function sameBranch(a: BranchProps, b: BranchProps): boolean {
 }
 
 /** A page and, for a top-level one, its sub-pages: they move together. */
-const Branch = memo(function Branch({ page, subPages, sub = false, toggleRoom, first, last, shared }: BranchProps) {
+const Branch = memo(function Branch({ page, subPages, sub = false, parentPublic = false, toggleRoom, first, last, shared }: BranchProps) {
   const { members, openBy, collapsed, searching, selectedId, base, writable, me, now, actions } = shared;
   const sortable = writable && !searching;
   const data = useMemo(() => ({ parent: page.parent_id }), [page.parent_id]);
@@ -164,6 +167,7 @@ const Branch = memo(function Branch({ page, subPages, sub = false, toggleRoom, f
       <PageRow
         page={page}
         sub={sub}
+        isPublic={page.is_public === true || parentPublic}
         href={`${base}/${page.id}`}
         selected={page.id === selectedId}
         changed={changedText(page, members, me.id, now)}
@@ -184,7 +188,7 @@ const Branch = memo(function Branch({ page, subPages, sub = false, toggleRoom, f
           {open && (
             <SortableContext items={ids} strategy={verticalListSortingStrategy}>
               {subPages.map((p, i) => (
-                <Branch key={p.id} page={p} subPages={NO_PAGES} sub toggleRoom={toggleRoom} first={i === 0} last={i === subPages.length - 1} shared={shared} />
+                <Branch key={p.id} page={p} subPages={NO_PAGES} sub parentPublic={page.is_public === true} toggleRoom={toggleRoom} first={i === 0} last={i === subPages.length - 1} shared={shared} />
               ))}
             </SortableContext>
           )}
