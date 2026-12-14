@@ -319,6 +319,9 @@ export class ProjectSync {
 
   setSnapshot(s: Snapshot): void {
     if (this._status === "forbidden") return;
+    // Ruling R22: the layout perf gates count from here to pm:layout-ready:{layout}. Only the last one is kept.
+    performance.clearMarks("pm:snapshot");
+    performance.mark("pm:snapshot");
     // Items we knew that the snapshot no longer has were deleted meanwhile:
     // remember the version we knew, so only a strictly newer response revives one.
     // Known residual gap: an item created and deleted elsewhere before this

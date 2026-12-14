@@ -16,6 +16,7 @@ import { CATEGORY_LABEL, CATEGORY_ORDER } from "@/lib/statuses";
 import type { CardMeta } from "@/lib/subtasks";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, Member, Project, Relation, Status, StatusCategory } from "@/lib/types";
+import { useLayoutReady } from "@/lib/useLayoutReady";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import { useTodayWIB } from "@/lib/useNow";
 import { useSameMap } from "@/lib/useSameMap";
@@ -103,6 +104,7 @@ export function GanttView({
   const blocks = useMemo(() => blockInfo(relations.values(), allItems, (id) => statusOf.get(id)?.category), [relations, allItems, statusOf]);
   const conflictPairs = useSameMap(blocks.pairs);
   const kinds = useMemo(() => new Set(rows.map((r) => barSpan(r.item)?.kind)), [rows]);
+  useLayoutReady("gantt", rows.length > 0);
   const [truncated, setTruncated] = useState(false);
   const categories = useMemo(() => {
     const used = new Set(rows.map((r) => statusOf.get(r.item.status_id)?.category));

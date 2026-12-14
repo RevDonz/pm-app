@@ -477,10 +477,12 @@ test("keyboard: ⋯ Pindah ke tanggal… moves the task; Space and the arrows dr
   // Right of Sunday is the tray.
   await a.keyboard.press("Space");
   await says(`${it.key} di ${formatWeekdayDayMonth(to)}.`);
+  const said = a.getByRole("status").filter({ hasText: `${it.key} di ` });
   for (let i = 0; i < 7; i++) {
-    if ((await a.getByRole("status").filter({ hasText: "di baki Tanpa tenggat." }).count()) > 0) break;
+    const before = await said.innerText();
+    if (before.includes("di baki Tanpa tenggat.")) break;
     await a.keyboard.press("ArrowRight");
-    await a.waitForTimeout(50);
+    await expect(said).not.toHaveText(before); // the move is announced before the next press
   }
   await says(`${it.key} di baki Tanpa tenggat.`);
   await a.keyboard.press("Space");
@@ -613,7 +615,7 @@ test("touch at 1024 px: a tap lists the day with 44 px menus, a long press drags
   const to = await at(day(p, d(17)));
   const touch = (type: "touchStart" | "touchMove" | "touchEnd", point?: { x: number; y: number }) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: point ? [point] : [] });
   await touch("touchStart", from);
-  await p.waitForTimeout(400);
+  await expect(p.locator(".cursor-grabbing.ring-accent")).toBeVisible(); // the long press lifted the chip
   for (let i = 1; i <= 8; i++) await touch("touchMove", { x: from.x + ((to.x - from.x) * i) / 8, y: from.y + ((to.y - from.y) * i) / 8 });
   await touch("touchEnd");
   await expect(chipOn(p, d(17), "Sentuh")).toBeVisible();

@@ -84,7 +84,7 @@ async function requesterToken(page: Page, project: TestProject): Promise<string>
   return mailedToken(requester, REQUESTER_LINK, (s) => s.includes("Mohon konfirmasi"));
 }
 
-test("every Fase 1–2 screen loads without a CSP violation", async ({ browser, project }) => {
+test("every Fase 1–3a screen loads without a CSP violation", async ({ browser, project }) => {
   test.setTimeout(240_000);
   const admin = await watched(browser, adminState);
   const guest = await watched(browser);
@@ -132,6 +132,11 @@ test("every Fase 1–2 screen loads without a CSP violation", async ({ browser, 
     // Tabel: its virtualised rows are placed with inline style attributes (style-src 'unsafe-inline').
     await visit(a, `/p/${project.key}?view=spreadsheet`, a.getByRole("grid", { name: "Tabel task" }).getByRole("link", { name: task.key }));
     await visit(a, `/p/${project.key}?view=calendar`, a.getByRole("grid", { name: /^Kalender / }));
+    // The phone's agenda is a screen of its own.
+    await a.setViewportSize({ width: 390, height: 844 });
+    await visit(a, `/p/${project.key}?view=calendar`, a.locator("[data-month-nav]"));
+    await expect(a.getByRole("grid", { name: /^Kalender / })).toHaveCount(0);
+    await a.setViewportSize({ width: 1440, height: 900 });
     // Gantt: inline style attributes and a decorative SVG.
     await visit(a, `/p/${project.key}?view=gantt`, a.getByRole("button", { name: /^Belum dijadwalkan/ }));
     await visit(a, `/p/${project.key}?item=${task.key}`, a.getByRole("dialog").getByRole("heading", { name: task.key, exact: true }));
@@ -141,6 +146,9 @@ test("every Fase 1–2 screen loads without a CSP violation", async ({ browser, 
     await visit(a, `/p/${project.key}/modules`, a.getByRole("link", { name: /Modul CSP/ }).first());
     await visit(a, `/p/${project.key}/modules/${moduleId}`, a.getByRole("heading", { level: 2, name: "Modul CSP" }));
     await visit(a, `/p/${project.key}/intake`, a.getByRole("heading", { name: "Intake" }));
+    // Analitik: hand-made SVG and HTML charts with inline style attributes.
+    await visit(a, `/p/${project.key}/analytics`, a.getByRole("region", { name: "Dibuat vs selesai" }));
+    await visit(a, "/analytics", a.locator(`[data-project="${project.key}"]`));
     await visit(a, `/p/${project.key}/archive`, a.getByRole("heading", { name: "Arsip" }));
     await expect(a.getByText("Tugas CSP diarsipkan")).toBeVisible();
     await visit(a, `/p/${project.key}/settings`, a.getByRole("heading", { name: "Pengaturan proyek", level: 2 }));
