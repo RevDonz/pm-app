@@ -485,6 +485,12 @@ Warna bar menurut **kategori** status lewat token `--cat-*` (§5.0.7), bukan `st
 - `{"range", "generated_at", "totals": {…}, "projects": [{"id","key","name","emoji","open","overdue","created","done"}]}`, satu baris per proyek yang terlihat dan tidak diarsipkan, urut `open DESC`.
 - Satu query agregat SQL dengan `JOIN pm_principal_project_ids($user, $token) v` (sebelum 3c: `pm_visible_project_ids`). Definisi "Selesai" yang sama dihitung di SQL dengan `LAG(to_category) OVER (PARTITION BY item_id ORDER BY at, id)` atas baris non-`reassign`.
 
+**Progres** (disetujui pemilik; berlaku juga untuk daftar dan halaman Modul, menggantikan ruling F28 yang tidak menghitung arsip):
+- Task selesai ÷ semua task, **saat ini**. Task dibatalkan, Intake, dan terhapus tidak dihitung; task selesai yang diarsipkan **dihitung**. Rentang dan filter tidak berlaku.
+- Tampilan "68% · 34 dari 50 task"; tanpa task "Belum ada task"; 100% hanya bila semuanya selesai.
+- Endpoint proyek: `"progress": {"done", "total", "modules": [{"module_id": "…|null", "name", "done", "total"}]}` (semua modul menurut nama, lalu "Tanpa modul" bila ada task-nya; task dengan beberapa modul dihitung di setiap modul). Overview: `progress_done`/`progress_total` per proyek dan di `totals`.
+- Modul: `GET /api/projects/{id}/progress` (`modules`: done ÷ (total − cancelled), arsip termasuk).
+
 **Implementasi query per proyek:** satu transaksi REPEATABLE READ dengan `SET LOCAL statement_timeout = '5s'`:
 1. `projects.Require(principal)` (404 untuk proyek tersembunyi; token di luar proyeknya → 403, §5.8);
 2. item ramping proyek (kolom seperti `ListProjectItems` + `archived_at`, `created_at`, tanpa `description`/`description_text`), status, label, penerima tugas;

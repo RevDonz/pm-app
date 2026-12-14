@@ -102,6 +102,51 @@ test("numbers match a hand-built project", async ({ a, project }) => {
   }
 });
 
+test("progress: project, per module and /analytics; archiving a done task does not lower it; 390px", async ({ browser, a, project }) => {
+  await handBuilt(a, project); // 2 done, 1 open, 1 cancelled
+  const made = await a.request.post(`/api/projects/${project.id}/modules`, { headers: H, data: { name: "Pembayaran" } });
+  expect(made.status(), await made.text()).toBe(201);
+  const moduleId: string = (await made.json()).id;
+  const items = (await snapshot(a.request, project.id)).items;
+  const byTitle = (title: string) => items.find((i) => i.title === title)!.id;
+  await patch(a, byTitle("Satu"), { module_ids: [moduleId] });
+  await patch(a, byTitle("Empat"), { module_ids: [moduleId] });
+  const archived = await a.request.post(`/api/items/${byTitle("Satu")}/archive`, { headers: H });
+  expect(archived.status(), await archived.text()).toBe(200);
+
+  await a.goto(url(project, "?range=30"));
+  const progress = card(a, "Progres");
+  await expect(progress.getByRole("progressbar", { name: "Progres proyek" })).toHaveAttribute("aria-valuetext", "67% · 2 dari 3 task");
+  const rows = progress.getByRole("list", { name: "Progres per modul" }).getByRole("listitem");
+  await expect(rows).toHaveText(["Pembayaran50% · 1 dari 2 task", "Tanpa modul100% · 1 dari 1 task"]);
+
+  await a.goto(`/p/${project.key}/modules`);
+  await expect(a.getByRole("link", { name: /Pembayaran/ })).toContainText("50% · 1 dari 2 task");
+  await a.getByRole("link", { name: /Pembayaran/ }).click();
+  await expect(a.locator('[data-module-progress="Task"]')).toHaveText("50% · 1 dari 2 task");
+
+  const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: adminState, viewport: PHONE, isMobile: true, hasTouch: true });
+  const p = await ctx.newPage();
+  try {
+    await p.goto("/analytics");
+    const row = p.locator(`[data-project="${project.key}"]`);
+    await expect(row.getByRole("progressbar")).toHaveAttribute("aria-valuetext", "67% · 2 dari 3 task");
+    // Beside the name, on screen without scrolling.
+    const cell = (await row.getByRole("cell").first().boundingBox())!;
+    expect(cell.x + cell.width).toBeLessThanOrEqual(PHONE.width);
+    await expect(p.getByRole("progressbar", { name: "Progres semua proyek" })).toBeVisible();
+    await expectNoPageOverflow(p);
+    await p.goto(url(project));
+    await expect(card(p, "Progres")).toContainText("67% · 2 dari 3 task");
+    await expectNoPageOverflow(p);
+    await p.evaluate(() => (document.documentElement.dataset.theme = "dark"));
+    const r = await new AxeBuilder({ page: p }).include("main").analyze();
+    expect(r.violations.map((v) => ({ id: v.id, nodes: v.nodes.map((n) => n.target) }))).toEqual([]);
+  } finally {
+    await ctx.close();
+  }
+});
+
 test("the board filter narrows the charts and Tampilan applies a saved view without leaving Analitik", async ({ a, project }) => {
   await handBuilt(a, project);
   const view = await a.request.post(`/api/projects/${project.id}/views`, {
@@ -219,7 +264,7 @@ test("390px: one column, 200 px charts", async ({ browser, a, project }) => {
     await p.goto(url(project));
     await expectStats(p, { Dibuat: "4" });
     const cards = await p.locator("main section:has(> div > h3)").evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => ({ x: r.x, w: r.width })));
-    expect(cards).toHaveLength(5);
+    expect(cards).toHaveLength(6); // Progres and the five charts
     expect(new Set(cards.map((c) => c.x)).size).toBe(1);
     expect((await p.locator("[data-chart-height]").first().boundingBox())!.height).toBe(200);
     await expectNoPageOverflow(p);

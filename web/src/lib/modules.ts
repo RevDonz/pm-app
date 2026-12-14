@@ -1,11 +1,11 @@
 // Modules (spec §5.8): groups of tasks per feature or part of the app, many to
 // many with the tasks (item.module_ids, absent = none, F3). A module has no
-// status: its progress is counted from its tasks on the board (ruling F28), and
-// cancelled tasks leave the denominator (the sub-task rule, spec §5.2).
+// status: its progress is counted by the api from its tasks, archived ones
+// included, and cancelled tasks leave the denominator (lib/progress).
 
 import { useCallback, useSyncExternalStore } from "react";
 import { ApiError, isProjectBusy } from "./api";
-import type { Item, Module, Status } from "./types";
+import type { Module } from "./types";
 import { formatDayMonth } from "./wib";
 
 /** One module of GET /api/projects/{id}/progress (cycles.ModuleProgress). */
@@ -24,18 +24,9 @@ export interface ModuleProgress {
 type TaskCounts = Pick<ModuleProgress, "total" | "done" | "cancelled">;
 type PointCounts = Pick<ModuleProgress, "points_total" | "points_done"> & { points_cancelled: number };
 
-/** "12 dari 20 task selesai" (done of total − cancelled); "Belum ada task"; "Semua dibatalkan". */
-export function moduleProgressText(p: TaskCounts): string {
-  if (p.total === 0) return "Belum ada task";
-  const open = p.total - p.cancelled;
-  if (open <= 0) return "Semua dibatalkan";
-  return `${p.done} dari ${open} task selesai`;
-}
-
-/** The filled part of the progress bar, 0–1. */
-export function moduleShare(p: TaskCounts): number {
-  const open = p.total - p.cancelled;
-  return open > 0 ? Math.min(1, Math.max(0, p.done / open)) : 0;
+/** A module's tasks for progressText: done of total − cancelled, the analytics' definition (lib/progress). */
+export function moduleTasks(p: TaskCounts): { done: number; total: number } {
+  return { done: p.done, total: Math.max(0, p.total - p.cancelled) };
 }
 
 /** "5 dari 8 poin selesai" (the points of cancelled tasks leave the denominator); "Belum ada estimasi poin"; "Semua dibatalkan". */
@@ -62,31 +53,6 @@ export function targetText(date: string, today?: string): string {
 export function startText(date: string, today?: string): string {
   const year = today && date.slice(0, 4) !== today.slice(0, 4) ? ` ${date.slice(0, 4)}` : "";
   return `Mulai ${formatDayMonth(date)}${year}`;
-}
-
-/**
- * The progress of a module over the given tasks (the store's board items: no
- * archived, intake or deleted task, like the api's ModuleProgress), plus the
- * points of its cancelled tasks.
- */
-export function moduleProgressOf(items: Iterable<Item>, statuses: readonly Status[], moduleId: string): TaskCounts & PointCounts {
-  const category = new Map(statuses.map((s) => [s.id, s.category]));
-  const p = { total: 0, done: 0, cancelled: 0, points_total: 0, points_done: 0, points_cancelled: 0 };
-  for (const it of items) {
-    if (!it.module_ids?.includes(moduleId)) continue;
-    const pts = it.estimate_points ?? 0;
-    p.total++;
-    p.points_total += pts;
-    const c = category.get(it.status_id);
-    if (c === "done") {
-      p.done++;
-      p.points_done += pts;
-    } else if (c === "cancelled") {
-      p.cancelled++;
-      p.points_cancelled += pts;
-    }
-  }
-  return p;
 }
 
 /** By name, as the api lists them (case-insensitive; Indonesian collation). */

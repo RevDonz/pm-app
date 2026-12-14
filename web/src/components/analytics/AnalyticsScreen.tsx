@@ -36,6 +36,7 @@ import { useUser } from "@/lib/user-context";
 import { AnalyticsSkeleton, CHART_GRID } from "./AnalyticsSkeleton";
 import { CreatedDoneChart } from "./CreatedDoneChart";
 import { HBarChart } from "./HBarChart";
+import { ProgressCard } from "./ProgressCard";
 import { RangeControl } from "./RangeControl";
 import { AnalyticsHeading, ReportFrame, Updated } from "./states";
 import { NOW_CAPTION, StatCards, withArchive } from "./StatCards";
@@ -151,16 +152,20 @@ export function AnalyticsScreen() {
         </p>
       )}
       <ReportFrame query={query} skeleton={<AnalyticsSkeleton />}>
-        {({ report, range: shown, filtered }) =>
-          // `filtered`: what the numbers on screen were asked with, not what the toolbar says by now.
-          !isEmptyReport(report, filtered) ? (
-            <Report report={report} range={shown} filtered={filtered} today={today} statuses={state.statuses} height={narrow ? 200 : 240} />
-          ) : filtered ? (
-            <NoFilterMatches onClear={() => setFilter(EMPTY_FILTER)} />
-          ) : (
-            <EmptyState role="status" icon={BarChart3} text="Belum ada task untuk dianalisis." />
-          )
-        }
+        {({ report, range: shown, filtered }) => (
+          <>
+            {/* About the whole project, so it stays when the range or the filter leaves nothing else. */}
+            {report.progress && <ProgressCard progress={report.progress} />}
+            {/* `filtered`: what the numbers on screen were asked with, not what the toolbar says by now. */}
+            {!isEmptyReport(report, filtered) ? (
+              <Report report={report} range={shown} filtered={filtered} today={today} statuses={state.statuses} height={narrow ? 200 : 240} />
+            ) : filtered ? (
+              <NoFilterMatches onClear={() => setFilter(EMPTY_FILTER)} />
+            ) : (
+              <EmptyState role="status" icon={BarChart3} text="Belum ada task untuk dianalisis." />
+            )}
+          </>
+        )}
       </ReportFrame>
     </div>
   );

@@ -321,8 +321,9 @@ func TestAnalyticsResponseShape(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var body map[string]any
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-	assert.Equal(t, []string{"by_assignee", "by_category", "by_label", "by_status", "created_vs_done", "generated_at", "range", "totals", "velocity"}, keysOf(t, body))
+	assert.Equal(t, []string{"by_assignee", "by_category", "by_label", "by_status", "created_vs_done", "generated_at", "progress", "range", "totals", "velocity"}, keysOf(t, body))
 	assert.Equal(t, []string{"bucket", "from", "to"}, keysOf(t, body["range"]))
+	assert.Equal(t, []string{"done", "modules", "total"}, keysOf(t, body["progress"]))
 	assert.Equal(t, []string{"cancelled", "created", "done", "open", "overdue"}, keysOf(t, body["totals"]))
 	assert.Equal(t, []string{"category", "count"}, keysOf(t, firstOf(t, body["by_category"])))
 	assert.Equal(t, []string{"category", "count", "name", "status_id"}, keysOf(t, firstOf(t, body["by_status"])))

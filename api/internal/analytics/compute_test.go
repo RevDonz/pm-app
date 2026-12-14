@@ -374,5 +374,6 @@ func TestComputeBreakdowns(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"range":{"from":"2026-12-01","to":"2026-12-01","bucket":"day"},"generated_at":"","totals":{"open":0,"overdue":0,"created":0,"done":0,"cancelled":0},
 		"by_category":[],"by_status":[],"by_assignee":[],"by_label":[],"created_vs_done":[{"start":"2026-12-01","created":0,"done":0,"cancelled":0}],
-		"velocity":{"metric":"count","cycles":[],"average_last_3":null}}`, string(b))
+		"velocity":{"metric":"count","cycles":[],"average_last_3":null},
+		"progress":{"done":0,"total":0,"modules":[]}}`, string(b))
 }

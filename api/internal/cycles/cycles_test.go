@@ -667,7 +667,8 @@ func TestProgressSummary(t *testing.T) {
 	e.setStatus(c.ID, "done")
 	e.exec(`UPDATE work_items SET archived_at = now() WHERE id = $1`, c.ID) // archived: still counted
 
-	// Modules: on-board tasks only (ruling F28).
+	// Modules: every task but deleted and intake ones; archived ones count, so
+	// progress does not drop after archiving.
 	mod := func(name string) uuid.UUID {
 		rec := e.do("POST", "/api/projects/"+e.pid.String()+"/modules", `{"name":"`+name+`"}`, e.c)
 		require.Equal(t, 201, rec.Code, rec.Body.String())
@@ -703,7 +704,7 @@ func TestProgressSummary(t *testing.T) {
 			{"cycle_id":"`+s1.ID.String()+`","metric":"points","scope":10,"remaining":5,"done":5},
 			{"cycle_id":"`+s2.ID.String()+`","metric":"points","scope":1,"remaining":1,"done":0}],
 		"modules":[
-			{"module_id":"`+api.String()+`","total":4,"done":1,"cancelled":1,"points_total":6,"points_done":3,"points_cancelled":1},
+			{"module_id":"`+api.String()+`","total":5,"done":2,"cancelled":1,"points_total":10,"points_done":7,"points_cancelled":1},
 			{"module_id":"`+web.String()+`","total":0,"done":0,"cancelled":0,"points_total":0,"points_done":0,"points_cancelled":0}]}`, rec.Body.String())
 
 	// Empty project; hidden project.

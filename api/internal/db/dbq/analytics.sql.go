@@ -31,7 +31,9 @@ WITH vis AS (
                               AND live.created_at < $4::timestamptz) AS created,
            count(*) FILTER (WHERE live.archived_at IS NULL AND live.category NOT IN ('done', 'cancelled')) AS open,
            count(*) FILTER (WHERE live.archived_at IS NULL AND live.category NOT IN ('done', 'cancelled')
-                              AND live.due_date < $5::date) AS overdue
+                              AND live.due_date < $5::date) AS overdue,
+           count(*) FILTER (WHERE live.category = 'done') AS progress_done,
+           count(*) FILTER (WHERE live.category <> 'cancelled') AS progress_total
     FROM live
     GROUP BY live.project_id
 ), cand AS (
@@ -66,7 +68,9 @@ SELECT vis.id, vis.key, vis.name, vis.emoji,
        coalesce(cur.open, 0)::bigint AS open,
        coalesce(cur.overdue, 0)::bigint AS overdue,
        coalesce(cur.created, 0)::bigint AS created,
-       coalesce(done.done, 0)::bigint AS done
+       coalesce(done.done, 0)::bigint AS done,
+       coalesce(cur.progress_done, 0)::bigint AS progress_done,
+       coalesce(cur.progress_total, 0)::bigint AS progress_total
 FROM vis
 LEFT JOIN cur ON cur.project_id = vis.id
 LEFT JOIN done ON done.project_id = vis.id
@@ -82,14 +86,16 @@ type AnalyticsOverviewParams struct {
 }
 
 type AnalyticsOverviewRow struct {
-	ID      uuid.UUID `json:"id"`
-	Key     string    `json:"key"`
-	Name    string    `json:"name"`
-	Emoji   string    `json:"emoji"`
-	Open    int64     `json:"open"`
-	Overdue int64     `json:"overdue"`
-	Created int64     `json:"created"`
-	Done    int64     `json:"done"`
+	ID            uuid.UUID `json:"id"`
+	Key           string    `json:"key"`
+	Name          string    `json:"name"`
+	Emoji         string    `json:"emoji"`
+	Open          int64     `json:"open"`
+	Overdue       int64     `json:"overdue"`
+	Created       int64     `json:"created"`
+	Done          int64     `json:"done"`
+	ProgressDone  int64     `json:"progress_done"`
+	ProgressTotal int64     `json:"progress_total"`
 }
 
 // GET /api/analytics/overview (spec §5.5, G11, G15, 3a R11): one row per
@@ -99,6 +105,8 @@ type AnalyticsOverviewRow struct {
 //	open/overdue: items on the board (not archived) whose category is not
 //	  done/cancelled; overdue also has due_date < today (WIB date, from Go).
 //	created: created_at in [from_t, to_t), archived items included.
+//	progress_done/progress_total: tasks of category done, of every task whose
+//	  category is not cancelled, as of now; archived included.
 //	done: history rows into 'done' (not 'reassign') with at in
 //	  [from_t, to_t) whose predecessor - LAG over the item's non-reassign rows
 //	  before to_t, so a row before from_t still counts as predecessor - is
@@ -130,6 +138,8 @@ func (q *Queries) AnalyticsOverview(ctx context.Context, arg AnalyticsOverviewPa
 			&i.Overdue,
 			&i.Created,
 			&i.Done,
+			&i.ProgressDone,
+			&i.ProgressTotal,
 		); err != nil {
 			return nil, err
 		}

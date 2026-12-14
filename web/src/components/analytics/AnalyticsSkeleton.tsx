@@ -24,10 +24,19 @@ const Loading = () => (
   </p>
 );
 
+const ProgressSkeleton = () => (
+  <div className={CHART_CARD}>
+    <Skeleton className="h-5 w-32 rounded-control" />
+    <Skeleton className="h-6 w-48 max-w-full rounded-control" />
+    <Skeleton className="h-2 w-full rounded-chip" />
+  </div>
+);
+
 export function AnalyticsSkeleton() {
   return (
     <div data-analytics-skeleton="" className="flex flex-col gap-4">
       <Loading />
+      <ProgressSkeleton />
       <Cards n={5} />
       <div className={CHART_GRID}>
         {[0, 1, 2, 3, 4].map((i) => (
@@ -46,6 +55,7 @@ export function OverviewSkeleton() {
   return (
     <div data-analytics-skeleton="" className="flex flex-col gap-4">
       <Loading />
+      <ProgressSkeleton />
       <Cards n={4} />
       <div className="flex flex-col rounded-card border border-border bg-surface">
         {[0, 1, 2, 3, 4, 5].map((i) => (

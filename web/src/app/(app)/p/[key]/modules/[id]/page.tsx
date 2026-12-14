@@ -9,6 +9,7 @@ import { BoardSkeleton } from "@/components/board/BoardSkeleton";
 import { useCreateItem } from "@/components/board/useCreateItem";
 import { TaskPickerDialog, type AddTarget } from "@/components/cycles/AddTasksDialog";
 import { CycleNotice } from "@/components/cycles/CycleCard";
+import { useCycleInvalidation, useCycleProgress } from "@/components/cycles/useCycleData";
 import { ItemPanel } from "@/components/item/ItemPanel";
 import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
 import { ListView, type ListSort } from "@/components/list/ListView";
@@ -19,8 +20,10 @@ import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { LoadFailed } from "@/components/ui/LoadFailed";
 import { cn } from "@/components/ui/cn";
+import { ProgressBar } from "@/components/ui/ProgressBar";
 import { useLookupInvalidation } from "@/lib/lookup";
-import { moduleProgressOf, moduleProgressText, moduleShare, pointsProgressText, pointsShare, startText, targetText } from "@/lib/modules";
+import { moduleTasks, pointsProgressText, pointsShare, startText, targetText, type ModuleProgress } from "@/lib/modules";
+import { progressText } from "@/lib/progress";
 import { useCardMeta } from "@/lib/subtasks";
 import { retryProject } from "@/lib/sync/socket";
 import { useProject } from "@/lib/sync/useProject";
@@ -41,8 +44,8 @@ const menuItem = "flex min-h-11 cursor-pointer items-center gap-2 rounded-contro
  * /p/[key]/modules/[id] (spec §5.8): the header (name, dates, lead,
  * description, ⋯ Ubah / Hapus), the progress in tasks and points, then the
  * module's tasks in the Daftar view with a quick add that fills module_ids and
- * Tambah task. The progress is counted from the store's board tasks, the same
- * set the list below shows and the api counts (ruling F28).
+ * Tambah task. The progress is the api's (GET /progress, like the module
+ * cards): archived tasks count, so it can cover more than the list below.
  */
 function ModuleScreen() {
   const params = useParams<{ key: string; id: string }>();
@@ -74,7 +77,8 @@ function ModuleScreen() {
     for (const [id, it] of state.items) if (it.module_ids?.includes(moduleId)) m.set(id, it);
     return m;
   }, [state.items, moduleId]);
-  const progress = useMemo(() => moduleProgressOf(inModule.values(), state.statuses, moduleId), [inModule, state.statuses, moduleId]);
+  useCycleInvalidation(sync, project.id);
+  const progress = useCycleProgress(project.id, today, loaded && state.fase2);
   const lead = mod?.lead_user_id ? state.members.find((m) => m.id === mod.lead_user_id) : undefined;
 
   const create = useCreateItem(project, sync);
@@ -190,11 +194,11 @@ function ModuleScreen() {
           <h3 id="module-progress" className="text-lg font-semibold">
             Progres
           </h3>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <ProgressBar label="Task" share={moduleShare(progress)} text={moduleProgressText(progress)} />
-            <ProgressBar label="Poin" share={pointsShare(progress)} text={pointsProgressText(progress)} />
-          </div>
-          {progress.cancelled > 0 && <p className="text-xs text-muted">Task yang dibatalkan tidak dihitung.</p>}
+          {!progress.data ? (
+            <p className="text-sm text-muted">{progress.isError ? "Progres tidak bisa dimuat." : "Memuat progres…"}</p>
+          ) : (
+            <ModuleBars progress={progress.data.modules?.find((p) => p.module_id === moduleId)} name={mod.name} />
+          )}
         </section>
 
         <p role="status" className={cn("text-sm font-semibold text-success", !notice && "sr-only")}>
@@ -262,17 +266,39 @@ function ModuleScreen() {
   );
 }
 
-/** One labelled bar of the module's progress. */
-function ProgressBar({ label, share, text }: { label: string; share: number; text: string }) {
+const NO_TASKS: ModuleProgress = { module_id: "", total: 0, done: 0, cancelled: 0, points_total: 0, points_done: 0, points_cancelled: 0 };
+
+/** The module's progress in tasks and in points. */
+function ModuleBars({ progress = NO_TASKS, name }: { progress?: ModuleProgress; name: string }) {
+  const tasks = moduleTasks(progress);
+  const points = { ...progress, points_cancelled: progress.points_cancelled ?? 0 };
+  const share = pointsShare(points);
   return (
-    <div className="flex flex-col gap-1.5">
-      <span className="text-sm font-semibold text-text">{label}</span>
-      <span aria-hidden className="block h-2 overflow-hidden rounded-chip bg-border">
-        <span className={cn("block h-full rounded-chip bg-accent", share === 0 && "hidden")} style={{ width: `${share * 100}%` }} />
-      </span>
-      <span className="text-sm text-muted tabular-nums" data-module-progress={label}>
-        {text}
-      </span>
-    </div>
+    <>
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <div className="flex flex-col gap-1.5">
+          <span className="text-sm font-semibold text-text">Task</span>
+          <ProgressBar done={tasks.done} total={tasks.total} label={`Progres task ${name}`} />
+          <span className="text-sm text-muted tabular-nums" data-module-progress="Task">
+            {progressText(tasks.done, tasks.total)}
+          </span>
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <span className="text-sm font-semibold text-text">Poin</span>
+          <span
+            {...(points.points_total > points.points_cancelled
+              ? { role: "progressbar", "aria-label": `Progres poin ${name}`, "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.floor(share * 100), "aria-valuetext": pointsProgressText(points) }
+              : { "aria-hidden": true })}
+            className="block h-2 overflow-hidden rounded-chip bg-border"
+          >
+            <span className={cn("block h-full rounded-chip bg-accent", share === 0 && "hidden")} style={{ width: `${share * 100}%` }} />
+          </span>
+          <span className="text-sm text-muted tabular-nums" data-module-progress="Poin">
+            {pointsProgressText(points)}
+          </span>
+        </div>
+      </div>
+      <p className="text-xs text-muted">Termasuk task di arsip. Task yang dibatalkan tidak dihitung.</p>
+    </>
   );
 }

@@ -168,8 +168,8 @@ type CycleProgress struct {
 }
 
 // ModuleProgress is one module of GET /api/projects/{id}/progress: its tasks
-// on the board (ruling F28) by category; the UI shows done of
-// total − cancelled (the sub-task rule, spec §5.2). PointsTotal is the raw sum
+// (not deleted, not intake; archived included) by category; the UI shows done
+// of total − cancelled, the analytics' progress definition. PointsTotal is the raw sum
 // of every counted task's points, cancelled ones included; PointsCancelled
 // lets a client leave them out of the denominator the same way.
 type ModuleProgress struct {

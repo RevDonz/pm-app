@@ -33,6 +33,13 @@ export interface Velocity {
   /** The mean of the last ≤ 3 of them; null with none. */
   average_last_3: number | null;
 }
+/** As of now, whatever the range and the filter (lib/progress has the definition). */
+export interface ProjectProgress {
+  done: number;
+  total: number;
+  /** Every module by name, then the tasks without one (module_id null) when there are any. */
+  modules: { module_id: string | null; name: string; done: number; total: number }[];
+}
 export interface ProjectAnalytics {
   range: RangeOut;
   generated_at: string;
@@ -44,6 +51,8 @@ export interface ProjectAnalytics {
   by_label: { label_id: string; name: string; color: string; open: number }[];
   created_vs_done: SeriesPoint[];
   velocity: Velocity;
+  /** Absent from an api before the progress change. */
+  progress?: ProjectProgress;
 }
 export interface OverviewProject {
   id: string;
@@ -54,11 +63,14 @@ export interface OverviewProject {
   overdue: number;
   created: number;
   done: number;
+  /** Done and all tasks now; absent from an api before the progress change. */
+  progress_done?: number;
+  progress_total?: number;
 }
 export interface OverviewAnalytics {
   range: RangeOut;
   generated_at: string;
-  totals: { open: number; overdue: number; created: number; done: number };
+  totals: { open: number; overdue: number; created: number; done: number; progress_done?: number; progress_total?: number };
   projects: OverviewProject[];
 }
 

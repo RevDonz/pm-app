@@ -96,13 +96,13 @@ test("create a module, add tasks from its page; the other browser sees the modul
     await expect(add).toBeHidden();
     await expect(a.getByText("1 task ditambahkan ke Pembayaran.")).toBeVisible();
     await expect(rows).toHaveCount(2);
-    await expect(progress(a, "Task")).toHaveText("0 dari 2 task selesai");
+    await expect(progress(a, "Task")).toHaveText("0% · 0 dari 2 task");
     await expect(progress(a, "Poin")).toHaveText("0 dari 3 poin selesai");
 
     // Finish one: both progress lines follow at once.
     await a.getByRole("button", { name: `Pindahkan ${existing.key} ke…` }).click();
     await a.getByRole("menuitem", { name: /Done/ }).click();
-    await expect(progress(a, "Task")).toHaveText("1 dari 2 task selesai");
+    await expect(progress(a, "Task")).toHaveText("50% · 1 dari 2 task");
     await expect(progress(a, "Poin")).toHaveText("3 dari 3 poin selesai");
 
     // The server agrees: membership and the list card's progress.
@@ -110,7 +110,7 @@ test("create a module, add tasks from its page; the other browser sees the modul
     const mod = (snap as unknown as { modules: { id: string; name: string }[] }).modules.find((m) => m.name === "Pembayaran")!;
     const inModule = (snap.items as (ApiItem & { module_ids?: string[] })[]).filter((it) => it.module_ids?.includes(mod.id)).map((it) => it.title);
     expect(inModule.sort()).toEqual(["Halaman checkout", "Validasi kartu"]);
-    await expect(b.getByRole("link", { name: /Pembayaran/ })).toContainText("1 dari 2 task selesai", { timeout: 5000 });
+    await expect(b.getByRole("link", { name: /Pembayaran/ })).toContainText("50% · 1 dari 2 task", { timeout: 5000 });
 
     // Board cards never show modules; the Daftar's "Modul" column is opt-in.
     await a.goto(`/p/${project.key}?view=board`);
