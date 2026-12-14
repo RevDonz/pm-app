@@ -498,6 +498,7 @@ describe("what goes wrong", () => {
     act(() => server.closeAll(4410, BUDI));
     await later(50);
     expect(dialog()!.textContent).toContain("Halaman ini dipindah ke Sampah");
+    expect(chip()).toBeNull(); // no "Menyambung ulang… Perubahan Anda aman" behind a dialog that says it may be lost
     expect(dialog()!.textContent).toContain("Budi menghapus halaman ini. Ketikan Anda dari beberapa detik terakhir mungkin belum tersimpan.");
     act(() => void document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
     act(() => void document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })));
@@ -751,6 +752,23 @@ test("Riwayat opens the history of this page; closing it gives the focus back to
   await later(100);
   expect($('[role="dialog"]')).toBeNull();
   expect(document.activeElement).toBe(button("Aksi halaman"));
+});
+
+test("a page deleted under its history does not bring the sheet back when it is restored", async () => {
+  Element.prototype.scrollIntoView = () => {};
+  answers.revisions = () => json({ revisions: [] });
+  await opened();
+  openMenu();
+  act(() => button("Riwayat").click());
+  await act(async () => void (await vi.dynamicImportSettled()));
+  await later(100);
+  expect($('[role="dialog"]')).not.toBeNull();
+  event("page.deleted", { id: PAGE, version: 2 });
+  await later(100);
+  expect($('[role="dialog"]')).toBeNull();
+  event("page.restored", meta({ version: 3 }));
+  await later(100);
+  expect($('[role="dialog"]')).toBeNull();
 });
 
 test.each([

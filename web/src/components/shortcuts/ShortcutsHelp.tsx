@@ -147,7 +147,7 @@ export interface ShortcutsHelpProps {
 export function ShortcutsHelp({ open, onOpenChange, enabled }: ShortcutsHelpProps) {
   const mac = useSyncExternalStore(noSubscribe, () => isMac(), () => false);
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title="Pintasan keyboard" className="md:max-w-2xl">
+    <Dialog open={open} onOpenChange={onOpenChange} title="Pintasan keyboard" className="md:max-h-[calc(100dvh-2rem)] md:max-w-2xl md:overflow-y-auto">
       <div data-shortcuts-help className="mt-4 flex flex-col gap-5">
         {!enabled && (
           <p className="rounded-control border border-border bg-bg px-3 py-2 text-sm text-text">

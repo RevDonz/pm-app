@@ -49,6 +49,8 @@ export function PageEditor({ pageId }: { pageId: string }) {
 
   // Who has the page open, for the list. Not any more once it is deleted, also while the dialog shows.
   const known = page !== undefined;
+  // Gone with the page: it may not come back by itself when the page is restored.
+  if (history && !known) setHistory(false);
   useEffect(() => {
     if (!known) return;
     setPagePresence(project.id, pageId);
@@ -131,7 +133,7 @@ export function PageEditor({ pageId }: { pageId: string }) {
       <EditorBoundary fallback={<LoadFailed title="Halaman tidak bisa dibuka." onRetry={() => window.location.reload()} />}>
         <CollabEditor pageId={pageId} projectId={project.id} projectHref={projectHref} title={title} members={members} me={me} />
       </EditorBoundary>
-      {history && known && <PageHistorySheet page={shown} members={members} onClose={() => setHistory(false)} returnFocus={() => focusPageSoon(PAGE_MENU)} />}
+      {history && <PageHistorySheet page={shown} members={members} onClose={() => setHistory(false)} returnFocus={() => focusPageSoon(PAGE_MENU)} />}
     </article>
   );
 }

@@ -29,6 +29,11 @@ body {
   outline-offset: 2px;
 }
 
+/* The text of a page is one large text box: its caret shows where the focus is, not a frame around half the screen. */
+.page-text:focus-visible {
+  outline: none;
+}
+
 /* A card changed by someone else (lib/remoteFlash.ts): 1.5 s accent outline. */
 @keyframes remote-flash {
   0%,

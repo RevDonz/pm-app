@@ -115,7 +115,7 @@ export default function CollabEditor({ pageId, projectId, projectHref, title, me
           {!phone && toolbar && <div className="-ml-2">{toolbar}</div>}
           <div className={cn("flex min-w-0 flex-1 items-center gap-3", !phone && toolbar ? "justify-end" : "justify-between")}>
             <span className={cn("flex min-w-0 flex-wrap items-center gap-2", !chip?.tone || chip.tone === "muted" ? "-ml-2 md:ml-0" : "")}>
-              <EditorStatusChip chip={chip} />
+              <EditorStatusChip chip={ended ? null : chip} />
               {input.sessionEnded && !banner && <CopyTextButton text={text} />}
             </span>
             <PageAwareness provider={provider} members={members} myUserId={me.id} />

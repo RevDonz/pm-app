@@ -11,9 +11,13 @@ test.use({ storageState: ADMIN_STATE_FILE });
 const H = { Origin: ORIGIN };
 
 let clients: YClient[] = [];
-test.afterEach(async () => {
+/** Unarchived again after the test: the other specs count the archived projects. */
+let archived: string | null = null;
+test.afterEach(async ({ request }) => {
   for (const c of clients) c.close();
   clients = [];
+  if (archived) await request.post(`/api/projects/${archived}/unarchive`, { headers: H });
+  archived = null;
   await afterEachCollabUp();
 });
 
@@ -56,10 +60,11 @@ const doc = (...texts: string[]) => ({
 
 const userId = async (request: APIRequestContext): Promise<string> => (await (await request.get("/api/me")).json()).user.id;
 
+/** The revisions that collab stored. A new page is at 0, and a client that connects with nothing unsaved hears 'saved' for that: no store (T16d). */
 const savedRevs = (c: YClient): number[] =>
   c.stateless
     .map((s) => JSON.parse(s) as { type: string; content_rev?: number })
-    .filter((m) => m.type === "saved")
+    .filter((m) => m.type === "saved" && m.content_rev! > 0)
     .map((m) => m.content_rev!);
 
 /** The text just typed must reach the api by the way under test, not by the save 2 s after the last change. */
@@ -130,6 +135,7 @@ test("text typed just before the project is archived is stored, and the client c
 
   typeParagraph(a.doc, "kalimat terakhir");
   const res = await request.post(`/api/projects/${project}/archive`, { headers: H });
+  archived = project;
   expect(res.status(), await res.text()).toBe(200);
   // Nothing was stored yet, so what follows is the save after the archive (G24).
   expectNotSavedYet(a);
