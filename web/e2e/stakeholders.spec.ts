@@ -24,7 +24,7 @@ test.beforeAll(async ({ browser }) => {
 
 const tabs = (page: Page) => page.getByRole("navigation", { name: "Bagian pengaturan" });
 const requester = async (page: Page, itemId: string) =>
-  (await (await page.request.get(`/api/items/${itemId}`)).json()).requester as { name: string; email: string } | null;
+  (await (await page.request.get(`/api/items/${itemId}`)).json()).item.requester as { name: string; email: string } | null;
 
 test("admin keeps the list; a member picks from it, and the task keeps its copy", async ({ browser }) => {
   const id = uniq();
@@ -64,7 +64,7 @@ test("admin keeps the list; a member picks from it, and the task keeps its copy"
     await box.fill(id);
     // Esc closes the list, not the task.
     await box.press("Escape");
-    await expect(panel.getByRole("option")).toHaveCount(0);
+    await expect(panel.getByRole("listbox")).toHaveCount(0); // the panel's native selects have options of their own
     await expect(panel).toBeVisible();
     await box.fill(id);
     await box.press("Enter");
@@ -100,7 +100,7 @@ test("an admin's typed requester is kept only when asked", async ({ browser }) =
     await panel.getByLabel("Email pemohon").press("Enter");
     await expect.poll(() => requester(a, item.id)).toMatchObject({ email });
     expect(await listed()).not.toContain(email);
-    await keep.check();
+    await keep.click(); // saved at once here, and the box gives way to the confirmation
     await expect(panel.getByText("Tersimpan di daftar stakeholder.")).toBeVisible();
     expect(await listed()).toContain(email);
   } finally {

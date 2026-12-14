@@ -88,7 +88,7 @@ function Loaded({ doc }: { doc: ApiDoc }) {
   }
 
   const version = <p className="text-sm text-muted">Versi {doc.info.version}</p>;
-  const intro = <Markdown source={doc.info.description ?? ""} />;
+  const intro = <Markdown source={doc.info.description ?? ""} level={2} />; // right under the page's h1
 
   if (phone) {
     return (

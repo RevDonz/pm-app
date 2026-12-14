@@ -26,9 +26,16 @@ function Inlines({ parts }: { parts: Inline[] }) {
 const headingAbove = (blocks: Block[], at: number) => blocks.slice(0, at).findLast((b) => b.type === "heading")?.text ?? "";
 
 /** A description of the OpenAPI document (lib/markdown: a small subset, rendered as text only). */
-export function Markdown({ source, level = 3 }: { source: string; level?: 3 | 4 }) {
+export function Markdown({ source, level = 3 }: { source: string; level?: 2 | 3 | 4 }) {
   const blocks = useMemo(() => parseMarkdown(source), [source]);
   const Heading = `h${level}` as const;
+  // Several code blocks under one heading are numbered: region names must differ.
+  const codeLabel = (b: Block & { type: "code" }, i: number) => {
+    const name = (at: number, lang: string) => headingAbove(blocks, at) || `Contoh kode ${LANGUAGE[lang] ?? lang}`.trim();
+    const label = name(i, b.lang);
+    const same = blocks.map((o, j) => ({ o, j })).filter(({ o, j }) => o.type === "code" && name(j, o.lang) === label);
+    return same.length > 1 ? `${label}, contoh ${same.findIndex((x) => x.j === i) + 1}` : label;
+  };
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {blocks.map((b, i) => {
@@ -46,7 +53,7 @@ export function Markdown({ source, level = 3 }: { source: string; level?: 3 | 4 
               </p>
             );
           case "code":
-            return <CodeBlock key={i} code={b.text} label={headingAbove(blocks, i) || `Contoh kode ${LANGUAGE[b.lang] ?? b.lang}`.trim()} />;
+            return <CodeBlock key={i} code={b.text} label={codeLabel(b, i)} />;
           case "table":
             return (
               <div key={i} tabIndex={0} role="region" aria-label={`Tabel ${headingAbove(blocks, i)}`.trim()} className="overflow-x-auto rounded-control border border-border">

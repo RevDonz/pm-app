@@ -70,7 +70,7 @@ function Field({ doc, requiredText, name, required, schema, seen }: TreeProps & 
           <button
             type="button"
             aria-expanded={open}
-            aria-label={`Isi ${name}`}
+            aria-label={`${open ? "Sembunyikan isi" : "Lihat isi"} ${name}`}
             onClick={() => setOpen(!open)}
             className="inline-flex min-h-11 items-center gap-1 self-start rounded-control pr-2 text-sm font-semibold text-accent-text hover:bg-bg md:min-h-8"
           >
