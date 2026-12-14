@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"pmapp/internal/analytics"
+	"pmapp/internal/apitokens"
 	"pmapp/internal/archive"
 	"pmapp/internal/attachments"
 	"pmapp/internal/auth"
@@ -22,6 +23,9 @@ import (
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
+	"pmapp/internal/importer/csvimport"
+	"pmapp/internal/importer/jira"
+	"pmapp/internal/importer/linear"
 	"pmapp/internal/importer/trello"
 	"pmapp/internal/intake"
 	"pmapp/internal/items"
@@ -29,6 +33,7 @@ import (
 	"pmapp/internal/members"
 	"pmapp/internal/modules"
 	"pmapp/internal/notify"
+	"pmapp/internal/openapi"
 	"pmapp/internal/pages"
 	"pmapp/internal/projects"
 	"pmapp/internal/realtime"
@@ -38,6 +43,7 @@ import (
 	"pmapp/internal/statuses"
 	"pmapp/internal/storage"
 	"pmapp/internal/views"
+	"pmapp/internal/webhooks"
 	"pmapp/internal/workflow"
 )
 
@@ -64,6 +70,16 @@ type Deps struct {
 	// ViewsPublisher receives the personal saved-view frames
 	// (views_changed); nil uses Hub (none without a hub). Tests set a fake.
 	ViewsPublisher views.UserPublisher
+	// Tokens resolves personal API tokens (Bearer). nil: apitokens.NewStore(Pool),
+	// whose last-use writes then stay queued (main passes the store whose
+	// RunUsage runs in its workers).
+	Tokens auth.TokenLookup
+	// WebhookGuard checks webhook URLs (nil: a guard without an allowlist);
+	// WebhookNotifier reloads after a webhook change (nil: none);
+	// WebhookWorker sends pings (nil: they answer 429). main wires all three.
+	WebhookGuard    *webhooks.Guard
+	WebhookNotifier *webhooks.Notifier
+	WebhookWorker   *webhooks.Worker
 	// Collab enables collaborative page editing (collab tokens); the zero
 	// value keeps pages in read mode (G50).
 	Collab pages.CollabConfig
@@ -77,13 +93,21 @@ func New(deps Deps) http.Handler {
 	r.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteError(w, &httpx.Error{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "Metode tidak diizinkan"})
 	})
-	sessions := auth.NewSessions(deps.Pool).SetCookieSecure(deps.CookieSecure)
+	// The one Sessions instance every handler gets: the token route table is
+	// set on it before any Mount (3c F-8), so RequireUser everywhere enforces it.
+	sessions := auth.NewSessions(deps.Pool).SetCookieSecure(deps.CookieSecure).
+		WithTokenPolicy(auth.NewTokenPolicy(TokenRoutes))
+	tokens := deps.Tokens
+	if tokens == nil {
+		tokens = apitokens.NewStore(deps.Pool)
+	}
 	authH := auth.NewHandlers(deps.Pool, sessions, deps.TrustedProxies).WithSessionDisconnector(deps.SessionDisconnector)
 	renderer := deps.Mail
 	if renderer == nil {
 		renderer = mail.NewRenderer("pm-app", deps.BaseURL)
 	}
-	membersH := members.NewHandlers(deps.Pool, sessions, renderer, deps.Disconnector, deps.BaseURL, deps.TrustedProxies)
+	membersH := members.NewHandlers(deps.Pool, sessions, renderer, deps.Disconnector, deps.BaseURL, deps.TrustedProxies).
+		WithWebhooksChanged(deps.WebhookNotifier.RefreshSoon) // nil-safe
 	projectsH := projects.NewHandlers(deps.Pool, sessions, deps.Dispatcher, deps.Broadcaster).
 		WithLoaders(projects.Loaders{Items: items.LoadProjectAny, Intake: items.LoadProjectIntakeAny, Relations: relations.LoadProjectAny,
 			Cycles: cycles.LoadProjectAny, Modules: modules.LoadProjectAny, Views: views.LoadProjectAny, Pages: pages.LoadProjectAny})
@@ -128,11 +152,13 @@ func New(deps Deps) http.Handler {
 	workflowH := workflow.NewHandlers(deps.Pool, sessions, wf)
 	intakeH := intake.NewHandlers(deps.Pool, sessions, wf, commentsSvc, deps.Dispatcher)
 	cyclesH := cycles.NewHandlers(deps.Pool, sessions, deps.Dispatcher)
+	tokensH := apitokens.NewHandlers(deps.Pool, sessions, renderer, deps.TrustedProxies)
 	analyticsH := analytics.NewHandlers(deps.Pool, sessions)
 	if deps.Now != nil {
 		intakeH.WithClock(deps.Now)
 		itemsH.WithClock(deps.Now)
 		cyclesH.WithClock(deps.Now)
+		tokensH.WithClock(deps.Now)
 		analyticsH.WithClock(deps.Now)
 	}
 	viewsPub := deps.ViewsPublisher
@@ -146,15 +172,19 @@ func New(deps Deps) http.Handler {
 		r.Method(http.MethodGet, "/ws", realtime.Handler(deps.Hub, sessions, deps.Pool, deps.BaseURL))
 	}
 	r.Route("/api", func(r chi.Router) {
-		// Every mutating /api request must come from BASE_URL. Later routes mount here and inherit it.
+		// The principal (spec §5.8.2): a Bearer token, checked and bound to
+		// TokenRoutes, or else exactly the old rule — every mutating /api
+		// request must come from BASE_URL, and the session cookie is read by
+		// RequireUser. Later routes mount here and inherit it.
 		// requester.Headers first: the public page's no-referrer/no-store
 		// headers must be on its 403s too.
-		r.Use(requester.Headers, pages.ShareHeaders, httpx.RequireOrigin(deps.BaseURL))
-		r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		r.Use(requester.Headers, pages.ShareHeaders, auth.Principal(tokens, deps.BaseURL, deps.TrustedProxies))
+		r.With(auth.NoToken).Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 			httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		})
 		authH.Mount(r)
 		membersH.Mount(r)
+		tokensH.Mount(r) // token management: session only, not in TokenRoutes
 		projectsH.Mount(r)
 		itemsH.Mount(r)
 		workflowH.Mount(r)
@@ -172,6 +202,15 @@ func New(deps Deps) http.Handler {
 		views.NewHandlers(deps.Pool, sessions, deps.Dispatcher, viewsPub).Mount(r)
 		attachmentsH.Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
+		// Webhook management: session only, not in TokenRoutes.
+		webhooks.NewHandlers(deps.Pool, sessions, renderer, deps.WebhookGuard, deps.WebhookNotifier, deps.WebhookWorker).Mount(r)
+		csvimport.NewHandlers(deps.Pool, sessions, deps.Dispatcher,
+			csvimport.Source{Name: csvimport.SourceJira, Parse: jira.Parse, ErrNot: jira.ErrNotJira,
+				NotCode: "not_jira_csv", NotMessage: jira.MsgNotJira},
+			csvimport.Source{Name: csvimport.SourceLinear, Parse: linear.Parse, ErrNot: linear.ErrNotLinear,
+				NotCode: "not_linear_csv", NotMessage: linear.MsgNotLinear},
+		).Mount(r)
+		openapi.Mount(r, auth.RequireUser(sessions))
 		requesterH.Mount(r)                                             // public: no session
 		pages.NewShareHandlers(deps.Pool, deps.TrustedProxies).Mount(r) // public: no session
 	})

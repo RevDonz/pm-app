@@ -35,6 +35,7 @@ func errRequesterRequired() *httpx.Error {
 
 // plan is what the rules decided for one move.
 type plan struct {
+	from   dbq.GetStatusRow // the item's status before the move
 	target dbq.GetStatusRow
 	note   *string // completion note for a new round (member moves only)
 

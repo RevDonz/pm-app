@@ -8,6 +8,7 @@ import { LAST_ADMIN_MESSAGE, isLastAdmin, roleErrorMessage } from "@/lib/members
 import { meKey, usersKey, useUsers } from "@/lib/queries";
 import type { Role, User } from "@/lib/types";
 import { useUser } from "@/lib/user-context";
+import { AdminTabs } from "@/components/admin/AdminTabs";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
@@ -25,7 +26,12 @@ export default function MembersPage() {
       </p>
     );
   }
-  return <Members />;
+  return (
+    <div className="mx-auto flex max-w-6xl flex-col gap-6">
+      <AdminTabs />
+      <Members />
+    </div>
+  );
 }
 
 function Members() {
@@ -35,7 +41,7 @@ function Members() {
   const [demoting, setDemoting] = useState<{ user: User; select: HTMLSelectElement } | null>(null);
 
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-8">
+    <div className="flex max-w-3xl flex-col gap-8">
       <h1 className="text-2xl font-bold">Anggota</h1>
 
       <InviteForm />

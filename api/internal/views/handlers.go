@@ -67,7 +67,7 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, errScope())
 		return
 	}
-	out, err := ListPersonal(r.Context(), dbq.New(h.pool), pid, user.ID)
+	out, err := ListPersonal(r.Context(), dbq.New(h.pool), pid, user)
 	if err != nil {
 		h.personal.WriteError(w, r, err)
 		return
@@ -126,7 +126,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 	var out DTO
 	if in.Scope == ScopePersonal {
 		if !h.personal.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
-			out, err = CreatePersonal(ctx, tx, h.pub, pid, user.ID, in)
+			out, err = CreatePersonal(ctx, tx, h.pub, pid, user, in)
 			return err
 		}) {
 			return
@@ -250,7 +250,7 @@ func (h *Handlers) run(w http.ResponseWriter, r *http.Request, user auth.User, i
 	}
 	if pre.Scope == ScopePersonal {
 		return h.personal.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
-			cur, err := load(ctx, dbq.New(tx), id, user.ID)
+			cur, err := load(ctx, dbq.New(tx), id, user)
 			if err != nil {
 				return err
 			}
@@ -264,7 +264,7 @@ func (h *Handlers) run(w http.ResponseWriter, r *http.Request, user auth.User, i
 			}
 			return e
 		}
-		cur, err := load(ctx, dbq.New(tx), id, user.ID)
+		cur, err := load(ctx, dbq.New(tx), id, user)
 		if err != nil {
 			return err
 		}

@@ -9,36 +9,44 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"pmapp/internal/access"
 	"pmapp/internal/auth"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
 	"pmapp/internal/mutation"
 )
 
-func notFoundErr() *httpx.Error {
-	return &httpx.Error{Status: http.StatusNotFound, Code: "project_not_found", Message: "Proyek tidak ditemukan"}
-}
+// notFoundErr is access.ErrProjectNotFound: one constructor, so every
+// project 404 (hidden and missing alike) is byte-identical.
+var notFoundErr = access.ErrProjectNotFound
 
 func internalErr() *httpx.Error {
 	return &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan pada server"}
 }
 
-// CanView reports whether the user may see the project: it is public, or the
-// user is in project_members. Admins get no bypass for private projects. A
-// missing project is not viewable.
-func CanView(ctx context.Context, q *dbq.Queries, userID, projectID uuid.UUID) (bool, error) {
-	return q.CanViewProject(ctx, dbq.CanViewProjectParams{ProjectID: projectID, UserID: userID})
+// CanView reports whether the principal may read the project: its owner may
+// see it (public, or in project_members; admins get no bypass for private
+// projects) and, for a per-project token, the token covers it. A missing
+// project is not viewable. Code without a request principal passes a session
+// principal, auth.User{ID: userID}.
+func CanView(ctx context.Context, q *dbq.Queries, principal auth.User, projectID uuid.UUID) (bool, error) {
+	return access.CanView(ctx, q, principal, projectID)
 }
 
-// Require returns nil when user can view the project, 404 project_not_found
-// when not (so private projects do not leak their existence), 500 on DB error.
+// Require returns nil when the principal may read the project, 404
+// project_not_found when its owner cannot see it or it does not exist (so
+// private projects do not leak their existence), 403 token_project_forbidden
+// when a per-project token does not cover it, 500 on DB error (access.Check).
 func Require(ctx context.Context, q *dbq.Queries, user auth.User, projectID uuid.UUID) *httpx.Error {
-	ok, err := CanView(ctx, q, user.ID, projectID)
-	if err != nil {
-		return internalErr()
-	}
-	if !ok {
-		return notFoundErr()
+	return access.Check(ctx, q, user, projectID)
+}
+
+// RefuseSystemToken answers 403 system_project to a token on a project-level
+// read of the system project: a session reads it for the general pages, a
+// token only through the page routes (it is not a project of the API).
+func RefuseSystemToken(user auth.User, projectID uuid.UUID) *httpx.Error {
+	if user.Token != nil && projectID == SystemID {
+		return mutation.ErrSystemProject()
 	}
 	return nil
 }

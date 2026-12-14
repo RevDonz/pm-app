@@ -10,6 +10,18 @@
       opacity: 0;
     }
   }
+
+  /* A running import (components/import/Outcome.tsx): an indeterminate bar, used only under motion-safe. */
+  --animate-import-bar: import-bar 1.6s ease-in-out infinite;
+
+  @keyframes import-bar {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(300%);
+    }
+  }
 }
 
 html {

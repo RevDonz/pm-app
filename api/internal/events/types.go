@@ -78,8 +78,23 @@ const (
 	ReasonDeleted  = "deleted"
 )
 
+// Who acted (project_events.actor_kind) and through what (actor_via, "" = the
+// app). Only webhooks use them (G62).
+const (
+	ActorMember    = "member"
+	ActorRequester = "requester"
+	ActorSystem    = "system"
+
+	ViaAPI = "api" // a personal API token
+)
+
 // Event is one row of project_events. Zero EntityID, Version and
 // ClientMutationID are stored as NULL and read back as zero.
+//
+// ActorKind and ActorVia are normally left empty: Emit fills them from the
+// context (WithActorKind, WithActorVia) or derives the kind from ActorUserID,
+// and LoadSince always returns a kind. They are never part of an event's
+// JSON, so WebSocket frames keep their shape.
 type Event struct {
 	ProjectID        uuid.UUID       `json:"project_id"`
 	Seq              int64           `json:"seq"`
@@ -90,6 +105,8 @@ type Event struct {
 	ActorUserID      *uuid.UUID      `json:"actor_user_id"`
 	Payload          json.RawMessage `json:"payload"`
 	CreatedAt        time.Time       `json:"created_at"`
+	ActorKind        string          `json:"-"`
+	ActorVia         string          `json:"-"`
 }
 
 // Publisher delivers committed events. Implementations must not block or

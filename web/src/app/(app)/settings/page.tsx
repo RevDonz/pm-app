@@ -6,6 +6,7 @@ import { createSaveQueue, DEFAULT_EMAIL_KINDS, EMAIL_KINDS, toggleKind, type Ema
 import type { ThemePref } from "@/lib/types";
 import { useUpdateMe, type MePatch } from "@/lib/useUpdateMe";
 import { useUser } from "@/lib/user-context";
+import { ApiTokens } from "@/components/settings/ApiTokens";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
 import { FormError } from "@/components/ui/FormError";
@@ -89,7 +90,8 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="mx-auto flex max-w-xl flex-col gap-8">
+    // Wide for the token table; the other sections keep a readable line.
+    <div className="mx-auto flex max-w-5xl flex-col gap-8 [&>:not(#token-api)]:max-w-xl">
       <h1 className="text-2xl font-bold">Pengaturan</h1>
 
       <section aria-labelledby="profil" className="flex flex-col gap-3">
@@ -187,6 +189,8 @@ export default function SettingsPage() {
       </section>
 
       <ShortcutsSetting />
+
+      <ApiTokens />
     </div>
   );
 }

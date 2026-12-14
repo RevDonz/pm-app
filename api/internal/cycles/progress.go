@@ -202,7 +202,8 @@ const maxCachedProgress = 4096
 // ended cycle's current is read at its last T (00:00 WIB after its end
 // date), and history is only ever appended at the time of the write, so
 // once now is past T (plus endedGrace) the answer never changes; a PATCH of
-// its dates bumps the version, which is part of the key, and a deleted cycle
+// its dates, and an import adding items with their original dates (Touch),
+// bump the version, which is part of the key, and a deleted cycle
 // is simply never asked for again. With it GET /progress reads the history
 // of the cycles that are still running (and of each ended one once per
 // process) instead of every cycle ever created. The velocity parts of ended

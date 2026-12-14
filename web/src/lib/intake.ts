@@ -7,7 +7,7 @@
 // duplicate → ConfirmedDTO `removed`; snooze, reopen → intake.updated).
 
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
-import { apiErrorText, apiFetch, newMutationId, RESYNC_MESSAGE } from "./api";
+import { apiErrorText, apiFetch, newMutationId, RESYNC_MESSAGE, WRITE_TIMEOUT_MS } from "./api";
 import type { ActionResult } from "./archive";
 import { sortedStatuses } from "./board";
 import { compareInstant } from "./instant";
@@ -128,7 +128,7 @@ export function acceptCycles(cycles: Iterable<Cycle>, today: string): Cycle[] {
 
 // --- actions ----------------------------------------------------------------
 
-export const INTAKE_TIMEOUT_MS = 15_000;
+export const INTAKE_TIMEOUT_MS = WRITE_TIMEOUT_MS;
 export const ACCEPT_FAILED = "Gagal menerima permintaan";
 export const DECLINE_FAILED = "Gagal menolak permintaan";
 export const DUPLICATE_FAILED = "Gagal menandai duplikat";

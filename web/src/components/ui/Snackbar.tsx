@@ -28,12 +28,13 @@ export function toastBottom(aboveSnackbar: boolean): string {
  * Put inside a modal task sheet (ItemPanel): while it is mounted the snackbar
  * renders here, so it is announced (the modal hides the rest of the page from
  * screen readers) and a click on it is a click inside the sheet.
+ * `place`: the bottom offset and width classes of a sheet that is not a task sheet (its own width and footer).
  */
-export function SnackbarHost() {
+export function SnackbarHost({ place }: { place?: string } = {}) {
   const ref = useRef<HTMLDivElement>(null);
   // Before paint: a snackbar shown in the same commit as the sheet already lands in it.
   useLayoutEffect(() => registerSnackbarHost(ref.current!), []);
-  return <div ref={ref} data-snackbar-host="" />;
+  return <div ref={ref} data-snackbar-host="" data-snackbar-place={place} />;
 }
 
 /** `[data-column-heading="…"]` for a status id (ids are uuids; quotes and backslashes are escaped all the same). */
@@ -46,7 +47,7 @@ function headingSelector(statusId: string): string {
  * task sheet (`host`) the page behind the modal is out of reach: the open panel's heading instead.
  */
 function returnFocus(e: Pick<SnackbarEntry, "statusId" | "focusFallback">, host: HTMLElement | null): void {
-  const panelHeading = host?.closest('[role="dialog"]')?.querySelector<HTMLElement>("[data-panel-heading]");
+  const panelHeading = host?.closest('[role="dialog"]')?.querySelector<HTMLElement>("[data-panel-heading], [data-sheet-heading]");
   if (panelHeading) return panelHeading.focus();
   const heading = e.statusId ? document.querySelector<HTMLElement>(headingSelector(e.statusId)) : null;
   const target = heading ?? (e.focusFallback ? document.querySelector<HTMLElement>(e.focusFallback) : null);
@@ -136,9 +137,8 @@ export function Snackbar() {
     <div
       className={cn(
         "pointer-events-none fixed z-[70] flex justify-center px-4",
-        toastBottom(false),
         // In a task sheet: centred in it (the sheet's own width), above its sticky intake action bar (toastBottom).
-        host ? cn("right-0", SHEET_WIDTH) : "inset-x-0",
+        host ? cn("right-0", host.dataset.snackbarPlace ?? cn(toastBottom(false), SHEET_WIDTH)) : cn("inset-x-0", toastBottom(false)),
       )}
     >
       <div

@@ -52,7 +52,7 @@ func TestRevokeDeletesGrantOfConcurrentToken(t *testing.T) {
 		"logout": func(c *http.Cookie) { assert.Equal(t, 204, e.do("POST", "/api/auth/logout", "", c).Code) },
 		"all for user": func(*http.Cookie) {
 			assert.NoError(t, db.WithTx(ctx, e.pool, func(ctx context.Context, tx pgx.Tx) error {
-				return auth.NewSessions(e.pool).RevokeAllForUser(ctx, tx, mia)
+				return auth.NewSessions(e.pool).RevokeAllForUser(ctx, tx, mia, auth.RevokedPassword)
 			}))
 		},
 	} {
@@ -105,7 +105,7 @@ func TestRevokeLocksGrantsInIDOrder(t *testing.T) {
 	undo := errors.New("undo")
 	revokeWhileLastIsHeld("all for user", func() {
 		assert.ErrorIs(t, db.WithTx(ctx, e.pool, func(ctx context.Context, tx pgx.Tx) error {
-			if err := auth.NewSessions(e.pool).RevokeAllForUser(ctx, tx, e.admin); err != nil {
+			if err := auth.NewSessions(e.pool).RevokeAllForUser(ctx, tx, e.admin, auth.RevokedPassword); err != nil {
 				return err
 			}
 			return undo

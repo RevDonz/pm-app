@@ -22,12 +22,12 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/access"
 	"pmapp/internal/auth"
 	"pmapp/internal/cycles"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
-	"pmapp/internal/projects"
 )
 
 // PerMinute is how many analytics requests (both endpoints together) one
@@ -181,41 +181,16 @@ func (h *Handlers) readTxSlot(ctx context.Context, fn func(ctx context.Context, 
 	})
 }
 
-// errKeeper is a dbq.DBTX that remembers the error of a failed QueryRow:
-// projects.Require answers any database error with a bare 500, and the cause
-// (a statement timeout is a 503 here, the rest is logged) would be lost.
-type errKeeper struct {
-	dbq.DBTX
-	err error
-}
-
-func (k *errKeeper) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return keeperRow{k, k.DBTX.QueryRow(ctx, sql, args...)}
-}
-
-type keeperRow struct {
-	k   *errKeeper
-	row pgx.Row
-}
-
-func (r keeperRow) Scan(dest ...any) error {
-	err := r.row.Scan(dest...)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		r.k.err = err
-	}
-	return err
-}
-
-// requireProject is projects.Require (nil, or its 404 as is) that returns
-// the database error itself instead of a bare 500, for fail.
+// requireProject is projects.Require (nil, its 404 or a token's 403) that
+// returns the database error itself instead of a bare, logged 500: fail maps
+// and logs it (a statement timeout is a 503 here).
 func requireProject(ctx context.Context, tx dbq.DBTX, user auth.User, projectID uuid.UUID) error {
-	k := &errKeeper{DBTX: tx}
-	e := projects.Require(ctx, dbq.New(k), user, projectID)
-	if k.err != nil {
-		return fmt.Errorf("analytics: require project: %w", k.err)
+	refused, err := access.CheckErr(ctx, dbq.New(tx), user, projectID)
+	if err != nil {
+		return fmt.Errorf("analytics: require project: %w", err)
 	}
-	if e != nil {
-		return e
+	if refused != nil {
+		return refused
 	}
 	return nil
 }
@@ -280,7 +255,7 @@ func (h *Handlers) overview(w http.ResponseWriter, r *http.Request) {
 	var out OverviewAnalytics
 	err := h.readTx(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		out, err = LoadOverview(ctx, dbq.New(tx), user.ID, rg, now)
+		out, err = LoadOverview(ctx, dbq.New(tx), user, rg, now)
 		return err
 	})
 	if err != nil {

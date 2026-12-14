@@ -16,7 +16,7 @@ const analyticsOverview = `-- name: AnalyticsOverview :many
 WITH vis AS (
     SELECT p.id, p.key, p.name, p.emoji
     FROM projects p
-    JOIN pm_visible_project_ids($1::uuid) v ON v.project_id = p.id
+    JOIN pm_principal_project_ids($1::uuid, $2::uuid) v ON v.project_id = p.id
     WHERE p.archived_at IS NULL AND NOT p.is_system
 ), live AS (
     SELECT w.id, w.project_id, w.created_at, w.archived_at, w.due_date, s.category
@@ -27,11 +27,11 @@ WITH vis AS (
       AND (w.intake_state IS NULL OR w.intake_state = 'accepted')
 ), cur AS (
     SELECT live.project_id,
-           count(*) FILTER (WHERE live.created_at >= $2::timestamptz
-                              AND live.created_at < $3::timestamptz) AS created,
+           count(*) FILTER (WHERE live.created_at >= $3::timestamptz
+                              AND live.created_at < $4::timestamptz) AS created,
            count(*) FILTER (WHERE live.archived_at IS NULL AND live.category NOT IN ('done', 'cancelled')) AS open,
            count(*) FILTER (WHERE live.archived_at IS NULL AND live.category NOT IN ('done', 'cancelled')
-                              AND live.due_date < $4::date) AS overdue
+                              AND live.due_date < $5::date) AS overdue
     FROM live
     GROUP BY live.project_id
 ), cand AS (
@@ -44,21 +44,21 @@ WITH vis AS (
     WHERE h.project_id IN (SELECT vis.id FROM vis)
       AND h.to_category = 'done'
       AND h.source <> 'reassign'
-      AND h.at >= $2::timestamptz
-      AND h.at < $3::timestamptz
+      AND h.at >= $3::timestamptz
+      AND h.at < $4::timestamptz
 ), seq AS (
     SELECT h.item_id, h.to_category, h.at,
            lag(h.to_category) OVER (PARTITION BY h.item_id ORDER BY h.at, h.id) AS prev_category
     FROM item_status_history h
     WHERE h.item_id IN (SELECT cand.item_id FROM cand)
       AND h.source <> 'reassign'
-      AND h.at < $3::timestamptz
+      AND h.at < $4::timestamptz
 ), done AS (
     SELECT live.project_id, count(*) AS done
     FROM seq
     JOIN live ON live.id = seq.item_id
     WHERE seq.to_category = 'done'
-      AND seq.at >= $2::timestamptz
+      AND seq.at >= $3::timestamptz
       AND seq.prev_category IS DISTINCT FROM 'done'
     GROUP BY live.project_id
 )
@@ -74,10 +74,11 @@ ORDER BY open DESC, vis.name, vis.id
 `
 
 type AnalyticsOverviewParams struct {
-	UserID uuid.UUID          `json:"user_id"`
-	FromT  pgtype.Timestamptz `json:"from_t"`
-	ToT    pgtype.Timestamptz `json:"to_t"`
-	Today  pgtype.Date        `json:"today"`
+	UserID  uuid.UUID          `json:"user_id"`
+	TokenID *uuid.UUID         `json:"token_id"`
+	FromT   pgtype.Timestamptz `json:"from_t"`
+	ToT     pgtype.Timestamptz `json:"to_t"`
+	Today   pgtype.Date        `json:"today"`
 }
 
 type AnalyticsOverviewRow struct {
@@ -103,11 +104,12 @@ type AnalyticsOverviewRow struct {
 //	  before to_t, so a row before from_t still counts as predecessor - is
 //	  not 'done' or does not exist (the first row counts); archived included.
 //
-// Visibility is the inlined pm_visible_project_ids join (3c T12 swaps it for
-// pm_principal_project_ids).
+// Visibility is the inlined pm_principal_project_ids join (token_id NULL: a
+// session).
 func (q *Queries) AnalyticsOverview(ctx context.Context, arg AnalyticsOverviewParams) ([]AnalyticsOverviewRow, error) {
 	rows, err := q.db.Query(ctx, analyticsOverview,
 		arg.UserID,
+		arg.TokenID,
 		arg.FromT,
 		arg.ToT,
 		arg.Today,

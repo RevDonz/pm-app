@@ -35,6 +35,10 @@ const (
 	MaxModules = 500
 )
 
+// ErrTooManyModules is 422 too_many_modules (the importer refuses a file
+// that would pass MaxModules before creating any).
+func ErrTooManyModules() *httpx.Error { return errTooManyModules() }
+
 func errTooManyModules() *httpx.Error {
 	return unprocessable("too_many_modules", "Maksimal 500 modul per proyek. Hapus modul lama yang tidak dipakai.")
 }
@@ -166,6 +170,16 @@ func emit(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, typ string, v
 // the project lock with RequireWrite, which serialises the name check and
 // the MaxModules cap.
 func Create(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in Input, actor uuid.UUID, cmid string) (DTO, error) {
+	dto, err := Insert(ctx, tx, projectID, in, actor)
+	if err != nil {
+		return DTO{}, err
+	}
+	return dto, emit(ctx, tx, projectID, dto.ID, events.ModuleCreated, dto.Version, dto, &actor, cmid)
+}
+
+// Insert is Create without the event, for an import: it ends with one
+// project.resync, which covers the new modules.
+func Insert(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in Input, actor uuid.UUID) (DTO, error) {
 	q := dbq.New(tx)
 	if in.LeadUserID != nil {
 		if err := checkLead(ctx, q, projectID, *in.LeadUserID); err != nil {
@@ -198,8 +212,7 @@ func Create(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in Input, actor
 	if err != nil {
 		return DTO{}, fmt.Errorf("modules: insert: %w", err)
 	}
-	dto := toDTO(r.ID, r.ProjectID, r.Name, r.Description, r.LeadUserID, r.StartDate, r.TargetDate, r.Version, r.CreatedAt)
-	return dto, emit(ctx, tx, projectID, id, events.ModuleCreated, dto.Version, dto, &actor, cmid)
+	return toDTO(r.ID, r.ProjectID, r.Name, r.Description, r.LeadUserID, r.StartDate, r.TargetDate, r.Version, r.CreatedAt), nil
 }
 
 // Patch is a partial update; a nil field is left alone, Set fields (Opt) may

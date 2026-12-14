@@ -11,6 +11,7 @@ import (
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
+	"pmapp/internal/webhooks"
 )
 
 // Errors returned by the admin CLI helpers (`api admin reset-password`,
@@ -30,9 +31,10 @@ func userByEmail(ctx context.Context, q *dbq.Queries, email string) (dbq.GetUser
 }
 
 // AdminResetPassword sets an active user's password and revokes all their
-// sessions (with their collab grants) and pending reset links. Open
-// WebSockets close at their next session re-check, collab connections at
-// collab's (60 s): the CLI runs outside the api process and cannot push.
+// sessions (with their collab grants), API tokens and pending reset links;
+// their webhooks are paused. Open WebSockets close at their next session
+// re-check, collab connections at collab's (60 s): the CLI runs outside the
+// api process and cannot push.
 func AdminResetPassword(ctx context.Context, pool *pgxpool.Pool, email, password string) error {
 	if !auth.ValidPassword(password) {
 		return ErrPasswordTooShort
@@ -56,12 +58,19 @@ func AdminResetPassword(ctx context.Context, pool *pgxpool.Pool, email, password
 		if err := q.ExpireUnusedResets(ctx, u.ID); err != nil {
 			return err
 		}
-		return auth.NewSessions(pool).RevokeAllForUser(ctx, tx, u.ID)
+		if err := auth.NewSessions(pool).RevokeAllForUser(ctx, tx, u.ID, auth.RevokedPassword); err != nil {
+			return err
+		}
+		return webhooks.PauseForReset(ctx, tx, u.ID)
 	})
 }
 
 // Reactivate clears a user's deactivation. It reports false when the user
-// was already active. Project memberships were kept while deactivated.
+// was already active (nothing changes then). Project memberships were kept
+// while deactivated. API tokens still active, because the Fase 2 image
+// deactivated the user without knowing about them, are revoked: they must
+// not come back to life with the account (G72). Webhooks of the user still
+// active or failing are paused for the same reason.
 func Reactivate(ctx context.Context, pool *pgxpool.Pool, email string) (bool, error) {
 	var changed bool
 	err := db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -71,8 +80,14 @@ func Reactivate(ctx context.Context, pool *pgxpool.Pool, email string) (bool, er
 			return err
 		}
 		n, err := q.ReactivateUser(ctx, u.ID)
-		changed = n > 0
-		return err
+		if err != nil || n == 0 {
+			return err
+		}
+		changed = true
+		if err := auth.NewSessions(pool).RevokeAllForUser(ctx, tx, u.ID, auth.RevokedDeactivated); err != nil {
+			return err
+		}
+		return webhooks.PauseForReset(ctx, tx, u.ID)
 	})
 	return changed, err
 }

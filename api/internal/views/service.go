@@ -7,7 +7,7 @@
 // (the DTO) and view.deleted {"id"}.
 //
 // A personal view belongs to its owner alone: only the owner reads or
-// changes it, and only while pm_can_view_project holds (else 404, the same
+// changes it, and only while the owner may view the project (else 404, the same
 // answer as an unknown id). It takes no project lock and never writes a
 // project_events row, so nobody else learns its name or filter; after commit
 // the owner's other tabs get the frame {"type":"views_changed","project_id"}
@@ -44,6 +44,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"pmapp/internal/access"
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
@@ -153,7 +154,7 @@ func errNotFound() *httpx.Error {
 }
 
 func errProjectNotFound() *httpx.Error {
-	return &httpx.Error{Status: http.StatusNotFound, Code: "project_not_found", Message: "Proyek tidak ditemukan"}
+	return access.ErrProjectNotFound()
 }
 
 func normalizeName(s string) (string, *httpx.Error) {
@@ -275,7 +276,7 @@ func SpecForUse(ctx context.Context, q *dbq.Queries, viewID, projectID uuid.UUID
 		if v.OwnerUserID != user.ID {
 			return filter.Spec{}, errNotFound()
 		}
-		ok, err := canView(ctx, q, v.ProjectID, user.ID)
+		ok, err := canView(ctx, q, v.ProjectID, user)
 		if err != nil {
 			return filter.Spec{}, err
 		}
@@ -290,9 +291,11 @@ func SpecForUse(ctx context.Context, q *dbq.Queries, viewID, projectID uuid.UUID
 	return spec, nil
 }
 
-// canView reports pm_can_view_project(projectID, userID).
-func canView(ctx context.Context, q *dbq.Queries, projectID, userID uuid.UUID) (bool, error) {
-	ok, err := q.CanViewProject(ctx, dbq.CanViewProjectParams{ProjectID: projectID, UserID: userID})
+// canView reports whether principal p may read the project (access.CanView).
+// The request principal is passed through end to end (saved-view routes are
+// session-only today; a token principal would get its project boundary).
+func canView(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, p auth.User) (bool, error) {
+	ok, err := access.CanView(ctx, q, p, projectID)
 	if err != nil {
 		return false, fmt.Errorf("views: can view: %w", err)
 	}
@@ -326,9 +329,10 @@ func emit(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, typ string, v
 // needs. 404 project_not_found when the owner cannot view the project. An
 // archived project is no refusal: personal views are the owner's, not
 // project content (the exception documented on mutation.RequireWrite).
-func CreatePersonal(ctx context.Context, tx pgx.Tx, pub UserPublisher, projectID, owner uuid.UUID, in Input) (DTO, error) {
+func CreatePersonal(ctx context.Context, tx pgx.Tx, pub UserPublisher, projectID uuid.UUID, user auth.User, in Input) (DTO, error) {
 	q := dbq.New(tx)
-	ok, err := canView(ctx, q, projectID, owner)
+	owner := user.ID
+	ok, err := canView(ctx, q, projectID, user)
 	if err != nil {
 		return DTO{}, err
 	}
@@ -409,7 +413,8 @@ func (p Patch) empty() bool { return p.Name == nil && p.Spec == nil && p.Layout 
 // load reads the view and checks the user may change it: a personal view
 // only by its owner while they can view its project. Shared views are
 // checked by the caller's RequireWrite. Anything else is errNotFound.
-func load(ctx context.Context, q *dbq.Queries, id, userID uuid.UUID) (dbq.SavedView, error) {
+func load(ctx context.Context, q *dbq.Queries, id uuid.UUID, user auth.User) (dbq.SavedView, error) {
+	userID := user.ID
 	v, err := q.GetView(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return dbq.SavedView{}, errNotFound()
@@ -421,7 +426,7 @@ func load(ctx context.Context, q *dbq.Queries, id, userID uuid.UUID) (dbq.SavedV
 		if v.OwnerUserID != userID {
 			return dbq.SavedView{}, errNotFound()
 		}
-		ok, err := canView(ctx, q, v.ProjectID, userID)
+		ok, err := canView(ctx, q, v.ProjectID, user)
 		if err != nil {
 			return dbq.SavedView{}, err
 		}
@@ -480,10 +485,11 @@ func Remove(ctx context.Context, tx pgx.Tx, pub UserPublisher, cur dbq.SavedView
 	return emit(ctx, tx, cur.ProjectID, cur.ID, events.ViewDeleted, 0, map[string]uuid.UUID{"id": cur.ID}, actor, cmid)
 }
 
-// ListPersonal returns userID's personal views of the project, by name.
+// ListPersonal returns user's personal views of the project, by name.
 // 404 project_not_found when the user cannot view it.
-func ListPersonal(ctx context.Context, q *dbq.Queries, projectID, userID uuid.UUID) ([]DTO, error) {
-	ok, err := canView(ctx, q, projectID, userID)
+func ListPersonal(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, user auth.User) ([]DTO, error) {
+	userID := user.ID
+	ok, err := canView(ctx, q, projectID, user)
 	if err != nil {
 		return nil, err
 	}

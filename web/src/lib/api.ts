@@ -15,9 +15,23 @@ export class ApiError extends Error {
 /** What every write refused during a board reload (ProjectSync `resyncing`) says. */
 export const RESYNC_MESSAGE = "Papan sedang disinkronkan, coba lagi";
 
+/**
+ * How long an ordinary write may take. The api itself waits up to 15 s for a project an import is holding and then
+ * answers 503 project_busy (nothing written, its message says so); giving up earlier would hide that answer.
+ */
+export const WRITE_TIMEOUT_MS = 20_000;
+
+/** 503 project_busy: the project was held too long (an import). Nothing was written; the api's message asks to try again. */
+export const isProjectBusy = (err: unknown): err is ApiError => err instanceof ApiError && err.code === "project_busy";
+
 /** A failed request in words: the api's own message, else `fallback` (no connection, a timeout, not an api answer). */
 export function apiErrorText(err: unknown, fallback: string): string {
   return err instanceof ApiError && err.status !== 0 ? err.message : fallback;
+}
+
+/** No answer arrived, or not a readable one: the api may have carried the write out all the same. */
+export function isLostAnswer(err: unknown): boolean {
+  return !(err instanceof ApiError) || err.status === 0 || err.code === "bad_response" || (err.status >= 502 && err.code === "http_error");
 }
 
 export type ApiInit = RequestInit & {

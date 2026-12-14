@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/events"
 	"pmapp/internal/httpx"
@@ -51,7 +52,7 @@ func NewHandlers(pool *pgxpool.Pool, svc *Service, d *events.Dispatcher, trusted
 // that check.
 func (h *Handlers) Mount(r chi.Router) {
 	r.Route("/r/{token}", func(r chi.Router) {
-		r.Use(h.rateLimit)
+		r.Use(auth.NoToken, h.rateLimit, asRequester) // public: closed to API tokens
 		r.Get("/", h.get)
 		r.Post("/confirm", h.confirm)
 		r.Post("/reject", h.reject)
@@ -80,6 +81,14 @@ func (h *Handlers) rateLimit(next http.Handler) http.Handler {
 			return
 		}
 		next.ServeHTTP(w, r)
+	})
+}
+
+// asRequester marks every event a request writes as the requester's: it has
+// no user id, so it would read as the system's otherwise (G62).
+func asRequester(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(events.WithActorKind(r.Context(), events.ActorRequester)))
 	})
 }
 

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/access"
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
@@ -58,7 +59,7 @@ func (h *Handlers) Mount(r chi.Router) {
 }
 
 func projectNotFound() *httpx.Error {
-	return &httpx.Error{Status: http.StatusNotFound, Code: "project_not_found", Message: "Proyek tidak ditemukan"}
+	return access.ErrProjectNotFound()
 }
 
 func projectID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
@@ -79,7 +80,7 @@ type listResp struct {
 }
 
 func actorOf(r *http.Request, user auth.User) Actor {
-	return Actor{UserID: user.ID, Label: user.Name, ClientMutationID: r.Header.Get("X-Client-Mutation-Id")}
+	return Actor{UserID: user.ID, Label: user.ActorLabel(), ClientMutationID: r.Header.Get("X-Client-Mutation-Id")}
 }
 
 // create serves POST /api/projects/{id}/statuses {name, category, color}.

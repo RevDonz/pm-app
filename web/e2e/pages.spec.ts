@@ -4,6 +4,7 @@ import {
   ADMIN_STATE_FILE,
   createPage,
   createProject,
+  editorLines,
   expectNoPageOverflow,
   expectSaved,
   live,
@@ -142,6 +143,54 @@ test("a title of 200 and a body word of 300 characters without a space do not sc
   await phone.goto(`/p/${project.key}/pages`);
   await expect(phone.getByRole("link", { name: long })).toBeVisible();
   await expectNoPageOverflow(phone);
+});
+
+test("phone 390 px: a long title is read whole on several lines; Enter goes to the text and no line break gets in", async ({ phone, project }) => {
+  const long = "Notulen rapat koordinasi tim pengembangan dan tim operasional mengenai jadwal peluncuran layanan pelanggan triwulan pertama";
+  const id = await createPage(phone.request, project.id, long);
+  await openEditor(phone, project.key, id);
+  const title = phone.getByRole("textbox", { name: "Judul halaman" });
+  await expect(title).toHaveValue(long);
+  const size = () => title.evaluate((e) => ({ height: e.clientHeight, hidden: e.scrollHeight - e.clientHeight, cut: e.scrollWidth - e.clientWidth }));
+  const whole = await size();
+  expect(whole.height).toBeGreaterThan(60); // at least three lines
+  expect([whole.hidden, whole.cut]).toEqual([0, 0]);
+  await expectNoPageOverflow(phone);
+
+  // Shorter again: the field shrinks with it.
+  await title.fill("Pendek");
+  expect((await size()).height).toBeLessThan(40);
+  // Line breaks, typed in or pasted, become spaces; the longest title stays 200.
+  await title.fill("Satu\nDua\r\n\r\nTiga");
+  await expect(title).toHaveValue("Satu Dua Tiga");
+  await title.press("End");
+  await title.press("Shift+Enter");
+  await expect(pageBox(phone)).toBeFocused();
+  await expect(title).toHaveValue("Satu Dua Tiga");
+  await title.fill("");
+  await title.focus();
+  await phone.keyboard.insertText("z".repeat(250));
+  await expect(title).toHaveValue("z".repeat(200));
+});
+
+test("phone 390 px: the name on somebody's caret at the right edge does not scroll the page sideways", async ({ a, phone, project }) => {
+  const id = await createPage(phone.request, project.id, "Kursor");
+  await openEditor(phone, project.key, id);
+  await openEditor(a, project.key, id);
+  // The other one writes until their caret stands near the right edge of the phone.
+  await pageBox(a).click();
+  const caret = pageBox(phone).locator("[data-caret]");
+  const x = async () => ((await caret.count()) ? ((await caret.boundingBox())?.x ?? 0) : 0);
+  let typed = "";
+  for (let i = 0; i < 80 && (await x()) < 345; i++) {
+    typed += "o";
+    await a.keyboard.type("o");
+    await expect.poll(() => editorLines(phone)).toEqual([typed]);
+  }
+  expect(await x()).toBeGreaterThanOrEqual(345);
+  await expect(caret).toContainText("Admin E2E");
+  // Against 390, not innerWidth: a mobile viewport widens itself to whatever overflows.
+  expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
 test("phone 390 px: the format bar stays above the keyboard with targets of 44 px, and formats what is typed", async ({ phone, project }) => {

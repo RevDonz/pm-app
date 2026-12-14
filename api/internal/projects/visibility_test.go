@@ -5,11 +5,15 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"pmapp/internal/db/dbq"
+	"pmapp/internal/projects"
 	"pmapp/internal/testutil"
+	"pmapp/internal/token"
 )
 
 type visFixture struct {
@@ -105,7 +109,7 @@ func TestVisibilityMatrix(t *testing.T) {
 
 	t.Run("ListViewableProjects", func(t *testing.T) {
 		for name, u := range f.users() {
-			rows, err := f.q.ListViewableProjects(ctx, u)
+			rows, err := f.q.ListViewableProjects(ctx, dbq.ListViewableProjectsParams{UserID: u})
 			require.NoError(t, err)
 			got := map[uuid.UUID]bool{}
 			for _, r := range rows {
@@ -247,7 +251,7 @@ func TestListViewableProjectsFollowsFixture(t *testing.T) {
 	f := testutil.NewVisFixture(t, pool)
 	q := dbq.New(pool)
 	for _, u := range f.Users() {
-		rows, err := q.ListViewableProjects(context.Background(), u)
+		rows, err := q.ListViewableProjects(context.Background(), dbq.ListViewableProjectsParams{UserID: u})
 		require.NoError(t, err)
 		got := map[uuid.UUID]bool{}
 		for _, r := range rows {
@@ -267,10 +271,10 @@ func TestListArchivedViewableProjectsFollowsFixture(t *testing.T) {
 	require.NoError(t, err)
 	q := dbq.New(pool)
 	for _, u := range f.Users() {
-		live, err := q.ListViewableProjects(context.Background(), u)
+		live, err := q.ListViewableProjects(context.Background(), dbq.ListViewableProjectsParams{UserID: u})
 		require.NoError(t, err)
 		assert.Empty(t, live)
-		rows, err := q.ListArchivedViewableProjects(context.Background(), u)
+		rows, err := q.ListArchivedViewableProjects(context.Background(), dbq.ListArchivedViewableProjectsParams{UserID: u})
 		require.NoError(t, err)
 		got := map[uuid.UUID]bool{}
 		for _, r := range rows {
@@ -280,4 +284,108 @@ func TestListArchivedViewableProjectsFollowsFixture(t *testing.T) {
 			assert.Equal(t, f.Expect(u, p), got[p], "project %s user %s", p, u)
 		}
 	}
+}
+
+// projectSet runs a one-column uuid query and returns its rows as a set.
+func projectSet(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) map[uuid.UUID]bool {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), sql, args...)
+	require.NoError(t, err)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	require.NoError(t, err)
+	set := map[uuid.UUID]bool{}
+	for _, id := range ids {
+		require.False(t, set[id], "project %s listed twice", id)
+		set[id] = true
+	}
+	return set
+}
+
+func TestPrincipalProjectIDsEqualsVisibleForSession(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := testutil.NewVisFixture(t, pool)
+	// a token of another user must not change what a session (NULL token) sees
+	testutil.InsertAPIToken(t, pool, f.Member, testutil.TokenOpts{ProjectIDs: []uuid.UUID{f.Private}})
+	for _, u := range f.Users() {
+		principal := projectSet(t, pool, `SELECT project_id FROM pm_principal_project_ids($1, NULL)`, u)
+		visible := projectSet(t, pool, `SELECT project_id FROM pm_visible_project_ids($1)`, u)
+		assert.Equal(t, visible, principal, "user %s", u)
+	}
+}
+
+func TestPrincipalProjectIDsHonoursTokenProjects(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := testutil.NewVisFixture(t, pool)
+	ctx := context.Background()
+	tokenID := func(raw string) uuid.UUID {
+		var id uuid.UUID
+		require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM api_tokens WHERE token_hash = $1`, token.Hash(raw)).Scan(&id))
+		return id
+	}
+	principal := func(u, tok uuid.UUID) map[uuid.UUID]bool {
+		return projectSet(t, pool, `SELECT project_id FROM pm_principal_project_ids($1, $2)`, u, tok)
+	}
+
+	// Member token limited to Private → only Private.
+	priv := tokenID(testutil.InsertAPIToken(t, pool, f.Member, testutil.TokenOpts{ProjectIDs: []uuid.UUID{f.Private}}))
+	assert.Equal(t, map[uuid.UUID]bool{f.Private: true}, principal(f.Member, priv))
+
+	// A token never widens visibility: NonMember's token naming Private sees nothing.
+	wide := tokenID(testutil.InsertAPIToken(t, pool, f.NonMember, testutil.TokenOpts{ProjectIDs: []uuid.UUID{f.Private, f.Flipped}}))
+	assert.Empty(t, principal(f.NonMember, wide))
+
+	// all_projects → exactly what the owner may see.
+	for _, u := range f.Users() {
+		all := tokenID(testutil.InsertAPIToken(t, pool, u, testutil.TokenOpts{}))
+		// The system project of the general pages is public: an all-projects
+		// token reads its pages like the session does. A per-project token
+		// (below and above) never has it.
+		want := map[uuid.UUID]bool{projects.SystemID: true}
+		for _, p := range f.Projects() {
+			if f.Expect(u, p) {
+				want[p] = true
+			}
+		}
+		assert.Equal(t, want, principal(u, all), "all-projects token of user %s", u)
+	}
+
+	// A per-project token whose project rows are gone reads nothing (never "all").
+	gone := tokenID(testutil.InsertAPIToken(t, pool, f.AdminMember, testutil.TokenOpts{ProjectIDs: []uuid.UUID{f.Private}}))
+	_, err := pool.Exec(ctx, `DELETE FROM api_token_projects WHERE token_id = $1`, gone)
+	require.NoError(t, err)
+	assert.Empty(t, principal(f.AdminMember, gone))
+
+	// An unknown token id sees nothing.
+	assert.Empty(t, principal(f.AdminMember, uuid.Must(uuid.NewV7())))
+}
+
+// Defense in depth (Task 1 fix round 1): the function itself ignores a token
+// id that is revoked or belongs to another user, even though GetTokenPrincipal
+// already refuses such tokens before any visibility query runs.
+func TestPrincipalProjectIDsIgnoresRevokedAndForeignTokens(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	f := testutil.NewVisFixture(t, pool)
+	ctx := context.Background()
+	tokenID := func(raw string) uuid.UUID {
+		var id uuid.UUID
+		require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM api_tokens WHERE token_hash = $1`, token.Hash(raw)).Scan(&id))
+		return id
+	}
+	principal := func(u, tok uuid.UUID) map[uuid.UUID]bool {
+		return projectSet(t, pool, `SELECT project_id FROM pm_principal_project_ids($1, $2)`, u, tok)
+	}
+	allTok := tokenID(testutil.InsertAPIToken(t, pool, f.AdminMember, testutil.TokenOpts{}))
+	perTok := tokenID(testutil.InsertAPIToken(t, pool, f.AdminMember, testutil.TokenOpts{ProjectIDs: []uuid.UUID{f.Public, f.Private}}))
+	require.Len(t, principal(f.AdminMember, allTok), 4) // with the system project
+	require.Len(t, principal(f.AdminMember, perTok), 2)
+
+	// Another user's token ids read nothing, even for a user who sees those projects.
+	assert.Empty(t, principal(f.Member, allTok), "foreign all-projects token")
+	assert.Empty(t, principal(f.Member, perTok), "foreign per-project token")
+
+	// Revoked tokens read nothing.
+	_, err := pool.Exec(ctx, `UPDATE api_tokens SET revoked_at = now(), revoke_reason = 'user' WHERE id = ANY($1)`, []uuid.UUID{allTok, perTok})
+	require.NoError(t, err)
+	assert.Empty(t, principal(f.AdminMember, allTok), "revoked all-projects token")
+	assert.Empty(t, principal(f.AdminMember, perTok), "revoked per-project token")
 }

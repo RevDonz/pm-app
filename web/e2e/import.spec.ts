@@ -1,7 +1,7 @@
 import { expect, test as base, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { ADMIN_STATE_FILE, cardIn, createMember, createProject, ORIGIN, WIDE, type E2EUser, type StorageState, type TestProject } from "./helpers";
+import { ADMIN_STATE_FILE, cardIn, collectCspViolations, createMember, createProject, ORIGIN, WIDE, type E2EUser, type StorageState, type TestProject } from "./helpers";
 
 const FIXTURE = path.resolve(__dirname, "fixtures/trello-board.json");
 const NOT_IMPORTED =
@@ -34,11 +34,13 @@ test.beforeAll(async ({ browser }) => {
 });
 
 test("trello import creates cards in mapped columns", async ({ admin: page, project }) => {
+  const violations = await collectCspViolations(page);
   await page.goto(`/p/${project.key}/settings`);
-  await page.getByRole("link", { name: "Impor dari Trello" }).click();
+  await page.getByRole("link", { name: "Impor…" }).click();
   await expect(page).toHaveURL(`/p/${project.key}/import`);
 
-  await page.getByLabel("File export (.json)").setInputFiles(FIXTURE);
+  await page.getByRole("radio", { name: "Trello" }).check();
+  await page.getByLabel(/pilih berkas/).setInputFiles(FIXTURE);
   const summary = page.getByTestId("file-summary");
   await expect(summary).toContainText("Proyek Lama");
   await expect(summary).toContainText("6 (1 diarsipkan)");
@@ -61,7 +63,7 @@ test("trello import creates cards in mapped columns", async ({ admin: page, proj
   await expect(page.getByText(NOT_IMPORTED)).toBeVisible();
   await page.getByRole("button", { name: "Impor", exact: true }).click();
 
-  await expect(page.getByTestId("import-result")).toHaveText("5 task dan 3 komentar diimpor, 1 dilewati");
+  await expect(page.getByTestId("import-result")).toHaveText("5 task diimpor, 3 komentar. 1 kartu dilewati karena pilihan di langkah Status atau Opsi.");
   await page.getByRole("link", { name: "Buka papan" }).click();
 
   await expect(page).toHaveURL(`/p/${project.key}`);
@@ -71,19 +73,38 @@ test("trello import creates cards in mapped columns", async ({ admin: page, proj
   await expect(cardIn(page, "In Progress", /Perbaiki login/)).toBeVisible();
   await expect(cardIn(page, "Done", /Riset awal/)).toBeVisible();
   await expect(page.getByRole("link", { name: /Kartu arsip/ })).toHaveCount(0);
+  expect(await violations()).toEqual([]);
+});
+
+test("Trello imported twice reports duplicates", async ({ admin: page, project }) => {
+  const run = async () => {
+    await page.getByLabel(/pilih berkas/).setInputFiles(FIXTURE);
+    for (let i = 0; i < 3; i++) await page.getByRole("button", { name: "Lanjut" }).click();
+    await page.getByLabel(/Sertakan kartu yang diarsipkan/).check();
+    await page.getByRole("button", { name: "Lanjut" }).click();
+    await page.getByRole("button", { name: "Impor", exact: true }).click();
+  };
+  await page.goto(`/p/${project.key}/import`);
+  await page.getByRole("radio", { name: "Trello" }).check();
+  await run();
+  await expect(page.getByTestId("import-result")).toHaveText("6 task diimpor, 3 komentar.");
+  await page.getByRole("button", { name: "Impor berkas lain" }).click();
+  await run();
+  await expect(page.getByTestId("import-result")).toHaveText("Semua kartu di berkas ini sudah pernah diimpor. Tidak ada task baru.");
 });
 
 test("a file that is not a Trello export is rejected", async ({ admin: page, project }) => {
   await page.goto(`/p/${project.key}/import`);
-  await page.getByLabel("File export (.json)").setInputFiles({ name: "x.json", mimeType: "application/json", buffer: Buffer.from('{"hello":1}') });
-  await expect(page.getByRole("alert").filter({ hasText: "Bukan file export Trello" })).toBeVisible();
+  await page.getByRole("radio", { name: "Trello" }).check();
+  await page.getByLabel(/pilih berkas/).setInputFiles({ name: "x.json", mimeType: "application/json", buffer: Buffer.from('{"hello":1}') });
+  await expect(page.getByRole("alert").filter({ hasText: "Berkas bukan ekspor papan Trello." })).toBeVisible();
   await expect(page.getByRole("button", { name: "Lanjut" })).toBeDisabled();
 });
 
 test("a non-admin cannot open the import wizard", async ({ other: page, project }) => {
   await page.goto(`/p/${project.key}/import`);
   await expect(page.getByText("Anda tidak punya akses")).toBeVisible();
-  await expect(page.getByLabel("File export (.json)")).toHaveCount(0);
+  await expect(page.getByRole("radio")).toHaveCount(0);
   await page.goto(`/p/${project.key}/settings`);
-  await expect(page.getByRole("link", { name: "Impor dari Trello" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Impor…" })).toHaveCount(0);
 });

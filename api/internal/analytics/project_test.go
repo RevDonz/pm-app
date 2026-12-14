@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"pmapp/internal/analytics"
+	"pmapp/internal/apitokens"
 	"pmapp/internal/auth"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/filter"
@@ -174,6 +175,24 @@ func TestAnalyticsSavedViewAccess(t *testing.T) {
 	spec, err := views.SpecForUse(context.Background(), dbq.New(e.pool), shared, p, auth.User{ID: owner})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"bug"}, spec.Filters.Type)
+
+	// A token covers only its own projects: the owner's personal view of p
+	// reads through a token for p and not through one for another project.
+	for name, c := range map[string]struct {
+		only uuid.UUID
+		ok   bool
+	}{"token for the project": {p, true}, "token for another project": {other, false}} {
+		raw := testutil.InsertAPIToken(t, e.pool, owner, testutil.TokenOpts{ProjectIDs: []uuid.UUID{c.only}})
+		u, err := apitokens.NewStore(e.pool).LookupToken(t.Context(), raw)
+		require.NoError(t, err)
+		_, err = views.SpecForUse(t.Context(), dbq.New(e.pool), mine, p, u)
+		if c.ok {
+			assert.NoError(t, err, name)
+			continue
+		}
+		require.ErrorAs(t, err, &he, name)
+		assert.Equal(t, "view_not_found", he.Code, name)
+	}
 }
 
 // TestAnalyticsFilterLimits (G55, R7): at most 8 KiB, strictly parsed, and

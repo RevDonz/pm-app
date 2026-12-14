@@ -2,8 +2,10 @@
 package httpx
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 )
 
@@ -30,15 +32,38 @@ func WriteError(w http.ResponseWriter, e *Error) {
 	})
 }
 
-// DecodeJSON reads a single JSON value (max 1 MiB, unknown fields rejected) into dst.
+// DecodeJSON reads a single JSON value (max 1 MiB, unknown fields rejected)
+// into dst: ReadBody, then DecodeJSONBytes, so every handler has one
+// semantics for 413 payload_too_large and 400 invalid_json.
 func DecodeJSON(r *http.Request, dst any) *Error {
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBodyBytes))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
+	b, e := ReadBody(r)
+	if e != nil {
+		return e
+	}
+	return DecodeJSONBytes(b, dst)
+}
+
+// ReadBody reads the request body (max 1 MiB): 413 payload_too_large beyond
+// it, 400 invalid_json when it cannot be read.
+func ReadBody(r *http.Request) ([]byte, *Error) {
+	b, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, maxBodyBytes))
+	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
-			return ErrPayloadTooLarge()
+			return nil, ErrPayloadTooLarge()
 		}
+		return nil, ErrInvalidJSON()
+	}
+	return b, nil
+}
+
+// DecodeJSONBytes decodes a body read by ReadBody: a single JSON value,
+// unknown fields rejected. Field names match case-insensitively (encoding/json),
+// so a rule about a field must look at what was decoded, never at raw keys.
+func DecodeJSONBytes(b []byte, dst any) *Error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
 		return ErrInvalidJSON()
 	}
 	return nil

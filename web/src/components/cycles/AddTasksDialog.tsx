@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { Chip } from "@/components/ui/Chip";
 import { Dialog } from "@/components/ui/Dialog";
 import { FormError } from "@/components/ui/FormError";
-import { ApiError, apiFetch, newMutationId } from "@/lib/api";
+import { ApiError, apiFetch, newMutationId, isProjectBusy } from "@/lib/api";
 import { localTaskMatches } from "@/lib/palette";
 import { patchItem, type ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Cycle, Item, Status } from "@/lib/types";
@@ -117,7 +117,7 @@ function Picker({ onOpenChange, target, items, statuses, sync, onAdded }: Picker
         sync.confirm(cmid, { item: dto });
       } catch (err) {
         sync.rollback(cmid);
-        failed.push({ id, message: err instanceof ApiError && err.status >= 400 && err.status < 500 ? err.message : "Gagal menyimpan perubahan" });
+        failed.push({ id, message: err instanceof ApiError && ((err.status >= 400 && err.status < 500) || isProjectBusy(err)) ? err.message : "Gagal menyimpan perubahan" });
       }
     };
     const queue = [...ids];

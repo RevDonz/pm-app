@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/access"
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
@@ -100,13 +101,17 @@ func projectID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	q := dbq.New(h.pool)
-	query, archived := q.ListViewableProjects, false
+	// The principal's projects: a per-project token lists only its own.
+	query := func(ctx context.Context) ([]dbq.ListViewableProjectsRow, error) {
+		return q.ListViewableProjects(ctx, dbq.ListViewableProjectsParams{UserID: user.ID, TokenID: access.TokenID(user)})
+	}
+	archived := false
 	switch r.URL.Query().Get("archived") {
 	case "", "0":
 	case "1":
 		archived = true
-		query = func(ctx context.Context, userID uuid.UUID) ([]dbq.ListViewableProjectsRow, error) {
-			rows, err := q.ListArchivedViewableProjects(ctx, userID)
+		query = func(ctx context.Context) ([]dbq.ListViewableProjectsRow, error) {
+			rows, err := q.ListArchivedViewableProjects(ctx, dbq.ListArchivedViewableProjectsParams{UserID: user.ID, TokenID: access.TokenID(user)})
 			out := make([]dbq.ListViewableProjectsRow, len(rows))
 			for i, p := range rows {
 				out[i] = dbq.ListViewableProjectsRow(p)
@@ -117,7 +122,7 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, apiErr(http.StatusUnprocessableEntity, "invalid_archived_param", "Parameter archived harus 0 atau 1."))
 		return
 	}
-	rows, err := query(r.Context(), user.ID)
+	rows, err := query(r.Context())
 	if err != nil {
 		// One handler serves both lists: the log says which query failed.
 		slog.Error("projects: list", "archived", archived, "err", err)
@@ -313,6 +318,10 @@ func (h *Handlers) snapshot(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if e := RefuseSystemToken(user, id); e != nil {
+		httpx.WriteError(w, e)
+		return
+	}
 	s, e := LoadSnapshot(r.Context(), h.pool, user, id, h.loaders)
 	if e != nil {
 		httpx.WriteError(w, e)
@@ -325,6 +334,10 @@ func (h *Handlers) listMembers(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	id, ok := projectID(w, r)
 	if !ok {
+		return
+	}
+	if e := RefuseSystemToken(user, id); e != nil {
+		httpx.WriteError(w, e)
 		return
 	}
 	var out []Member
@@ -508,7 +521,7 @@ func labelNotFound() *httpx.Error {
 }
 
 // loadLabel resolves the label and its project's visibility. A label whose
-// project the user cannot view is reported as project_not_found.
+// project the user cannot view is 404 label_not_found, like an unknown one.
 func loadLabel(ctx context.Context, tx pgx.Tx, user auth.User, r *http.Request) (dbq.Label, *httpx.Error) {
 	lid, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -523,6 +536,9 @@ func loadLabel(ctx context.Context, tx pgx.Tx, user auth.User, r *http.Request) 
 		return dbq.Label{}, internalErr()
 	}
 	if e := RequireWrite(ctx, tx, user, l.ProjectID); e != nil {
+		if e.Status == http.StatusNotFound { // a hidden label reads like an unknown one
+			return dbq.Label{}, labelNotFound()
+		}
 		return dbq.Label{}, e
 	}
 	return l, nil

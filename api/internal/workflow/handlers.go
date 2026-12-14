@@ -101,26 +101,28 @@ func (h *Handlers) move(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The body is answered only after the item is found and writable by the
+	// principal: a hidden item answers like a missing one, whatever the body.
 	var req moveReq
-	if e := httpx.DecodeJSON(r, &req); e != nil {
-		httpx.WriteError(w, e)
-		return
-	}
-	if req.StatusID == nil {
-		httpx.WriteError(w, items.ErrInvalidStatus())
-		return
+	bodyErr := httpx.DecodeJSON(r, &req)
+	if bodyErr == nil && req.StatusID == nil {
+		bodyErr = items.ErrInvalidStatus()
 	}
 	var out items.DTO
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		if err := begin(ctx, tx, user, itemID); err != nil {
 			return err
 		}
+		if bodyErr != nil {
+			return bodyErr
+		}
 		var err error
 		out, err = h.svc.Move(ctx, tx, MoveInput{
 			ItemID: itemID, ToStatusID: *req.StatusID, SortKey: req.SortKey,
-			Actor:          items.Actor{UserID: &user.ID, Label: user.Name, Kind: kindMember},
+			Actor:          items.Actor{UserID: &user.ID, Label: user.ActorLabel(), Kind: kindMember},
 			CompletionNote: req.CompletionNote, CloseWithoutConfirmationReason: req.CloseWithoutConfirmationReason,
 			NotifyRequesterOnCancel: req.NotifyRequester, ClientMutationID: cmid,
+			ViaToken: user.Token != nil,
 		})
 		return err
 	}) {

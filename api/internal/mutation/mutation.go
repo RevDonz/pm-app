@@ -6,14 +6,18 @@ package mutation
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/access"
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
@@ -79,9 +83,54 @@ func (m *Runner) IgnoreMutationID() *Runner {
 	return m
 }
 
+// lockTimeout bounds each lock wait of a mutation (a var for the tests). An
+// import holds its project lock for many seconds; a member's write fails with
+// ErrProjectBusy instead of queueing behind it, each queued one holding a
+// pool connection. 15 s lets a write behind a normal import (about 10 s)
+// still go through. The CSV import sets its own, longer limit
+// (SetLockTimeout); the jobs and the migrations do not go through Run and
+// wait as long as they need.
+var lockTimeout = 15 * time.Second
+
+// SetLockTimeout bounds every lock wait of the rest of the transaction; a
+// wait beyond d fails with 55P03 (IsLockTimeout).
+func SetLockTimeout(ctx context.Context, tx pgx.Tx, d time.Duration) error {
+	if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d", d.Milliseconds())); err != nil {
+		return fmt.Errorf("set lock_timeout: %w", err)
+	}
+	return nil
+}
+
+// busyRetryAfter is the Retry-After of ErrProjectBusy, in seconds.
+const busyRetryAfter = "5"
+
+// WriteProjectBusy answers ErrProjectBusy with its Retry-After.
+func WriteProjectBusy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", busyRetryAfter)
+	httpx.WriteError(w, ErrProjectBusy())
+}
+
+// ErrProjectBusy answers a write that waited too long for a lock. Nothing
+// was written, so sending it again is safe.
+func ErrProjectBusy() *httpx.Error {
+	return &httpx.Error{Status: http.StatusServiceUnavailable, Code: "project_busy", Message: "Proyek sedang sibuk. Coba lagi sebentar."}
+}
+
+// IsLockTimeout reports a lock_timeout (55P03 lock_not_available) in err's
+// chain, or the ErrProjectBusy lockVisible made of one.
+func IsLockTimeout(err error) bool {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		return pe.Code == "55P03"
+	}
+	var he *httpx.Error
+	return errors.As(err, &he) && he.Code == ErrProjectBusy().Code
+}
+
 // Run validates the mutation id (422 and false when invalid, before any
 // transaction; skipped after IgnoreMutationID), then runs fn in a transaction that wakes the dispatcher on
-// commit. On error it writes, in order: the mapper's result, a *httpx.Error,
+// commit. A lock wait over lockTimeout is 503 project_busy with Retry-After.
+// On another error it writes, in order: the mapper's result, a *httpx.Error,
 // or 500 internal. It reports whether fn succeeded.
 func (m *Runner) Run(w http.ResponseWriter, r *http.Request, fn func(ctx context.Context, tx pgx.Tx) error) bool {
 	if !m.noID {
@@ -94,10 +143,18 @@ func (m *Runner) Run(w http.ResponseWriter, r *http.Request, fn func(ctx context
 		if m.notify != nil {
 			db.OnCommit(ctx, m.notify)
 		}
+		if err := SetLockTimeout(ctx, tx, lockTimeout); err != nil {
+			return err
+		}
 		return fn(ctx, tx)
 	})
 	if err == nil {
 		return true
+	}
+	if IsLockTimeout(err) {
+		slog.Warn(m.name+": lock wait timed out", "method", r.Method)
+		WriteProjectBusy(w)
+		return false
 	}
 	m.WriteError(w, r, err)
 	return false
@@ -128,9 +185,9 @@ func (m *Runner) WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	httpx.WriteError(w, &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan pada server"})
 }
 
-func notFoundErr() *httpx.Error {
-	return &httpx.Error{Status: http.StatusNotFound, Code: "project_not_found", Message: "Proyek tidak ditemukan"}
-}
+// notFoundErr is access.ErrProjectNotFound: one constructor for every
+// project 404, so a missing and a hidden project answer byte for byte alike.
+var notFoundErr = access.ErrProjectNotFound
 
 // ErrProjectNotFound is 404 project_not_found, byte-identical to what
 // RequireWrite answers for a missing or hidden project, for handlers that
@@ -274,8 +331,13 @@ func RequireWriteAllowArchived(ctx context.Context, tx pgx.Tx, user auth.User, p
 // (archive, restore, settings, membership) like RequireWrite — first
 // statement, project lock, 404 when missing or hidden (admins get no bypass
 // for private projects) — then 403 forbidden for a non-admin. An archived
-// project is allowed.
+// project is allowed. A token principal is refused first with 403
+// token_not_allowed (spec §5.8.2, check order step 1: uniform, before any
+// read), as a second layer behind the token route table.
 func RequireAdminProject(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) *httpx.Error {
+	if user.Token != nil {
+		return auth.TokenNotAllowed("")
+	}
 	p, e := lockVisible(ctx, tx, user, projectID)
 	if e != nil {
 		return e
@@ -289,8 +351,8 @@ func RequireAdminProject(ctx context.Context, tx pgx.Tx, user auth.User, project
 	return nil
 }
 
-// lockVisible locks the project row and checks the user may view it; it
-// returns that row.
+// lockVisible locks the project row and checks the principal may read it
+// (access.Check); it returns that row.
 func lockVisible(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) (dbq.LockProjectRow, *httpx.Error) {
 	q := dbq.New(tx)
 	p, err := q.LockProject(ctx, projectID)
@@ -298,17 +360,17 @@ func lockVisible(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.
 		if errors.Is(err, pgx.ErrNoRows) {
 			return dbq.LockProjectRow{}, notFoundErr()
 		}
+		if IsLockTimeout(err) {
+			return dbq.LockProjectRow{}, ErrProjectBusy()
+		}
 		// Returned as *httpx.Error, so WriteError's log line never sees it.
 		slog.Error("require write: lock project", "project_id", projectID, "err", err)
 		return dbq.LockProjectRow{}, internalErr()
 	}
-	ok, err := q.CanViewProject(ctx, dbq.CanViewProjectParams{ProjectID: projectID, UserID: user.ID})
-	if err != nil {
-		slog.Error("require write: visibility check", "project_id", projectID, "err", err)
-		return dbq.LockProjectRow{}, internalErr()
-	}
-	if !ok {
-		return dbq.LockProjectRow{}, notFoundErr()
+	// Owner visibility (404, as for a missing project), then the token's
+	// project boundary (403 token_project_forbidden): spec §5.8.4 steps 2–3.
+	if e := access.Check(ctx, q, user, projectID); e != nil {
+		return dbq.LockProjectRow{}, e
 	}
 	return p, nil
 }

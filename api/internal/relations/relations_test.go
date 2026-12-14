@@ -337,7 +337,7 @@ func TestRelationEventsAndActivity(t *testing.T) {
 	del := ofType(e.events(e.pid), events.RelationDeleted)
 	require.Len(t, del, 1)
 	assert.Equal(t, r.ID, del[0].EntityID)
-	assert.JSONEq(t, `{"id":"`+r.ID.String()+`"}`, string(del[0].Payload))
+	assert.JSONEq(t, `{"id":"`+r.ID.String()+`","from_item_id":"`+a.ID.String()+`","to_item_id":"`+b.ID.String()+`"}`, string(del[0].Payload))
 	check("relation_removed")
 	assert.Equal(t, 0, e.count(`SELECT count(*) FROM item_relations`))
 

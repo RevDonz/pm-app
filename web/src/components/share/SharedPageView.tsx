@@ -1,8 +1,9 @@
 "use client";
 
+import { ChevronDown } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { PageTextSkeleton } from "@/components/pages/PageTextSkeleton";
 import { cn } from "@/components/ui/cn";
 import { LoadFailed } from "@/components/ui/LoadFailed";
@@ -34,6 +35,9 @@ const isGone = (err: unknown) => err instanceof ApiError && err.status === 404;
  */
 export function SharedPageView({ token, sub }: { token: string; sub: string | null }) {
   const [attempt, setAttempt] = useState(0);
+  // Phones: whether the list of sub-pages is unfolded. Wider screens always show it.
+  const [listOpen, setListOpen] = useState(false);
+  const listId = useId();
   const key = `${token} ${sub ?? ""} ${attempt}`;
   const [loaded, setLoaded] = useState<{ key: string; load: Load } | null>(null);
   const load: Load = loaded?.key === key ? loaded.load : { kind: "loading" };
@@ -94,12 +98,23 @@ export function SharedPageView({ token, sub }: { token: string; sub: string | nu
     <Frame>
       {root.subpages.length > 0 && (
         <nav aria-label="Halaman yang dibagikan" className="mb-6 rounded-card border border-border bg-surface p-1">
-          <ul>
+          <button
+            type="button"
+            aria-expanded={listOpen}
+            aria-controls={listId}
+            onClick={() => setListOpen((o) => !o)}
+            className="flex min-h-11 w-full items-center justify-between gap-2 rounded-control px-3 text-sm font-semibold hover:bg-bg md:hidden"
+          >
+            Daftar halaman ({entries.length})
+            <ChevronDown aria-hidden className={cn("size-4 shrink-0", listOpen && "rotate-180")} />
+          </button>
+          <ul id={listId} className={cn(!listOpen && "max-md:hidden")}>
             {entries.map((e) => (
               <li key={e.id ?? ""} className={cn(e.id !== null && "pl-4")}>
                 <Link
                   href={e.id === null ? base : `${base}?p=${encodeURIComponent(e.id)}`}
                   prefetch={false}
+                  onClick={() => setListOpen(false)}
                   aria-current={e.id === sub ? "page" : undefined}
                   className="flex min-h-11 items-center rounded-control px-3 text-sm font-semibold break-words text-text [overflow-wrap:anywhere] hover:bg-bg aria-[current=page]:bg-accent/10 aria-[current=page]:text-accent-text md:min-h-9"
                 >
@@ -112,7 +127,7 @@ export function SharedPageView({ token, sub }: { token: string; sub: string | nu
       )}
       {page === null ? (
         <>
-          <Unavailable />
+          <Unavailable title="Sub-halaman tidak tersedia." hint="Sub-halaman ini sudah dihapus atau dipindahkan." />
           <Link href={base} className="mt-3 inline-flex min-h-11 items-center font-semibold text-accent-text underline">
             Kembali ke halaman utama
           </Link>
@@ -136,11 +151,11 @@ function Frame({ children }: { children: React.ReactNode }) {
   );
 }
 
-function Unavailable() {
+function Unavailable({ title = "Halaman tidak tersedia.", hint = "Tautan ini sudah dimatikan, atau alamatnya salah." }: { title?: string; hint?: string }) {
   return (
     <div>
-      <h1 className="text-2xl font-bold">Halaman tidak tersedia.</h1>
-      <p className="mt-2 text-muted">Tautan ini sudah dimatikan, atau alamatnya salah.</p>
+      <h1 className="text-2xl font-bold">{title}</h1>
+      <p className="mt-2 text-muted">{hint}</p>
     </div>
   );
 }

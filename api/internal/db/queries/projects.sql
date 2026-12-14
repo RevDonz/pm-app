@@ -44,17 +44,20 @@ SELECT EXISTS (SELECT 1 FROM projects WHERE id = $1 AND is_system);
 SELECT id, key, name, emoji, is_private, created_at, archived_at, auto_archive_days FROM projects WHERE id = $1;
 
 -- name: ListViewableProjects :many
+-- GET /api/projects: the live projects the principal may read. token_id is
+-- access.TokenID(principal): NULL for a session (the token branch folds
+-- away), else the token's id (its project boundary applies).
 SELECT p.id, p.key, p.name, p.emoji, p.is_private, p.created_at, p.archived_at, p.auto_archive_days
 FROM projects p
-JOIN pm_visible_project_ids($1) v ON v.project_id = p.id
+JOIN pm_principal_project_ids(sqlc.arg(user_id)::uuid, sqlc.narg(token_id)::uuid) v ON v.project_id = p.id
 WHERE p.archived_at IS NULL AND NOT p.is_system
 ORDER BY p.name, p.id;
 
 -- name: ListArchivedViewableProjects :many
--- GET /api/projects?archived=1: the archived projects the user may view.
+-- GET /api/projects?archived=1: the archived projects the principal may read.
 SELECT p.id, p.key, p.name, p.emoji, p.is_private, p.created_at, p.archived_at, p.auto_archive_days
 FROM projects p
-JOIN pm_visible_project_ids($1) v ON v.project_id = p.id
+JOIN pm_principal_project_ids(sqlc.arg(user_id)::uuid, sqlc.narg(token_id)::uuid) v ON v.project_id = p.id
 WHERE p.archived_at IS NOT NULL AND NOT p.is_system
 ORDER BY p.name, p.id;
 

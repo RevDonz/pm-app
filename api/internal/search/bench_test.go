@@ -133,7 +133,7 @@ func percentile(sorted []time.Duration, p float64) time.Duration {
 func explain(t *testing.T, pool *pgxpool.Pool, user uuid.UUID, q string) string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), "EXPLAIN (ANALYZE, BUFFERS) "+searchSQL,
-		append([]any{pgx.QueryExecModeDescribeExec}, newParams(q, nil, ScopeActive, DefaultLimit).args(user)...)...)
+		append([]any{pgx.QueryExecModeDescribeExec}, newParams(q, nil, ScopeActive, DefaultLimit).args(auth.User{ID: user})...)...)
 	require.NoError(t, err)
 	defer rows.Close()
 	var b strings.Builder

@@ -22,6 +22,10 @@ export interface DialogProps {
   onCloseAutoFocus?: (event: Event) => void;
   /** Called when focus moves into the dialog; `preventDefault()` to place it yourself. */
   onOpenAutoFocus?: (event: Event) => void;
+  /** false: a click beside the dialog does nothing (a secret shown once); Esc and × still ask to close. */
+  closeOnOutside?: boolean;
+  /** false: no × (a confirmation whose own buttons say what closing means). */
+  closeButton?: boolean;
   /** data-* attributes for the dialog element itself (e.g. data-item-panel, which keyboard shortcuts look for). */
   [dataAttribute: `data-${string}`]: string | boolean | undefined;
 }
@@ -53,8 +57,11 @@ export function Dialog({
   onEscapeKeyDown,
   onCloseAutoFocus,
   onOpenAutoFocus,
+  closeOnOutside = true,
+  closeButton = true,
   ...data
 }: DialogProps) {
+  const outside = closeOnOutside ? keepOpenForSystemBar : (e: Event) => e.preventDefault();
   return (
     <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
       <RadixDialog.Portal>
@@ -64,8 +71,8 @@ export function Dialog({
           onEscapeKeyDown={onEscapeKeyDown}
           onCloseAutoFocus={onCloseAutoFocus}
           onOpenAutoFocus={onOpenAutoFocus}
-          onPointerDownOutside={keepOpenForSystemBar}
-          onInteractOutside={keepOpenForSystemBar}
+          onPointerDownOutside={outside}
+          onInteractOutside={outside}
           className={cn(
             "fixed z-50 border-border bg-surface text-text shadow-card",
             variant === "drawer"
@@ -85,7 +92,7 @@ export function Dialog({
             <RadixDialog.Description className="sr-only">{title}</RadixDialog.Description>
           )}
           {children}
-          {variant !== "drawer" && (
+          {variant !== "drawer" && closeButton && (
             <RadixDialog.Close
               aria-label="Tutup"
               // Opaque: on a phone sheet the content scrolls under it at full width.

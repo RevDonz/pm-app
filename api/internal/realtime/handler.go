@@ -41,6 +41,13 @@ func Handler(hub *Hub, sessions *auth.Sessions, pool *pgxpool.Pool, baseURL stri
 			httpx.WriteError(w, &httpx.Error{Status: http.StatusForbidden, Code: "bad_origin", Message: "Permintaan ditolak"})
 			return
 		}
+		// /ws takes only the session cookie (spec §5.8.2). An Authorization
+		// Bearer header is refused before the cookie is read, so a token is
+		// never mixed with a session here either.
+		if _, bearer := auth.BearerToken(r.Header.Get("Authorization")); bearer {
+			httpx.WriteError(w, &httpx.Error{Status: http.StatusUnauthorized, Code: "unauthenticated", Message: "Silakan masuk terlebih dahulu"})
+			return
+		}
 		var raw string
 		if ck, err := r.Cookie(auth.CookieName); err == nil {
 			raw = ck.Value
@@ -313,7 +320,8 @@ func (s *session) loadSnapshot(ctx context.Context, projectID uuid.UUID, since *
 	var snap snapshot
 	err := db.WithTxIso(ctx, s.pool, pgx.RepeatableRead, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
-		ok, err := projects.CanView(ctx, q, s.c.userID, projectID)
+		// /ws is session-only (a Bearer header is refused at the upgrade).
+		ok, err := projects.CanView(ctx, q, auth.User{ID: s.c.userID}, projectID)
 		if err != nil || !ok {
 			return err
 		}

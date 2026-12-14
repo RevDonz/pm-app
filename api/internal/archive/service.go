@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
@@ -182,6 +183,43 @@ func setArchived(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) (int64, 
 		return 0, time.Time{}, fmt.Errorf("archive: set archived: %w", err)
 	}
 	return r.Version, r.ArchivedAt.Time, nil
+}
+
+// ImportedArchive is one item ArchiveImported archives, with the original
+// archive time.
+type ImportedArchive struct {
+	ItemID uuid.UUID
+	At     time.Time
+}
+
+// ArchiveImported archives items the import just inserted that were
+// archived at their source (Linear "Archived"), with archived_at = At, the
+// original time, in one statement. The caller's tx is the import's: it holds
+// the project lock (RequireWrite) and emits one project.resync at the end,
+// so nothing is emitted or logged here (the items' activity stays
+// "imported"). Each item must be live, not archived, not an open intake
+// request and in a done or cancelled status, like any archived item
+// (Reconcile restores an archived item in an open status); otherwise an
+// error, and the caller rolls back. The caller also leaves out a parent with
+// an open sub-task (Ruling B3). The version is bumped and updated_at is the
+// import time.
+func ArchiveImported(ctx context.Context, tx pgx.Tx, list []ImportedArchive) error {
+	if len(list) == 0 {
+		return nil
+	}
+	p := dbq.SetItemsArchivedAtParams{Categories: closedCategories}
+	for _, a := range list {
+		p.Ids = append(p.Ids, a.ItemID)
+		p.Ats = append(p.Ats, pgtype.Timestamptz{Time: a.At, Valid: true})
+	}
+	n, err := dbq.New(tx).SetItemsArchivedAt(ctx, p)
+	if err != nil {
+		return fmt.Errorf("archive: archive imported: %w", err)
+	}
+	if int(n) != len(list) {
+		return fmt.Errorf("archive: %d of %d imported items are not live, unarchived, closed board items", len(list)-int(n), len(list))
+	}
+	return nil
 }
 
 // UnarchiveItem restores an archived item to the board and returns its

@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"pmapp/internal/auth"
 	"pmapp/internal/search"
 	"pmapp/internal/testutil"
 )
@@ -309,6 +310,8 @@ func TestSearchPagesPlanInlinesVisibility(t *testing.T) {
 	for _, project := range []*uuid.UUID{nil, &pid} {
 		for _, q := range []string{"login", "login gagal", "ab"} {
 			testutil.RequireInlinedVisibility(t, testutil.Explain(t, e.pool, search.SearchPagesSQL, search.SearchPagesArgs(e.admin, q, project)...))
+			token := auth.User{ID: e.admin, Token: &auth.TokenGrant{ID: newID()}}
+			testutil.RequireInlinedVisibility(t, testutil.Explain(t, e.pool, search.SearchPagesSQL, search.SearchPagesArgsFor(token, q, project)...))
 		}
 	}
 }

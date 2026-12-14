@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"pmapp/internal/analytics"
+	"pmapp/internal/apitokens"
 	"pmapp/internal/auth"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
@@ -377,8 +378,61 @@ func TestOverviewPlanInlinesVisibility(t *testing.T) {
 	fromT := time.Date(2026, 9, 13, 17, 0, 0, 0, time.UTC)
 	toT := time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC)
 	today := pgtype.Date{Time: time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC), Valid: true}
-	plan := testutil.Explain(t, pool, dbq.AnalyticsOverviewSQL, newID(), fromT, toT, today)
+	plan := testutil.Explain(t, pool, dbq.AnalyticsOverviewSQL, newID(), nil, fromT, toT, today)
 	testutil.RequireInlinedVisibility(t, plan)
+	assert.NotContains(t, plan, "api_tokens", "a session folds the token branch away")
+	plan = testutil.Explain(t, pool, dbq.AnalyticsOverviewSQL, newID(), newID(), fromT, toT, today)
+	testutil.RequireInlinedVisibility(t, plan)
+	assert.Contains(t, plan, "api_tokens")
+}
+
+// TestOverviewHonoursTheToken: the overview follows the request principal,
+// not the bare owner, both in LoadOverview and over HTTP.
+func TestOverviewHonoursTheToken(t *testing.T) {
+	e := newEnv(t)
+	a, b := e.project("AA", "Satu", false), e.project("BB", "Dua", true)
+	for _, p := range []uuid.UUID{a, b} {
+		e.item(p, "started", now.Add(-time.Hour), "")
+	}
+	rg, he := analytics.ParseRange(nil, now)
+	require.Nil(t, he)
+	store := apitokens.NewStore(e.pool)
+	seen := func(u auth.User) []uuid.UUID {
+		t.Helper()
+		out, err := analytics.LoadOverview(t.Context(), dbq.New(e.pool), u, rg, now)
+		require.NoError(t, err)
+		assert.EqualValues(t, len(out.Projects), out.Totals.Open, "one open item per project")
+		ids := []uuid.UUID{}
+		for _, p := range out.Projects {
+			ids = append(ids, p.ID)
+		}
+		return ids
+	}
+	assert.ElementsMatch(t, []uuid.UUID{a, b}, seen(auth.User{ID: e.admin}), "session")
+	for name, c := range map[string]struct {
+		only, want []uuid.UUID
+	}{
+		"all projects": {nil, []uuid.UUID{a, b}},
+		"one project":  {[]uuid.UUID{b}, []uuid.UUID{b}},
+		"no project":   {[]uuid.UUID{}, []uuid.UUID{}},
+	} {
+		raw := testutil.InsertAPIToken(t, e.pool, e.admin, testutil.TokenOpts{Scope: "read", ProjectIDs: c.only})
+		u, err := store.LookupToken(t.Context(), raw)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, c.want, seen(u), name)
+		req := httptest.NewRequest(http.MethodGet, "/api/analytics/overview", nil)
+		req.Header.Set("Authorization", "Bearer "+raw)
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, "%s: %s", name, rec.Body.String())
+		var out analytics.OverviewAnalytics
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+		ids := []uuid.UUID{}
+		for _, p := range out.Projects {
+			ids = append(ids, p.ID)
+		}
+		assert.ElementsMatch(t, c.want, ids, "%s: over HTTP", name)
+	}
 }
 
 func TestAnalyticsRateLimitPerUser(t *testing.T) {

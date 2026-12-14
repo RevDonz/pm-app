@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/access"
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
@@ -64,7 +65,7 @@ func (h *Handlers) Mount(r chi.Router) {
 }
 
 func projectNotFound() *httpx.Error {
-	return &httpx.Error{Status: http.StatusNotFound, Code: "project_not_found", Message: "Proyek tidak ditemukan"}
+	return access.ErrProjectNotFound()
 }
 
 func cycleNotFound() *httpx.Error {
@@ -306,6 +307,10 @@ func (h *Handlers) progress(w http.ResponseWriter, r *http.Request) {
 	pid, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		httpx.WriteError(w, projectNotFound())
+		return
+	}
+	if e := projects.RefuseSystemToken(user, pid); e != nil {
+		httpx.WriteError(w, e)
 		return
 	}
 	now := h.now()

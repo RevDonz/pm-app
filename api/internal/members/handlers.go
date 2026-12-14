@@ -39,6 +39,9 @@ type Handlers struct {
 	baseURL      string
 	trusted      []netip.Prefix
 	resetLimiter *httpx.RateLimiter
+	// webhooksChanged runs after the commit of a reset that paused webhooks
+	// (nil: no-op); the server wires the webhook notifier.
+	webhooksChanged func()
 }
 
 func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, renderer *mail.Renderer, disc Disconnector, baseURL string, trusted []netip.Prefix) *Handlers {
@@ -49,12 +52,22 @@ func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, renderer *mail.Ren
 	}
 }
 
+// WithWebhooksChanged sets the hook a password reset calls after its commit.
+func (h *Handlers) WithWebhooksChanged(f func()) *Handlers {
+	h.webhooksChanged = f
+	return h
+}
+
 // Mount registers the routes on r (the /api router).
 func (h *Handlers) Mount(r chi.Router) {
-	r.Get("/invites/{token}", h.getInvite)
-	r.Post("/invites/{token}/accept", h.acceptInvite)
-	r.Post("/auth/password-reset", h.requestReset)
-	r.Post("/auth/password-reset/{token}", h.consumeReset)
+	// Public (no session): closed to API tokens.
+	r.Group(func(r chi.Router) {
+		r.Use(auth.NoToken)
+		r.Get("/invites/{token}", h.getInvite)
+		r.Post("/invites/{token}/accept", h.acceptInvite)
+		r.Post("/auth/password-reset", h.requestReset)
+		r.Post("/auth/password-reset/{token}", h.consumeReset)
+	})
 
 	r.Group(func(r chi.Router) {
 		r.Use(auth.RequireUser(h.sessions))

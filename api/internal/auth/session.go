@@ -24,6 +24,32 @@ const (
 // ErrUnauthenticated means the token is unknown, expired, revoked, or its user is deactivated.
 var ErrUnauthenticated = errors.New("auth: unauthenticated")
 
+// Personal API token errors (spec §5.8.2). ErrTokenInvalid covers a malformed
+// value, a bad checksum, an unknown or revoked token, a deactivated owner and a
+// password changed since the token was made (401 invalid_token); ErrTokenExpired
+// is a live token past expires_at (401 token_expired).
+var (
+	ErrTokenInvalid = errors.New("auth: invalid api token")
+	ErrTokenExpired = errors.New("auth: api token expired")
+)
+
+// API token scopes; write includes read.
+const (
+	ScopeRead  = "read"
+	ScopeWrite = "write"
+)
+
+// TokenGrant is what a personal API token allows, attached to the principal of
+// a token request. ProjectIDs is a set (unordered, no duplicates) and empty
+// when AllProjects; a per-project token whose projects are all gone has
+// AllProjects false and no ProjectIDs, and reads nothing.
+type TokenGrant struct {
+	ID          uuid.UUID
+	Scope       string
+	AllProjects bool
+	ProjectIDs  []uuid.UUID
+}
+
 // User is the authenticated principal, also the JSON shape returned by login and /api/me.
 type User struct {
 	ID                 uuid.UUID `json:"id"`
@@ -35,10 +61,25 @@ type User struct {
 	Theme              string    `json:"theme"`
 	EmailNotifications bool      `json:"email_notifications"` // legacy, kept one release; = len(EmailNotifyKinds) > 0
 	EmailNotifyKinds   []string  `json:"email_notify_kinds"`  // never nil
+	// Token is set only for a request authenticated by a personal API token
+	// (Role is then always "member", G80); nil for a session. Never serialised.
+	Token *TokenGrant `json:"-"`
 	// SessionID is the session the request authenticated with: set only by
 	// RequireUser, never serialised. uuid.Nil for a principal without a
-	// session (P8): collab tokens are bound to a session and refuse it.
+	// session (P8, a token principal too): collab tokens are bound to a
+	// session and refuse it.
 	SessionID uuid.UUID `json:"-"`
+}
+
+// ActorLabel is the label of the user's actions in activities and events:
+// "{Name} (API)" for a request through a personal API token (G36), else the
+// name. A comment's author label stays the plain name (a comment through a
+// token is the owner's comment).
+func (u User) ActorLabel() string {
+	if u.Token != nil {
+		return u.Name + " (API)"
+	}
+	return u.Name
 }
 
 // nonNil makes a nil slice encode as [] rather than null.
@@ -59,6 +100,7 @@ func NonNilKinds(s []string) []string { return nonNil(s) }
 type Sessions struct {
 	pool         *pgxpool.Pool
 	cookieSecure bool
+	tokenPolicy  *TokenPolicy // nil: every token principal is refused (WithTokenPolicy)
 }
 
 func NewSessions(pool *pgxpool.Pool) *Sessions { return &Sessions{pool: pool} }
@@ -159,16 +201,31 @@ func (s *Sessions) Revoke(ctx context.Context, raw string) (uuid.UUID, error) {
 	return id, nil
 }
 
-// RevokeAllForUser deletes every session of a user, then their collab grants,
-// inside the caller's transaction (password change, deactivation). The caller
-// tells the live connections (DisconnectUser) after the commit. Sessions come
-// first: issuing a collab token locks its session before it writes a grant.
-func (s *Sessions) RevokeAllForUser(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
+// Reasons RevokeAllForUser records on the user's API tokens
+// (api_tokens.revoke_reason).
+const (
+	RevokedPassword    = "password"
+	RevokedDeactivated = "deactivated"
+)
+
+// RevokeAllForUser ends everything that authenticates as the user, inside
+// the caller's transaction (password change, deactivation): every session is
+// deleted, then their collab grants, and every active API token is revoked
+// with reason (RevokedPassword, RevokedDeactivated). The caller tells the
+// live connections (DisconnectUser) after the commit. Sessions come first:
+// issuing a collab token locks its session before it writes a grant. Call it
+// after the statement that changed the users row: token creation locks that
+// row, so a token being created is either seen here or never inserted.
+func (s *Sessions) RevokeAllForUser(ctx context.Context, tx pgx.Tx, userID uuid.UUID, reason string) error {
 	q := dbq.New(tx)
 	if err := q.DeleteSessionsForUser(ctx, userID); err != nil {
 		return err
 	}
-	return q.DeleteCollabGrantsForUser(ctx, userID)
+	if err := q.DeleteCollabGrantsForUser(ctx, userID); err != nil {
+		return err
+	}
+	_, err := q.RevokeUserTokens(ctx, dbq.RevokeUserTokensParams{UserID: userID, Reason: reason})
+	return err
 }
 
 // SessionMaxAge is the cookie Max-Age (seconds) for a fresh session.

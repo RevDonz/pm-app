@@ -173,6 +173,25 @@ test("requester rejects with comment, card returns to In Progress, developer get
   expect(rows.some((n) => n.item_key === item.key && n.kind === "requester_replied")).toBe(true);
 });
 
+test("a project busy with an import says so, keeps the text, and the second try goes through", async ({ dev, project, requesterCtx }) => {
+  const item = await seed(dev, project, "Cetak ulang nota");
+  await askConfirmation(dev, project, item);
+  const token = await linkToken(item.requester, "Mohon konfirmasi");
+  const page = await requesterCtx.newPage();
+  await page.route("**/api/r/*/reject", (route) =>
+    route.fulfill({ status: 503, headers: { "Retry-After": "5" }, json: { error: { code: "project_busy", message: "Proyek sedang sibuk. Coba lagi sebentar." } } }),
+  );
+  await page.goto(`/r/${token}`);
+  await page.getByRole("button", { name: "Belum sesuai" }).click();
+  await page.getByLabel("Tulis apa yang belum sesuai").fill("Tanggalnya salah");
+  await page.getByRole("button", { name: "Kirim masukan" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Proyek sedang sibuk. Coba lagi sebentar." })).toBeVisible();
+  await expect(page.getByLabel("Tulis apa yang belum sesuai")).toHaveValue("Tanggalnya salah");
+  await page.unroute("**/api/r/*/reject");
+  await page.getByRole("button", { name: "Kirim masukan" }).click();
+  await expect(page.getByText("Terima kasih, masukan Anda sudah kami terima.")).toBeVisible();
+});
+
 test("a 'Belum sesuai' text survives a round that ended meanwhile", async ({ dev, project, requesterCtx }) => {
   const text = "Totalnya masih salah, mohon dicek lagi";
   const snap = await snapshot(dev.request, project.id);

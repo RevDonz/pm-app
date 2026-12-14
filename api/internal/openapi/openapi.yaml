@@ -1,0 +1,3745 @@
+# pm-app token API (spec 5.11). Source of openapi.json: after editing run `go generate ./internal/openapi`.
+openapi: 3.0.3
+info:
+  title: pm-app API
+  version: 3.0.0
+  description: |
+    API pm-app untuk skrip dan layanan lain.
+
+    **Autentikasi**: `Authorization: Bearer pm_…` (token pribadi, dibuat di Pengaturan, ditampilkan sekali). Token bekerja
+    sebagai pemiliknya dengan peran anggota: hanya proyek yang bisa ia lihat, dan bila token dibatasi, hanya proyek yang
+    dipilih. Scope `read` hanya membaca; `write` juga menulis. Cookie diabaikan pada permintaan bertoken, dan endpoint di
+    luar dokumen ini menjawab 403 `token_not_allowed`.
+
+    **Data pemohon**: lewat token tidak bisa mengisi nama/email pemohon, mengirim komentar ke pemohon, atau memindahkan task
+    bila pemindahan itu mengirim email ke pemohon.
+
+    **Halaman umum** (halaman di luar proyek) bukan proyek: token yang tidak dibatasi proyek hanya bisa membaca halamannya
+    dan menemukannya lewat pencarian; token yang dibatasi proyek tidak bisa sama sekali.
+
+    **Batas**: 600 permintaan/menit per token dan 1.200/menit per pengguna; 30 token salah/menit per IP. Jawaban 429 membawa
+    `Retry-After`. Analitik, pencarian, dan lookup punya batas tambahan per pengguna.
+
+    **Error**: `{"error":{"code","message"}}`. Objek yang tersembunyi dan yang tidak ada dijawab sama (404). Field baru bisa
+    ditambahkan ke jawaban kapan saja.
+servers:
+- url: /
+security:
+- bearer: []
+tags:
+- name: Proyek
+- name: Task
+- name: Komentar
+- name: Relasi
+- name: Lampiran
+- name: Halaman
+- name: Cycle dan modul
+- name: Pencarian
+- name: Analitik
+- name: Dokumen
+- name: Webhook
+  description: "Webhook dibuat admin proyek di Pengaturan proyek (bukan lewat token). Setiap event dikirim sebagai satu `POST`\n\
+    `application/json` ke URL HTTPS Anda, berbentuk `WebhookEnvelope`.\n\n**Header**\n\n| Header | Isi |\n| --- | --- |\n\
+    | `X-PM-Event` | jenis event |\n| `X-PM-Delivery` | identitas pengiriman, sama pada setiap percobaan ulang (di luar tanda\
+    \ tangan) |\n| `X-PM-Signature` | `t=<unix>,v1=<hex HMAC-SHA256(secret, \"<t>.<body>\")>`; dua `v1=` selama 24 jam sesudah\
+    \ rahasia diputar |\n\n**Urutan penerimaan**: (1) verifikasi tanda tangan atas body mentah; (2) tolak `t` yang berselisih\
+    \ lebih dari 5 menit;\n(3) deduplikasi memakai `id` di dalam body (ikut ditandatangani); (4) pilih penanganan dari `type`\
+    \ di body.\n\n**Pengiriman**: minimal sekali, berurutan per webhook. Jawab 2xx dalam 10 detik. Gagal diulang sesudah 10\
+    \ dtk, 30 dtk,\n2 mnt, 10 mnt, 30 mnt, 1 jam, lalu tiap 2 jam; gagal terus 24 jam membuat webhook berstatus gagal. Redirect\
+    \ tidak diikuti.\n\n**Jenis event dan `data`**\n\n| `type` | `data` |\n| --- | --- |\n| `item.created`, `item.updated`\
+    \ | `{ \"item\": WebhookItem }` |\n| `item.deleted` | `WebhookItemDeleted` |\n| `comment.created`, `comment.updated` |\
+    \ `{ \"comment\": WebhookComment }` |\n| `comment.deleted`, `attachment.deleted` | `{ \"id\", \"item_id\" }` |\n| `relation.created`\
+    \ | `{ \"id\", \"kind\", \"from_item_id\", \"to_item_id\" }` |\n| `relation.deleted`, `label.deleted`, `cycle.deleted`,\
+    \ `module.deleted`, `page.deleted` | `{ \"id\" }` |\n| `attachment.created` | `{ \"id\", \"item_id\", \"file_name\", \"\
+    content_type\", \"size_bytes\", \"url\" }` (url butuh token baca) |\n| `status.updated` | daftar status proyek |\n| `label.*`,\
+    \ `cycle.*`, `module.*` | objek yang berubah |\n| `page.created`, `page.updated`, `page.restored` | `{ \"page\": { \"\
+    id\", \"title\", \"parent_id\", \"url\" } }`; `page.updated` hanya bila judul atau induk berubah |\n| `project.updated`\
+    \ | `{ \"project\": { \"id\", \"key\", \"name\", \"archived\" } }` |\n| `project.resync` | `{ \"reason\" }`: baca ulang\
+    \ proyek lewat API |\n| `webhook.ping` | `{ \"message\": \"pong\" }`, `seq` null |\n| `webhook.gap` | `WebhookGap`: event\
+    \ dalam rentang itu tidak dikirim; baca ulang proyek |\n\n**Yang tidak pernah dikirim**: alamat email apa pun, nama pemohon,\
+    \ deskripsi task, isi komentar pemohon atau komentar ke\npemohon, event dari masa task masih di Intake, event tampilan\
+    \ dan keanggotaan, serta apa pun dari Halaman umum. Judul,\nkomentar internal, nama berkas, tujuan cycle, dan deskripsi\
+    \ modul dikirim apa adanya dan bisa memuat nama pemohon.\n\nAbaikan `id` yang tidak Anda kenal (mis. `comment.deleted`\
+    \ untuk konten Intake) dan field baru di `data`.\n\n**Verifikasi, Go**\n\n```go\nfunc verify(header string, body []byte,\
+    \ secret string, now time.Time) bool {\n\tvar t string\n\tvar sigs []string\n\tfor _, part := range strings.Split(header,\
+    \ \",\") {\n\t\tk, v, _ := strings.Cut(part, \"=\")\n\t\tswitch k {\n\t\tcase \"t\":\n\t\t\tt = v\n\t\tcase \"v1\":\n\t\
+    \t\tsigs = append(sigs, v)\n\t\t}\n\t}\n\tsec, err := strconv.ParseInt(t, 10, 64)\n\tif err != nil || now.Sub(time.Unix(sec,\
+    \ 0)).Abs() > 5*time.Minute {\n\t\treturn false\n\t}\n\tm := hmac.New(sha256.New, []byte(secret))\n\tm.Write([]byte(t\
+    \ + \".\"))\n\tm.Write(body)\n\twant := []byte(hex.EncodeToString(m.Sum(nil)))\n\tfor _, s := range sigs {\n\t\tif hmac.Equal(want,\
+    \ []byte(s)) {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}\n// lalu: lewati bila env.ID sudah pernah diproses (X-PM-Delivery\
+    \ yang sama).\n```\n\n**Verifikasi, Node**\n\n```js\nconst crypto = require(\"node:crypto\");\n\nfunction verify(header,\
+    \ rawBody, secret, now = Date.now()) {\n  const parts = header.split(\",\").map((p) => p.split(\"=\"));\n  const t = parts.find(([k])\
+    \ => k === \"t\")?.[1];\n  if (!t || Math.abs(now / 1000 - Number(t)) > 300) return false;\n  const want = Buffer.from(crypto.createHmac(\"\
+    sha256\", secret).update(`${t}.`).update(rawBody).digest(\"hex\"));\n  return parts.some(([k, v]) => k === \"v1\" && v.length\
+    \ === want.length && crypto.timingSafeEqual(want, Buffer.from(v)));\n}\n// lalu: lewati bila body.id sudah pernah diproses\
+    \ (X-PM-Delivery yang sama).\n```\n\n**Verifikasi, Python**\n\n```python\nimport hashlib, hmac, time\n\ndef verify(header:\
+    \ str, body: bytes, secret: str, now: float | None = None) -> bool:\n    parts = [p.split(\"=\", 1) for p in header.split(\"\
+    ,\")]\n    t = next((v for k, v in parts if k == \"t\"), \"\")\n    if not t.isdigit() or abs((now or time.time()) - int(t))\
+    \ > 300:\n        return False\n    want = hmac.new(secret.encode(), t.encode() + b\".\" + body, hashlib.sha256).hexdigest()\n\
+    \    return any(k == \"v1\" and hmac.compare_digest(want, v) for k, v in parts)\n# lalu: lewati bila body[\"id\"] sudah\
+    \ pernah diproses (X-PM-Delivery yang sama).\n```\n"
+paths:
+  /api/projects:
+    get:
+      tags:
+      - Proyek
+      summary: Daftar proyek
+      x-pm-scope: read
+      x-pm-errors:
+      - internal
+      - invalid_archived_param
+      - invalid_token
+      - rate_limited
+      - token_expired
+      responses:
+        '200':
+          description: Berhasil.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Project'
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: 'Isian tidak valid. Kode: invalid_archived_param.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: archived
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - '0'
+          - '1'
+        description: '1: proyek yang diarsipkan.'
+  /api/projects/{id}/snapshot:
+    get:
+      tags:
+      - Proyek
+      summary: Isi board proyek
+      x-pm-scope: read
+      x-pm-errors:
+      - internal
+      - invalid_token
+      - project_not_found
+      - rate_limited
+      - system_project
+      - token_expired
+      - token_project_forbidden
+      responses:
+        '200':
+          description: Berhasil.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Snapshot'
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'Tidak diizinkan untuk token ini. Kode: token_project_forbidden, system_project.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'Tidak ada atau tersembunyi. Kode: project_not_found.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Id proyek.
+  /api/projects/{id}/members:
+    get:
+      tags:
+      - Proyek
+      summary: Anggota proyek
+      x-pm-scope: read
+      x-pm-errors:
+      - internal
+      - invalid_token
+      - project_not_found
+      - rate_limited
+      - system_project
+      - token_expired
+      - token_project_forbidden
+      responses:
+        '200':
+          description: Berhasil.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Member'
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'Tidak diizinkan untuk token ini. Kode: token_project_forbidden, system_project.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'Tidak ada atau tersembunyi. Kode: project_not_found.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Id proyek.
+  /api/items/{id}:
+    get:
+      tags:
+      - Task
+      summary: Satu task dengan komentar dan aktivitas
+      x-pm-scope: read
+      x-pm-errors:
+      - internal
+      - invalid_token
+      - item_not_found
+      - rate_limited
+      - token_expired
+      - token_project_forbidden
+      responses:
+        '200':
+          description: Berhasil.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ItemDetail'
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'Tidak diizinkan untuk token ini. Kode: token_project_forbidden.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'Tidak ada atau tersembunyi. Kode: item_not_found.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Id task.
+    patch:
+      tags:
+      - Task
+      summary: Ubah task
+      x-pm-scope: write
+      x-pm-errors:
+      - internal
+      - invalid_assignee
+      - invalid_bug_field
+      - invalid_cycle
+      - invalid_dates
+      - invalid_description
+      - invalid_due_date
+      - invalid_estimate
+      - invalid_json
+      - invalid_label
+      - invalid_module
+      - invalid_mutation_id
+      - invalid_parent
+      - invalid_priority
+      - invalid_start_date
+      - invalid_title
+      - invalid_token
+      - invalid_type
+      - item_archived
+      - item_in_intake
+      - item_not_found
+      - payload_too_large
+      - project_archived
+      - project_busy
+      - rate_limited
+      - reload_required
+      - system_project
+      - token_expired
+      - token_not_allowed
+      - token_project_forbidden
+      - token_read_only
+      - use_move
+      - version_conflict
+      responses:
+        '200':
+          description: Berhasil.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/Item'
+                - $ref: '#/components/schemas/ItemFull'
+        '400':
+          description: 'Body bukan JSON yang dikenal. Kode: invalid_json.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'Tidak diizinkan untuk token ini. Kode: token_read_only, token_project_forbidden, token_not_allowed,
+            system_project.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'Tidak ada atau tersembunyi. Kode: item_not_found.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: 'Bertentangan dengan keadaan sekarang. Kode: project_archived, item_archived, reload_required, version_conflict,
+            item_in_intake.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          description: 'Body terlalu besar. Kode: payload_too_large.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: 'Isian tidak valid. Kode: use_move, invalid_description, invalid_bug_field, invalid_title, invalid_type,
+            invalid_priority, invalid_due_date, invalid_start_date, invalid_dates, invalid_estimate, invalid_assignee, invalid_label,
+            invalid_module, invalid_parent, invalid_cycle, invalid_mutation_id.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: 'Sedang sibuk. Coba lagi. Kode: project_busy.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      description: Jawaban berisi description hanya bila body memuatnya.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Id task.
+      - name: X-Client-Mutation-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          maxLength: 64
+        description: Opsional, ASCII cetak tanpa spasi. Pada POST task, pengulangan dengan id yang sama mengembalikan task
+          yang sudah dibuat.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ItemPatch'
+  /api/items/lookup:
+    get:
+      tags:
+      - Task
+      summary: Cari task dari kuncinya
+      x-pm-scope: read
+      x-pm-errors:
+      - internal
+      - invalid_token
+      - item_not_found
+      - rate_limited
+      - token_expired
+      responses:
+        '200':
+          description: Berhasil.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Lookup'
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'Tidak ada atau tersembunyi. Kode: item_not_found.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      description: Task di luar batas proyek token dijawab 404.
+      parameters:
+      - name: key
+        in: query
+        required: true
+        schema:
+          type: string
+          example: BIL-142
+  /api/search:
+    get:
+      tags:
+      - Pencarian
+      summary: Cari task dan halaman
+      x-pm-scope: read
+      x-pm-errors:
+      - internal
+      - invalid_limit
+      - invalid_project_id
+      - invalid_query
+      - invalid_scope
+      - invalid_token
+      - rate_limited
+      - search_timeout
+      - token_expired
+      responses:
+        '200':
+          description: Berhasil.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResponse'
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: 'Isian tidak valid. Kode: invalid_query, invalid_project_id, invalid_scope, invalid_limit.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: 'Sedang sibuk. Coba lagi. Kode: search_timeout.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: q
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 200
+      - name: project_id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+      - name: scope
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - active
+          - archived
+          - intake
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+        description: Default 20, maksimal 50.
+  /api/items/{id}/attachments:
+    get:
+      tags:
+      - Lampiran
+      summary: Daftar lampiran task
+      x-pm-scope: read
+      x-pm-errors:
+      - internal
+      - invalid_token
+      - item_not_found
+      - rate_limited
+      - token_expired
+      - token_project_forbidden
+      responses:
+        '200':
+          description: Berhasil.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  attachments:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Attachment'
+                required:
+                - attachments
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'Tidak diizinkan untuk token ini. Kode: token_project_forbidden.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'Tidak ada atau tersembunyi. Kode: item_not_found.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Id task.
+  /api/attachments/{id}:
+    get:
+      tags:
+      - Lampiran
+      summary: Unduh lampiran
+      x-pm-scope: read
+      x-pm-errors:
+      - attachment_not_found
+      - internal
+      - invalid_token
+      - rate_limited
+      - token_expired
+      - token_project_forbidden
+      responses:
+        '200':
+          description: Berhasil.
+          content:
+            '*/*':
+              schema:
+                type: string
+                format: binary
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'Tidak diizinkan untuk token ini. Kode: token_project_forbidden.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'Tidak ada atau tersembunyi. Kode: attachment_not_found.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      description: Content-Type mengikuti berkas; selalu dikirim sebagai unduhan.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Id lampiran.
+  /api/cycles/{id}/burndown:
+    get:
+      tags:
+      - Cycle dan modul
+      summary: Burndown satu cycle
+      x-pm-scope: read
+      x-pm-errors:
+      - cycle_not_found
+      - internal
+      - invalid_metric
+      - invalid_token
+      - rate_limited
+      - token_expired
+      - token_project_forbidden
+      responses:
+        '200':
+          description: Berhasil.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Burndown'
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'Tidak diizinkan untuk token ini. Kode: token_project_forbidden.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'Tidak ada atau tersembunyi. Kode: cycle_not_found.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: 'Isian tidak valid. Kode: invalid_metric.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Id cycle.
+      - name: metric
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - points
+          - count
+  /api/projects/{id}/progress:
+    get:
+      tags:
+      - Cycle dan modul
+      summary: Kemajuan cycle dan modul
+      x-pm-scope: read
+      x-pm-errors:
+      - internal
+      - invalid_token
+      - project_not_found
+      - rate_limited
+      - system_project
+      - token_expired
+      - token_project_forbidden
+      responses:
+        '200':
+          description: Berhasil.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Progress'
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'Tidak diizinkan untuk token ini. Kode: token_project_forbidden, system_project.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'Tidak ada atau tersembunyi. Kode: project_not_found.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Id proyek.
+  /api/projects/{id}/archived:
+    get:
+      tags:
+      - Task
+      summary: Task yang diarsipkan
+      x-pm-scope: read
+      x-pm-errors:
+      - internal
+      - invalid_cursor
+      - invalid_query
+      - invalid_token
+      - project_not_found
+      - rate_limited
+      - system_project
+      - token_expired
+      - token_project_forbidden
+      responses:
+        '200':
+          description: Berhasil.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArchivedPage'
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'Tidak diizinkan untuk token ini. Kode: token_project_forbidden, system_project.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'Tidak ada atau tersembunyi. Kode: project_not_found.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: 'Isian tidak valid. Kode: invalid_cursor, invalid_query.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Id proyek.
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+        description: next_cursor halaman sebelumnya.
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+  /api/projects/{id}/pages:
+    get:
+      tags:
+      - Halaman
+      summary: Daftar halaman
+      x-pm-scope: read
+      x-pm-errors:
+      - internal
+      - invalid_token
+      - project_not_found
+      - rate_limited
+      - token_expired
+      - token_project_forbidden
+      responses:
+        '200':
+          description: Berhasil.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pages:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Page'
+                required:
+                - pages
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'Tidak diizinkan untuk token ini. Kode: token_project_forbidden.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'Tidak ada atau tersembunyi. Kode: project_not_found.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Id proyek.
+  /api/pages/{id}:
+    get:
+      tags:
+      - Halaman
+      summary: Satu halaman dengan isinya
+      x-pm-scope: read
+      x-pm-errors:
+      - internal
+      - invalid_token
+      - page_not_found
+      - rate_limited
+      - token_expired
+      - token_project_forbidden
+      responses:
+        '200':
+          description: Berhasil.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PageContent'
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'Tidak diizinkan untuk token ini. Kode: token_project_forbidden.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'Tidak ada atau tersembunyi. Kode: page_not_found.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Id halaman.
+  /api/projects/{id}/analytics:
+    get:
+      tags:
+      - Analitik
+      summary: Analitik satu proyek
+      x-pm-scope: read
+      x-pm-errors:
+      - analytics_timeout
+      - internal
+      - invalid_filter
+      - invalid_range
+      - invalid_token
+      - project_not_found
+      - rate_limited
+      - system_project
+      - token_expired
+      - token_project_forbidden
+      - view_not_found
+      responses:
+        '200':
+          description: Berhasil.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Analytics'
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'Tidak diizinkan untuk token ini. Kode: token_project_forbidden, system_project.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'Tidak ada atau tersembunyi. Kode: project_not_found, view_not_found.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: 'Isian tidak valid. Kode: invalid_range, invalid_filter.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: 'Sedang sibuk. Coba lagi. Kode: analytics_timeout.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Id proyek.
+      - name: from
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+      - name: to
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+      - name: bucket
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - day
+          - week
+      - name: filter
+        in: query
+        required: false
+        schema:
+          type: string
+        description: Filter JSON; tidak bersama sv.
+      - name: sv
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: Id tampilan tersimpan.
+  /api/analytics/overview:
+    get:
+      tags:
+      - Analitik
+      summary: Ringkasan semua proyek
+      x-pm-scope: read
+      x-pm-errors:
+      - analytics_timeout
+      - internal
+      - invalid_range
+      - invalid_token
+      - rate_limited
+      - token_expired
+      responses:
+        '200':
+          description: Berhasil.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnalyticsOverview'
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: 'Isian tidak valid. Kode: invalid_range.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: 'Sedang sibuk. Coba lagi. Kode: analytics_timeout.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: from
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+      - name: to
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+      - name: bucket
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - day
+          - week
+  /api/projects/{id}/items:
+    post:
+      tags:
+      - Task
+      summary: Buat task
+      x-pm-scope: write
+      x-pm-errors:
+      - internal
+      - invalid_assignee
+      - invalid_cycle
+      - invalid_dates
+      - invalid_due_date
+      - invalid_estimate
+      - invalid_initial_status
+      - invalid_json
+      - invalid_label
+      - invalid_module
+      - invalid_mutation_id
+      - invalid_parent
+      - invalid_priority
+      - invalid_sort_key
+      - invalid_start_date
+      - invalid_status
+      - invalid_title
+      - invalid_token
+      - invalid_type
+      - item_in_intake
+      - item_not_found
+      - payload_too_large
+      - project_archived
+      - project_busy
+      - project_not_found
+      - rate_limited
+      - system_project
+      - token_expired
+      - token_not_allowed
+      - token_project_forbidden
+      - token_read_only
+      responses:
+        '201':
+          description: Dibuat.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Item'
+        '200':
+          description: Berhasil.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Item'
+        '400':
+          description: 'Body bukan JSON yang dikenal. Kode: invalid_json.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'Tidak diizinkan untuk token ini. Kode: token_read_only, token_project_forbidden, token_not_allowed,
+            system_project.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'Tidak ada atau tersembunyi. Kode: project_not_found, item_not_found.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: 'Bertentangan dengan keadaan sekarang. Kode: project_archived, item_in_intake.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          description: 'Body terlalu besar. Kode: payload_too_large.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: 'Isian tidak valid. Kode: invalid_status, invalid_initial_status, invalid_sort_key, invalid_title,
+            invalid_type, invalid_priority, invalid_due_date, invalid_start_date, invalid_dates, invalid_estimate, invalid_assignee,
+            invalid_label, invalid_module, invalid_parent, invalid_cycle, invalid_mutation_id.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: 'Sedang sibuk. Coba lagi. Kode: project_busy.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      description: 200 bila X-Client-Mutation-Id sudah pernah membuat task ini.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Id proyek.
+      - name: X-Client-Mutation-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          maxLength: 64
+        description: Opsional, ASCII cetak tanpa spasi. Pada POST task, pengulangan dengan id yang sama mengembalikan task
+          yang sudah dibuat.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewItem'
+  /api/items/{id}/move:
+    post:
+      tags:
+      - Task
+      summary: Pindahkan task ke status lain
+      x-pm-scope: write
+      x-pm-errors:
+      - confirmation_pending
+      - internal
+      - invalid_completion_note
+      - invalid_json
+      - invalid_mutation_id
+      - invalid_reason
+      - invalid_sort_key
+      - invalid_status
+      - invalid_token
+      - item_archived
+      - item_in_intake
+      - item_not_found
+      - payload_too_large
+      - project_archived
+      - project_busy
+      - rate_limited
+      - reason_required
+      - requester_required
+      - stale
+      - system_project
+      - token_expired
+      - token_not_allowed
+      - token_project_forbidden
+      - token_read_only
+      responses:
+        '200':
+          description: Berhasil.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Item'
+        '400':
+          description: 'Body bukan JSON yang dikenal. Kode: invalid_json.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'Tidak diizinkan untuk token ini. Kode: token_read_only, token_project_forbidden, token_not_allowed,
+            system_project.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'Tidak ada atau tersembunyi. Kode: item_not_found.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: 'Bertentangan dengan keadaan sekarang. Kode: project_archived, item_archived, item_in_intake, stale.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          description: 'Body terlalu besar. Kode: payload_too_large.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: 'Isian tidak valid. Kode: invalid_status, invalid_sort_key, invalid_completion_note, invalid_reason,
+            reason_required, requester_required, confirmation_pending, invalid_mutation_id.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: 'Sedang sibuk. Coba lagi. Kode: project_busy.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      description: 403 token_not_allowed bila pemindahan akan mengirim email ke pemohon.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Id task.
+      - name: X-Client-Mutation-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          maxLength: 64
+        description: Opsional, ASCII cetak tanpa spasi. Pada POST task, pengulangan dengan id yang sama mengembalikan task
+          yang sudah dibuat.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MoveItem'
+  /api/items/{id}/comments:
+    post:
+      tags:
+      - Komentar
+      summary: Tambah komentar
+      x-pm-scope: write
+      x-pm-errors:
+      - empty_comment
+      - internal
+      - invalid_body
+      - invalid_json
+      - invalid_mutation_id
+      - invalid_token
+      - item_archived
+      - item_not_found
+      - payload_too_large
+      - project_archived
+      - project_busy
+      - rate_limited
+      - system_project
+      - token_expired
+      - token_not_allowed
+      - token_project_forbidden
+      - token_read_only
+      - too_many_mentions
+      responses:
+        '201':
+          description: Dibuat.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Comment'
+        '400':
+          description: 'Body bukan JSON yang dikenal. Kode: invalid_json.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'Tidak diizinkan untuk token ini. Kode: token_read_only, token_project_forbidden, token_not_allowed,
+            system_project.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'Tidak ada atau tersembunyi. Kode: item_not_found.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: 'Bertentangan dengan keadaan sekarang. Kode: project_archived, item_archived.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          description: 'Body terlalu besar. Kode: payload_too_large.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: 'Isian tidak valid. Kode: invalid_body, empty_comment, too_many_mentions, invalid_mutation_id.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: 'Sedang sibuk. Coba lagi. Kode: project_busy.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Id task.
+      - name: X-Client-Mutation-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          maxLength: 64
+        description: Opsional, ASCII cetak tanpa spasi. Pada POST task, pengulangan dengan id yang sama mengembalikan task
+          yang sudah dibuat.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewComment'
+  /api/items/{id}/relations:
+    post:
+      tags:
+      - Relasi
+      summary: Hubungkan dua task
+      x-pm-scope: write
+      x-pm-errors:
+      - internal
+      - invalid_json
+      - invalid_kind
+      - invalid_mutation_id
+      - invalid_relation
+      - invalid_token
+      - item_archived
+      - item_in_intake
+      - item_not_found
+      - payload_too_large
+      - project_archived
+      - project_busy
+      - rate_limited
+      - relation_cycle
+      - relation_exists
+      - system_project
+      - token_expired
+      - token_project_forbidden
+      - token_read_only
+      - too_many_relations
+      responses:
+        '201':
+          description: Dibuat.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  relation:
+                    $ref: '#/components/schemas/Relation'
+                required:
+                - relation
+        '400':
+          description: 'Body bukan JSON yang dikenal. Kode: invalid_json.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'Tidak diizinkan untuk token ini. Kode: token_read_only, token_project_forbidden, system_project.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'Tidak ada atau tersembunyi. Kode: item_not_found.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: 'Bertentangan dengan keadaan sekarang. Kode: project_archived, item_archived, item_in_intake, relation_exists,
+            relation_cycle.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          description: 'Body terlalu besar. Kode: payload_too_large.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: 'Isian tidak valid. Kode: invalid_kind, invalid_relation, too_many_relations, invalid_mutation_id.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: 'Sedang sibuk. Coba lagi. Kode: project_busy.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Id task.
+      - name: X-Client-Mutation-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          maxLength: 64
+        description: Opsional, ASCII cetak tanpa spasi. Pada POST task, pengulangan dengan id yang sama mengembalikan task
+          yang sudah dibuat.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewRelation'
+  /api/relations/{id}:
+    delete:
+      tags:
+      - Relasi
+      summary: Hapus relasi
+      x-pm-scope: write
+      x-pm-errors:
+      - internal
+      - invalid_mutation_id
+      - invalid_token
+      - item_archived
+      - project_archived
+      - project_busy
+      - rate_limited
+      - relation_not_found
+      - system_project
+      - token_expired
+      - token_project_forbidden
+      - token_read_only
+      responses:
+        '204':
+          description: Dihapus.
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: 'Tidak diizinkan untuk token ini. Kode: token_read_only, token_project_forbidden, system_project.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: 'Tidak ada atau tersembunyi. Kode: relation_not_found.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: 'Bertentangan dengan keadaan sekarang. Kode: project_archived, item_archived.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: 'Isian tidak valid. Kode: invalid_mutation_id.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: 'Sedang sibuk. Coba lagi. Kode: project_busy.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: Id relasi.
+      - name: X-Client-Mutation-Id
+        in: header
+        required: false
+        schema:
+          type: string
+          maxLength: 64
+        description: Opsional, ASCII cetak tanpa spasi. Pada POST task, pengulangan dengan id yang sama mengembalikan task
+          yang sudah dibuat.
+  /api/openapi.json:
+    get:
+      tags:
+      - Dokumen
+      summary: Dokumen OpenAPI ini
+      x-pm-scope: read
+      x-pm-errors:
+      - internal
+      - invalid_token
+      - rate_limited
+      - token_expired
+      responses:
+        '200':
+          description: Berhasil.
+          content:
+            application/json:
+              schema:
+                type: object
+        '401':
+          description: 'Token salah, dicabut, atau kedaluwarsa. Kode: invalid_token, token_expired.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: 'Terlalu sering. Lihat Retry-After. Kode: rate_limited.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: 'Kesalahan server. Kode: internal.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      description: Juga bisa dibaca dengan sesi login.
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: 'Token pribadi: `pm_` diikuti 49 karakter.'
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+              description: Pesan bahasa Indonesia untuk pengguna.
+          required:
+          - code
+          - message
+      required:
+      - error
+      description: Semua error berbentuk ini. Bedakan lewat code, bukan message.
+    Project:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        key:
+          type: string
+        name:
+          type: string
+        emoji:
+          type: string
+        is_private:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        archived_at:
+          type: string
+          format: date-time
+          nullable: true
+        auto_archive_days:
+          type: integer
+          enum:
+          - 7
+          - 14
+          - 30
+          - 60
+          - 90
+          nullable: true
+      required:
+      - id
+      - key
+      - name
+      - emoji
+      - is_private
+      - created_at
+      - archived_at
+      - auto_archive_days
+    Status:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        category:
+          type: string
+          enum:
+          - backlog
+          - unstarted
+          - started
+          - review
+          - awaiting_confirmation
+          - done
+          - cancelled
+        position:
+          type: integer
+        color:
+          type: string
+      required:
+      - id
+      - name
+      - category
+      - position
+      - color
+    Label:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        color:
+          type: string
+      required:
+      - id
+      - project_id
+      - name
+      - color
+    Member:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        handle:
+          type: string
+        avatar_color:
+          type: string
+        role:
+          type: string
+          enum:
+          - admin
+          - member
+      required:
+      - id
+      - name
+      - handle
+      - avatar_color
+      - role
+    Confirmation:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        round:
+          type: integer
+        status:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        note:
+          type: string
+          nullable: true
+      required:
+      - id
+      - round
+      - status
+      - expires_at
+      - note
+    LastEmail:
+      type: object
+      properties:
+        outbox_id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+        status:
+          type: string
+        updated_at:
+          type: string
+          format: date-time
+      required:
+      - outbox_id
+      - kind
+      - status
+      - updated_at
+    Requester:
+      type: object
+      properties:
+        name:
+          type: string
+        email:
+          type: string
+        confirmation:
+          type: object
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/Confirmation'
+        last_email:
+          type: object
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/LastEmail'
+      required:
+      - name
+      - email
+      - confirmation
+      - last_email
+    Bug:
+      type: object
+      properties:
+        severity:
+          type: string
+          nullable: true
+        app_version:
+          type: string
+          nullable: true
+        environment:
+          type: string
+          nullable: true
+        steps:
+          type: string
+          nullable: true
+      required:
+      - severity
+      - app_version
+      - environment
+      - steps
+    Item:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        number:
+          type: integer
+        key:
+          type: string
+          example: BIL-142
+        type:
+          type: string
+          enum:
+          - task
+          - bug
+          - feature
+        title:
+          type: string
+        has_description:
+          type: boolean
+        description_rev:
+          type: integer
+        status_id:
+          type: string
+          format: uuid
+        priority:
+          type: string
+          enum:
+          - none
+          - low
+          - medium
+          - high
+          - urgent
+        sort_key:
+          type: string
+        due_date:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+          nullable: true
+        assignee_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        label_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        created_by:
+          type: string
+          format: uuid
+        requester:
+          type: object
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/Requester'
+        bug:
+          type: object
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/Bug'
+        version:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        archived_at:
+          type: string
+          format: date-time
+        intake_state:
+          type: string
+        intake_snoozed_until:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+        start_date:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+        estimate_points:
+          type: integer
+          minimum: 0
+          maximum: 100
+        parent_id:
+          type: string
+          format: uuid
+        module_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        attachment_count:
+          type: integer
+        cycle_id:
+          type: string
+          format: uuid
+      required:
+      - id
+      - project_id
+      - number
+      - key
+      - type
+      - title
+      - has_description
+      - description_rev
+      - status_id
+      - priority
+      - sort_key
+      - due_date
+      - assignee_ids
+      - label_ids
+      - created_by
+      - requester
+      - bug
+      - version
+      - created_at
+      - updated_at
+      description: Task. Field yang kosong (null, [] atau 0) pada daftar opsional tidak dikirim.
+    ItemFull:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        number:
+          type: integer
+        key:
+          type: string
+          example: BIL-142
+        type:
+          type: string
+          enum:
+          - task
+          - bug
+          - feature
+        title:
+          type: string
+        has_description:
+          type: boolean
+        description_rev:
+          type: integer
+        status_id:
+          type: string
+          format: uuid
+        priority:
+          type: string
+          enum:
+          - none
+          - low
+          - medium
+          - high
+          - urgent
+        sort_key:
+          type: string
+        due_date:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+          nullable: true
+        assignee_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        label_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        created_by:
+          type: string
+          format: uuid
+        requester:
+          type: object
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/Requester'
+        bug:
+          type: object
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/Bug'
+        version:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        archived_at:
+          type: string
+          format: date-time
+        intake_state:
+          type: string
+        intake_snoozed_until:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+        start_date:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+        estimate_points:
+          type: integer
+          minimum: 0
+          maximum: 100
+        parent_id:
+          type: string
+          format: uuid
+        module_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        attachment_count:
+          type: integer
+        cycle_id:
+          type: string
+          format: uuid
+        description:
+          type: object
+          description: Dokumen teks kaya (ProseMirror JSON).
+          nullable: true
+      required:
+      - id
+      - project_id
+      - number
+      - key
+      - type
+      - title
+      - has_description
+      - description_rev
+      - status_id
+      - priority
+      - sort_key
+      - due_date
+      - assignee_ids
+      - label_ids
+      - created_by
+      - requester
+      - bug
+      - version
+      - created_at
+      - updated_at
+      - description
+      description: Task dengan deskripsinya.
+    Comment:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        item_id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum:
+          - member
+          - requester
+          - system
+        author_user_id:
+          type: string
+          format: uuid
+          nullable: true
+        author_label:
+          type: string
+          nullable: true
+        requester_name:
+          type: string
+          nullable: true
+        body:
+          type: object
+          description: Dokumen teks kaya (ProseMirror JSON).
+          nullable: true
+        body_text:
+          type: string
+        to_requester:
+          type: boolean
+        requester_email_status:
+          type: string
+        version:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        edited_at:
+          type: string
+          format: date-time
+          nullable: true
+      required:
+      - id
+      - item_id
+      - kind
+      - author_user_id
+      - author_label
+      - requester_name
+      - body
+      - body_text
+      - to_requester
+      - version
+      - created_at
+      - edited_at
+    Activity:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        item_id:
+          type: string
+          format: uuid
+          nullable: true
+        actor_user_id:
+          type: string
+          format: uuid
+          nullable: true
+        actor_label:
+          type: string
+          description: 'Lewat token: "Nama (API)".'
+          nullable: true
+        kind:
+          type: string
+        data:
+          type: object
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - item_id
+      - actor_user_id
+      - actor_label
+      - kind
+      - data
+      - created_at
+    Relation:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum:
+          - blocks
+          - duplicate_of
+          - relates_to
+        from_item_id:
+          type: string
+          format: uuid
+        to_item_id:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - project_id
+      - kind
+      - from_item_id
+      - to_item_id
+      - created_at
+    Attachment:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        item_id:
+          type: string
+          format: uuid
+        file_name:
+          type: string
+        content_type:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+        width:
+          type: integer
+          nullable: true
+        height:
+          type: integer
+          nullable: true
+        has_preview:
+          type: boolean
+        uploader_user_id:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - item_id
+      - file_name
+      - content_type
+      - size_bytes
+      - width
+      - height
+      - has_preview
+      - uploader_user_id
+      - created_at
+    Cycle:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        goal:
+          type: string
+          nullable: true
+        start_date:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+        end_date:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+        version:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - project_id
+      - name
+      - goal
+      - start_date
+      - end_date
+      - version
+      - created_at
+    Module:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+          nullable: true
+        lead_user_id:
+          type: string
+          format: uuid
+          nullable: true
+        start_date:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+          nullable: true
+        target_date:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+          nullable: true
+        version:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+      required:
+      - id
+      - project_id
+      - name
+      - description
+      - lead_user_id
+      - start_date
+      - target_date
+      - version
+      - created_at
+    SavedView:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        scope:
+          type: string
+          enum:
+          - personal
+          - shared
+        owner_user_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        filter:
+          type: object
+        layout:
+          type: string
+        sort:
+          type: object
+        version:
+          type: integer
+          format: int64
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        updated_by:
+          type: string
+          format: uuid
+          nullable: true
+      required:
+      - id
+      - project_id
+      - scope
+      - owner_user_id
+      - name
+      - filter
+      - layout
+      - version
+      - created_at
+      - updated_at
+      - updated_by
+    Page:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        parent_id:
+          type: string
+          format: uuid
+          nullable: true
+        title:
+          type: string
+        sort_key:
+          type: string
+        version:
+          type: integer
+          format: int64
+        content_rev:
+          type: integer
+          format: int64
+        has_content:
+          type: boolean
+        is_public:
+          type: boolean
+        created_by:
+          type: string
+          format: uuid
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_by:
+          type: string
+          format: uuid
+          nullable: true
+        updated_at:
+          type: string
+          format: date-time
+        content_updated_by:
+          type: string
+          format: uuid
+          nullable: true
+        content_updated_at:
+          type: string
+          format: date-time
+          nullable: true
+      required:
+      - id
+      - project_id
+      - parent_id
+      - title
+      - sort_key
+      - version
+      - content_rev
+      - has_content
+      - is_public
+      - created_by
+      - created_at
+      - updated_by
+      - updated_at
+      - content_updated_by
+      - content_updated_at
+    PageContent:
+      type: object
+      properties:
+        page:
+          $ref: '#/components/schemas/Page'
+        content:
+          type: object
+          description: Dokumen teks kaya (ProseMirror JSON).
+          nullable: true
+        mode:
+          type: string
+          enum:
+          - read
+          - write
+      required:
+      - page
+      - content
+      - mode
+    Snapshot:
+      type: object
+      properties:
+        project:
+          $ref: '#/components/schemas/Project'
+        statuses:
+          type: array
+          items:
+            $ref: '#/components/schemas/Status'
+        labels:
+          type: array
+          items:
+            $ref: '#/components/schemas/Label'
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/Member'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Item'
+        intake:
+          type: array
+          items:
+            $ref: '#/components/schemas/Item'
+        relations:
+          type: array
+          items:
+            $ref: '#/components/schemas/Relation'
+        cycles:
+          type: array
+          items:
+            $ref: '#/components/schemas/Cycle'
+        modules:
+          type: array
+          items:
+            $ref: '#/components/schemas/Module'
+        views:
+          type: array
+          items:
+            $ref: '#/components/schemas/SavedView'
+        pages:
+          type: array
+          items:
+            $ref: '#/components/schemas/Page'
+        seq:
+          type: integer
+          format: int64
+        protocol:
+          type: integer
+      required:
+      - project
+      - statuses
+      - labels
+      - members
+      - items
+      - intake
+      - relations
+      - cycles
+      - modules
+      - views
+      - pages
+      - seq
+      - protocol
+    ItemDetail:
+      type: object
+      properties:
+        item:
+          $ref: '#/components/schemas/ItemFull'
+        comments:
+          type: array
+          items:
+            $ref: '#/components/schemas/Comment'
+        activity:
+          type: array
+          items:
+            $ref: '#/components/schemas/Activity'
+      required:
+      - item
+      - comments
+      - activity
+    ProjectRef:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        key:
+          type: string
+          description: Kosong untuk Halaman umum.
+        name:
+          type: string
+        emoji:
+          type: string
+      required:
+      - id
+      - key
+      - name
+      - emoji
+    Segment:
+      type: object
+      properties:
+        text:
+          type: string
+        hit:
+          type: boolean
+      required:
+      - text
+      - hit
+    SearchResult:
+      type: object
+      properties:
+        item:
+          $ref: '#/components/schemas/Item'
+        project:
+          $ref: '#/components/schemas/ProjectRef'
+        match:
+          type: string
+        snippet:
+          type: array
+          items:
+            $ref: '#/components/schemas/Segment'
+          nullable: true
+      required:
+      - item
+      - project
+      - match
+      - snippet
+    PageHit:
+      type: object
+      properties:
+        page:
+          type: object
+          properties:
+            id:
+              type: string
+              format: uuid
+            title:
+              type: string
+            project_id:
+              type: string
+              format: uuid
+          required:
+          - id
+          - title
+          - project_id
+        project:
+          $ref: '#/components/schemas/ProjectRef'
+        match:
+          type: string
+          enum:
+          - title
+          - content
+        snippet:
+          type: array
+          items:
+            $ref: '#/components/schemas/Segment'
+          nullable: true
+      required:
+      - page
+      - project
+      - match
+      - snippet
+    SearchResponse:
+      type: object
+      properties:
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/SearchResult'
+        pages:
+          type: array
+          items:
+            $ref: '#/components/schemas/PageHit'
+      required:
+      - results
+      - pages
+    Lookup:
+      type: object
+      properties:
+        item:
+          $ref: '#/components/schemas/ItemFull'
+        project:
+          $ref: '#/components/schemas/ProjectRef'
+      required:
+      - item
+      - project
+    BurndownDay:
+      type: object
+      properties:
+        date:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+        scope:
+          type: integer
+          nullable: true
+        remaining:
+          type: integer
+          nullable: true
+        ideal:
+          type: number
+      required:
+      - date
+      - scope
+      - remaining
+      - ideal
+    Burndown:
+      type: object
+      properties:
+        metric:
+          type: string
+          enum:
+          - points
+          - count
+        days:
+          type: array
+          items:
+            $ref: '#/components/schemas/BurndownDay'
+        current:
+          type: object
+          properties:
+            scope:
+              type: integer
+            remaining:
+              type: integer
+            done:
+              type: integer
+          required:
+          - scope
+          - remaining
+          - done
+      required:
+      - metric
+      - days
+      - current
+    Progress:
+      type: object
+      properties:
+        cycles:
+          type: array
+          items:
+            type: object
+            properties:
+              cycle_id:
+                type: string
+                format: uuid
+              metric:
+                type: string
+              scope:
+                type: integer
+              remaining:
+                type: integer
+              done:
+                type: integer
+            required:
+            - cycle_id
+            - metric
+            - scope
+            - remaining
+            - done
+        modules:
+          type: array
+          items:
+            type: object
+            properties:
+              module_id:
+                type: string
+                format: uuid
+              total:
+                type: integer
+              done:
+                type: integer
+              cancelled:
+                type: integer
+              points_total:
+                type: integer
+              points_done:
+                type: integer
+              points_cancelled:
+                type: integer
+            required:
+            - module_id
+            - total
+            - done
+            - cancelled
+            - points_total
+            - points_done
+            - points_cancelled
+      required:
+      - cycles
+      - modules
+    ArchivedPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Item'
+        next_cursor:
+          type: string
+          nullable: true
+      required:
+      - items
+      - next_cursor
+    Analytics:
+      type: object
+      properties:
+        range:
+          type: object
+          properties:
+            from:
+              type: string
+              format: date
+              description: Tanggal WIB, YYYY-MM-DD.
+            to:
+              type: string
+              format: date
+              description: Tanggal WIB, YYYY-MM-DD.
+            bucket:
+              type: string
+              enum:
+              - day
+              - week
+          required:
+          - from
+          - to
+          - bucket
+        generated_at:
+          type: string
+          format: date-time
+        totals:
+          type: object
+          properties:
+            open:
+              type: integer
+            overdue:
+              type: integer
+            created:
+              type: integer
+            done:
+              type: integer
+            cancelled:
+              type: integer
+          required:
+          - open
+          - overdue
+          - created
+          - done
+          - cancelled
+        by_category:
+          type: array
+          items:
+            type: object
+            properties:
+              category:
+                type: string
+                enum:
+                - backlog
+                - unstarted
+                - started
+                - review
+                - awaiting_confirmation
+                - done
+                - cancelled
+              count:
+                type: integer
+            required:
+            - category
+            - count
+        by_status:
+          type: array
+          items:
+            type: object
+            properties:
+              status_id:
+                type: string
+                format: uuid
+              name:
+                type: string
+              category:
+                type: string
+                enum:
+                - backlog
+                - unstarted
+                - started
+                - review
+                - awaiting_confirmation
+                - done
+                - cancelled
+              count:
+                type: integer
+            required:
+            - status_id
+            - name
+            - category
+            - count
+        by_assignee:
+          type: array
+          items:
+            type: object
+            properties:
+              user_id:
+                type: string
+                format: uuid
+                nullable: true
+              name:
+                type: string
+              open:
+                type: integer
+              open_points:
+                type: integer
+              done:
+                type: integer
+            required:
+            - user_id
+            - name
+            - open
+            - open_points
+            - done
+        by_label:
+          type: array
+          items:
+            type: object
+            properties:
+              label_id:
+                type: string
+                format: uuid
+              name:
+                type: string
+              color:
+                type: string
+              open:
+                type: integer
+            required:
+            - label_id
+            - name
+            - color
+            - open
+        created_vs_done:
+          type: array
+          items:
+            type: object
+            properties:
+              start:
+                type: string
+                format: date
+                description: Tanggal WIB, YYYY-MM-DD.
+              created:
+                type: integer
+              done:
+                type: integer
+              cancelled:
+                type: integer
+            required:
+            - start
+            - created
+            - done
+            - cancelled
+        velocity:
+          type: object
+          properties:
+            metric:
+              type: string
+            cycles:
+              type: array
+              items:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  name:
+                    type: string
+                  start_date:
+                    type: string
+                    format: date
+                    description: Tanggal WIB, YYYY-MM-DD.
+                  end_date:
+                    type: string
+                    format: date
+                    description: Tanggal WIB, YYYY-MM-DD.
+                  committed:
+                    type: integer
+                  completed:
+                    type: integer
+                required:
+                - id
+                - name
+                - start_date
+                - end_date
+                - committed
+                - completed
+            average_last_3:
+              type: number
+              nullable: true
+          required:
+          - metric
+          - cycles
+          - average_last_3
+      required:
+      - range
+      - generated_at
+      - totals
+      - by_category
+      - by_status
+      - by_assignee
+      - by_label
+      - created_vs_done
+      - velocity
+    AnalyticsOverview:
+      type: object
+      properties:
+        range:
+          type: object
+          properties:
+            from:
+              type: string
+              format: date
+              description: Tanggal WIB, YYYY-MM-DD.
+            to:
+              type: string
+              format: date
+              description: Tanggal WIB, YYYY-MM-DD.
+            bucket:
+              type: string
+              enum:
+              - day
+              - week
+          required:
+          - from
+          - to
+          - bucket
+        generated_at:
+          type: string
+          format: date-time
+        totals:
+          type: object
+          properties:
+            open:
+              type: integer
+            overdue:
+              type: integer
+            created:
+              type: integer
+            done:
+              type: integer
+          required:
+          - open
+          - overdue
+          - created
+          - done
+        projects:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              key:
+                type: string
+              name:
+                type: string
+              emoji:
+                type: string
+              open:
+                type: integer
+              overdue:
+                type: integer
+              created:
+                type: integer
+              done:
+                type: integer
+            required:
+            - id
+            - key
+            - name
+            - emoji
+            - open
+            - overdue
+            - created
+            - done
+      required:
+      - range
+      - generated_at
+      - totals
+      - projects
+    NewItem:
+      type: object
+      additionalProperties: false
+      required:
+      - title
+      properties:
+        title:
+          type: string
+        type:
+          type: string
+          enum:
+          - task
+          - bug
+          - feature
+        status_id:
+          type: string
+          format: uuid
+        priority:
+          type: string
+          enum:
+          - none
+          - low
+          - medium
+          - high
+          - urgent
+        assignee_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        label_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        module_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        due_date:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+          nullable: true
+        start_date:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+          nullable: true
+        estimate_points:
+          type: integer
+          minimum: 0
+          maximum: 100
+          nullable: true
+        parent_id:
+          type: string
+          format: uuid
+          nullable: true
+        cycle_id:
+          type: string
+          format: uuid
+          nullable: true
+        intake:
+          type: boolean
+        sort_key:
+          type: string
+      description: requester_name dan requester_email tidak boleh dikirim lewat token (403 token_not_allowed).
+    ItemPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+        type:
+          type: string
+          enum:
+          - task
+          - bug
+          - feature
+        priority:
+          type: string
+          enum:
+          - none
+          - low
+          - medium
+          - high
+          - urgent
+        due_date:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+          nullable: true
+        start_date:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+          nullable: true
+        estimate_points:
+          type: integer
+          minimum: 0
+          maximum: 100
+          nullable: true
+        parent_id:
+          type: string
+          format: uuid
+          nullable: true
+        cycle_id:
+          type: string
+          format: uuid
+          nullable: true
+        assignee_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        label_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        module_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        description:
+          type: object
+          description: Dokumen teks kaya (ProseMirror JSON).
+          nullable: true
+        expected_description_rev:
+          type: integer
+        expected_version:
+          type: integer
+          format: int64
+        bug:
+          type: object
+          properties:
+            severity:
+              type: string
+              nullable: true
+            app_version:
+              type: string
+              nullable: true
+            environment:
+              type: string
+              nullable: true
+            steps:
+              type: string
+              nullable: true
+          nullable: true
+      description: 'Hanya field yang dikirim yang berubah. description wajib disertai expected_description_rev. status_id
+        ditolak (422 use_move): pakai move. requester_* tidak boleh lewat token.'
+    MoveItem:
+      type: object
+      additionalProperties: false
+      required:
+      - status_id
+      properties:
+        status_id:
+          type: string
+          format: uuid
+        sort_key:
+          type: string
+        completion_note:
+          type: string
+          nullable: true
+        close_without_confirmation_reason:
+          type: string
+          nullable: true
+        notify_requester:
+          type: boolean
+    NewComment:
+      type: object
+      additionalProperties: false
+      required:
+      - body
+      properties:
+        body:
+          type: object
+          description: Dokumen teks kaya (ProseMirror JSON).
+        to_requester:
+          type: boolean
+          description: Selalu ditolak lewat token.
+    NewRelation:
+      type: object
+      additionalProperties: false
+      required:
+      - kind
+      - item_id
+      properties:
+        kind:
+          type: string
+          enum:
+          - blocks
+          - blocked_by
+          - duplicate_of
+          - relates_to
+        item_id:
+          type: string
+          format: uuid
+    WebhookProject:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        key:
+          type: string
+        name:
+          type: string
+      required:
+      - id
+      - key
+      - name
+    WebhookActor:
+      type: object
+      properties:
+        type:
+          type: string
+          enum:
+          - member
+          - requester
+          - system
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        via:
+          type: string
+          enum:
+          - api
+      required:
+      - type
+    WebhookRef:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          nullable: true
+      required:
+      - id
+      - name
+    WebhookEnvelope:
+      type: object
+      properties:
+        schema:
+          type: string
+          enum:
+          - pm.webhook.v1
+        id:
+          type: string
+          description: Sama dengan X-PM-Delivery, tetapi ikut ditandatangani.
+        type:
+          type: string
+        seq:
+          type: integer
+          format: int64
+          nullable: true
+        occurred_at:
+          type: string
+          format: date-time
+        project:
+          $ref: '#/components/schemas/WebhookProject'
+        actor:
+          $ref: '#/components/schemas/WebhookActor'
+        data:
+          type: object
+      required:
+      - schema
+      - id
+      - type
+      - seq
+      - occurred_at
+      - project
+      - actor
+      - data
+    WebhookItem:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        key:
+          type: string
+        number:
+          type: integer
+        type:
+          type: string
+          enum:
+          - task
+          - bug
+          - feature
+        title:
+          type: string
+        status:
+          type: object
+          properties:
+            id:
+              type: string
+              format: uuid
+            name:
+              type: string
+              nullable: true
+            category:
+              type: string
+              nullable: true
+          required:
+          - id
+          - name
+          - category
+        priority:
+          type: string
+          enum:
+          - none
+          - low
+          - medium
+          - high
+          - urgent
+        assignees:
+          type: array
+          items:
+            $ref: '#/components/schemas/WebhookRef'
+        labels:
+          type: array
+          items:
+            $ref: '#/components/schemas/WebhookRef'
+        start_date:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+          nullable: true
+        due_date:
+          type: string
+          format: date
+          description: Tanggal WIB, YYYY-MM-DD.
+          nullable: true
+        estimate_points:
+          type: integer
+          nullable: true
+        parent_id:
+          type: string
+          format: uuid
+          nullable: true
+        cycle_id:
+          type: string
+          format: uuid
+          nullable: true
+        module_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+        has_requester:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        version:
+          type: integer
+          format: int64
+        url:
+          type: string
+      required:
+      - id
+      - key
+      - number
+      - type
+      - title
+      - status
+      - priority
+      - assignees
+      - labels
+      - start_date
+      - due_date
+      - estimate_points
+      - parent_id
+      - cycle_id
+      - module_ids
+      - has_requester
+      - created_at
+      - updated_at
+      - version
+      - url
+    WebhookItemDeleted:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        key:
+          type: string
+          nullable: true
+        reason:
+          type: string
+      required:
+      - id
+      - key
+      - reason
+    WebhookComment:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        item_id:
+          type: string
+          format: uuid
+        item_key:
+          type: string
+        author:
+          $ref: '#/components/schemas/WebhookActor'
+        body_text:
+          type: string
+          nullable: true
+        body_truncated:
+          type: boolean
+        body_omitted:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        edited_at:
+          type: string
+          format: date-time
+          nullable: true
+      required:
+      - id
+      - item_id
+      - item_key
+      - author
+      - body_text
+      - created_at
+      - edited_at
+      description: body_text dipotong pada 16 KiB (body_truncated); komentar pemohon dan komentar ke pemohon tanpa isi (body_omitted).
+    WebhookGap:
+      type: object
+      properties:
+        from_seq:
+          type: integer
+          format: int64
+        to_seq:
+          type: integer
+          format: int64
+        reason:
+          type: string
+          enum:
+          - pruned
+          - restore
+          - skipped
+      required:
+      - from_seq
+      - to_seq
+      - reason

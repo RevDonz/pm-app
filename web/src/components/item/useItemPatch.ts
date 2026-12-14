@@ -3,13 +3,13 @@
 import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useContext, useState } from "react";
 import { isTempItem } from "@/components/board/useCreateItem";
-import { ApiError, apiFetch, newMutationId, RESYNC_MESSAGE } from "@/lib/api";
+import { ApiError, apiFetch, newMutationId, RESYNC_MESSAGE, WRITE_TIMEOUT_MS } from "@/lib/api";
 import { cancelLookups, lookupItem, patchLookups } from "@/lib/lookup";
 import { patchItem, type ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item } from "@/lib/types";
 
 /** A save that gets no answer for this long is rolled back (the server may still apply it; the echo corrects the panel). */
-export const PATCH_TIMEOUT_MS = 15_000;
+export const PATCH_TIMEOUT_MS = WRITE_TIMEOUT_MS;
 export { RESYNC_MESSAGE };
 export const FAILED_MESSAGE = "Gagal menyimpan perubahan";
 

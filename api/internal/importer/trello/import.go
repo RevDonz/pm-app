@@ -31,6 +31,8 @@ const (
 	maxTextRunes    = 16384 // Trello's own description limit; richtext.DocFromText shrinks further to fit MaxDocBytes
 	untitled        = "(tanpa judul)"
 	defaultLabelHex = "#5b4cf0"
+	// importSource is work_items.import_source of a Trello task (G65).
+	importSource = "trello"
 )
 
 // labelPalette maps Trello colour names onto the project's label colours.
@@ -63,6 +65,17 @@ func Import(ctx context.Context, tx pgx.Tx, d *events.Dispatcher, user auth.User
 	if err != nil {
 		return Result{}, unprocessable("not_trello", "Berkas bukan ekspor papan Trello")
 	}
+	// A card id that cannot be an import ref (control characters, NUL, over
+	// 200 characters) never comes from Trello: the file is refused before
+	// anything is written, never a 500 at the insert.
+	for i := range board.Cards {
+		if board.Cards[i].ID == "" {
+			continue
+		}
+		if board.Cards[i].ref, err = items.NormalizeImportRef(importSource, board.Cards[i].ID); err != nil {
+			return Result{}, unprocessable("not_trello", "Berkas bukan ekspor papan Trello")
+		}
+	}
 	q := dbq.New(tx)
 	if e := validateMapping(ctx, q, projectID, req); e != nil {
 		return Result{}, e
@@ -89,9 +102,27 @@ func Import(ctx context.Context, tx pgx.Tx, d *events.Dispatcher, user auth.User
 	}
 	commentsByCard := groupComments(board.Actions)
 	names := memberNames(board.Members)
+	cards := orderedCards(board)
+	// Re-import (G51, G65): a card whose id was imported into this project
+	// before, deleted task included, is skipped and counted as a duplicate;
+	// so is a card id repeated in the file. Tasks imported before Fase 3
+	// carry no ref and are not recognised.
+	known, err := items.ImportedRefs(ctx, q, projectID, importSource, cardRefs(cards))
+	if err != nil {
+		return Result{}, err
+	}
 
 	var res Result
-	for _, c := range orderedCards(board) {
+	for _, c := range cards {
+		if c.ref != "" {
+			if deleted, dup := known[c.ref]; dup {
+				res.Duplicates++
+				if deleted {
+					res.DuplicatesDeleted++
+				}
+				continue
+			}
+		}
 		statusID, ok := req.ListMap[c.IDList]
 		if !ok || (c.Closed && archiveStatus == nil) {
 			res.Skipped++
@@ -112,9 +143,13 @@ func Import(ctx context.Context, tx pgx.Tx, d *events.Dispatcher, user auth.User
 			AssigneeIDs: mappedUsers(c.IDMembers, req.MemberMap), LabelIDs: labelIDs, DueDate: dueDate(c.Due),
 			Description: richtext.DocFromText(cut(clean(c.Desc), maxTextRunes)), SortKey: sortKey,
 			CreatedBy: user.ID, Imported: true, SkipEvent: true,
+			ImportSource: sourceOf(c.ref), ImportRef: c.ref,
 		})
 		if err != nil {
 			return Result{}, err
+		}
+		if c.ref != "" {
+			known[c.ref] = false
 		}
 		res.ImportedItems++
 		for _, a := range commentsByCard[c.ID] {
@@ -202,6 +237,26 @@ func orderedCards(b Board) []Card {
 		return out[i].Pos < out[j].Pos
 	})
 	return out
+}
+
+// cardRefs lists the cards' refs, for one ImportedRefs lookup.
+func cardRefs(cards []Card) []string {
+	out := make([]string, 0, len(cards))
+	for _, c := range cards {
+		if c.ref != "" {
+			out = append(out, c.ref)
+		}
+	}
+	return out
+}
+
+// sourceOf is the import source of a card: none for a card without an id
+// (not a real export; it imports as before, without a ref).
+func sourceOf(ref string) string {
+	if ref == "" {
+		return ""
+	}
+	return importSource
 }
 
 func mappedUsers(trelloIDs []string, m map[string]*uuid.UUID) []uuid.UUID {

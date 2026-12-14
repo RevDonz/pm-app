@@ -109,6 +109,24 @@ func (e *Env) Do(method, path, body string, c *http.Cookie, hdr ...string) *http
 	return rec
 }
 
+// DoToken sends one request with the personal API token raw as
+// "Authorization: Bearer raw" (none when raw is ""), a JSON content type and
+// the header pairs hdr. Unlike Do it sends no cookie and no Origin unless hdr
+// has them.
+func (e *Env) DoToken(method, path, body, raw string, hdr ...string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if raw != "" {
+		req.Header.Set("Authorization", "Bearer "+raw)
+	}
+	for i := 0; i+1 < len(hdr); i += 2 {
+		req.Header.Set(hdr[i], hdr[i+1])
+	}
+	rec := httptest.NewRecorder()
+	e.H.ServeHTTP(rec, req)
+	return rec
+}
+
 // Login logs email in (password rahasia123) and returns its session cookie.
 func (e *Env) Login(email string) *http.Cookie {
 	e.T.Helper()

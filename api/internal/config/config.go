@@ -30,6 +30,16 @@ type Config struct {
 	CookieSecure   bool
 	UploadDir      string
 	TrustedProxies []netip.Prefix
+	// WebhookAllow is WEBHOOK_ALLOW_HOSTS, comma-separated and trimmed; main
+	// turns it into a webhooks.AllowList with
+	// webhooks.ParseAllowHosts(WebhookAllow, WebhookAllowBroad).
+	WebhookAllow []string
+	// WebhookAllowBroad (WEBHOOK_ALLOW_BROAD=1) admits allowlist CIDRs wider
+	// than /16 (IPv4) or /48 (IPv6).
+	WebhookAllowBroad bool
+	// WebhookTestLoopback (WEBHOOK_TEST_LOOPBACK=1) lets webhooks reach
+	// loopback, for dev and E2E only: refused unless BASE_URL is local.
+	WebhookTestLoopback bool
 
 	// Collaborative pages (§5.6.4, G73). All five set: the collab server is
 	// on; all empty: pages run in read mode (G50). InternalHTTPAddr is the
@@ -118,6 +128,34 @@ func Load() (Config, error) {
 		errs = append(errs, fmt.Errorf("TRUSTED_PROXIES: %w", err))
 	}
 	c.TrustedProxies = proxies
+	switch v := os.Getenv("WEBHOOK_ALLOW_BROAD"); v {
+	case "", "0":
+	case "1":
+		c.WebhookAllowBroad = true
+	default:
+		errs = append(errs, fmt.Errorf("WEBHOOK_ALLOW_BROAD %q must be 1 or unset", v))
+	}
+	for _, part := range strings.Split(os.Getenv("WEBHOOK_ALLOW_HOSTS"), ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if _, err := ParseAllowHost(part, c.WebhookAllowBroad); err != nil {
+			errs = append(errs, fmt.Errorf("WEBHOOK_ALLOW_HOSTS entry %q: %w", part, err))
+			continue
+		}
+		c.WebhookAllow = append(c.WebhookAllow, part)
+	}
+	switch v := os.Getenv("WEBHOOK_TEST_LOOPBACK"); v {
+	case "", "0":
+	case "1":
+		c.WebhookTestLoopback = true
+		if !localBaseURL(c) {
+			errs = append(errs, errors.New("WEBHOOK_TEST_LOOPBACK=1 is for dev and E2E only: BASE_URL must be http://localhost or http://127.0.0.1"))
+		}
+	default:
+		errs = append(errs, fmt.Errorf("WEBHOOK_TEST_LOOPBACK %q must be 1 or unset", v))
+	}
 	errs = append(errs, c.checkCollab()...)
 	switch os.Getenv("COLLAB_NOTIFY") {
 	case "":
@@ -172,8 +210,10 @@ func normalizeBaseURL(raw string) (string, error) {
 	return scheme + "://" + host, nil
 }
 
-// localBaseURL reports whether the app is served to this machine only, over
-// plain http: the gate of settings that only a test may use.
+// localBaseURL reports a dev/E2E deployment: BASE_URL (already normalised)
+// is http://localhost or http://127.0.0.1, with any port. Switches that
+// weaken a guard for tests (WEBHOOK_TEST_LOOPBACK, COLLAB_NOTIFY=off)
+// require it.
 func localBaseURL(c Config) bool {
 	u, err := url.Parse(c.BaseURL)
 	return err == nil && u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1")
@@ -200,6 +240,106 @@ func parseCIDRs(s string) ([]netip.Prefix, error) {
 		out = append(out, p)
 	}
 	return out, nil
+}
+
+// Allowlist CIDRs wider than these need WEBHOOK_ALLOW_BROAD=1.
+const (
+	minAllowBitsV4 = 16
+	minAllowBitsV6 = 48
+)
+
+var errNotHostName = errors.New("not a host name")
+
+// AllowHost is one parsed WEBHOOK_ALLOW_HOSTS entry: a host (lower-case
+// name without trailing dot, or canonical IP) with an optional port, or a
+// CIDR (Prefix valid). webhooks.AllowEntry is this type.
+type AllowHost struct {
+	Host   string
+	Port   uint16 // 0: no port named, so 443 and 8443 only
+	Prefix netip.Prefix
+}
+
+// ParseAllowHost is the one parser for WEBHOOK_ALLOW_HOSTS entries, used
+// by Load to validate and by webhooks.ParseAllowHosts to build the guard's
+// list. Forms: "host", "host:port", a bare IP, "[v6]" or "[v6]:port", or a
+// CIDR in network form, at least /16 (IPv4) or /48 (IPv6) unless
+// allowBroad.
+func ParseAllowHost(raw string, allowBroad bool) (AllowHost, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return AllowHost{}, errors.New("empty")
+	}
+	if strings.Contains(s, "/") {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return AllowHost{}, errors.New("not a CIDR")
+		}
+		if p.Addr().Is4In6() || p != p.Masked() {
+			return AllowHost{}, errors.New("CIDR must be a network address (host bits zero, no IPv4-mapped form)")
+		}
+		if !allowBroad && ((p.Addr().Is4() && p.Bits() < minAllowBitsV4) || (p.Addr().Is6() && p.Bits() < minAllowBitsV6)) {
+			return AllowHost{}, fmt.Errorf("CIDR wider than /%d (IPv4) or /%d (IPv6) needs WEBHOOK_ALLOW_BROAD=1", minAllowBitsV4, minAllowBitsV6)
+		}
+		return AllowHost{Prefix: p}, nil
+	}
+	if a, err := netip.ParseAddr(s); err == nil { // bare IP, IPv6 without brackets
+		if a.Zone() != "" || a.Is4In6() {
+			return AllowHost{}, errors.New("IP with a zone or in IPv4-mapped form")
+		}
+		return AllowHost{Host: a.String()}, nil
+	}
+	host, port, bracketed := s, uint16(0), strings.HasPrefix(s, "[")
+	if h, p, err := net.SplitHostPort(s); err == nil {
+		n, err := strconv.ParseUint(p, 10, 16)
+		if err != nil || n == 0 {
+			return AllowHost{}, errors.New("port must be 1-65535")
+		}
+		host, port = h, uint16(n)
+	} else if bracketed && strings.HasSuffix(s, "]") {
+		host = s[1 : len(s)-1]
+	}
+	if a, err := netip.ParseAddr(host); err == nil {
+		if a.Zone() != "" || a.Is4In6() || bracketed != a.Is6() {
+			return AllowHost{}, errors.New("brackets only around an IPv6 literal, without a zone")
+		}
+		return AllowHost{Host: a.String(), Port: port}, nil
+	}
+	if bracketed {
+		return AllowHost{}, errors.New("brackets only around an IPv6 literal")
+	}
+	host = NormalizeHostname(host)
+	if !ValidHostname(host) {
+		return AllowHost{}, errNotHostName
+	}
+	return AllowHost{Host: host, Port: port}, nil
+}
+
+// NormalizeHostname lower-cases a host name and drops one trailing dot.
+func NormalizeHostname(h string) string {
+	return strings.TrimSuffix(strings.ToLower(h), ".")
+}
+
+// ValidHostname: LDH labels (plus "_"), 1-63 bytes each, at most 253 in
+// all, and a last label that is not all digits (such a name is an IP in
+// disguise, e.g. "2130706433" or "0x7f.1", which some resolvers turn into
+// 127.0.0.1). h must be normalised.
+func ValidHostname(h string) bool {
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	labels := strings.Split(h, ".")
+	for _, l := range labels {
+		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(l); i++ {
+			c := l[i]
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+				return false
+			}
+		}
+	}
+	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
 }
 
 // checkCollab applies the collab rules (3b Global Constraints): all five

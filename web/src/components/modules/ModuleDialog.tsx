@@ -7,7 +7,7 @@ import { Dialog } from "@/components/ui/Dialog";
 import { FormError } from "@/components/ui/FormError";
 import { Input } from "@/components/ui/Input";
 import { cn } from "@/components/ui/cn";
-import { ApiError, newMutationId } from "@/lib/api";
+import { ApiError, newMutationId, isProjectBusy } from "@/lib/api";
 import { MAX_MODULE_DESCRIPTION, MAX_MODULE_NAME, moduleBody, moduleErrorText, validateModuleDraft, type ModuleFieldErrors, type ModuleForm } from "@/lib/modules";
 import type { Member, Module } from "@/lib/types";
 import { createModule, deleteModule, patchModule } from "./useModuleData";
@@ -222,7 +222,7 @@ function DeleteBody({ module, busyRef, onClose, onDeleted }: { module: Module; b
     } catch (err) {
       busyRef.current = false;
       setBusy(false);
-      setError(err instanceof ApiError && err.status >= 400 && err.status < 500 ? err.message : "Gagal menghapus modul. Coba lagi.");
+      setError(err instanceof ApiError && ((err.status >= 400 && err.status < 500) || isProjectBusy(err)) ? err.message : "Gagal menghapus modul. Coba lagi.");
     }
   }
   return (

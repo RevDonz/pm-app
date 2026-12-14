@@ -31,7 +31,36 @@ type (
 	// notification has no item key); empty keeps "[Key] Summary". LinkLabel is
 	// the button; empty is "Buka task".
 	NotificationData struct{ Key, Title, Summary, Text, Link, Subject, LinkLabel string }
+	// TokenCreatedData tells an owner that an API token was made. Scope is
+	// "read" or "write"; Projects is "Semua proyek" or the comma-joined keys.
+	// It never carries the token.
+	TokenCreatedData struct {
+		Name, Scope, Projects, IP string
+		At                        time.Time
+	}
+	// WebhookNoticeData tells someone that a project's webhook was created,
+	// got a new URL or was taken over (Action: WebhookCreated, …). Who did it,
+	// At when. Host is the URL's host only, never the URL: its path may be a
+	// credential. PreviousOwner marks the copy for the owner who lost the
+	// webhook; Project is empty there when they cannot see the project, and
+	// then Host is too for WebhookURLChanged.
+	WebhookNoticeData struct {
+		Action, Project, Host, Who string
+		At                         time.Time
+		PreviousOwner              bool
+	}
 )
+
+// WebhookNoticeData actions.
+const (
+	WebhookCreated    = "created"
+	WebhookURLChanged = "url_changed"
+	WebhookTakenOver  = "taken_over"
+)
+
+var webhookNoticeTitles = map[string]string{
+	WebhookCreated: "Webhook baru", WebhookURLChanged: "URL webhook diubah", WebhookTakenOver: "Webhook diambil alih",
+}
 
 type view struct {
 	AppName, BaseURL string
@@ -111,9 +140,19 @@ Buka dan balas:
 {{or .D.LinkLabel "Buka task"}}:
 {{.D.Link}}
 `,
+	"api_token_created": `Token API baru dibuat untuk akun Anda: {{.D.Name}}, {{if eq .D.Scope "write"}}Baca dan tulis{{else}}Baca saja{{end}}, {{.D.Projects}}, dari IP {{.D.IP}} pada {{jakarta .D.At}}. Bila bukan Anda, cabut token di Pengaturan dan reset password.
+`,
+	"webhook_notice": `{{if .D.PreviousOwner}}Webhook milik Anda di {{if .D.Project}}proyek {{line .D.Project}}{{else}}sebuah proyek privat{{end}} {{if eq .D.Action "url_changed"}}diubah alamatnya{{else}}diambil alih{{end}} oleh {{line .D.Who}} pada {{jakarta .D.At}}. Event proyek itu kini dikirim ke {{if .D.Host}}{{line .D.Host}}{{else}}alamat lain{{end}}.
+
+{{line .D.Who}} sekarang pemilik webhook itu. Bila ini tidak seharusnya terjadi, hubungi admin proyek.
+{{else}}{{if eq .D.Action "created"}}Webhook baru dibuat{{else if eq .D.Action "url_changed"}}URL webhook diubah{{else}}Webhook diambil alih{{end}} lewat akun Anda ({{line .D.Who}}) di proyek {{line .D.Project}} pada {{jakarta .D.At}}. Event proyek itu dikirim ke {{line .D.Host}}.
+
+Bila bukan Anda, hapus webhook itu di Pengaturan proyek dan reset password.
+{{end}}`,
 }
 
-// oneLine collapses CR/LF so user text cannot inject headers into a subject.
+// oneLine collapses CR/LF so user text cannot inject headers into a subject,
+// or lines into a body that uses it ("line" in the templates).
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
@@ -151,12 +190,21 @@ func NewRenderer(appName, baseURL string) *Renderer {
 			}
 			return fmt.Sprintf("[%s] %s", d.Key, d.Summary)
 		}),
+		"api_token_created": subjectFn(func(app string, _ TokenCreatedData) string {
+			return "Token API baru untuk akun " + app + " Anda"
+		}),
+		"webhook_notice": subjectFn(func(_ string, d WebhookNoticeData) string {
+			if d.Project == "" {
+				return webhookNoticeTitles[d.Action] + " di proyek privat"
+			}
+			return webhookNoticeTitles[d.Action] + " di proyek " + d.Project
+		}),
 	}
 	r := &Renderer{appName: appName, baseURL: baseURL, kinds: map[string]kindSpec{}}
 	for kind, subj := range subjects {
-		h := htmltemplate.Must(htmltemplate.New(kind).Funcs(htmltemplate.FuncMap{"jakarta": FormatJakarta}).
+		h := htmltemplate.Must(htmltemplate.New(kind).Funcs(htmltemplate.FuncMap{"jakarta": FormatJakarta, "line": oneLine}).
 			ParseFS(templatesFS, "templates/layout.html", "templates/"+kind+".html"))
-		t := texttemplate.Must(texttemplate.New(kind).Funcs(texttemplate.FuncMap{"jakarta": FormatJakarta}).
+		t := texttemplate.Must(texttemplate.New(kind).Funcs(texttemplate.FuncMap{"jakarta": FormatJakarta, "line": oneLine}).
 			Parse(textBodies[kind] + textFooter))
 		r.kinds[kind] = kindSpec{html: h, text: t, subject: subj}
 	}

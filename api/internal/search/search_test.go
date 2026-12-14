@@ -439,6 +439,36 @@ func TestSearchPlanInlinesVisibility(t *testing.T) {
 	testutil.RequireInlinedVisibility(t, plan)
 }
 
+// TestSearchAndLookupPlansInlinePrincipal: the search and lookup SQL run on
+// pm_principal_project_ids, inlined for a session (no api_tokens in the plan:
+// the NULL token folds away) and for a token (with api_tokens, evaluated once
+// per query, not per project row).
+func TestSearchAndLookupPlansInlinePrincipal(t *testing.T) {
+	e := newEnv(t)
+	require.Contains(t, search.SearchSQL, "pm_principal_project_ids")
+	require.Contains(t, search.LookupSQL, "pm_principal_project_ids")
+	require.NotContains(t, search.SearchSQL, "pm_visible_project_ids")
+	require.NotContains(t, search.LookupSQL, "pm_visible_project_ids")
+	session := auth.User{ID: e.admin}
+	tok := auth.User{ID: e.admin, Role: "member", Token: &auth.TokenGrant{ID: newID(), Scope: auth.ScopeRead}}
+	for name, p := range map[string]auth.User{"session": session, "token": tok} {
+		plans := map[string]string{}
+		for _, q := range []string{"login gagal", "BIL-142", "142"} {
+			plans["search "+q] = testutil.Explain(t, e.pool, search.SearchSQL, search.SearchArgsFor(p, q, nil)...)
+		}
+		plans["lookup"] = testutil.Explain(t, e.pool, search.LookupSQL, search.LookupArgsFor(p, "BIL-142")...)
+		for what, plan := range plans {
+			testutil.RequireInlinedVisibility(t, plan)
+			reads := strings.Contains(plan, "api_tokens")
+			assert.Equal(t, p.Token != nil, reads, "%s %s: api_tokens in plan = %v\n%s", name, what, reads, plan)
+			if p.Token != nil {
+				// the correlated form probed api_token_projects by project, per row
+				assert.NotContains(t, plan, "api_token_projects_project_idx", "%s %s: token branch correlated per project\n%s", name, what, plan)
+			}
+		}
+	}
+}
+
 // TestSearchPlanUsesIndexes: on enough rows every matcher reads its index
 // (UNION ALL branches, not one OR that forces a sequential scan).
 func TestSearchPlanUsesIndexes(t *testing.T) {

@@ -35,14 +35,20 @@ type ScopeChange struct {
 	Removed           bool
 	ActorUserID       *uuid.UUID
 	Source            string
+	// At is when the state began; nil is now(). Only prepareInsert sets it,
+	// for an import with an original creation time (G46): the task enters
+	// its cycle when it entered its first status.
+	At *time.Time
 }
 
-// RecordScope appends an item_scope_history row at now(), i.e. the start of
-// the caller's transaction: rows written by one transaction share their at
-// and are ordered by their UUIDv7 id. It must run in the transaction that
+// RecordScope appends an item_scope_history row at c.At, by default now(),
+// i.e. the start of the caller's transaction: rows written by one
+// transaction share their at and are ordered by their UUIDv7 id. It must run in the transaction that
 // changes the item and emits its event, whenever cycle_id or estimate_points
 // changes, an item is created in a cycle, or an item in a cycle is soft
-// deleted (Removed). It is the only writer of the table.
+// deleted (Removed). It is the only writer of the table but for
+// ImportBatch.Insert, which writes the same rows for many items
+// (InsertImportedScopeHistory).
 func RecordScope(ctx context.Context, tx pgx.Tx, c ScopeChange) error {
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -50,7 +56,7 @@ func RecordScope(ctx context.Context, tx pgx.Tx, c ScopeChange) error {
 	}
 	if err := dbq.New(tx).InsertScopeHistory(ctx, dbq.InsertScopeHistoryParams{
 		ID: id, ProjectID: c.ProjectID, ItemID: c.ItemID, CycleID: c.CycleID, EstimatePoints: c.EstimatePoints,
-		Removed: c.Removed, ActorUserID: c.ActorUserID, Source: c.Source,
+		Removed: c.Removed, ActorUserID: c.ActorUserID, Source: c.Source, At: tsOf(c.At),
 	}); err != nil {
 		return fmt.Errorf("items: record scope: %w", err)
 	}

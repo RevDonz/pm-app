@@ -262,7 +262,7 @@ func removeInTx(ctx context.Context, tx pgx.Tx, user auth.User, id, pid, itemID 
 		UploaderUserID: &a.UploaderUserID, SizeBytes: &a.SizeBytes, UploadedAt: a.CreatedAt}); err != nil {
 		return fmt.Errorf("attachments: record deleted: %w", err)
 	}
-	if err := items.LogActivity(ctx, tx, pid, &itemID, &user.ID, user.Name, KindRemoved,
+	if err := items.LogActivity(ctx, tx, pid, &itemID, &user.ID, user.ActorLabel(), KindRemoved,
 		map[string]any{"id": id, "file_name": a.FileName}); err != nil {
 		return err
 	}

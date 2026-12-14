@@ -16,7 +16,8 @@ import (
 var internalSecret = []byte("collab-to-api-secret-for-tests-0123456789")
 
 // The internal endpoints live only on the internal listener: the public
-// router (served on HTTP_ADDR, routed by Caddy) knows neither path.
+// router (served on HTTP_ADDR, routed by Caddy) knows neither path. A Bearer
+// header there is read as an API token (the collab secret is none: 401).
 func TestInternalNotOnPublicRouter(t *testing.T) {
 	h := server.New(server.Deps{BaseURL: "http://localhost:8780"})
 	for _, path := range []string{"/internal/collab/load", "/api/internal/collab/load", "/internal/collab/check", "/api/internal/collab/check",
@@ -27,6 +28,14 @@ func TestInternalNotOnPublicRouter(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+string(internalSecret))
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
+		if strings.HasPrefix(path, "/api/") {
+			assert.Equal(t, http.StatusUnauthorized, rec.Code, path)
+			assert.Contains(t, rec.Body.String(), `"invalid_token"`, path)
+			req = httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"page_id":"x"}`))
+			req.Header.Set("Origin", "http://localhost:8780")
+			rec = httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+		}
 		assert.Equal(t, http.StatusNotFound, rec.Code, path)
 	}
 }

@@ -3,6 +3,13 @@ INSERT INTO item_relations (id, project_id, from_item_id, to_item_id, kind, crea
 VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING id, project_id, kind, from_item_id, to_item_id, created_at;
 
+-- name: InsertImportedRelations :exec
+-- InsertRelation for many links of an import in one statement; the
+-- arrays run in parallel.
+INSERT INTO item_relations (id, project_id, from_item_id, to_item_id, kind, created_by)
+SELECT unnest(sqlc.arg(ids)::uuid[]), sqlc.arg(project_id)::uuid, unnest(sqlc.arg(from_item_ids)::uuid[]),
+       unnest(sqlc.arg(to_item_ids)::uuid[]), unnest(sqlc.arg(kinds)::text[]), sqlc.arg(created_by)::uuid;
+
 -- name: RelationExists :one
 -- Whether the exact directed row exists (from -> to of this kind).
 SELECT EXISTS (

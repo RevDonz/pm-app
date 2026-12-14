@@ -25,6 +25,7 @@ import (
 	"pmapp/internal/members"
 	"pmapp/internal/server"
 	"pmapp/internal/testutil"
+	"pmapp/internal/token"
 )
 
 const baseURL = "http://localhost:8780"
@@ -1246,4 +1247,53 @@ func TestMeEmailNotificationsDerivedFromKinds(t *testing.T) {
 	kinds, legacy = e.storedPrefs(id, c)
 	assert.Equal(t, []string{"assigned", "mentioned", "requester_replied"}, kinds)
 	assert.True(t, legacy)
+}
+
+// Every event that ends a user's sessions ends their API tokens too (G33, G72).
+func TestRevokeOnDeactivateResetReactivate(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.user("adm@x.test", "Admin", "rahasia123", "admin")
+	admin := e.login("adm@x.test", "rahasia123")
+	reason := func(raw string) string {
+		t.Helper()
+		var r *string
+		require.NoError(t, e.pool.QueryRow(ctx, `SELECT revoke_reason FROM api_tokens WHERE token_hash = $1 AND (revoked_at IS NULL) = (revoke_reason IS NULL)`,
+			token.Hash(raw)).Scan(&r))
+		if r == nil {
+			return ""
+		}
+		return *r
+	}
+	insert := func(id uuid.UUID) string { return testutil.InsertAPIToken(t, e.pool, id, testutil.TokenOpts{}) }
+
+	a := e.user("a@x.test", "A", "rahasia123", "member")
+	other := insert(e.user("lain@x.test", "Lain", "rahasia123", "member"))
+	tok := insert(a)
+	require.Equal(t, 204, e.do("DELETE", "/api/users/"+a.String(), "", admin, "").Code)
+	assert.Equal(t, "deactivated", reason(tok))
+
+	// A token the Fase 2 image left active on a deactivated account.
+	leftover := insert(a)
+	changed, err := members.Reactivate(ctx, e.pool, "a@x.test")
+	require.NoError(t, err)
+	require.True(t, changed)
+	assert.Equal(t, "deactivated", reason(leftover))
+
+	tok = insert(a)
+	changed, err = members.Reactivate(ctx, e.pool, "a@x.test")
+	require.NoError(t, err)
+	require.False(t, changed)
+	assert.Empty(t, reason(tok), "reactivating an active user changes nothing")
+
+	require.Equal(t, 202, e.do("POST", "/api/auth/password-reset", `{"email":"a@x.test"}`, nil, "").Code)
+	link := e.lastLinkToken("password_reset", "a@x.test")
+	require.Equal(t, 204, e.do("POST", "/api/auth/password-reset/"+link, `{"password":"rahasia456"}`, nil, "").Code)
+	assert.Equal(t, "password", reason(tok))
+
+	tok = insert(a)
+	require.NoError(t, members.AdminResetPassword(ctx, e.pool, "a@x.test", "rahasia789"))
+	assert.Equal(t, "password", reason(tok))
+	assert.Equal(t, "deactivated", reason(leftover), "an earlier reason is kept")
+	assert.Empty(t, reason(other), "other users keep their tokens")
 }

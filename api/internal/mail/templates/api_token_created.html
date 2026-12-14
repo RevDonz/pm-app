@@ -1,0 +1,2 @@
+{{define "content"}}<h1 style="margin:0 0 12px 0;font-size:20px;color:#1f2140;">Token API baru</h1>
+<p style="margin:0;">Token API baru dibuat untuk akun Anda: <strong>{{.D.Name}}</strong>, {{if eq .D.Scope "write"}}Baca dan tulis{{else}}Baca saja{{end}}, {{.D.Projects}}, dari IP {{.D.IP}} pada {{jakarta .D.At}}. Bila bukan Anda, cabut token di Pengaturan dan reset password.</p>{{end}}

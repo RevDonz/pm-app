@@ -121,5 +121,17 @@ code=$(curl "${CURL_OPTS[@]}" -o /dev/null -w '%{http_code}' "$BASE/api/pages/00
 code=${code:-000}
 if [[ "$code" == "401" ]]; then ok "GET /api/pages/<id>/share without session -> 401"; else fail "GET /api/pages/<id>/share without session -> $code, expected 401"; fi
 
+# 10. API tokens (Fase 3c): the OpenAPI document needs a session or a token, a bad token is refused with its own
+#     code, and another Authorization scheme (a proxy's Basic auth) does not turn a request into a token request.
+code=$(curl "${CURL_OPTS[@]}" -o /dev/null -w '%{http_code}' "$BASE/api/openapi.json" 2>/dev/null) || true
+code=${code:-000}
+if [[ "$code" == "401" ]]; then ok "GET /api/openapi.json without session -> 401"; else fail "GET /api/openapi.json without session -> $code, expected 401"; fi
+out=$(curl "${CURL_OPTS[@]}" -w '\n%{http_code}' -H 'Authorization: Bearer pm_invalid' "$BASE/api/projects" 2>/dev/null) || out=""
+code="${out##*$'\n'}"
+if [[ "$code" == "401" && "$out" == *invalid_token* ]]; then ok "GET /api/projects with a bad token -> 401 invalid_token"; else fail "GET /api/projects with a bad token -> ${out//$'\n'/ }, expected 401 invalid_token"; fi
+code=$(curl "${CURL_OPTS[@]}" -o /dev/null -w '%{http_code}' -H 'Authorization: Basic dXNlcjpwYXNz' "$BASE/api/healthz" 2>/dev/null) || true
+code=${code:-000}
+if [[ "$code" == "200" ]]; then ok "GET /api/healthz with Basic auth -> 200"; else fail "GET /api/healthz with Basic auth -> $code, expected 200"; fi
+
 if ((fails > 0)); then echo "$fails check(s) failed" >&2; exit 1; fi
 echo "all checks passed"

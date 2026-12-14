@@ -6,7 +6,7 @@ import { Dialog } from "@/components/ui/Dialog";
 import { FormError } from "@/components/ui/FormError";
 import { Input } from "@/components/ui/Input";
 import { cn } from "@/components/ui/cn";
-import { ApiError, newMutationId } from "@/lib/api";
+import { ApiError, newMutationId, isProjectBusy } from "@/lib/api";
 import { cycleErrorText, cycleLength, MAX_CYCLE_GOAL, MAX_CYCLE_NAME, validateCycleDraft, type CycleDraft, type CycleFieldErrors, type CycleForm } from "@/lib/cycles";
 import type { Cycle } from "@/lib/types";
 import { useMediaQuery } from "@/lib/useMediaQuery";
@@ -206,7 +206,7 @@ function DeleteBody({ cycle, busyRef, onClose, onDeleted }: { cycle: Cycle; busy
     } catch (err) {
       busyRef.current = false;
       setBusy(false);
-      setError(err instanceof ApiError && err.status >= 400 && err.status < 500 ? err.message : "Gagal menghapus siklus. Coba lagi.");
+      setError(err instanceof ApiError && ((err.status >= 400 && err.status < 500) || isProjectBusy(err)) ? err.message : "Gagal menghapus siklus. Coba lagi.");
     }
   }
   return (

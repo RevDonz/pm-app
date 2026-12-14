@@ -34,10 +34,18 @@ SELECT user_id FROM work_item_followers WHERE item_id = $1 ORDER BY user_id;
 SELECT DISTINCT user_id FROM notifications
 WHERE kind = 'mentioned' AND data->>'comment_id' = sqlc.arg(comment_id)::text;
 
--- name: InsertImportedComment :exec
--- Used by the Trello importer: created_at is the original comment time.
+-- name: InsertImportedComments :exec
+-- Comments of an import (Trello, Jira, Linear), one statement for many.
+-- created_at is the original time, never after the import (now()). The
+-- arrays run in parallel; the nil uuid and an empty label stand for NULL.
 INSERT INTO comments (id, item_id, kind, author_user_id, author_label, body, body_text, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
+SELECT c.id, c.item_id, c.kind, NULLIF(c.author_user_id, '00000000-0000-0000-0000-000000000000'::uuid),
+       NULLIF(c.author_label, ''), c.body, c.body_text, LEAST(c.created_at, now())
+FROM (SELECT unnest(sqlc.arg(ids)::uuid[]) AS id, unnest(sqlc.arg(item_ids)::uuid[]) AS item_id,
+             unnest(sqlc.arg(kinds)::text[]) AS kind, unnest(sqlc.arg(author_user_ids)::uuid[]) AS author_user_id,
+             unnest(sqlc.arg(author_labels)::text[]) AS author_label, unnest(sqlc.arg(bodies)::jsonb[]) AS body,
+             unnest(sqlc.arg(body_texts)::text[]) AS body_text,
+             unnest(sqlc.arg(created_ats)::timestamptz[]) AS created_at) c;
 
 -- name: MarkCommentEmailSkipped :exec
 -- The reply's requester email was skipped by the throttle (workflow

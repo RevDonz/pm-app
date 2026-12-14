@@ -83,6 +83,10 @@ SELECT key FROM projects WHERE id = $1;
 -- name: NextItemNumber :one
 UPDATE projects SET item_seq = item_seq + 1 WHERE id = $1 RETURNING item_seq, key;
 
+-- name: ReserveItemNumbers :one
+-- NextItemNumber for n items at once (an import): the last of the n numbers.
+UPDATE projects SET item_seq = item_seq + sqlc.arg(n)::int WHERE id = sqlc.arg(id) RETURNING item_seq;
+
 -- name: MaxItemSortKey :one
 SELECT COALESCE(max(sort_key), '')::text AS sort_key FROM work_items WHERE project_id = $1 AND deleted_at IS NULL;
 
@@ -91,12 +95,54 @@ SELECT COALESCE(max(sort_key), '')::text AS sort_key FROM work_items WHERE proje
 -- start_date, estimate_points, parent_id and cycle_id were validated by the
 -- caller under the project lock (parent: same project, active, not a
 -- sub-task; cycle: of the same project, and none for an intake request).
+-- import_source/import_ref are both NULL or both set (importers only, G51);
+-- created_at is the original creation time of an imported task (G46), else
+-- now(); updated_at is always the insert time.
 INSERT INTO work_items (id, project_id, number, type, title, description, description_text, status_id,
                         priority, sort_key, due_date, created_by, requester_name, requester_email,
-                        create_mutation_id, intake_state, start_date, estimate_points, parent_id, cycle_id)
+                        create_mutation_id, intake_state, start_date, estimate_points, parent_id, cycle_id,
+                        import_source, import_ref, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, sqlc.narg(create_mutation_id),
         sqlc.narg(intake_state), sqlc.narg(start_date), sqlc.narg(estimate_points), sqlc.narg(parent_id),
-        sqlc.narg(cycle_id));
+        sqlc.narg(cycle_id), sqlc.narg(import_source), sqlc.narg(import_ref),
+        COALESCE(sqlc.narg(created_at)::timestamptz, now()));
+
+-- name: InsertImportedItems :exec
+-- InsertItem for many items of an import in one statement (items.ImportBatch,
+-- which builds the rows the same way as Insert). The arrays run in
+-- parallel; an empty text (intake state, source, ref), the nil uuid, -1
+-- (estimate) and NULL stand for NULL.
+-- An import has no requester and no create_mutation_id.
+INSERT INTO work_items (id, project_id, number, type, title, description, description_text, status_id,
+                        priority, sort_key, due_date, created_by, intake_state, start_date, estimate_points,
+                        parent_id, cycle_id, import_source, import_ref, created_at)
+SELECT i.id, sqlc.arg(project_id)::uuid, i.number, i.type, i.title, i.description, i.description_text, i.status_id,
+       i.priority, i.sort_key, i.due_date, sqlc.arg(created_by)::uuid, NULLIF(i.intake_state, ''), i.start_date,
+       NULLIF(i.estimate_points, -1), NULLIF(i.parent_id, '00000000-0000-0000-0000-000000000000'::uuid),
+       NULLIF(i.cycle_id, '00000000-0000-0000-0000-000000000000'::uuid), NULLIF(i.import_source, ''),
+       NULLIF(i.import_ref, ''), COALESCE(i.created_at, now())
+FROM (SELECT unnest(sqlc.arg(ids)::uuid[]) AS id, unnest(sqlc.arg(numbers)::int[]) AS number,
+             unnest(sqlc.arg(types)::text[]) AS type, unnest(sqlc.arg(titles)::text[]) AS title,
+             unnest(sqlc.arg(descriptions)::jsonb[]) AS description,
+             unnest(sqlc.arg(description_texts)::text[]) AS description_text,
+             unnest(sqlc.arg(status_ids)::uuid[]) AS status_id, unnest(sqlc.arg(priorities)::text[]) AS priority,
+             unnest(sqlc.arg(sort_keys)::text[]) AS sort_key, unnest(sqlc.arg(due_dates)::date[]) AS due_date,
+             unnest(sqlc.arg(intake_states)::text[]) AS intake_state,
+             unnest(sqlc.arg(start_dates)::date[]) AS start_date,
+             unnest(sqlc.arg(estimate_points)::smallint[]) AS estimate_points,
+             unnest(sqlc.arg(parent_ids)::uuid[]) AS parent_id, unnest(sqlc.arg(cycle_ids)::uuid[]) AS cycle_id,
+             unnest(sqlc.arg(import_sources)::text[]) AS import_source,
+             unnest(sqlc.arg(import_refs)::text[]) AS import_ref,
+             unnest(sqlc.arg(created_ats)::timestamptz[]) AS created_at) i;
+
+-- name: ImportedRefs :many
+-- Which of refs were already imported into the project from source,
+-- soft-deleted tasks included (G51: a deleted import is not recreated).
+-- Served by work_items_import_ref_uq.
+SELECT import_ref::text AS import_ref, (deleted_at IS NOT NULL)::boolean AS deleted
+FROM work_items
+WHERE project_id = sqlc.arg(project_id) AND import_source = sqlc.arg(import_source)::text
+  AND import_ref = ANY(sqlc.arg(refs)::text[]);
 
 -- name: GetItemByCreateMutationID :one
 -- Deleted rows included: the caller answers 404 for them. Needs the project lock.
@@ -180,6 +226,24 @@ DELETE FROM work_item_labels WHERE item_id = $1 AND label_id = ANY(sqlc.arg(labe
 -- name: InsertItemFollower :exec
 INSERT INTO work_item_followers (item_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;
 
+-- name: InsertImportedAssignees :exec
+-- InsertItemAssignee for many items of an import (items.ImportBatch), as the
+-- three below for labels, modules and followers: the arrays run in parallel.
+INSERT INTO work_item_assignees (item_id, user_id)
+SELECT unnest(sqlc.arg(item_ids)::uuid[]), unnest(sqlc.arg(user_ids)::uuid[]) ON CONFLICT DO NOTHING;
+
+-- name: InsertImportedLabels :exec
+INSERT INTO work_item_labels (item_id, label_id)
+SELECT unnest(sqlc.arg(item_ids)::uuid[]), unnest(sqlc.arg(label_ids)::uuid[]) ON CONFLICT DO NOTHING;
+
+-- name: InsertImportedModules :exec
+INSERT INTO work_item_modules (item_id, module_id)
+SELECT unnest(sqlc.arg(item_ids)::uuid[]), unnest(sqlc.arg(module_ids)::uuid[]) ON CONFLICT DO NOTHING;
+
+-- name: InsertImportedFollowers :exec
+INSERT INTO work_item_followers (item_id, user_id)
+SELECT unnest(sqlc.arg(item_ids)::uuid[]), unnest(sqlc.arg(user_ids)::uuid[]) ON CONFLICT DO NOTHING;
+
 -- name: ListItemAssignees :many
 SELECT item_id, user_id FROM work_item_assignees
 WHERE item_id = ANY(sqlc.arg(item_ids)::uuid[]) ORDER BY item_id, user_id;
@@ -217,6 +281,13 @@ UPDATE requester_links SET revoked_at = now() WHERE item_id = $1 AND revoked_at 
 -- name: InsertActivity :one
 INSERT INTO activities (id, project_id, item_id, actor_user_id, actor_label, kind, data)
 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING created_at;
+
+-- name: InsertImportedActivities :exec
+-- InsertActivity, without data, for many items of an import: one activity
+-- of the same kind and actor per item.
+INSERT INTO activities (id, project_id, item_id, actor_user_id, actor_label, kind)
+SELECT unnest(sqlc.arg(ids)::uuid[]), sqlc.arg(project_id)::uuid, unnest(sqlc.arg(item_ids)::uuid[]),
+       sqlc.arg(actor_user_id)::uuid, sqlc.arg(actor_label)::text, sqlc.arg(kind)::text;
 
 -- name: LastRequesterChange :one
 -- The newest requester_changed activity of an item (whose name came with which address).

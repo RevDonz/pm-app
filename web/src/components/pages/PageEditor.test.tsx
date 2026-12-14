@@ -145,10 +145,10 @@ const banner = () => $("[data-editor-banner]");
 const dialog = () => $('[role="alertdialog"]');
 const button = (name: string, within: ParentNode = document) =>
   [...within.querySelectorAll<HTMLButtonElement>("button, [role=menuitem]")].find((b) => (b.getAttribute("aria-label") ?? b.textContent?.trim()) === name)!;
-const title = () => $<HTMLInputElement>("[data-page-title]")!;
-function enter(el: HTMLInputElement, value: string) {
+const title = () => $<HTMLTextAreaElement>("[data-page-title]")!;
+function enter(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
   act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!.call(el, value);
     el.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
@@ -546,7 +546,7 @@ describe("what goes wrong", () => {
     expect(button("Muat ulang")).toBeDefined();
     expect(box()!.getAttribute("contenteditable")).toBe("false");
     await act(async () => button("Salin isi sebagai teks").click());
-    expect($("textarea")!.textContent ?? "").toBe("y".repeat(4_000)); // to be copied by hand
+    expect($("textarea:not([data-page-title])")!.textContent ?? "").toBe("y".repeat(4_000)); // to be copied by hand
     await later(60_000);
     expect(server.sockets).toHaveLength(1);
   });
@@ -732,6 +732,27 @@ test("leaving a full page with text that was refused: it can be copied on the wa
 
 describe("the title", () => {
   const patches = () => calls.filter((c) => c.what === "PATCH").map((c) => (c.body as { title: string }).title);
+
+  test("a long title is shown whole on several lines, and no line break gets into it", async () => {
+    await opened();
+    expect(title().tagName).toBe("TEXTAREA"); // an input shows one line and cuts the rest off
+    expect(title().rows).toBe(1);
+    act(() => title().focus());
+    enter(title(), "Baris satu\r\nbaris dua\n\nbaris tiga\u2028empat");
+    expect(title().value).toBe("Baris satu baris dua baris tiga empat");
+    // What gives the field its height: the same text, drawn under it.
+    expect(title().parentElement!.dataset.mirror).toBe(title().value);
+    // The caret stays where the pasted text ended.
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(title(), "Ba\nris");
+      title().setSelectionRange(3, 3);
+      title().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect([title().value, title().selectionStart]).toEqual(["Ba ris", 3]);
+    const shiftEnter = new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true });
+    act(() => void title().dispatchEvent(shiftEnter));
+    expect(shiftEnter.defaultPrevented).toBe(true);
+  });
 
   test("title input: PATCH 600 ms after typing; error shows 'Judul tidak tersimpan: …'; a remote title does not replace a focused draft", async () => {
     await opened();

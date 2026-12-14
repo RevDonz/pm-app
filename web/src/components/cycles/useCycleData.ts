@@ -2,7 +2,7 @@
 
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { ApiError, apiFetch, newMutationId } from "@/lib/api";
+import { ApiError, apiFetch, newMutationId, WRITE_TIMEOUT_MS } from "@/lib/api";
 import type { Burndown } from "@/lib/burndownGeometry";
 import { burndownKey, progressKey, type CycleProgress } from "@/lib/cycles";
 import type { ProjectSync, SyncEvent } from "@/lib/sync/ProjectSync";
@@ -14,7 +14,7 @@ import type { Cycle } from "@/lib/types";
 // case, web-notes "From T24"). Progress and burndown are TanStack caches that
 // go stale with the store's events.
 
-const TIMEOUT_MS = 15_000;
+const TIMEOUT_MS = WRITE_TIMEOUT_MS;
 
 /** GET /api/projects/{id}/progress: the cycle cards and (T33) the module cards share one answer. */
 export interface ProgressAnswer {

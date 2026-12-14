@@ -38,8 +38,8 @@ func (q *Queries) BumpProjectEventSeq(ctx context.Context, id uuid.UUID) (int64,
 }
 
 const insertProjectEvent = `-- name: InsertProjectEvent :exec
-INSERT INTO project_events (project_id, seq, type, entity_id, version, client_mutation_id, actor_user_id, payload)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO project_events (project_id, seq, type, entity_id, version, client_mutation_id, actor_user_id, payload, actor_kind, actor_via)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 `
 
 type InsertProjectEventParams struct {
@@ -51,6 +51,8 @@ type InsertProjectEventParams struct {
 	ClientMutationID *string    `json:"client_mutation_id"`
 	ActorUserID      *uuid.UUID `json:"actor_user_id"`
 	Payload          []byte     `json:"payload"`
+	ActorKind        *string    `json:"actor_kind"`
+	ActorVia         *string    `json:"actor_via"`
 }
 
 func (q *Queries) InsertProjectEvent(ctx context.Context, arg InsertProjectEventParams) error {
@@ -63,24 +65,53 @@ func (q *Queries) InsertProjectEvent(ctx context.Context, arg InsertProjectEvent
 		arg.ClientMutationID,
 		arg.ActorUserID,
 		arg.Payload,
+		arg.ActorKind,
+		arg.ActorVia,
 	)
 	return err
 }
 
 const listEventPruneCutoffs = `-- name: ListEventPruneCutoffs :many
-SELECT project_id, max(seq)::bigint AS max_seq
-FROM project_events
-WHERE created_at < $1
-GROUP BY project_id
+SELECT t.project_id,
+       (CASE WHEN h.held IS NULL THEN t.cut
+             ELSE LEAST(t.cut, GREATEST(h.held, t.hard_cut, p.event_seq - $1::bigint))
+        END)::bigint AS max_seq
+FROM (
+    SELECT project_id, max(seq) AS cut, max(seq) FILTER (WHERE created_at < $2::timestamptz) AS hard_cut
+    FROM project_events
+    WHERE created_at < $3::timestamptz
+    GROUP BY project_id
+) t
+JOIN projects p ON p.id = t.project_id
+LEFT JOIN (
+    SELECT project_id, min(last_seq) AS held FROM webhooks
+    WHERE state IN ('active', 'failing', 'owner_lost')
+    GROUP BY project_id
+) h ON h.project_id = t.project_id
 `
+
+type ListEventPruneCutoffsParams struct {
+	HoldEvents    int64              `json:"hold_events"`
+	HardOlderThan pgtype.Timestamptz `json:"hard_older_than"`
+	OlderThan     pgtype.Timestamptz `json:"older_than"`
+}
 
 type ListEventPruneCutoffsRow struct {
 	ProjectID uuid.UUID `json:"project_id"`
 	MaxSeq    int64     `json:"max_seq"`
 }
 
-func (q *Queries) ListEventPruneCutoffs(ctx context.Context, createdAt pgtype.Timestamptz) ([]ListEventPruneCutoffsRow, error) {
-	rows, err := q.db.Query(ctx, listEventPruneCutoffs, createdAt)
+// Per project with events older than older_than, the highest seq to delete:
+// the highest of those events (cut), as before Fase 3, unless a webhook has
+// not got that far. Then only up to the slowest cursor (held), but at least
+// up to the hard limits: the highest event older than hard_older_than, and
+// all but the last hold_events. Never past cut: the limits bound what a
+// webhook holds back and take nothing away inside the retention.
+//
+// It reads project_events through project_events_created_idx, only what is
+// past the retention, and one small scan of webhooks. GREATEST skips NULLs.
+func (q *Queries) ListEventPruneCutoffs(ctx context.Context, arg ListEventPruneCutoffsParams) ([]ListEventPruneCutoffsRow, error) {
+	rows, err := q.db.Query(ctx, listEventPruneCutoffs, arg.HoldEvents, arg.HardOlderThan, arg.OlderThan)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +160,7 @@ func (q *Queries) ListProjectEventSeqs(ctx context.Context) ([]ListProjectEventS
 }
 
 const loadProjectEventsSince = `-- name: LoadProjectEventsSince :many
-SELECT project_id, seq, type, entity_id, version, client_mutation_id, actor_user_id, payload, created_at
+SELECT project_id, seq, type, entity_id, version, client_mutation_id, actor_user_id, payload, created_at, actor_kind, actor_via
 FROM project_events
 WHERE project_id = $1 AND seq > $2
 ORDER BY seq
@@ -161,6 +192,8 @@ func (q *Queries) LoadProjectEventsSince(ctx context.Context, arg LoadProjectEve
 			&i.ActorUserID,
 			&i.Payload,
 			&i.CreatedAt,
+			&i.ActorKind,
+			&i.ActorVia,
 		); err != nil {
 			return nil, err
 		}

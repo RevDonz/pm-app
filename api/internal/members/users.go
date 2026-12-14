@@ -61,7 +61,7 @@ func (h *Handlers) deactivateUser(w http.ResponseWriter, r *http.Request) {
 		if n == 0 {
 			return notFound
 		}
-		if err := h.sessions.RevokeAllForUser(ctx, tx, id); err != nil {
+		if err := h.sessions.RevokeAllForUser(ctx, tx, id, auth.RevokedDeactivated); err != nil {
 			return err
 		}
 		// Pending invites from a deactivated admin must not stay usable.

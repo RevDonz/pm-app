@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef } from "react";
-import { ApiError, apiFetch, newMutationId } from "@/lib/api";
+import { ApiError, apiFetch, newMutationId, WRITE_TIMEOUT_MS } from "@/lib/api";
 import { compareItems } from "@/lib/board";
 import { parseQuickAdd } from "@/lib/quickadd";
 import { between } from "@/lib/rank";
@@ -14,7 +14,7 @@ export const TEMP_PREFIX = "tmp-";
 export const isTempItem = (it: Pick<Item, "id">) => it.id.startsWith(TEMP_PREFIX);
 
 /** Per attempt. */
-const CREATE_TIMEOUT_MS = 15_000;
+const CREATE_TIMEOUT_MS = WRITE_TIMEOUT_MS;
 /** An unanswered submission is only "the same one" for this long; later, identical text is a new task. */
 const REUSE_WINDOW_MS = 2 * 60_000;
 const isLost = (err: unknown) => err instanceof ApiError && (err.code === "timeout" || err.code === "network");

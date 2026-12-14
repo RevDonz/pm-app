@@ -7,6 +7,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"pmapp/internal/access"
+	"pmapp/internal/auth"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/wib"
 )
@@ -39,15 +41,17 @@ type OverviewAnalytics struct {
 	Projects    []OverviewProject `json:"projects"`
 }
 
-// LoadOverview computes the overview of the projects userID can see over r,
-// with now's WIB date as "today" (overdue). One statement: run it inside the
-// caller's read transaction.
-func LoadOverview(ctx context.Context, q *dbq.Queries, userID uuid.UUID, r Range, now time.Time) (OverviewAnalytics, error) {
+// LoadOverview computes the overview of the projects principal user can see
+// over r (through a per-project token: only the token's projects), with now's
+// WIB date as "today" (overdue). One statement: run it inside the caller's
+// read transaction.
+func LoadOverview(ctx context.Context, q *dbq.Queries, user auth.User, r Range, now time.Time) (OverviewAnalytics, error) {
 	today := wib.Today(now)
 	rows, err := q.AnalyticsOverview(ctx, dbq.AnalyticsOverviewParams{
-		UserID: userID,
-		FromT:  pgtype.Timestamptz{Time: r.From, Valid: true},
-		ToT:    pgtype.Timestamptz{Time: r.End(), Valid: true},
+		UserID:  user.ID,
+		TokenID: access.TokenID(user),
+		FromT:   pgtype.Timestamptz{Time: r.From, Valid: true},
+		ToT:     pgtype.Timestamptz{Time: r.End(), Valid: true},
 		// A date parameter is written from its Y-M-D in UTC: pass the WIB
 		// date as midnight UTC.
 		Today: pgtype.Date{Time: time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC), Valid: true},

@@ -64,11 +64,10 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, e)
 		return
 	}
+	// The body is answered only after the item is found and writable by the
+	// principal: a hidden item answers like a missing one, whatever the body.
 	var req createReq
-	if e := httpx.DecodeJSON(r, &req); e != nil {
-		httpx.WriteError(w, e)
-		return
-	}
+	bodyErr := httpx.DecodeJSON(r, &req)
 	var out DTO
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
 		pid, err := dbq.New(tx).GetItemProjectID(ctx, itemID)
@@ -83,6 +82,9 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 				return mutation.ErrItemNotFound()
 			}
 			return e
+		}
+		if bodyErr != nil {
+			return bodyErr
 		}
 		out, err = Create(ctx, tx, CreateInput{
 			ProjectID: pid, Source: itemID, Target: req.ItemID, Kind: req.Kind,
@@ -134,5 +136,5 @@ func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
 }
 
 func actor(u auth.User) items.Actor {
-	return items.Actor{UserID: &u.ID, Label: u.Name, Kind: "member"}
+	return items.Actor{UserID: &u.ID, Label: u.ActorLabel(), Kind: "member"}
 }

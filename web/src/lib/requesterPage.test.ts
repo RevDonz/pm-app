@@ -82,6 +82,9 @@ describe("errorText", () => {
     expect(errorText(new ApiError(409, "item_closed", "Permintaan ini sudah ditutup"))).toBe("Permintaan ini sudah ditutup");
     expect(errorText(new ApiError(429, "rate_limited", "Terlalu banyak permintaan. Coba lagi sebentar lagi."))).toContain("Terlalu banyak");
   });
+  it("a project busy with an import says so: nothing was stored, sending again is safe", () => {
+    expect(errorText(new ApiError(503, "project_busy", "Proyek sedang sibuk. Coba lagi sebentar."))).toBe("Proyek sedang sibuk. Coba lagi sebentar.");
+  });
   it("network and timeout errors get the generic retry line", () => {
     expect(errorText(new ApiError(0, "network", "x"))).toBe(MSG_NETWORK);
     expect(errorText(new ApiError(0, "timeout", "x"))).toBe(MSG_NETWORK);

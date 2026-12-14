@@ -130,15 +130,20 @@ test("share a page, read it without an account, switch it off and get a new link
   await expect(s.locator("main")).not.toContainText(member.name);
   await expect(s.locator("body")).not.toContainText(project.key);
   await expect(s.locator("body")).not.toContainText("Catatan internal");
-  await expect(s.locator("[contenteditable=true], main button, main input:not([disabled])")).toHaveCount(0);
+  await expect(s.locator("[contenteditable=true], main button:not([aria-controls]), main input:not([disabled])")).toHaveCount(0);
   await expect(s.locator("main a[href^='https://example.com/']")).toHaveAttribute("rel", "noopener noreferrer nofollow");
   await expect(s.locator('meta[name="referrer"]')).toHaveAttribute("content", "no-referrer");
   await expect(s.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex/);
   await expectNoPageOverflow(s);
 
-  await s.getByRole("navigation", { name: "Halaman yang dibagikan" }).getByRole("link", { name: "Lampiran" }).click();
+  // On a phone the list is folded away until asked for, and folds again after the choice.
+  const nav = s.getByRole("navigation", { name: "Halaman yang dibagikan" });
+  await expect(nav.getByRole("link")).toHaveCount(0);
+  await nav.getByRole("button", { name: /Daftar halaman/ }).click();
+  await nav.getByRole("link", { name: "Lampiran" }).click();
   await expect(s.getByRole("heading", { level: 1, name: "Lampiran" })).toBeVisible();
   await expect(s.getByText("Isi lampiran")).toBeVisible();
+  await expect(nav.getByRole("link")).toHaveCount(0);
   // Nothing but the share api: no session, no member data, no sockets (the dev server's own reload socket aside).
   expect(calls.filter((c) => (c.startsWith("/api/") && !c.startsWith("/api/share/")) || (c.startsWith("ws ") && !c.includes("/_next/")))).toEqual([]);
   expect(await csp()).toEqual([]);
@@ -176,6 +181,36 @@ test("share a page, read it without an account, switch it off and get a new link
   expect((await a.request.delete(`/api/pages/${root}`, { headers: { Origin: ORIGIN } })).status()).toBe(204);
   await s.reload();
   await expect(s.getByRole("heading", { name: "Halaman tidak tersedia." })).toBeVisible();
+});
+
+test("the sub-pages about to be published can be scrolled through with the keyboard", async ({ a, project }) => {
+  const root = await apiPage(a.request, project.id, "Banyak isi");
+  for (let i = 1; i <= 14; i++) await apiPage(a.request, project.id, `Lampiran ${i}`, root);
+  await a.goto(`/p/${project.key}/pages/${root}`);
+  await a.getByRole("button", { name: "Bagikan", exact: true }).click();
+  await toggle(a).click();
+  await expect(asked(a)).toHaveCount(14);
+  await expect(shareDialog(a).getByRole("button", { name: "Batal" })).toBeFocused();
+  const list = shareDialog(a).getByRole("list", { name: "Sub-halaman yang ikut dibagikan" });
+  await expect(asked(a).last()).not.toBeInViewport();
+  await a.keyboard.press("Shift+Tab");
+  await expect(list).toBeFocused();
+  await a.keyboard.press("End");
+  await expect(asked(a).last()).toBeInViewport();
+});
+
+test("a sub-page that was removed says so and leads back", async ({ a, stranger, project }) => {
+  const root = await apiPage(a.request, project.id, "Induk publik");
+  const sub = await apiPage(a.request, project.id, "Akan dihapus", root);
+  const res = await a.request.post(`/api/pages/${root}/share`, { headers: { Origin: ORIGIN }, data: { confirmed_subpage_ids: [sub] } });
+  expect(res.status(), await res.text()).toBe(200);
+  const url: string = (await res.json()).url;
+  expect((await a.request.delete(`/api/pages/${sub}`, { headers: { Origin: ORIGIN } })).status()).toBe(204);
+  const s = await stranger.newPage();
+  await s.goto(`${url}?p=${sub}`);
+  await expect(s.getByRole("heading", { level: 1, name: "Sub-halaman tidak tersedia." })).toBeVisible();
+  await s.getByRole("link", { name: "Kembali ke halaman utama" }).click();
+  await expect(s.getByRole("heading", { level: 1, name: "Induk publik" })).toBeVisible();
 });
 
 test("a sub-page shared by itself shows neither its parent nor its siblings", async ({ a, stranger, project }) => {

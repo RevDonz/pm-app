@@ -82,3 +82,21 @@ func (l *RateLimiter) size() int {
 	defer l.mu.Unlock()
 	return len(l.hits)
 }
+
+// Exceeded reports, without recording a hit, whether key is at its limit
+// and, if so, how long until a hit would be allowed again (at least a second).
+func (l *RateLimiter) Exceeded(key string) (bool, time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	h := l.prune(l.hits[key], now)
+	if len(h) == 0 {
+		delete(l.hits, key)
+		return false, 0
+	}
+	l.hits[key] = h
+	if len(h) < l.limit {
+		return false, 0
+	}
+	return true, max(time.Second, h[0].Add(l.window).Sub(now))
+}

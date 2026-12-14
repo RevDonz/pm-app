@@ -294,7 +294,7 @@ func NewShareHandlers(pool *pgxpool.Pool, trusted []netip.Prefix) *ShareHandlers
 // installs ShareHeaders on /api ahead of everything that can answer early.
 func (h *ShareHandlers) Mount(r chi.Router) {
 	r.Group(func(r chi.Router) {
-		r.Use(h.rateLimit)
+		r.Use(auth.NoToken, h.rateLimit) // public: closed to API tokens
 		r.Get("/share/{token}", h.root)
 		r.Get("/share/{token}/pages/{id}", h.sub)
 	})

@@ -17,6 +17,7 @@ func clearEnv(t *testing.T) {
 	for _, k := range []string{
 		"DATABASE_URL", "HTTP_ADDR", "BASE_URL", "APP_NAME", "SMTP_HOST", "SMTP_PORT",
 		"SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM", "COOKIE_SECURE", "UPLOAD_DIR", "TRUSTED_PROXIES",
+		"WEBHOOK_ALLOW_HOSTS", "WEBHOOK_TEST_LOOPBACK", "WEBHOOK_ALLOW_BROAD",
 		"INTERNAL_HTTP_ADDR", "COLLAB_INTERNAL_URL", "COLLAB_TOKEN_SECRET", "COLLAB_TO_API_SECRET", "API_TO_COLLAB_SECRET", "COLLAB_NOTIFY",
 	} {
 		t.Setenv(k, "")
@@ -199,6 +200,129 @@ func TestBaseURLNormalised(t *testing.T) {
 		if assert.NoError(t, err, tc.in) {
 			assert.Equal(t, tc.want, c.BaseURL, tc.in)
 		}
+	}
+}
+
+func TestWebhookAllowHosts(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("DATABASE_URL", "postgres://x")
+	t.Setenv("BASE_URL", "https://pm.kantor.id")
+	c, err := config.Load()
+	require.NoError(t, err)
+	assert.Empty(t, c.WebhookAllow)
+	assert.False(t, c.WebhookAllowBroad)
+
+	t.Setenv("WEBHOOK_ALLOW_HOSTS", " hooks.kantor.local:9000 ,10.20.0.0/16,, [fd00::1]:8443 , bot.kantor.local ")
+	c, err = config.Load()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"hooks.kantor.local:9000", "10.20.0.0/16", "[fd00::1]:8443", "bot.kantor.local"}, c.WebhookAllow)
+
+	for _, bad := range []string{"https://hooks.kantor.local", "hooks.kantor.local:0", "10.1.2.3/8", "*.kantor.local", "ok.local, bad/x"} {
+		t.Setenv("WEBHOOK_ALLOW_HOSTS", bad)
+		_, err = config.Load()
+		require.Error(t, err, bad)
+		assert.Contains(t, err.Error(), "WEBHOOK_ALLOW_HOSTS", bad)
+	}
+}
+
+// A CIDR wider than /16 (IPv4) or /48 (IPv6) needs WEBHOOK_ALLOW_BROAD=1.
+func TestWebhookAllowBroad(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("DATABASE_URL", "postgres://x")
+	t.Setenv("BASE_URL", "https://pm.kantor.id")
+	for _, broad := range []string{"10.0.0.0/8", "172.16.0.0/12", "10.0.0.0/15", "0.0.0.0/0", "fd00::/8", "fd00::/47", "::/0"} {
+		t.Setenv("WEBHOOK_ALLOW_HOSTS", broad)
+		t.Setenv("WEBHOOK_ALLOW_BROAD", "")
+		_, err := config.Load()
+		require.Error(t, err, broad)
+		assert.Contains(t, err.Error(), "WEBHOOK_ALLOW_BROAD", broad)
+		t.Setenv("WEBHOOK_ALLOW_BROAD", "1")
+		c, err := config.Load()
+		require.NoError(t, err, broad)
+		assert.True(t, c.WebhookAllowBroad)
+		assert.Equal(t, []string{broad}, c.WebhookAllow)
+	}
+	t.Setenv("WEBHOOK_ALLOW_BROAD", "")
+	for _, narrow := range []string{"10.20.0.0/16", "10.20.30.0/24", "fd00:1:2::/48", "fd00:1:2:3::/64", "10.1.2.3/32"} {
+		t.Setenv("WEBHOOK_ALLOW_HOSTS", narrow)
+		_, err := config.Load()
+		require.NoError(t, err, narrow)
+	}
+	t.Setenv("WEBHOOK_ALLOW_HOSTS", "")
+	for _, bad := range []string{"yes", "true", "2"} {
+		t.Setenv("WEBHOOK_ALLOW_BROAD", bad)
+		_, err := config.Load()
+		require.Error(t, err, bad)
+		assert.Contains(t, err.Error(), "WEBHOOK_ALLOW_BROAD", bad)
+	}
+}
+
+func TestParseAllowHost(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want config.AllowHost
+	}{
+		{"hooks.kantor.local", config.AllowHost{Host: "hooks.kantor.local"}},
+		{" HOOKS.Kantor.Local.:9000 ", config.AllowHost{Host: "hooks.kantor.local", Port: 9000}},
+		{"bot_1.kantor.local", config.AllowHost{Host: "bot_1.kantor.local"}},
+		{"10.1.2.3", config.AllowHost{Host: "10.1.2.3"}},
+		{"10.1.2.3:8080", config.AllowHost{Host: "10.1.2.3", Port: 8080}},
+		{"FD00::1", config.AllowHost{Host: "fd00::1"}},
+		{"[fd00::1]", config.AllowHost{Host: "fd00::1"}},
+		{"[fd00::1]:9000", config.AllowHost{Host: "fd00::1", Port: 9000}},
+		{"10.20.0.0/16", config.AllowHost{Prefix: netip.MustParsePrefix("10.20.0.0/16")}},
+		{"fd00:1:2::/48", config.AllowHost{Prefix: netip.MustParsePrefix("fd00:1:2::/48")}},
+	} {
+		got, err := config.ParseAllowHost(tc.in, false)
+		require.NoError(t, err, tc.in)
+		assert.Equal(t, tc.want, got, tc.in)
+	}
+	for _, bad := range []string{
+		"", " ", "https://hooks.kantor.local", "hooks.kantor.local:0", "hooks.kantor.local:70000", "hooks.kantor.local:x",
+		"hooks.kantor.local:+80", "hooks.kantor.local/hook", "10.1.2.3/8", "10.0.0.0/33", "*.kantor.local", "a..b", "-",
+		"a-.b", ".a", "user@host", "fe80::1%eth0", "[fe80::1%eth0]:80", "::ffff:10.0.0.0/104", "::ffff:10.1.2.3",
+		"10.0.0.0/8:443", "[hooks.kantor.local]", "[10.1.2.3]", "[10.1.2.3]:80", "host:", ":9000", "01.2.3.4", "1.2.3",
+		strings.Repeat("a", 64) + ".local", "a." + strings.Repeat("b.", 126) + "c",
+	} {
+		_, err := config.ParseAllowHost(bad, true)
+		assert.Error(t, err, "%q", bad)
+	}
+	_, err := config.ParseAllowHost("10.0.0.0/8", false)
+	assert.Error(t, err)
+	_, err = config.ParseAllowHost("10.0.0.0/8", true)
+	assert.NoError(t, err)
+}
+
+func TestTestLoopbackOnlyForLocalBaseURL(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("DATABASE_URL", "postgres://x")
+	t.Setenv("WEBHOOK_TEST_LOOPBACK", "1")
+	for _, base := range []string{"https://pm.kantor.id", "https://localhost:8780", "http://localhost.evil.example", "http://127.0.0.10:8780", "http://pm.kantor.id"} {
+		t.Setenv("BASE_URL", base)
+		_, err := config.Load()
+		require.Error(t, err, base)
+		assert.Contains(t, err.Error(), "WEBHOOK_TEST_LOOPBACK", base)
+	}
+	for _, base := range []string{"http://localhost:8780", "http://127.0.0.1:8780", "http://localhost", "HTTP://LOCALHOST:8780/"} {
+		t.Setenv("BASE_URL", base)
+		c, err := config.Load()
+		require.NoError(t, err, base)
+		assert.True(t, c.WebhookTestLoopback, base)
+	}
+
+	t.Setenv("BASE_URL", "https://pm.kantor.id")
+	for _, off := range []string{"", "0"} {
+		t.Setenv("WEBHOOK_TEST_LOOPBACK", off)
+		c, err := config.Load()
+		require.NoError(t, err, off)
+		assert.False(t, c.WebhookTestLoopback)
+	}
+	t.Setenv("BASE_URL", "http://localhost:8780")
+	for _, bad := range []string{"yes", "true", "2"} {
+		t.Setenv("WEBHOOK_TEST_LOOPBACK", bad)
+		_, err := config.Load()
+		require.Error(t, err, bad)
+		assert.Contains(t, err.Error(), "WEBHOOK_TEST_LOOPBACK", bad)
 	}
 }
 

@@ -2,7 +2,7 @@ COMPOSE_DEV := docker compose -f compose.dev.yml
 DEV_DATABASE_URL := postgres://pm:pm@localhost:55432/pm?sslmode=disable
 SQLC_VERSION := v1.31.1
 
-.PHONY: perf-board bench-search bench-analytics bench-pages seed-search seed-fase3 dev-up dev-down api test-api collab test-collab sqlc migrate rank-vectors web test-web e2e-reset e2e e2e-webkit e2e-collab-recheck
+.PHONY: perf-board bench-search bench-analytics bench-pages seed-search seed-fase3 dev-up dev-down api test-api collab test-collab sqlc migrate rank-vectors web test-web e2e-reset e2e e2e-webkit e2e-collab-recheck secret-scan
 
 dev-up:
 	$(COMPOSE_DEV) up -d --wait
@@ -97,10 +97,13 @@ test-web:
 	cd web && npm test && npx tsc --noEmit
 
 E2E_DATABASE_URL := postgres://pm:pm@localhost:55432/pm_e2e?sslmode=disable
+# WEBHOOK_TEST_LOOPBACK: webhooks may go to http:// on loopback, where web/e2e/webhookReceiver.ts listens.
+# HTTP_ADDR: loopback only, like Caddyfile.dev: the E2E admin password is public, and with the line above
+# an outside caller could otherwise make this api call local services.
 E2E_API_ENV := DATABASE_URL='$(E2E_DATABASE_URL)' BASE_URL=http://localhost:8780 \
 	HTTP_ADDR=127.0.0.1:8781 \
 	SMTP_HOST=localhost SMTP_PORT=1785 SMTP_FROM=pm-app@localhost \
-	UPLOAD_DIR='$(E2E_UPLOAD_DIR)'
+	UPLOAD_DIR='$(E2E_UPLOAD_DIR)' WEBHOOK_TEST_LOOPBACK=1
 
 # Search-only seed (no intake mix, assignees, labels or confirmations).
 seed-search:
@@ -136,3 +139,7 @@ e2e-collab-recheck:
 # worktree: they share the ports and pm_e2e) and when port 8781-8784 or 8790 is in use.
 e2e:
 	@$(E2E_API_ENV) ./scripts/e2e.sh $(PW_ARGS)
+
+# API tokens and webhook secrets must never be committed (scripts/secret-scan.sh).
+secret-scan:
+	./scripts/secret-scan.sh

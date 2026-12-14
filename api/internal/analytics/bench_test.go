@@ -196,7 +196,7 @@ func TestAnalyticsLatencyP95(t *testing.T) {
 	assert.Positive(t, body.Totals.Done)
 	logf("range %s..%s (%s), totals %+v", body.Range.From, body.Range.To, body.Range.Bucket, body.Totals)
 
-	args := []any{user, pgtype.Timestamptz{Time: from, Valid: true}, pgtype.Timestamptz{Time: today.AddDate(0, 0, 1), Valid: true},
+	args := []any{user, nil, pgtype.Timestamptz{Time: from, Valid: true}, pgtype.Timestamptz{Time: today.AddDate(0, 0, 1), Valid: true},
 		pgtype.Date{Time: time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC), Valid: true}}
 	hasIndex := func() bool {
 		var n int

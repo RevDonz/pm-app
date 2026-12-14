@@ -36,6 +36,10 @@ const (
 	MaxCycles = 500
 )
 
+// ErrTooManyCycles is 422 too_many_cycles (the importer refuses a file
+// that would pass MaxCycles before creating any).
+func ErrTooManyCycles() *httpx.Error { return errTooManyCycles() }
+
 func errTooManyCycles() *httpx.Error {
 	return unprocessable("too_many_cycles", "Maksimal 500 siklus per proyek. Hapus siklus lama yang tidak dipakai.")
 }
@@ -171,6 +175,16 @@ func emit(ctx context.Context, tx pgx.Tx, c Cycle, typ string, actor *uuid.UUID,
 // length checked by the caller; the caller's tx took the project lock with
 // RequireWrite, which serialises the overlap check and the MaxCycles cap.
 func Create(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in Input, actor uuid.UUID, cmid string) (Cycle, error) {
+	c, err := Insert(ctx, tx, projectID, in, actor)
+	if err != nil {
+		return Cycle{}, err
+	}
+	return c, emit(ctx, tx, c, events.CycleCreated, &actor, cmid)
+}
+
+// Insert is Create without the event, for an import: it ends with one
+// project.resync, which covers the new cycles.
+func Insert(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in Input, actor uuid.UUID) (Cycle, error) {
 	q := dbq.New(tx)
 	if e := checkLength(in.StartDate, in.EndDate); e != nil {
 		return Cycle{}, e
@@ -194,8 +208,26 @@ func Create(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in Input, actor
 	if err != nil {
 		return Cycle{}, fmt.Errorf("cycles: insert: %w", err)
 	}
-	c := toDTO(r.ID, r.ProjectID, r.Name, r.Goal, r.StartDate, r.EndDate, r.Version, r.CreatedAt)
-	return c, emit(ctx, tx, c, events.CycleCreated, &actor, cmid)
+	return toDTO(r.ID, r.ProjectID, r.Name, r.Goal, r.StartDate, r.EndDate, r.Version, r.CreatedAt), nil
+}
+
+// Touch bumps the version of existing cycles an import attached items to.
+// Its scope and status rows are backdated, so they change the past of a
+// cycle that may have ended, and what is cached per (id, version)
+// (ProgressCache) must be computed again. No event: the import's
+// project.resync covers it. The caller's tx holds the project lock.
+func Touch(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, ids []uuid.UUID) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	n, err := dbq.New(tx).BumpCycleVersions(ctx, dbq.BumpCycleVersionsParams{ProjectID: projectID, Ids: ids})
+	if err != nil {
+		return fmt.Errorf("cycles: touch: %w", err)
+	}
+	if int(n) != len(ids) {
+		return fmt.Errorf("cycles: touch: %d of %d cycles are not in the project", len(ids)-int(n), len(ids))
+	}
+	return nil
 }
 
 // Patch is a partial update; a nil (or unset) field is left alone. The goal

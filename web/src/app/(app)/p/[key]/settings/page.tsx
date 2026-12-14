@@ -1,6 +1,7 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Upload } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
@@ -13,6 +14,7 @@ import { useRouteArchived, useRouteProject } from "@/components/project/routePro
 import { AutoArchiveSetting } from "@/components/settings/AutoArchiveSetting";
 import { DangerZone } from "@/components/settings/DangerZone";
 import { StatusSettings } from "@/components/settings/StatusSettings";
+import { WebhookSettings } from "@/components/settings/WebhookSettings";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { ColorPicker } from "@/components/ui/ColorPicker";
@@ -49,13 +51,14 @@ function Settings({ project }: { project: Project }) {
           <h3 id="impor" className="text-lg font-semibold">
             Impor
           </h3>
-          <p className="text-sm text-muted">Pindahkan kartu, label, dan komentar dari export papan Trello ke proyek ini.</p>
+          <p className="text-sm text-muted">Pindahkan task dari ekspor Trello, Jira, atau Linear ke proyek ini.</p>
           <div>
             <Link
               href={`/p/${encodeURIComponent(project.key)}/import`}
-              className="inline-flex min-h-11 items-center justify-center rounded-control border border-border bg-surface px-4 font-semibold hover:bg-bg md:min-h-9"
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-control border border-border bg-surface px-4 font-semibold hover:bg-bg md:min-h-9"
             >
-              Impor dari Trello
+              <Upload aria-hidden className="size-4" />
+              Impor…
             </Link>
           </div>
         </section>
@@ -83,6 +86,7 @@ function Settings({ project }: { project: Project }) {
       )}
       {/* Fase 2 settings need a protocol 3 api (hidden after a rollback). */}
       {state.fase2 && <AutoArchiveSetting project={p} admin={admin} />}
+      {state.fase2 && admin && <WebhookSettings projectId={p.id} />}
       {state.fase2 && admin && <DangerZone project={p} />}
     </div>
   );
