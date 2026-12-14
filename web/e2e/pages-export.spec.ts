@@ -43,6 +43,7 @@ async function open(page: Page, project: TestProject, title: string) {
 
 async function choose(page: Page, item: string) {
   await page.getByRole("button", { name: "Aksi halaman" }).click();
+  await page.getByRole("menuitem", { name: "Ekspor" }).click();
   await page.getByRole("menuitem", { name: item }).click();
 }
 
@@ -72,7 +73,7 @@ test("download Markdown and text: what is on screen, plain text stays plain", as
   await k.type("lihat https://example.com/x lalu selesai");
 
   // At once: nothing of this has to be saved first.
-  const md = await download(a, "Unduh Markdown");
+  const md = await download(a, "Markdown (.md)");
   expect(md.name).toBe("Rapat Q1 Q2.md");
   expect(md.text.startsWith("# Rapat: Q1/Q2\n\n## Agenda\n\n")).toBe(true);
   expect(md.text).toContain("2 \\< 3 \\& \\<script\\>alert(1)\\</script\\>");
@@ -82,7 +83,7 @@ test("download Markdown and text: what is on screen, plain text stays plain", as
   expect(md.text).toContain("````\na *b* ``` c\n````");
   expect(md.text).toContain("[https://example.com/x](https://example.com/x)");
 
-  const txt = await download(a, "Unduh Teks (.txt)");
+  const txt = await download(a, "Teks (.txt)");
   expect(txt.name).toBe("Rapat Q1 Q2.txt");
   expect(txt.text.startsWith("Rapat: Q1/Q2\n\nAgenda\n2 < 3 & <script>alert(1)</script>\n")).toBe(true);
   expect(txt.text).toContain("- satu\n- dua\n[x] beres\na *b* ``` c\nlihat https://example.com/x lalu selesai\n");
@@ -97,7 +98,7 @@ test("print: only the title and the text, in light colours, nothing cut off", as
   await a.keyboard.type(`kata${"y".repeat(300)}`);
 
   const copy = a.locator("body > [data-print-root]");
-  await choose(a, "Cetak / Simpan PDF");
+  await choose(a, "PDF (cetak)");
   await expect(a.locator("html")).toHaveAttribute("data-printed", "1");
   await expect(copy).toBeHidden(); // on screen all stays as it was
 
@@ -125,7 +126,7 @@ test("a phone: the export entries are in the menu and download", async ({ phone,
   await open(phone, project, "Dari ponsel");
   await phone.keyboard.type("halo");
   await phone.getByRole("button", { name: "Aksi halaman" }).tap();
-  for (const name of ["Unduh Markdown", "Unduh Teks (.txt)", "Cetak / Simpan PDF"]) await expect(phone.getByRole("menuitem", { name })).toBeInViewport();
-  const [file] = await Promise.all([phone.waitForEvent("download"), phone.getByRole("menuitem", { name: "Unduh Teks (.txt)" }).tap()]);
+  for (const name of ["Markdown (.md)", "Teks (.txt)", "PDF (cetak)"]) await expect(phone.getByRole("menuitem", { name })).toBeInViewport();
+  const [file] = await Promise.all([phone.waitForEvent("download"), phone.getByRole("menuitem", { name: "Teks (.txt)" }).tap()]);
   expect(readFileSync(await file.path(), "utf8")).toBe("Dari ponsel\n\nhalo\n");
 });

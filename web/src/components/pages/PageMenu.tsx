@@ -1,12 +1,14 @@
 "use client";
 
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import { FileDown, FileText, Globe, History, Link2, MoreHorizontal, Printer, Trash2 } from "lucide-react";
+import { ChevronRight, Download, FileDown, FileText, Globe, History, Link2, MoreHorizontal, Printer, Trash2 } from "lucide-react";
 import { cn } from "@/components/ui/cn";
 import { showSnackbar } from "@/lib/snackbar";
+import { useMediaQuery } from "@/lib/useMediaQuery";
 import { DELETE_HELP } from "./PageRowMenu";
 
-const itemClass = "flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-3 text-sm font-semibold text-text outline-none data-[highlighted]:bg-bg md:min-h-9";
+const itemClass = "flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-3 text-sm font-semibold text-text outline-none data-[highlighted]:bg-bg data-[state=open]:bg-bg md:min-h-9";
+const contentClass = "z-[60] max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto min-w-52 max-w-[min(18rem,calc(100vw-2rem))] rounded-card border border-border bg-surface p-1 shadow-card";
 
 async function copyLink() {
   let text = "Tautan halaman disalin.";
@@ -31,8 +33,29 @@ export interface PageMenuProps {
   onExport?: { markdown: () => void; text: () => void; print: () => void };
 }
 
-/** ⋯ of the open page: Bagikan · Riwayat · Salin tautan · export · Hapus halaman. */
+function ExportItems({ onExport }: { onExport: NonNullable<PageMenuProps["onExport"]> }) {
+  return (
+    <>
+      <Menu.Item onSelect={onExport.markdown} className={itemClass}>
+        <FileDown aria-hidden className="size-4 text-muted" />
+        Markdown (.md)
+      </Menu.Item>
+      <Menu.Item onSelect={onExport.text} className={itemClass}>
+        <FileText aria-hidden className="size-4 text-muted" />
+        Teks (.txt)
+      </Menu.Item>
+      <Menu.Item onSelect={onExport.print} className={itemClass}>
+        <Printer aria-hidden className="size-4 text-muted" />
+        PDF (cetak)
+      </Menu.Item>
+    </>
+  );
+}
+
+/** ⋯ of the open page: Bagikan · Riwayat · Salin tautan · Ekspor · Hapus halaman. */
 export function PageMenu({ onShare, onHistory, onDelete, canDelete = true, onExport }: PageMenuProps) {
+  // A side submenu would run off a 390 px screen: there the choices are a group of this menu.
+  const phone = useMediaQuery("(max-width: 767px)");
   return (
     <Menu.Root modal={false}>
       <Menu.Trigger
@@ -43,7 +66,7 @@ export function PageMenu({ onShare, onHistory, onDelete, canDelete = true, onExp
         <MoreHorizontal aria-hidden className="size-4" />
       </Menu.Trigger>
       <Menu.Portal>
-        <Menu.Content align="end" sideOffset={4} collisionPadding={8} className="z-[60] max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto min-w-52 max-w-[min(18rem,calc(100vw-2rem))] rounded-card border border-border bg-surface p-1 shadow-card">
+        <Menu.Content align="end" sideOffset={4} collisionPadding={8} className={contentClass}>
           {onShare && (
             <Menu.Item onSelect={onShare} className={itemClass}>
               <Globe aria-hidden className="size-4 text-muted" />
@@ -60,23 +83,30 @@ export function PageMenu({ onShare, onHistory, onDelete, canDelete = true, onExp
             <Link2 aria-hidden className="size-4 text-muted" />
             Salin tautan
           </Menu.Item>
-          {onExport && (
-            <>
-              <Menu.Separator className="my-1 h-px bg-border" />
-              <Menu.Item onSelect={onExport.markdown} className={itemClass}>
-                <FileDown aria-hidden className="size-4 text-muted" />
-                Unduh Markdown
-              </Menu.Item>
-              <Menu.Item onSelect={onExport.text} className={itemClass}>
-                <FileText aria-hidden className="size-4 text-muted" />
-                Unduh Teks (.txt)
-              </Menu.Item>
-              <Menu.Item onSelect={onExport.print} className={itemClass}>
-                <Printer aria-hidden className="size-4 text-muted" />
-                Cetak / Simpan PDF
-              </Menu.Item>
-            </>
-          )}
+          {onExport &&
+            (phone ? (
+              <Menu.Group aria-label="Ekspor">
+                <Menu.Separator className="my-1 h-px bg-border" />
+                <Menu.Label className="flex items-center gap-2 px-3 pb-1 pt-2 text-xs font-semibold text-muted">
+                  <Download aria-hidden className="size-4" />
+                  Ekspor
+                </Menu.Label>
+                <ExportItems onExport={onExport} />
+              </Menu.Group>
+            ) : (
+              <Menu.Sub>
+                <Menu.SubTrigger className={itemClass}>
+                  <Download aria-hidden className="size-4 text-muted" />
+                  <span className="flex-1">Ekspor</span>
+                  <ChevronRight aria-hidden className="size-4 text-muted" />
+                </Menu.SubTrigger>
+                <Menu.Portal>
+                  <Menu.SubContent sideOffset={4} collisionPadding={8} className={contentClass} aria-label="Ekspor">
+                    <ExportItems onExport={onExport} />
+                  </Menu.SubContent>
+                </Menu.Portal>
+              </Menu.Sub>
+            ))}
           {onDelete && (
             <>
               <Menu.Separator className="my-1 h-px bg-border" />

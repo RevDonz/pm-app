@@ -164,7 +164,14 @@ describe("export", () => {
     act(() => void button("Aksi halaman").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
     await later(50);
   };
-  const ITEMS = ["Unduh Markdown", "Unduh Teks (.txt)", "Cetak / Simpan PDF"];
+  /** Desktop: the choices are in the "Ekspor" submenu; on a phone they are in the menu itself. */
+  const openExport = async () => {
+    const trigger = [...document.querySelectorAll<HTMLElement>('[role="menuitem"][aria-haspopup="menu"]')].find((m) => m.textContent === "Ekspor");
+    if (!trigger) return;
+    act(() => void trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })));
+    await later(50);
+  };
+  const ITEMS = ["Markdown (.md)", "Teks (.txt)", "PDF (cetak)"];
   /** What is saved: the file name and its text. */
   function downloads() {
     const files: { name: string; blob: Blob }[] = [];
@@ -184,6 +191,7 @@ describe("export", () => {
     });
   const save = async (item: string) => {
     await openMenu();
+    await openExport();
     act(() => button(item).click());
     await later(50);
   };
@@ -194,8 +202,8 @@ describe("export", () => {
     await opened();
     write("belum tersimpan");
     enter(title(), "Judul baru");
-    await save("Unduh Markdown");
-    await save("Unduh Teks (.txt)");
+    await save("Markdown (.md)");
+    await save("Teks (.txt)");
     expect(files.map((f) => f.name)).toEqual(["Judul baru.md", "Judul baru.txt"]);
     expect(await read(files[0].blob)).toBe("# Judul baru\n\nbelum tersimpan\n");
     expect(await read(files[1].blob)).toBe("Judul baru\n\nbelum tersimpan\n");
@@ -207,7 +215,7 @@ describe("export", () => {
     content = { type: "doc", content: [para("isi lama")] };
     await opened({ archived: true });
     await later(100);
-    await save("Unduh Teks (.txt)");
+    await save("Teks (.txt)");
     expect(await read(files[0].blob)).toBe("Notulen\n\nisi lama\n");
   });
 
@@ -224,7 +232,7 @@ describe("export", () => {
     window.print = vi.fn();
     await opened();
     write("untuk dicetak");
-    await save("Cetak / Simpan PDF");
+    await save("PDF (cetak)");
     expect(window.print).toHaveBeenCalledTimes(1);
     expect($("[data-print-root]")!.textContent).toBe("Notulenuntuk dicetak");
     window.dispatchEvent(new Event("afterprint"));
@@ -808,7 +816,7 @@ test("⋯ is Bagikan · Riwayat · Salin tautan · export · Hapus halaman; it c
   window.history.replaceState(null, "", `/p/BIL/pages/${PAGE}`);
   await opened();
   openMenu();
-  expect(menuItems().map((m) => m.textContent)).toEqual(["Bagikan", "Riwayat", "Salin tautan", "Unduh Markdown", "Unduh Teks (.txt)", "Cetak / Simpan PDF", "Hapus halaman"]);
+  expect(menuItems().map((m) => m.textContent)).toEqual(["Bagikan", "Riwayat", "Salin tautan", "Ekspor", "Hapus halaman"]);
   await act(async () => button("Salin tautan").click());
   expect(texts).toEqual([`http://localhost:3000/p/BIL/pages/${PAGE}`]);
   expect(getSnackbar()?.text).toBe("Tautan halaman disalin.");
@@ -875,7 +883,7 @@ test("somebody else's page: Hapus halaman says why not, and asks nothing", async
 test("an archived project: the history can be read, nothing can be deleted", async () => {
   await opened({ archived: true });
   openMenu();
-  expect(menuItems().map((m) => m.textContent)).toEqual(["Bagikan", "Riwayat", "Salin tautan", "Unduh Markdown", "Unduh Teks (.txt)", "Cetak / Simpan PDF"]);
+  expect(menuItems().map((m) => m.textContent)).toEqual(["Bagikan", "Riwayat", "Salin tautan", "Ekspor"]);
 });
 
 // The page is left with a line that collab never got, and a colleague deletes it meanwhile.
