@@ -81,7 +81,7 @@ cleanup() {
   # A signal between starting a server and noting its pid.
   local pid
   for pid in $(jobs -pr); do stop "$pid" TERM 30; done
-  rm -f .e2e-api .e2e-api.pid .e2e-api.stop .e2e-collab.pid .e2e-collab.stop
+  rm -f .e2e-api .e2e-api.pid .e2e-api.stop .e2e-api.hold .e2e-collab.pid .e2e-collab.stop
 }
 
 # wait_healthy <name> <url> <supervisor pid> <log>
@@ -109,7 +109,7 @@ make --no-print-directory e2e-reset
 ./scripts/collab-build.sh
 check_ports # again: a build takes a while
 # The logs and the cookie too: written anew, they get the umask's mode.
-rm -f .e2e-api.pid .e2e-api.stop .e2e-collab.pid .e2e-collab.stop .e2e-api.log .e2e-collab.log web/e2e/.auth/admin.json
+rm -f .e2e-api.pid .e2e-api.stop .e2e-api.hold .e2e-collab.pid .e2e-collab.stop .e2e-api.log .e2e-collab.log web/e2e/.auth/admin.json
 
 # 9>&-: a server that outlives this script does not keep the lock.
 (
