@@ -157,11 +157,11 @@ SELECT EXISTS (
 
 -- name: LockPageAny :one
 -- Locks one page row, live or in the trash (restore), after the project lock.
-SELECT id, parent_id, sort_key, deleted_at, delete_batch FROM pages WHERE id = $1 FOR NO KEY UPDATE;
+SELECT id, parent_id, sort_key, deleted_at, delete_batch, created_by FROM pages WHERE id = $1 FOR NO KEY UPDATE;
 
 -- name: LockDeleteBatch :many
 -- Every page of a delete batch, still in the trash, locked; parents first.
-SELECT id, parent_id, sort_key FROM pages
+SELECT id, parent_id, sort_key, created_by FROM pages
 WHERE project_id = sqlc.arg(project_id) AND delete_batch = sqlc.arg(delete_batch)::uuid AND deleted_at IS NOT NULL
 ORDER BY parent_id NULLS FIRST, id
 FOR NO KEY UPDATE;

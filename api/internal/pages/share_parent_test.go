@@ -70,18 +70,42 @@ func TestOnlyTheOwnerOrAnAdminPutsPagesUnderAPublicPage(t *testing.T) {
 	}
 	assert.Equal(t, before, f.state())
 
-	// The public page's creator and an admin may, also with somebody else's page.
+	// The public page's creator and an admin may make a sub-page.
 	for _, c := range []*http.Cookie{f.cici, f.c} {
 		made := f.newPage(c, f.pid, "Anak", &f.p)
 		assert.Equal(t, &f.p, f.parentOf(made))
-		require.Equal(t, 200, f.do("PATCH", "/api/pages/"+otos.String(), under(f.p), c).Code)
-		require.Equal(t, 200, f.do("PATCH", "/api/pages/"+otos.String(), `{"parent_id":null}`, f.oto).Code, "out is every writer's")
 	}
 
 	// Switched off, it is an ordinary page again.
 	decodeShare(t, f.do("DELETE", sharePath(f.p), "", f.cici))
 	f.newPage(f.oto, f.pid, "Anak Oto", &f.p)
 	assert.Equal(t, 200, f.do("PATCH", "/api/pages/"+otos.String(), under(f.p), f.oto).Code)
+}
+
+const publicMove = `{"error":{"code":"public_move","message":"Halaman ini dibuat orang lain. Hanya pembuatnya atau admin yang bisa memindahkannya ke bawah halaman publik."}}`
+
+// Moving publishes what somebody already wrote: under a public page it takes
+// the right over that page too, so a member must have created both.
+func TestMovingUnderAPublicPageNeedsTheMovedPagesCreator(t *testing.T) {
+	f := newParentFixture(t)
+	otos := f.newPage(f.oto, f.pid, "Punya Oto", nil)
+	cicis := f.newPage(f.cici, f.pid, "Punya Cici", nil)
+	decodeShare(t, f.do("POST", sharePath(f.p), "", f.cici))
+
+	before := f.state()
+	for name, body := range map[string]string{
+		"a move":           under(f.p),
+		"with a new title": `{"title":"x","parent_id":"` + f.p.String() + `"}`,
+	} {
+		got := f.do("PATCH", "/api/pages/"+otos.String(), body, f.cici)
+		assert.Equal(t, 403, got.Code, name)
+		assert.JSONEq(t, publicMove, got.Body.String(), name)
+	}
+	assert.Equal(t, before, f.state())
+
+	require.Equal(t, 200, f.do("PATCH", "/api/pages/"+cicis.String(), under(f.p), f.cici).Code, "creator of both")
+	require.Equal(t, 200, f.do("PATCH", "/api/pages/"+otos.String(), under(f.p), f.c).Code, "an admin")
+	require.Equal(t, 200, f.do("PATCH", "/api/pages/"+otos.String(), `{"parent_id":null}`, f.oto).Code, "out is every writer's")
 }
 
 // What is under a public page already stays editable by every writer.
@@ -109,7 +133,7 @@ func TestWritersStillWorkOnPublicSubPages(t *testing.T) {
 }
 
 // Restoring puts a page back under its parent: not under one that has become
-// public for somebody who may not publish there.
+// public, unless an admin does it or whoever created both pages.
 func TestRestoreDoesNotPublish(t *testing.T) {
 	f := newParentFixture(t)
 	restore := func(id uuid.UUID, c *http.Cookie) (moved bool, parent *uuid.UUID, public bool) {
@@ -126,20 +150,22 @@ func TestRestoreDoesNotPublish(t *testing.T) {
 		return out.MovedToTop, out.Page.ParentID, out.Page.Public
 	}
 	var subs []uuid.UUID
-	for range 3 {
-		id := f.newPage(f.oto, f.pid, "Anak", &f.p)
-		require.Equal(t, 204, f.do("DELETE", "/api/pages/"+id.String(), "", f.oto).Code)
+	for _, owner := range []*http.Cookie{f.oto, f.oto, f.cici, f.oto} {
+		id := f.newPage(owner, f.pid, "Anak", &f.p)
+		require.Equal(t, 204, f.do("DELETE", "/api/pages/"+id.String(), "", owner).Code)
 		subs = append(subs, id)
 	}
 	decodeShare(t, f.do("POST", sharePath(f.p), "", f.cici))
 
-	moved, parent, public := restore(subs[0], f.oto)
-	assert.True(t, moved)
-	assert.Nil(t, parent)
-	assert.False(t, public)
-	for i, c := range []*http.Cookie{f.cici, f.c} {
-		moved, parent, _ := restore(subs[i+1], c)
-		assert.False(t, moved)
-		assert.Equal(t, &f.p, parent)
+	for i, c := range []*http.Cookie{f.oto, f.cici} { // not the public page's creator; not the page's
+		moved, parent, public := restore(subs[i], c)
+		assert.True(t, moved, i)
+		assert.Nil(t, parent, i)
+		assert.False(t, public, i)
+	}
+	for i, c := range []*http.Cookie{f.cici, f.c} { // creator of both; an admin
+		moved, parent, _ := restore(subs[i+2], c)
+		assert.False(t, moved, i)
+		assert.Equal(t, &f.p, parent, i)
 	}
 }

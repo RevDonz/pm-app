@@ -178,8 +178,16 @@ export interface MoveTarget {
   label: string;
   /** Under it the page becomes public. */
   public?: boolean;
-  /** Public, and not theirs to put pages under. */
+  /** Public, and not theirs to move this page under. */
   blocked?: boolean;
+}
+
+/**
+ * Moving a page under a public page publishes what is written there: besides mayPlaceUnder, a member must have
+ * created the page that moves (the api's pages.mayMoveUnder). A new sub-page needs mayPlaceUnder only.
+ */
+export function mayMoveUnder(page: PageMeta, parent: PageMeta, me: Viewer): boolean {
+  return mayPlaceUnder(parent, me) && (!parent.is_public || me.admin || page.created_by === me.id);
 }
 
 /** "Pindahkan ke…": the top level, and the pages it can go under (none for a page with sub-pages). */
@@ -192,7 +200,7 @@ export function moveTargets(page: PageMeta, tree: PageNode[], me: Viewer): MoveT
       id: n.page.id,
       label: pageTitle(n.page),
       ...(n.page.is_public && { public: true }),
-      ...(!mayPlaceUnder(n.page, me) && { blocked: true }),
+      ...(!mayMoveUnder(page, n.page, me) && { blocked: true }),
     });
   }
   return out;

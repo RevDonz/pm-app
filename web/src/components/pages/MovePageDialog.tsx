@@ -28,6 +28,8 @@ export function MovePageDialog({ page, tree, me, onMove, onClose }: MovePageDial
   // A public page chosen, waiting for the yes.
   const [asking, setAsking] = useState<MoveTarget | null>(null);
   const blocked = targets.some((t) => t.blocked);
+  // Somebody else's page goes under no public page at all: that says it for every blocked target.
+  const theirs = !me.admin && page.created_by !== me.id;
   const move = (id: string | null) => {
     onMove(id);
     onClose();
@@ -106,7 +108,11 @@ export function MovePageDialog({ page, tree, me, onMove, onClose }: MovePageDial
           })}
         </ul>
         {blocked && (
-          <p className={cn("text-sm text-muted", !phone && "mt-2")}>Di bawah halaman publik milik orang lain hanya pembuatnya atau admin yang bisa menaruh halaman.</p>
+          <p className={cn("text-sm text-muted", !phone && "mt-2")}>
+            {theirs
+              ? "Halaman ini dibuat orang lain: hanya pembuatnya atau admin yang bisa memindahkannya ke bawah halaman publik."
+              : "Di bawah halaman publik milik orang lain hanya pembuatnya atau admin yang bisa menaruh halaman."}
+          </p>
         )}
         {hasSubs && <p className={cn("text-sm text-muted", !phone && "mt-2")}>Halaman yang punya sub-halaman tidak bisa dijadikan sub-halaman.</p>}
         </>

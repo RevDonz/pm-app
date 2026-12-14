@@ -56,12 +56,27 @@ func mayPlaceUnder(user auth.User, parent dbq.GetLivePageParentRow) bool {
 	return !parent.IsPublic || user.Role == "admin" || (parent.CreatedBy != nil && *parent.CreatedBy == user.ID)
 }
 
+// mayMoveUnder is the rule for a page that exists already, made by creator
+// (moved or restored under parent): under a public page it publishes what is
+// written there, so besides mayPlaceUnder a member must have made that page
+// too. A new, empty sub-page needs mayPlaceUnder only.
+func mayMoveUnder(user auth.User, parent dbq.GetLivePageParentRow, creator *uuid.UUID) bool {
+	return !parent.IsPublic || user.Role == "admin" || (creator != nil && *creator == user.ID)
+}
+
+// movedPage is an existing page that is given a parent.
+type movedPage struct {
+	id      uuid.UUID
+	creator *uuid.UUID
+}
+
 // checkParent enforces one level of sub-pages (G16) under the project lock:
 // the parent is another live page of the project and is itself top level;
-// a page being moved (self) must have no live sub-pages; and user may put a
-// page there (mayPlaceUnder, 403).
-func checkParent(ctx context.Context, q *dbq.Queries, projectID, parentID uuid.UUID, self *uuid.UUID, user auth.User) error {
-	if self != nil && parentID == *self {
+// a page being moved (moved; nil for a new one) must have no live sub-pages;
+// and user may put a page there (mayPlaceUnder, then mayMoveUnder for a moved
+// one, 403).
+func checkParent(ctx context.Context, q *dbq.Queries, projectID, parentID uuid.UUID, moved *movedPage, user auth.User) error {
+	if moved != nil && parentID == moved.id {
 		return errParentElsewhere()
 	}
 	p, err := q.GetLivePageParent(ctx, dbq.GetLivePageParentParams{ID: parentID, ProjectID: projectID})
@@ -74,8 +89,8 @@ func checkParent(ctx context.Context, q *dbq.Queries, projectID, parentID uuid.U
 	if p.ParentID != nil {
 		return errParentIsSubPage()
 	}
-	if self != nil {
-		has, err := q.PageHasLiveChildren(ctx, dbq.PageHasLiveChildrenParams{ProjectID: projectID, ParentID: self})
+	if moved != nil {
+		has, err := q.PageHasLiveChildren(ctx, dbq.PageHasLiveChildrenParams{ProjectID: projectID, ParentID: &moved.id})
 		if err != nil {
 			return fmt.Errorf("pages: children: %w", err)
 		}
@@ -85,6 +100,9 @@ func checkParent(ctx context.Context, q *dbq.Queries, projectID, parentID uuid.U
 	}
 	if !mayPlaceUnder(user, p) {
 		return errPublicParent()
+	}
+	if moved != nil && !mayMoveUnder(user, p, moved.creator) {
+		return errPublicMove()
 	}
 	return nil
 }
@@ -148,7 +166,7 @@ func Update(ctx context.Context, tx pgx.Tx, id uuid.UUID, p Patch, user auth.Use
 	}
 	parentChanged := !ptrs.Equal(parent, cur.ParentID)
 	if parentChanged && parent != nil {
-		if err := checkParent(ctx, q, cur.ProjectID, *parent, &id, user); err != nil {
+		if err := checkParent(ctx, q, cur.ProjectID, *parent, &movedPage{id: id, creator: cur.CreatedBy}, user); err != nil {
 			return Meta{}, err
 		}
 	}

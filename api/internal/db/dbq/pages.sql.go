@@ -1118,7 +1118,7 @@ func (q *Queries) LockCollabGrants(ctx context.Context, arg LockCollabGrantsPara
 }
 
 const lockDeleteBatch = `-- name: LockDeleteBatch :many
-SELECT id, parent_id, sort_key FROM pages
+SELECT id, parent_id, sort_key, created_by FROM pages
 WHERE project_id = $1 AND delete_batch = $2::uuid AND deleted_at IS NOT NULL
 ORDER BY parent_id NULLS FIRST, id
 FOR NO KEY UPDATE
@@ -1130,9 +1130,10 @@ type LockDeleteBatchParams struct {
 }
 
 type LockDeleteBatchRow struct {
-	ID       uuid.UUID  `json:"id"`
-	ParentID *uuid.UUID `json:"parent_id"`
-	SortKey  string     `json:"sort_key"`
+	ID        uuid.UUID  `json:"id"`
+	ParentID  *uuid.UUID `json:"parent_id"`
+	SortKey   string     `json:"sort_key"`
+	CreatedBy *uuid.UUID `json:"created_by"`
 }
 
 // Every page of a delete batch, still in the trash, locked; parents first.
@@ -1145,7 +1146,12 @@ func (q *Queries) LockDeleteBatch(ctx context.Context, arg LockDeleteBatchParams
 	var items []LockDeleteBatchRow
 	for rows.Next() {
 		var i LockDeleteBatchRow
-		if err := rows.Scan(&i.ID, &i.ParentID, &i.SortKey); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.ParentID,
+			&i.SortKey,
+			&i.CreatedBy,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1263,7 +1269,7 @@ func (q *Queries) LockPage(ctx context.Context, id uuid.UUID) (LockPageRow, erro
 }
 
 const lockPageAny = `-- name: LockPageAny :one
-SELECT id, parent_id, sort_key, deleted_at, delete_batch FROM pages WHERE id = $1 FOR NO KEY UPDATE
+SELECT id, parent_id, sort_key, deleted_at, delete_batch, created_by FROM pages WHERE id = $1 FOR NO KEY UPDATE
 `
 
 type LockPageAnyRow struct {
@@ -1272,6 +1278,7 @@ type LockPageAnyRow struct {
 	SortKey     string             `json:"sort_key"`
 	DeletedAt   pgtype.Timestamptz `json:"deleted_at"`
 	DeleteBatch *uuid.UUID         `json:"delete_batch"`
+	CreatedBy   *uuid.UUID         `json:"created_by"`
 }
 
 // Locks one page row, live or in the trash (restore), after the project lock.
@@ -1284,6 +1291,7 @@ func (q *Queries) LockPageAny(ctx context.Context, id uuid.UUID) (LockPageAnyRow
 		&i.SortKey,
 		&i.DeletedAt,
 		&i.DeleteBatch,
+		&i.CreatedBy,
 	)
 	return i, err
 }

@@ -27,9 +27,9 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-function show(admin = false) {
+function show(admin = false, moved = pages[0]) {
   const props = { onMove: vi.fn(), onClose: vi.fn() };
-  act(() => root.render(<MovePageDialog page={pages[0]} tree={buildPageTree(pages)} me={{ id: "u-me", admin }} {...props} />));
+  act(() => root.render(<MovePageDialog page={moved} tree={buildPageTree(pages)} me={{ id: "u-me", admin }} {...props} />));
   return props;
 }
 const target = (id: string) => document.querySelector<HTMLElement>(`[data-move-target="${id}"]`)!;
@@ -63,6 +63,26 @@ test("moving under a public page asks first", () => {
 test("an admin may move under anybody's public page, after the same question", () => {
   const p = show(true);
   expect(dialog().textContent).not.toContain("milik orang lain");
+  act(() => target("theirs").click());
+  act(() => button("Pindahkan").click());
+  expect(p.onMove).toHaveBeenCalledWith("theirs");
+});
+
+test("somebody else's page goes under no public page, not even one of my own, and says why", () => {
+  const p = show(false, pages[3]);
+  for (const id of ["mine", "theirs"]) {
+    expect(target(id).getAttribute("aria-disabled")).toBe("true");
+    act(() => target(id).click());
+  }
+  expect(p.onMove).not.toHaveBeenCalled();
+  expect(dialog().textContent).toContain("Halaman ini dibuat orang lain: hanya pembuatnya atau admin yang bisa memindahkannya ke bawah halaman publik.");
+  expect(dialog().textContent).not.toContain("milik orang lain");
+  act(() => target("m").click());
+  expect(p.onMove).toHaveBeenCalledWith("m");
+});
+
+test("an admin moves anybody's page under a public one", () => {
+  const p = show(true, pages[3]);
   act(() => target("theirs").click());
   act(() => button("Pindahkan").click());
   expect(p.onMove).toHaveBeenCalledWith("theirs");

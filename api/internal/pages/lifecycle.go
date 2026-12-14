@@ -91,8 +91,8 @@ func Delete(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID, cmid s
 // its parent and order, except that a page whose parent is not restored with
 // it and is no longer a live top-level page of the project (still in the
 // trash, purged, itself a sub-page by now: one level, G16; or public and not
-// one user may put a page under: mayPlaceUnder) goes to the top level after
-// the last page; movedToTop reports that for the requested
+// one user may move it under: mayPlaceUnder, mayMoveUnder) goes to the top
+// level after the last page; movedToTop reports that for the requested
 // page. A kept key that a live sibling took meanwhile is moved just after
 // it. A page deleted more than TrashRetention ago is 404 page_not_found,
 // like a purged one. Restoring past MaxPagesPerProject live pages is 409
@@ -120,7 +120,7 @@ func Restore(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, user auth.
 		}
 		return toMeta(live), false, nil
 	}
-	batch := []dbq.LockDeleteBatchRow{{ID: cur.ID, ParentID: cur.ParentID, SortKey: cur.SortKey}}
+	batch := []dbq.LockDeleteBatchRow{{ID: cur.ID, ParentID: cur.ParentID, SortKey: cur.SortKey, CreatedBy: cur.CreatedBy}}
 	if cur.DeleteBatch != nil {
 		if batch, err = q.LockDeleteBatch(ctx, dbq.LockDeleteBatchParams{ProjectID: pid, DeleteBatch: *cur.DeleteBatch}); err != nil {
 			return Meta{}, false, fmt.Errorf("pages: lock batch: %w", err)
@@ -170,7 +170,7 @@ func restoredPlace(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, p d
 			moved = true
 		case err != nil:
 			return nil, "", false, fmt.Errorf("pages: restore parent: %w", err)
-		case pr.ParentID != nil, !mayPlaceUnder(user, pr):
+		case pr.ParentID != nil, !mayPlaceUnder(user, pr), !mayMoveUnder(user, pr, p.CreatedBy):
 			moved = true
 		}
 	}

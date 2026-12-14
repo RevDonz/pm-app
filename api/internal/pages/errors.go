@@ -48,6 +48,12 @@ func errPublicParent() *httpx.Error {
 		Message: "Halaman induk ini dibagikan ke publik. Hanya pembuatnya atau admin yang bisa menaruh halaman di bawahnya."}
 }
 
+// errPublicMove: the public page is theirs, the page to move under it is not.
+func errPublicMove() *httpx.Error {
+	return &httpx.Error{Status: http.StatusForbidden, Code: "public_move",
+		Message: "Halaman ini dibuat orang lain. Hanya pembuatnya atau admin yang bisa memindahkannya ke bawah halaman publik."}
+}
+
 // errParentElsewhere also answers a parent that is missing, deleted, or the
 // page itself: in every case the parent is not another live page of the
 // same project.
