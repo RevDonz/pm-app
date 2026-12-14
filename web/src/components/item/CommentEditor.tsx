@@ -5,7 +5,9 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { docText } from "@/lib/comments";
 import type { Json, Member } from "@/lib/types";
 import { cn } from "@/components/ui/cn";
-import { buildExtensions, FILE_GUARD, MentionEnv, MentionListbox, type Popup } from "./Editor";
+import { buildExtensions } from "./Editor";
+import { FILE_GUARD } from "./fileGuard";
+import { MentionEnv, MentionListbox, type Popup } from "./mentionList";
 import { COMMENT_PASTE_SCOPE } from "./usePasteToAttach";
 
 const EMPTY_DOC = { type: "doc", content: [{ type: "paragraph" }] };

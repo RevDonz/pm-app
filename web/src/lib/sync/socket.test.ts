@@ -16,6 +16,7 @@ import {
   openProject,
   retainProject,
   retryNow,
+  setPagePresence,
   setPresence,
   SILENCE_MS,
   type SocketStatus,
@@ -466,6 +467,47 @@ describe("socket", () => {
     expect(getPresence(P)).toEqual([{ user_id: "u2", item_id: "i3" }]);
   });
 
+  test("setPagePresence sends one debounced presence message with page_id", async () => {
+    const { ws } = await readyProject();
+    setPagePresence(P, "pg1");
+    await vi.advanceTimersByTimeAsync(100);
+    setPagePresence(P, "pg2");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(ws.ofType("presence")).toEqual([{ type: "presence", project_id: P, item_id: null, page_id: "pg2" }]);
+    // Unchanged: not resent. With an open task both keys travel together.
+    setPagePresence(P, "pg2");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(ws.ofType("presence")).toHaveLength(1);
+    setPresence(P, "i1");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(ws.ofType("presence").at(-1)).toEqual({ type: "presence", project_id: P, item_id: "i1", page_id: "pg2" });
+    // Leaving the page for another one at once (unmount, then mount) sends only the result.
+    setPagePresence(P, null);
+    setPagePresence(P, "pg3");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(ws.ofType("presence")).toHaveLength(3);
+    // Without a page the frame is the one a Fase 2 api knows.
+    setPresence(P, null);
+    setPagePresence(P, null);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(Object.keys(ws.ofType("presence").at(-1)!)).toEqual(["type", "project_id", "item_id"]);
+
+    ws.recv({ type: "presence", project_id: P, users: [{ user_id: "u2", item_id: null, page_id: "pg1" }] });
+    expect(getPresence(P)).toEqual([{ user_id: "u2", item_id: null, page_id: "pg1" }]);
+  });
+
+  test("reconnect re-sends the open page", async () => {
+    const { ws } = await readyProject();
+    setPagePresence(P, "pg1");
+    await vi.advanceTimersByTimeAsync(300);
+    ws.serverClose(1001);
+    await vi.advanceTimersByTimeAsync(500);
+    const ws2 = last();
+    ws2.open();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(ws2.ofType("presence")).toEqual([{ type: "presence", project_id: P, item_id: null, page_id: "pg1" }]);
+  });
+
   test("project-level presence (item_id null) goes out after subscribe and after reconnect", async () => {
     const { ws } = await readyProject();
     await vi.advanceTimersByTimeAsync(300);
@@ -903,23 +945,23 @@ describe("socket status and liveness", () => {
     expect(FakeWS.all).toHaveLength(1);
   });
 
-  test("socket: a subscribed frame with protocol 4 marks the app outdated", async () => {
+  test("socket: a subscribed frame with protocol 5 marks the app outdated", async () => {
     startSocket();
     const ws = last();
     ws.open();
     openProject(P, ME);
     retainProject(P);
-    ws.recv({ type: "subscribed", project_id: P, seq: 3, protocol: 4 });
+    ws.recv({ type: "subscribed", project_id: P, seq: 3, protocol: 5 });
     expect(isAppOutdated()).toBe(true);
   });
 
-  test("socket: a loaded snapshot with protocol 4 marks the app outdated (3, 2 and absent do not)", async () => {
-    fetchSnapshot.mockResolvedValueOnce({ ...snapshot(3), protocol: 3 });
+  test("socket: a loaded snapshot with protocol 5 marks the app outdated (4, 3 and absent do not)", async () => {
+    fetchSnapshot.mockResolvedValueOnce({ ...snapshot(3), protocol: 4 });
     const { ws } = await readyProject();
     expect(isAppOutdated()).toBe(false);
-    fetchSnapshot.mockResolvedValueOnce({ ...snapshot(3), protocol: 4 });
+    fetchSnapshot.mockResolvedValueOnce({ ...snapshot(3), protocol: 5 });
     ws.recv({ type: "resync_required", project_id: P });
-    ws.recv({ type: "subscribed", project_id: P, seq: 3 }); // frame without protocol: only the snapshot says 4
+    ws.recv({ type: "subscribed", project_id: P, seq: 3 }); // frame without protocol: only the snapshot says 5
     await flush();
     expect(fetchSnapshot).toHaveBeenCalledTimes(2);
     expect(isAppOutdated()).toBe(true);
@@ -934,15 +976,35 @@ describe("socket status and liveness", () => {
     ws.recv({ type: "subscribed", project_id: P, seq: 3 }); // an api older than protocol 2: no protocol field
     await flush();
     expect(isAppOutdated()).toBe(false);
-    for (const protocol of [2, 3]) {
+    for (const protocol of [2, 3, 4]) {
       ws.recv({ type: "resync_required", project_id: P });
       ws.recv({ type: "subscribed", project_id: P, seq: 3, protocol });
       await flush();
       expect(isAppOutdated()).toBe(false);
     }
     ws.recv({ type: "resync_required", project_id: P });
-    ws.recv({ type: "subscribed", project_id: P, seq: 3, protocol: 4 });
+    ws.recv({ type: "subscribed", project_id: P, seq: 3, protocol: 5 });
     await flush();
     expect(isAppOutdated()).toBe(true);
+  });
+
+  test("a reconnect to an api with another protocol reloads the snapshot once (deploy or rollback while the tab is open)", async () => {
+    fetchSnapshot.mockResolvedValue({ ...snapshot(3), protocol: 3 });
+    const { sync } = await readyProject();
+    expect(sync.getState().fase3).toBe(false);
+    last().serverClose(1006);
+    await advance(2_000);
+    const ws = last();
+    ws.open();
+    expect(ws.ofType("subscribe")).toEqual([{ type: "subscribe", project_id: P, since: 3 }]);
+    fetchSnapshot.mockResolvedValue({ ...snapshot(3), protocol: 4, pages: [] });
+    ws.recv({ type: "subscribed", project_id: P, seq: 3, protocol: 4 });
+    expect(ws.ofType("subscribe").at(-1)).toEqual({ type: "subscribe", project_id: P, since: null });
+    ws.recv({ type: "subscribed", project_id: P, seq: 3, protocol: 4 });
+    await flush();
+    expect(sync.getState()).toMatchObject({ fase3: true, resyncing: false });
+    expect(fetchSnapshot).toHaveBeenCalledTimes(2);
+    expect(ws.ofType("subscribe")).toHaveLength(2);
+    expect(isAppOutdated()).toBe(false);
   });
 });

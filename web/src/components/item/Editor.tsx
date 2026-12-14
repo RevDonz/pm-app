@@ -1,13 +1,13 @@
 "use client";
 
+import { Extension } from "@tiptap/core";
+import { isAllowedUri } from "@tiptap/extension-link";
 import Mention from "@tiptap/extension-mention";
-import type { SuggestionKeyDownProps, SuggestionProps } from "@tiptap/suggestion";
 import { EditorContent, useEditor, type Editor as TipTapEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ApiError, apiFetch, newMutationId } from "@/lib/api";
-import { pastedImages } from "@/lib/attachments";
-import { suggestMembers, type MentionItem } from "@/lib/itemFields";
+import { suggestMembers } from "@/lib/itemFields";
 import { conflictText, reconcileDescription, saveDescription } from "@/lib/description";
 import { setCachedDescription } from "@/lib/descriptionCache";
 import { allowDrafts, clearDraft, draftAgeText, draftsDiscarded, loadDraft, saveDraft, type Draft } from "@/lib/descriptionDraft";
@@ -16,37 +16,20 @@ import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import type { Item, ItemFull, Json, Member } from "@/lib/types";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
+import { openLinks } from "@/components/ui/openLinks";
+import { FILE_GUARD } from "./fileGuard";
+import { MentionEnv, MentionListbox, mentionPopup, type Popup } from "./mentionList";
 import { RichText } from "./RichText";
 import type { ItemDescription } from "./useItemDescription";
 import { PATCH_TIMEOUT_MS } from "./useItemPatch";
 
 const EMPTY_DOC = { type: "doc", content: [{ type: "paragraph" }] };
 
-export interface Popup {
-  items: MentionItem[];
-  index: number;
-  left: number;
-  top: number;
-  pick: (item: MentionItem) => void;
-}
-
-/** What the (create-once) mention extension reads from the component, kept current by effects. */
-export class MentionEnv {
-  members: Member[] = [];
-  /** The editor box, to place the list under the caret. */
-  box: HTMLElement | null = null;
-  constructor(readonly setPopup: (p: Popup | null) => void) {}
-  setMembers(m: Member[]) {
-    this.members = m;
-  }
-  setBox(el: HTMLElement | null) {
-    this.box = el;
-  }
-}
-
 export function buildExtensions(env: MentionEnv) {
   return [
-    StarterKit,
+    StarterKit.configure({ link: { openOnClick: false } }),
+    // TipTap's own click handler opens links without noopener. A refused href is an empty one here.
+    Extension.create({ name: "openLinks", addProseMirrorPlugins: () => [openLinks((href) => !!isAllowedUri(href))] }),
     Mention.configure({
       HTMLAttributes: { class: "rounded-chip bg-accent/15 px-1 font-semibold text-accent-text" },
       renderText: ({ node }) => `@${node.attrs.label ?? node.attrs.id}`,
@@ -61,90 +44,10 @@ export function buildExtensions(env: MentionEnv) {
             .insertContentAt(range, [{ type: "mention", attrs: { id: props.id, label: props.label } }, { type: "text", text: " " }])
             .run();
         },
-        render: () => {
-          let items: MentionItem[] = [];
-          let index = 0;
-          let pick: Popup["pick"] = () => {};
-          let rect: SuggestionProps<MentionItem>["clientRect"];
-          const show = () => {
-            const at = rect?.();
-            const w = env.box?.getBoundingClientRect();
-            if (!items.length || !at || !w) return env.setPopup(null);
-            // Below the caret, kept inside the editor box.
-            env.setPopup({ items, index, left: Math.max(0, Math.min(at.left - w.left, w.width - 240)), top: at.bottom - w.top + 4, pick });
-          };
-          const take = (p: SuggestionProps<MentionItem>, resetIndex: boolean) => {
-            items = p.items;
-            pick = (it) => p.command(it);
-            rect = p.clientRect;
-            index = resetIndex ? 0 : Math.min(index, Math.max(items.length - 1, 0));
-            show();
-          };
-          return {
-            onStart: (p) => take(p, true),
-            onUpdate: (p) => take(p, false),
-            onKeyDown: ({ event }: SuggestionKeyDownProps) => {
-              if (items.length === 0) return false;
-              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                index = (index + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length;
-                show();
-                return true;
-              }
-              if (event.key === "Enter" || event.key === "Tab") {
-                pick(items[index]);
-                return true;
-              }
-              return false;
-            },
-            onExit: () => env.setPopup(null),
-          };
-        },
+        render: mentionPopup(env),
       },
     }),
   ];
-}
-
-/**
- * editorProps for both editors: an image paste or a file drop never goes into
- * the text (spec §5.6 "Ruling (tempel)"; there is no image node). Inside the
- * item panel usePasteToAttach takes them first and uploads them as
- * attachments; this only makes sure nothing reaches the document (or the
- * browser's "open the dropped file") when the panel does not take them, e.g.
- * on an archived task. A paste that carries text stays a text paste.
- */
-export const FILE_GUARD = {
-  handlePaste: (_view: unknown, e: ClipboardEvent) => pastedImages(e.clipboardData).length > 0,
-  handleDrop: (_view: unknown, e: DragEvent) => (e.dataTransfer?.files?.length ?? 0) > 0,
-};
-
-/** The @mention suggestion list under the caret. Rows are 44px tall on touch screens. */
-export function MentionListbox({ popup, id }: { popup: Popup; id: string }) {
-  return (
-    <ul
-      id={id}
-      role="listbox"
-      aria-label="Sebut anggota"
-      style={{ left: popup.left, top: popup.top }}
-      className="absolute z-10 w-60 rounded-card border border-border bg-surface p-1 shadow-card"
-    >
-      {popup.items.map((m, i) => (
-        <li
-          key={m.id}
-          id={`${id}-${i}`}
-          role="option"
-          aria-selected={i === popup.index}
-          onMouseDown={(e) => {
-            e.preventDefault();
-            popup.pick(m);
-          }}
-          className={cn("flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-2 py-1.5 text-sm md:min-h-0", i === popup.index && "bg-accent/15")}
-        >
-          <span className="font-semibold text-text">@{m.label}</span>
-          <span className="truncate text-muted">{m.name}</span>
-        </li>
-      ))}
-    </ul>
-  );
 }
 
 export interface DescriptionEditorProps {

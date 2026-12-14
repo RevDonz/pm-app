@@ -46,16 +46,16 @@ afterEach(() => {
   host.remove();
 });
 
-function Probe({ k }: { k: string }) {
-  const l = useProjectByKey(k);
+function Probe({ k, keep }: { k: string; keep?: boolean }) {
+  const l = useProjectByKey(k, keep);
   seen.push(l.status);
   return <span>{l.status === "found" ? `${l.status}:${l.project.id}:${l.project.archived_at ? "arsip" : "aktif"}` : l.status}</span>;
 }
-const mount = (k: string) =>
+const mount = (k: string, keep?: boolean) =>
   act(() =>
     root.render(
       <QueryClientProvider client={qc}>
-        <Probe k={k} />
+        <Probe k={k} keep={keep} />
       </QueryClientProvider>,
     ),
   );
@@ -94,6 +94,21 @@ describe("useProjectByKey", () => {
     await flush();
     expect(host.textContent).toBe("found:2:arsip");
     expect(seen).not.toContain("missing");
+  });
+
+  test("keep (an open page): a project that was taken away stays found; leaving the page shows it is missing", async () => {
+    qc.setQueryData(projectsKey, [p("1", "BIL")]);
+    qc.setQueryData(archivedProjectsKey, []);
+    mount("BIL", true);
+    mocks.apiFetch.mockResolvedValue([]);
+    await act(async () => void qc.invalidateQueries({ queryKey: projectsKey }));
+    await flush();
+    expect(host.textContent).toBe("found:1:aktif");
+    expect(seen).not.toContain("missing");
+    mount("BIL");
+    expect(host.textContent).toBe("missing");
+    mount("LAIN", true);
+    expect(host.textContent).toBe("missing");
   });
 
   test("in neither list once both answered: missing", async () => {

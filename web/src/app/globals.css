@@ -123,3 +123,29 @@ body {
     animation: none;
   }
 }
+
+/*
+ * Page text (components/pages/pageSchema.ts): from the eighth nested list or quote on, a block gives its own
+ * indentation back, so the text keeps a readable width on a phone.
+ */
+.page-indent .page-indent .page-indent .page-indent .page-indent .page-indent .page-indent .page-indent {
+  margin-left: calc(-1 * var(--page-indent));
+}
+
+/* The hint in an empty page (TipTap's Placeholder puts the text in the attribute). */
+.page-text p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+/* A finger needs more than the 16 px of a task's checkbox: 44 px wide, as tall as its line. */
+@media (pointer: coarse) {
+  [data-type="taskItem"] > label::after {
+    content: "";
+    position: absolute;
+    inset: -6px -8px -6px -20px;
+  }
+}

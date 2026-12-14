@@ -2,6 +2,7 @@
 // app shows about its connection or an update. Pure; SystemBar.tsx feeds it
 // the socket status, when it last left "open" and the clock.
 
+import { isPageEditor } from "@/lib/pages";
 import type { SocketStatus } from "@/lib/sync/socket";
 
 export type SysMessage = "offline" | "outdated" | "failing" | "reconnecting";
@@ -12,10 +13,10 @@ export const SHOW_DELAY_MS = 1500;
 export const FIRST_CONNECT_DELAY_MS = 3000;
 
 export const SYS_TEXT: Record<SysMessage, string> = {
-  // "Halaman", not "Papan": the bar shows on every page.
-  reconnecting: "Menyambung ulang… Halaman akan diperbarui otomatis.",
-  offline: "Anda sedang offline. Halaman diperbarui lagi saat koneksi kembali.",
-  failing: "Belum bisa tersambung ke server. Halaman mungkin belum terbaru.",
+  // The bar shows everywhere, so not "Papan"; and "Halaman" is a feature, never a web page (G93).
+  reconnecting: "Menyambung ulang… Data akan diperbarui otomatis.",
+  offline: "Anda sedang offline. Data diperbarui lagi saat koneksi kembali.",
+  failing: "Belum bisa tersambung ke server. Data mungkin belum terbaru.",
   outdated: "Versi baru pm-app sudah tersedia. Muat ulang supaya semua fitur berjalan normal. Draf Anda tetap aman.",
 };
 
@@ -59,4 +60,13 @@ export function pickSysMessage(i: SysInput): SysMessage | null {
 /** How long a not-open status waits before its notice shows. */
 export function showDelay(status: SocketStatus, everOpened: boolean): number {
   return status === "connecting" && !everOpened ? FIRST_CONNECT_DELAY_MS : SHOW_DELAY_MS;
+}
+
+/**
+ * What the bar shows on this route. The page editor (/p/[key]/pages/[id]) tells about its connection itself
+ * (EditorStatusChip): two notices at once would confuse, and "failing" would offer Muat ulang next to text that
+ * is not saved yet (G93).
+ */
+export function sysMessageOn(pathname: string | null, msg: SysMessage | null): SysMessage | null {
+  return isPageEditor(pathname) && (msg === "reconnecting" || msg === "failing") ? null : msg;
 }

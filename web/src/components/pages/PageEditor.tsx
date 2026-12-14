@@ -1,0 +1,122 @@
+"use client";
+
+import dynamic from "next/dynamic";
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouteArchived, useRouteProject } from "@/components/project/routeProject";
+import { LoadFailed } from "@/components/ui/LoadFailed";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { pageTitle, takeNewPage } from "@/lib/pages";
+import { setPagePresence } from "@/lib/sync/socket";
+import { useProject } from "@/lib/sync/useProject";
+import type { PageMeta } from "@/lib/types";
+import { useUser } from "@/lib/user-context";
+import { EditorBoundary } from "./EditorBoundary";
+import { PageMenu } from "./PageMenu";
+import { PageTextSkeleton } from "./PageTextSkeleton";
+import { PageTitleInput } from "./PageTitleInput";
+
+// TipTap, Yjs and the provider: only for who opens a page.
+const CollabEditor = dynamic(() => import("./CollabEditor"), { ssr: false, loading: () => <PageTextSkeleton /> });
+
+/**
+ * An open page (spec §5.6.9): where it is, its title, its ⋯ menu, and below them the text (CollabEditor). Give
+ * it the page's id as `key`: every page has its own document and connection.
+ */
+export function PageEditor({ pageId }: { pageId: string }) {
+  const project = useRouteProject();
+  const archived = useRouteArchived();
+  const { pages, members: memberList, project: loaded, status, sync } = useProject(project.id);
+  const me = useUser();
+  const members = useMemo(() => new Map(memberList.map((m) => [m.id, m])), [memberList]);
+  const projectHref = `/p/${encodeURIComponent(project.key)}`;
+
+  const page = pages.get(pageId);
+  // Deleted while it was open: what is on screen stays, under the dialog that says so.
+  const [seen, setSeen] = useState<PageMeta | null>(null);
+  if (page && page !== seen) setSeen(page);
+  const shown = page ?? seen;
+  const parent = shown?.parent_id ? pages.get(shown.parent_id) : undefined;
+
+  // Who has the page open, for the list. Not any more once it is deleted, also while the dialog shows.
+  const known = page !== undefined;
+  useEffect(() => {
+    if (!known) return;
+    setPagePresence(project.id, pageId);
+    return () => setPagePresence(project.id, null);
+  }, [project.id, pageId, known]);
+
+  const root = useRef<HTMLElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    // A frame later: after a closing menu or drawer has given its focus back. (takeNewPage inside it: an effect that
+    // is run twice, as in development, cancels the first frame.) A page just made gets the focus in its title; one
+    // that opened where the list was (on a phone the followed link is gone) at its start, without a keyboard.
+    const f = requestAnimationFrame(() => {
+      if (known && takeNewPage(pageId)) root.current?.querySelector<HTMLElement>("[data-page-title]")?.focus();
+      else if (!document.activeElement || document.activeElement === document.body) heading.current?.focus();
+    });
+    return () => cancelAnimationFrame(f);
+  }, [pageId, known]);
+  const toText = useCallback(() => root.current?.querySelector<HTMLElement>('[contenteditable="true"]')?.focus(), []);
+
+  if (loaded === null) {
+    if (status === "error") return null; // PagesShell says so, with Coba lagi
+    return (
+      <div className="flex w-full max-w-[760px] flex-col gap-4 xl:mx-auto">
+        <Skeleton className="h-8 w-64 max-w-full rounded-control" />
+        <PageTextSkeleton />
+      </div>
+    );
+  }
+  if (!shown) {
+    return (
+      <div className="flex w-full max-w-[760px] flex-col gap-4 xl:mx-auto">
+        <h2 ref={heading} tabIndex={-1} style={{ outline: "none" }} className="text-2xl font-bold">
+          Halaman tidak ditemukan.
+        </h2>
+        <Link href={`${projectHref}/pages`} className="inline-flex min-h-11 items-center self-start font-semibold text-accent-text underline">
+          Kembali ke daftar
+        </Link>
+      </div>
+    );
+  }
+
+  const title = pageTitle(shown);
+  return (
+    <article ref={root} aria-labelledby="page-heading" className="flex w-full max-w-[760px] flex-col gap-2 xl:mx-auto">
+      <div className="flex min-h-9 items-center gap-2">
+        {/* On a phone "‹ Halaman" stands above (PagesShell). */}
+        <nav aria-label="Letak halaman" className="min-w-0 flex-1 text-sm text-muted">
+          <ol className="flex min-w-0 items-center gap-1.5">
+            <li className="shrink-0 max-md:hidden">
+              <Link href={`${projectHref}/pages`} className="rounded-control hover:text-text hover:underline">
+                Halaman
+              </Link>
+            </li>
+            {parent && (
+              <li className="flex min-w-0 items-center gap-1.5 before:content-['›'] max-md:before:hidden">
+                <Link href={`${projectHref}/pages/${parent.id}`} className="truncate rounded-control hover:text-text hover:underline max-md:inline-flex max-md:min-h-11 max-md:items-center">
+                  {pageTitle(parent)}
+                </Link>
+              </li>
+            )}
+            <li aria-current="page" className="flex min-w-0 items-center gap-1.5 before:content-['›'] max-md:hidden">
+              <span className="truncate">{title}</span>
+            </li>
+          </ol>
+        </nav>
+        {/* T23: onHistory opens PageHistorySheet, onDelete the delete dialog (and canDelete: creator or admin); an archived project has no onDelete. */}
+        {known && <PageMenu />}
+      </div>
+      <h2 id="page-heading" ref={heading} tabIndex={-1} style={{ outline: "none" }} className={archived ? "text-2xl font-bold break-words" : "sr-only"}>
+        {title}
+      </h2>
+      {!archived && <PageTitleInput pageId={pageId} title={shown.title} sync={sync} onEnter={toText} />}
+      {/* The browser keeps a failed chunk as failed (offline, or a deploy since this tab was loaded): only a reload gets it. */}
+      <EditorBoundary fallback={<LoadFailed title="Halaman tidak bisa dibuka." onRetry={() => window.location.reload()} />}>
+        <CollabEditor pageId={pageId} projectId={project.id} projectHref={projectHref} title={title} members={members} me={me} />
+      </EditorBoundary>
+    </article>
+  );
+}
