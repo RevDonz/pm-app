@@ -5,8 +5,9 @@ import "pmapp/internal/auth"
 // TokenRoutes is the token route table (spec §5.8.3, G63): the only /api
 // routes a personal API token may call, with the scope each needs. Patterns
 // are chi patterns exactly as registered (routes_token_test.go checks every
-// entry against chi.Walk). Every other route, /ws, collab and every admin
-// endpoint answers a token with 403 token_not_allowed (auth.RequireUser,
+// entry against chi.Walk). Every other route, collab and every admin
+// endpoint answers a token with 403 token_not_allowed, and /ws, which knows
+// only sessions, with 401 (auth.RequireUser,
 // auth.NoToken, auth.RequireAdmin, mutation.RequireAdminProject). Scopes are
 // written here and nowhere else.
 //

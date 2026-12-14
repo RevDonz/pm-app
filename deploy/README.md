@@ -526,7 +526,7 @@ deploy/smoke.sh https://pm.example.co.id
 
 **Token API** (Pengaturan › Token API; admin melihat semua di Admin › Token API; dokumentasi di `/docs/api`):
 
-- Token bekerja sebagai pemiliknya dengan peran anggota, hanya pada endpoint di dokumen OpenAPI. Endpoint admin, `/ws`, collab, sharing, webhook, dan impor selalu 403. Lewat token tidak bisa mengisi data pemohon atau membuat email ke pemohon.
+- Token bekerja sebagai pemiliknya dengan peran anggota, hanya pada endpoint di dokumen OpenAPI. Endpoint admin, collab, sharing, webhook, dan impor selalu 403; `/ws` hanya menerima sesi login (token dijawab 401). Lewat token tidak bisa mengisi data pemohon atau membuat email ke pemohon.
 - Token yang dibatasi proyek tidak menjangkau Halaman umum. Token tanpa batas proyek bisa **membaca** Halaman umum (halaman itu memang terbuka untuk semua akun).
 - Berlaku 30, 90, atau 365 hari; paling banyak 20 token aktif per pengguna; 600 permintaan/menit per token, 1.200 per pengguna, 30 token salah/menit per IP.
 - Token mati bila password pemiliknya diganti (termasuk lewat image lama) atau akunnya dinonaktifkan.
@@ -535,7 +535,7 @@ deploy/smoke.sh https://pm.example.co.id
 **Webhook** (Pengaturan proyek › Webhook, khusus admin; paling banyak 10 per proyek):
 
 - Tujuan harus HTTPS ke alamat publik, port 443 atau 8443, tanpa redirect. Loopback, link-local, metadata cloud, dan jaringan `172.30.80.0`–`172.30.83.255` milik stack ini **tidak pernah** bisa dibuka.
-- `WEBHOOK_ALLOW_HOSTS` di `.env` membuka alamat privat atau port lain: `host`, `host:port`, IP, `[IPv6]:port`, atau CIDR (IPv4 `/16` atau lebih sempit, IPv6 `/48`; lebih lebar butuh `WEBHOOK_ALLOW_BROAD=1`). VM ini juga menjalankan layanan lain, jadi sebut host dan port setepat mungkin: `172.17.0.0/16` misalnya memuat alamat host `172.17.0.1` berikut semua port layanannya. Sesudah mengubah: `$DC up -d --no-deps api`.
+- `WEBHOOK_ALLOW_HOSTS` di `.env` membuka alamat privat atau port lain, dan tujuan yang cocok dengannya **juga boleh `http://`** (isi task dan tanda tangan lewat tanpa enkripsi; pakai hanya di jaringan yang Anda percaya): `host`, `host:port`, IP, `[IPv6]:port`, atau CIDR (IPv4 `/16` atau lebih sempit, IPv6 `/48`; lebih lebar butuh `WEBHOOK_ALLOW_BROAD=1`). VM ini juga menjalankan layanan lain, jadi sebut host dan port setepat mungkin: `172.17.0.0/16` misalnya memuat alamat host `172.17.0.1` berikut semua port layanannya. Sesudah mengubah: `$DC up -d --no-deps api`.
 - Risiko yang tersisa: URL ke **IP publik server ini sendiri** tetap alamat publik; layanan yang hanya mengandalkan firewall terhadap "dari luar" bisa terjangkau pada port 443/8443.
 - Penerima harus memverifikasi tanda tangan lalu deduplikasi `id` (sama dengan `X-PM-Delivery`): pengiriman minimal sekali. Panduan dan contoh kode ada di `/docs/api#webhook`.
 - Event ditahan untuk webhook yang tertinggal paling lama 37 hari; sesudah itu webhook menerima `webhook.gap`.
