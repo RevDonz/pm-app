@@ -63,6 +63,10 @@ export function WebhookDialog({ projectId, webhook, onClose, onCloseAutoFocus }:
   const sending = useRef(false);
   const [secret, setSecret] = useState<string | null>(null);
   const revealed = useRef(false);
+  // A new URL was sent and no answer came: it may be saved, and then the old receiver still holds the secret.
+  const unanswered = useRef<string | null>(null);
+  const urlSaved = () => unanswered.current !== null && base.url === unanswered.current;
+  const cancel = () => (urlSaved() ? onClose("saved", true) : onClose("cancelled"));
 
   // Someone else's change arrives with the list. (Adjusted while rendering, React's "previous value" pattern.)
   if (webhook && !busy && secret === null) {
@@ -95,7 +99,7 @@ export function WebhookDialog({ projectId, webhook, onClose, onCloseAutoFocus }:
     if (sending.current) return;
     const local = validateWebhookDraft(draft);
     if (Object.keys(local).length > 0) return show(local);
-    if (editing && Object.keys(change).length === 0) return onClose("cancelled");
+    if (editing && Object.keys(change).length === 0) return cancel();
     sending.current = true;
     setBusy(true);
     setErrors({});
@@ -112,10 +116,13 @@ export function WebhookDialog({ projectId, webhook, onClose, onCloseAutoFocus }:
       if (!now) return;
       // The merge above runs on the new list and names the field; saving again is then a decision.
       if (mergeDraft(base, draft, toDraft(now)).conflicts.length > 0) return;
-      const out = await patchWebhook(now.id, change);
+      const out = await patchWebhook(now.id, change).catch((err) => {
+        if (change.url !== undefined && isLostAnswer(err)) unanswered.current = change.url;
+        throw err;
+      });
       qc.setQueryData<WebhookDTO[]>(webhooksKey(projectId), (cur) => cur?.map((w) => (w.id === out.webhook.id ? out.webhook : w)));
       void qc.invalidateQueries({ queryKey: webhooksKey(projectId) });
-      onClose("saved", change.url !== undefined);
+      onClose("saved", change.url !== undefined || urlSaved());
     } catch (err) {
       const next = webhookErrorText(err);
       show(next);
@@ -140,7 +147,7 @@ export function WebhookDialog({ projectId, webhook, onClose, onCloseAutoFocus }:
   return (
     <Dialog
       open
-      onOpenChange={(o) => !o && !busy && onClose("cancelled")}
+      onOpenChange={(o) => !o && !busy && cancel()}
       // The form gives way to the secret: focus belongs to the new dialog then.
       onCloseAutoFocus={(e) => (revealed.current ? e.preventDefault() : onCloseAutoFocus(e))}
       title={editing ? "Ubah webhook" : "Tambah webhook"}
@@ -202,7 +209,7 @@ export function WebhookDialog({ projectId, webhook, onClose, onCloseAutoFocus }:
         </p>
         <FormError message={errors.form ?? null} />
         <div className="flex justify-end gap-2 max-md:mt-auto max-md:*:flex-1">
-          <Button variant="secondary" onClick={() => onClose("cancelled")} disabled={busy}>
+          <Button variant="secondary" onClick={cancel} disabled={busy}>
             Batal
           </Button>
           <Button type="submit" loading={busy} disabled={gone}>

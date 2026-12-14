@@ -47,7 +47,7 @@ function headingSelector(statusId: string): string {
  * task sheet (`host`) the page behind the modal is out of reach: the open panel's heading instead.
  */
 function returnFocus(e: Pick<SnackbarEntry, "statusId" | "focusFallback">, host: HTMLElement | null): void {
-  const panelHeading = host?.closest('[role="dialog"]')?.querySelector<HTMLElement>("[data-panel-heading]");
+  const panelHeading = host?.closest('[role="dialog"]')?.querySelector<HTMLElement>("[data-panel-heading], [data-sheet-heading]");
   if (panelHeading) return panelHeading.focus();
   const heading = e.statusId ? document.querySelector<HTMLElement>(headingSelector(e.statusId)) : null;
   const target = heading ?? (e.focusFallback ? document.querySelector<HTMLElement>(e.focusFallback) : null);

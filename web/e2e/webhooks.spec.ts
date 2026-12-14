@@ -38,6 +38,9 @@ const test = base.extend<{ project: TestProject; ctx: BrowserContext; page: Page
   },
 });
 
+// No trace: it would keep passwords, secrets and session cookies of the run in test-results/.
+test.use({ trace: "off" });
+
 test.beforeAll(() => {
   adminState = JSON.parse(readFileSync(ADMIN_STATE_FILE, "utf8"));
 });
@@ -72,7 +75,15 @@ async function takeSecret(page: Page, title: string): Promise<string> {
 }
 
 async function createHook(ctx: BrowserContext, projectId: string, url: string, eventTypes: string[] | null = ["item.created"]): Promise<{ id: string; secret: string }> {
-  const res = await ctx.request.post(`/api/projects/${projectId}/webhooks`, { headers: H, data: { url, event_types: eventTypes } });
+  const post = () => ctx.request.post(`/api/projects/${projectId}/webhooks`, { headers: H, data: { url, event_types: eventTypes } });
+  let res = await post();
+  // The api allows 10 new webhooks a minute per user, and this file's admin makes more than that.
+  if (res.status() === 429) {
+    const wait = (Number(res.headers()["retry-after"] ?? 60) + 1) * 1000;
+    test.setTimeout(test.info().timeout + wait);
+    await new Promise((r) => setTimeout(r, wait));
+    res = await post();
+  }
   expect(res.status()).toBe(201);
   const body = await res.json();
   return { id: body.webhook.id, secret: body.secret };
@@ -204,7 +215,7 @@ test("rotate secret with 'Rahasia bocor' checked", async ({ page, ctx, project, 
   await expect(ask).toContainText("Rahasia lama tetap berlaku 24 jam supaya Anda sempat memperbarui penerima.");
   await ask.getByLabel("Rahasia bocor: hentikan rahasia lama sekarang").check();
   await ask.getByRole("button", { name: "Putar ulang" }).click();
-  await expect(dialog(page, "Rahasia baru")).toContainText("Rahasia lama sudah tidak berlaku.");
+  await expect(dialog(page, "Rahasia baru").getByText("Rahasia lama sudah tidak berlaku.")).toBeVisible();
   const secret = await takeSecret(page, "Rahasia baru");
   await expect(d.getByRole("button", { name: "Putar ulang rahasia" })).toBeFocused();
   await d.getByRole("button", { name: "Kirim ping" }).click();
@@ -372,7 +383,7 @@ for (const theme of ["light", "dark"] as const) {
       await d.getByRole("button", { name: "Putar ulang rahasia" }).click();
       await axe(page, "rotate");
       await dialog(page, "Putar ulang rahasia webhook?").getByRole("button", { name: "Putar ulang" }).click();
-      await expect(dialog(page, "Rahasia baru")).toContainText("Rahasia lama tetap berlaku sampai");
+      await expect(dialog(page, "Rahasia baru").getByText("Rahasia lama tetap berlaku sampai")).toBeVisible();
       await axe(page, "new secret");
     } finally {
       await ctx.close();

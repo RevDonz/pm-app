@@ -22,7 +22,7 @@ export function useReturnFocus(heading: RefObject<HTMLElement | null>) {
       e.preventDefault();
       const el = opener.current;
       if (el?.isConnected && !(el as HTMLButtonElement).disabled) el.focus();
-      else (document.querySelector<HTMLElement>('[role="dialog"] [data-panel-heading]') ?? heading.current)?.focus();
+      else (document.querySelector<HTMLElement>('[role="dialog"] [data-sheet-heading]') ?? heading.current)?.focus();
     },
   };
 }

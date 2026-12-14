@@ -81,15 +81,22 @@ export function TokenTable<T extends TokenDTO | AdminTokenDTO>({ tokens, admin =
                 </p>
               </td>
               {isAdminRow(t) && (
-                <td className={`${TD} min-w-40`}>
-                  <p className="wrap-anywhere">{t.user.name}</p>
-                  <p className="text-sm text-muted wrap-anywhere">{t.user.email}</p>
+                <td className={TD}>
+                  {/* The width sits on a box inside: a cell's own min-width does nothing in an auto table. */}
+                  <div className="min-w-44 wrap-break-word">
+                    <p>{t.user.name}</p>
+                    <p className="text-sm text-muted">{t.user.email}</p>
+                  </div>
                 </td>
               )}
               <td className={`${TD} whitespace-nowrap`}>{scopeText(t.scope)}</td>
               <td className={`${TD} ${WIDE_ONLY} wrap-anywhere`}>{tokenProjectsText(t)}</td>
               <td className={`${TD} whitespace-nowrap`}>{used(t)}</td>
-              {isAdminRow(t) && <td className={`${TD} text-sm tabular-nums wrap-anywhere`}>{t.last_used_ip ?? "–"}</td>}
+              {isAdminRow(t) && (
+                <td className={`${TD} text-sm tabular-nums`}>
+                  <div className="min-w-32 wrap-break-word">{t.last_used_ip ?? "–"}</div>
+                </td>
+              )}
               <td className={`${TD} ${WIDE_ONLY} whitespace-nowrap`}>{expiresText(t)}</td>
               <td className={`${TD} text-right`}>{revoke(t)}</td>
             </tr>

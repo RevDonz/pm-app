@@ -42,7 +42,7 @@ export function WebhookSecret({
       {children}
       <div className="flex flex-col gap-1">
         <p className="text-sm font-semibold">Contoh verifikasi</p>
-        <pre tabIndex={0} aria-label="Contoh verifikasi" className="overflow-x-auto rounded-control bg-bg px-3 py-2 font-mono text-xs">
+        <pre tabIndex={0} role="region" aria-label="Contoh verifikasi" className="overflow-x-auto rounded-control bg-bg px-3 py-2 font-mono text-xs">
           {VERIFY}
         </pre>
         <p className="text-sm text-muted">

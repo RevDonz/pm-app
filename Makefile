@@ -64,7 +64,9 @@ test-web:
 
 E2E_DATABASE_URL := postgres://pm:pm@localhost:55432/pm_e2e?sslmode=disable
 # WEBHOOK_TEST_LOOPBACK: webhooks may go to http:// on loopback, where web/e2e/webhookReceiver.ts listens.
-E2E_API_ENV := DATABASE_URL='$(E2E_DATABASE_URL)' BASE_URL=http://localhost:8780 \
+# HTTP_ADDR: loopback only, like Caddyfile.dev: the E2E admin password is public, and with the line above
+# an outside caller could otherwise make this api call local services.
+E2E_API_ENV := DATABASE_URL='$(E2E_DATABASE_URL)' BASE_URL=http://localhost:8780 HTTP_ADDR=127.0.0.1:8781 \
 	SMTP_HOST=localhost SMTP_PORT=1785 SMTP_FROM=pm-app@localhost \
 	UPLOAD_DIR='$(E2E_UPLOAD_DIR)' WEBHOOK_TEST_LOOPBACK=1
 

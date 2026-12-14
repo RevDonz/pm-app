@@ -66,7 +66,12 @@ export function WebhookBanners({ webhook: w, act }: { webhook: WebhookDTO; act: 
             <button
               type="button"
               aria-label="Tutup pemberitahuan event yang tidak terkirim"
-              onClick={() => dismissGap(w)}
+              onClick={(e) => {
+                // This button goes with the banner: the focus stays with its webhook (card or sheet).
+                const home = e.currentTarget.closest("li, [role='dialog']");
+                home?.querySelector<HTMLElement>("[data-webhook-home], [data-sheet-heading]")?.focus();
+                dismissGap(w);
+              }}
               className="-my-1 -mr-1 inline-flex size-11 shrink-0 items-center justify-center rounded-control hover:bg-surface/60 md:size-9"
             >
               <X aria-hidden className="size-4" />

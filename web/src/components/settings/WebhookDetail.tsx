@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, Pencil, RefreshCw, X } from "lucide-react";
-import { useId, useState } from "react";
+import { Fragment, useId, useState } from "react";
 import { formatJakarta, relativeTime } from "@/lib/activity";
 import { showSnackbar } from "@/lib/snackbar";
 import {
@@ -62,7 +62,8 @@ export function WebhookDetail({ webhook: w, act, onClose, onCloseAutoFocus }: { 
       onCloseAutoFocus={onCloseAutoFocus}
       title={`Webhook ke ${hostOf(w.url)}`}
       variant="sheet"
-      className="pt-5 wrap-anywhere max-md:pb-[var(--sysbar-h,0px)] md:w-[480px]! md:min-w-0! *:[h2]:px-4 *:[h2]:pr-14"
+      // wrap-anywhere only on free text: inherited by the delivery table it would break words mid-letter.
+      className="pt-5 max-md:pb-[var(--sysbar-h,0px)] md:w-[480px]! md:min-w-0! *:[h2]:px-4 *:[h2]:pr-14 *:[h2]:wrap-anywhere"
     >
       {/* Above the footer below, not over its buttons. */}
       <SnackbarHost place="bottom-[calc(10rem+var(--sysbar-h,0px))] w-full md:bottom-36 md:w-[480px]" />
@@ -82,13 +83,13 @@ export function WebhookDetail({ webhook: w, act, onClose, onCloseAutoFocus }: { 
             {w.description && (
               <>
                 <dt className="text-muted">Keterangan</dt>
-                <dd>{w.description}</dd>
+                <dd className="wrap-anywhere">{w.description}</dd>
               </>
             )}
             <dt className="text-muted">Event</dt>
             <dd>{eventTypesText(w.event_types)}</dd>
             <dt className="text-muted">Pemilik</dt>
-            <dd>{w.owner.name}</dd>
+            <dd className="wrap-anywhere">{w.owner.name}</dd>
           </dl>
           <Button variant="secondary" onClick={(e) => act("edit", w, e.currentTarget)}>
             <Pencil aria-hidden className="size-4" />
@@ -97,7 +98,7 @@ export function WebhookDetail({ webhook: w, act, onClose, onCloseAutoFocus }: { 
         </section>
         <section aria-labelledby={`${pingHelp}-log`} className="flex flex-col gap-3">
           <div className="flex items-center justify-between gap-2">
-            <h3 id={`${pingHelp}-log`} data-panel-heading="" tabIndex={-1} className="font-semibold">
+            <h3 id={`${pingHelp}-log`} data-sheet-heading="" tabIndex={-1} className="font-semibold">
               Pengiriman terakhir
             </h3>
             <Button variant="ghost" aria-label="Muat ulang pengiriman terakhir" onClick={() => void log.refetch()} className="px-3">
@@ -144,7 +145,8 @@ export function WebhookDetail({ webhook: w, act, onClose, onCloseAutoFocus }: { 
           <Button variant="secondary" onClick={(e) => act("rotate", w, e.currentTarget)} className="max-md:px-2">
             Putar ulang rahasia
           </Button>
-          <Button variant="secondary" onClick={(e) => act("delete", w, e.currentTarget)} className="text-danger">
+          {/* "!": the variant's own text colour comes later in the stylesheet. */}
+          <Button variant="secondary" onClick={(e) => act("delete", w, e.currentTarget)} className="text-danger!">
             Hapus
           </Button>
         </div>
@@ -161,6 +163,22 @@ export function WebhookDetail({ webhook: w, act, onClose, onCloseAutoFocus }: { 
 function Advice({ newest }: { newest: Delivery }) {
   const text = adviceText(newest);
   return text && <p className="rounded-control bg-bg px-3 py-2 text-sm">{text}</p>;
+}
+
+/** A long type ("attachment.created") may break after its dot, nowhere else. */
+function EventName({ d }: { d: Delivery }) {
+  const [head, ...rest] = deliveryEventText(d).split(".");
+  return (
+    <>
+      {head}
+      {rest.map((part, i) => (
+        <Fragment key={i}>
+          .<wbr />
+          {part}
+        </Fragment>
+      ))}
+    </>
+  );
 }
 
 /** Relative, with the WIB time under it. */
@@ -201,7 +219,9 @@ function Deliveries({ rows, now }: { rows: Delivery[]; now: number }) {
         {rows.map((d) => (
           <li key={d.id} className="flex items-start justify-between gap-3 px-3 py-2 text-sm">
             <div className="min-w-0">
-              <p className="font-semibold">{deliveryEventText(d)}</p>
+              <p className="font-semibold">
+                <EventName d={d} />
+              </p>
               <When at={d.at} now={now} />
             </div>
             <div className="max-w-[50%] text-right">
@@ -230,7 +250,9 @@ function Deliveries({ rows, now }: { rows: Delivery[]; now: number }) {
               <td className={TD}>
                 <When at={d.at} now={now} />
               </td>
-              <td className={TD}>{deliveryEventText(d)}</td>
+              <td className={TD}>
+                <EventName d={d} />
+              </td>
               <td className={TD}>
                 <Result d={d} />
               </td>

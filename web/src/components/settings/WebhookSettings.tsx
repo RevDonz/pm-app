@@ -35,6 +35,8 @@ export function WebhookSettings({ projectId }: { projectId: string }) {
   const dialogFocus = useReturnFocus(heading);
   // One dialog gives way to the next (Ubah → Putar ulang rahasia): the focus goes there, not back.
   const replaced = useRef(false);
+  // Opened by a banner's button: it goes once the webhook is resumed, though it is still there as the dialog closes.
+  const fromBanner = useRef(false);
 
   const list = query.data;
   const find = (id: string) => list?.find((w) => w.id === id);
@@ -48,6 +50,7 @@ export function WebhookSettings({ projectId }: { projectId: string }) {
       return;
     }
     dialogFocus.openedBy(from);
+    fromBanner.current = from.closest("[data-webhook-banner]") !== null;
     setOpen(kind === "rotate" ? { kind, webhook, urlChanged: false } : { kind, webhook });
   };
   const closeDialog = () => setOpen(null);
@@ -123,7 +126,16 @@ export function WebhookSettings({ projectId }: { projectId: string }) {
           onCloseAutoFocus={focusAfterDialog}
         />
       )}
-      {open?.kind === "resume" && <ResumeWebhookDialog webhook={find(open.webhook.id) ?? open.webhook} onClose={closeDialog} onCloseAutoFocus={focusAfterDialog} />}
+      {open?.kind === "resume" && (
+        <ResumeWebhookDialog
+          webhook={find(open.webhook.id) ?? open.webhook}
+          onClose={(resumed) => {
+            if (resumed && fromBanner.current) dialogFocus.toHeading();
+            closeDialog();
+          }}
+          onCloseAutoFocus={focusAfterDialog}
+        />
+      )}
       {open?.kind === "rotate" && (
         <RotateSecretDialog webhook={find(open.webhook.id) ?? open.webhook} urlChanged={open.urlChanged} onClose={closeDialog} onCloseAutoFocus={focusAfterDialog} />
       )}
@@ -153,6 +165,7 @@ function WebhookCard({ webhook: w, act }: { webhook: WebhookDTO; act: WebhookAct
       <div className="flex items-center gap-3 max-md:flex-wrap">
         <button
           type="button"
+          data-webhook-home=""
           onClick={(e) => act("detail", w, e.currentTarget)}
           // The whole card opens the detail; the banners' own buttons sit above it.
           className="min-w-0 flex-1 truncate rounded-control text-left font-semibold after:absolute after:inset-0 after:rounded-card max-md:basis-full"

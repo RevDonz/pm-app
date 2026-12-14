@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ApiError } from "@/lib/api";
+import { isTaskPanel } from "@/lib/shortcuts";
 import { getSnackbar } from "@/lib/snackbar";
 import type { User } from "@/lib/types";
 import { UserProvider } from "@/lib/user-context";
@@ -134,6 +135,35 @@ describe("list", () => {
     await click(button("Tutup pemberitahuan event yang tidak terkirim"));
     expect(host.textContent).not.toContain(text);
   });
+
+  test("closing the gap banner keeps the focus on its webhook", async () => {
+    list = [hook({ gap: { from_seq: 50, to_seq: 60, reason: "pruned", at: null } })];
+    await render();
+    const close = button("Tutup pemberitahuan event yang tidak terkirim");
+    close!.focus();
+    await click(close);
+    expect(document.activeElement?.tagName).toBe("BUTTON");
+    expect(document.activeElement?.textContent).toContain("Detail webhook");
+  });
+});
+
+describe("focus and shortcuts", () => {
+  test("the detail sheet is not taken for a task panel: single-key shortcuts stay off under it", async () => {
+    await render();
+    await openDetail();
+    expect(isTaskPanel(dialog(DETAIL)!)).toBe(false);
+  });
+
+  test("resumed from the list's banner: the button goes with the banner, so the focus goes to the heading", async () => {
+    list = [hook({ state: "failing", failing_since: "2026-12-12T03:00:00Z" })];
+    await render();
+    await click(button("Lanjutkan…"));
+    write = async () => ({ webhook: hook() });
+    await click(button("Lanjutkan", dialog("Lanjutkan pengiriman")!));
+    list = [hook()];
+    await reload();
+    expect(document.activeElement?.id).toBe("webhook");
+  });
 });
 
 describe("form", () => {
@@ -226,6 +256,35 @@ describe("form", () => {
     await click(button("Putar ulang"));
     expect(writes.at(-1)).toEqual(["POST", "/api/webhooks/w1/rotate-secret", { immediate: true }]);
     expect(dialog("Rahasia baru")!.textContent).toContain("Rahasia lama sudah tidak berlaku.");
+  });
+
+  for (const [how, leave] of [["Simpan again", "Simpan"], ["Batal", "Batal"]]) {
+    test(`a new URL whose answer got lost still offers a new secret (${how})`, async () => {
+      await render();
+      await openDetail();
+      await click(button("Ubah"));
+      type(field("URL"), "https://baru.contoh.id/hook");
+      write = async () => {
+        list = [hook({ url: "https://baru.contoh.id/hook" })];
+        throw new ApiError(0, "timeout", "Server tidak merespons");
+      };
+      await click(button("Simpan"));
+      await click(button(leave));
+      expect(dialog("Putar ulang rahasia webhook?")).toBeDefined();
+      expect(field("Rahasia bocor").checked).toBe(true);
+    });
+  }
+
+  test("a lost answer for a URL that was not saved offers nothing on Batal", async () => {
+    await render();
+    await openDetail();
+    await click(button("Ubah"));
+    type(field("URL"), "https://baru.contoh.id/hook");
+    write = () => Promise.reject(new ApiError(0, "timeout", "Server tidak merespons"));
+    await click(button("Simpan"));
+    await click(button("Batal"));
+    expect(dialog("Ubah webhook")).toBeUndefined();
+    expect(dialog("Putar ulang rahasia webhook?")).toBeUndefined();
   });
 });
 

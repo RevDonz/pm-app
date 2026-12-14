@@ -28,6 +28,9 @@ const test = base.extend<{ member: E2EUser; ctx: BrowserContext; page: Page }>({
   },
 });
 
+// No trace: it would keep passwords, secrets and session cookies of the run in test-results/.
+test.use({ trace: "off" });
+
 test.beforeAll(() => {
   adminState = JSON.parse(readFileSync(ADMIN_STATE_FILE, "utf8"));
 });
