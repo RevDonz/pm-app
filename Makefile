@@ -2,7 +2,7 @@ COMPOSE_DEV := docker compose -f compose.dev.yml
 DEV_DATABASE_URL := postgres://pm:pm@localhost:55432/pm?sslmode=disable
 SQLC_VERSION := v1.31.1
 
-.PHONY: perf-board bench-search bench-analytics bench-pages seed-search seed-fase3 dev-up dev-down api test-api collab test-collab sqlc migrate rank-vectors web test-web e2e-reset e2e e2e-webkit e2e-collab-recheck
+.PHONY: perf-board bench-search bench-analytics bench-pages seed-search seed-fase3 dev-up dev-down api test-api collab test-collab sqlc migrate rank-vectors web test-web e2e-reset e2e e2e-webkit e2e-collab-recheck secret-scan
 
 dev-up:
 	$(COMPOSE_DEV) up -d --wait
@@ -139,3 +139,7 @@ e2e-collab-recheck:
 # worktree: they share the ports and pm_e2e) and when port 8781-8784 or 8790 is in use.
 e2e:
 	@$(E2E_API_ENV) ./scripts/e2e.sh $(PW_ARGS)
+
+# API tokens and webhook secrets must never be committed (scripts/secret-scan.sh).
+secret-scan:
+	./scripts/secret-scan.sh

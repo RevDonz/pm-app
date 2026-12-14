@@ -348,6 +348,8 @@ Satu checklist untuk semuanya, dari Fase 2 (database `0023`) **atau** dari rilis
 |---|---|---|---|
 | 3a | `0024`-`0026` | - | [3a: tampilan dan analitik](#3a-tampilan-dan-analitik) |
 | 3b | `0027` | tiga [rahasia collab](#rahasia-collab) | [Halaman dan collab](#halaman-dan-collab) |
+| tautan publik, Halaman umum | `0028`-`0029` | - | [Tautan publik halaman](#tautan-publik-halaman), [Halaman umum](#halaman-umum) |
+| 3c | `0030`-`0032` | - (opsional `WEBHOOK_ALLOW_HOSTS`) | [Token API, webhook, dan impor](#token-api-webhook-dan-impor) |
 
 **Setelah update ini, kembali ke Fase 1.1 tidak mungkin lagi** tanpa restore backup pra-Fase 2: migrasi `0024` menghapus kolom yang masih dibaca image 1.1.
 
@@ -505,6 +507,56 @@ Menu **Halaman** di sidebar berisi halaman di luar proyek (notulen, tutorial, pe
 - Migrasi `0029` jalan otomatis saat api start. Tidak ada variabel `.env` baru dan versi protokol tetap. Pasang `api` dulu, baru `web`.
 - **Kembali ke image api sebelumnya** aman tanpa menurunkan database, tetapi proyek sistem itu tampil di sana sebagai proyek publik biasa "📄 Halaman umum". Halamannya bisa dipakai seperti halaman proyek. Jangan membuat task di sana: task itu tersembunyi lagi setelah maju lagi (alur pemohon dan job otomatisnya tetap berjalan, dengan tautan yang tidak bisa dibuka). Mengubahnya jadi privat atau mengarsipkannya gagal (dijaga database). Tautan `/p/HALUMUM/...` yang dibuat selama versi lama (mis. di email mention) tidak terbuka setelah maju lagi; cari halamannya di menu **Halaman**.
 - Migrasi turun `0029` menghapus proyek sistem bila kosong; bila berisi halaman atau task, ia tetap ada sebagai proyek biasa dan diambil kembali saat naik lagi.
+
+### Token API, webhook, dan impor
+
+**Memasang di atas Fase 3 yang sudah berjalan** (database `0029`): tidak perlu `down`, tidak ada variabel `.env` wajib, Caddy dan collab tidak berubah, versi protokol tetap. Migrasi `0030`–`0032` hanya menambah tabel, kolom, dan fungsi. Jangan memasang selagi `pg_dump` atau `backup.sh` berjalan (migrasi menunggu kunci backup, dan semua penulisan antre di belakangnya).
+
+```bash
+git rev-parse HEAD > ../pm-app-pra-3c.commit      # commit yang sedang berjalan
+docker tag "$(docker inspect -f '{{.Image}}' pm-app-api-1)" pm-app-api:pra-3c
+docker tag "$(docker inspect -f '{{.Image}}' pm-app-web-1)" pm-app-web:pra-3c
+BACKUP_DIR="backups/pra-3c/$(date +%F-%H%M)" deploy/backup.sh
+git fetch && git checkout <tag-atau-commit-3c>
+$DC up -d --build --no-deps api                   # migrasi jalan di sini
+$DC logs --tail=50 api
+$DC up -d --build --no-deps web
+deploy/smoke.sh https://pm.example.co.id
+```
+
+**Token API** (Pengaturan › Token API; admin melihat semua di Admin › Token API; dokumentasi di `/docs/api`):
+
+- Token bekerja sebagai pemiliknya dengan peran anggota, hanya pada endpoint di dokumen OpenAPI. Endpoint admin, `/ws`, collab, sharing, webhook, dan impor selalu 403. Lewat token tidak bisa mengisi data pemohon atau membuat email ke pemohon.
+- Token yang dibatasi proyek tidak menjangkau Halaman umum. Token tanpa batas proyek bisa **membaca** Halaman umum (halaman itu memang terbuka untuk semua akun).
+- Berlaku 30, 90, atau 365 hari; paling banyak 20 token aktif per pengguna; 600 permintaan/menit per token, 1.200 per pengguna, 30 token salah/menit per IP.
+- Token mati bila password pemiliknya diganti (termasuk lewat image lama) atau akunnya dinonaktifkan.
+- Cabut darurat: `$DC exec -T api /api admin revoke-tokens --email orang@perusahaan.co.id`. **Tanpa `--email` mencabut token semua pengguna sekaligus, tanpa konfirmasi.** Sesi login tidak ikut dicabut: untuk akun yang dibajak jalankan juga `admin reset-password`.
+
+**Webhook** (Pengaturan proyek › Webhook, khusus admin; paling banyak 10 per proyek):
+
+- Tujuan harus HTTPS ke alamat publik, port 443 atau 8443, tanpa redirect. Loopback, link-local, metadata cloud, dan jaringan `172.30.80.0`–`172.30.83.255` milik stack ini **tidak pernah** bisa dibuka.
+- `WEBHOOK_ALLOW_HOSTS` di `.env` membuka alamat privat atau port lain: `host`, `host:port`, IP, `[IPv6]:port`, atau CIDR (IPv4 `/16` atau lebih sempit, IPv6 `/48`; lebih lebar butuh `WEBHOOK_ALLOW_BROAD=1`). VM ini juga menjalankan layanan lain, jadi sebut host dan port setepat mungkin: `172.17.0.0/16` misalnya memuat alamat host `172.17.0.1` berikut semua port layanannya. Sesudah mengubah: `$DC up -d --no-deps api`.
+- Risiko yang tersisa: URL ke **IP publik server ini sendiri** tetap alamat publik; layanan yang hanya mengandalkan firewall terhadap "dari luar" bisa terjangkau pada port 443/8443.
+- Penerima harus memverifikasi tanda tangan lalu deduplikasi `id` (sama dengan `X-PM-Delivery`): pengiriman minimal sekali. Panduan dan contoh kode ada di `/docs/api#webhook`.
+- Event ditahan untuk webhook yang tertinggal paling lama 37 hari; sesudah itu webhook menerima `webhook.gap`.
+- Rahasia webhook tersimpan apa adanya di database: bila dump bocor, putar rahasia setiap webhook.
+
+**Impor Jira/Linear** (menu proyek › Impor, admin): satu impor atau pratinjau sekaligus per server; impor besar menahan penulisan di proyek itu sampai sekitar 1 menit (orang lain melihat "Proyek sedang sibuk"); nama pelapor dari CSV ikut tersimpan di deskripsi task.
+
+**Sesudah restore** di 3c: `admin after-restore` juga men-**jeda semua webhook** dan menampilkan token yang hidup lagi (token yang dicabut sesudah backup aktif kembali); `--revoke-tokens` mencabut semuanya. Api harus berhenti selama perintah berjalan; bila ia keluar dengan error, **jangan** nyalakan api, jalankan lagi (aman diulang). Sebelum melanjutkan sebuah webhook: periksa URL dan pemiliknya, lalu segera putar rahasianya (pemutaran sesudah backup ikut batal). Reset password dari backup lama menghidupkan password lama: untuk akun yang dibajak jalankan `admin reset-password` lagi.
+
+**Kembali ke versi sebelum 3c** (Fase 3 pada database `0029`): database tidak diturunkan.
+
+```bash
+git checkout "$(cat ../pm-app-pra-3c.commit)"
+docker tag pm-app-api:pra-3c pm-app-api:latest
+docker tag pm-app-web:pra-3c pm-app-web:latest
+$DC up -d --no-build --no-deps web
+$DC up -d --no-build --no-deps api
+deploy/smoke.sh https://pm.example.co.id
+```
+
+Selama versi lama berjalan: permintaan dengan token ditolak (401, atau 403 untuk penulisan); webhook berhenti dan dilanjutkan dari posisi terakhir sesudah maju lagi (bila pruning versi lama sudah membuang event, penerima mendapat `webhook.gap`); reset password di versi lama **tidak** men-jeda webhook, jadi periksa webhook sesudah maju lagi; menonaktifkan lalu mengaktifkan akun di versi lama tidak mencabut tokennya (diterima). Restore yang dikerjakan dengan image lama pada dump 3c membiarkan webhook aktif: jalankan `admin after-restore` sekali lagi dengan image 3c sebelum api melayani.
 
 ### Rollback dari Fase 3
 

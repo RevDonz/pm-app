@@ -66,6 +66,10 @@ services:
       # Attachment previews decode images under a 512 MiB budget.
       GOMEMLIMIT: 768MiB
       TRUSTED_PROXIES: 172.30.80.10/32 # caddy's fixed address on `frontend`
+      # Webhooks may call public HTTPS addresses on ports 443 and 8443. Only for a receiver on a
+      # private address or another port: see "Token API, webhook, dan impor" in deploy/README.md.
+      WEBHOOK_ALLOW_HOSTS: ${WEBHOOK_ALLOW_HOSTS:-}
+      WEBHOOK_ALLOW_BROAD: ${WEBHOOK_ALLOW_BROAD:-}
       # Page editing. The internal listener is on the `collab` network's address only: caddy, web
       # and the host cannot reach it.
       INTERNAL_HTTP_ADDR: 172.30.81.2:8790
