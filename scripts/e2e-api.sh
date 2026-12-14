@@ -12,13 +12,15 @@ bin=${1:?api binary}
 pidfile=${2:?pid file}
 stopfile=${3:?stop file}
 
-child=0
 shutdown() {
+  trap '' TERM INT
   : >"$stopfile"
-  if [ "$child" -gt 0 ]; then
+  # `jobs`, not a variable: the signal may arrive just after the api was started.
+  local child
+  for child in $(jobs -pr); do
     kill "$child" 2>/dev/null
     wait "$child" 2>/dev/null
-  fi
+  done
   exit 0
 }
 trap shutdown TERM INT
@@ -30,7 +32,6 @@ while [ ! -e "$stopfile" ]; do
   echo "$child" >"$pidfile"
   wait "$child"
   status=$?
-  child=0
   [ -e "$stopfile" ] && break
   echo "e2e-api: api exited with status $status, restarting" >&2
   sleep 0.3

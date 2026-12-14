@@ -59,6 +59,16 @@ func PlainText(raw json.RawMessage) string {
 	return strings.Join(blocks(n, 0), "\n\n")
 }
 
+// labelOrID renders a mention as "@label", else "@id", else "@".
+func labelOrID(n node) string {
+	for _, k := range []string{"label", "id"} {
+		if s, ok := n.Attrs[k].(string); ok && s != "" {
+			return "@" + s
+		}
+	}
+	return "@"
+}
+
 func children(n node) []node {
 	if len(n.Content) == 0 {
 		return nil
@@ -79,12 +89,7 @@ func inlineText(n node) string {
 	case "hardBreak":
 		return "\n"
 	case "mention":
-		for _, k := range []string{"label", "id"} {
-			if s, ok := n.Attrs[k].(string); ok && s != "" {
-				return "@" + s
-			}
-		}
-		return "@"
+		return labelOrID(n)
 	}
 	return ""
 }

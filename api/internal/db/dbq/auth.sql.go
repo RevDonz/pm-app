@@ -59,6 +59,33 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (uuid.UU
 	return id, err
 }
 
+const deleteCollabGrantsForSession = `-- name: DeleteCollabGrantsForSession :exec
+DELETE FROM collab_grants WHERE id IN (
+    SELECT g.id FROM collab_grants g WHERE g.session_id = $1 ORDER BY g.id FOR UPDATE
+)
+`
+
+// After the session row, as a statement of its own: the delete of that row
+// waited for a token being issued (LockLiveSession), and only a later
+// statement sees the grant it wrote. Locked in id order like every writer of
+// several grants, so they cannot deadlock on each other.
+func (q *Queries) DeleteCollabGrantsForSession(ctx context.Context, sessionID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteCollabGrantsForSession, sessionID)
+	return err
+}
+
+const deleteCollabGrantsForUser = `-- name: DeleteCollabGrantsForUser :exec
+DELETE FROM collab_grants WHERE id IN (
+    SELECT g.id FROM collab_grants g WHERE g.user_id = $1 ORDER BY g.id FOR UPDATE
+)
+`
+
+// After the user's session rows; see DeleteCollabGrantsForSession.
+func (q *Queries) DeleteCollabGrantsForUser(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteCollabGrantsForUser, userID)
+	return err
+}
+
 const deleteSessionByHash = `-- name: DeleteSessionByHash :one
 DELETE FROM sessions WHERE token_hash = $1 RETURNING id
 `

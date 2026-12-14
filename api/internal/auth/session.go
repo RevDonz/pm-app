@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/token"
 )
@@ -34,6 +35,10 @@ type User struct {
 	Theme              string    `json:"theme"`
 	EmailNotifications bool      `json:"email_notifications"` // legacy, kept one release; = len(EmailNotifyKinds) > 0
 	EmailNotifyKinds   []string  `json:"email_notify_kinds"`  // never nil
+	// SessionID is the session the request authenticated with: set only by
+	// RequireUser, never serialised. uuid.Nil for a principal without a
+	// session (P8): collab tokens are bound to a session and refuse it.
+	SessionID uuid.UUID `json:"-"`
 }
 
 // nonNil makes a nil slice encode as [] rather than null.
@@ -133,10 +138,18 @@ func (s *Sessions) SessionID(ctx context.Context, raw string) (uuid.UUID, error)
 	return row.SessionID, nil
 }
 
-// Revoke deletes the session for raw and returns its id (uuid.Nil when no row
-// matched; an unknown token is not an error).
+// Revoke deletes the session for raw, with its collab grants, and returns its
+// id (uuid.Nil when no row matched; an unknown token is not an error).
 func (s *Sessions) Revoke(ctx context.Context, raw string) (uuid.UUID, error) {
-	id, err := dbq.New(s.pool).DeleteSessionByHash(ctx, token.Hash(raw))
+	var id uuid.UUID
+	err := db.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		q := dbq.New(tx)
+		var err error
+		if id, err = q.DeleteSessionByHash(ctx, token.Hash(raw)); err != nil {
+			return err
+		}
+		return q.DeleteCollabGrantsForSession(ctx, id)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, nil
 	}
@@ -146,10 +159,16 @@ func (s *Sessions) Revoke(ctx context.Context, raw string) (uuid.UUID, error) {
 	return id, nil
 }
 
-// RevokeAllForUser deletes every session of a user inside the caller's transaction
-// (password change, deactivation).
+// RevokeAllForUser deletes every session of a user, then their collab grants,
+// inside the caller's transaction (password change, deactivation). The caller
+// tells the live connections (DisconnectUser) after the commit. Sessions come
+// first: issuing a collab token locks its session before it writes a grant.
 func (s *Sessions) RevokeAllForUser(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
-	return dbq.New(tx).DeleteSessionsForUser(ctx, userID)
+	q := dbq.New(tx)
+	if err := q.DeleteSessionsForUser(ctx, userID); err != nil {
+		return err
+	}
+	return q.DeleteCollabGrantsForUser(ctx, userID)
 }
 
 // SessionMaxAge is the cookie Max-Age (seconds) for a fresh session.

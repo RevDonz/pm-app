@@ -14,6 +14,7 @@ import (
 	"pmapp/internal/events"
 	"pmapp/internal/intake"
 	"pmapp/internal/mail"
+	"pmapp/internal/pages"
 	"pmapp/internal/storage"
 	"pmapp/internal/workflow"
 )
@@ -35,6 +36,7 @@ type PruneFunc func(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time
 //	0x706d_0003 auto-archive, hourly (below; Fase 2)
 //	0x706d_0004 unsnooze-intake, every 10 min (below; Fase 2)
 //	0x706d_0005 attachment-sweep, every 6 h (below; Fase 2)
+//	0x706d_0006 page-housekeeping, every 6 h (below; Fase 3)
 //	0x706d_0010 admin set (members.lockAdminSet, api/internal/members/users.go)
 //	0x706d_0011 personal saved views (views.lockPersonalViews,
 //	            api/internal/views/service.go; two-key form: this is the int4
@@ -46,14 +48,18 @@ type PruneFunc func(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time
 //	            two-key form)
 //	0x706d_0014 one member's throttled requester emails
 //	            (workflow.lockRequesterMailActor, same file; two-key form)
+//	0x706d_0016 one editor's page mentions per rolling hour
+//	            (pages.lockPageMentions, api/internal/pages/mentions.go;
+//	            two-key form)
 //
 // Pick a new key here before adding one elsewhere.
 const (
-	lockExpire          int64 = 0x706d_0001
-	lockPrune           int64 = 0x706d_0002
-	lockAutoArchive     int64 = 0x706d_0003
-	lockUnsnooze        int64 = 0x706d_0004
-	lockAttachmentSweep int64 = 0x706d_0005
+	lockExpire           int64 = 0x706d_0001
+	lockPrune            int64 = 0x706d_0002
+	lockAutoArchive      int64 = 0x706d_0003
+	lockUnsnooze         int64 = 0x706d_0004
+	lockAttachmentSweep  int64 = 0x706d_0005
+	lockPageHousekeeping int64 = 0x706d_0006
 )
 
 // Deps are what the jobs need.
@@ -73,9 +79,10 @@ type Deps struct {
 
 // DefaultJobs is the production schedule: auto-close every minute, unsnooze
 // intake requests every 10 minutes, reconcile and auto-archive every hour,
-// event and sent-email pruning every 6 hours, and, when d.Store is set, the
-// attachment sweep every 6 hours (last in the list). New jobs are appended
-// (tests address the existing ones by index).
+// event and sent-email pruning every 6 hours, page housekeeping every 6
+// hours, and, when d.Store is set, the attachment sweep every 6 hours (last
+// in the list). New jobs go after the existing ones and before the sweep
+// (tests address the existing ones by index; X-4).
 func DefaultJobs(d Deps) []Job {
 	pool, wf, prune := d.Pool, d.Workflow, d.Prune
 	if prune == nil {
@@ -148,6 +155,14 @@ func DefaultJobs(d Deps) []Job {
 				err = fmt.Errorf("auto-archive: %w", err)
 			}
 			return errors.Join(rerr, err)
+		}},
+		{Name: "page-housekeeping", LockID: lockPageHousekeeping, Interval: 6 * time.Hour, Run: func(ctx context.Context) error {
+			res, err := pages.Housekeep(ctx, pool)
+			if res != (pages.HousekeepResult{}) {
+				slog.Info("jobs: page housekeeping", "purged", res.Purged, "revisions", res.Revisions,
+					"mention_log", res.MentionLog, "grants", res.Grants)
+			}
+			return err
 		}},
 	}
 	if d.Store != nil {

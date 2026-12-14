@@ -27,6 +27,10 @@ import (
 // client is told to resync (a snapshot reload is cheaper).
 const maxReplay = 1000
 
+// pageLookupTimeout bounds the check of a presence page_id. The connection
+// reads no other message meanwhile.
+const pageLookupTimeout = 2 * time.Second
+
 // Handler serves GET /ws. The Origin header must equal baseURL exactly (403
 // bad_origin) and the pm_session cookie must be valid (401 unauthenticated),
 // both checked before the upgrade. pool serves the subscribe snapshots.
@@ -172,7 +176,7 @@ func (s *session) readLoop(ctx context.Context) {
 			s.c.send(errMsg(errBadRequest, uuid.Nil))
 			continue
 		}
-		s.handle(b)
+		s.handle(ctx, b)
 	}
 }
 
@@ -197,7 +201,7 @@ func (s *session) subscribeLoop(ctx context.Context) {
 	}
 }
 
-func (s *session) handle(b []byte) {
+func (s *session) handle(ctx context.Context, b []byte) {
 	var m inbound
 	if err := json.Unmarshal(b, &m); err != nil {
 		s.c.send(errMsg(errBadRequest, uuid.Nil))
@@ -251,10 +255,49 @@ func (s *session) handle(b []byte) {
 			}
 			item = &id
 		}
-		if code := s.hub.setPresence(s.c, projectID, item); code != "" {
+		var page *uuid.UUID
+		if m.PageID != nil {
+			id, err := uuid.Parse(*m.PageID)
+			if err != nil {
+				s.c.send(errMsg(errBadRequest, projectID))
+				return
+			}
+			recorded, subscribed := s.hub.presencePage(s.c, projectID)
+			if !subscribed {
+				s.c.send(errMsg(errNotSubscribed, projectID))
+				return
+			}
+			page = &id
+			if compareID(recorded, page) != 0 {
+				switch ok, err := s.mayName(ctx, projectID, id); {
+				case err != nil:
+					// Unknown: say that they left what they had open, rather
+					// than refuse and keep showing the old item and page.
+					page = nil
+				case !ok:
+					s.c.send(errMsg(errBadRequest, projectID))
+					return
+				}
+			}
+		}
+		if code := s.hub.setPresence(s.c, projectID, item, page); code != "" {
 			s.c.send(errMsg(code, projectID))
 		}
 	}
+}
+
+// mayName reports whether presence may name the page: live, in the project,
+// and visible to the user (the subscription may still be pending, so this
+// must not tell an outsider which pages exist). An error means that the check
+// failed or took too long; it is logged.
+func (s *session) mayName(ctx context.Context, projectID, pageID uuid.UUID) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, pageLookupTimeout)
+	defer cancel()
+	ok, err := dbq.New(s.pool).PageInProject(ctx, dbq.PageInProjectParams{PageID: pageID, ProjectID: projectID, UserID: s.c.userID})
+	if err != nil && !errors.Is(ctx.Err(), context.Canceled) {
+		slog.Warn("realtime: presence page check", "project_id", projectID, "err", err)
+	}
+	return ok, err
 }
 
 // snapshot is what a subscribe reads in one REPEATABLE READ transaction, so a

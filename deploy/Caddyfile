@@ -64,6 +64,16 @@
 		}
 	}
 
+	# Page editing (WebSocket). The collab token travels in the first message, never in
+	# the URL. Open sockets have no timeout here (Caddy sets none after the upgrade).
+	# The internal listeners (api :8790, collab :1235) are never routed: `/internal/*`
+	# goes to web like any unknown path, and caddy is not on their network.
+	handle /collab* {
+		reverse_proxy collab:1234 {
+			flush_interval -1
+		}
+	}
+
 	handle {
 		reverse_proxy web:3000
 	}

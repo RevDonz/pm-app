@@ -474,3 +474,137 @@ func TestListBeforeStillAccepted(t *testing.T) {
 	require.Len(t, all, 2)
 	assert.Len(t, e.list(bobC, "?before="+url.QueryEscape(all[0]["created_at"].(string))), 1)
 }
+
+// pageNotification inserts a page in p and an unread page_mentioned
+// notification of it for user (no page service yet: plain SQL, as 0027 allows).
+func (e *env) pageNotification(p project, user uuid.UUID, title string) (pageID, notifID uuid.UUID) {
+	e.t.Helper()
+	pageID, notifID = uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	ctx := context.Background()
+	_, err := e.pool.Exec(ctx, `INSERT INTO pages (id, project_id, title, sort_key, created_by) VALUES ($1, $2, $3, 'a0', $4)`, pageID, p.ID, title, e.admN)
+	require.NoError(e.t, err)
+	_, err = e.pool.Exec(ctx, `INSERT INTO notifications (id, user_id, page_id, kind, actor_user_id, actor_label) VALUES ($1, $2, $3, $4, $5, 'Admin')`,
+		notifID, user, pageID, notify.KindPageMentioned, e.admN)
+	require.NoError(e.t, err)
+	return pageID, notifID
+}
+
+func TestPageNotificationListed(t *testing.T) {
+	e := newEnv(t)
+	bob := e.user("bob@x.test", "Bob", "member")
+	bobC := e.login("bob@x.test")
+	pageID, notifID := e.pageNotification(e.p, bob, "Rapat <Mingguan>")
+
+	got := e.list(bobC, "")
+	require.Len(t, got, 1)
+	n := got[0]
+	assert.Equal(t, notifID.String(), n["id"])
+	assert.Equal(t, "page", n["target"])
+	assert.Equal(t, "", n["item_id"], "never null: a Fase 2 bundle must not crash")
+	assert.Equal(t, "", n["item_key"])
+	assert.Equal(t, "", n["item_title"])
+	assert.Equal(t, pageID.String(), n["page_id"])
+	assert.Equal(t, "Rapat <Mingguan>", n["page_title"], "raw title; the client escapes")
+	assert.Equal(t, "BIL", n["project_key"])
+	assert.Equal(t, notify.KindPageMentioned, n["kind"])
+	assert.Equal(t, 1, e.unread(bobC))
+}
+
+func TestItemNotificationShape(t *testing.T) {
+	e := newEnv(t)
+	bob := e.user("bob@x.test", "Bob", "member")
+	bobC := e.login("bob@x.test")
+	it := e.item(e.p, `"`)
+	require.NoError(t, e.create(notify.Input{UserIDs: []uuid.UUID{bob}, ItemID: it.ID, Kind: notify.KindAssigned, Actor: items.Actor{UserID: &e.admN, Label: "Admin"}}))
+
+	frames := e.pub.to(bob)
+	require.Len(t, frames, 1)
+	live := frames[0]["notification"].(map[string]any)
+	got := e.list(bobC, "")
+	require.Len(t, got, 1)
+	for name, n := range map[string]map[string]any{"list": got[0], "frame": live} {
+		// The Fase 2 keys, with the same JSON types.
+		assert.IsType(t, "", n["id"], name)
+		assert.Equal(t, it.ID.String(), n["item_id"], name)
+		assert.Equal(t, "BIL-1", n["item_key"], name)
+		assert.Equal(t, "Task", n["item_title"], name)
+		assert.Equal(t, "BIL", n["project_key"], name)
+		assert.Equal(t, notify.KindAssigned, n["kind"], name)
+		assert.Equal(t, "Admin", n["actor_label"], name)
+		assert.IsType(t, "", n["created_at"], name)
+		for _, k := range []string{"data", "read_at", "excerpt"} {
+			_, ok := n[k]
+			assert.True(t, ok, "%s: key %s", name, k)
+		}
+		// Plus the generic target.
+		assert.Equal(t, "item", n["target"], name)
+		assert.Equal(t, "", n["page_id"], name)
+		assert.Equal(t, "", n["page_title"], name)
+	}
+}
+
+func TestPageNotificationHidden(t *testing.T) {
+	e := newEnv(t)
+	bob := e.user("bob@x.test", "Bob", "member")
+	bobC := e.login("bob@x.test")
+	pageID, _ := e.pageNotification(e.p, bob, "Akan dihapus")
+	require.Len(t, e.list(bobC, ""), 1)
+	_, err := e.pool.Exec(context.Background(), `UPDATE pages SET deleted_at = now(), deleted_by = $2 WHERE id = $1`, pageID, e.admN)
+	require.NoError(t, err)
+	assert.Empty(t, e.list(bobC, ""))
+	assert.Equal(t, 0, e.unread(bobC))
+
+	// A private project bob is not a member of hides its page notifications.
+	priv := e.project("SEC", true)
+	e.pageNotification(priv, bob, "Rahasia")
+	assert.Empty(t, e.list(bobC, ""))
+	assert.Equal(t, 0, e.unread(bobC))
+}
+
+func TestUnreadCountEqualsListedUnread(t *testing.T) {
+	e := newEnv(t)
+	bob := e.user("bob@x.test", "Bob", "member")
+	bobC := e.login("bob@x.test")
+	actor := items.Actor{UserID: &e.admN, Label: "Admin"}
+	live, gone := e.item(e.p, `"`), e.item(e.p, ` 2"`)
+	for _, it := range []items.DTO{live, gone} {
+		require.NoError(t, e.create(notify.Input{UserIDs: []uuid.UUID{bob}, ItemID: it.ID, Kind: notify.KindCommented, Actor: actor}))
+	}
+	e.pageNotification(e.p, bob, "Hidup")
+	deadPage, _ := e.pageNotification(e.p, bob, "Mati")
+	_, readNotif := e.pageNotification(e.p, bob, "Sudah dibaca")
+	priv := e.project("SEC", true)
+	e.pageNotification(priv, bob, "Tersembunyi")
+	ctx := context.Background()
+	_, err := e.pool.Exec(ctx, `UPDATE pages SET deleted_at = now() WHERE id = $1`, deadPage)
+	require.NoError(t, err)
+	_, err = e.pool.Exec(ctx, `UPDATE notifications SET read_at = now() WHERE id = $1`, readNotif)
+	require.NoError(t, err)
+	require.Equal(t, 204, e.do("DELETE", "/api/items/"+gone.ID.String(), "", e.adm).Code)
+
+	unread := e.list(bobC, "?unread=true")
+	assert.Len(t, unread, 2, "one live item, one live page")
+	assert.Equal(t, len(unread), e.unread(bobC))
+	assert.Len(t, e.list(bobC, ""), 3)
+}
+
+func TestMarkAllReadIncludesPages(t *testing.T) {
+	e := newEnv(t)
+	bob := e.user("bob@x.test", "Bob", "member")
+	bobC := e.login("bob@x.test")
+	it := e.item(e.p, `"`)
+	require.NoError(t, e.create(notify.Input{UserIDs: []uuid.UUID{bob}, ItemID: it.ID, Kind: notify.KindCommented, Actor: items.Actor{Label: "X"}}))
+	e.pageNotification(e.p, bob, "Halaman")
+	require.Equal(t, 2, e.unread(bobC))
+	rec := e.do("POST", "/api/notifications/read", `{"all":true}`, bobC)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{"unread_count":0}`, rec.Body.String())
+	assert.Equal(t, 0, e.count(`SELECT count(*) FROM notifications WHERE user_id = $1 AND read_at IS NULL`, bob))
+}
+
+func TestEmailPreferenceKind(t *testing.T) {
+	assert.Equal(t, notify.KindMentioned, notify.EmailPreferenceKind(notify.KindPageMentioned))
+	for _, k := range []string{notify.KindAssigned, notify.KindMentioned, notify.KindCommented, notify.KindRequesterReplied, notify.KindStatusChanged} {
+		assert.Equal(t, k, notify.EmailPreferenceKind(k))
+	}
+}

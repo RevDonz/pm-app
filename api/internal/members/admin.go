@@ -30,8 +30,9 @@ func userByEmail(ctx context.Context, q *dbq.Queries, email string) (dbq.GetUser
 }
 
 // AdminResetPassword sets an active user's password and revokes all their
-// sessions and pending reset links. Open WebSockets close at their next
-// session re-check (the CLI runs outside the api process).
+// sessions (with their collab grants) and pending reset links. Open
+// WebSockets close at their next session re-check, collab connections at
+// collab's (60 s): the CLI runs outside the api process and cannot push.
 func AdminResetPassword(ctx context.Context, pool *pgxpool.Pool, email, password string) error {
 	if !auth.ValidPassword(password) {
 		return ErrPasswordTooShort

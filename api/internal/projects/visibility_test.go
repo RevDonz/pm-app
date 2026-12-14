@@ -190,8 +190,9 @@ func TestVisibleProjectIDsEqualsCanView(t *testing.T) {
 	}
 }
 
-// seedFixtureNotifications writes one item per fixture project and one notification
-// per (user, project), returning the fixture and project key by project id.
+// seedFixtureNotifications writes one item and one page per fixture project and
+// one item notification and one page notification per (user, project),
+// returning the fixture and project key by project id.
 func seedFixtureNotifications(t *testing.T) (testutil.VisFixture, *dbq.Queries, map[uuid.UUID]string) {
 	pool := testutil.NewTestDB(t)
 	f := testutil.NewVisFixture(t, pool)
@@ -205,8 +206,11 @@ func seedFixtureNotifications(t *testing.T) (testutil.VisFixture, *dbq.Queries, 
 		st, it := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 		exec(`INSERT INTO statuses (id, project_id, name, category, position, color) VALUES ($1,$2,'To Do','unstarted',1,'#000')`, st, p)
 		exec(`INSERT INTO work_items (id, project_id, number, type, title, status_id, sort_key, created_by) VALUES ($1,$2,$3,'task','t',$4,'a',$5)`, it, p, i+1, st, f.AdminMember)
+		pg := uuid.Must(uuid.NewV7())
+		exec(`INSERT INTO pages (id, project_id, title, sort_key, created_by) VALUES ($1,$2,'h','a',$3)`, pg, p, f.AdminMember)
 		for _, u := range f.Users() {
 			exec(`INSERT INTO notifications (id, user_id, item_id, kind) VALUES ($1,$2,$3,'comment')`, uuid.Must(uuid.NewV7()), u, it)
+			exec(`INSERT INTO notifications (id, user_id, page_id, kind) VALUES ($1,$2,$3,'page_mentioned')`, uuid.Must(uuid.NewV7()), u, pg)
 		}
 	}
 	return f, dbq.New(pool), keys
@@ -218,16 +222,18 @@ func TestNotificationsFollowVisibilityFixture(t *testing.T) {
 	for _, u := range f.Users() {
 		rows, err := q.ListNotifications(ctx, dbq.ListNotificationsParams{UserID: u, MaxRows: 50})
 		require.NoError(t, err)
-		got := map[string]bool{}
+		got := map[string]int{}
 		for _, r := range rows {
-			got[r.ProjectKey] = true
+			got[r.ProjectKey]++
 		}
 		want := 0
 		for _, p := range f.Projects() {
-			assert.Equal(t, f.Expect(u, p), got[keys[p]], "project %s user %s", keys[p], u)
+			expect := 0
 			if f.Expect(u, p) {
-				want++
+				expect = 2 // the item and the page notification
 			}
+			assert.Equal(t, expect, got[keys[p]], "project %s user %s", keys[p], u)
+			want += expect
 		}
 		assert.Len(t, rows, want)
 		cnt, err := q.CountUnreadNotifications(ctx, u)

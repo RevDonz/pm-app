@@ -29,6 +29,7 @@ import (
 	"pmapp/internal/members"
 	"pmapp/internal/modules"
 	"pmapp/internal/notify"
+	"pmapp/internal/pages"
 	"pmapp/internal/projects"
 	"pmapp/internal/realtime"
 	"pmapp/internal/relations"
@@ -47,7 +48,7 @@ type Deps struct {
 	CookieSecure   bool
 	TrustedProxies []netip.Prefix
 	Mail           *mail.Renderer       // nil: a renderer with the default app name is built
-	Disconnector   members.Disconnector // nil: no-op; main wires the realtime hub
+	Disconnector   members.Disconnector // nil: no-op; main wires collab.Fanout
 	// SessionDisconnector closes one session's sockets on logout (nil: no-op).
 	SessionDisconnector auth.SessionDisconnector
 	Dispatcher          *events.Dispatcher   // nil: events are stored but not pushed; main wires it
@@ -63,6 +64,9 @@ type Deps struct {
 	// ViewsPublisher receives the personal saved-view frames
 	// (views_changed); nil uses Hub (none without a hub). Tests set a fake.
 	ViewsPublisher views.UserPublisher
+	// Collab enables collaborative page editing (collab tokens); the zero
+	// value keeps pages in read mode (G50).
+	Collab pages.CollabConfig
 }
 
 func New(deps Deps) http.Handler {
@@ -82,7 +86,7 @@ func New(deps Deps) http.Handler {
 	membersH := members.NewHandlers(deps.Pool, sessions, renderer, deps.Disconnector, deps.BaseURL, deps.TrustedProxies)
 	projectsH := projects.NewHandlers(deps.Pool, sessions, deps.Dispatcher, deps.Broadcaster).
 		WithLoaders(projects.Loaders{Items: items.LoadProjectAny, Intake: items.LoadProjectIntakeAny, Relations: relations.LoadProjectAny,
-			Cycles: cycles.LoadProjectAny, Modules: modules.LoadProjectAny, Views: views.LoadProjectAny})
+			Cycles: cycles.LoadProjectAny, Modules: modules.LoadProjectAny, Views: views.LoadProjectAny, Pages: pages.LoadProjectAny})
 	notifySvc := deps.Notify
 	if notifySvc == nil {
 		var pub notify.UserPublisher // stays a nil interface without a hub
@@ -164,6 +168,7 @@ func New(deps Deps) http.Handler {
 		cyclesH.Mount(r)
 		analyticsH.Mount(r)
 		modules.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
+		pages.NewHandlers(deps.Pool, sessions, deps.Dispatcher).WithCollab(deps.Collab).Mount(r)
 		views.NewHandlers(deps.Pool, sessions, deps.Dispatcher, viewsPub).Mount(r)
 		attachmentsH.Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)

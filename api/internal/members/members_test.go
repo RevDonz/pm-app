@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"pmapp/internal/auth"
+	"pmapp/internal/collab"
 	"pmapp/internal/db"
 	"pmapp/internal/mail"
 	"pmapp/internal/members"
@@ -29,14 +30,18 @@ import (
 const baseURL = "http://localhost:8780"
 
 type fakeDisc struct {
-	mu  sync.Mutex
-	ids []uuid.UUID
+	mu   sync.Mutex
+	ids  []uuid.UUID
+	then func() // may be nil
 }
 
 func (f *fakeDisc) DisconnectUser(id uuid.UUID) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.ids = append(f.ids, id)
+	if f.then != nil {
+		f.then()
+	}
 }
 
 type env struct {
@@ -635,6 +640,72 @@ func TestDeactivateSoleActiveMemberOfPrivateProject409(t *testing.T) {
 	}
 	rec = e.do("DELETE", "/api/users/"+bid.String(), "", ac, "")
 	require.Equal(t, 204, rec.Code, rec.Body.String())
+}
+
+func (f *fakeDisc) DisconnectSession(uuid.UUID) {}
+
+// Whatever ends all sessions of a user ends all their collab grants in the
+// same transaction, before anybody is told, and nobody else's. The CLI has
+// nobody to tell: collab's 60 s re-check closes the connections.
+func TestDeactivateAndResetDeleteGrants(t *testing.T) {
+	e := newEnv(t)
+	hub, notifier := &fakeDisc{}, &fakeDisc{}
+	e.h = server.New(server.Deps{Pool: e.pool, BaseURL: baseURL, Mail: mail.NewRenderer("pm-app", baseURL), Disconnector: collab.Fanout{hub, notifier},
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}})
+	ctx := context.Background()
+	aid := e.user("a@x.test", "Adi", "rahasia123", "admin")
+	bid := e.user("b@x.test", "Budi", "rahasia123", "member")
+	ac := e.login("a@x.test", "rahasia123")
+	var pages []uuid.UUID
+	project := uuid.Must(uuid.NewV7())
+	exec := func(q string, args ...any) {
+		t.Helper()
+		_, err := e.pool.Exec(ctx, q, args...)
+		require.NoError(t, err)
+	}
+	exec(`INSERT INTO projects (id, key, name, created_by) VALUES ($1, 'HAL', 'P', $2)`, project, aid)
+	for i := 0; i < 2; i++ {
+		pages = append(pages, uuid.Must(uuid.NewV7()))
+		exec(`INSERT INTO pages (id, project_id, sort_key) VALUES ($1, $2, 'a')`, pages[i], project)
+	}
+	count := func(user uuid.UUID) (n int) {
+		require.NoError(t, e.pool.QueryRow(ctx, `SELECT count(*) FROM collab_grants WHERE user_id = $1`, user).Scan(&n))
+		return n
+	}
+	left := -1
+	notifier.then = func() { left = count(bid) }
+	grants := func(password string) {
+		t.Helper()
+		exec(`DELETE FROM collab_grants`)
+		for _, l := range [][2]string{{"b@x.test", password}, {"b@x.test", password}, {"a@x.test", "rahasia123"}} {
+			e.login(l[0], l[1])
+		}
+		for _, p := range pages {
+			exec(`INSERT INTO collab_grants (id, page_id, project_id, user_id, session_id, mode, expires_at)
+				SELECT gen_random_uuid(), $1, $2, user_id, id, 'write', now() + interval '12 hours' FROM sessions`, p, project)
+		}
+		require.GreaterOrEqual(t, count(bid), 4)
+		left = -1
+	}
+
+	grants("rahasia123")
+	mine := count(aid)
+	e.do("POST", "/api/auth/password-reset", `{"email":"b@x.test"}`, nil, "")
+	require.Equal(t, 204, e.do("POST", "/api/auth/password-reset/"+e.lastLinkToken("password_reset", "b@x.test"), `{"password":"passwordbaru"}`, nil, "").Code)
+	assert.Equal(t, 0, left, "reset link: gone before collab is told")
+	assert.Equal(t, mine, count(aid), "other users keep theirs")
+
+	grants("passwordbaru")
+	require.NoError(t, members.AdminResetPassword(ctx, e.pool, "b@x.test", "lebih-baru"))
+	assert.Equal(t, 0, count(bid), "admin reset")
+	assert.Equal(t, -1, left)
+
+	grants("lebih-baru")
+	require.Equal(t, 204, e.do("DELETE", "/api/users/"+bid.String(), "", ac, "").Code)
+	assert.Equal(t, 0, left, "deactivated")
+	assert.Positive(t, count(aid))
+	assert.Equal(t, []uuid.UUID{bid, bid}, hub.ids)
+	assert.Equal(t, []uuid.UUID{bid, bid}, notifier.ids)
 }
 
 // `api admin reset-password`: sets the password and revokes every session.

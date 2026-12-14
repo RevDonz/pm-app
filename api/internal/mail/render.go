@@ -27,7 +27,10 @@ type (
 	}
 	DeveloperReplyData struct{ Key, Title, RequesterName, ReplyText, Link string }
 	CancelledData      struct{ Key, Title, RequesterName string }
-	NotificationData   struct{ Key, Title, Summary, Text, Link string }
+	// NotificationData: a non-empty Subject is the whole email subject (a page
+	// notification has no item key); empty keeps "[Key] Summary". LinkLabel is
+	// the button; empty is "Buka task".
+	NotificationData struct{ Key, Title, Summary, Text, Link, Subject, LinkLabel string }
 )
 
 type view struct {
@@ -105,7 +108,7 @@ Buka dan balas:
 {{if .D.Text}}
 {{.D.Text}}
 {{end}}
-Buka task:
+{{or .D.LinkLabel "Buka task"}}:
 {{.D.Link}}
 `,
 }
@@ -141,6 +144,11 @@ func NewRenderer(appName, baseURL string) *Renderer {
 			return fmt.Sprintf("[%s] Permintaan dibatalkan: %s", d.Key, d.Title)
 		}),
 		"notification": subjectFn(func(_ string, d NotificationData) string {
+			// A whitespace-only override would yield an empty subject after
+			// oneLine: fall back to the item form instead.
+			if oneLine(d.Subject) != "" {
+				return d.Subject
+			}
 			return fmt.Sprintf("[%s] %s", d.Key, d.Summary)
 		}),
 	}

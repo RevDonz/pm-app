@@ -1,0 +1,13 @@
+{
+  "secret": "pm-app collab token test vector secret (not a real secret)",
+  "claims": {
+    "pid": "01937a2c-1b2c-7d3e-8f40-123456789abc",
+    "prj": "01937a2c-0000-7000-8000-00000000beef",
+    "uid": "01937a2c-1111-7111-9111-111111111111",
+    "sid": "01937a2c-2222-7222-a222-222222222222",
+    "m": "w",
+    "exp": 1800000060,
+    "jti": "AAECAwQFBgcICQoLDA0ODw"
+  },
+  "token": "v1.eyJwaWQiOiIwMTkzN2EyYy0xYjJjLTdkM2UtOGY0MC0xMjM0NTY3ODlhYmMiLCJwcmoiOiIwMTkzN2EyYy0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMGJlZWYiLCJ1aWQiOiIwMTkzN2EyYy0xMTExLTcxMTEtOTExMS0xMTExMTExMTExMTEiLCJzaWQiOiIwMTkzN2EyYy0yMjIyLTcyMjItYTIyMi0yMjIyMjIyMjIyMjIiLCJtIjoidyIsImV4cCI6MTgwMDAwMDA2MCwianRpIjoiQUFFQ0F3UUZCZ2NJQ1FvTERBME9EdyJ9.SbLpAzjAe5t817iKotEGsFywOZfUcMDK9LPaRcgkL-s"
+}

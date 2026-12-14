@@ -317,7 +317,7 @@ func TestDefaultJobsPruneCutoffIs30Days(t *testing.T) {
 		return 0, nil
 	}
 	js := jobs.DefaultJobs(jobs.Deps{Pool: e.pool, Workflow: e.wf, Prune: prune})
-	require.Len(t, js, 4)
+	require.Len(t, js, 5)
 	require.Equal(t, time.Minute, js[0].Interval)
 	require.Equal(t, 6*time.Hour, js[1].Interval)
 	locks := map[int64]string{}
@@ -531,4 +531,34 @@ func TestDefaultJobsRegisterSweep(t *testing.T) {
 	assert.Equal(t, int64(0x706d_0005), j.LockID)
 	assert.Equal(t, 6*time.Hour, j.Interval)
 	require.NoError(t, j.Run(context.Background()), "an empty store sweeps cleanly")
+}
+
+// Fase 3 jobs go after the existing ones and before the optional attachment
+// sweep (X-4, P22), so the indexes the tests above use stay put and the
+// sweep stays last.
+func TestDefaultJobsOrderKeepsIndexes(t *testing.T) {
+	e := newEnv(t)
+	names := func(js []jobs.Job) []string {
+		var out []string
+		for _, j := range js {
+			out = append(out, j.Name)
+		}
+		return out
+	}
+	js := jobs.DefaultJobs(jobs.Deps{Pool: e.pool, Workflow: e.wf})
+	require.Equal(t, []string{"expire-confirmations", "prune-events", "unsnooze-intake", "auto-archive", "page-housekeeping"}, names(js))
+	ph := js[4]
+	assert.Equal(t, int64(0x706d_0006), ph.LockID)
+	assert.Equal(t, 6*time.Hour, ph.Interval)
+	require.NoError(t, ph.Run(context.Background()), "runs with nothing to do")
+
+	ds, err := storage.NewDiskStore(t.TempDir())
+	require.NoError(t, err)
+	js = jobs.DefaultJobs(jobs.Deps{Pool: e.pool, Workflow: e.wf, Store: ds})
+	require.Equal(t, []string{"expire-confirmations", "prune-events", "unsnooze-intake", "auto-archive", "page-housekeeping", "attachment-sweep"}, names(js))
+	locks := map[int64]bool{}
+	for _, j := range js {
+		assert.False(t, locks[j.LockID], "lock %x reused", j.LockID)
+		locks[j.LockID] = true
+	}
 }

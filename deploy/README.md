@@ -1,11 +1,12 @@
 # Deploy produksi pm-app (VPS kantor, Docker Compose + Caddy)
 
-Stack: **Caddy** (TLS otomatis) -> **web** (Next.js) dan **api** (Go) -> **db** (PostgreSQL 17).
+Stack: **Caddy** (TLS otomatis) -> **web** (Next.js), **api** (Go), dan **collab** (edit bersama Halaman) -> **db** (PostgreSQL 17). collab tidak menyentuh database; ia memuat dan menyimpan halaman lewat api.
 Hanya halaman pemohon `/r/*` yang dibuka untuk orang di luar tim; sisanya butuh login.
 
 ## Prasyarat
 
-- Docker Engine + plugin Compose **v2.24.4 atau lebih baru** (`docker compose version`; varian di belakang reverse proxy memakai tag `!override` yang baru ada sejak versi itu).
+- **Docker Engine 28.0 atau lebih baru** (`docker version --format '{{.Server.Version}}'`): jaringan internal memakai `gateway_mode_ipv4: isolated`, yang tidak ada di versi sebelumnya.
+- Plugin Compose **v2.24.4 atau lebih baru** (`docker compose version`; varian di belakang reverse proxy memakai tag `!override` yang baru ada sejak versi itu).
 - Domain publik dengan **A record** yang mengarah ke IP VPS (mis. `pm.example.co.id`). DNS harus sudah menyebar sebelum start, kalau tidak Let's Encrypt gagal menerbitkan sertifikat.
 - Port **80 dan 443** (TCP; 443/UDP untuk HTTP/3) terbuka di firewall VPS dan tidak dipakai layanan lain. Port 80 dipakai Caddy untuk validasi sertifikat dan redirect ke https.
 
@@ -28,6 +29,7 @@ DC="docker compose -f compose.prod.yml -f compose.behind-proxy.yml --env-file .e
 git clone <url-repo> pm-app && cd pm-app
 cp .env.example .env
 nano .env          # isi DOMAIN, BASE_URL, POSTGRES_PASSWORD, SMTP_*
+# lalu isi tiga rahasia collab, lihat "Rahasia collab" di bawah
 $DC up -d --build   # $DC: lihat bagian sebelumnya
 deploy/smoke.sh https://pm.example.co.id
 ```
@@ -35,21 +37,36 @@ deploy/smoke.sh https://pm.example.co.id
 Isi `.env` yang penting:
 
 - `DOMAIN` dan `BASE_URL` harus cocok: `BASE_URL` adalah origin publik **persis** (`https://` + domain, plus `:port` bila bukan 443). API menolak (403 `bad_origin`) semua request non-GET dan sambungan `/ws` yang `Origin`-nya berbeda, jadi salah isi berarti login dan semua aksi gagal. API menormalkan nilainya (huruf kecil, port bawaan `:443`/`:80` dan `/` di akhir dibuang) dan menolak start bila `BASE_URL` berisi path, query, atau fragment (mis. `https://pm.example.co.id/app`).
-- `POSTGRES_PASSWORD`: buat dengan `openssl rand -hex 24` (hex supaya aman di URL koneksi). Jangan diganti setelah database terbentuk tanpa ikut mengganti password di dalam Postgres.
+- `POSTGRES_PASSWORD`: buat dengan `openssl rand -hex 24` (hex supaya aman di URL koneksi). Jangan diganti setelah database terbentuk tanpa ikut mengganti password di dalam Postgres; caranya di [Bila .env atau dump bocor](#bila-env-atau-dump-bocor).
 - Nilai placeholder `ganti-...` dari `.env.example` **ditolak**: api menolak start (lihat `logs api`) dan `smoke.sh` gagal. Ganti `POSTGRES_PASSWORD`, dan `SMTP_PASSWORD` bila `SMTP_USERNAME` diisi.
 - `.env` berisi rahasia dan sudah di-`.gitignore`. Jangan di-commit.
 
 API menjalankan migrasi database otomatis setiap start.
 
+### Rahasia collab
+
+`COLLAB_TOKEN_SECRET`, `COLLAB_TO_API_SECRET`, dan `API_TO_COLLAB_SECRET` wajib diisi dengan **tiga nilai yang berbeda**, masing-masing minimal 32 karakter. Perintah ini membuat (atau mengganti) ketiganya di `.env` tanpa menampilkannya:
+
+```bash
+chmod 600 .env
+[ -z "$(tail -c1 .env)" ] || echo >> .env      # pastikan baris terakhir diakhiri baris baru
+for n in COLLAB_TOKEN_SECRET COLLAB_TO_API_SECRET API_TO_COLLAB_SECRET; do
+  sed -i "/^$n=/d" .env; echo "$n=$(openssl rand -hex 32)" >> .env
+done
+grep -E '^(COLLAB_TOKEN_SECRET|COLLAB_TO_API_SECRET|API_TO_COLLAB_SECRET)=[0-9a-f]{64}$' .env | cut -d= -f2 | sort -u | wc -l   # harus 3
+```
+
+Bila salah satu kosong, **setiap** perintah `$DC` berhenti dengan pesan `isi ... di .env`, termasuk `$DC ps` dan `backup.sh`. Bila isinya masih `ganti-...`, terlalu pendek, atau ada yang sama, api dan collab menolak start (lihat `$DC logs api collab`).
+
 ## Membuat admin pertama
 
 ```bash
-$DC exec api \
-  /api admin create --email kamu@perusahaan.co.id --name "Nama Kamu" --password 'password-kuat-min-8'
+read -rs -p 'Password baru (min. 8 karakter): ' P; echo      # tidak tampil di layar
+printf '%s' "$P" | $DC exec -T api /api admin create --email kamu@perusahaan.co.id --name "Nama Kamu" --password-stdin; unset P
 ```
 
 Setelah itu login di `BASE_URL`, lalu undang anggota tim dari aplikasi.
-Password ini muncul di riwayat shell. Aplikasi belum punya menu ganti password: untuk menggantinya pakai **Lupa password** di halaman login (butuh SMTP yang berfungsi) atau perintah `admin reset-password` (lihat [Operator](#operator)). Buat **minimal dua admin** supaya satu akun yang terkunci tidak mengunci semua orang.
+Dengan `--password-stdin` password tidak masuk riwayat shell dan tidak terlihat di `ps`; jangan memakai `--password '...'` di server yang akunnya dipakai bersama. (`read -p` butuh bash.) Aplikasi belum punya menu ganti password: untuk menggantinya pakai **Lupa password** di halaman login (butuh SMTP yang berfungsi) atau perintah `admin reset-password` (lihat [Operator](#operator)). Buat **minimal dua admin** supaya satu akun yang terkunci tidak mengunci semua orang.
 
 ## Konfigurasi SMTP
 
@@ -90,17 +107,32 @@ Isi (html/text) email yang sudah terkirim diganti penanda `(isi email dihapus se
 API memakai header `X-Forwarded-For` untuk rate limit per IP (login 10/menit, endpoint pemohon 30/menit, dst.), tetapi **hanya dipercaya bila koneksi langsungnya datang dari CIDR di `TRUSTED_PROXIES`**. Di `compose.prod.yml`:
 
 - jaringan `frontend` dipatok ke subnet `172.30.80.0/24`, dan Caddy diberi alamat tetap `172.30.80.10`; `TRUSTED_PROXIES=172.30.80.10/32`, jadi hanya Caddy yang dipercaya (bukan container lain, mis. `web`);
-- jaringan `backend` (internal) hanya berisi `db` dan `api`: `web` dan `caddy` tidak bisa menjangkau database.
+- jaringan `backend` (internal) hanya berisi `db` dan `api`: `web`, `caddy`, dan `collab` tidak bisa menjangkau database;
+- jaringan `collab_edge` (internal) hanya berisi `caddy` dan `collab`: WebSocket `/collab`. collab membaca `X-Forwarded-For` hanya dari alamat tetap Caddy di sini (`TRUSTED_PROXIES` milik service `collab`);
+- jaringan `collab` (internal) hanya berisi `api` dan `collab`: panggilan internal dua arah, masing-masing dengan rahasianya sendiri. Caddy tidak ada di jaringan ini dan tidak pernah merutekan `/internal/*`.
 
-**Port api tidak boleh dipublikasikan** ke host (jangan tambah `ports:` pada service `api`). Kalau port api terbuka, siapa pun bisa mengirim `X-Forwarded-For` palsu dan melewati rate limit. Bila subnet bentrok dengan jaringan lain di VPS, ubah subnet, `ipv4_address` Caddy, **dan** `TRUSTED_PROXIES` bersamaan.
+Ketiga jaringan internal memakai mode gateway `isolated`: bridge-nya tidak punya alamat di server. Container di sana tidak bisa menjangkau layanan lain di server, dan proses di server tidak bisa membuka Postgres, `:8790`, atau `:1235` lewat IP container. `backup.sh`, `$DC exec`, dan healthcheck tidak memerlukannya (semuanya berjalan di dalam container), dan `smoke.sh` masuk lewat Caddy.
 
-Container `api` dan `web` berjalan dengan `no-new-privileges` dan `cap_drop: ALL`; api memakai user non-root (uid 65532) dan direktori `/data/uploads` sudah dimiliki user itu. Lampiran disimpan di `UPLOAD_DIR` (`/data/uploads`, volume `uploads`); bila `UPLOAD_DIR` diisi tetapi foldernya tidak ada atau tidak bisa ditulis user itu, api menolak start (sebelum migrasi) dengan pesan log yang jelas. `UPLOAD_DIR` kosong mematikan lampiran.
+Port publik api (`:8781`) mendengarkan di semua jaringan api, jadi collab juga bisa membukanya, sama seperti `web` di `frontend`. Ini diterima: tanpa sesi login ia tidak mendapat apa pun, dan `X-Forwarded-For` darinya diabaikan.
+
+| Jaringan | Subnet | Alamat tetap |
+|---|---|---|
+| `frontend` | `172.30.80.0/24` | caddy `172.30.80.10` |
+| `collab` | `172.30.81.0/24` | api `172.30.81.2`, collab `172.30.81.3` |
+| `collab_edge` | `172.30.82.0/24` | collab `172.30.82.3`, caddy `172.30.82.10` |
+| `backend` | `172.30.83.0/24` | - |
+
+collab tidak punya akses internet dan tidak punya volume. Karena api beralamat tetap, `$DC run ... api ...` gagal (`Address already in use`) selama api berjalan: pakai `exec` saat api berjalan, `run --rm --no-deps` hanya saat api dihentikan.
+
+**Port api tidak boleh dipublikasikan** ke host (jangan tambah `ports:` pada service `api`). Kalau port api terbuka, siapa pun bisa mengirim `X-Forwarded-For` palsu dan melewati rate limit. Bila subnet bentrok dengan jaringan lain di VPS, ubah subnet, semua alamat tetap di subnet itu (`ipv4_address`, `INTERNAL_HTTP_ADDR`, `COLLAB_INTERNAL_URL`, `BIND`, `INTERNAL_BIND`, `API_INTERNAL_URL`), **dan** `TRUSTED_PROXIES` bersamaan.
+
+Container `api`, `web`, dan `collab` berjalan dengan `no-new-privileges` dan `cap_drop: ALL` (collab juga dengan filesystem hanya-baca); api memakai user non-root (uid 65532) dan direktori `/data/uploads` sudah dimiliki user itu. Lampiran disimpan di `UPLOAD_DIR` (`/data/uploads`, volume `uploads`); bila `UPLOAD_DIR` diisi tetapi foldernya tidak ada atau tidak bisa ditulis user itu, api menolak start (sebelum migrasi) dengan pesan log yang jelas. `UPLOAD_DIR` kosong mematikan lampiran.
 
 ## Di belakang reverse proxy (nginx host)
 
 Pakai varian ini bila port 80/443 di server sudah dipegang reverse proxy lain (mis. nginx host dengan sertifikat certbot, di belakang Cloudflare). Caddy tidak lagi mengurus TLS: ia hanya melayani HTTP biasa di port loopback, dan nginx yang menerima https.
 
-- `compose.behind-proxy.yml` (dipakai **bersama** `compose.prod.yml`): Caddy hanya membuka `127.0.0.1:${PROXY_PORT:-8787}` (port 80/443 bawaan dihapus), memakai `deploy/Caddyfile.behind-proxy`, dan `TRUSTED_PROXIES` api menjadi `172.30.80.10/32,172.30.80.1/32` (Caddy + gateway jaringan `frontend`).
+- `compose.behind-proxy.yml` (dipakai **bersama** `compose.prod.yml`): Caddy hanya membuka `127.0.0.1:${PROXY_PORT:-8787}` (port 80/443 bawaan dihapus), memakai `deploy/Caddyfile.behind-proxy`, dan `TRUSTED_PROXIES` api menjadi `172.30.80.10/32,172.30.80.1/32` (Caddy + gateway jaringan `frontend`); collab mendapat gateway yang sama di `TRUSTED_PROXIES`-nya.
 - `deploy/Caddyfile.behind-proxy`: sama dengan `deploy/Caddyfile` (filter log, header, rute), tetapi `http://{$DOMAIN}` tanpa sertifikat, dan `trusted_proxies` = gateway `172.30.80.1`. Ubah keduanya bersamaan bila subnet diganti.
 - `deploy/nginx-behind-proxy.conf.example`: contoh vhost nginx untuk domain yang lewat Cloudflare.
 
@@ -153,11 +185,20 @@ Vhost contoh mematikan `access_log` dan menurunkan `error_log` ke `crit`, karena
 cd pm-app
 git fetch && git checkout <tag-atau-commit>   # worktree detached: bukan `git pull`
 $DC up -d --build --no-deps api   # migrasi jalan otomatis
+$DC up -d --build --no-deps collab
 $DC up -d --build --no-deps web
 deploy/smoke.sh https://pm.example.co.id
 ```
 
+Pengecualian: update pertama yang membawa collab **harus** lewat `$DC down`, lihat [Langsung dari Fase 2 ke Fase 3](#langsung-dari-fase-2-ke-fase-3).
+
 Satu container per service, jadi tiap restart ada jeda beberapa detik (Caddy membalas 502). API menerima SIGTERM, menyelesaikan request, menutup WebSocket dengan kode 1001, lalu menghentikan worker; browser tersambung ulang otomatis dan memuat ulang data bila perlu. Job latar (auto-close, antrean email) aman bila dua instance api sempat berjalan bersamaan. Lakukan update di luar jam sibuk dan jalankan backup dulu.
+
+Yang dialami orang yang sedang mengedit Halaman:
+
+- **api restart:** sambungan ke collab tetap hidup dan mengetik tetap bisa. collab menahan perubahan di memori dan menyimpannya begitu api kembali.
+- **collab restart:** collab menyimpan semua perubahan yang tertunda (paling lama 20 detik), lalu berhenti. Tab tersambung lagi sendiri; ketikan selama terputus tersimpan di tab dan dikirim setelah tersambung. Yang bisa hilang hanya ketikan di tab yang **ditutup** selagi terputus.
+- Karena itu jangan menghentikan api dan collab bersamaan dengan `docker stop`; `$DC stop` dan `$DC down` sudah menghentikan collab lebih dulu.
 
 ## Update ke Fase 1.1
 
@@ -299,14 +340,117 @@ Lalu minta tim memuat ulang semua tab pm-app.
 
 ## Update ke Fase 3
 
-Fase 3 dirilis bertahap (3a, 3b, 3c). Tiap tahap memakai checklist yang sama dengan [Update ke Fase 2](#update-ke-fase-2), **berurutan**, di folder repo, di luar jam sibuk: `$DC` yang benar, catat commit yang berjalan (`git rev-parse HEAD > ../pm-app-pra-3.commit`), backup ke folder tersendiri (`BACKUP_DIR=backups/pra-fase-3 deploy/backup.sh`, harus berakhir dengan `backup ok: ...`), lalu **api dulu, baru web**, lalu `deploy/smoke.sh`.
+### Langsung dari Fase 2 ke Fase 3
+
+Satu checklist untuk semuanya, dari Fase 2 (database `0023`) **atau** dari rilis 3a (`0026`). Jangan menjalankan langkah per tahap satu per satu. Migrasi yang belum ada jalan sekaligus saat api start, dan rollback kembali ke versi yang berjalan sebelum checklist ini. Yang dibawa tiap tahap:
+
+| Tahap | Migrasi | Baru di `.env` | Rincian |
+|---|---|---|---|
+| 3a | `0024`-`0026` | - | [3a: tampilan dan analitik](#3a-tampilan-dan-analitik) |
+| 3b | `0027` | tiga [rahasia collab](#rahasia-collab) | [Halaman dan collab](#halaman-dan-collab) |
+
+**Setelah update ini, kembali ke Fase 1.1 tidak mungkin lagi** tanpa restore backup pra-Fase 2: migrasi `0024` menghapus kolom yang masih dibaca image 1.1.
+
+> **Update ini tidak bisa bergulir: seluruh stack dimatikan sekitar 1-2 menit.** Subnet jaringan `backend` kini dipatok, dan Docker tidak bisa mengubah subnet jaringan yang sudah ada; jaringan itu harus dihapus selagi `db` dan `api` tidak menempel padanya. Yang dilakukan compose bila Anda tetap memakai `up -d --no-deps api` bergantung pada versinya:
+>
+> | `docker compose version` | Akibat |
+> |---|---|
+> | sebelum 2.31 | subnet lama tetap dipakai, tanpa pesan |
+> | 2.31 - 5.6 | api dihentikan, lalu gagal karena `db` masih menempel (`network ... has active endpoints`): **situs mati** |
+> | 5.7 ke atas | peringatan `network "pm-app_backend" config has changed but it is still used by db`; subnet lama tetap dipakai |
+>
+> Di semua kasus data aman, dan obatnya sama: `$DC down` lalu `$DC up -d`.
+
+> **Jangan pernah menambahkan `-v` atau `--volumes` pada `down`.** `down` menghapus container dan jaringan saja. Database (`pm-app_pgdata`), lampiran (`pm-app_uploads`), dan sertifikat ada di volume bernama dan tetap ada. `down -v` menghapus semuanya tanpa bertanya.
+
+Ikuti **berurutan**, di folder repo, di luar jam sibuk, dengan `$DC` yang benar untuk server ini. Langkah 1-7 dikerjakan selagi situs tetap berjalan.
+
+**Bila harus mengulang:** selama `down` (langkah 8) belum dijalankan, mulai lagi dari langkah 1. **Sesudah `down`, ulangi dari langkah 8, bukan dari 1:** database mungkin sudah dimigrasi, jadi backup baru bukan lagi backup pra-update.
+
+**Bila batal sesudah langkah 6** (belum `down`), situs masih menjalankan versi lama dan `down` tidak perlu. Kembalikan saja kode dan tag image, supaya perintah `$DC` berikutnya tidak memasang versi baru:
+
+```bash
+git checkout "$(cat ../pm-app-pra-fase-3.commit)"
+docker tag pm-app-api:pra-fase-3 pm-app-api:latest
+docker tag pm-app-web:pra-fase-3 pm-app-web:latest
+```
+
+1. **Simpan titik rollback:** commit dan image dari container yang **sedang berjalan**.
+   ```bash
+   T=pra-fase-3
+   if [ -e "../pm-app-$T.commit" ] || docker image inspect "pm-app-api:$T" >/dev/null 2>&1 || docker image inspect "pm-app-web:$T" >/dev/null 2>&1; then
+     echo "Titik rollback $T SUDAH ADA (commit $(cat "../pm-app-$T.commit" 2>/dev/null || echo '?')), tidak ditimpa."
+   else
+     docker tag "$(docker inspect -f '{{.Image}}' pm-app-api-1)" "pm-app-api:$T" &&
+     docker tag "$(docker inspect -f '{{.Image}}' pm-app-web-1)" "pm-app-web:$T" &&
+     git rev-parse HEAD > "../pm-app-$T.commit" && echo "Titik rollback $T: $(cat "../pm-app-$T.commit")"
+   fi
+   ```
+   - Saat pertama kali: pastikan commit itu memang versi yang sedang berjalan (`git log -1`). Bila folder repo sudah terlanjur di-checkout ke versi baru, isi file itu dengan commit yang lama.
+   - `SUDAH ADA` dengan nomor commit, saat mengulang update yang gagal: benar, lanjutkan ke langkah 2.
+   - `SUDAH ADA (commit ?)`: titik ini tidak bisa dipakai untuk rollback. Hapus dengan perintah di bawah, lalu ulangi langkah 1 (hanya selama versi lama masih berjalan).
+   - Hapus hanya dengan sengaja: setelah Fase 3 berjalan baik (mis. dua minggu), atau bila titik itu sisa update lama dan versi yang berjalan sekarang lebih baru: `rm ../pm-app-pra-fase-3.commit; docker rmi pm-app-api:pra-fase-3 pm-app-web:pra-fase-3`.
+2. **Periksa ruang disk.** Sisa minimal **5 GB + ukuran database + ukuran uploads** (backup ditambah tiga image baru). Postgres memakai disk yang sama: disk penuh menghentikan database. Bila kurang, berhenti di sini.
+   ```bash
+   df -h . "$(docker info -f '{{.DockerRootDir}}')"
+   $DC exec -T db psql -U pm -d pm -Atc "SELECT pg_size_pretty(pg_database_size('pm'))"
+   docker run --rm -v pm-app_uploads:/data:ro alpine:3 du -sh /data
+   ```
+3. **Isi variabel `.env` yang baru sebelum checkout** (tabel di atas). Untuk 3b: perintah di [Rahasia collab](#rahasia-collab), hasilnya harus `3`; lewati bila `.env` sudah memuatnya. Urutannya penting: setelah checkout, tanpa rahasia ini tidak ada perintah `$DC` yang jalan, termasuk backup harian. Versi lama mengabaikan variabel ini.
+4. **Periksa versi Docker dan subnet.** Engine harus **28.0 atau lebih baru**; di versi lama jaringan tidak bisa dibuat setelah `down`. Dari subnet `172.30.x`, hanya `pm-app_frontend` yang boleh muncul:
+   ```bash
+   docker version --format '{{.Server.Version}}'
+   docker network inspect $(docker network ls -q) --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}' | grep -E ' 172\.30\.'
+   ip route | grep -E '^172\.(30|16\.0\.0/12)'     # hanya 172.30.80.0/24
+   ```
+5. **Backup** ke folder tersendiri: `BACKUP_DIR="backups/pra-fase-3/$(date +%F-%H%M)" deploy/backup.sh`. Harus berakhir dengan `backup ok: ...`. Foldernya baru untuk tiap percobaan; catat namanya.
+6. **Ambil kode baru dan bangun image** (situs lama tetap berjalan; butuh beberapa menit):
+   ```bash
+   git fetch && git checkout <tag-atau-commit-Fase-3>
+   $DC config -q          # tidak boleh mencetak apa pun
+   $DC build api web collab
+   ```
+7. **Pastikan tidak ada sesi database lain.** Migrasi mengunci beberapa tabel sebentar (`users`, `notifications`); backup atau `psql` yang masih terbuka akan terputus oleh `down`, atau menahan kunci itu. Tunggu sampai tidak ada baris `psql`, `pg_dump`, atau transaksi yang sudah lama (koneksi api ber-`application_name` kosong, itu normal). Jangan jalankan ini di sekitar jam cron backup.
+   ```bash
+   $DC exec -T db psql -U pm -d pm -c "SELECT pid, application_name, state, now() - xact_start AS transaksi, left(query, 60) AS query
+     FROM pg_stat_activity WHERE datname = 'pm' AND pid <> pg_backend_pid() ORDER BY xact_start NULLS LAST;"
+   ```
+8. **Matikan dan nyalakan** (situs mati mulai di sini):
+   ```bash
+   $DC down               # TANPA -v
+   docker volume ls --format '{{.Name}}' | grep '^pm-app_'   # pgdata, uploads, caddy_data, caddy_config harus masih ada
+   $DC up -d
+   $DC ps                 # db, api, collab: healthy; caddy, web: running
+   $DC logs --tail=50 api collab
+   ```
+   Urutan start diatur compose: db, lalu api (migrasi jalan di sini), lalu collab setelah api sehat.
+   - `dependency failed to start: container pm-app-api-1 is unhealthy`: api belum sehat dalam sekitar 70 detik. collab lalu **dibuat tetapi tidak pernah dijalankan**, juga setelah api sehat. Lihat `$DC logs api`. Bila migrasinya hanya lama, tunggu sampai `$DC ps` menunjukkan api `healthy`, lalu jalankan **`$DC up -d` sekali lagi**.
+   - `Pool overlaps with other one on this address space`: ada jaringan lain di subnet itu (langkah 4). Belum ada yang berubah di database. Hapus jaringan yang bentrok, atau rollback.
+   - api gagal karena migrasi: **jangan perbaiki database dengan tangan**; rollback.
+   - Hanya collab yang tidak sehat: tidak perlu rollback. Halaman terbuka dalam mode baca dan bagian lain normal; periksa `$DC logs collab`.
+9. **Periksa:**
+   ```bash
+   docker network inspect pm-app_backend --format '{{(index .IPAM.Config 0).Subnet}} {{.Options}}'   # 172.30.83.0/24 ... isolated
+   $DC exec -T collab node dist/healthcheck.js && echo sehat
+   # Caddy tidak boleh menjangkau listener internal api: harus "timed out" atau "unreachable", BUKAN "401 Unauthorized"
+   $DC exec -T caddy wget -O- -T 3 http://172.30.81.2:8790/
+   # Jaringan internal tidak punya alamat di server: tidak boleh mencetak apa pun
+   ip -4 addr | grep -E '172\.30\.8[123]\.'
+   # collab tidak boleh menjangkau server: harus GAGAL
+   $DC exec -T collab nc -w 3 172.30.82.1 443 </dev/null && echo "SALAH: collab menjangkau server"
+   deploy/smoke.sh https://pm.example.co.id
+   ```
+10. **Varian reverse proxy: tambahkan `location /collab`** dari `deploy/nginx-behind-proxy.conf.example` ke vhost nginx yang sudah terpasang, lalu `nginx -t && systemctl reload nginx`. Tanpa itu edit bersama tetap jalan, tetapi nginx memutus sambungan yang diam lebih dari 60 detik.
+11. **Minta tim memuat ulang semua tab pm-app.**
 
 ### 3a: tampilan dan analitik
 
 - Migrasi `0024`–`0026` jalan otomatis saat api start (database Fase 2 berada di `0023`). `0024` menghapus kolom lama `users.email_notifications` beserta trigger `0013` yang menjaganya; kunci JSON `email_notifications` di `/api/me` tetap ada (dihitung dari jenis notifikasi). `0025` menambah tata letak tampilan tersimpan Tabel, Kalender, dan Gantt. `0026` tidak mengubah apa pun (hanya berisi hasil pengukuran: analitik tidak butuh indeks baru); halaman Analitik memakai tabel yang sudah ada.
 - Tidak ada variabel env baru.
-- Versi protokol realtime tetap 3: tab yang masih terbuka tetap tersambung. Minta tim memuat ulang tab untuk melihat tampilan baru.
+- 3a sendiri tidak mengubah versi protokol realtime (tetap 3): tab yang masih terbuka tetap tersambung. Minta tim memuat ulang tab untuk melihat tampilan baru.
 - **Setelah `0024`, rollback ke image Fase 1.1 tidak bisa lagi** (image 1.1 masih membaca kolom yang dihapus). Satu-satunya jalan ke Fase 1.1 adalah restore backup pra-Fase 2.
+
+**Hanya memasang 3a** (tanpa collab) tidak membutuhkan `down`. Catat commit (`git rev-parse HEAD > ../pm-app-pra-3.commit`), backup, lalu **api dulu, baru web**:
 
 ```bash
 git fetch && git checkout <tag-atau-commit-Fase-3a>
@@ -318,28 +462,72 @@ deploy/smoke.sh https://pm.example.co.id
 
 Bila api gagal start karena migrasi: **jangan perbaiki database dengan tangan**; lakukan rollback di bawah.
 
+### Halaman dan collab
+
+Tahap 3b menambah service **collab**, dua jaringan internal, tiga rahasia, dan migrasi `0027` (tabel `pages` dan kawan-kawan; `notifications.item_id` menjadi boleh kosong). Protokol realtime naik ke 4: tab lama menampilkan "Versi baru pm-app sudah tersedia…" sampai dimuat ulang. Cara memasangnya: [checklist di atas](#langsung-dari-fase-2-ke-fase-3).
+
+**Operasional collab**
+
+- `$DC restart collab` aman selama tab para penulis tetap terbuka.
+- `$DC stop collab` mematikan edit bersama saja. Halaman tetap bisa dibaca dan dicari. Yang diketik setelahnya hanya ada di tab penulisnya (tab memperingatkan), jadi umumkan dulu. Periksa dengan `deploy/smoke.sh --no-collab ...`. Nyalakan lagi dengan `$DC start collab` (`$DC up -d` juga menyalakannya).
+- **Memori:** `mem_limit: 512m` dengan `NODE_OPTIONS=--max-old-space-size=256` (batas heap V8 sekitar 448 MiB). Di atas 70% heap, collab menolak sambungan baru ("Server sedang sibuk") alih-alih mati. Ubah keduanya bersama.
+- **Koneksi database:** `pool_max_conns=20` di `DATABASE_URL`. Jalur collab memakai paling banyak 12 (8 simpan, 4 muat/periksa) dan ikut mengecil bila angka ini dikecilkan.
+- **Ruang disk:** satu halaman 128 KiB yang diedit terus-menerus bisa menyimpan sampai sekitar 60 MiB revisi (paling banyak 200 revisi, 30 hari). Mengetik menghasilkan WAL sekitar 60 MiB per penulis per jam; WAL didaur ulang (bawaan `max_wal_size` 1 GB).
+- **Opsional:** kompresi WAL mengurangi tulisan ke disk dengan sedikit CPU. Tanpa restart, tersimpan di volume database:
+  ```bash
+  $DC exec -T db psql -U pm -d pm -c "ALTER SYSTEM SET wal_compression = 'lz4'" -c "SELECT pg_reload_conf()"
+  $DC exec -T db psql -U pm -d pm -tc "SHOW wal_compression"     # lz4
+  # membatalkan: ALTER SYSTEM RESET wal_compression, lalu pg_reload_conf()
+  ```
+- **Mengganti ketiga rahasia collab** (bila `.env` bocor, ikuti [Bila .env atau dump bocor](#bila-env-atau-dump-bocor)): `$DC stop collab` (menyimpan dulu dengan rahasia lama), jalankan lagi perintah di [Rahasia collab](#rahasia-collab), lalu `$DC up -d --no-deps api && $DC up -d --no-deps collab`. Tab tersambung lagi sendiri.
+
 ### Rollback dari Fase 3
+
+Satu jalan untuk semuanya: kembali ke versi sebelum [checklist update](#langsung-dari-fase-2-ke-fase-3) (Fase 2 atau 3a). Database tidak diturunkan dan tidak ada data yang hilang: image Fase 2 boleh berjalan di database yang lebih baru (api mencatat `database schema is newer than this binary's migrations` dan melewati migrasi; itu normal). Bila hanya edit bersama yang bermasalah, **jangan rollback**: cukup `$DC stop collab`.
+
+Jaringan `backend` berubah lagi, jadi ini pun lewat `down` (mati sekitar 1 menit). Minta tim berhenti mengedit Halaman dan menyalin teks yang belum tersimpan, lalu **berurutan**, dengan checkout Fase 3 yang masih terpasang:
+
+```bash
+$DC stop web
+$DC stop collab                     # selagi api hidup: perubahan yang tertunda disimpan lewat api
+$DC logs --tail=5 collab            # berakhir "collab stopped", tanpa "stopped with unsaved pages"
+$DC down                            # TANPA -v; checkout masih Fase 3, jadi kedua jaringan collab ikut terhapus
+git checkout "$(cat ../pm-app-pra-fase-3.commit)"
+docker tag pm-app-api:pra-fase-3 pm-app-api:latest
+docker tag pm-app-web:pra-fase-3 pm-app-web:latest
+$DC up -d --no-build
+deploy/smoke.sh https://pm.example.co.id
+```
+
+Lalu minta tim memuat ulang semua tab pm-app. Untuk maju lagi, ulangi checklist update; titik rollback dan rahasia di `.env` tetap berlaku.
+
+- Bila tag `pra-fase-3` tidak ada, ganti kedua baris `docker tag` dan `up` dengan `$DC up -d --build` (mati beberapa menit lebih lama).
+- Bila `down` terlanjur dijalankan setelah checkout, tambahkan `--remove-orphans`, lalu hapus sisanya: `docker network rm pm-app_collab pm-app_collab_edge`.
+
+Yang diterima selama versi lama berjalan, per tahap:
 
 #### 3a
 
-Urutan: **web dulu, baru api**, ke image Fase 2, **tanpa** menjalankan migrasi `down`:
+- Tampilan yang disimpan sebagai Tabel, Kalender, atau Gantt tetap ada; web Fase 2 membukanya dalam tata letak bawaan (Papan, atau Daftar di ponsel) dan bisa menandainya sebagai berubah. Filter dan urutannya tidak berubah.
+- Kolom `users.email_notifications` tidak kembali (tidak dipakai Fase 2).
+
+Bila yang terpasang **hanya 3a**, `down` tidak perlu; urutannya **web dulu, baru api**:
 
 ```bash
-git checkout "$(cat ../pm-app-pra-3.commit)"   # commit Fase 2 dari checklist
+git checkout "$(cat ../pm-app-pra-3.commit)"   # commit Fase 2
 $DC up -d --build --no-deps web
 $DC up -d --build --no-deps api
 deploy/smoke.sh https://pm.example.co.id
 ```
 
-Api Fase 2 mencatat `database schema is newer than this binary's migrations` dan melewati migrasi; itu normal. Lalu minta tim memuat ulang semua tab pm-app.
+#### collab
 
-- Tampilan yang disimpan sebagai Tabel, Kalender, atau Gantt tetap ada; web Fase 2 membukanya dalam tata letak bawaan (Papan, atau Daftar di ponsel) dan bisa menandainya sebagai berubah. Filter dan urutannya tidak berubah.
-- Kolom `users.email_notifications` tidak kembali (tidak dipakai Fase 2).
-- Untuk maju lagi ke Fase 3a, ulangi checklist di atas.
+- Halaman tidak tersedia (404), tetapi isinya tetap di database. Notifikasi halaman tersembunyi, dan email sebutan di halaman yang masih antre dibatalkan. Izin edit yang tersisa kedaluwarsa sendiri (≤ 12 jam).
+- Urutan web, collab, api di atas penting. Api Fase 2 tidak punya listener internal, jadi collab yang dihentikan belakangan tidak bisa menyimpan. Web lama terhadap api baru menampilkan "Versi baru…" terus-menerus; di sini keduanya berganti bersamaan sehingga jendela itu tidak ada. Bila Anda menggantinya satu per satu, jangan biarkan jendela itu lebih dari beberapa menit.
 
 ## Backup harian
 
-`deploy/backup.sh` (umask 077; folder `backups/` mode 700, file 600, karena dump berisi hash password dan token) membuat `backups/pm-YYYY-MM-DD.dump` (pg_dump format custom) dan `backups/uploads-YYYY-MM-DD.tgz` (volume uploads), lalu menghapus file yang lebih tua dari 14 hari. Keluar dengan status non-nol bila ada langkah yang gagal. Env opsional: `COMPOSE_PROJECT` (default `pm-app`), `COMPOSE_FILE`, `ENV_FILE`, `BACKUP_DIR` (path relatif diubah jadi absolut), `RETENTION_DAYS`.
+`deploy/backup.sh` (umask 077; folder `backups/` mode 700, file 600, karena dump berisi hash password dan token) membuat `backups/pm-YYYY-MM-DD.dump` (pg_dump format custom) dan `backups/uploads-YYYY-MM-DD.tgz` (volume uploads), lalu menghapus file yang lebih tua dari 14 hari. Keluar dengan status non-nol bila ada langkah yang gagal. Backup yang sudah ada **tidak pernah ditimpa**: menjalankannya dua kali sehari ke folder yang sama gagal dengan `already exists`. Cron harian tidak terpengaruh selama backup manual memakai folder sendiri: `BACKUP_DIR="backups/manual/$(date +%F-%H%M)" deploy/backup.sh` (folder seperti ini tidak ikut dibersihkan setelah 14 hari; hapus sendiri). Env opsional: `COMPOSE_PROJECT` (default `pm-app`), `COMPOSE_FILE`, `ENV_FILE`, `BACKUP_DIR` (path relatif diubah jadi absolut), `RETENTION_DAYS`.
 
 `backup.sh` memakai `compose.prod.yml` saja (`COMPOSE_FILE` di sini berarti **satu** path), dan itu aman untuk kedua varian: skrip hanya menjalankan `exec` ke container `db` yang sudah berjalan (tidak membuat ulang container) dan membaca volume `pm-app_uploads`. Jangan mengisi `COMPOSE_FILE` dengan dua path berpemisah `:` untuk skrip ini.
 
@@ -357,7 +545,7 @@ Salin folder `backups/` ke tempat lain (mesin lain / object storage); backup di 
 
 ```bash
 cd pm-app
-$DC stop api web
+$DC stop web collab api   # collab ikut: bila tetap hidup ia menulis isi lama ke database hasil restore
 # Database: kosongkan lalu pulihkan
 $DC exec -T db dropdb -U pm pm
 $DC exec -T db createdb -U pm pm
@@ -375,9 +563,42 @@ $DC up -d
 
 **Restore backup Fase 1 / Fase 1.1 ke server yang menjalankan kode Fase 2:** dump lama tidak punya tabel Fase 2; saat api Fase 2 start, migrasi `0007`–`0023` yang belum ada dijalankan berurutan dan hasilnya sama dengan update biasa. Jadi urutan yang aman: restore, `admin after-restore`, lalu `up -d` seperti di atas. Uploads dari backup Fase 1 kosong (lampiran baru ada sejak Fase 2).
 
+**Halaman:** minta tim **menutup** semua tab Halaman sebelum restore. Tab yang masih terbuka membawa isi terbarunya sendiri dan menggabungkannya kembali ke halaman hasil restore begitu tersambung.
+
+**Bila restore dilakukan karena insiden** (akun dibajak, dump bocor), database hasil restore menghidupkan lagi sesi yang sudah dicabut dan password lama yang sudah diganti. Sebelum `$DC up -d`, ikuti [Bila .env atau dump bocor](#bila-env-atau-dump-bocor).
+
 Nama volume `pm-app_uploads` mengikuti nama project compose (`pm-app`).
 
 **`admin after-restore` jangan dilewati.** Database hasil restore "mundur" dibanding browser yang masih terbuka: perubahan baru akan memakai nomor urut event yang sama dengan perubahan yang hilang, sehingga browser lama bisa diam-diam menampilkan papan yang basi. Perintah ini menaikkan nomor urut event setiap proyek sebesar 1.000.000, sehingga setiap browser yang terbuka menerima `resync_required` dan memuat ulang papan. Jalankan sekali per restore (menjalankannya dua kali tidak merusak apa pun).
+
+### Bila .env atau dump bocor
+
+Dump berisi hash password, sesi, dan token undangan serta reset. Dump tidak memuat isi `.env`, tetapi siapa pun yang bisa membaca folder backup biasanya bisa membaca `.env`, jadi ganti semuanya. Saat restore karena insiden, kerjakan ini setelah `admin after-restore` dan **sebelum** `$DC up -d`.
+
+```bash
+# 1. Hentikan aplikasi; db tetap berjalan (collab lebih dulu menyimpan isi yang tertunda)
+$DC stop web collab api
+# 2. Cabut semua sesi, tautan reset password, dan undangan yang belum dipakai: semua orang harus login lagi
+$DC exec -T db psql -U pm -d pm -v ON_ERROR_STOP=1 -c "DELETE FROM sessions" -c "DELETE FROM password_resets" -c "DELETE FROM invites WHERE accepted_at IS NULL"
+# 3. Password database: di Postgres dulu, baru di .env (bila Postgres menolak, .env tidak berubah)
+chmod 600 .env
+[ -z "$(tail -c1 .env)" ] || echo >> .env
+P=$(openssl rand -hex 24)
+printf "ALTER USER pm PASSWORD '%s';\n" "$P" | $DC exec -T db psql -U pm -d pm -v ON_ERROR_STOP=1 -q &&
+  sed -i '/^POSTGRES_PASSWORD=/d' .env && echo "POSTGRES_PASSWORD=$P" >> .env && echo "password database diganti"
+unset P
+```
+
+4. **Rahasia collab:** jalankan perintah di [Rahasia collab](#rahasia-collab).
+5. **SMTP:** buat password baru di penyedia email, isi `SMTP_PASSWORD` di `.env`, lalu cabut yang lama di penyedia.
+6. **Ganti password akun yang terdampak, admin lebih dulu**, selagi aplikasi masih mati, satu kali per akun. Bila dump bocor, itu berarti semua akun; minimal ganti semua admin sekarang, lalu minta yang lain memakai **Lupa password** segera setelah situs hidup.
+   ```bash
+   read -rs -p 'Password baru (min. 8 karakter): ' P; echo
+   printf '%s' "$P" | $DC run --rm --no-deps -T api admin reset-password --email orang@perusahaan.co.id --password-stdin; unset P
+   ```
+7. **Nyalakan:** `$DC up -d`. Container `db` ikut dibuat ulang karena env-nya berubah; datanya tetap di volume. Cek dengan `$DC ps` dan `deploy/smoke.sh`.
+
+Langkah 3 boleh diulang dari awal bila terputus di tengah: `psql` di dalam container `db` tidak memerlukan password. Bila api mencatat `password authentication failed`, isi `.env` dan Postgres tidak sama; hentikan api dan ulangi langkah 3. Tautan konfirmasi pemohon yang sudah terkirim tetap berlaku.
 
 ## Operator
 
@@ -386,8 +607,11 @@ Perintah darurat dijalankan di container api (`exec` saat api berjalan, `run --r
 **Reset password** (mis. admin lupa password dan SMTP belum jalan). Mengganti password dan mencabut semua sesi user itu; WebSocket yang masih terbuka putus pada pemeriksaan sesi berikutnya (≤ 5 menit). User yang dinonaktifkan harus diaktifkan dulu.
 
 ```bash
-$DC exec api /api admin reset-password --email orang@perusahaan.co.id --password 'password-baru-min-8'
+read -rs -p 'Password baru (min. 8 karakter): ' P; echo
+printf '%s' "$P" | $DC exec -T api /api admin reset-password --email orang@perusahaan.co.id --password-stdin; unset P
 ```
+
+Image sebelum 3b (juga setelah rollback) belum mengenal `--password-stdin`. Di sana pakai `--password "$P"`: tetap tidak masuk riwayat shell, tetapi sebentar terlihat di `ps`.
 
 **Aktifkan lagi user yang dinonaktifkan.** Keanggotaan proyeknya tetap tersimpan selama nonaktif, jadi ia langsung melihat proyeknya lagi. Undangan lama yang ia kirim tetap kedaluwarsa.
 
@@ -423,7 +647,7 @@ $DC exec db psql -U pm -d pm -c "INSERT INTO project_members (project_id, user_i
 
 ```bash
 $DC logs -f api
-$DC logs -f --tail=100 caddy web db
+$DC logs -f --tail=100 caddy web db collab
 $DC ps     # status + healthcheck
 ```
 
@@ -440,15 +664,19 @@ Dua lapis perlindungan di `deploy/Caddyfile`:
 1. Tidak ada access log (tanpa direktif `log` di blok situs, Caddy tidak mencatat request biasa).
 2. **Log error Caddy** (mis. `dial tcp ... api` saat api sedang restart dan pengguna menerima 502) secara bawaan memuat seluruh request termasuk URI. Karena itu blok global `log` memakai filter yang menghapus `request>uri`, `Cookie`, `Authorization` dan `Referer` dari setiap entri. Jangan hapus filter ini; bila menambah access log, filter yang sama harus tetap berlaku.
 
+Token collab tidak pernah ada di URL: browser mengirimnya di pesan pertama WebSocket `/collab`, yang tidak dicatat siapa pun. Log collab tidak memuat token, isi halaman, atau query.
+
 Log aplikasi (`logs api`) tidak mencatat path rute bertoken. Semua container memakai rotasi log `json-file` (10 MB x 3 file). Karena Caddy admin API dimatikan (`admin off`), perubahan Caddyfile diterapkan dengan `$DC restart caddy`.
 
 ## Pemeriksaan cepat
 
-`deploy/smoke.sh [-k] BASE_URL` memeriksa `/api/healthz`, header `Referrer-Policy: no-referrer` pada `/r/*`, HSTS, penolakan `Origin` asing, dan bahwa `/ws` sampai ke api (upgrade tanpa sesi dijawab 401). Pakai `-k` hanya untuk uji lokal dengan sertifikat internal Caddy.
+`deploy/smoke.sh [-k] [--no-collab] BASE_URL` memeriksa `/api/healthz`, header `Referrer-Policy: no-referrer` pada `/r/*`, HSTS, penolakan `Origin` asing, bahwa `/ws` sampai ke api (upgrade tanpa sesi dijawab 401), bahwa `/collab` sampai ke collab dan ditutup setelah 5 detik tanpa token, dan bahwa listener internal tidak terjangkau dari luar. Perintahnya sama untuk kedua varian compose. Pakai `--no-collab` bila collab sengaja dimatikan: `/collab` lalu harus mati. Pakai `-k` hanya untuk uji lokal dengan sertifikat internal Caddy.
 
 ## Uji lokal (tanpa domain)
 
-Salin `.env.example` ke `.env.prodtest` (git-ignored), isi password nyata (bukan `ganti-...`), `DOMAIN=localhost`, `BASE_URL=https://localhost:18443`, `HTTP_PORT=18080`, `HTTPS_PORT=18443`, lalu:
+**Tidak bisa di host yang menjalankan stack `pm-app`:** subnetnya dipatok dan sama, jadi `up` gagal dengan `Pool overlaps`. Pakai mesin lain, dan jangan menghentikan stack yang sedang dipakai orang.
+
+Salin `.env.example` ke `.env.prodtest` (git-ignored), isi password dan ketiga rahasia collab yang nyata (bukan `ganti-...`), `DOMAIN=localhost`, `BASE_URL=https://localhost:18443`, `HTTP_PORT=18080`, `HTTPS_PORT=18443`, lalu:
 
 ```bash
 docker compose -p pm-app-prodtest -f compose.prod.yml --env-file .env.prodtest up -d --build

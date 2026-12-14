@@ -18,6 +18,11 @@ services:
       # the published port). Must match `trusted_proxies` in Caddyfile.behind-proxy.
       TRUSTED_PROXIES: 172.30.80.10/32,172.30.80.1/32
 
+  collab:
+    environment:
+      # The same for /collab: caddy's address on `collab_edge` + the `frontend` gateway.
+      TRUSTED_PROXIES: 172.30.82.10/32,172.30.80.1/32
+
 networks:
   frontend:
     ipam:
