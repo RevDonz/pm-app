@@ -126,7 +126,7 @@ func (h *Handlers) setShare(w http.ResponseWriter, r *http.Request, on bool) {
 		httpx.WriteError(w, e)
 		return
 	}
-	require := mutation.RequireWrite
+	require := mutation.RequirePagesWrite
 	if !on {
 		require = mutation.RequireWriteAllowArchived
 	}

@@ -10,7 +10,7 @@ import { Chip } from "@/components/ui/Chip";
 import { LoadFailed } from "@/components/ui/LoadFailed";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { publicVia } from "@/lib/pageShare";
-import { pageTitle, siblingsOf, takeNewPage } from "@/lib/pages";
+import { pagesBase, pageTitle, projectBase, siblingsOf, takeNewPage } from "@/lib/pages";
 import { setPagePresence } from "@/lib/sync/socket";
 import { useProject } from "@/lib/sync/useProject";
 import type { PageMeta } from "@/lib/types";
@@ -46,7 +46,8 @@ export function PageEditor({ pageId }: { pageId: string }) {
   // Where the focus goes when the share dialog closes; null: it is closed.
   const [sharing, setSharing] = useState<string | null>(null);
   const members = useMemo(() => new Map(memberList.map((m) => [m.id, m])), [memberList]);
-  const projectHref = `/p/${encodeURIComponent(project.key)}`;
+  const projectHref = projectBase(project.key);
+  const listHref = pagesBase(project.key);
 
   const page = pages.get(pageId);
   // Deleted while it was open: what is on screen stays, under the dialog that says so.
@@ -95,7 +96,7 @@ export function PageEditor({ pageId }: { pageId: string }) {
         <h2 ref={heading} tabIndex={-1} style={{ outline: "none" }} className="text-2xl font-bold">
           Halaman tidak ditemukan.
         </h2>
-        <Link href={`${projectHref}/pages`} className="inline-flex min-h-11 items-center self-start font-semibold text-accent-text underline">
+        <Link href={listHref} className="inline-flex min-h-11 items-center self-start font-semibold text-accent-text underline">
           Kembali ke daftar
         </Link>
       </div>
@@ -112,13 +113,13 @@ export function PageEditor({ pageId }: { pageId: string }) {
         <nav aria-label="Letak halaman" className="min-w-0 flex-1 text-sm text-muted">
           <ol className="flex min-w-0 items-center gap-1.5">
             <li className="shrink-0 max-md:hidden">
-              <Link href={`${projectHref}/pages`} className="rounded-control hover:text-text hover:underline">
+              <Link href={listHref} className="rounded-control hover:text-text hover:underline">
                 Halaman
               </Link>
             </li>
             {parent && (
               <li className="flex min-w-0 items-center gap-1.5 before:content-['›'] max-md:before:hidden">
-                <Link href={`${projectHref}/pages/${parent.id}`} className="truncate rounded-control hover:text-text hover:underline max-md:inline-flex max-md:min-h-11 max-md:items-center">
+                <Link href={`${listHref}/${parent.id}`} className="truncate rounded-control hover:text-text hover:underline max-md:inline-flex max-md:min-h-11 max-md:items-center">
                   {pageTitle(parent)}
                 </Link>
               </li>

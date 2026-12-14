@@ -22,7 +22,7 @@ import (
 )
 
 // Handlers serves the page metadata endpoints. Reading needs view access to
-// the project (projects.Require); writing goes through mutation.RequireWrite
+// the project (projects.Require); writing goes through mutation.RequirePagesWrite
 // (project lock, visibility, not archived). sessions must be the instance
 // server.New builds, so session/token policy set on it reaches these routes.
 type Handlers struct {
@@ -169,7 +169,7 @@ func (h *Handlers) restore(w http.ResponseWriter, r *http.Request) {
 		// The page may be in the trash: resolve its project whatever its state.
 		pid, err := mutation.RequireEntityWrite(ctx, tx, user, func(q *dbq.Queries) (uuid.UUID, error) {
 			return q.GetPageProjectIDAny(ctx, id)
-		}, ErrPageNotFound, mutation.RequireWrite)
+		}, ErrPageNotFound, mutation.RequirePagesWrite)
 		if err != nil {
 			return err
 		}
@@ -296,7 +296,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 	}
 	var out Meta
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
-		if e := mutation.RequireWrite(ctx, tx, user, pid); e != nil {
+		if e := mutation.RequirePagesWrite(ctx, tx, user, pid); e != nil {
 			return e
 		}
 		out, err = Create(ctx, tx, pid, in, user, cmid)
@@ -417,5 +417,5 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 func requirePageWrite(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID) (uuid.UUID, error) {
 	return mutation.RequireEntityWrite(ctx, tx, user, func(q *dbq.Queries) (uuid.UUID, error) {
 		return q.GetLivePageProjectID(ctx, id)
-	}, ErrPageNotFound, mutation.RequireWrite)
+	}, ErrPageNotFound, mutation.RequirePagesWrite)
 }

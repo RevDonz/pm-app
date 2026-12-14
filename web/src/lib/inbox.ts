@@ -1,6 +1,6 @@
 // Pure helpers for the inbox page (spec §6.5 "Inbox notifikasi").
 
-import { pageTitle } from "@/lib/pages";
+import { pagesBase, pageTitle, projectBase } from "@/lib/pages";
 import type { Notification } from "@/lib/types";
 
 /** One Indonesian sentence per notification kind. The excerpt is shown separately. */
@@ -31,6 +31,7 @@ export interface NotificationGroup {
   target: "item" | "page";
   /** Where its rows lead: the board with the task open, or the page. */
   href: string;
+  /** "" for a general page. */
   projectKey: string;
   /** "" for a page. */
   itemKey: string;
@@ -48,11 +49,10 @@ export function groupByTarget(list: Notification[]): NotificationGroup[] {
     const id = pageId ? `page:${pageId}` : `item:${n.project_key}/${n.item_key}`;
     let g = byId.get(id);
     if (!g) {
-      const project = `/p/${encodeURIComponent(n.project_key)}`;
       const common = { id, projectKey: n.project_key, rows: [] };
       g = pageId
-        ? { ...common, target: "page", href: `${project}/pages/${encodeURIComponent(pageId)}`, itemKey: "", title: pageTitle({ title: n.page_title ?? "" }) }
-        : { ...common, target: "item", href: `${project}?item=${encodeURIComponent(n.item_key)}`, itemKey: n.item_key, title: n.item_title };
+        ? { ...common, target: "page", href: `${pagesBase(n.project_key)}/${encodeURIComponent(pageId)}`, itemKey: "", title: pageTitle({ title: n.page_title ?? "" }) }
+        : { ...common, target: "item", href: `${projectBase(n.project_key)}?item=${encodeURIComponent(n.item_key)}`, itemKey: n.item_key, title: n.item_title };
       byId.set(id, g);
     }
     g.rows.push(n);

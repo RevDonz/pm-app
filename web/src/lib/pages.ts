@@ -6,7 +6,7 @@ import { relativeTime } from "./activity";
 import { apiFetch, newMutationId } from "./api";
 import { compareInstant } from "./instant";
 import type { PresenceUser } from "./sync/socket";
-import type { Json, Member, PageMeta, TrashedPage } from "./types";
+import type { Project, Json, Member, PageMeta, TrashedPage } from "./types";
 import { formatDayMonth, todayWIB } from "./wib";
 
 // --- REST (spec §5.6.2). Writes take the caller's mutation id, the one its optimistic patch has in the store.
@@ -19,6 +19,26 @@ export interface PagePosition {
 
 /** A write without an answer for this long has failed (its optimistic change is undone). */
 const WRITE_TIMEOUT_MS = 15_000;
+
+/**
+ * "Halaman umum": the pages outside any project live in one hidden project of
+ * the api (projects.SystemID). It is in no list of projects, and the api sends
+ * "" as its key in search hits and notifications.
+ */
+export const GENERAL_PROJECT: Project = {
+  id: "00000000-0000-7000-8000-000000000001",
+  key: "",
+  name: "Halaman umum",
+  emoji: "",
+  is_private: false,
+  created_at: "",
+  archived_at: null,
+};
+
+/** "/p/KEY", or "" for the general pages: what "/pages" hangs under. */
+export const projectBase = (projectKey: string) => (projectKey ? `/p/${encodeURIComponent(projectKey)}` : "");
+/** Where the pages of a project are: the list, and `${pagesBase(key)}/${id}` for one of them. */
+export const pagesBase = (projectKey: string) => `${projectBase(projectKey)}/pages`;
 
 const pagePath = (id: string) => `/api/pages/${encodeURIComponent(id)}`;
 const projectPages = (projectId: string) => `/api/projects/${encodeURIComponent(projectId)}/pages`;
@@ -229,9 +249,9 @@ export function keepOpenBy(prev: Map<string, Member[]>, next: Map<string, Member
   return same ? prev : out;
 }
 
-/** /p/[key]/pages/[id], an open page (not the list, not the trash). */
+/** /p/[key]/pages/[id] or /pages/[id], an open page (not the list, not the trash). */
 export function isPageEditor(pathname: string | null): boolean {
-  return /^\/p\/[^/]+\/pages\/(?!trash\/?$)[^/]+\/?$/.test(pathname ?? "");
+  return /^(\/p\/[^/]+)?\/pages\/(?!trash\/?$)[^/]+\/?$/.test(pathname ?? "");
 }
 
 // --- a page just made here: its screen puts the focus in the title

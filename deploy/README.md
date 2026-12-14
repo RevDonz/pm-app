@@ -498,6 +498,14 @@ Tombol **Bagikan** pada Halaman membuat tautan `/s/{token}`: siapa pun yang puny
   $DC exec -T db psql -U pm -d pm -c "SELECT p.title, pr.key, u.email AS dibagikan_oleh, p.shared_at FROM pages p JOIN projects pr ON pr.id = p.project_id LEFT JOIN users u ON u.id = p.shared_by WHERE p.share_token IS NOT NULL ORDER BY p.shared_at"
   ```
 
+### Halaman umum
+
+Menu **Halaman** di sidebar berisi halaman di luar proyek (notulen, tutorial, pengumuman): semua akun yang login bisa membaca dan menulis; hapus dan tautan publik tetap hanya untuk pembuatnya atau admin. Di database, halaman itu milik satu proyek sistem tersembunyi (`projects.is_system`, nama "Halaman umum", kunci `HALUMUM` atau `HALUMUM2` dst. bila sudah dipakai). API tidak menampilkannya di daftar proyek mana pun dan menolak (403 `system_project`) semua selain halaman.
+
+- Migrasi `0029` jalan otomatis saat api start. Tidak ada variabel `.env` baru dan versi protokol tetap. Pasang `api` dulu, baru `web`.
+- **Kembali ke image api sebelumnya** aman tanpa menurunkan database, tetapi proyek sistem itu tampil di sana sebagai proyek publik biasa "📄 Halaman umum". Halamannya bisa dipakai seperti halaman proyek. Jangan membuat task di sana: task itu tersembunyi lagi setelah maju lagi (alur pemohon dan job otomatisnya tetap berjalan, dengan tautan yang tidak bisa dibuka). Mengubahnya jadi privat atau mengarsipkannya gagal (dijaga database). Tautan `/p/HALUMUM/...` yang dibuat selama versi lama (mis. di email mention) tidak terbuka setelah maju lagi; cari halamannya di menu **Halaman**.
+- Migrasi turun `0029` menghapus proyek sistem bila kosong; bila berisi halaman atau task, ia tetap ada sebagai proyek biasa dan diambil kembali saat naik lagi.
+
 ### Rollback dari Fase 3
 
 Satu jalan untuk semuanya: kembali ke versi sebelum [checklist update](#langsung-dari-fase-2-ke-fase-3) (Fase 2 atau 3a). Database tidak diturunkan dan tidak ada data yang hilang: image Fase 2 boleh berjalan di database yang lebih baru (api mencatat `database schema is newer than this binary's migrations` dan melewati migrasi; itu normal). Bila hanya edit bersama yang bermasalah, **jangan rollback**: cukup `$DC stop collab`.

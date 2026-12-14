@@ -23,6 +23,7 @@ import { DeleteTaskDialog, type DeleteTaskState } from "@/components/item/Delete
 import { useItemPatch, type FieldName } from "@/components/item/useItemPatch";
 import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
 import { useCreatePage } from "@/components/pages/useCreatePage";
+import { pagesBase } from "@/lib/pages";
 import { cn } from "@/components/ui/cn";
 import { toastBottom } from "@/components/ui/Snackbar";
 import { RESYNC_MESSAGE } from "@/lib/api";
@@ -622,7 +623,7 @@ function PaletteView({ state, dispatch, opener, help, scope, runnerRef, openPale
       recent={recent && recent.session === state.session ? recent.entries : null}
       onOpenTask={onOpenTask}
       onOpenPage={(hit) => {
-        const href = `${commandHref("go-pages", hit.project.key)}/${encodeURIComponent(hit.page.id)}`;
+        const href = `${pagesBase(hit.project.key)}/${encodeURIComponent(hit.page.id)}`;
         if (href !== pathname) router.push(href);
         else if (opener.current instanceof HTMLElement) opener.current.focus(); // it is on screen: back to where they were
       }}

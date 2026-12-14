@@ -131,7 +131,7 @@ func Restore(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, user auth.
 		return Meta{}, false, fmt.Errorf("pages: count: %w", err)
 	}
 	if n+int64(len(batch)) > MaxPagesPerProject {
-		return Meta{}, false, errTooManyPages()
+		return Meta{}, false, errTooManyPages(projectID)
 	}
 	inBatch := make(map[uuid.UUID]bool, len(batch))
 	for _, p := range batch {

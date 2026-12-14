@@ -43,7 +43,7 @@ const OWN_DELETE_MS = 6_000;
 export interface CollabEditorProps {
   pageId: string;
   projectId: string;
-  /** "/p/KEY" */
+  /** "/p/KEY", or "" for a general page. */
   projectHref: string;
   title: string;
   members: Map<string, Member>;

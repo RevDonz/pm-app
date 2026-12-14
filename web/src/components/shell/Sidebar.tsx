@@ -1,12 +1,15 @@
 "use client";
 
-import { Archive, BarChart3, ChevronRight, Inbox, Plus, Search, Settings, Shield, X } from "lucide-react";
+import { Archive, BarChart3, ChevronRight, FileText, Inbox, Plus, Search, Settings, Shield, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useId, useState, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
+import { GENERAL_PROJECT, pagesBase } from "@/lib/pages";
 import { useArchivedProjects, useProjects } from "@/lib/queries";
 import { useNotifications } from "@/lib/sync/notifications";
+import { openProject } from "@/lib/sync/socket";
 import { useUser } from "@/lib/user-context";
+import { useCreatePage } from "@/components/pages/useCreatePage";
 import { usePalette } from "@/components/palette/PaletteProvider";
 import { cn } from "@/components/ui/cn";
 import { NewProjectDialog } from "./NewProjectDialog";
@@ -96,6 +99,32 @@ function ArchivedProjects({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
+/** "Halaman": the general pages, and "Halaman baru" to write one without choosing a project. */
+function GeneralPages({ onNavigate }: { onNavigate?: () => void }) {
+  const me = useUser();
+  // The store of the hidden project is only asked for when a page is made.
+  const { create, creating } = useCreatePage({ sync: () => openProject(GENERAL_PROJECT.id, me.id), projectId: GENERAL_PROJECT.id, base: pagesBase("") });
+  return (
+    <div>
+      <NavLink href={pagesBase("")} onNavigate={onNavigate}>
+        <IconLabel Icon={FileText}>Halaman</IconLabel>
+      </NavLink>
+      <button
+        type="button"
+        aria-disabled={creating || undefined}
+        aria-busy={creating || undefined}
+        onClick={async () => {
+          if (await create(null)) onNavigate?.(); // the phone's drawer closes once the page is there
+        }}
+        className="flex min-h-11 w-full items-center gap-2 rounded-control px-3 text-base text-muted hover:bg-bg hover:text-text md:min-h-9"
+      >
+        <Plus aria-hidden className="size-4 shrink-0" />
+        Halaman baru
+      </button>
+    </div>
+  );
+}
+
 /** Sidebar body. Rendered inline on desktop and inside a drawer under 768px. */
 export function Sidebar({ onNavigate, onClose }: { onNavigate?: () => void; onClose?: () => void }) {
   const user = useUser();
@@ -180,6 +209,8 @@ export function Sidebar({ onNavigate, onClose }: { onNavigate?: () => void; onCl
             </>
           )}
         </section>
+
+        <GeneralPages onNavigate={onNavigate} />
 
         <ul className="flex flex-col gap-0.5">
           <li>

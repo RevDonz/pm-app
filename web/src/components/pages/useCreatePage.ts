@@ -20,9 +20,10 @@ export function pagesWritable(sync: ProjectSync): boolean {
 /**
  * "Halaman baru" of the list, of a page's ⋯ (under `parent`) and of the
  * palette: one page at a time, without a title, opened with the focus in its
- * title. `base`: "/p/KEY/pages".
+ * title. `base`: "/p/KEY/pages" or "/pages". `sync` may be a function, asked
+ * for only when a page is made.
  */
-export function useCreatePage({ sync, projectId, base }: { sync: ProjectSync; projectId: string; base: string }) {
+export function useCreatePage({ sync, projectId, base }: { sync: ProjectSync | (() => ProjectSync); projectId: string; base: string }) {
   const router = useRouter();
   const [creating, setCreating] = useState(false);
   const busy = useRef(false);
@@ -40,14 +41,16 @@ export function useCreatePage({ sync, projectId, base }: { sync: ProjectSync; pr
 
   const create = useCallback(
     async (parent: PageMeta | null): Promise<PageMeta | null> => {
-      if (busy.current || !pagesWritable(sync)) return null;
+      if (busy.current) return null;
+      const store = typeof sync === "function" ? sync() : sync;
+      if (!pagesWritable(store)) return null;
       busy.current = true;
       setCreating(true);
       const cmid = newMutationId();
       const from = window.location.pathname;
       try {
         const page = await createPage(projectId, parent ? { title: "", parent_id: parent.id } : { title: "" }, cmid);
-        sync.confirm(cmid, { page });
+        store.confirm(cmid, { page });
         // Only when they are still where they asked for it.
         if (latest.current.alive && window.location.pathname === from) {
           setNewPage(page.id);

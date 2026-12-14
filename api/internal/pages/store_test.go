@@ -416,7 +416,7 @@ func TestStoreNeedsAuthorisedGrant(t *testing.T) {
 	req.EditorIDs, req.LastEditorID = []uuid.UUID{mia}, &mia
 	for _, c := range []struct{ name, revoke, undo string }{
 		{"deactivated", `UPDATE users SET deactivated_at = now() WHERE name = 'Mia'`, `UPDATE users SET deactivated_at = NULL`},
-		{"hidden project", `UPDATE projects SET is_private = true`, `UPDATE projects SET is_private = false`},
+		{"hidden project", `UPDATE projects SET is_private = true WHERE NOT is_system`, `UPDATE projects SET is_private = false`},
 		{"session expired", `UPDATE sessions SET expires_at = now() - interval '1 second'`, `UPDATE sessions SET expires_at = now() + interval '1 hour'`},
 	} {
 		e.exec(c.revoke)

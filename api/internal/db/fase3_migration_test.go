@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"pmapp/internal/db"
+	"pmapp/internal/projects"
 	"pmapp/internal/testutil"
 )
 
@@ -53,7 +54,15 @@ func TestFase3MigrationsOnLiveData(t *testing.T) {
 		t.Helper()
 		out := map[string]int{}
 		for _, tbl := range tables {
-			out[tbl] = one(`SELECT count(*) FROM ` + tbl)
+			// Without what 0029 adds itself: the system project and its statuses.
+			where := ""
+			switch tbl {
+			case "projects":
+				where = ` WHERE id <> '` + projects.SystemID.String() + `'`
+			case "statuses":
+				where = ` WHERE project_id <> '` + projects.SystemID.String() + `'`
+			}
+			out[tbl] = one(`SELECT count(*) FROM ` + tbl + where)
 		}
 		return out
 	}

@@ -100,7 +100,7 @@ func Create(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in CreateInput,
 		return Meta{}, fmt.Errorf("pages: count: %w", err)
 	}
 	if n >= MaxPagesPerProject {
-		return Meta{}, errTooManyPages()
+		return Meta{}, errTooManyPages(projectID)
 	}
 	if in.ParentID != nil {
 		if err := checkParent(ctx, q, projectID, *in.ParentID, nil, user); err != nil {

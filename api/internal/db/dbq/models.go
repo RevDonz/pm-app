@@ -267,10 +267,11 @@ type Project struct {
 	IsPrivate       bool               `json:"is_private"`
 	EventSeq        int64              `json:"event_seq"`
 	ItemSeq         int64              `json:"item_seq"`
-	CreatedBy       uuid.UUID          `json:"created_by"`
+	CreatedBy       *uuid.UUID         `json:"created_by"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	ArchivedAt      pgtype.Timestamptz `json:"archived_at"`
 	AutoArchiveDays *int16             `json:"auto_archive_days"`
+	IsSystem        bool               `json:"is_system"`
 }
 
 type ProjectEvent struct {

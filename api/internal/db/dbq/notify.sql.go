@@ -19,6 +19,7 @@ LEFT JOIN pages pg ON pg.id = n.page_id
 JOIN projects p ON p.id = COALESCE(w.project_id, pg.project_id)
 JOIN pm_visible_project_ids($1) v ON v.project_id = p.id
 WHERE n.user_id = $1 AND n.read_at IS NULL
+  AND NOT (p.is_system AND w.id IS NOT NULL)
   AND ((w.id IS NOT NULL AND w.deleted_at IS NULL) OR (pg.id IS NOT NULL AND pg.deleted_at IS NULL))
 `
 
@@ -128,7 +129,7 @@ func (q *Queries) ListActiveRecipients(ctx context.Context, userIds []uuid.UUID)
 
 const listNotifications = `-- name: ListNotifications :many
 SELECT n.id, n.item_id, w.number AS item_number, w.title AS item_title,
-       n.page_id, pg.title AS page_title, p.key AS project_key,
+       n.page_id, pg.title AS page_title, (CASE WHEN p.is_system THEN '' ELSE p.key END)::text AS project_key,
        n.kind, n.actor_label, n.data, n.created_at, n.read_at,
        COALESCE(left(c.body_text, 200), '')::text AS excerpt
 FROM notifications n
@@ -139,6 +140,7 @@ JOIN pm_visible_project_ids($1) v ON v.project_id = p.id
 LEFT JOIN comments c ON c.id = CASE WHEN n.data->>'comment_id' ~ '^[0-9a-f-]{36}$' THEN (n.data->>'comment_id')::uuid END
                     AND c.deleted_at IS NULL
 WHERE n.user_id = $1
+  AND NOT (p.is_system AND w.id IS NOT NULL)
   AND ((w.id IS NOT NULL AND w.deleted_at IS NULL) OR (pg.id IS NOT NULL AND pg.deleted_at IS NULL))
   AND (NOT $2::boolean OR n.read_at IS NULL)
   AND ($3::timestamptz IS NULL OR n.created_at < $3::timestamptz)
