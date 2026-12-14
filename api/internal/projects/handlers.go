@@ -521,7 +521,7 @@ func labelNotFound() *httpx.Error {
 }
 
 // loadLabel resolves the label and its project's visibility. A label whose
-// project the user cannot view is reported as project_not_found.
+// project the user cannot view is 404 label_not_found, like an unknown one.
 func loadLabel(ctx context.Context, tx pgx.Tx, user auth.User, r *http.Request) (dbq.Label, *httpx.Error) {
 	lid, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
@@ -536,6 +536,9 @@ func loadLabel(ctx context.Context, tx pgx.Tx, user auth.User, r *http.Request) 
 		return dbq.Label{}, internalErr()
 	}
 	if e := RequireWrite(ctx, tx, user, l.ProjectID); e != nil {
+		if e.Status == http.StatusNotFound { // a hidden label reads like an unknown one
+			return dbq.Label{}, labelNotFound()
+		}
 		return dbq.Label{}, e
 	}
 	return l, nil
