@@ -1,7 +1,7 @@
 "use client";
 
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import { Globe, History, Link2, MoreHorizontal, Trash2 } from "lucide-react";
+import { FileDown, FileText, Globe, History, Link2, MoreHorizontal, Printer, Trash2 } from "lucide-react";
 import { cn } from "@/components/ui/cn";
 import { showSnackbar } from "@/lib/snackbar";
 import { DELETE_HELP } from "./PageRowMenu";
@@ -27,10 +27,12 @@ export interface PageMenuProps {
   onDelete?: () => void;
   /** The creator or an admin; others read why not. */
   canDelete?: boolean;
+  /** This page's title and text as a file or on paper (not its sub-pages); absent while no text is on screen. */
+  onExport?: { markdown: () => void; text: () => void; print: () => void };
 }
 
-/** ⋯ of the open page: Bagikan · Riwayat · Salin tautan · Hapus halaman. */
-export function PageMenu({ onShare, onHistory, onDelete, canDelete = true }: PageMenuProps) {
+/** ⋯ of the open page: Bagikan · Riwayat · Salin tautan · export · Hapus halaman. */
+export function PageMenu({ onShare, onHistory, onDelete, canDelete = true, onExport }: PageMenuProps) {
   return (
     <Menu.Root modal={false}>
       <Menu.Trigger
@@ -41,7 +43,7 @@ export function PageMenu({ onShare, onHistory, onDelete, canDelete = true }: Pag
         <MoreHorizontal aria-hidden className="size-4" />
       </Menu.Trigger>
       <Menu.Portal>
-        <Menu.Content align="end" sideOffset={4} collisionPadding={8} className="z-[60] min-w-52 max-w-[min(18rem,calc(100vw-2rem))] rounded-card border border-border bg-surface p-1 shadow-card">
+        <Menu.Content align="end" sideOffset={4} collisionPadding={8} className="z-[60] max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto min-w-52 max-w-[min(18rem,calc(100vw-2rem))] rounded-card border border-border bg-surface p-1 shadow-card">
           {onShare && (
             <Menu.Item onSelect={onShare} className={itemClass}>
               <Globe aria-hidden className="size-4 text-muted" />
@@ -58,6 +60,23 @@ export function PageMenu({ onShare, onHistory, onDelete, canDelete = true }: Pag
             <Link2 aria-hidden className="size-4 text-muted" />
             Salin tautan
           </Menu.Item>
+          {onExport && (
+            <>
+              <Menu.Separator className="my-1 h-px bg-border" />
+              <Menu.Item onSelect={onExport.markdown} className={itemClass}>
+                <FileDown aria-hidden className="size-4 text-muted" />
+                Unduh Markdown
+              </Menu.Item>
+              <Menu.Item onSelect={onExport.text} className={itemClass}>
+                <FileText aria-hidden className="size-4 text-muted" />
+                Unduh Teks (.txt)
+              </Menu.Item>
+              <Menu.Item onSelect={onExport.print} className={itemClass}>
+                <Printer aria-hidden className="size-4 text-muted" />
+                Cetak / Simpan PDF
+              </Menu.Item>
+            </>
+          )}
           {onDelete && (
             <>
               <Menu.Separator className="my-1 h-px bg-border" />

@@ -15,6 +15,7 @@ import { setPagePresence } from "@/lib/sync/socket";
 import { useProject } from "@/lib/sync/useProject";
 import type { PageMeta } from "@/lib/types";
 import { useUser } from "@/lib/user-context";
+import type { PageExport } from "./CollabEditor";
 import { EditorBoundary } from "./EditorBoundary";
 import { PageMenu } from "./PageMenu";
 import { PageTextSkeleton } from "./PageTextSkeleton";
@@ -31,6 +32,8 @@ const PageHistorySheet = dynamic(() => import("./PageHistorySheet").then((m) => 
 /** The ⋯ of the open page: it gets the focus back from what its menu opened. */
 const PAGE_MENU = "[data-page-actions]";
 const SHARE_BUTTON = "[data-page-share]";
+
+const titleIn = (page: HTMLElement | null, stored: string) => pageTitle({ title: page?.querySelector<HTMLInputElement>("[data-page-title]")?.value ?? stored });
 
 /**
  * An open page (spec §5.6.9): where it is, its title, its ⋯ menu, and below them the text (CollabEditor). Give
@@ -82,6 +85,16 @@ export function PageEditor({ pageId }: { pageId: string }) {
     return () => cancelAnimationFrame(f);
   }, [pageId, titled]);
   const toText = useCallback(() => root.current?.querySelector<HTMLElement>('[contenteditable="true"]')?.focus(), []);
+
+  // Export takes what is on screen: the title field may hold a title that is not saved yet.
+  const [exporter, setExporter] = useState<PageExport | null>(null);
+  const storedTitle = shown?.title ?? "";
+  useEffect(() => {
+    if (!exporter) return;
+    const draw = () => exporter.preparePrint(titleIn(root.current, storedTitle));
+    window.addEventListener("beforeprint", draw);
+    return () => window.removeEventListener("beforeprint", draw);
+  }, [exporter, storedTitle]);
 
   if (loaded === null) {
     if (status === "error") return null; // PagesShell says so, with Coba lagi
@@ -147,6 +160,15 @@ export function PageEditor({ pageId }: { pageId: string }) {
               onHistory={() => setHistory(true)}
               onDelete={archived ? undefined : () => askDelete(shown, PAGE_MENU)}
               canDelete={canManage}
+              onExport={
+                exporter
+                  ? {
+                      markdown: () => exporter.markdown(titleIn(root.current, storedTitle)),
+                      text: () => exporter.text(titleIn(root.current, storedTitle)),
+                      print: () => exporter.print(titleIn(root.current, storedTitle)),
+                    }
+                  : undefined
+              }
             />
           </>
         )}
@@ -157,7 +179,7 @@ export function PageEditor({ pageId }: { pageId: string }) {
       {!archived && <PageTitleInput pageId={pageId} title={shown.title} sync={sync} onEnter={toText} />}
       {/* The browser keeps a failed chunk as failed (offline, or a deploy since this tab was loaded): only a reload gets it. */}
       <EditorBoundary fallback={<LoadFailed title="Halaman tidak bisa dibuka." onRetry={() => window.location.reload()} />}>
-        <CollabEditor pageId={pageId} projectId={project.id} projectHref={projectHref} title={title} members={members} me={me} />
+        <CollabEditor pageId={pageId} projectId={project.id} projectHref={projectHref} title={title} members={members} me={me} onExport={setExporter} />
       </EditorBoundary>
       {sharing !== null && (
         <ShareDialog

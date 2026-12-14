@@ -28,7 +28,9 @@ import { lostTextNotice } from "./lostTextNotice";
 import { PageAwareness } from "./PageAwareness";
 import { PageContent } from "./PageContent";
 import { PageDeletedDialog } from "./PageDeletedDialog";
+import { downloadFile, fileName, toMarkdown, toPlainText } from "./pageExport";
 import { PAGE_FIELD } from "./pageGuard";
+import { preparePrint, printPage, removePrintCopy } from "./pagePrint";
 import { pageFits } from "./pageSchema";
 import { PageTextSkeleton } from "./PageTextSkeleton";
 import { useCollabPage } from "./useCollabPage";
@@ -40,6 +42,15 @@ const MISFIT_STUCK_MS = 5_000;
 /** An own delete leaves the page at once; a dialog then would only flash. Still here by then: something failed. */
 const OWN_DELETE_MS = 6_000;
 
+/** The text on screen as a file or on paper. The title is the caller's: its field is outside this chunk. */
+export interface PageExport {
+  markdown: (title: string) => void;
+  text: (title: string) => void;
+  print: (title: string) => void;
+  /** Ctrl+P: the copy that the print styles show. */
+  preparePrint: (title: string) => void;
+}
+
 export interface CollabEditorProps {
   pageId: string;
   projectId: string;
@@ -48,13 +59,15 @@ export interface CollabEditorProps {
   title: string;
   members: Map<string, Member>;
   me: { id: string; name: string; avatar_color: string };
+  /** null while there is no text on screen. */
+  onExport: (actions: PageExport | null) => void;
 }
 
 /**
  * The text of the page and everything about its connection. This file and what it imports (TipTap, Yjs, the
  * provider) is one chunk of its own, loaded by PageEditor on this route only.
  */
-export default function CollabEditor({ pageId, projectId, projectHref, title, members, me }: CollabEditorProps) {
+export default function CollabEditor({ pageId, projectId, projectHref, title, members, me, onExport }: CollabEditorProps) {
   const router = useRouter();
   const base = `${projectHref}/pages`;
   const latestTitle = useRef(title);
@@ -95,6 +108,24 @@ export default function CollabEditor({ pageId, projectId, projectHref, title, me
   const [editor, setEditor] = useState<Editor | null>(null);
   const [linking, setLinking] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+
+  // Export takes what is shown below: the editor, this browser's own copy, or the api's.
+  useEffect(() => {
+    const read = live
+      ? editor && (() => editor.state.doc.toJSON() as Json)
+      : input.syncedOnce && provider
+        ? () => localContent(doc)
+        : rest.data && (() => rest.data.content);
+    if (!read) return;
+    onExport({
+      markdown: (t) => downloadFile(fileName(t, "md"), toMarkdown(t, read(), members), "text/markdown"),
+      text: (t) => downloadFile(fileName(t, "txt"), toPlainText(t, read(), members), "text/plain"),
+      print: (t) => printPage(t, read(), members),
+      preparePrint: (t) => preparePrint(t, read(), members),
+    });
+    return () => onExport(null);
+  }, [live, editor, input.syncedOnce, provider, doc, rest.data, members, onExport]);
+  useEffect(() => removePrintCopy, []);
   const toToolbar = useCallback(() => root.current?.querySelector<HTMLElement>('[role="toolbar"] button[tabindex="0"]')?.focus(), []);
   const phone = useMediaQuery("(max-width: 767px)");
   const [focused, setFocused] = useState(false);
@@ -165,15 +196,17 @@ function ReadOnly({ content, members }: { content: Json | null; members: Map<str
   );
 }
 
+function localContent(doc: Y.Doc): Json | null {
+  try {
+    return yDocToProsemirrorJSON(doc, PAGE_FIELD) as Json;
+  } catch {
+    return { type: "doc", content: copyAsText(doc).split("\n").map((t) => ({ type: "paragraph", content: t ? [{ type: "text", text: t }] : [] })) };
+  }
+}
+
 /** This browser's own document, drawn without an editor: it holds what was typed here, the api's copy may not. */
 function LocalCopy({ doc, members }: { doc: Y.Doc; members: Map<string, Member> }) {
-  const read = useCallback((): Json | null => {
-    try {
-      return yDocToProsemirrorJSON(doc, PAGE_FIELD) as Json;
-    } catch {
-      return { type: "doc", content: copyAsText(doc).split("\n").map((t) => ({ type: "paragraph", content: t ? [{ type: "text", text: t }] : [] })) };
-    }
-  }, [doc]);
+  const read = useCallback(() => localContent(doc), [doc]);
   const [content, setContent] = useState(read);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;

@@ -159,6 +159,83 @@ function clipboard(ok = true) {
   return texts;
 }
 
+describe("export", () => {
+  const openMenu = async () => {
+    act(() => void button("Aksi halaman").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    await later(50);
+  };
+  const ITEMS = ["Unduh Markdown", "Unduh Teks (.txt)", "Cetak / Simpan PDF"];
+  /** What is saved: the file name and its text. */
+  function downloads() {
+    const files: { name: string; blob: Blob }[] = [];
+    let blob: Blob;
+    URL.createObjectURL = (b) => ((blob = b as Blob), "blob:x");
+    URL.revokeObjectURL = () => {};
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      files.push({ name: this.download, blob });
+    });
+    return files;
+  }
+  const read = (b: Blob) =>
+    new Promise<string>((done) => {
+      const r = new FileReader();
+      r.onload = () => done(r.result as string);
+      r.readAsText(b);
+    });
+  const save = async (item: string) => {
+    await openMenu();
+    act(() => button(item).click());
+    await later(50);
+  };
+  afterEach(() => void vi.restoreAllMocks());
+
+  test("downloads what is on screen, also what is not saved yet", async () => {
+    const files = downloads();
+    await opened();
+    write("belum tersimpan");
+    enter(title(), "Judul baru");
+    await save("Unduh Markdown");
+    await save("Unduh Teks (.txt)");
+    expect(files.map((f) => f.name)).toEqual(["Judul baru.md", "Judul baru.txt"]);
+    expect(await read(files[0].blob)).toBe("# Judul baru\n\nbelum tersimpan\n");
+    expect(await read(files[1].blob)).toBe("Judul baru\n\nbelum tersimpan\n");
+  });
+
+  test("an archived, read-only page: the stored copy while collab is off", async () => {
+    const files = downloads();
+    answers.token = () => refused(503, "collab_disabled");
+    content = { type: "doc", content: [para("isi lama")] };
+    await opened({ archived: true });
+    await later(100);
+    await save("Unduh Teks (.txt)");
+    expect(await read(files[0].blob)).toBe("Notulen\n\nisi lama\n");
+  });
+
+  test("not offered while there is no text on screen", async () => {
+    server.down = true;
+    load();
+    render();
+    await later(100);
+    await openMenu();
+    for (const item of ITEMS) expect(button(item)).toBeUndefined();
+  });
+
+  test("Cetak and the browser's own print draw the same copy; leaving the page takes it away", async () => {
+    window.print = vi.fn();
+    await opened();
+    write("untuk dicetak");
+    await save("Cetak / Simpan PDF");
+    expect(window.print).toHaveBeenCalledTimes(1);
+    expect($("[data-print-root]")!.textContent).toBe("Notulenuntuk dicetak");
+    window.dispatchEvent(new Event("afterprint"));
+    write("lagi ");
+    window.dispatchEvent(new Event("beforeprint")); // Ctrl+P
+    expect($("[data-print-root]")!.textContent).toBe("Notulenlagi untuk dicetak");
+    act(() => root.render(null));
+    expect($("[data-print-root]")).toBeNull();
+  });
+});
+
 describe("opening", () => {
   test("a skeleton at first; the REST fallback is display-only: after collab syncs, the document equals the server state, no duplicated paragraphs", async () => {
     type(server.doc, "halo");
@@ -726,12 +803,12 @@ describe("the title", () => {
 const openMenu = () => act(() => void button("Aksi halaman").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
 const menuItems = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
 
-test("⋯ is Bagikan · Riwayat · Salin tautan · Hapus halaman; it copies the link", async () => {
+test("⋯ is Bagikan · Riwayat · Salin tautan · export · Hapus halaman; it copies the link", async () => {
   const texts = clipboard();
   window.history.replaceState(null, "", `/p/BIL/pages/${PAGE}`);
   await opened();
   openMenu();
-  expect(menuItems().map((m) => m.textContent)).toEqual(["Bagikan", "Riwayat", "Salin tautan", "Hapus halaman"]);
+  expect(menuItems().map((m) => m.textContent)).toEqual(["Bagikan", "Riwayat", "Salin tautan", "Unduh Markdown", "Unduh Teks (.txt)", "Cetak / Simpan PDF", "Hapus halaman"]);
   await act(async () => button("Salin tautan").click());
   expect(texts).toEqual([`http://localhost:3000/p/BIL/pages/${PAGE}`]);
   expect(getSnackbar()?.text).toBe("Tautan halaman disalin.");
@@ -798,7 +875,7 @@ test("somebody else's page: Hapus halaman says why not, and asks nothing", async
 test("an archived project: the history can be read, nothing can be deleted", async () => {
   await opened({ archived: true });
   openMenu();
-  expect(menuItems().map((m) => m.textContent)).toEqual(["Bagikan", "Riwayat", "Salin tautan"]);
+  expect(menuItems().map((m) => m.textContent)).toEqual(["Bagikan", "Riwayat", "Salin tautan", "Unduh Markdown", "Unduh Teks (.txt)", "Cetak / Simpan PDF"]);
 });
 
 // The page is left with a line that collab never got, and a colleague deletes it meanwhile.

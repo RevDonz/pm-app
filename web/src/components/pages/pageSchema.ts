@@ -67,22 +67,22 @@ export function isAllowedPageHref(href: string): boolean {
 }
 
 /** 1–3: a number is clamped, anything else is 1. */
-function headingLevel(v: unknown): 1 | 2 | 3 {
+export function headingLevel(v: unknown): 1 | 2 | 3 {
   if (typeof v !== "number" || !(v >= 2)) return 1;
   return v >= 3 ? 3 : 2;
 }
 
 /** A whole number from 1 to 100,000, else 1. */
-function listStart(v: unknown): number {
+export function listStart(v: unknown): number {
   return typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 100_000 ? v : 1;
 }
 
-function codeLanguage(v: unknown): string | null {
+export function codeLanguage(v: unknown): string | null {
   return typeof v === "string" && /^[a-z0-9+#-]{1,20}$/.test(v) ? v : null;
 }
 
 /** A member id in its canonical form, else null. */
-function mentionId(v: unknown): string | null {
+export function mentionId(v: unknown): string | null {
   return typeof v === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v) ? v.toLowerCase() : null;
 }
 

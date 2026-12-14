@@ -13,12 +13,17 @@ import { MAX_PAGE_DEPTH, pageExtensions } from "./pageSchema";
 export function PageContent({ content, members }: { content: Json | null; members: Map<string, Member> }) {
   const box = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    const schema = getSchema(pageExtensions({ members: () => members }));
-    const blocks = pageBlocks(content, schema);
-    box.current!.replaceChildren(...blocks.map((n) => DOMSerializer.fromSchema(schema).serializeNode(n)));
+    box.current!.replaceChildren(...renderPageContent(content, members));
   }, [content, members]);
   // React renders no children here, so it never touches what the effect puts in.
   return <div ref={box} className="text-base break-words whitespace-pre-wrap text-text" />;
+}
+
+/** The markup of a document, as PageContent shows it. */
+export function renderPageContent(content: Json | null, members: Map<string, Member>) {
+  const schema = getSchema(pageExtensions({ members: () => members }));
+  const serializer = DOMSerializer.fromSchema(schema);
+  return pageBlocks(content, schema).map((n) => serializer.serializeNode(n));
 }
 
 /** The blocks of a document. One that does not fit the schema becomes paragraphs with its text (P11). */

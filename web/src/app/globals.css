@@ -154,3 +154,74 @@ body {
     inset: -6px -8px -6px -20px;
   }
 }
+
+/*
+ * "Cetak / Simpan PDF" of a page (components/pages/pagePrint.ts): with the print copy in <body>, only that copy is
+ * printed. Without it (every other screen) nothing changes.
+ */
+[data-print-root] {
+  display: none;
+}
+
+@media print {
+  @page {
+    margin: 16mm;
+  }
+
+  html:has(> body > [data-print-root]),
+  body:has(> [data-print-root]) {
+    color-scheme: light;
+    background: white;
+    height: auto;
+    min-height: 0;
+    overflow: visible !important; /* an open menu or dialog locks the scroll */
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body:has(> [data-print-root]) > :not([data-print-root]) {
+    display: none !important;
+  }
+
+  body > [data-print-root] {
+    display: block;
+    color: var(--text);
+    overflow-wrap: anywhere; /* a long word or address must not be cut off at the edge */
+  }
+
+  [data-print-root] h1,
+  [data-print-root] h2,
+  [data-print-root] h3 {
+    break-after: avoid;
+    break-inside: avoid;
+  }
+
+  [data-print-root] > h1 {
+    margin-bottom: 12px;
+    font-size: 24px;
+    line-height: 32px;
+    font-weight: 700;
+  }
+
+  [data-print-root] p,
+  [data-print-root] li,
+  [data-print-root] pre {
+    orphans: 3;
+    widows: 3;
+  }
+
+  /* Paper does not scroll: code wraps. A border, as backgrounds are often not printed. */
+  [data-print-root] pre {
+    overflow: visible;
+    white-space: pre-wrap;
+    border: 1px solid var(--border);
+  }
+
+  [data-print-root] a[data-print-href]::after {
+    content: " (" attr(data-print-href) ")";
+  }
+
+  [data-print-root] input[type="checkbox"] {
+    print-color-adjust: exact;
+  }
+}
