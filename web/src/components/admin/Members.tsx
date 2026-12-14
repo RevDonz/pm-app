@@ -8,7 +8,6 @@ import { LAST_ADMIN_MESSAGE, isLastAdmin, roleErrorMessage } from "@/lib/members
 import { meKey, usersKey, useUsers } from "@/lib/queries";
 import type { Role, User } from "@/lib/types";
 import { useUser } from "@/lib/user-context";
-import { AdminTabs } from "@/components/admin/AdminTabs";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
@@ -17,24 +16,8 @@ import { Input } from "@/components/ui/Input";
 
 const msg = (e: unknown) => (e instanceof ApiError ? e.message : "Terjadi kesalahan. Coba lagi.");
 
-export default function MembersPage() {
-  const me = useUser();
-  if (me.role !== "admin") {
-    return (
-      <p role="alert" className="mx-auto mt-16 max-w-md text-center text-lg font-semibold">
-        Anda tidak punya akses
-      </p>
-    );
-  }
-  return (
-    <div className="mx-auto flex max-w-6xl flex-col gap-6">
-      <AdminTabs />
-      <Members />
-    </div>
-  );
-}
-
-function Members() {
+/** Tab "User" (admin only; the caller checks): invites, roles and deactivation. */
+export function Members() {
   const me = useUser();
   const users = useUsers();
   const [target, setTarget] = useState<User | null>(null);
@@ -42,14 +25,14 @@ function Members() {
 
   return (
     <div className="flex max-w-3xl flex-col gap-8">
-      <h1 className="text-2xl font-bold">Anggota</h1>
+      <h2 className="text-lg font-semibold">Anggota</h2>
 
       <InviteForm />
 
       <section aria-labelledby="daftar" className="flex flex-col gap-3">
-        <h2 id="daftar" className="text-lg font-semibold">
+        <h3 id="daftar" className="text-base font-semibold">
           Anggota aktif
-        </h2>
+        </h3>
         {users.isPending && (
           <p role="status" className="text-muted">
             Memuat anggota…
@@ -250,9 +233,9 @@ function InviteForm() {
 
   return (
     <section aria-labelledby="undang" className="flex flex-col gap-3">
-      <h2 id="undang" className="text-lg font-semibold">
+      <h3 id="undang" className="text-base font-semibold">
         Undang anggota
-      </h2>
+      </h3>
       <form onSubmit={submit} noValidate className="flex flex-col gap-3 rounded-card border border-border bg-surface p-4">
         <Input label="Email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="off" />
         <div className="flex flex-col gap-1">

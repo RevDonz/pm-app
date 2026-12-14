@@ -32,6 +32,14 @@ const nextConfig: NextConfig = {
       },
     },
   },
+  // The admin pages live in the tabs of /settings now; old links and bookmarks still work.
+  async redirects() {
+    return [
+      { source: "/admin/members", destination: "/settings?tab=user", permanent: false },
+      { source: "/admin/tokens", destination: "/settings?tab=semua-token", permanent: false },
+      { source: "/admin", destination: "/settings?tab=user", permanent: false },
+    ];
+  },
   async headers() {
     return [
       { source: "/r/:path*", headers: requesterHeaders },

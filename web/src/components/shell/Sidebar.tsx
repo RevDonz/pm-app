@@ -1,6 +1,6 @@
 "use client";
 
-import { Archive, BarChart3, ChevronRight, FileText, Inbox, Plus, Search, Settings, Shield, X } from "lucide-react";
+import { Archive, BarChart3, ChevronRight, FileText, Inbox, Plus, Search, Settings, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useId, useState, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
@@ -18,18 +18,15 @@ import { UserMenu } from "./UserMenu";
 
 function NavLink({
   href,
-  base = href,
   onNavigate,
   children,
 }: {
   href: string;
-  /** The link is active on this path and everything under it (default: its own). */
-  base?: string;
   onNavigate?: () => void;
   children: ReactNode;
 }) {
   const pathname = usePathname();
-  const active = pathname === base || pathname.startsWith(base + "/");
+  const active = pathname === href || pathname.startsWith(href + "/");
   return (
     <Link
       href={href}
@@ -237,13 +234,6 @@ export function Sidebar({ onNavigate, onClose }: { onNavigate?: () => void; onCl
               <IconLabel Icon={Settings}>Pengaturan</IconLabel>
             </NavLink>
           </li>
-          {user.role === "admin" && (
-            <li>
-              <NavLink href="/admin/members" base="/admin" onNavigate={onNavigate}>
-                <IconLabel Icon={Shield}>Admin</IconLabel>
-              </NavLink>
-            </li>
-          )}
         </ul>
 
         <ArchivedProjects onNavigate={onNavigate} />

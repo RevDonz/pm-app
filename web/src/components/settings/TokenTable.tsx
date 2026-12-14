@@ -17,7 +17,7 @@ const isAdminRow = (t: TokenDTO | AdminTokenDTO): t is AdminTokenDTO => "user" i
 const revokeLabel = (t: TokenDTO | AdminTokenDTO) => `Cabut token "${t.name}"${isAdminRow(t) ? ` milik ${t.user.name}` : ""}`;
 
 /**
- * Active tokens (Pengaturan and Admin › Token API): a table, its Proyek and Kedaluwarsa columns moving under
+ * Active tokens (Pengaturan and Pengaturan › Semua token): a table, its Proyek and Kedaluwarsa columns moving under
  * the name below 1280 px; cards on phones. `admin` adds Pemilik and IP terakhir.
  */
 export function TokenTable<T extends TokenDTO | AdminTokenDTO>({ tokens, admin = false, label, onRevoke }: { tokens: T[]; admin?: boolean; label: string; onRevoke: (token: T, button: HTMLElement) => void }) {

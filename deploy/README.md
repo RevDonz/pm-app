@@ -240,7 +240,7 @@ Update ini menjalankan migrasi `0007`–`0011` (otomatis saat api start). Ikuti 
 Perubahan yang terlihat setelah update:
 
 - Papan kini memuat ringkasan kartu tanpa isi deskripsi; deskripsi dimuat saat panel task dibuka. Data tidak berubah, hanya bentuk respons.
-- Admin bisa mengubah peran anggota (Admin › Anggota). Menurunkan admin menjadi anggota juga membatalkan undangan yang ia kirim dan belum dipakai, sama seperti menonaktifkan.
+- Admin bisa mengubah peran anggota (Pengaturan › User). Menurunkan admin menjadi anggota juga membatalkan undangan yang ia kirim dan belum dipakai, sama seperti menonaktifkan.
 - Preferensi email kini per jenis notifikasi (kolom `users.email_notify_kinds`, migrasi 0010), dan kolom itulah yang berlaku setelah update. Anggota yang sebelumnya menyalakan email sekarang hanya menerima email untuk penugasan, mention, dan balasan pemohon secara default; komentar dan perubahan status bisa dinyalakan lagi di Pengaturan > Notifikasi. Anggota yang sebelumnya mematikan email tetap tidak menerima email apa pun. Kolom lama `users.email_notifications` masih diisi (`true` bila minimal satu jenis aktif) untuk klien yang masih membacanya, dan dihapus di Fase 3 (migrasi `0024`). Kolom ini **tidak** membuat rollback ke Fase 1 aman; lihat di bawah.
 
 ### Rollback dari Fase 1.1 ke Fase 1

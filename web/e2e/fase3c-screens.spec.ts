@@ -73,7 +73,7 @@ for (const theme of ["light", "dark"] as const) {
       const { ctx, page } = await open(browser, member.state, size, theme);
       try {
         const violations = await collectCspViolations(page);
-        await page.goto("/settings");
+        await page.goto("/settings?tab=token");
         const section = page.getByRole("region", { name: "Token API" });
         await expect(section).toBeVisible();
         await check(page, `tokens-${at}`);
@@ -91,7 +91,7 @@ for (const theme of ["light", "dark"] as const) {
       const { ctx, page } = await open(browser, adminState, size, theme);
       try {
         const violations = await collectCspViolations(page);
-        await page.goto("/admin/tokens");
+        await page.goto("/settings?tab=semua-token");
         await expect(page.getByText("Skrip laporan mingguan").first()).toBeVisible();
         await check(page, `admin-tokens-${at}`);
 
