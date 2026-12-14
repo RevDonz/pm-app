@@ -41,6 +41,16 @@ func Require(ctx context.Context, q *dbq.Queries, user auth.User, projectID uuid
 	return access.Check(ctx, q, user, projectID)
 }
 
+// RefuseSystemToken answers 403 system_project to a token on a project-level
+// read of the system project: a session reads it for the general pages, a
+// token only through the page routes (it is not a project of the API).
+func RefuseSystemToken(user auth.User, projectID uuid.UUID) *httpx.Error {
+	if user.Token != nil && projectID == SystemID {
+		return mutation.ErrSystemProject()
+	}
+	return nil
+}
+
 // RequireWrite forwards to mutation.RequireWrite (kept for the importer and
 // the callers in this package).
 func RequireWrite(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) *httpx.Error {

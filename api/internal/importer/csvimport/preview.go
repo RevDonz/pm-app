@@ -13,6 +13,7 @@ import (
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/importer/csvx"
 	"pmapp/internal/items"
+	"pmapp/internal/mutation"
 	"pmapp/internal/projects"
 )
 
@@ -75,6 +76,9 @@ const maxIgnoredNamed = 30
 func Preview(ctx context.Context, q *dbq.Queries, user auth.User, projectID uuid.UUID, f File) (PreviewResult, error) {
 	if e := projects.Require(ctx, q, user, projectID); e != nil {
 		return PreviewResult{}, e
+	}
+	if projectID == projects.SystemID {
+		return PreviewResult{}, mutation.ErrSystemProject()
 	}
 	if err := requireAdminNow(ctx, q, user); err != nil {
 		return PreviewResult{}, err

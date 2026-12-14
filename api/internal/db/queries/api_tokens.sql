@@ -41,11 +41,12 @@ SELECT email, password_hash FROM users WHERE id = $1 AND deactivated_at IS NULL;
 SELECT count(*) FROM api_tokens WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now();
 
 -- name: VisibleProjectsAmong :many
--- The projects of ids the user may see, by key. Session-only route.
+-- The projects of ids the user may see, by key. Session-only route. Never the
+-- system project: a per-project token cannot be given the general pages.
 SELECT p.id, p.key, p.name
 FROM projects p
 JOIN pm_visible_project_ids(sqlc.arg(user_id)) v ON v.project_id = p.id
-WHERE p.id = ANY(sqlc.arg(ids)::uuid[])
+WHERE p.id = ANY(sqlc.arg(ids)::uuid[]) AND NOT p.is_system
 ORDER BY p.key;
 
 -- name: InsertToken :execrows

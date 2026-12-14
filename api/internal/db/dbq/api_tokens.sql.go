@@ -487,7 +487,7 @@ const visibleProjectsAmong = `-- name: VisibleProjectsAmong :many
 SELECT p.id, p.key, p.name
 FROM projects p
 JOIN pm_visible_project_ids($1) v ON v.project_id = p.id
-WHERE p.id = ANY($2::uuid[])
+WHERE p.id = ANY($2::uuid[]) AND NOT p.is_system
 ORDER BY p.key
 `
 
@@ -502,7 +502,8 @@ type VisibleProjectsAmongRow struct {
 	Name string    `json:"name"`
 }
 
-// The projects of ids the user may see, by key. Session-only route.
+// The projects of ids the user may see, by key. Session-only route. Never the
+// system project: a per-project token cannot be given the general pages.
 func (q *Queries) VisibleProjectsAmong(ctx context.Context, arg VisibleProjectsAmongParams) ([]VisibleProjectsAmongRow, error) {
 	rows, err := q.db.Query(ctx, visibleProjectsAmong, arg.UserID, arg.Ids)
 	if err != nil {

@@ -309,6 +309,10 @@ func (h *Handlers) progress(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, projectNotFound())
 		return
 	}
+	if e := projects.RefuseSystemToken(user, pid); e != nil {
+		httpx.WriteError(w, e)
+		return
+	}
 	now := h.now()
 	var out Progress
 	err = db.WithTxIso(r.Context(), h.pool, pgx.RepeatableRead, func(ctx context.Context, tx pgx.Tx) error {

@@ -185,6 +185,10 @@ func (h *Handlers) list(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, projectNotFound())
 		return
 	}
+	if e := projects.RefuseSystemToken(user, pid); e != nil {
+		httpx.WriteError(w, e)
+		return
+	}
 	params := dbq.ListArchivedItemsParams{ProjectID: pid, Lim: PageSize + 1}
 	if c := r.URL.Query().Get("cursor"); c != "" {
 		at, id, ok := parseCursor(c)

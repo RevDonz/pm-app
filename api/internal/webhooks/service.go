@@ -19,6 +19,7 @@ import (
 	"pmapp/internal/httpx"
 	"pmapp/internal/mail"
 	"pmapp/internal/mutation"
+	"pmapp/internal/projects"
 )
 
 // MaxPerProject is how many webhooks one project may have (spec §5.9.1).
@@ -111,6 +112,9 @@ func requireAdmin(ctx context.Context, q *dbq.Queries, user auth.User, projectID
 	}
 	if e := access.Check(ctx, q, user, projectID); e != nil {
 		return e
+	}
+	if projectID == projects.SystemID {
+		return mutation.ErrSystemProject() // no webhooks on the general pages
 	}
 	if user.Role != "admin" {
 		return errForbidden()

@@ -208,6 +208,10 @@ func (h *Handlers) start(w http.ResponseWriter, r *http.Request, mediaType, type
 		httpx.WriteError(w, e)
 		return user, pid, nil, false
 	}
+	if pid == projects.SystemID { // no tasks on the general pages, not even a preview
+		httpx.WriteError(w, mutation.ErrSystemProject())
+		return user, pid, nil, false
+	}
 	mt, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != mediaType {
 		httpx.WriteError(w, errUnsupported(typeMsg))

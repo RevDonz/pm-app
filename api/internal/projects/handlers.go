@@ -318,6 +318,10 @@ func (h *Handlers) snapshot(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if e := RefuseSystemToken(user, id); e != nil {
+		httpx.WriteError(w, e)
+		return
+	}
 	s, e := LoadSnapshot(r.Context(), h.pool, user, id, h.loaders)
 	if e != nil {
 		httpx.WriteError(w, e)
@@ -330,6 +334,10 @@ func (h *Handlers) listMembers(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	id, ok := projectID(w, r)
 	if !ok {
+		return
+	}
+	if e := RefuseSystemToken(user, id); e != nil {
+		httpx.WriteError(w, e)
 		return
 	}
 	var out []Member
