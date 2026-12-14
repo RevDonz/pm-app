@@ -605,7 +605,9 @@ func TestMentionLocksDoNotCycle(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			page := ids[w%len(ids)]
-			for i := 0; i < 15; i++ {
+			// A save that lost the race for the page is tried again: otherwise, on a busy host, one actor
+			// can lose every time and the test would have nothing to check for them.
+			for i, lost := 0, 0; i < 15; i++ {
 				var rev int64
 				if !assert.NoError(t, e.pool.QueryRow(context.Background(), `SELECT content_rev FROM pages WHERE id = $1`, page).Scan(&rev)) {
 					return
@@ -615,7 +617,10 @@ func TestMentionLocksDoNotCycle(t *testing.T) {
 				req.StateB64 = base64.StdEncoding.EncodeToString([]byte(fmt.Sprint(w, "/", i)))
 				_, err := pages.Store(context.Background(), e.pool, req, pages.StoreDeps{Mentions: notifier})
 				var st *pages.StaleError
-				if err != nil && !errors.As(err, &st) {
+				switch {
+				case errors.As(err, &st) && lost < 200:
+					lost, i = lost+1, i-1
+				case err != nil && !errors.As(err, &st):
 					assert.NoError(t, err)
 				}
 			}
