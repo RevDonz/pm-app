@@ -533,7 +533,7 @@ SELECT project_id, share_token FROM pages WHERE id = $1 AND deleted_at IS NULL;
 -- name: LockPageShare :one
 -- GetPageShare with the row locked (after the project lock), and the creator:
 -- what switching the link checks.
-SELECT created_by, share_token FROM pages WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE;
+SELECT project_id, created_by, share_token FROM pages WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE;
 
 -- name: SetPageShare :one
 -- Switches the public link on (all set) or off (all NULL): version + 1, but
@@ -551,6 +551,14 @@ RETURNING id, project_id, parent_id, title, sort_key, version, content_rev, (ydo
 -- alive again, so all of them end.
 UPDATE pages SET share_token = NULL, share_token_hash = NULL, shared_by = NULL, shared_at = NULL, version = version + 1
 WHERE share_token IS NOT NULL;
+
+-- name: ListShareSubPages :many
+-- What a public link on this page takes with it, as members are told before
+-- switching it on: the live sub-pages in list order, with who made each.
+SELECT p.id, p.title, p.created_by, u.name AS created_by_name
+FROM pages p LEFT JOIN users u ON u.id = p.created_by
+WHERE p.project_id = sqlc.arg(project_id) AND p.parent_id = sqlc.arg(parent_id)::uuid AND p.deleted_at IS NULL
+ORDER BY p.sort_key, p.id;
 
 -- name: GetSharedPage :one
 -- What a public link opens. One answer, no row, for an unknown or revoked

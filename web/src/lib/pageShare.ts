@@ -1,13 +1,22 @@
 // "Bagikan ke publik": the member calls that switch a page's public link, the
 // one public read behind /s/{token}, and the pure parts of both screens.
 
-import { apiFetch, newMutationId } from "./api";
+import { ApiError, apiFetch, newMutationId } from "./api";
 import type { Json } from "./types";
 
 export interface PageShare {
   is_public: boolean;
   /** The full link while public, else null. */
   url: string | null;
+  /** The sub-pages that go with the link. */
+  subpages: ShareSubPage[];
+}
+
+export interface ShareSubPage {
+  id: string;
+  title: string;
+  created_by: string | null;
+  created_by_name: string | null;
 }
 
 /** All a public reader gets of a page: its title and its allow-listed document. */
@@ -28,9 +37,23 @@ export function fetchShare(pageId: string, signal?: AbortSignal): Promise<PageSh
   return apiFetch(sharePath(pageId), { signal, timeoutMs: TIMEOUT_MS });
 }
 
-/** On (a new link, unless it is on already) or off (the link is dead at once). */
-export function setShare(pageId: string, on: boolean): Promise<PageShare> {
-  return apiFetch(sharePath(pageId), { method: on ? "POST" : "DELETE", mutationId: newMutationId(), timeoutMs: TIMEOUT_MS });
+/**
+ * On (a new link, unless it is on already) or off (the link is dead at once). `confirmed`: the sub-pages the person
+ * was shown; the api refuses to switch on while there is one they were not (see unconfirmed).
+ */
+export function setShare(pageId: string, on: boolean, confirmed: string[] = []): Promise<PageShare> {
+  return apiFetch(sharePath(pageId), {
+    method: on ? "POST" : "DELETE",
+    ...(on && { json: { confirmed_subpage_ids: confirmed } }),
+    mutationId: newMutationId(),
+    timeoutMs: TIMEOUT_MS,
+  });
+}
+
+/** The sub-pages to confirm when that is why switching on failed, else null. */
+export function unconfirmed(err: unknown): ShareSubPage[] | null {
+  if (!(err instanceof ApiError) || err.code !== "subpages_changed") return null;
+  return (err.body as { subpages?: ShareSubPage[] }).subpages ?? null;
 }
 
 const publicPath = (token: string) => `/api/share/${encodeURIComponent(token)}`;

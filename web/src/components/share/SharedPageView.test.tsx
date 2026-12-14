@@ -123,3 +123,11 @@ test("a busy server is said kindly, and trying again shows the page", async () =
   await settle();
   expect(h1()).toBe("Panduan");
 });
+
+test("a sub-page shared by itself has no way to anything else", async () => {
+  answers = { [`/api/share/${TOKEN}`]: { status: 200, body: { title: "Lampiran", content: doc("Isi lampiran"), subpages: [] } } };
+  await show(null);
+  expect(h1()).toBe("Lampiran");
+  expect(host.querySelector("nav")).toBeNull();
+  expect([...host.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(["https://example.com/"]); // only the author's own link
+});

@@ -41,7 +41,7 @@ func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions, d *events.Dispatch
 	if d != nil {
 		notify = d.Notify
 	}
-	return &Handlers{pool: pool, sessions: sessions, mut: mutation.NewRunner(pool, notify, "pages"),
+	return &Handlers{pool: pool, sessions: sessions, mut: mutation.NewRunner(pool, notify, "pages").WithErrorMapper(shareErrors),
 		tokenLimit: httpx.NewRateLimiter(CollabTokensPerMinute), now: time.Now}
 }
 

@@ -53,7 +53,17 @@ func TestEveryMemberReadsAndWritesGeneralPages(t *testing.T) {
 	// Deleting and sharing keep the creator-or-admin rules.
 	assert.Equal(t, 403, e.Do("DELETE", "/api/pages/"+mine.String(), "", m).Code)
 	assert.Equal(t, 403, e.Do("POST", "/api/pages/"+mine.String()+"/share", "", m).Code)
-	require.Equal(t, 200, e.Do("POST", "/api/pages/"+mine.String()+"/share", "", e.C).Code)
+	// It has a sub-page, which must be confirmed first, here too.
+	share := e.Do("POST", "/api/pages/"+mine.String()+"/share", "", e.C)
+	require.Equal(t, 409, share.Code, share.Body.String())
+	var asked struct {
+		Subpages []struct {
+			ID string `json:"id"`
+		} `json:"subpages"`
+	}
+	require.NoError(t, json.Unmarshal(share.Body.Bytes(), &asked))
+	require.Len(t, asked.Subpages, 1)
+	require.Equal(t, 200, e.Do("POST", "/api/pages/"+mine.String()+"/share", `{"confirmed_subpage_ids":["`+asked.Subpages[0].ID+`"]}`, e.C).Code)
 	require.Equal(t, 200, e.Do("DELETE", "/api/pages/"+mine.String()+"/share", "", e.C).Code)
 	require.Equal(t, 204, e.Do("DELETE", "/api/pages/"+mine.String(), "", e.C).Code)
 	require.Equal(t, 200, e.Do("GET", sys+"/pages/trash", "", m).Code)
