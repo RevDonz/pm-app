@@ -18,6 +18,7 @@ import {
   type Running,
   type TestProvider,
 } from "./helpers.js";
+import { pageText, textIn } from "./ydoc.js";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
@@ -158,15 +159,15 @@ describe("admission", () => {
     });
 
     // The writer's change reaches the server and the reader.
-    w.doc.getText("t").insert(0, "from-writer");
-    await waitFor(() => serverDoc()?.getText("t").toString() === "from-writer");
-    await waitFor(() => rd.doc.getText("t").toString() === "from-writer");
+    textIn(w.doc).insert(0, "from-writer");
+    await waitFor(() => pageText(serverDoc()) === "from-writer");
+    await waitFor(() => pageText(rd.doc) === "from-writer");
 
     // The reader's change is never applied, and never reaches the writer.
-    rd.doc.getText("t").insert(0, "from-reader ");
+    textIn(rd.doc).insert(0, "from-reader ");
     await sleep(300);
-    expect(serverDoc()?.getText("t").toString()).toBe("from-writer");
-    expect(w.doc.getText("t").toString()).toBe("from-writer");
+    expect(pageText(serverDoc())).toBe("from-writer");
+    expect(pageText(w.doc)).toBe("from-writer");
   });
 
   test("a refused token never opens the document (close reason 4401)", async () => {
@@ -336,9 +337,9 @@ describe("admission", () => {
     expect(await bad.outcome).toEqual({ failed: "4401" });
     const good = provider({ url: `${r.url}?x=query-marker`, name: `page:${c.pid}`, token });
     expect(await good.outcome).toBe("synced");
-    good.doc.getText("t").insert(0, "SECRET-CONTENT-MARKER");
+    textIn(good.doc).insert(0, "SECRET-CONTENT-MARKER");
     await waitFor(
-      () => r.collab.hocuspocus.documents.get(`page:${c.pid}`)?.getText("t").toString() === "SECRET-CONTENT-MARKER",
+      () => pageText(r.collab.hocuspocus.documents.get(`page:${c.pid}`)) === "SECRET-CONTENT-MARKER",
     );
     expect(await rawUpgrade(r.port, "/elsewhere?token=abc", { Origin: BASE_URL })).toBe(404);
     expect(await rawUpgrade(r.port, "/collab?token=abc", { Origin: "https://evil.example" })).toBe(403);

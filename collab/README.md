@@ -74,6 +74,41 @@ Spec: `docs/superpowers/specs/2026-12-12-fase-3-design.md` §5.6.3, §5.6.4 and 
   `save_rejected`, `page_full` (the page is full: no more updates are accepted)
   and `page_busy` (the page is near 2 MiB and was measured less than a second
   ago: this update was not applied; it may fit after the next measurement).
+- **The gate** (`src/gate.ts`) looks at every update before it is applied. Yjs
+  never moves or renames a node, so what may stand where is settled when a node
+  is made, and simultaneous edits cannot break it: an update with a node, mark,
+  value or place that no editor of ours makes, in another root than `default`, or
+  with text below level 64 is refused as a whole and its sender closed. So is
+  one that Yjs would keep waiting or could apply only half: a struct that refers
+  to a later change, a circle between two clients' changes, a known change whose
+  new end stands somewhere else. Should one pass all the same, collab sees that
+  something is left waiting and throws the page away (see Time).
+  - 4406 `schema`: a node or mark this version does not know, which a tab of a
+    newer version sends after a rollback. Connecting again cannot help.
+  - 4400 `refused`: everything else (`malformed`: it does not decode).
+  - A change that builds on one we have not got (typing right after a reconnect;
+    after an update refused with `page_busy`) waits: at most 64 messages, 256 KiB
+    and 10 s per socket, then 4409 `resync`: the client connects again and sends
+    everything it has.
+- **The repair** (`src/repair.ts`) only inserts: simultaneous edits can leave a
+  page, list, quote or item without what it must hold, and then it gets an empty
+  paragraph (or item) in the same message. When a page is loaded, nodes of a newer
+  version become paragraphs with their text. That alone is not stored: the same
+  state gives the same result again, and the next edit stores it. Change `RULES`
+  in `repair.ts` with any of its rules.
+- **Time.** One update may take 4 s (then it is stopped in the middle, the page is
+  thrown away and loaded from Go again, and everybody on it connects again: 4503;
+  what was accepted and not stored yet is kept when the update that did it was
+  more than a few keys, and else is in the tabs, which send it again) and one person's updates 10 s per minute
+  on all sockets together (then 4429 `work` until some of it has run off). Reading a
+  stored page may take 5 s (else 4503).
+- Codes and reasons of these closes: `CLOSE_UPDATE` in `src/limits.ts`.
+- **`saved` means everything:** it is sent only when no accepted change is still
+  unsaved, to everybody after a store and to a client right after it has connected
+  and sent what it had. A page Go refuses (422) stays unsaved: `save_rejected`, stored again
+  after the next change, kept when the last person leaves (for an hour, then given
+  up with an error in the log).
+- **A refused load closes the socket** with its code (4401, 4404, 4410, 4503).
 - **Internal calls** carry no replay protection (no nonce or timestamp). They run
   only on the internal `collab` network with a per-direction secret, and every
   operation only narrows access and is idempotent, so a replay can at most close
@@ -84,6 +119,7 @@ Spec: `docs/superpowers/specs/2026-12-12-fase-3-design.md` §5.6.3, §5.6.4 and 
 ```sh
 npm ci
 npx vitest run     # tests
+EDITOR_FROM=1000 EDITOR_SEEDS=500 npx vitest run test/editors.test.ts   # more runs with real editors
 npx tsc --noEmit   # types (src and test)
 npm run build      # dist/
 ```

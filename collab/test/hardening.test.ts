@@ -26,6 +26,7 @@ import {
   type TestClaims,
   type TestProvider,
 } from "./helpers.js";
+import { pageText, textIn } from "./ydoc.js";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
@@ -56,7 +57,7 @@ async function authed(r: Running, c: TestClaims): Promise<RawClient> {
   return client;
 }
 
-const serverText = (r: Running, c: TestClaims) => r.collab.hocuspocus.documents.get(`page:${c.pid}`)?.getText("t").toString();
+const serverText = (r: Running, c: TestClaims) => pageText(r.collab.hocuspocus.documents.get(`page:${c.pid}`));
 const gotFull = (c: RawClient) => c.received.filter((b) => b.includes('{"type":"page_full"}')).length;
 const gotBusy = (c: RawClient) => c.received.filter((b) => b.includes('{"type":"page_busy"}')).length;
 
@@ -81,7 +82,7 @@ describe("hardening (T16 fix round 1)", () => {
     const client = await authed(r, c);
     await waitFor(() => r.collab.hocuspocus.documents.get(name)?.getConnectionsCount() === 2);
     const d = new Y.Doc();
-    d.getText("t").insert(0, "after the close");
+    textIn(d).insert(0, "after the close");
     // A malformed message triggers the close; the valid update right behind it is
     // already on the wire and arrives before the close handshake completes.
     client.send(frame("not-a-page", 0, [0, 0]));
@@ -90,7 +91,7 @@ describe("hardening (T16 fix round 1)", () => {
     await sleep(200);
     expect(r.collab.hocuspocus.documents.has(name)).toBe(true);
     expect(serverText(r, c)).toBe("");
-    expect(keeper.doc.getText("t").toString()).toBe("");
+    expect(pageText(keeper.doc)).toBe("");
   });
 
   test("a client ignoring the close handshake frees its slots at once and is cut within ~1 s", async () => {
@@ -115,11 +116,13 @@ describe("hardening (T16 fix round 1)", () => {
     const client = await authed(r, c);
     const name = `page:${c.pid}`;
     const local = new Y.Doc();
-    const t = local.getText("t");
+    const t = textIn(local);
+    let sent = Y.encodeStateVector(new Y.Doc());
     const next = (ch: string) => {
-      const sv = Y.encodeStateVector(local);
       t.insert(t.length, ch.repeat(50_000));
-      return Y.encodeStateAsUpdate(local, sv);
+      const update = Y.encodeStateAsUpdate(local, sent);
+      sent = Y.encodeStateVector(local);
+      return update;
     };
     const [A, B, C, D] = [next("a"), next("b"), next("c"), next("d")];
     const send = async (u: Uint8Array) => {
@@ -168,7 +171,7 @@ describe("hardening (T16 fix round 1)", () => {
     expect(other.ws.readyState).toBe(other.ws.OPEN);
   });
 
-  test("an update that decodes but fails to apply closes 4400 and the server stays healthy", async () => {
+  test("an update found by fuzzing that decodes but makes Yjs throw is refused 4400, and the server stays healthy", async () => {
     const consoleErr = vi.spyOn(console, "error").mockImplementation(() => {});
     cleanups.push(() => consoleErr.mockRestore());
     const r = await running();
@@ -176,7 +179,7 @@ describe("hardening (T16 fix round 1)", () => {
     // The page state the crafted update was found against (clientID 1).
     const base = new Y.Doc();
     base.clientID = 1;
-    base.getText("t").insert(0, "hello world");
+    textIn(base).insert(0, "hello world");
     base.getMap("m").set("k", "v");
     const page = r.go.pages.get(c.pid)!;
     page.state = Y.encodeStateAsUpdate(base);
@@ -189,14 +192,14 @@ describe("hardening (T16 fix round 1)", () => {
     const attacker = await authed(r, pageClaims(r.go, Date.now(), { pid: c.pid, prj: c.prj }));
     attacker.send(updateFrame(`page:${c.pid}`, evil));
     expect((await attacker.closed).code).toBe(4400);
+    expect(serverText(r, c)).toBe("hello world"); // the gate saw it first: nothing of it got in
     // Healthy: the honest writer keeps editing, a new connection loads and
-    // converges, saving works. (A failed integration may leave part of the
-    // attacker's text — accepted: a writer can insert text anyway.)
-    honest.doc.getText("t").insert(0, ">");
+    // converges, saving works.
+    textIn(honest.doc).insert(0, ">");
     await waitFor(() => serverText(r, c)?.startsWith(">") === true);
     const late = open(r, pageClaims(r.go, Date.now(), { pid: c.pid, prj: c.prj }));
     expect(await late.outcome).toBe("synced");
-    await waitFor(() => late.doc.getText("t").toString() === serverText(r, c));
+    await waitFor(() => pageText(late.doc) === serverText(r, c));
     await r.collab.registry.flushAll(5_000);
     expect(r.go.text(c.pid)).toBe(serverText(r, c));
     expect(r.go.text(c.pid).startsWith(">")).toBe(true);
@@ -258,11 +261,13 @@ describe("hardening (T16 fix round 1)", () => {
     const client = await rawClient(r.url);
     cleanups.push(() => client.ws.terminate());
     const local = new Y.Doc();
-    const t = local.getText("t");
+    const t = textIn(local);
+    let sent = Y.encodeStateVector(new Y.Doc());
     const next = (ch: string) => {
-      const sv = Y.encodeStateVector(local);
       t.insert(t.length, ch.repeat(10_000));
-      return Y.encodeStateAsUpdate(local, sv);
+      const update = Y.encodeStateAsUpdate(local, sent);
+      sent = Y.encodeStateVector(local);
+      return update;
     };
     // Sent before and right after authentication, while the load is held.
     client.send(updateFrame(name, next("a"))); // before auth: held, counted as pre-auth
@@ -284,7 +289,7 @@ describe("hardening (T16 fix round 1)", () => {
     const release2 = r.go.holdLoads();
     const p = open(r, c2);
     await waitFor(() => r.go.loads.length === 2);
-    p.doc.getText("t").insert(0, "typed while loading");
+    textIn(p.doc).insert(0, "typed while loading");
     await sleep(100);
     release2();
     expect(await p.outcome).toBe("synced");
@@ -301,7 +306,7 @@ describe("hardening (T16 fix round 1)", () => {
     const small = new Y.Doc();
     for (let i = 0; i < 9; i++) {
       const sv = Y.encodeStateVector(small);
-      small.getText("t").insert(0, String(i));
+      textIn(small).insert(0, String(i));
       raw3.send(updateFrame(`page:${c3.pid}`, Y.encodeStateAsUpdate(small, sv)));
     }
     expect((await raw3.closed).code).toBe(4429);

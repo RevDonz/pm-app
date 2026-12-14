@@ -48,6 +48,26 @@ export function heapGateBytes(heapSizeLimit = v8.getHeapStatistics().heap_size_l
 }
 /** The size gate measures a document exactly at most this often. */
 export const SIZE_MEASURE_INTERVAL_MS = 1_000;
+/**
+ * One update is stopped after this long, and the page is loaded again: while it is
+ * applied every page stands still. Measured: an honest 1 MiB update takes about
+ * half a second, deleting 20,000 paragraphs at once two, 30,000 almost four.
+ */
+export const MAX_UPDATE_MS = 4_000;
+/** The same for reading a stored page; one that takes longer is not opened (4503). */
+export const MAX_LOAD_MS = 5_000;
+/** Time one person's updates may take per minute, on all sockets together; then 4429 until some of it has run off. */
+export const MAX_WORK_MS_PER_MIN = 10_000;
+/**
+ * Updates of a socket that build on a change which has not arrived (typing right
+ * after a reconnect, before the offline changes are asked for; or after an update
+ * refused with page_busy) wait at most this many, this big, this long: then 4409.
+ */
+export const GAP_MAX_MESSAGES = 64;
+export const GAP_MAX_BYTES = 256 * 1024;
+export const GAP_MAX_MS = 10_000;
+/** A page that Go refuses (422) and nobody has open is given up after this, with an error in the log. */
+export const REJECTED_KEEP_MS = 60 * 60_000;
 /** A rejected or closing socket that ignores the close handshake is cut after this. */
 export const CLOSE_GRACE_MS = 1_000;
 /** Revocations (recheck / disconnect) are remembered this long: a token lives ≤ 65 s. */
@@ -76,6 +96,23 @@ export const CLOSE = Object.freeze({
   TOO_BIG: 1009,
 });
 
+/**
+ * Code and reason of every close that an update causes. The web's half of this
+ * table is CLOSE_CODES and CLOSE_REASONS in web/src/lib/collab.ts.
+ */
+export const CLOSE_UPDATE = Object.freeze({
+  /** It does not decode. */
+  malformed: { code: CLOSE.MALFORMED, reason: "malformed" },
+  /** No editor of ours makes such a change. */
+  hostile: { code: CLOSE.MALFORMED, reason: "refused" },
+  /** A node or mark this version does not know: the tab is newer than collab (a rollback). Connecting again cannot help. */
+  schema: { code: 4406, reason: "schema" },
+  /** Changes are missing in front of what the client sends: it has to connect again, which sends everything. */
+  resync: { code: 4409, reason: "resync" },
+  /** This person's updates have taken too much time: connect again later. */
+  work: { code: CLOSE.RATE_LIMITED, reason: "work" },
+});
+
 export type Limits = {
   preauthTimeoutMs: number;
   accessCheckTimeoutMs: number;
@@ -96,6 +133,12 @@ export type Limits = {
   maxDocs: number;
   maxUnsavedBytes: number;
   maxHeapUsedBytes: number;
+  updateMs: number;
+  workMsPerMin: number;
+  gapMessages: number;
+  gapBytes: number;
+  gapMs: number;
+  rejectedKeepMs: number;
 };
 
 export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
@@ -118,6 +161,12 @@ export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
   maxDocs: MAX_DOCS,
   maxUnsavedBytes: MAX_UNSAVED_BYTES,
   maxHeapUsedBytes: heapGateBytes(),
+  updateMs: MAX_UPDATE_MS,
+  workMsPerMin: MAX_WORK_MS_PER_MIN,
+  gapMessages: GAP_MAX_MESSAGES,
+  gapBytes: GAP_MAX_BYTES,
+  gapMs: GAP_MAX_MS,
+  rejectedKeepMs: REJECTED_KEEP_MS,
 });
 
 /**
@@ -148,5 +197,31 @@ export class WindowCounter {
     this.entries.push([now, amount]);
     this.total += amount;
     return true;
+  }
+}
+
+/**
+ * Work per key (a user), in ms, that runs off evenly over a minute. `spent` is
+ * asked before the work is done, `add` afterwards: the last piece may go over, and
+ * then nothing more is done until that has run off.
+ */
+export class WorkBudget {
+  private readonly debts = new Map<string, { ms: number; at: number }>();
+
+  constructor(private readonly maxMs: number) {}
+
+  spent(key: string, now: number): boolean {
+    return this.debt(key, now) >= this.maxMs;
+  }
+
+  add(key: string, ms: number, now: number): void {
+    const total = this.debt(key, now) + ms;
+    if (this.debts.size > 1_000) for (const other of [...this.debts.keys()]) if (this.debt(other, now) === 0) this.debts.delete(other);
+    this.debts.set(key, { ms: total, at: now });
+  }
+
+  private debt(key: string, now: number): number {
+    const d = this.debts.get(key);
+    return d ? Math.max(0, d.ms - ((now - d.at) / 60_000) * this.maxMs) : 0;
   }
 }

@@ -2,7 +2,7 @@ import http from "node:http";
 import v8 from "node:v8";
 import type { AddressInfo, Socket } from "node:net";
 import type { Duplex } from "node:stream";
-import { Hocuspocus, type WebSocketLike } from "@hocuspocus/server";
+import { Hocuspocus, type Connection, type Document, type WebSocketLike } from "@hocuspocus/server";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import * as Y from "yjs";
 import { AccessChecker } from "./access.js";
@@ -15,16 +15,22 @@ import { JtiCache } from "./jti.js";
 import {
   CLOSE,
   CLOSE_GRACE_MS,
+  CLOSE_UPDATE,
   DEFAULT_LIMITS,
+  MAX_LOAD_MS,
   MAX_MESSAGE_BYTES,
   REVOCATION_WINDOW_MS,
   SIZE_MEASURE_INTERVAL_MS,
   WindowCounter,
+  WorkBudget,
   type Limits,
 } from "./limits.js";
+import { ranOut, withDeadline } from "./deadline.js";
+import { inspectUpdate, type Decoded } from "./gate.js";
 import { log } from "./log.js";
 import { Rechecker, type Triple } from "./recheck.js";
 import { DocRegistry } from "./registry.js";
+import { applyAndFill, FILL_BYTES, nestsTooDeep, normalizePage, REPAIR_ORIGIN } from "./repair.js";
 import { DB_ORIGIN, DocSaver } from "./saver.js";
 import { encodeStateless } from "./stateless.js";
 import { EXP_TOLERANCE_MS, TokenError, verifyToken, type Claims } from "./token.js";
@@ -59,6 +65,8 @@ const PAGE_FULL = encodeStateless({ type: "page_full" });
 const PAGE_BUSY = encodeStateless({ type: "page_busy" });
 /** A Go token's lifetime: its issue time is exp − 60 s. */
 const TOKEN_LIFETIME_MS = 60_000;
+/** Below this, deleting all there is takes well under the time limit of an update. */
+const SMALL_PAGE_BYTES = 128 * 1024;
 /**
  * A token issued up to this long after a revocation still counts as older than
  * it: exp has whole seconds and the Go and collab clocks may differ (the exp
@@ -154,6 +162,11 @@ type Sock = {
   messages: WindowCounter;
   bytes: WindowCounter;
   awareness: WindowCounter;
+  /** Update messages that build on a change which has not arrived, by document name. */
+  gaps: Map<string, Uint8Array[]>;
+  gapMessages: number;
+  gapBytes: number;
+  gapTimer: NodeJS.Timeout | null;
   closed: boolean;
 };
 
@@ -173,7 +186,8 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     throw new Error(`heap gate ${lim.maxHeapUsedBytes} must be below the V8 heap limit ${heapSizeLimit}`);
   }
   const jti = new JtiCache();
-  const registry = new DocRegistry();
+  const registry = new DocRegistry(lim.rejectedKeepMs);
+  const work = new WorkBudget(lim.workMsPerMin);
   const sockByRequest = new WeakMap<Request, Sock>();
   const sockBySocketId = new Map<string, Sock>();
   const socks = new Set<Sock>();
@@ -346,6 +360,41 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
     reserved.delete(name);
   }
 
+  function forget(pageId: string): void {
+    docBytes.delete(pageId);
+    gateFull.delete(pageId);
+    lastMeasure.delete(pageId);
+  }
+
+  /** The page in the form this version knows (see repair.ts). */
+  function normalize(pageId: string, document: Y.Doc, origin: unknown, why: string): void {
+    const done = normalizePage(document, origin);
+    if (done.converted + done.filled > 0) log.info("collab page repaired", { pageId, reason: why, ...done });
+  }
+
+  /**
+   * An update could not be applied completely: the document in memory cannot be
+   * trusted any more. It is thrown away, everybody connects again and the page is
+   * loaded from Go; what was not saved yet is in the tabs, which send it again.
+   * `before`, the page as it was before that update, is kept and stored when
+   * there was something unsaved: its writer's tab may be gone.
+   */
+  function abandon(pageId: string, before: Uint8Array | null): void {
+    const name = docName(pageId);
+    const document = hocuspocus.documents.get(name);
+    closePage(pageId, CLOSE.BUSY, "");
+    const saver = registry.get(pageId);
+    if (before && saver) {
+      const copy = new Y.Doc();
+      Y.applyUpdate(copy, before, DB_ORIGIN);
+      registry.retain(pageId, copy, saver);
+    } else registry.drop(pageId);
+    forget(pageId);
+    // Now, so that nobody who comes back meets it while its last socket is closing.
+    hocuspocus.documents.delete(name);
+    document?.destroy();
+  }
+
   /** Closes every socket that has a connection to the page, with a code (4410 …). */
   function closePage(pageId: string, code: number, reason: string): number {
     const doc = hocuspocus.documents.get(docName(pageId));
@@ -368,10 +417,16 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       close: (code, reason) => {
         // 410: the page is deleted. Drop it without saving and close its connections.
         registry.drop(pageId);
-        docBytes.delete(pageId);
+        forget(pageId);
         closePage(pageId, code, reason);
       },
       onIdle: () => registry.dropIfClean(pageId),
+      merge: (target, state) => {
+        // Two processes' states can each fit and not fit together; after a
+        // rollback the other one may even be newer.
+        Y.applyUpdate(target, state, DB_ORIGIN);
+        normalize(pageId, target, REPAIR_ORIGIN, "merge");
+      },
     });
   }
 
@@ -545,16 +600,27 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
             throw { reason: AUTH_REFUSED_REASON };
           }
           if (res.state.byteLength > 0) {
+            const { state } = res;
             try {
-              Y.applyUpdate(document, res.state, DB_ORIGIN);
-            } catch {
-              log.error("collab stored state not applicable", { pageId });
+              withDeadline(MAX_LOAD_MS, () => {
+                Y.applyUpdate(document, state, DB_ORIGIN);
+                // collab never stores one, and neither we nor a browser could handle it.
+                if (nestsTooDeep(document)) throw new Error("nested too deep");
+                // Nobody is connected yet: the moment to turn what this version does
+                // not know into text. Not an unsaved change (a viewer may be the only
+                // one here): the same state gives the same result again, and the next
+                // edit stores it.
+                normalize(pageId, document, DB_ORIGIN, "load");
+              });
+            } catch (err) {
+              log.error("collab stored state not applicable", { pageId, error: ranOut(err) ? "took too long" : err instanceof Error ? err : String(err) });
               throw { reason: BUSY_REASON };
             }
           }
           break;
       }
-      let saver = registry.takeOver(pageId, document);
+      const takenOver = registry.takeOver(pageId, document);
+      let saver = takenOver;
       if (!saver) {
         // Dropped during the load, i.e. stored: DB state (CRDT merge, idempotent),
         // possibly newer than what the load returned.
@@ -564,7 +630,10 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       // max: an in-flight store of the retained saver may have landed already.
       if (res.kind === "ok") saver.baseRev = Math.max(saver.baseRev, res.contentRev);
       registry.track(pageId, saver, context.projectId);
+      // The two can fit by themselves and not together.
+      if (retained) normalize(pageId, document, DB_ORIGIN, "load");
       docBytes.set(pageId, Y.encodeStateAsUpdate(document).byteLength);
+      if (takenOver) saver.retryNow(); // a save Go refused may pass now
     },
 
     /** G21: the debounce (2 s, at most 10 s) only requests a store. */
@@ -617,9 +686,7 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       const doc = unloading.get(documentName);
       unloading.delete(documentName);
       const pageId = pageIdOf(documentName);
-      docBytes.delete(pageId);
-      gateFull.delete(pageId);
-      lastMeasure.delete(pageId);
+      forget(pageId);
       const saver = registry.get(pageId);
       if (!saver || registry.retainedDoc(pageId)) return;
       if (saver.dirty) registry.retain(pageId, doc ?? saver.document, saver);
@@ -636,7 +703,18 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
   const createDocument = hocuspocus.createDocument.bind(hocuspocus);
   hocuspocus.createDocument = async (documentName, request, socketId, connectionConfig, context) => {
     for (;;) {
-      const document = await createDocument(documentName, request, socketId, connectionConfig, context);
+      let document;
+      try {
+        document = await createDocument(documentName, request, socketId, connectionConfig, context);
+      } catch (err) {
+        // The load was refused, for everybody who was waiting for it. Hocuspocus
+        // only tells the provider; the provider then waits on an open socket.
+        const waiting = sockBySocketId.get(socketId);
+        const reason = (err as { reason?: unknown } | null)?.reason;
+        const code = typeof reason === "string" && /^4\d{3}$/.test(reason) ? Number(reason) : CLOSE.BUSY;
+        if (!waiting || waiting.closing) throw { reason: String(code) };
+        refuse(waiting, code, "load");
+      }
       // The client has gone: Hocuspocus attaches, detaches and unloads by itself.
       const sock = sockBySocketId.get(socketId);
       if (!sock || !context) return document;
@@ -739,6 +817,10 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       messages: new WindowCounter(1_000, lim.maxMsgPerSec),
       bytes: new WindowCounter(60_000, lim.maxBytesPerMin),
       awareness: new WindowCounter(1_000, lim.awarenessPerSec),
+      gaps: new Map(),
+      gapMessages: 0,
+      gapBytes: 0,
+      gapTimer: null,
       closed: false,
     };
     socks.add(sock);
@@ -806,38 +888,23 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
         log.warn("collab message refused", { reason: "document_name", ip });
         return closeSock(sock, CLOSE.MALFORMED, "malformed message");
       }
-      if (head.update) {
-        if (!decodes(head.update)) {
-          log.warn("collab message refused", { reason: "malformed_update", ip });
-          return closeSock(sock, CLOSE.MALFORMED, "malformed update");
-        }
-        // Not ready (document still loading, or this socket not attached yet):
-        // hold it, so it later passes the same guards instead of being applied
-        // unguarded by Hocuspocus's own queue (CR residual). Dropping it would
-        // leave the provider counting an unsynced change forever.
-        if (!ready(sock, head.name)) return hold(sock, head.name, bytes);
-        if (!admitUpdate(sock, head.name, head.update)) return;
-      }
+      // Not ready (document still loading, or this socket not attached yet): hold
+      // it, so it later passes the same guards instead of being applied unguarded
+      // by Hocuspocus's own queue (CR residual). Dropping it would leave the
+      // provider counting an unsynced change forever.
+      if (head.update) return ready(sock, head.name) ? deliver(sock, head.name, bytes, head) : hold(sock, head.name, bytes);
       conn.handleMessage(bytes);
     });
     ws.on("pong", () => conn.touch());
     ws.on("close", (code: number, reason: Buffer) => {
       sock.closed = true;
+      if (sock.gapTimer) clearTimeout(sock.gapTimer);
       release(sock);
       if (sock.socketId) sockBySocketId.delete(sock.socketId);
       conn.handleClose({ code, reason: reason.toString("utf8") });
     });
   }
 
-  /**
-   * G22 pre-apply gate: an update that would take the document past 2 MiB is not
-   * applied. The page is then closed to new updates from any connection (they
-   * get `page_full`), but the saver keeps storing the ≤ 2 MiB state it has: only
-   * Go's 413 stops saving (CR C1). Read-only connections are left to Hocuspocus
-   * (it never applies their updates), so they cannot fill a page. The exact size
-   * is measured at most once per second per page; in between an update whose
-   * estimate is over is refused without closing the page (CR M3 / AppSec M3).
-   */
   /** The document is loaded, has its saver, and this socket's connection is attached to it. */
   function ready(sock: Sock, name: string): boolean {
     const doc = hocuspocus.documents.get(name);
@@ -869,25 +936,144 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       sock.heldBytes -= bytes.byteLength;
       if (sock.closing || sock.closed) return;
       const head = readHead(bytes);
-      if (!head?.update || !admitUpdate(sock, name, head.update)) continue;
-      sock.conn?.handleMessage(bytes);
+      if (head) deliver(sock, name, bytes, head);
     }
   }
 
-  function admitUpdate(sock: Sock, name: string, update: Uint8Array): boolean {
-    const doc = hocuspocus.documents.get(name);
-    const pageId = pageIdOf(name);
-    const saver = registry.get(pageId);
-    if (!doc || !saver) return false; // only called when ready
-    const own = doc.getConnections().find((c) => c.socketId === sock.socketId);
-    if (!own) return false;
-    if (own.readOnly) return true; // Hocuspocus never applies a reader's update
-    if (saver.full || gateFull.has(pageId)) {
-      own.sendStateless(PAGE_FULL);
-      return false;
+  /** An update for a document that is ready: through the guards, and on to Hocuspocus (which confirms it). */
+  function deliver(sock: Sock, name: string, bytes: Uint8Array, { update, sync }: Head): void {
+    if (!update) return;
+    const answer = admitUpdate(sock, name, update);
+    if (answer === "gap") return holdGap(sock, name, bytes);
+    if (answer === "refused") return;
+    sock.conn?.handleMessage(bytes);
+    if (sync) void sayIfSaved(sock, name);
+    // It may be what others were waiting for.
+    const waiting = sock.gaps.get(name);
+    if (!waiting) return;
+    sock.gaps.delete(name);
+    for (const b of waiting) {
+      sock.gapMessages -= 1;
+      sock.gapBytes -= b.byteLength;
     }
+    for (const b of waiting) {
+      if (sock.closing || sock.closed) return;
+      deliver(sock, name, b, readHead(b)!);
+    }
+    if (sock.gapMessages === 0 && sock.gapTimer) {
+      clearTimeout(sock.gapTimer);
+      sock.gapTimer = null;
+    }
+  }
+
+  /**
+   * `saved` goes to whoever is connected when a store succeeds. A client that has
+   * just connected and sent what it had hears it now when nothing is unsaved; else
+   * the next store tells it.
+   */
+  async function sayIfSaved(sock: Sock, name: string): Promise<void> {
+    const own = hocuspocus.documents.get(name)?.getConnections().find((c) => c.socketId === sock.socketId);
+    if (!own || own.readOnly) return;
+    await own.waitForPendingMessages(); // the confirmation of its changes goes first
+    const saver = registry.get(pageIdOf(name));
+    if (saver?.saved && !sock.closing && !sock.closed) own.sendStateless(encodeStateless({ type: "saved", content_rev: saver.baseRev }));
+  }
+
+  /** Holds an update that builds on a missing one; too much or for too long: the client connects again and sends everything. */
+  function holdGap(sock: Sock, name: string, bytes: Uint8Array): void {
+    const resync = () => {
+      log.info("collab connection closed", { code: CLOSE_UPDATE.resync.code, reason: "missing_changes", ip: sock.ip });
+      closeSock(sock, CLOSE_UPDATE.resync.code, CLOSE_UPDATE.resync.reason);
+    };
+    if (sock.gapMessages + 1 > lim.gapMessages || sock.gapBytes + bytes.byteLength > lim.gapBytes) return resync();
+    const list = sock.gaps.get(name);
+    if (list) list.push(bytes);
+    else sock.gaps.set(name, [bytes]);
+    sock.gapMessages += 1;
+    sock.gapBytes += bytes.byteLength;
+    sock.gapTimer ??= setTimeout(resync, lim.gapMs).unref();
+  }
+
+  /**
+   * The guards in front of a document, then the update itself.
+   *
+   * - Schema (gate.ts): what no editor of ours sends closes the socket, 4400, or
+   *   4406 "schema" when a newer version's tab could have sent it.
+   * - G22: an update that would take the document past 2 MiB is not applied. The
+   *   page is then closed to new updates from any connection (they get
+   *   `page_full`), but the saver keeps storing the state it has: only Go's 413
+   *   stops saving (CR C1). The exact size is measured at most once per second per
+   *   page; in between an update whose estimate is over gets `page_busy` (CR M3 /
+   *   AppSec M3). Go's 200,000 nodes do not fit in 2 MiB.
+   * - Time: everything done here counts for the person who sent it.
+   */
+  function admitUpdate(sock: Sock, name: string, update: Uint8Array): "applied" | "gap" | "refused" {
+    const pageId = pageIdOf(name);
+    const doc = hocuspocus.documents.get(name);
+    const saver = registry.get(pageId);
+    const own = doc?.getConnections().find((c) => c.socketId === sock.socketId);
+    if (!doc || !saver || !own) return "refused"; // only called when ready
+    const person = sock.userId ?? "";
+    const refuseWith = ({ code, reason }: { code: number; reason: string }, why: string) => {
+      log.warn("collab message refused", { code, reason: why, pageId, ip: sock.ip });
+      closeSock(sock, code, reason);
+      return "refused" as const;
+    };
+    if (work.spent(person, Date.now())) return refuseWith(CLOSE_UPDATE.work, "too_much_work");
+    const started = performance.now();
+    let applying = false;
+    let before: Uint8Array | null = null;
+    try {
+      const decoded = decode(update);
+      if (!decoded) return refuseWith(CLOSE_UPDATE.malformed, "malformed_update");
+      if (own.readOnly) return "applied"; // Hocuspocus never applies a reader's update
+      if (saver.full || gateFull.has(pageId)) {
+        own.sendStateless(PAGE_FULL);
+        return "refused";
+      }
+      const verdict = inspectUpdate(doc, update, decoded);
+      if (verdict.kind === "gap") return "gap";
+      if (verdict.kind === "refused") return refuseWith(verdict.schema ? CLOSE_UPDATE.schema : CLOSE_UPDATE.hostile, verdict.reason);
+      if (!fits(pageId, doc, own, update, verdict.empty * FILL_BYTES)) return "refused";
+      // Applied here, with Hocuspocus's own connection origin (same broadcast,
+      // attribution and store hooks), so a failure is seen: y-protocols swallows
+      // apply errors. The message Hocuspocus then handles re-applies nothing.
+      const apply = () => {
+        const filled = applyAndFill(doc, update, verdict.created, { source: "connection" as const, connection: own });
+        // The gate lets nothing in that Yjs would keep for later; its retry of such things has crashed the process.
+        if (doc.store.pendingStructs || doc.store.pendingDs) throw new Error("the update was not applied completely");
+        return filled;
+      };
+      // Copying a page takes too long to do it for every key.
+      if (saver.dirty && !isSmall(update, decoded, 0)) before = Y.encodeStateAsUpdate(doc);
+      applying = true;
+      const filled = isSmall(update, decoded, docBytes.get(pageId) ?? 0) ? apply() : withDeadline(lim.updateMs, apply);
+      if (filled > 0) {
+        docBytes.set(pageId, (docBytes.get(pageId) ?? 0) + filled * FILL_BYTES);
+        log.info("collab page repaired", { pageId, reason: "update", filled });
+      }
+      return "applied";
+    } catch (err) {
+      const late = ranOut(err);
+      log.error("collab update failed", { pageId, ip: sock.ip, error: late ? "took too long" : err instanceof Error ? err : String(err) });
+      // Before the apply the document has not been touched: only the sender goes.
+      if (!applying) return refuseWith(CLOSE_UPDATE.hostile, "it could not be looked at");
+      if (late) {
+        work.add(person, lim.workMsPerMin, Date.now());
+        closeSock(sock, CLOSE_UPDATE.work.code, CLOSE_UPDATE.work.reason);
+      }
+      abandon(pageId, before);
+      return "refused";
+    } finally {
+      work.add(person, performance.now() - started, Date.now());
+    }
+  }
+
+  /** The size limit of a page (`fill`: what the repair will add); tells the client when the update is not taken. */
+  function fits(pageId: string, doc: Document, own: Connection, update: Uint8Array, fill: number): boolean {
+    const added = update.byteLength + fill;
     let size = docBytes.get(pageId) ?? 0;
-    if (size + update.byteLength > lim.maxDocStateBytes) {
+    if (size + added > lim.maxDocStateBytes) {
       const t = Date.now();
       if (t - (lastMeasure.get(pageId) ?? -Infinity) < SIZE_MEASURE_INTERVAL_MS) {
         // Not known to be full: a distinct signal (CR N2).
@@ -898,7 +1084,7 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       const current = Y.encodeStateAsUpdate(doc);
       size = current.byteLength;
       docBytes.set(pageId, size);
-      if (size + update.byteLength > lim.maxDocStateBytes && Y.mergeUpdates([current, update]).byteLength > lim.maxDocStateBytes) {
+      if (size + added > lim.maxDocStateBytes && Y.mergeUpdates([current, update]).byteLength + fill > lim.maxDocStateBytes) {
         gateFull.add(pageId);
         log.warn("collab page full", { pageId, bytes: size });
         doc.broadcastStateless(PAGE_FULL);
@@ -906,18 +1092,6 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       }
     }
     docBytes.set(pageId, size + update.byteLength);
-    // Apply it here, with Hocuspocus's own connection origin (same broadcast,
-    // attribution and store hooks), so a failure is seen: y-protocols swallows
-    // apply errors. An update that decoded but fails to integrate closes the
-    // socket 4400 (CR I3: accepted residual risk — a writer can change the
-    // document anyway). The message Hocuspocus then handles re-applies nothing.
-    try {
-      Y.applyUpdate(doc, update, { source: "connection", connection: own });
-    } catch {
-      log.warn("collab message refused", { reason: "update_failed", ip: sock.ip });
-      closeSock(sock, CLOSE.MALFORMED, "malformed update");
-      return false;
-    }
     return true;
   }
 
@@ -1012,9 +1186,7 @@ export function createCollab(cfg: Config, deps: CollabDeps): Collab {
       // The page is deleted: drop it without saving, then close its connections.
       noteRevocation("page", pageId);
       registry.drop(pageId);
-      docBytes.delete(pageId);
-      gateFull.delete(pageId);
-      lastMeasure.delete(pageId);
+      forget(pageId);
       const n = closePage(pageId, CLOSE.PAGE_DELETED, actorUserId);
       log.info("collab evict", { pageId, sockets: n });
       return n;
@@ -1130,11 +1302,14 @@ class Reader {
   }
 }
 
+/** `sync`: the update is the answer to our question for everything the client has (sync step 2). */
+type Head = { name: string; update: Uint8Array | null; sync: boolean };
+
 /**
  * The document name, and for a Sync/SyncReply message carrying a Yjs update
  * (step 2 or update) the update bytes; null when the framing is malformed.
  */
-function readHead(bytes: Uint8Array): { name: string; update: Uint8Array | null } | null {
+function readHead(bytes: Uint8Array): Head | null {
   const r = new Reader(bytes);
   const nameBytes = r.bytes(MAX_NAME_BYTES);
   if (!nameBytes) return null;
@@ -1146,22 +1321,32 @@ function readHead(bytes: Uint8Array): { name: string; update: Uint8Array | null 
   }
   const type = r.varUint();
   if (type === null) return null;
-  if (type !== 0 && type !== 4) return { name, update: null }; // not Sync / SyncReply
+  if (type !== 0 && type !== 4) return { name, update: null, sync: false }; // not Sync / SyncReply
   const sub = r.varUint();
   if (sub === null) return null;
-  if (sub !== 1 && sub !== 2) return { name, update: null }; // step 1: a state vector
+  if (sub !== 1 && sub !== 2) return { name, update: null, sync: false }; // step 1: a state vector
   const update = r.bytes();
-  return update ? { name, update } : null;
+  return update ? { name, update, sync: sub === 1 } : null;
 }
 
-/** True when the update decodes completely (structs and delete set). */
-function decodes(update: Uint8Array): boolean {
+/** The update's structs and delete set; null when it does not decode completely. */
+function decode(update: Uint8Array): Decoded | null {
   try {
-    Y.decodeUpdate(update);
-    return true;
+    return Y.decodeUpdate(update);
   } catch {
-    return false;
+    return null;
   }
+}
+
+/**
+ * A few keystrokes in a small page: no need to watch the time (starting a
+ * deadline costs 0.4 ms). In a large page a few bytes can be a lot of work: one
+ * deletion takes a whole quote with everything in it along.
+ */
+function isSmall(update: Uint8Array, { ds }: Decoded, pageBytes: number): boolean {
+  let deleted = 0;
+  for (const ranges of ds.clients.values()) for (const d of ranges) deleted += d.len;
+  return update.byteLength < 256 && deleted < 2_000 && pageBytes < SMALL_PAGE_BYTES;
 }
 
 /**

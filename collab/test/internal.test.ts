@@ -2,6 +2,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, test } from "vitest";
 import { probeHealth } from "../src/internal.js";
 import { connectProvider, makeToken, pageClaims, sleep, startCollab, waitFor, type Running, type TestClaims, type TestProvider } from "./helpers.js";
+import { pageText, textIn } from "./ydoc.js";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
@@ -104,8 +105,8 @@ describe("internal endpoints", () => {
     const c = pageClaims(r.go, Date.now());
     const p = open(r, c);
     expect(await p.outcome).toBe("synced");
-    p.doc.getText("t").insert(0, "typed before the removal");
-    await waitFor(() => r.collab.hocuspocus.documents.get(`page:${c.pid}`)?.getText("t").length === 24);
+    textIn(p.doc).insert(0, "typed before the removal");
+    await waitFor(() => pageText(r.collab.hocuspocus.documents.get(`page:${c.pid}`))?.length === 24);
     expect(r.go.stores).toHaveLength(0); // within the 2 s debounce
     let storedBeforeCheck = false;
     r.go.checkMode = () => {
@@ -122,8 +123,8 @@ describe("internal endpoints", () => {
     const c2 = pageClaims(r.go, Date.now());
     const p2 = open(r, c2);
     expect(await p2.outcome).toBe("synced");
-    p2.doc.getText("t").insert(0, "typed before logout");
-    await waitFor(() => r.collab.hocuspocus.documents.get(`page:${c2.pid}`)?.getText("t").length === 19);
+    textIn(p2.doc).insert(0, "typed before logout");
+    await waitFor(() => pageText(r.collab.hocuspocus.documents.get(`page:${c2.pid}`))?.length === 19);
     const storesBefore = r.go.stores.length;
     let storedAtCheck = -1;
     r.go.checkMode = () => {
@@ -136,7 +137,7 @@ describe("internal endpoints", () => {
     expect(storedAtCheck).toBe(storesBefore); // nothing stored before the check
     await waitFor(() => r.go.stores.some((s) => s.req.pageId === c2.pid && s.outcome?.kind === "no_grant"), 5_000);
     await waitFor(() => r.collab.registry.retainedDoc(c2.pid) !== null, 5_000);
-    expect(r.collab.registry.retainedDoc(c2.pid)!.getText("t").toString()).toBe("typed before logout");
+    expect(pageText(r.collab.registry.retainedDoc(c2.pid)!)).toBe("typed before logout");
   });
 
   test("disconnect by user_id and by session_id close only those connections with 4403", async () => {
@@ -168,8 +169,8 @@ describe("internal endpoints", () => {
     const ps = [page, pageClaims(r.go, Date.now(), { pid: page.pid, prj: page.prj })].map((c) => open(r, c));
     const po = open(r, other);
     for (const p of [...ps, po]) expect(await p.outcome).toBe("synced");
-    ps[0]!.doc.getText("t").insert(0, "dirty, never stored");
-    await waitFor(() => r.collab.hocuspocus.documents.get(`page:${page.pid}`)?.getText("t").length === 19);
+    textIn(ps[0]!.doc).insert(0, "dirty, never stored");
+    await waitFor(() => pageText(r.collab.hocuspocus.documents.get(`page:${page.pid}`))?.length === 19);
 
     const actor = pageClaims(r.go, Date.now()).uid;
     const reasons: string[] = [];

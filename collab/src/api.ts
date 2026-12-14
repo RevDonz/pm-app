@@ -131,14 +131,20 @@ export class HttpApiClient implements ApiClient {
   }
 
   async store(req: StoreRequest): Promise<StoreOutcome> {
-    const res = await this.post("/internal/collab/store", {
-      page_id: req.pageId,
-      base_rev: req.baseRev,
-      state_b64: Buffer.from(req.state).toString("base64"),
-      content: req.content,
-      editor_ids: req.editorIds,
-      last_editor_id: req.lastEditorId,
-    });
+    let body: string;
+    try {
+      body = JSON.stringify({
+        page_id: req.pageId,
+        base_rev: req.baseRev,
+        state_b64: Buffer.from(req.state).toString("base64"),
+        content: req.content,
+        editor_ids: req.editorIds,
+        last_editor_id: req.lastEditorId,
+      });
+    } catch {
+      return { kind: "rejected" }; // not JSON (a BigInt): no retry can change that
+    }
+    const res = await this.post("/internal/collab/store", body);
     if (!res) return { kind: "retry", status: 0 };
     switch (res.status) {
       case 200: {
@@ -215,7 +221,7 @@ export class HttpApiClient implements ApiClient {
     return out;
   }
 
-  /** POST JSON; null on a network failure or timeout. */
+  /** POST JSON (an object, or one already encoded); null on a network failure or timeout. */
   private async post(path: string, body: unknown): Promise<Response | null> {
     try {
       return await this.send(path, body, this.timeoutMs);
@@ -228,7 +234,7 @@ export class HttpApiClient implements ApiClient {
     return fetch(`${this.base}${path}`, {
       method: "POST",
       headers: { Authorization: this.auth, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: typeof body === "string" ? body : JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
       redirect: "manual", // never followed (the secret stays here); a 3xx is an unexpected status
     });

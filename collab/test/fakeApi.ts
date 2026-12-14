@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as Y from "yjs";
 import { CheckError, type ApiClient, type CheckFailure, type CheckPair, type CheckResult, type LoadResult, type StoreOutcome, type StoreRequest } from "../src/api.js";
+import { pageText, textIn } from "./ydoc.js";
 
 /** One page as the Go api holds it. */
 export type FakePage = {
@@ -57,7 +58,7 @@ export class FakeGo implements ApiClient {
     const pageId = o.pageId ?? randomUUID();
     const projectId = o.projectId ?? randomUUID();
     const doc = new Y.Doc();
-    if (o.text) doc.getText("t").insert(0, o.text);
+    textIn(doc).insert(0, o.text ?? "");
     this.pages.set(pageId, {
       projectId,
       rev: o.text ? 1 : 0,
@@ -184,6 +185,7 @@ export class FakeGo implements ApiClient {
       return { kind: "stale", contentRev: page.rev, state: page.state.slice() };
     }
     this.staleRun = { baseRev: -1, count: 0 };
+    if (!goAccepts(req.content)) return { kind: "rejected" };
     // Go step 4: the same state (sha256) → 200, no UPDATE, rev unchanged.
     if (Buffer.from(req.state).equals(Buffer.from(page.state))) {
       this.noOps += 1;
@@ -255,10 +257,24 @@ export class FakeGo implements ApiClient {
   }
 }
 
+/** NormalizePageDoc's limits: a "doc", at most 64 levels and 200,000 objects. */
+function goAccepts(content: unknown): boolean {
+  type Node = { type?: unknown; content?: unknown };
+  let level = [JSON.parse(JSON.stringify(content)) as Node];
+  if (level[0]?.type !== "doc") return false;
+  let nodes = 0;
+  for (let depth = 1; level.length > 0; depth++) {
+    nodes += level.length;
+    if (depth > 64 || nodes > 200_000) return false;
+    level = level.flatMap((n) => (Array.isArray(n.content) ? (n.content as Node[]) : []));
+  }
+  return true;
+}
+
 export function textOf(state: Uint8Array): string {
   const doc = new Y.Doc();
   if (state.byteLength > 0) Y.applyUpdate(doc, state);
-  return doc.getText("t").toString();
+  return pageText(doc);
 }
 
 /** True when `outer` already contains everything in `inner` (inserts and deletes). */

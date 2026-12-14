@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { SHUTDOWN_FLUSH_MS, handleSignals } from "../src/signals.js";
 import { BASE_URL, connectProvider, makeToken, pageClaims, startCollab, waitFor, type TestProvider } from "./helpers.js";
 import WebSocket from "ws";
+import { pageText, textIn } from "./ydoc.js";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
@@ -35,8 +36,8 @@ describe("shutdown", () => {
       return p;
     });
     for (const p of providers) expect(await p.outcome).toBe("synced");
-    providers.forEach((p, i) => p.doc.getText("t").insert(0, `doc ${i} typed just now`));
-    await waitFor(() => pages.every((c, i) => r.collab.hocuspocus.documents.get(`page:${c.pid}`)?.getText("t").length === `doc ${i} typed just now`.length));
+    providers.forEach((p, i) => textIn(p.doc).insert(0, `doc ${i} typed just now`));
+    await waitFor(() => pages.every((c, i) => pageText(r.collab.hocuspocus.documents.get(`page:${c.pid}`))?.length === `doc ${i} typed just now`.length));
     expect(r.go.stores).toHaveLength(0); // the 2 s debounce has not fired
 
     const proc = new EventEmitter();
@@ -63,8 +64,8 @@ describe("shutdown", () => {
     cleanups.push(() => p.destroy());
     expect(await p.outcome).toBe("synced");
     r.go.hold(); // every store hangs
-    p.doc.getText("t").insert(0, "stuck");
-    await waitFor(() => r.collab.hocuspocus.documents.get(`page:${c.pid}`)?.getText("t").toString() === "stuck");
+    textIn(p.doc).insert(0, "stuck");
+    await waitFor(() => pageText(r.collab.hocuspocus.documents.get(`page:${c.pid}`)) === "stuck");
     const proc = new EventEmitter();
     const exits: Array<[number, number]> = [];
     const started = Date.now();

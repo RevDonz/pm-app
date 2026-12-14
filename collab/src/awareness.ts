@@ -18,7 +18,7 @@ export function filterAwareness(o: {
     // Another user's client id stays theirs (no overwriting someone's presence).
     const existing = o.current.get(clientId);
     const foreign = existing !== undefined && userIdOf(existing) !== o.userId;
-    if (foreign || userIdOf(state) !== o.userId || jsonBytes(state) > o.maxBytes) o.states.delete(clientId);
+    if (foreign || userIdOf(state) !== o.userId || !hasTextLabels(state) || jsonBytes(state) > o.maxBytes) o.states.delete(clientId);
   }
   for (const clientId of o.removedClients) {
     const existing = o.current.get(clientId);
@@ -29,6 +29,12 @@ export function filterAwareness(o: {
 function userIdOf(state: Record<string, unknown> | undefined): unknown {
   const user = state?.user;
   return typeof user === "object" && user !== null ? (user as Record<string, unknown>).id : undefined;
+}
+
+/** A name or colour that is there is a string: y-tiptap calls string methods on them, and one throw hides every caret. */
+function hasTextLabels(state: Record<string, unknown>): boolean {
+  const { name, color } = state.user as { name?: unknown; color?: unknown };
+  return [name, color].every((v) => v === undefined || typeof v === "string");
 }
 
 function jsonBytes(v: unknown): number {

@@ -26,6 +26,7 @@ import {
   type TestClaims,
   type TestProvider,
 } from "./helpers.js";
+import { pageText, textIn } from "./ydoc.js";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
@@ -72,7 +73,7 @@ async function stopsAsking(r: Running): Promise<void> {
 }
 
 const serverDoc = (r: Running, c: TestClaims) => r.collab.hocuspocus.documents.get(`page:${c.pid}`);
-const serverText = (r: Running, c: TestClaims) => serverDoc(r, c)?.getText("t").toString();
+const serverText = (r: Running, c: TestClaims) => pageText(serverDoc(r, c));
 
 describe("access check on every connect (T16b)", () => {
   test("a revoked user with a saved token and no push cannot open an already loaded document, neither to read nor to write", async () => {
@@ -80,7 +81,7 @@ describe("access check on every connect (T16b)", () => {
     const c = pageClaims(r.go, Date.now());
     const keeper = open(r, c);
     expect(await keeper.outcome).toBe("synced");
-    keeper.doc.getText("t").insert(0, "CONFIDENTIAL");
+    textIn(keeper.doc).insert(0, "CONFIDENTIAL");
     await waitFor(() => serverText(r, c) === "CONFIDENTIAL");
 
     // Removed in Go; the push was lost: collab has heard nothing.
@@ -91,7 +92,7 @@ describe("access check on every connect (T16b)", () => {
       const client = await authedRaw(r.url, saved, r.cfg.collabTokenSecret);
       cleanups.push(() => client.ws.terminate());
       const d = new Y.Doc();
-      d.getText("t").insert(0, "INTRUDER");
+      textIn(d).insert(0, "INTRUDER");
       if (client.ws.readyState === client.ws.OPEN) client.send(updateFrame(`page:${c.pid}`, Y.encodeStateAsUpdate(d)));
       expect((await client.closed).code, m).toBe(4403);
       expect(Buffer.concat(client.received).includes("CONFIDENTIAL"), m).toBe(false);
@@ -265,7 +266,7 @@ describe("access check on every connect (T16b)", () => {
     const ok = open(r, stays);
     await waitFor(() => r.go.loads.length === 1 && r.go.checks.flat().length === 2);
     const d = new Y.Doc();
-    d.getText("t").insert(0, "INTRUDER");
+    textIn(d).insert(0, "INTRUDER");
     bad.send(updateFrame(`page:${c.pid}`, Y.encodeStateAsUpdate(d)));
     await sleep(50);
 
@@ -278,11 +279,11 @@ describe("access check on every connect (T16b)", () => {
     expect((await bad.closed).code).toBe(4403);
     expect(Buffer.concat(bad.received).includes("CONFIDENTIAL")).toBe(false);
     expect(await ok.outcome).toBe("synced"); // the colleague who was loading too is not disturbed
-    await waitFor(() => ok.doc.getText("t").toString() === "CONFIDENTIAL");
+    await waitFor(() => pageText(ok.doc) === "CONFIDENTIAL");
     await sleep(100);
     expect(serverText(r, c)).toBe("CONFIDENTIAL");
     expect(serverDoc(r, c)!.getConnectionsCount()).toBe(1);
-    ok.doc.getText("t").insert(0, "still ");
+    textIn(ok.doc).insert(0, "still ");
     await waitFor(() => serverText(r, c) === "still CONFIDENTIAL");
 
     // Alone on the page: the loaded document does not stay behind. No answer: refused (4503).
@@ -360,7 +361,7 @@ describe("access check on every connect (T16b)", () => {
     });
     const ps = cs.map((c) => open(r, c));
     expect(await Promise.all(ps.map((p) => p.outcome))).toEqual(ps.map(() => "synced"));
-    ps.forEach((p, i) => expect(p.doc.getText("t").toString()).toBe(`page ${i}`));
+    ps.forEach((p, i) => expect(pageText(p.doc)).toBe(`page ${i}`));
     expect(r.go.maxChecksInFlight).toBeLessThanOrEqual(2);
     expect(r.go.maxReadsInFlight).toBeGreaterThan(2); // they did compete
     expect(new Set(r.go.loads).size).toBe(50);
@@ -434,7 +435,7 @@ describe("access check on every connect (T16b)", () => {
     // Bad answers for 30 s: closed, not earlier.
     const p = await join();
     r.go.storeDown = true; // a wrong secret fails the saves too
-    p.doc.getText("t").insert(0, "typed before the close");
+    textIn(p.doc).insert(0, "typed before the close");
     await waitFor(() => serverText(r, c) === "typed before the close");
     await answers("bad_answer");
     ahead += 29_000;

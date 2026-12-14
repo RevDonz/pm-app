@@ -8,6 +8,7 @@ import { waitFor } from "./helpers.js"; // also installs the quiet log sink
 
 /** Waits until the saver has nothing unsaved (without flush(), which caps backoff sleeps). */
 const settle = (saver: DocSaver) => waitFor(() => !saver.dirty, 10_000);
+import { textIn } from "./ydoc.js";
 
 const RETRY: StoreOutcome = { kind: "retry", status: 503 };
 
@@ -18,6 +19,7 @@ function setup(o: { text?: string; go?: FakeGo; pageId?: string; onSleep?: (ms: 
   const doc = new Y.Doc();
   const page = go.pages.get(pageId)!;
   Y.applyUpdate(doc, page.state, DB_ORIGIN); // as onLoadDocument does
+  const text = textIn(doc);
   const sent: StatelessMsg[] = [];
   const closes: Array<[number, string]> = [];
   const sleeps: number[] = [];
@@ -35,7 +37,6 @@ function setup(o: { text?: string; go?: FakeGo; pageId?: string; onSleep?: (ms: 
     },
   });
   saver.baseRev = page.rev;
-  const text = doc.getText("t");
   const edit = (s: string, user?: string) => {
     if (user) saver.noteEditor(user);
     text.insert(text.length, s);
@@ -110,7 +111,7 @@ describe("DocSaver", () => {
 
   test("409 stale_store → DB state applied, stored again at once with the new base_rev; text from both sides present", async () => {
     const s = setup({ text: "base " });
-    s.go.storeFromElsewhere(s.pageId, (d) => d.getText("t").insert(0, "theirs ")); // rev 2 elsewhere
+    s.go.storeFromElsewhere(s.pageId, (d) => textIn(d).insert(0, "theirs ")); // rev 2 elsewhere
     s.edit("mine", "u1");
     s.saver.markDirty();
     await s.saver.flush();
@@ -151,10 +152,11 @@ describe("DocSaver", () => {
     s.saver.markDirty();
     await s.saver.flush();
     expect(s.sent).toEqual([{ type: "save_rejected" }]);
-    expect(s.saver.dirty).toBe(false); // P16
-    expect(s.saver.unsavedBytes).toBe(0); // what it carried no longer counts as unsaved
+    expect(s.saver.dirty).toBe(true); // still unsaved: it must survive the last person leaving
+    expect(s.saver.rejected).toBe(true);
+    expect(s.saver.unsavedBytes).toBeGreaterThan(0);
     s.saver.markDirty(); // a debounce firing without a new change
-    await s.saver.flush();
+    await new Promise((r) => setTimeout(r, 20));
     expect(s.go.stores).toHaveLength(1);
     s.edit(" fixed");
     s.saver.markDirty();
@@ -162,6 +164,62 @@ describe("DocSaver", () => {
     expect(s.go.stores).toHaveLength(2);
     expect(s.go.text(s.pageId)).toBe("bad fixed");
     expect(s.sleeps).toEqual([]);
+  });
+
+  test("a rejected document gets one more try from a flush (shutdown) and from a new load, never a loop", async () => {
+    const s = setup();
+    const no: StoreOutcome = { kind: "rejected" };
+    s.go.storeScript = [no, no, no];
+    s.edit("bad");
+    s.saver.markDirty();
+    await waitFor(() => s.saver.rejected);
+    await s.saver.flush(1_000);
+    expect(s.go.stores).toHaveLength(2);
+    s.saver.retryNow();
+    await waitFor(() => s.go.stores.length === 3);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(s.go.stores).toHaveLength(3);
+    expect(s.saver.dirty).toBe(true);
+    expect(s.sleeps).toEqual([]);
+    await s.saver.flush();
+    expect(s.go.text(s.pageId)).toBe("bad");
+    expect(s.saver.dirty).toBe(false);
+  });
+
+  test("a page that cannot be turned into JSON is rejected, not retried without end", async () => {
+    const s = setup();
+    const broken = s.doc.getXmlFragment.bind(s.doc);
+    s.doc.getXmlFragment = () => {
+      throw new Error("broken");
+    };
+    s.edit("text");
+    s.saver.markDirty();
+    await waitFor(() => s.saver.rejected);
+    expect(s.sent).toEqual([{ type: "save_rejected" }]);
+    expect(s.go.stores).toHaveLength(0);
+    expect(s.sleeps).toEqual([]);
+    s.doc.getXmlFragment = broken;
+    s.edit("!");
+    s.saver.markDirty();
+    await s.saver.flush();
+    expect(s.go.text(s.pageId)).toBe("text!");
+  });
+
+  test("saved is sent only when nothing that was accepted is still unsaved", async () => {
+    const s = setup();
+    const release1 = s.go.hold();
+    s.edit("a");
+    s.saver.markDirty();
+    await s.go.storesReached(1);
+    s.edit("b"); // accepted while the first store runs
+    const release2 = s.go.hold();
+    release1();
+    await s.go.storesReached(2);
+    expect(s.go.stores[0]!.outcome?.kind).toBe("ok");
+    expect(s.sent).toEqual([]); // "a" is stored, "b" is not
+    release2();
+    await settle(s.saver);
+    expect(s.sent).toEqual([{ type: "saved", content_rev: 2 }]);
   });
 
   test("a 410 from store closes 4410 and the saver never stores again", async () => {
@@ -235,13 +293,13 @@ describe("DocSaver", () => {
     // A DB merge (another process's edit) makes nothing dirty and attributes nobody.
     const other = new Y.Doc();
     Y.applyUpdate(other, s.go.pages.get(s.pageId)!.state);
-    other.getText("t").insert(0, "elsewhere ");
+    textIn(other).insert(0, "elsewhere ");
     Y.applyUpdate(s.doc, Y.encodeStateAsUpdate(other), DB_ORIGIN);
     expect(s.saver.dirty).toBe(false);
     expect(s.saver.unsavedBytes).toBe(0);
 
     // A 409 merge keeps the attribution of the pending change only.
-    s.go.storeFromElsewhere(s.pageId, (d) => d.getText("t").insert(0, ">"));
+    s.go.storeFromElsewhere(s.pageId, (d) => textIn(d).insert(0, ">"));
     s.edit("3", "u3");
     s.saver.markDirty();
     await s.saver.flush();
@@ -360,12 +418,7 @@ describe("DocSaver", () => {
 
   test("content is yDocToProsemirrorJSON of the 'default' fragment at the attempt's start", async () => {
     const s = setup();
-    const frag = s.doc.getXmlFragment("default");
-    const p = new Y.XmlElement("paragraph");
-    const text = new Y.XmlText();
-    text.insert(0, "hello");
-    p.insert(0, [text]);
-    frag.insert(0, [p]);
+    s.edit("hello");
     s.saver.markDirty();
     await settle(s.saver);
     expect(s.go.stores[0]!.req.content).toEqual({
@@ -460,7 +513,7 @@ describe("DocSaver", () => {
       const pending: Promise<void>[] = [];
       for (let step = 0; step < 60; step++) {
         const i = rnd() < 0.5 ? 0 : 1;
-        const t = docs[i]!.getText("t");
+        const t = textIn(docs[i]!);
         const r = rnd();
         if (r < 0.45) t.insert(Math.floor(rnd() * (t.length + 1)), `${i}.${step} `);
         else if (r < 0.6 && t.length > 2) t.delete(Math.floor(rnd() * (t.length - 1)), 1);

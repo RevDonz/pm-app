@@ -1,6 +1,6 @@
-import { yDocToProsemirrorJSON } from "y-prosemirror";
 import * as Y from "yjs";
 import type { ApiClient, StoreOutcome } from "./api.js";
+import { pageContent } from "./content.js";
 import { log } from "./log.js";
 import type { StatelessMsg } from "./stateless.js";
 
@@ -40,6 +40,8 @@ export type DocSaverOptions = {
   sleep?(ms: number): Promise<void>;
   /** Called whenever the saver becomes idle with nothing unsaved (the registry drops retained docs). */
   onIdle?(): void;
+  /** Merges the database state into the document (409); Y.applyUpdate with DB_ORIGIN by default. */
+  merge?(doc: Y.Doc, state: Uint8Array): void;
 };
 
 /**
@@ -47,7 +49,7 @@ export type DocSaverOptions = {
  *
  * - At most one `store` per document is in flight. Every attempt, retries
  *   included, encodes the document state *at its own start*
- *   (`Y.encodeStateAsUpdate`, `yDocToProsemirrorJSON(doc, "default")`), never a
+ *   (`Y.encodeStateAsUpdate`, `pageContent(doc)`), never a
  *   payload captured earlier, so a later attempt never carries less than an
  *   earlier one.
  * - Every store carries `base_rev`; Go accepts it only if the DB is still at that
@@ -86,6 +88,10 @@ export class DocSaver {
   /** Until this instant (a flush's deadline) backoff sleeps are capped at FLUSH_MAX_SLEEP_MS. */
   private flushUntil = 0;
   private noGrantStreak = 0;
+  /** Changes were given up (no grant): the document holds more than the database until a store succeeds. */
+  private gaveUp = false;
+  /** Go refused (422) the document as it was at this change: not sent again until it changes. */
+  private rejectedAt: number | null = null;
 
   constructor(o: DocSaverOptions) {
     this.o = o;
@@ -103,6 +109,11 @@ export class DocSaver {
     return !this._gone && !this.stopped && !this._full && (this.pending || this.running !== null);
   }
 
+  /** True while the database has everything that is in the document. */
+  get saved(): boolean {
+    return !this.pending && !this.running && !this._full && !this._gone && !this.stopped && !this.gaveUp;
+  }
+
   /** True after Go's 413: nothing more is stored. (The pre-apply gate does not set it.) */
   get full(): boolean {
     return this._full;
@@ -110,7 +121,12 @@ export class DocSaver {
 
   /** True while the saver waits out a failure or no-grant backoff. */
   get backingOff(): boolean {
-    return this.failures > 0 || this.noGrantStreak > 0;
+    return this.failures > 0 || this.noGrantStreak > 0 || this.rejected;
+  }
+
+  /** True while Go refuses the document as it is (422): unsaved, and waiting for a change. */
+  get rejected(): boolean {
+    return this.rejectedAt === this.seq;
   }
 
   /** True after a 410: the page is deleted; nothing more is stored. */
@@ -156,6 +172,7 @@ export class DocSaver {
   async flush(timeoutMs = 20_000): Promise<void> {
     const until = Date.now() + timeoutMs;
     this.flushUntil = Math.max(this.flushUntil, until);
+    this.rejectedAt = null; // once more, also when Go refused it before
     let timer: NodeJS.Timeout | undefined;
     const deadline = new Promise<"timeout">((r) => {
       timer = setTimeout(() => r("timeout"), timeoutMs);
@@ -181,6 +198,7 @@ export class DocSaver {
    */
   retryNow(): void {
     this.noGrantStreak = 0;
+    this.rejectedAt = null;
     this.kick();
     this.wakeUp();
   }
@@ -208,7 +226,7 @@ export class DocSaver {
   };
 
   private kick(): void {
-    if (this.running || !this.pending || this._full || this._gone || this.stopped) return;
+    if (this.running || !this.pending || this.rejected || this._full || this._gone || this.stopped) return;
     const run = this.loop().finally(() => {
       if (this.running === run) this.running = null;
       // A change that landed between the loop's last check and here: one more store.
@@ -231,7 +249,7 @@ export class DocSaver {
   }
 
   private async loop(): Promise<void> {
-    while (this.pending && !this._full && !this._gone && !this.stopped) {
+    while (this.pending && !this.rejected && !this._full && !this._gone && !this.stopped) {
       // Snapshot at the attempt's start: what this attempt covers.
       this.pending = false;
       const startSeq = this.seq;
@@ -240,9 +258,18 @@ export class DocSaver {
       const lastEditorId = this.lastEditor?.id ?? null;
 
       let outcome: StoreOutcome;
+      let state: Uint8Array;
+      let content: unknown;
       try {
-        const state = Y.encodeStateAsUpdate(this.doc);
-        const content = yDocToProsemirrorJSON(this.doc, "default");
+        state = Y.encodeStateAsUpdate(this.doc);
+        content = pageContent(this.doc);
+      } catch (err) {
+        // The document itself is the problem: trying the same again cannot help.
+        log.error("collab page cannot be converted", { pageId: this.pageId, error: err instanceof Error ? err : String(err) });
+        this.reject(startSeq);
+        continue;
+      }
+      try {
         outcome = await this.api.store({ pageId: this.pageId, baseRev: this.baseRev, state, content, editorIds, lastEditorId });
       } catch (err) {
         log.warn("collab store failed", { pageId: this.pageId, error: err instanceof Error ? err : String(err) });
@@ -253,6 +280,7 @@ export class DocSaver {
       switch (outcome.kind) {
         case "ok": {
           this.baseRev = outcome.contentRev;
+          this.gaveUp = false;
           this.failures = 0;
           this.staleStreak = 0;
           this.noGrantStreak = 0;
@@ -260,14 +288,19 @@ export class DocSaver {
           // Editors whose last edit is covered by this store are done.
           for (const [id, s] of this.editors) if (s <= startSeq) this.editors.delete(id);
           if (this.lastEditor && this.lastEditor.seq <= startSeq) this.lastEditor = null;
-          this.o.broadcast({ type: "saved", content_rev: outcome.contentRev });
+          // Only when that was everything: a change accepted while the store ran
+          // would otherwise be shown as saved. The next store says it.
+          if (!this.pending) this.o.broadcast({ type: "saved", content_rev: outcome.contentRev });
           break;
         }
         case "stale": {
           // Merge the DB state (another process saved), then store again at once.
           try {
             // An empty state (rev 0, or a restored backup without one) has nothing to merge.
-            if (outcome.state.byteLength > 0) Y.applyUpdate(this.doc, outcome.state, DB_ORIGIN);
+            if (outcome.state.byteLength > 0) {
+              if (this.o.merge) this.o.merge(this.doc, outcome.state);
+              else Y.applyUpdate(this.doc, outcome.state, DB_ORIGIN);
+            }
           } catch (err) {
             log.error("collab stale state not applicable", { pageId: this.pageId, error: err instanceof Error ? err : String(err) });
             this.pending = true;
@@ -288,11 +321,7 @@ export class DocSaver {
           log.warn("collab page full", { pageId: this.pageId });
           break;
         case "rejected":
-          // P16: not retried; a later change stores again. What this attempt
-          // carried no longer counts as unsaved.
-          this.failures = 0;
-          this.pendingBytes = Math.max(0, this.pendingBytes - startBytes);
-          this.o.broadcast({ type: "save_rejected" });
+          this.reject(startSeq);
           log.warn("collab store rejected", { pageId: this.pageId });
           break;
         case "gone":
@@ -313,6 +342,7 @@ export class DocSaver {
             });
             this.noGrantStreak = 0;
             this.pendingBytes = 0;
+            this.gaveUp = true;
             break;
           }
           this.pending = true;
@@ -326,6 +356,18 @@ export class DocSaver {
           break;
       }
     }
+  }
+
+  /**
+   * P16: not retried as it is; the next change (or a repair) stores again. It
+   * stays unsaved: dropped, the text typed since the last save would be gone
+   * when the last person leaves.
+   */
+  private reject(seq: number): void {
+    this.failures = 0;
+    this.pending = true;
+    this.rejectedAt = seq;
+    this.o.broadcast({ type: "save_rejected" });
   }
 
   private async fail(): Promise<void> {

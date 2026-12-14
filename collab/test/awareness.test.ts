@@ -36,6 +36,12 @@ describe("awareness", () => {
     ]);
     filterAwareness({ userId: "me", states, removedClients: removed, current, maxBytes: 4 * 1024 });
     expect([...states.keys()]).toEqual([1, 5]);
+    // A name or colour that is no string makes y-tiptap throw, which hides every caret.
+    const labels = new Map<number, Record<string, unknown>>(
+      [{ name: "Budi", color: "#5b4cf0" }, {}, { name: 5 }, { color: {} }, { name: "Budi", color: null }, { name: ["x"] }].map((l, i) => [i, { user: { id: "me", ...l } }]),
+    );
+    filterAwareness({ userId: "me", states: labels, removedClients: new Set(), current, maxBytes: 4 * 1024 });
+    expect([...labels.keys()]).toEqual([0, 1]);
     expect([...removed]).toEqual([10, 12]);
     // Setting a client id another user owns is dropped too, even with one's own user.id.
     const takeover = new Map<number, Record<string, unknown>>([[11, { user: { id: "me" } }], [10, { user: { id: "me" }, x: 1 }]]);
