@@ -61,11 +61,15 @@ async function write(page: Page, projectKey: string, id: string, text: string, m
 const shareDialog = (p: Page) => p.getByRole("dialog", { name: "Bagikan halaman" });
 const toggle = (p: Page) => shareDialog(p).getByRole("switch", { name: "Bagikan ke publik" });
 const publicLink = (p: Page) => shareDialog(p).getByRole("textbox", { name: "Tautan publik" });
+/** The sub-pages asked about before a page with sub-pages is switched on. */
+const asked = (p: Page) => shareDialog(p).getByRole("listitem");
+const answer = (p: Page, name: "Batal" | "Bagikan") => shareDialog(p).getByRole("button", { name, exact: true }).click();
 
 test("share a page, read it without an account, switch it off and get a new link", async ({ a, b, stranger, project }) => {
   const root = await apiPage(a.request, project.id, "Panduan klien");
   const sub = await apiPage(a.request, project.id, "Lampiran", root);
   await apiPage(a.request, project.id, "Catatan internal");
+  await apiPage(b.request, project.id, "Dari anggota", root);
   await write(a, project.key, sub, "Isi lampiran");
   await write(a, project.key, root, `Halo klien https://example.com/${"x".repeat(200)} untuk`, member.name);
 
@@ -74,8 +78,15 @@ test("share a page, read it without an account, switch it off and get a new link
 
   await a.getByRole("button", { name: "Bagikan", exact: true }).click();
   await expect(toggle(a)).not.toBeChecked();
-  await expect(shareDialog(a)).toContainText("termasuk 1 sub-halaman");
-  await toggle(a).check();
+  await expect(shareDialog(a)).toContainText("termasuk 2 sub-halaman");
+  // The sub-pages are listed first, somebody else's marked; Batal shares nothing.
+  await toggle(a).click();
+  await expect(asked(a)).toHaveText(["Lampiran", `Dari anggota · dibuat oleh ${member.name}`]);
+  await answer(a, "Batal");
+  await expect(toggle(a)).not.toBeChecked();
+  expect((await (await a.request.get(`/api/pages/${root}/share`)).json()).is_public).toBe(false);
+  await toggle(a).click();
+  await answer(a, "Bagikan");
   const first = await publicLink(a).inputValue();
   expect(first).toMatch(new RegExp(`^${ORIGIN}/s/[A-Za-z0-9_-]{43}$`));
   await shareDialog(a).getByRole("button", { name: "Salin tautan" }).click();
@@ -140,7 +151,14 @@ test("share a page, read it without an account, switch it off and get a new link
   await expect(s.getByRole("heading", { name: "Halaman tidak tersedia." })).toBeVisible();
   await expect(b.locator("article [data-page-public]")).toHaveCount(0);
 
-  await toggle(a).check();
+  await toggle(a).click();
+  // One more arrives while the list is on screen: asked again.
+  await expect(asked(a)).toHaveCount(2);
+  await apiPage(b.request, project.id, "Menyusul", root);
+  await answer(a, "Bagikan");
+  await expect(shareDialog(a)).toContainText("Daftar sub-halaman berubah. Periksa lagi.");
+  await expect(asked(a)).toHaveCount(3);
+  await answer(a, "Bagikan");
   const second = await publicLink(a).inputValue();
   expect(second).not.toBe(first);
   await s.goto(second);
@@ -157,6 +175,22 @@ test("share a page, read it without an account, switch it off and get a new link
   expect((await a.request.delete(`/api/pages/${root}`, { headers: { Origin: ORIGIN } })).status()).toBe(204);
   await s.reload();
   await expect(s.getByRole("heading", { name: "Halaman tidak tersedia." })).toBeVisible();
+});
+
+test("a sub-page shared by itself shows neither its parent nor its siblings", async ({ a, stranger, project }) => {
+  const parent = await apiPage(a.request, project.id, "Induk rahasia");
+  const sub = await apiPage(a.request, project.id, "Hanya ini", parent);
+  const sibling = await apiPage(a.request, project.id, "Saudara rahasia", parent);
+  const res = await a.request.post(`/api/pages/${sub}/share`, { headers: { Origin: ORIGIN } });
+  expect(res.status(), await res.text()).toBe(200);
+  const url: string = (await res.json()).url;
+  const s = await stranger.newPage();
+  await s.goto(url);
+  await expect(s.getByRole("heading", { level: 1, name: "Hanya ini" })).toBeVisible();
+  await expect(s.locator("body")).not.toContainText("rahasia");
+  await expect(s.getByRole("navigation")).toHaveCount(0);
+  await expect(s.locator("main a")).toHaveCount(0);
+  for (const id of [parent, sibling]) expect((await stranger.request.get(`/api/share/${url.split("/s/")[1]}/pages/${id}`)).status()).toBe(404);
 });
 
 test("the public page follows the dark theme of the device", async ({ a, stranger, project }) => {

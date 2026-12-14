@@ -865,7 +865,7 @@ test("the server refuses what was typed: the page stops being editable, says why
 });
 
 test("a public page says so, its sub-page too; Bagikan opens the dialog and gives the focus back", async () => {
-  answers.share = () => json({ is_public: false, url: null });
+  answers.share = () => json({ is_public: false, url: null, subpages: [] });
   load([meta({ parent_id: PARENT }), meta({ id: PARENT, title: "Induk", is_public: true })]);
   render();
   await later(100);

@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,8 +58,49 @@ func errShareForbidden() *httpx.Error {
 
 // Share is a page's public link as members see it.
 type Share struct {
-	IsPublic bool    `json:"is_public"`
-	URL      *string `json:"url"`
+	IsPublic bool           `json:"is_public"`
+	URL      *string        `json:"url"`
+	Subpages []ShareSubPage `json:"subpages"` // what goes with the link
+}
+
+// ShareSubPage is a sub-page a public link takes with it. For members only.
+type ShareSubPage struct {
+	ID            uuid.UUID  `json:"id"`
+	Title         string     `json:"title"`
+	CreatedBy     *uuid.UUID `json:"created_by"`
+	CreatedByName *string    `json:"created_by_name"`
+}
+
+// unconfirmedError refuses to switch a link on: the page has sub-pages that
+// were not confirmed (none was, or one came after the list was read). The
+// answer lists the current ones.
+type unconfirmedError struct{ subs []ShareSubPage }
+
+func (e *unconfirmedError) Error() string { return "pages: sub-pages not confirmed" }
+
+// shareErrors writes an unconfirmedError: 409 subpages_changed with the list.
+func shareErrors(err error) (int, any, bool) {
+	var u *unconfirmedError
+	if !errors.As(err, &u) {
+		return 0, nil, false
+	}
+	return http.StatusConflict, map[string]any{
+		"error": map[string]string{"code": "subpages_changed",
+			"message": "Sub-halaman yang ikut dibagikan perlu dikonfirmasi dulu."},
+		"subpages": u.subs,
+	}, true
+}
+
+func listShareSubPages(ctx context.Context, q *dbq.Queries, projectID, pageID uuid.UUID) ([]ShareSubPage, error) {
+	rows, err := q.ListShareSubPages(ctx, dbq.ListShareSubPagesParams{ProjectID: projectID, ParentID: pageID})
+	if err != nil {
+		return nil, fmt.Errorf("pages: share sub-pages: %w", err)
+	}
+	out := []ShareSubPage{}
+	for _, r := range rows {
+		out = append(out, ShareSubPage{ID: r.ID, Title: r.Title, CreatedBy: r.CreatedBy, CreatedByName: r.CreatedByName})
+	}
+	return out, nil
 }
 
 // SharedSubPage names one sub-page that goes with the shared page. A public
@@ -69,12 +111,12 @@ type SharedSubPage struct {
 	Title string    `json:"title"`
 }
 
-func (h *Handlers) shareOf(raw *string) Share {
+func (h *Handlers) shareOf(raw *string, subs []ShareSubPage) Share {
 	if raw == nil {
-		return Share{}
+		return Share{Subpages: subs}
 	}
 	url := strings.TrimSuffix(h.baseURL, "/") + "/s/" + *raw
-	return Share{IsPublic: true, URL: &url}
+	return Share{IsPublic: true, URL: &url, Subpages: subs}
 }
 
 // getShare serves GET /api/pages/{id}/share: whoever may read the page.
@@ -100,7 +142,11 @@ func (h *Handlers) getShare(w http.ResponseWriter, r *http.Request) {
 			}
 			return e
 		}
-		out = h.shareOf(row.ShareToken)
+		subs, err := listShareSubPages(ctx, q, row.ProjectID, id)
+		if err != nil {
+			return err
+		}
+		out = h.shareOf(row.ShareToken, subs)
 		return nil
 	}) {
 		return
@@ -112,8 +158,14 @@ func (h *Handlers) getShare(w http.ResponseWriter, r *http.Request) {
 func (h *Handlers) enableShare(w http.ResponseWriter, r *http.Request)  { h.setShare(w, r, true) }
 func (h *Handlers) disableShare(w http.ResponseWriter, r *http.Request) { h.setShare(w, r, false) }
 
+type shareReq struct {
+	// The sub-pages the caller was shown and agreed to publish.
+	Confirmed []uuid.UUID `json:"confirmed_subpage_ids"`
+}
+
 // setShare serves POST (on) and DELETE (off) /api/pages/{id}/share. Switching
-// on is refused in an archived project; switching off never is.
+// on is refused in an archived project; switching off never is. POST may have
+// a body (shareReq), which a page with sub-pages needs.
 func (h *Handlers) setShare(w http.ResponseWriter, r *http.Request, on bool) {
 	user, _ := auth.UserFrom(r.Context())
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
@@ -126,19 +178,31 @@ func (h *Handlers) setShare(w http.ResponseWriter, r *http.Request, on bool) {
 		httpx.WriteError(w, e)
 		return
 	}
+	var req shareReq
+	if on && r.ContentLength != 0 {
+		if e := httpx.DecodeJSON(r, &req); e != nil {
+			httpx.WriteError(w, e)
+			return
+		}
+	}
 	require := mutation.RequirePagesWrite
 	if !on {
 		require = mutation.RequireWriteAllowArchived
 	}
 	var out Share
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := mutation.RequireEntityWrite(ctx, tx, user, func(q *dbq.Queries) (uuid.UUID, error) {
+		pid, err := mutation.RequireEntityWrite(ctx, tx, user, func(q *dbq.Queries) (uuid.UUID, error) {
 			return q.GetLivePageProjectID(ctx, id)
-		}, ErrPageNotFound, require); err != nil {
+		}, ErrPageNotFound, require)
+		if err != nil {
 			return err
 		}
-		raw, err := SetShare(ctx, tx, user, id, on, cmid)
-		out = h.shareOf(raw)
+		raw, err := SetShare(ctx, tx, user, id, on, req.Confirmed, cmid)
+		if err != nil {
+			return err
+		}
+		subs, err := listShareSubPages(ctx, dbq.New(tx), pid, id)
+		out = h.shareOf(raw, subs)
 		return err
 	}) {
 		return
@@ -149,10 +213,12 @@ func (h *Handlers) setShare(w http.ResponseWriter, r *http.Request, on bool) {
 
 // SetShare switches the public link of a live page and returns its token (nil:
 // off). On while on keeps the link; on after off makes a new one. Only the
-// page's creator or an admin may (403). A change emits page.updated with
-// fields ["share"]; the token is in no event. The caller took the project
-// lock and checked that the user can view the project.
-func SetShare(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID, on bool, cmid string) (*string, error) {
+// page's creator or an admin may (403). Switching on publishes the sub-pages
+// too, so every live one must be in confirmed (else unconfirmedError); the
+// project lock keeps others from arriving meanwhile. A change emits
+// page.updated with fields ["share"]; the token is in no event. The caller
+// took the project lock and checked that the user can view the project.
+func SetShare(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID, on bool, confirmed []uuid.UUID, cmid string) (*string, error) {
 	q := dbq.New(tx)
 	cur, err := q.LockPageShare(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -169,6 +235,13 @@ func SetShare(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID, on b
 	}
 	params := dbq.SetPageShareParams{ID: id}
 	if on {
+		subs, err := listShareSubPages(ctx, q, cur.ProjectID, id)
+		if err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(subs, func(s ShareSubPage) bool { return !slices.Contains(confirmed, s.ID) }) {
+			return nil, &unconfirmedError{subs}
+		}
 		raw, hash := token.New()
 		params.ShareToken, params.ShareTokenHash, params.SharedBy = &raw, hash, &user.ID
 	}

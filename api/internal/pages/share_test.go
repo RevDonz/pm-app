@@ -53,7 +53,7 @@ func decodeShare(t *testing.T, rec *httptest.ResponseRecorder) shareState {
 // share switches the page on as the admin and returns the link token.
 func (e *env) share(id uuid.UUID) string {
 	e.t.Helper()
-	s := decodeShare(e.t, e.do("POST", sharePath(id), "", e.c))
+	s := decodeShare(e.t, e.confirmShare(id, e.c))
 	require.True(e.t, s.Public)
 	require.NotNil(e.t, s.URL)
 	m := shareURL.FindStringSubmatch(*s.URL)

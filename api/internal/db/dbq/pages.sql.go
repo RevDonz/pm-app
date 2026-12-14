@@ -996,6 +996,52 @@ func (q *Queries) ListProjectTrashPages(ctx context.Context, projectID uuid.UUID
 	return items, nil
 }
 
+const listShareSubPages = `-- name: ListShareSubPages :many
+SELECT p.id, p.title, p.created_by, u.name AS created_by_name
+FROM pages p LEFT JOIN users u ON u.id = p.created_by
+WHERE p.project_id = $1 AND p.parent_id = $2::uuid AND p.deleted_at IS NULL
+ORDER BY p.sort_key, p.id
+`
+
+type ListShareSubPagesParams struct {
+	ProjectID uuid.UUID `json:"project_id"`
+	ParentID  uuid.UUID `json:"parent_id"`
+}
+
+type ListShareSubPagesRow struct {
+	ID            uuid.UUID  `json:"id"`
+	Title         string     `json:"title"`
+	CreatedBy     *uuid.UUID `json:"created_by"`
+	CreatedByName *string    `json:"created_by_name"`
+}
+
+// What a public link on this page takes with it, as members are told before
+// switching it on: the live sub-pages in list order, with who made each.
+func (q *Queries) ListShareSubPages(ctx context.Context, arg ListShareSubPagesParams) ([]ListShareSubPagesRow, error) {
+	rows, err := q.db.Query(ctx, listShareSubPages, arg.ProjectID, arg.ParentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListShareSubPagesRow
+	for rows.Next() {
+		var i ListShareSubPagesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.CreatedBy,
+			&i.CreatedByName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSharedSubPages = `-- name: ListSharedSubPages :many
 SELECT id, title FROM pages
 WHERE project_id = $1 AND parent_id = $2::uuid AND deleted_at IS NULL
@@ -1369,10 +1415,11 @@ func (q *Queries) LockPageMentions(ctx context.Context, arg LockPageMentionsPara
 }
 
 const lockPageShare = `-- name: LockPageShare :one
-SELECT created_by, share_token FROM pages WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE
+SELECT project_id, created_by, share_token FROM pages WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE
 `
 
 type LockPageShareRow struct {
+	ProjectID  uuid.UUID  `json:"project_id"`
 	CreatedBy  *uuid.UUID `json:"created_by"`
 	ShareToken *string    `json:"share_token"`
 }
@@ -1382,7 +1429,7 @@ type LockPageShareRow struct {
 func (q *Queries) LockPageShare(ctx context.Context, id uuid.UUID) (LockPageShareRow, error) {
 	row := q.db.QueryRow(ctx, lockPageShare, id)
 	var i LockPageShareRow
-	err := row.Scan(&i.CreatedBy, &i.ShareToken)
+	err := row.Scan(&i.ProjectID, &i.CreatedBy, &i.ShareToken)
 	return i, err
 }
 

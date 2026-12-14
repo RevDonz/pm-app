@@ -161,6 +161,7 @@ export function PageEditor({ pageId }: { pageId: string }) {
         <ShareDialog
           page={shown}
           parent={parent}
+          meId={me.id}
           subPages={siblingsOf(pages.values(), shown.id).length}
           canManage={canManage}
           archived={archived}

@@ -1,6 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { ShareSubPage } from "@/lib/pageShare";
 import type { PageMeta } from "@/lib/types";
 import { ShareDialog, type ShareDialogProps } from "./ShareDialog";
 
@@ -21,6 +22,11 @@ let state: { is_public: boolean; url: string | null };
 let links: string[];
 let refuse: { status: number; message: string } | null;
 const copied: string[] = [];
+let subs: ShareSubPage[];
+let bodies: unknown[];
+/** A sub-page that appears between the list and the switch. */
+let late: ShareSubPage | null;
+const sub = (id: string, title: string, by = "u-me", name = "Saya"): ShareSubPage => ({ id, title, created_by: by, created_by_name: name });
 
 beforeEach(() => {
   calls = [];
@@ -28,14 +34,28 @@ beforeEach(() => {
   state = { is_public: false, url: null };
   refuse = null;
   copied.length = 0;
+  subs = [];
+  bodies = [];
+  late = null;
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t: string) => void copied.push(t) } });
   vi.stubGlobal("fetch", (url: string, init: RequestInit = {}) => {
     const method = init.method ?? "GET";
     calls.push(`${method} ${url}`);
     if (refuse && method !== "GET") return Promise.resolve(new Response(JSON.stringify({ error: { code: "x", message: refuse.message } }), { status: refuse.status }));
-    if (method === "POST") state = { is_public: true, url: links.shift()! };
+    if (method === "POST") {
+      const confirmed: string[] = init.body ? JSON.parse(String(init.body)).confirmed_subpage_ids : [];
+      bodies.push(confirmed);
+      if (late) {
+        subs = [...subs, late];
+        late = null;
+      }
+      if (subs.some((s) => !confirmed.includes(s.id))) {
+        return Promise.resolve(new Response(JSON.stringify({ error: { code: "subpages_changed", message: "Sub-halaman yang ikut dibagikan perlu dikonfirmasi dulu." }, subpages: subs }), { status: 409 }));
+      }
+      state = { is_public: true, url: links.shift()! };
+    }
     if (method === "DELETE") state = { is_public: false, url: null };
-    return Promise.resolve(new Response(JSON.stringify(state), { status: 200 }));
+    return Promise.resolve(new Response(JSON.stringify({ ...state, subpages: subs }), { status: 200 }));
   });
   host = document.createElement("div");
   document.body.append(host);
@@ -55,7 +75,7 @@ const toggle = () => dialog().querySelector<HTMLInputElement>('input[role="switc
 const link = () => dialog().querySelector<HTMLInputElement>("input[readonly]");
 const button = (name: string) => [...dialog().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === name);
 async function show(over: Partial<ShareDialogProps> = {}) {
-  const props = { page, parent: undefined, subPages: 2, canManage: true, archived: false, onClose: vi.fn(), returnFocus: vi.fn(), ...over };
+  const props = { page, parent: undefined, meId: "u-me", subPages: 2, canManage: true, archived: false, onClose: vi.fn(), returnFocus: vi.fn(), ...over };
   act(() => root.render(<ShareDialog {...props} />));
   await settle();
   return props;
@@ -70,7 +90,8 @@ test("off by default, with the warning before it is switched on; on shows the li
 
   await act(async () => toggle().click());
   await settle();
-  expect(calls.at(-1)).toBe("POST /api/pages/a/share");
+  expect(calls.slice(-2)).toEqual(["GET /api/pages/a/share", "POST /api/pages/a/share"]); // no sub-pages: no question
+  expect(dialog().textContent).not.toContain("juga akan bisa dibaca publik");
   expect(toggle().checked).toBe(true);
   expect(link()!.value).toBe(URL_A);
   await act(async () => button("Salin tautan")!.click());
@@ -114,4 +135,46 @@ test("a refusal is shown and the switch stays as it was", async () => {
   await settle();
   expect(toggle().checked).toBe(false);
   expect(dialog().querySelector("[role=alert]")!.textContent).toContain("Hanya pembuat halaman atau admin yang bisa membagikannya.");
+});
+
+const listed = () => [...dialog().querySelectorAll("li")].map((li) => li.textContent);
+
+test("a page with sub-pages lists them first, marking those somebody else made; Batal shares nothing", async () => {
+  subs = [sub("s1", "Lampiran"), sub("s2", "", "u2", "Budi")];
+  await show();
+  await act(async () => toggle().click());
+  await settle();
+  expect(dialog().textContent).toContain("2 sub-halaman ini juga akan bisa dibaca publik");
+  expect(listed()).toEqual(["Lampiran", "Tanpa judul · dibuat oleh Budi"]);
+  expect(document.activeElement).toBe(button("Batal"));
+  await act(async () => button("Batal")!.click());
+  await settle();
+  expect(calls.filter((c) => c.startsWith("POST"))).toEqual([]);
+  expect(toggle().checked).toBe(false);
+  expect(document.activeElement).toBe(toggle());
+
+  await act(async () => toggle().click());
+  await settle();
+  await act(async () => button("Bagikan")!.click());
+  await settle();
+  expect(bodies).toEqual([["s1", "s2"]]);
+  expect(toggle().checked).toBe(true);
+  expect(link()!.value).toBe(URL_A);
+  expect(document.activeElement).toBe(toggle()); // after the switch was busy, too
+});
+
+test("a sub-page added after the list was shown: the new list is asked again", async () => {
+  subs = [sub("s1", "Lampiran")];
+  late = sub("s9", "Menyusul", "u2", "Budi");
+  await show();
+  await act(async () => toggle().click());
+  await settle();
+  await act(async () => button("Bagikan")!.click());
+  await settle();
+  expect(listed()).toEqual(["Lampiran", "Menyusul · dibuat oleh Budi"]);
+  expect(dialog().textContent).toContain("Daftar sub-halaman berubah. Periksa lagi.");
+  await act(async () => button("Bagikan")!.click());
+  await settle();
+  expect(bodies).toEqual([["s1"], ["s1", "s9"]]);
+  expect(toggle().checked).toBe(true);
 });

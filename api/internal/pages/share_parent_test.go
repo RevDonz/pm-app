@@ -55,7 +55,7 @@ func (f parentFixture) state() string {
 func TestOnlyTheOwnerOrAnAdminPutsPagesUnderAPublicPage(t *testing.T) {
 	f := newParentFixture(t)
 	otos := f.newPage(f.oto, f.pid, "Punya Oto", nil)
-	decodeShare(t, f.do("POST", sharePath(f.p), "", f.cici))
+	decodeShare(t, f.confirmShare(f.p, f.cici))
 	collection := "/api/projects/" + f.pid.String() + "/pages"
 
 	before := f.state()
@@ -90,7 +90,7 @@ func TestMovingUnderAPublicPageNeedsTheMovedPagesCreator(t *testing.T) {
 	f := newParentFixture(t)
 	otos := f.newPage(f.oto, f.pid, "Punya Oto", nil)
 	cicis := f.newPage(f.cici, f.pid, "Punya Cici", nil)
-	decodeShare(t, f.do("POST", sharePath(f.p), "", f.cici))
+	decodeShare(t, f.confirmShare(f.p, f.cici))
 
 	before := f.state()
 	for name, body := range map[string]string{
@@ -113,8 +113,8 @@ func TestWritersStillWorkOnPublicSubPages(t *testing.T) {
 	f := newParentFixture(t)
 	a := f.newPage(f.oto, f.pid, "A", &f.p)
 	b := f.newPage(f.oto, f.pid, "B", &f.p)
-	decodeShare(t, f.do("POST", sharePath(f.p), "", f.c)) // by an admin: Cici is still the page's owner
-	for _, step := range []struct{ name, body string }{   // in this order: the last one takes it out
+	decodeShare(t, f.confirmShare(f.p, f.c))            // by an admin: Cici is still the page's owner
+	for _, step := range []struct{ name, body string }{ // in this order: the last one takes it out
 		{"rename", `{"title":"Baru"}`},
 		{"reorder", `{"before_id":"` + b.String() + `"}`},
 		{"same parent, named", under(f.p)},
@@ -155,7 +155,7 @@ func TestRestoreDoesNotPublish(t *testing.T) {
 		require.Equal(t, 204, f.do("DELETE", "/api/pages/"+id.String(), "", owner).Code)
 		subs = append(subs, id)
 	}
-	decodeShare(t, f.do("POST", sharePath(f.p), "", f.cici))
+	decodeShare(t, f.confirmShare(f.p, f.cici))
 
 	for i, c := range []*http.Cookie{f.oto, f.cici} { // not the public page's creator; not the page's
 		moved, parent, public := restore(subs[i], c)
