@@ -371,6 +371,16 @@ const itemDates = async (p: Page, it: ApiItem) => {
   return [dto.start_date ?? null, dto.due_date ?? null];
 };
 
+test("at Bulan (4 px a day) a click that slips a few px opens the task and writes nothing", async ({ a, project }) => {
+  const [it] = await seed(a, project, [{ title: "Klik goyah", start: 0, due: 20 }]);
+  await open(a, project, "&gz=month");
+  const writes: string[] = [];
+  a.on("request", (r) => void (r.method() === "PATCH" && writes.push(r.url())));
+  await dragBy(a, bar(a, it), 6);
+  await expect(a.getByRole("dialog").getByRole("heading", { name: it.key, exact: true })).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
 test("drag a bar body; both dates move; the other browser shows it within 1 s", async ({ browser, a, project }) => {
   const [it] = await seed(a, project, [{ title: "Ekspor PDF", start: 2, due: 6 }, { title: "Lain", start: 3, due: 5 }]);
   const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: budi.state, viewport: { width: 1440, height: 900 } });

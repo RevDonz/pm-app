@@ -8,6 +8,11 @@ import { changedText, GANTT_STOP } from "./useSchedule";
 
 /** A press that moves less than this is a click. */
 const THRESHOLD = 4;
+/**
+ * Dates change only after this much sideways travel: at Bulan a day is 4 px, so a slip of the hand on a click
+ * would otherwise move the task. Once dragging, any distance counts, so one day is still reachable.
+ */
+const DATE_THRESHOLD = 8;
 /** Within this many px of an edge the timeline scrolls along, at most EDGE_SPEED px per frame. */
 const EDGE = 40;
 const EDGE_SPEED = 14;
@@ -128,7 +133,8 @@ export function useBarDrag(options: BarDragOptions) {
         d.x = ev.clientX;
         d.y = ev.clientY;
         if (!d.live) {
-          if (Math.hypot(d.x - d.x0, d.y - d.y0) < THRESHOLD) return;
+          const far = d.mode === "link" ? Math.hypot(d.x - d.x0, d.y - d.y0) >= THRESHOLD : Math.abs(d.x - d.x0) >= DATE_THRESHOLD;
+          if (!far) return;
           d.live = true;
           grid.dataset.dragging = d.mode;
           try {
