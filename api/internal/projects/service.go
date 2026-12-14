@@ -24,6 +24,11 @@ const (
 	maxLabelNameLen = 50
 )
 
+// SystemID is the hidden project of the general pages ("Halaman umum",
+// migration 0029). Every account reads and writes its pages; it is left out of
+// every list of projects and refuses everything but pages.
+var SystemID = uuid.MustParse("00000000-0000-7000-8000-000000000001")
+
 var (
 	keyRe   = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
 	colorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)

@@ -6,7 +6,7 @@ import { relativeTime } from "./activity";
 import { apiFetch, newMutationId } from "./api";
 import { compareInstant } from "./instant";
 import type { PresenceUser } from "./sync/socket";
-import type { Json, Member, PageMeta, TrashedPage } from "./types";
+import type { Project, Json, Member, PageMeta, TrashedPage } from "./types";
 import { formatDayMonth, todayWIB } from "./wib";
 
 // --- REST (spec §5.6.2). Writes take the caller's mutation id, the one its optimistic patch has in the store.
@@ -19,6 +19,26 @@ export interface PagePosition {
 
 /** A write without an answer for this long has failed (its optimistic change is undone). */
 const WRITE_TIMEOUT_MS = 15_000;
+
+/**
+ * "Halaman umum": the pages outside any project live in one hidden project of
+ * the api (projects.SystemID). It is in no list of projects, and the api sends
+ * "" as its key in search hits and notifications.
+ */
+export const GENERAL_PROJECT: Project = {
+  id: "00000000-0000-7000-8000-000000000001",
+  key: "",
+  name: "Halaman umum",
+  emoji: "",
+  is_private: false,
+  created_at: "",
+  archived_at: null,
+};
+
+/** "/p/KEY", or "" for the general pages: what "/pages" hangs under. */
+export const projectBase = (projectKey: string) => (projectKey ? `/p/${encodeURIComponent(projectKey)}` : "");
+/** Where the pages of a project are: the list, and `${pagesBase(key)}/${id}` for one of them. */
+export const pagesBase = (projectKey: string) => `${projectBase(projectKey)}/pages`;
 
 const pagePath = (id: string) => `/api/pages/${encodeURIComponent(id)}`;
 const projectPages = (projectId: string) => `/api/projects/${encodeURIComponent(projectId)}/pages`;
@@ -139,11 +159,50 @@ export function filterPageTree(tree: PageNode[], q: string): PageNode[] {
   return tree.map((n) => ({ page: n.page, children: n.children.filter(hit) })).filter((n) => n.children.length > 0 || hit(n.page));
 }
 
+/** Who is looking, for what they may do with a page. */
+export interface Viewer {
+  id: string;
+  admin: boolean;
+}
+
+/**
+ * May they put a page under `parent`? A public page takes its sub-pages with it, so only its creator or an admin
+ * may (the api's rule, pages.mayPlaceUnder).
+ */
+export function mayPlaceUnder(parent: PageMeta, me: Viewer): boolean {
+  return !parent.is_public || me.admin || parent.created_by === me.id;
+}
+
+export interface MoveTarget {
+  id: string | null;
+  label: string;
+  /** Under it the page becomes public. */
+  public?: boolean;
+  /** Public, and not theirs to move this page under. */
+  blocked?: boolean;
+}
+
+/**
+ * Moving a page under a public page publishes what is written there: besides mayPlaceUnder, a member must have
+ * created the page that moves (the api's pages.mayMoveUnder). A new sub-page needs mayPlaceUnder only.
+ */
+export function mayMoveUnder(page: PageMeta, parent: PageMeta, me: Viewer): boolean {
+  return mayPlaceUnder(parent, me) && (!parent.is_public || me.admin || page.created_by === me.id);
+}
+
 /** "Pindahkan ke…": the top level, and the pages it can go under (none for a page with sub-pages). */
-export function moveTargets(page: PageMeta, tree: PageNode[]): { id: string | null; label: string }[] {
-  const out: { id: string | null; label: string }[] = [{ id: null, label: "Tingkat atas" }];
+export function moveTargets(page: PageMeta, tree: PageNode[], me: Viewer): MoveTarget[] {
+  const out: MoveTarget[] = [{ id: null, label: "Tingkat atas" }];
   if (tree.some((n) => n.page.id === page.id && n.children.length > 0)) return out;
-  for (const n of tree) if (n.page.parent_id === null && n.page.id !== page.id) out.push({ id: n.page.id, label: pageTitle(n.page) });
+  for (const n of tree) {
+    if (n.page.parent_id !== null || n.page.id === page.id) continue;
+    out.push({
+      id: n.page.id,
+      label: pageTitle(n.page),
+      ...(n.page.is_public && { public: true }),
+      ...(!mayMoveUnder(page, n.page, me) && { blocked: true }),
+    });
+  }
   return out;
 }
 
@@ -198,9 +257,9 @@ export function keepOpenBy(prev: Map<string, Member[]>, next: Map<string, Member
   return same ? prev : out;
 }
 
-/** /p/[key]/pages/[id], an open page (not the list, not the trash). */
+/** /p/[key]/pages/[id] or /pages/[id], an open page (not the list, not the trash). */
 export function isPageEditor(pathname: string | null): boolean {
-  return /^\/p\/[^/]+\/pages\/(?!trash\/?$)[^/]+\/?$/.test(pathname ?? "");
+  return /^(\/p\/[^/]+)?\/pages\/(?!trash\/?$)[^/]+\/?$/.test(pathname ?? "");
 }
 
 // --- a page just made here: its screen puts the focus in the title

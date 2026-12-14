@@ -3,7 +3,10 @@ package pages
 import (
 	"net/http"
 
+	"github.com/google/uuid"
+
 	"pmapp/internal/httpx"
+	"pmapp/internal/projects"
 )
 
 // Limits (spec §5.6.1, G16).
@@ -39,6 +42,18 @@ func errHasSubPages() *httpx.Error {
 	return unprocessable("invalid_parent", "Halaman yang punya sub-halaman tidak bisa dijadikan sub-halaman.")
 }
 
+// errPublicParent: putting a page under a public page publishes it.
+func errPublicParent() *httpx.Error {
+	return &httpx.Error{Status: http.StatusForbidden, Code: "public_parent",
+		Message: "Halaman induk ini dibagikan ke publik. Hanya pembuatnya atau admin yang bisa menaruh halaman di bawahnya."}
+}
+
+// errPublicMove: the public page is theirs, the page to move under it is not.
+func errPublicMove() *httpx.Error {
+	return &httpx.Error{Status: http.StatusForbidden, Code: "public_move",
+		Message: "Halaman ini dibuat orang lain. Hanya pembuatnya atau admin yang bisa memindahkannya ke bawah halaman publik."}
+}
+
 // errParentElsewhere also answers a parent that is missing, deleted, or the
 // page itself: in every case the parent is not another live page of the
 // same project.
@@ -50,6 +65,10 @@ func errInvalidPosition() *httpx.Error {
 	return unprocessable("invalid_position", "Posisi halaman tidak valid.")
 }
 
-func errTooManyPages() *httpx.Error {
-	return &httpx.Error{Status: http.StatusConflict, Code: "too_many_pages", Message: "Maksimal 1000 halaman per proyek."}
+func errTooManyPages(projectID uuid.UUID) *httpx.Error {
+	msg := "Maksimal 1000 halaman per proyek."
+	if projectID == projects.SystemID {
+		msg = "Maksimal 1000 halaman umum."
+	}
+	return &httpx.Error{Status: http.StatusConflict, Code: "too_many_pages", Message: msg}
 }

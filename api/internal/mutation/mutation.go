@@ -176,15 +176,39 @@ func forbiddenErr() *httpx.Error {
 // which the web relies on ("only a personal view can be saved" there);
 // final review M5. The auto-archive and unsnooze jobs skip archived
 // projects.
+//
+// The hidden system project of the general pages is no project: 403
+// system_project. Only page writes go through RequirePagesWrite.
 func RequireWrite(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) *httpx.Error {
-	archived, e := lockVisible(ctx, tx, user, projectID)
+	p, e := lockVisible(ctx, tx, user, projectID)
 	if e != nil {
 		return e
 	}
-	if archived {
+	if p.IsSystem {
+		return ErrSystemProject()
+	}
+	if p.ArchivedAt.Valid {
 		return ErrProjectArchived()
 	}
 	return nil
+}
+
+// RequirePagesWrite is RequireWrite for the pages of a project, the system
+// project's included.
+func RequirePagesWrite(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) *httpx.Error {
+	p, e := lockVisible(ctx, tx, user, projectID)
+	if e != nil {
+		return e
+	}
+	if p.ArchivedAt.Valid {
+		return ErrProjectArchived()
+	}
+	return nil
+}
+
+// ErrSystemProject answers anything but pages in the system project.
+func ErrSystemProject() *httpx.Error {
+	return &httpx.Error{Status: http.StatusForbidden, Code: "system_project", Message: "Halaman umum bukan proyek: hanya halaman yang bisa dibuat di sana."}
 }
 
 // ErrItemNotFound is 404 item_not_found: the answer for a missing item and
@@ -252,8 +276,12 @@ func RequireWriteAllowArchived(ctx context.Context, tx pgx.Tx, user auth.User, p
 // for private projects) — then 403 forbidden for a non-admin. An archived
 // project is allowed.
 func RequireAdminProject(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) *httpx.Error {
-	if _, e := lockVisible(ctx, tx, user, projectID); e != nil {
+	p, e := lockVisible(ctx, tx, user, projectID)
+	if e != nil {
 		return e
+	}
+	if p.IsSystem {
+		return ErrSystemProject()
 	}
 	if user.Role != "admin" {
 		return forbiddenErr()
@@ -262,25 +290,25 @@ func RequireAdminProject(ctx context.Context, tx pgx.Tx, user auth.User, project
 }
 
 // lockVisible locks the project row and checks the user may view it; it
-// reports whether the project is archived.
-func lockVisible(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) (bool, *httpx.Error) {
+// returns that row.
+func lockVisible(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) (dbq.LockProjectRow, *httpx.Error) {
 	q := dbq.New(tx)
 	p, err := q.LockProject(ctx, projectID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return false, notFoundErr()
+			return dbq.LockProjectRow{}, notFoundErr()
 		}
 		// Returned as *httpx.Error, so WriteError's log line never sees it.
 		slog.Error("require write: lock project", "project_id", projectID, "err", err)
-		return false, internalErr()
+		return dbq.LockProjectRow{}, internalErr()
 	}
 	ok, err := q.CanViewProject(ctx, dbq.CanViewProjectParams{ProjectID: projectID, UserID: user.ID})
 	if err != nil {
 		slog.Error("require write: visibility check", "project_id", projectID, "err", err)
-		return false, internalErr()
+		return dbq.LockProjectRow{}, internalErr()
 	}
 	if !ok {
-		return false, notFoundErr()
+		return dbq.LockProjectRow{}, notFoundErr()
 	}
-	return p.ArchivedAt.Valid, nil
+	return p, nil
 }

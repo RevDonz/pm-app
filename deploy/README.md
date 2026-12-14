@@ -481,6 +481,31 @@ Tahap 3b menambah service **collab**, dua jaringan internal, tiga rahasia, dan m
   ```
 - **Mengganti ketiga rahasia collab** (bila `.env` bocor, ikuti [Bila .env atau dump bocor](#bila-env-atau-dump-bocor)): `$DC stop collab` (menyimpan dulu dengan rahasia lama), jalankan lagi perintah di [Rahasia collab](#rahasia-collab), lalu `$DC up -d --no-deps api && $DC up -d --no-deps collab`. Tab tersambung lagi sendiri.
 
+### Tautan publik halaman
+
+Tombol **Bagikan** pada Halaman membuat tautan `/s/{token}`: siapa pun yang punya tautan itu bisa membaca halaman tersebut dan sub-halamannya tanpa login. Hanya pembuat halaman atau admin yang bisa menyalakan dan mematikannya. Selagi sebuah halaman publik, hanya pembuatnya atau admin yang bisa menaruh halaman di bawahnya (sub-halaman baru, pindah, atau pulihkan); memindahkan atau memulihkan halaman yang **sudah ada** ke bawahnya juga mensyaratkan Anda pembuat halaman yang dipindah itu (atau admin). Pemulihan yang tidak memenuhinya menaruh halaman di tingkat atas. Isi sub-halaman yang sudah ada tetap bisa diedit semua anggota.
+
+- Migrasi `0028` jalan otomatis saat api start. Isinya hanya kolom baru di `pages`; tidak ada variabel `.env` baru dan versi protokol tetap.
+- Memasangnya di atas rilis Fase 3: backup, `$DC up -d --build --no-deps api`, lalu `$DC up -d --build --no-deps web`, lalu **`$DC restart caddy`** (Caddyfile berubah; admin API dimatikan, jadi tidak bisa reload), lalu `deploy/smoke.sh https://pm.example.co.id`.
+- Kembali ke image sebelumnya aman tanpa menurunkan database: selama versi lama berjalan semua tautan publik mati (404), dan hidup lagi setelah maju lagi. Perkecualian yang perlu diingat: halaman publik yang dihapus **lalu dipulihkan** selama versi lama berjalan tetap publik setelah maju lagi (versi lama tidak mengenal tautan); matikan lewat **Bagikan** atau perintah di bawah.
+- Batas untuk pembaca anonim: 60 permintaan per menit per alamat (IPv6 per /64), dan paling banyak 2 dokumen dirender dan 64 permintaan dilayani sekaligus. Hasil render disimpan di memori api per revisi isi; yang tersimpan dan yang sedang dikirim bersama-sama paling banyak 32 MiB, dan pembaca punya 30 detik untuk menerima jawaban. Saat penuh, pembaca mendapat 503 "Halaman sedang ramai dibuka" dengan `Retry-After`.
+- Mematikan **semua** tautan publik sekaligus (mis. dump atau backup bocor; token tautan tersimpan apa adanya di database):
+  ```bash
+  $DC exec -T db psql -U pm -d pm -v ON_ERROR_STOP=1 -c "UPDATE pages SET share_token = NULL, share_token_hash = NULL, shared_by = NULL, shared_at = NULL, version = version + 1 WHERE share_token IS NOT NULL"
+  ```
+- Halaman mana yang sedang publik:
+  ```bash
+  $DC exec -T db psql -U pm -d pm -c "SELECT p.title, pr.key, u.email AS dibagikan_oleh, p.shared_at FROM pages p JOIN projects pr ON pr.id = p.project_id LEFT JOIN users u ON u.id = p.shared_by WHERE p.share_token IS NOT NULL ORDER BY p.shared_at"
+  ```
+
+### Halaman umum
+
+Menu **Halaman** di sidebar berisi halaman di luar proyek (notulen, tutorial, pengumuman): semua akun yang login bisa membaca dan menulis; hapus dan tautan publik tetap hanya untuk pembuatnya atau admin. Di database, halaman itu milik satu proyek sistem tersembunyi (`projects.is_system`, nama "Halaman umum", kunci `HALUMUM` atau `HALUMUM2` dst. bila sudah dipakai). API tidak menampilkannya di daftar proyek mana pun dan menolak (403 `system_project`) semua selain halaman.
+
+- Migrasi `0029` jalan otomatis saat api start. Tidak ada variabel `.env` baru dan versi protokol tetap. Pasang `api` dulu, baru `web`.
+- **Kembali ke image api sebelumnya** aman tanpa menurunkan database, tetapi proyek sistem itu tampil di sana sebagai proyek publik biasa "📄 Halaman umum". Halamannya bisa dipakai seperti halaman proyek. Jangan membuat task di sana: task itu tersembunyi lagi setelah maju lagi (alur pemohon dan job otomatisnya tetap berjalan, dengan tautan yang tidak bisa dibuka). Mengubahnya jadi privat atau mengarsipkannya gagal (dijaga database). Tautan `/p/HALUMUM/...` yang dibuat selama versi lama (mis. di email mention) tidak terbuka setelah maju lagi; cari halamannya di menu **Halaman**.
+- Migrasi turun `0029` menghapus proyek sistem bila kosong; bila berisi halaman atau task, ia tetap ada sebagai proyek biasa dan diambil kembali saat naik lagi.
+
 ### Rollback dari Fase 3
 
 Satu jalan untuk semuanya: kembali ke versi sebelum [checklist update](#langsung-dari-fase-2-ke-fase-3) (Fase 2 atau 3a). Database tidak diturunkan dan tidak ada data yang hilang: image Fase 2 boleh berjalan di database yang lebih baru (api mencatat `database schema is newer than this binary's migrations` dan melewati migrasi; itu normal). Bila hanya edit bersama yang bermasalah, **jangan rollback**: cukup `$DC stop collab`.
@@ -569,17 +594,21 @@ $DC up -d
 
 Nama volume `pm-app_uploads` mengikuti nama project compose (`pm-app`).
 
+**Tautan publik halaman:** `admin after-restore` juga mematikan semua tautan publik, karena tautan yang dimatikan sesudah backup dibuat akan hidup lagi. Bagikan ulang halaman yang masih perlu publik (tautannya baru).
+
 **`admin after-restore` jangan dilewati.** Database hasil restore "mundur" dibanding browser yang masih terbuka: perubahan baru akan memakai nomor urut event yang sama dengan perubahan yang hilang, sehingga browser lama bisa diam-diam menampilkan papan yang basi. Perintah ini menaikkan nomor urut event setiap proyek sebesar 1.000.000, sehingga setiap browser yang terbuka menerima `resync_required` dan memuat ulang papan. Jalankan sekali per restore (menjalankannya dua kali tidak merusak apa pun).
 
 ### Bila .env atau dump bocor
 
-Dump berisi hash password, sesi, dan token undangan serta reset. Dump tidak memuat isi `.env`, tetapi siapa pun yang bisa membaca folder backup biasanya bisa membaca `.env`, jadi ganti semuanya. Saat restore karena insiden, kerjakan ini setelah `admin after-restore` dan **sebelum** `$DC up -d`.
+Dump berisi hash password, sesi, token undangan serta reset, dan token tautan publik halaman (apa adanya). Dump tidak memuat isi `.env`, tetapi siapa pun yang bisa membaca folder backup biasanya bisa membaca `.env`, jadi ganti semuanya. Saat restore karena insiden, kerjakan ini setelah `admin after-restore` dan **sebelum** `$DC up -d`.
 
 ```bash
 # 1. Hentikan aplikasi; db tetap berjalan (collab lebih dulu menyimpan isi yang tertunda)
 $DC stop web collab api
 # 2. Cabut semua sesi, tautan reset password, dan undangan yang belum dipakai: semua orang harus login lagi
 $DC exec -T db psql -U pm -d pm -v ON_ERROR_STOP=1 -c "DELETE FROM sessions" -c "DELETE FROM password_resets" -c "DELETE FROM invites WHERE accepted_at IS NULL"
+# 2b. Matikan semua tautan publik halaman (lewati bila database belum di 0028, atau sesudah `admin after-restore` yang sudah melakukannya)
+$DC exec -T db psql -U pm -d pm -v ON_ERROR_STOP=1 -c "UPDATE pages SET share_token = NULL, share_token_hash = NULL, shared_by = NULL, shared_at = NULL, version = version + 1 WHERE share_token IS NOT NULL"
 # 3. Password database: di Postgres dulu, baru di .env (bila Postgres menolak, .env tidak berubah)
 chmod 600 .env
 [ -z "$(tail -c1 .env)" ] || echo >> .env

@@ -227,3 +227,29 @@ test("overSibling: the sibling under the pointer, else the nearest one", () => {
   expect(overSibling(rects, 900)).toBe("c");
   expect(overSibling([], 10)).toBeNull();
 });
+
+test("a public page says Publik in the list, and so do its sub-pages; switching it off takes both away", () => {
+  const pages = [page("a", { is_public: true }), page("b", { parent_id: "a" }), page("c", { sort_key: "a1" })];
+  render(pages);
+  const marked = () => ["a", "b", "c"].filter((id) => row(id).querySelector("[data-page-public]") !== null);
+  expect(marked()).toEqual(["a", "b"]);
+  render([{ ...pages[0], is_public: false, version: 2 }, pages[1], pages[2]]);
+  expect(marked()).toEqual([]);
+});
+
+test("Sub-halaman baru under a public page is for its creator or an admin; others read why not", async () => {
+  const theirs = page("a", { is_public: true, created_by: "u2" });
+  render([theirs]);
+  await openMenu("a");
+  const blocked = item("Sub-halaman baru");
+  expect(blocked.getAttribute("aria-disabled")).toBe("true");
+  expect(blocked.textContent).toContain("Halaman ini publik: hanya pembuatnya atau admin yang bisa menambah sub-halaman.");
+  act(() => blocked.click());
+  expect(actions.addSub).not.toHaveBeenCalled();
+
+  act(() => root.render(null));
+  render([theirs], { me: { id: "u-me", admin: true } });
+  await openMenu("a");
+  act(() => item("Sub-halaman baru").click());
+  expect(actions.addSub).toHaveBeenCalledTimes(1);
+});

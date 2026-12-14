@@ -62,7 +62,7 @@ const scopeWhere = `
 // visibility join (pm_visible_project_ids is inlined by the planner; it is
 // never called per row). An item reaches the results only through it.
 const visibleFrom = `
-      JOIN projects p ON p.id = w.project_id
+      JOIN projects p ON p.id = w.project_id AND NOT p.is_system
       JOIN pm_visible_project_ids($1::uuid) v ON v.project_id = w.project_id`
 
 // headlineMaxChars caps the text ts_headline reads (it re-parses its whole

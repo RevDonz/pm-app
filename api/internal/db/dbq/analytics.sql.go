@@ -17,7 +17,7 @@ WITH vis AS (
     SELECT p.id, p.key, p.name, p.emoji
     FROM projects p
     JOIN pm_visible_project_ids($1::uuid) v ON v.project_id = p.id
-    WHERE p.archived_at IS NULL
+    WHERE p.archived_at IS NULL AND NOT p.is_system
 ), live AS (
     SELECT w.id, w.project_id, w.created_at, w.archived_at, w.due_date, s.category
     FROM work_items w

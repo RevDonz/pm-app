@@ -1,7 +1,7 @@
 "use client";
 
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import { History, Link2, MoreHorizontal, Trash2 } from "lucide-react";
+import { Globe, History, Link2, MoreHorizontal, Trash2 } from "lucide-react";
 import { cn } from "@/components/ui/cn";
 import { showSnackbar } from "@/lib/snackbar";
 import { DELETE_HELP } from "./PageRowMenu";
@@ -19,6 +19,8 @@ async function copyLink() {
 }
 
 export interface PageMenuProps {
+  /** Opens the public link dialog; without it the entry is not there. */
+  onShare?: () => void;
   /** Opens the history (3b T23); without it the entry is not there. */
   onHistory?: () => void;
   /** Asks, then deletes (3b T23); without it the entry is not there. */
@@ -27,8 +29,8 @@ export interface PageMenuProps {
   canDelete?: boolean;
 }
 
-/** ⋯ of the open page: Riwayat · Salin tautan · Hapus halaman. */
-export function PageMenu({ onHistory, onDelete, canDelete = true }: PageMenuProps) {
+/** ⋯ of the open page: Bagikan · Riwayat · Salin tautan · Hapus halaman. */
+export function PageMenu({ onShare, onHistory, onDelete, canDelete = true }: PageMenuProps) {
   return (
     <Menu.Root modal={false}>
       <Menu.Trigger
@@ -40,6 +42,12 @@ export function PageMenu({ onHistory, onDelete, canDelete = true }: PageMenuProp
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Content align="end" sideOffset={4} collisionPadding={8} className="z-[60] min-w-52 max-w-[min(18rem,calc(100vw-2rem))] rounded-card border border-border bg-surface p-1 shadow-card">
+          {onShare && (
+            <Menu.Item onSelect={onShare} className={itemClass}>
+              <Globe aria-hidden className="size-4 text-muted" />
+              Bagikan
+            </Menu.Item>
+          )}
           {onHistory && (
             <Menu.Item onSelect={onHistory} className={itemClass}>
               <History aria-hidden className="size-4 text-muted" />

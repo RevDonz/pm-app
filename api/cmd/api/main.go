@@ -181,7 +181,8 @@ func adminReactivate(args []string) error {
 // adminAfterRestore must run once right after a database restore, before the
 // api serves clients: it pushes every project's event seq past anything a
 // client may hold, so stale clients get resync_required (see
-// events.RestoreSeqJump).
+// events.RestoreSeqJump). It also ends every public page link: one switched
+// off since the backup would be alive again.
 func adminAfterRestore(args []string) error {
 	if len(args) > 0 {
 		return errors.New("usage: api admin after-restore")
@@ -197,6 +198,11 @@ func adminAfterRestore(args []string) error {
 		return err
 	}
 	fmt.Printf("event seq of %d project(s) advanced by %d; clients will reload their boards\n", n, events.RestoreSeqJump)
+	links, err := pages.EndAllShares(ctx, pool)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%d public page link(s) switched off; share those pages again where still wanted\n", links)
 	return nil
 }
 

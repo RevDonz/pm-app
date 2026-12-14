@@ -18,6 +18,7 @@ import (
 	"pmapp/internal/filter"
 	"pmapp/internal/httpx"
 	"pmapp/internal/items"
+	"pmapp/internal/mutation"
 	"pmapp/internal/views"
 	"pmapp/internal/wib"
 )
@@ -164,6 +165,13 @@ func (h *Handlers) project(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		q := dbq.New(tx)
+		system, err := q.IsSystemProject(ctx, pid)
+		if err != nil {
+			return err
+		}
+		if system {
+			return mutation.ErrSystemProject()
+		}
 		rg, e := ParseRange(query, now)
 		if e != nil {
 			return e

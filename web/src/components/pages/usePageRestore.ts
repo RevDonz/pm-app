@@ -21,7 +21,7 @@ export function usePageRestore(sync: ProjectSync, projectId: string) {
   const qc = useQueryClient();
   const busy = useRef(new Set<string>());
   return useCallback(
-    async (page: Pick<PageMeta, "id" | "title">, { say, focusFallback }: { say: boolean; focusFallback?: string }): Promise<RestoreResult> => {
+    async (page: Pick<PageMeta, "id" | "title"> & Partial<Pick<PageMeta, "parent_id">>, { say, focusFallback }: { say: boolean; focusFallback?: string }): Promise<RestoreResult> => {
       if (busy.current.has(page.id)) return "busy";
       busy.current.add(page.id);
       const title = `"${pageTitle(page)}"`;
@@ -31,7 +31,11 @@ export function usePageRestore(sync: ProjectSync, projectId: string) {
       try {
         const answer = await restorePage(page.id, cmid);
         sync.confirm(cmid, { page: answer.page });
-        if (answer.moved_to_top) text = `${title} dipulihkan ke tingkat atas karena induknya masih di Sampah.`;
+        if (answer.moved_to_top) {
+          // A parent that is still listed and public is one this person may not put pages under.
+          const why = sync.getState().pages.get(page.parent_id ?? "")?.is_public ? "induknya kini publik" : "induknya masih di Sampah";
+          text = `${title} dipulihkan ke tingkat atas karena ${why}.`;
+        }
         else if (say) text = `${title} dipulihkan.`;
       } catch (err) {
         result = err instanceof ApiError && err.status === 404 ? "gone" : "failed";

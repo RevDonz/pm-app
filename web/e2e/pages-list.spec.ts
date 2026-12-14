@@ -67,7 +67,7 @@ test("create, rename, sub-page, drag, move and delete: the other browser follows
   await live(b);
 
   // Create: the new page opens with the focus in its title.
-  await a.getByRole("button", { name: "Halaman baru" }).click();
+  await a.getByRole("main").getByRole("button", { name: "Halaman baru" }).click();
   await expect(b.getByRole("link", { name: "Tanpa judul" })).toBeVisible(FAST);
   await expect(a).toHaveURL(new RegExp(`/p/${project.key}/pages/[0-9a-f-]{36}$`));
   await expect(a.getByRole("textbox", { name: "Judul halaman" })).toBeFocused();
@@ -209,7 +209,7 @@ test("a member cannot delete someone else's page and reads why; an archived proj
 
   const res = await a.request.post(`/api/projects/${project.id}/archive`, { headers: { Origin: ORIGIN } });
   expect(res.status()).toBe(200);
-  await expect(b.getByRole("button", { name: "Halaman baru" })).toHaveCount(0);
+  await expect(b.getByRole("main").getByRole("button", { name: "Halaman baru" })).toHaveCount(0);
   await expect(menuOf(b, "Kebijakan")).toHaveCount(0);
   await b.getByRole("link", { name: "Kebijakan" }).click();
   await expect(b).toHaveURL(new RegExp(page.id));

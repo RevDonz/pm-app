@@ -7,7 +7,7 @@ import { cspHeader, newNonce, REQUESTER_CSP, withPolicy } from "@/lib/csp";
  * theme script (x-nonce). connect-src allows the WebSocket on the request's Host — ws:// in plain http
  * (dev, e2e), wss:// when the proxy in front says the browser used https (X-Forwarded-Proto). `next dev`
  * also needs 'unsafe-eval' (React's dev tooling); the production build does not get it.
- * /r/* keeps its stricter next.config.ts headers as a second, also enforced, policy (R13).
+ * /r/* and /s/* keep their stricter next.config.ts headers as a second, also enforced, policy (R13).
  */
 export function proxy(request: NextRequest) {
   const nonce = newNonce();
@@ -23,9 +23,9 @@ export function proxy(request: NextRequest) {
   requestHeaders.set("Content-Security-Policy", policy);
 
   const response = NextResponse.next({ request: { headers: requestHeaders } });
-  // A header set here replaces the next.config.ts one: /r/* gets its own policy back as a second policy.
-  const isRequester = request.nextUrl.pathname.startsWith("/r/");
-  response.headers.set("Content-Security-Policy", isRequester ? withPolicy(policy, REQUESTER_CSP) : policy);
+  // A header set here replaces the next.config.ts one: the public token pages get theirs back as a second policy.
+  const isPublic = /^\/[rs]\//.test(request.nextUrl.pathname);
+  response.headers.set("Content-Security-Policy", isPublic ? withPolicy(policy, REQUESTER_CSP) : policy);
   return response;
 }
 

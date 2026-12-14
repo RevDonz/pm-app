@@ -11,7 +11,7 @@ export function AccessRevokedDialog({ projectHref, text }: { projectHref: string
   return (
     <PageEndDialog title="Anda tidak lagi punya akses ke halaman ini." text={text ? "Ketikan Anda dari beberapa detik terakhir mungkin belum tersimpan." : undefined}>
       {text && <CopyTextButton text={text} />}
-      <Button onClick={() => router.push(projectHref)}>Kembali ke proyek</Button>
+      <Button onClick={() => router.push(projectHref || "/pages")}>{projectHref ? "Kembali ke proyek" : "Kembali ke daftar"}</Button>
     </PageEndDialog>
   );
 }

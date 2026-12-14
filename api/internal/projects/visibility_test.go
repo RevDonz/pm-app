@@ -263,7 +263,7 @@ func TestListViewableProjectsFollowsFixture(t *testing.T) {
 func TestListArchivedViewableProjectsFollowsFixture(t *testing.T) {
 	pool := testutil.NewTestDB(t)
 	f := testutil.NewVisFixture(t, pool)
-	_, err := pool.Exec(context.Background(), `UPDATE projects SET archived_at = now()`)
+	_, err := pool.Exec(context.Background(), `UPDATE projects SET archived_at = now() WHERE NOT is_system`)
 	require.NoError(t, err)
 	q := dbq.New(pool)
 	for _, u := range f.Users() {

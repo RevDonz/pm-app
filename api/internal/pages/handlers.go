@@ -22,7 +22,7 @@ import (
 )
 
 // Handlers serves the page metadata endpoints. Reading needs view access to
-// the project (projects.Require); writing goes through mutation.RequireWrite
+// the project (projects.Require); writing goes through mutation.RequirePagesWrite
 // (project lock, visibility, not archived). sessions must be the instance
 // server.New builds, so session/token policy set on it reaches these routes.
 type Handlers struct {
@@ -32,6 +32,7 @@ type Handlers struct {
 	collab     CollabConfig
 	tokenLimit *httpx.RateLimiter
 	now        func() time.Time
+	baseURL    string // the origin public share links start with
 }
 
 // NewHandlers returns the page handlers; d may be nil.
@@ -52,6 +53,12 @@ func (h *Handlers) WithCollab(c CollabConfig) *Handlers {
 	return h
 }
 
+// WithBaseURL sets the public origin of share links. It returns h.
+func (h *Handlers) WithBaseURL(u string) *Handlers {
+	h.baseURL = u
+	return h
+}
+
 // Mount registers the routes on r (the /api router).
 func (h *Handlers) Mount(r chi.Router) {
 	r.Group(func(r chi.Router) {
@@ -66,6 +73,9 @@ func (h *Handlers) Mount(r chi.Router) {
 		r.Get("/pages/{id}/revisions", h.revisions)
 		r.Get("/page-revisions/{id}", h.revision)
 		r.Post("/pages/{id}/collab-token", h.collabToken)
+		r.Get("/pages/{id}/share", h.getShare)
+		r.Post("/pages/{id}/share", h.enableShare)
+		r.Delete("/pages/{id}/share", h.disableShare)
 	})
 }
 
@@ -159,11 +169,11 @@ func (h *Handlers) restore(w http.ResponseWriter, r *http.Request) {
 		// The page may be in the trash: resolve its project whatever its state.
 		pid, err := mutation.RequireEntityWrite(ctx, tx, user, func(q *dbq.Queries) (uuid.UUID, error) {
 			return q.GetPageProjectIDAny(ctx, id)
-		}, ErrPageNotFound, mutation.RequireWrite)
+		}, ErrPageNotFound, mutation.RequirePagesWrite)
 		if err != nil {
 			return err
 		}
-		out, moved, err = Restore(ctx, tx, pid, id, user.ID, cmid)
+		out, moved, err = Restore(ctx, tx, pid, id, user, cmid)
 		return err
 	}) {
 		return
@@ -286,10 +296,10 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 	}
 	var out Meta
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
-		if e := mutation.RequireWrite(ctx, tx, user, pid); e != nil {
+		if e := mutation.RequirePagesWrite(ctx, tx, user, pid); e != nil {
 			return e
 		}
-		out, err = Create(ctx, tx, pid, in, user.ID, cmid)
+		out, err = Create(ctx, tx, pid, in, user, cmid)
 		return err
 	}) {
 		return
@@ -392,7 +402,7 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 		if _, err := requirePageWrite(ctx, tx, user, id); err != nil {
 			return err
 		}
-		out, err = Update(ctx, tx, id, p, user.ID, cmid)
+		out, err = Update(ctx, tx, id, p, user, cmid)
 		return err
 	}) {
 		return
@@ -407,5 +417,5 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 func requirePageWrite(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID) (uuid.UUID, error) {
 	return mutation.RequireEntityWrite(ctx, tx, user, func(q *dbq.Queries) (uuid.UUID, error) {
 		return q.GetLivePageProjectID(ctx, id)
-	}, ErrPageNotFound, mutation.RequireWrite)
+	}, ErrPageNotFound, mutation.RequirePagesWrite)
 }

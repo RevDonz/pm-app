@@ -31,6 +31,7 @@ type Meta struct {
 	Version          int64      `json:"version"`
 	ContentRev       int64      `json:"content_rev"`
 	HasContent       bool       `json:"has_content"`
+	IsPublic         bool       `json:"is_public"` // has a public link of its own
 	CreatedBy        *uuid.UUID `json:"created_by"`
 	CreatedAt        time.Time  `json:"created_at"`
 	UpdatedBy        *uuid.UUID `json:"updated_by"`
@@ -40,7 +41,8 @@ type Meta struct {
 }
 
 // UpdatedPayload is the page.updated payload: Meta plus the names of what
-// changed, a subset of FieldTitle, FieldParent, FieldOrder, FieldContent.
+// changed, a subset of FieldTitle, FieldParent, FieldOrder, FieldContent,
+// FieldShare.
 type UpdatedPayload struct {
 	Meta
 	Fields []string `json:"fields"`
@@ -52,6 +54,7 @@ const (
 	FieldParent  = "parent"
 	FieldOrder   = "order"
 	FieldContent = "content"
+	FieldShare   = "share"
 )
 
 func tsPtr(t pgtype.Timestamptz) *time.Time {
@@ -66,7 +69,7 @@ func tsPtr(t pgtype.Timestamptz) *time.Time {
 // (pages.sql selects them in one order), so one conversion serves them all.
 type metaRow interface {
 	dbq.ListProjectPagesRow | dbq.GetPageMetaRow | dbq.LockPageRow | dbq.InsertPageRow | dbq.UpdatePageMetaRow |
-		dbq.RestorePageRow | dbq.ListProjectTrashPagesRow | dbq.UpdatePageContentRow
+		dbq.RestorePageRow | dbq.ListProjectTrashPagesRow | dbq.UpdatePageContentRow | dbq.SetPageShareRow
 }
 
 // toMeta converts a metadata row: the one place that copies its fields.
@@ -74,7 +77,7 @@ func toMeta[R metaRow](row R) Meta {
 	r := dbq.ListProjectPagesRow(row)
 	return Meta{
 		ID: r.ID, ProjectID: r.ProjectID, ParentID: r.ParentID, Title: r.Title, SortKey: r.SortKey,
-		Version: r.Version, ContentRev: r.ContentRev, HasContent: r.HasContent,
+		Version: r.Version, ContentRev: r.ContentRev, HasContent: r.HasContent, IsPublic: r.IsPublic,
 		CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt.Time, UpdatedBy: r.UpdatedBy, UpdatedAt: r.UpdatedAt.Time,
 		ContentUpdatedBy: r.ContentUpdatedBy, ContentUpdatedAt: tsPtr(r.ContentUpdatedAt),
 	}

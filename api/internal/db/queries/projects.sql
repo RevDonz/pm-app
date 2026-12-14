@@ -3,7 +3,7 @@ SELECT event_seq FROM projects WHERE id = $1;
 
 -- name: CreateProject :one
 INSERT INTO projects (id, key, name, emoji, is_private, created_by)
-VALUES ($1, $2, $3, $4, $5, $6)
+VALUES ($1, $2, $3, $4, $5, sqlc.arg(created_by)::uuid)
 RETURNING id, key, name, emoji, is_private, created_at, archived_at, auto_archive_days;
 
 -- name: InsertStatus :exec
@@ -34,6 +34,10 @@ SELECT u.user_id::uuid AS user_id
 FROM unnest(sqlc.arg(user_ids)::uuid[]) AS u(user_id)
 WHERE pm_can_view_project(sqlc.arg(project_id), u.user_id);
 
+-- name: IsSystemProject :one
+-- The hidden project of the general pages (0029); false for a missing one.
+SELECT EXISTS (SELECT 1 FROM projects WHERE id = $1 AND is_system);
+
 -- name: GetProject :one
 -- The columns of projects.Project; GetProjectRow is the shape every project
 -- query below returns (struct conversions in projects.toProject callers).
@@ -43,7 +47,7 @@ SELECT id, key, name, emoji, is_private, created_at, archived_at, auto_archive_d
 SELECT p.id, p.key, p.name, p.emoji, p.is_private, p.created_at, p.archived_at, p.auto_archive_days
 FROM projects p
 JOIN pm_visible_project_ids($1) v ON v.project_id = p.id
-WHERE p.archived_at IS NULL
+WHERE p.archived_at IS NULL AND NOT p.is_system
 ORDER BY p.name, p.id;
 
 -- name: ListArchivedViewableProjects :many
@@ -51,7 +55,7 @@ ORDER BY p.name, p.id;
 SELECT p.id, p.key, p.name, p.emoji, p.is_private, p.created_at, p.archived_at, p.auto_archive_days
 FROM projects p
 JOIN pm_visible_project_ids($1) v ON v.project_id = p.id
-WHERE p.archived_at IS NOT NULL
+WHERE p.archived_at IS NOT NULL AND NOT p.is_system
 ORDER BY p.name, p.id;
 
 -- name: SetProjectArchived :one
@@ -120,4 +124,4 @@ SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND deactivated_at IS NULL);
 -- Serialises mutations of one project; first statement of every mutating tx.
 -- archived_at is read under the lock (mutation.RequireWrite: 409
 -- project_archived), so an archive and a write never interleave.
-SELECT id, archived_at FROM projects WHERE id = $1 FOR NO KEY UPDATE;
+SELECT id, archived_at, is_system FROM projects WHERE id = $1 FOR NO KEY UPDATE;

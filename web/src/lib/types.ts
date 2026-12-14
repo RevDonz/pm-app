@@ -266,6 +266,8 @@ export interface PageMeta {
   version: number;
   content_rev: number;
   has_content: boolean;
+  /** It has a public link of its own. Absent from an api before sharing. */
+  is_public?: boolean;
   created_by: string | null;
   created_at: string;
   updated_by: string | null;

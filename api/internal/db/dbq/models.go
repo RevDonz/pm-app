@@ -226,6 +226,10 @@ type Page struct {
 	DeletedBy            *uuid.UUID         `json:"deleted_by"`
 	DeleteBatch          *uuid.UUID         `json:"delete_batch"`
 	SearchVec            interface{}        `json:"search_vec"`
+	ShareToken           *string            `json:"share_token"`
+	ShareTokenHash       []byte             `json:"share_token_hash"`
+	SharedBy             *uuid.UUID         `json:"shared_by"`
+	SharedAt             pgtype.Timestamptz `json:"shared_at"`
 }
 
 type PageMentionLog struct {
@@ -263,10 +267,11 @@ type Project struct {
 	IsPrivate       bool               `json:"is_private"`
 	EventSeq        int64              `json:"event_seq"`
 	ItemSeq         int64              `json:"item_seq"`
-	CreatedBy       uuid.UUID          `json:"created_by"`
+	CreatedBy       *uuid.UUID         `json:"created_by"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	ArchivedAt      pgtype.Timestamptz `json:"archived_at"`
 	AutoArchiveDays *int16             `json:"auto_archive_days"`
+	IsSystem        bool               `json:"is_system"`
 }
 
 type ProjectEvent struct {

@@ -93,7 +93,7 @@ top AS (
     ORDER BY exact DESC, title_hit DESC, rank DESC, touched DESC, pg.id
     LIMIT $7::int
 )
-SELECT t.id, t.title, p.id, p.key, p.name, p.emoji,
+SELECT t.id, t.title, p.id, CASE WHEN p.is_system THEN '' ELSE p.key END, p.name, p.emoji,
        CASE WHEN t.title_hit THEN 'title' ELSE 'content' END,
        CASE WHEN NOT t.title_hit THEN
            (SELECT ` + headlineSQL("pg.content_text", 8) + `

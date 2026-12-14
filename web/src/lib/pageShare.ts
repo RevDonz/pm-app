@@ -1,0 +1,58 @@
+// "Bagikan ke publik": the member calls that switch a page's public link, the
+// one public read behind /s/{token}, and the pure parts of both screens.
+
+import { apiFetch, newMutationId } from "./api";
+import type { Json } from "./types";
+
+export interface PageShare {
+  is_public: boolean;
+  /** The full link while public, else null. */
+  url: string | null;
+}
+
+/** All a public reader gets of a page: its title and its allow-listed document. */
+export interface SharedPage {
+  title: string;
+  content: Json | null;
+}
+
+export interface SharedRoot extends SharedPage {
+  subpages: { id: string; title: string }[];
+}
+
+const TIMEOUT_MS = 15_000;
+
+const sharePath = (pageId: string) => `/api/pages/${encodeURIComponent(pageId)}/share`;
+
+export function fetchShare(pageId: string, signal?: AbortSignal): Promise<PageShare> {
+  return apiFetch(sharePath(pageId), { signal, timeoutMs: TIMEOUT_MS });
+}
+
+/** On (a new link, unless it is on already) or off (the link is dead at once). */
+export function setShare(pageId: string, on: boolean): Promise<PageShare> {
+  return apiFetch(sharePath(pageId), { method: on ? "POST" : "DELETE", mutationId: newMutationId(), timeoutMs: TIMEOUT_MS });
+}
+
+const publicPath = (token: string) => `/api/share/${encodeURIComponent(token)}`;
+
+export function fetchSharedRoot(token: string, signal?: AbortSignal): Promise<SharedRoot> {
+  return apiFetch(publicPath(token), { signal, timeoutMs: TIMEOUT_MS });
+}
+
+export function fetchSharedSub(token: string, id: string, signal?: AbortSignal): Promise<SharedPage> {
+  return apiFetch(`${publicPath(token)}/pages/${encodeURIComponent(id)}`, { signal, timeoutMs: TIMEOUT_MS });
+}
+
+/** Why a page can be read without logging in: its own link, its parent's (one level), or null. */
+export function publicVia(page: { is_public?: boolean }, parent: { is_public?: boolean } | undefined): "self" | "parent" | null {
+  if (page.is_public) return "self";
+  return parent?.is_public ? "parent" : null;
+}
+
+/** `sub`: the page is a sub-page, which can have none of its own. */
+export function shareWarning(subPages: number, sub: boolean): string {
+  const base = "Siapa pun yang punya tautan ini bisa membacanya tanpa masuk";
+  if (sub) return `${base}.`;
+  const count = subPages > 0 ? `, termasuk ${subPages} sub-halaman` : "";
+  return `${base}${count}. Sub-halaman yang ditambahkan nanti juga ikut terbaca.`;
+}

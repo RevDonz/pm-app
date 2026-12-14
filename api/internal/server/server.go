@@ -149,7 +149,7 @@ func New(deps Deps) http.Handler {
 		// Every mutating /api request must come from BASE_URL. Later routes mount here and inherit it.
 		// requester.Headers first: the public page's no-referrer/no-store
 		// headers must be on its 403s too.
-		r.Use(requester.Headers, httpx.RequireOrigin(deps.BaseURL))
+		r.Use(requester.Headers, pages.ShareHeaders, httpx.RequireOrigin(deps.BaseURL))
 		r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 			httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		})
@@ -168,11 +168,12 @@ func New(deps Deps) http.Handler {
 		cyclesH.Mount(r)
 		analyticsH.Mount(r)
 		modules.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
-		pages.NewHandlers(deps.Pool, sessions, deps.Dispatcher).WithCollab(deps.Collab).Mount(r)
+		pages.NewHandlers(deps.Pool, sessions, deps.Dispatcher).WithCollab(deps.Collab).WithBaseURL(deps.BaseURL).Mount(r)
 		views.NewHandlers(deps.Pool, sessions, deps.Dispatcher, viewsPub).Mount(r)
 		attachmentsH.Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
-		requesterH.Mount(r) // public: no session
+		requesterH.Mount(r)                                             // public: no session
+		pages.NewShareHandlers(deps.Pool, deps.TrustedProxies).Mount(r) // public: no session
 	})
 	return r
 }

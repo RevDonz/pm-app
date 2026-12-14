@@ -90,14 +90,16 @@ func Delete(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID, cmid s
 // page is an idempotent no-op (P21: current Meta, no event). Each page keeps
 // its parent and order, except that a page whose parent is not restored with
 // it and is no longer a live top-level page of the project (still in the
-// trash, purged, or itself a sub-page by now: one level, G16) goes to the
-// top level after the last page; movedToTop reports that for the requested
+// trash, purged, itself a sub-page by now: one level, G16; or public and not
+// one user may move it under: mayPlaceUnder, mayMoveUnder) goes to the top
+// level after the last page; movedToTop reports that for the requested
 // page. A kept key that a live sibling took meanwhile is moved just after
 // it. A page deleted more than TrashRetention ago is 404 page_not_found,
 // like a purged one. Restoring past MaxPagesPerProject live pages is 409
 // too_many_pages.
 // The caller took the lock of the page's project, projectID.
-func Restore(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, actor uuid.UUID, cmid string) (Meta, bool, error) {
+func Restore(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, user auth.User, cmid string) (Meta, bool, error) {
+	actor := user.ID
 	q := dbq.New(tx)
 	cur, err := q.LockPageAny(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -118,7 +120,7 @@ func Restore(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, actor uuid
 		}
 		return toMeta(live), false, nil
 	}
-	batch := []dbq.LockDeleteBatchRow{{ID: cur.ID, ParentID: cur.ParentID, SortKey: cur.SortKey}}
+	batch := []dbq.LockDeleteBatchRow{{ID: cur.ID, ParentID: cur.ParentID, SortKey: cur.SortKey, CreatedBy: cur.CreatedBy}}
 	if cur.DeleteBatch != nil {
 		if batch, err = q.LockDeleteBatch(ctx, dbq.LockDeleteBatchParams{ProjectID: pid, DeleteBatch: *cur.DeleteBatch}); err != nil {
 			return Meta{}, false, fmt.Errorf("pages: lock batch: %w", err)
@@ -129,7 +131,7 @@ func Restore(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, actor uuid
 		return Meta{}, false, fmt.Errorf("pages: count: %w", err)
 	}
 	if n+int64(len(batch)) > MaxPagesPerProject {
-		return Meta{}, false, errTooManyPages()
+		return Meta{}, false, errTooManyPages(projectID)
 	}
 	inBatch := make(map[uuid.UUID]bool, len(batch))
 	for _, p := range batch {
@@ -138,7 +140,7 @@ func Restore(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, actor uuid
 	var out Meta
 	var movedToTop bool
 	for _, p := range batch {
-		parent, key, moved, err := restoredPlace(ctx, q, pid, p, inBatch)
+		parent, key, moved, err := restoredPlace(ctx, q, pid, p, inBatch, user)
 		if err != nil {
 			return Meta{}, false, err
 		}
@@ -158,7 +160,7 @@ func Restore(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, actor uuid
 }
 
 // restoredPlace decides where a page of a restored batch goes (see Restore).
-func restoredPlace(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, p dbq.LockDeleteBatchRow, inBatch map[uuid.UUID]bool) (*uuid.UUID, string, bool, error) {
+func restoredPlace(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, p dbq.LockDeleteBatchRow, inBatch map[uuid.UUID]bool, user auth.User) (*uuid.UUID, string, bool, error) {
 	parent, key := p.ParentID, p.SortKey
 	moved := false
 	if parent != nil && !inBatch[*parent] {
@@ -168,7 +170,7 @@ func restoredPlace(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, p d
 			moved = true
 		case err != nil:
 			return nil, "", false, fmt.Errorf("pages: restore parent: %w", err)
-		case pr.ParentID != nil:
+		case pr.ParentID != nil, !mayPlaceUnder(user, pr), !mayMoveUnder(user, pr, p.CreatedBy):
 			moved = true
 		}
 	}

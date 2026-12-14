@@ -12,7 +12,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { LoadFailed } from "@/components/ui/LoadFailed";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { cn } from "@/components/ui/cn";
-import { buildPageTree, fetchTrash, filterPageTree, keepOpenBy, pagesOpenBy, pageTrashKey, siblingsOf } from "@/lib/pages";
+import { buildPageTree, fetchTrash, filterPageTree, GENERAL_PROJECT, keepOpenBy, pagesBase, pagesOpenBy, pageTrashKey, siblingsOf } from "@/lib/pages";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
 import { retryProject } from "@/lib/sync/socket";
 import { useProject } from "@/lib/sync/useProject";
@@ -69,7 +69,7 @@ function ListSkeleton() {
 }
 
 /**
- * The Halaman tab (spec §5.6.9, P24), around every /p/[key]/pages route:
+ * The Halaman tab (spec §5.6.9, P24), around every /p/[key]/pages and /pages route:
  * - from 1280 px the list is a 280 px sidebar, the open page beside it (nothing open: a hint);
  * - at 768–1279 px an open page has the full width and the list is a drawer ("Daftar halaman");
  * - below 768 px the list and an open page are two screens.
@@ -88,7 +88,8 @@ export function PagesShell({ children }: { children: ReactNode }) {
   const phone = useMediaQuery("(max-width: 767px)");
   const now = useNow();
   const searchId = useId();
-  const base = `/p/${encodeURIComponent(project.key)}/pages`;
+  const base = pagesBase(project.key);
+  const general = project.id === GENERAL_PROJECT.id;
   const loaded = state.project !== null;
 
   const [query, setQuery] = useState("");
@@ -153,7 +154,7 @@ export function PagesShell({ children }: { children: ReactNode }) {
 
   const forbidden = state.status === "forbidden" && (
     <p role="alert" className="mx-auto mt-16 max-w-md text-center text-lg font-semibold text-danger">
-      Anda tidak lagi punya akses ke proyek ini
+      Anda tidak lagi punya akses ke {general ? "halaman ini" : "proyek ini"}
     </p>
   );
   // An open page stays: what was typed in it exists only there (its AccessRevokedDialog leads out).
@@ -199,7 +200,11 @@ export function PagesShell({ children }: { children: ReactNode }) {
             filled && newButton
           )}
         </div>
-        {!drawerOpen && <p className="text-sm text-muted">Catatan rapat, spesifikasi, dan panduan tim. Diedit bersama secara langsung.</p>}
+        {!drawerOpen && (
+          <p className="text-sm text-muted">
+            {general ? "Catatan rapat, tutorial, dan pengumuman untuk semua anggota." : "Catatan rapat, spesifikasi, dan panduan tim."} Diedit bersama secara langsung.
+          </p>
+        )}
       </header>
       {drawerOpen && filled && newButton}
       {!loaded ? (
@@ -209,7 +214,7 @@ export function PagesShell({ children }: { children: ReactNode }) {
           <ListSkeleton />
         )
       ) : !filled ? (
-        <EmptyState icon={FileText} text="Belum ada halaman. Tulis catatan rapat, spesifikasi, atau panduan tim di sini." action={newButton} role="status" />
+        <EmptyState icon={FileText} text={`Belum ada halaman. Tulis catatan rapat, ${general ? "tutorial, atau pengumuman" : "spesifikasi, atau panduan tim"} di sini.`} action={newButton} role="status" />
       ) : (
         <>
           <div className={cn("relative", !split && !inDrawer && "md:max-w-sm")}>
@@ -319,7 +324,7 @@ export function PagesShell({ children }: { children: ReactNode }) {
         <div className="min-h-0 flex-1 overflow-y-auto p-3">{drawerOpen && list}</div>
       </Dialog>
 
-      {movingPage && <MovePageDialog page={movingPage} tree={tree} onMove={(parentId) => changeParent(movingPage, parentId)} onClose={() => setMoving(null)} />}
+      {movingPage && <MovePageDialog page={movingPage} tree={tree} me={me} onMove={(parentId) => changeParent(movingPage, parentId)} onClose={() => setMoving(null)} />}
       {deletingPage && (
         <DeletePageDialog
           page={deletingPage}

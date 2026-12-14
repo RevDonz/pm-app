@@ -79,7 +79,7 @@ beforeEach(() => {
   }) as unknown as typeof window.matchMedia;
   vi.stubGlobal("WebSocket", server.WebSocket);
   vi.stubGlobal("fetch", (url: string, init: RequestInit = {}) => {
-    const what = url.endsWith("/collab-token") ? "token" : url.endsWith("/revisions") ? "revisions" : `${init.method ?? "GET"}`;
+    const what = url.endsWith("/collab-token") ? "token" : url.endsWith("/revisions") ? "revisions" : url.endsWith("/share") ? "share" : `${init.method ?? "GET"}`;
     calls.push({ what, ...(init.body ? { body: JSON.parse(String(init.body)) } : {}) });
     if (answers[what]) return Promise.resolve(answers[what](init));
     if (what === "token") return Promise.resolve(json({ token: tokenFor(ME), expires_at: "", url: "/collab", document: `page:${PAGE}`, mode }));
@@ -726,12 +726,12 @@ describe("the title", () => {
 const openMenu = () => act(() => void button("Aksi halaman").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
 const menuItems = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
 
-test("⋯ is Riwayat · Salin tautan · Hapus halaman; it copies the link", async () => {
+test("⋯ is Bagikan · Riwayat · Salin tautan · Hapus halaman; it copies the link", async () => {
   const texts = clipboard();
   window.history.replaceState(null, "", `/p/BIL/pages/${PAGE}`);
   await opened();
   openMenu();
-  expect(menuItems().map((m) => m.textContent)).toEqual(["Riwayat", "Salin tautan", "Hapus halaman"]);
+  expect(menuItems().map((m) => m.textContent)).toEqual(["Bagikan", "Riwayat", "Salin tautan", "Hapus halaman"]);
   await act(async () => button("Salin tautan").click());
   expect(texts).toEqual([`http://localhost:3000/p/BIL/pages/${PAGE}`]);
   expect(getSnackbar()?.text).toBe("Tautan halaman disalin.");
@@ -798,7 +798,7 @@ test("somebody else's page: Hapus halaman says why not, and asks nothing", async
 test("an archived project: the history can be read, nothing can be deleted", async () => {
   await opened({ archived: true });
   openMenu();
-  expect(menuItems().map((m) => m.textContent)).toEqual(["Riwayat", "Salin tautan"]);
+  expect(menuItems().map((m) => m.textContent)).toEqual(["Bagikan", "Riwayat", "Salin tautan"]);
 });
 
 // The page is left with a line that collab never got, and a colleague deletes it meanwhile.
@@ -862,4 +862,19 @@ test("the server refuses what was typed: the page stops being editable, says why
   expect(server.sockets).toHaveLength(1);
   await act(async () => button("Salin isi sebagai teks").click());
   expect(texts).toEqual(["ditolak"]);
+});
+
+test("a public page says so, its sub-page too; Bagikan opens the dialog and gives the focus back", async () => {
+  answers.share = () => json({ is_public: false, url: null });
+  load([meta({ parent_id: PARENT }), meta({ id: PARENT, title: "Induk", is_public: true })]);
+  render();
+  await later(100);
+  expect(host.querySelector("[data-page-public]")?.getAttribute("title")).toBe("Publik lewat halaman induk");
+  act(() => button("Bagikan").click());
+  await later(100);
+  expect($('[role="dialog"]')!.textContent).toContain('Halaman ini sudah publik lewat halaman induk "Induk".');
+  act(() => button("Tutup", $('[role="dialog"]')!).click());
+  await later(100);
+  expect($('[role="dialog"]')).toBeNull();
+  expect(document.activeElement).toBe($("[data-page-share]"));
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronRight, FileText, GripVertical } from "lucide-react";
+import { ChevronRight, FileText, Globe, GripVertical } from "lucide-react";
 import Link from "next/link";
 import { memo, type HTMLAttributes } from "react";
 import { Avatar } from "@/components/ui/Avatar";
@@ -36,6 +36,8 @@ function OpenBy({ people }: { people: Member[] }) {
 export interface PageRowProps {
   page: PageMeta;
   sub: boolean;
+  /** Readable by anyone with a link (its own, or its parent's). */
+  isPublic?: boolean;
   href: string;
   selected: boolean;
   /** "Diubah 2 jam lalu oleh Budi" */
@@ -49,6 +51,8 @@ export interface PageRowProps {
   first: boolean;
   last: boolean;
   canDelete: boolean;
+  /** Under a public page only its creator or an admin adds sub-pages. */
+  canAddSub?: boolean;
   /** Reordering is possible; the handle's dnd-kit wiring. */
   sortable: boolean;
   handleRef: (el: HTMLElement | null) => void;
@@ -61,7 +65,7 @@ export interface PageRowProps {
  * with plain props, so a colleague's content save, about once a minute per
  * page being written, renders the one row whose "Diubah …" it changes.
  */
-export const PageRow = memo(function PageRow({ page, sub, href, selected, changed, openBy, toggleRoom, subs, writable, first, last, canDelete, sortable, handleRef, handleListeners, actions }: PageRowProps) {
+export const PageRow = memo(function PageRow({ page, sub, isPublic = false, href, selected, changed, openBy, toggleRoom, subs, writable, first, last, canDelete, canAddSub = true, sortable, handleRef, handleListeners, actions }: PageRowProps) {
   const title = pageTitle(page);
   return (
     <div
@@ -123,10 +127,16 @@ export const PageRow = memo(function PageRow({ page, sub, href, selected, change
           <p title={changed} className={cn("min-w-0 flex-1 truncate text-xs", selected ? "text-text" : "text-muted")}>
             {changed}
           </p>
+          {isPublic && (
+            <span data-page-public="" className="flex shrink-0 items-center gap-1 text-xs font-semibold text-accent-text">
+              <Globe aria-hidden className="size-3" />
+              Publik
+            </span>
+          )}
           {openBy && <OpenBy people={openBy} />}
         </div>
       </div>
-      {writable && <PageRowMenu page={page} sub={sub} order={sortable ? { first, last } : null} canDelete={canDelete} actions={actions} />}
+      {writable && <PageRowMenu page={page} sub={sub} order={sortable ? { first, last } : null} canDelete={canDelete} canAddSub={canAddSub} actions={actions} />}
     </div>
   );
 });

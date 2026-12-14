@@ -62,7 +62,7 @@ const (
 	// Fase 3 (protocol 4). A protocol-3 tab ignores them. page.created and
 	// page.restored carry the page metadata (pages.Meta, never the content);
 	// page.updated carries Meta plus "fields" ⊆ title, parent, order,
-	// content; page.deleted carries {"id"}. Every one carries the page's new
+	// content, share; page.deleted carries {"id"}. Every one carries the page's new
 	// version in the event's version.
 	PageCreated  = "page.created"
 	PageUpdated  = "page.updated"

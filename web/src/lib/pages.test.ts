@@ -11,7 +11,11 @@ import {
   fetchRevisions,
   fetchTrash,
   filterPageTree,
+  GENERAL_PROJECT,
+  isPageEditor,
   keepOpenBy,
+  pagesBase,
+  projectBase,
   moveTargets,
   pageTitle,
   patchPage,
@@ -47,13 +51,13 @@ describe("tree", () => {
 
   test("moveTargets excludes the page itself and offers only 'Tingkat atas' for a page with children", () => {
     const tree = buildPageTree([page("a"), page("b", { sort_key: "a1", title: " " }), page("c", { sort_key: "a2" }), page("a1", { parent_id: "a" })]);
-    expect(moveTargets(tree[2].page, tree)).toEqual([
+    expect(moveTargets(tree[2].page, tree, { id: "u", admin: false })).toEqual([
       { id: null, label: "Tingkat atas" },
       { id: "a", label: "A" },
       { id: "b", label: "Tanpa judul" },
     ]);
-    expect(moveTargets(tree[0].children[0], tree).map((t) => t.id)).toEqual([null, "a", "b", "c"]);
-    expect(moveTargets(tree[0].page, tree)).toEqual([{ id: null, label: "Tingkat atas" }]);
+    expect(moveTargets(tree[0].children[0], tree, { id: "u", admin: false }).map((t) => t.id)).toEqual([null, "a", "b", "c"]);
+    expect(moveTargets(tree[0].page, tree, { id: "u", admin: false })).toEqual([{ id: null, label: "Tingkat atas" }]);
   });
 
   test("dropPosition returns after_id of the new previous sibling, or before_id when dropped first", () => {
@@ -158,5 +162,21 @@ describe("REST", () => {
     f = calls({ token: "t", expires_at: "x", url: "/collab", document: "page:n", mode: "write" });
     expect((await fetchCollabToken("n")).document).toBe("page:n");
     expect(sent(f)).toMatchObject({ url: "/api/pages/n/collab-token", method: "POST" });
+  });
+});
+
+describe("addresses of pages", () => {
+  test("a project's under /p/KEY, a general page's under /pages", () => {
+    expect(pagesBase("BIL")).toBe("/p/BIL/pages");
+    expect(projectBase("BIL")).toBe("/p/BIL");
+    // The api sends "" as the key of the general pages' hidden project.
+    expect(GENERAL_PROJECT.key).toBe("");
+    expect(pagesBase("")).toBe("/pages");
+    expect(projectBase("")).toBe("");
+  });
+
+  test("an open page is told apart from the list and the trash in both places", () => {
+    for (const p of ["/p/BIL/pages/x", "/pages/x", "/pages/x/"]) expect(isPageEditor(p)).toBe(true);
+    for (const p of ["/p/BIL/pages", "/pages", "/pages/trash", "/p/BIL/pages/trash", "/inbox", null]) expect(isPageEditor(p)).toBe(false);
   });
 });

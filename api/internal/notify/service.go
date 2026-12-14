@@ -265,7 +265,13 @@ func (s *Service) CreatePage(ctx context.Context, tx pgx.Tx, in PageInput) (noti
 		title = "Tanpa judul"
 	}
 	summary := fmt.Sprintf(`%s menyebut Anda di halaman "%s"`, who, title)
+	// A general page has no project in its address; its live frame has no key.
+	key, mailKey := in.ProjectKey, in.ProjectKey
 	link := fmt.Sprintf("%s/p/%s/pages/%s", s.baseURL, url.PathEscape(in.ProjectKey), in.PageID)
+	if in.ProjectID == projects.SystemID {
+		key, mailKey = "", "Halaman umum"
+		link = fmt.Sprintf("%s/pages/%s", s.baseURL, in.PageID)
+	}
 	for _, u := range users {
 		id, err := uuid.NewV7()
 		if err != nil {
@@ -281,7 +287,7 @@ func (s *Service) CreatePage(ctx context.Context, tx pgx.Tx, in PageInput) (noti
 		if slices.Contains(in.EmailUserIDs, u.ID) && slices.Contains(u.EmailNotifyKinds, EmailPreferenceKind(KindPageMentioned)) {
 			err := mail.Enqueue(ctx, tx, s.renderer, mail.Message{
 				Kind: "notification", To: u.Email, DedupeKey: "notif:" + id.String(),
-				Data: mail.NotificationData{Key: in.ProjectKey, Title: title, Summary: summary, Text: plainLine(in.Excerpts[u.ID]), Link: link,
+				Data: mail.NotificationData{Key: mailKey, Title: title, Summary: summary, Text: plainLine(in.Excerpts[u.ID]), Link: link,
 					Subject: summary, LinkLabel: "Buka halaman"},
 			})
 			if err != nil {
@@ -292,7 +298,7 @@ func (s *Service) CreatePage(ctx context.Context, tx pgx.Tx, in PageInput) (noti
 		if s.pub != nil {
 			db.OnCommit(ctx, func() {
 				s.pub.PublishUser(u.ID, frame{Type: "notification", Notification: Notification{
-					ID: id, Target: TargetPage, PageID: in.PageID.String(), PageTitle: in.PageTitle, ProjectKey: in.ProjectKey,
+					ID: id, Target: TargetPage, PageID: in.PageID.String(), PageTitle: in.PageTitle, ProjectKey: key,
 					Kind: KindPageMentioned, ActorLabel: label, CreatedAt: created.Time,
 				}})
 			})

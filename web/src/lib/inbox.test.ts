@@ -44,6 +44,10 @@ describe("notificationText", () => {
 });
 
 describe("groupByTarget", () => {
+  test("a general page (no project key) leads to /pages", () => {
+    expect(groupByTarget([pageNote({ project_key: "" })])[0].href).toBe("/pages/pg1");
+  });
+
   test("groups by project + item key, newest group first, newest row first inside", () => {
     const list = [
       n({ id: "a", item_key: "BIL-1", created_at: "2026-12-10T12:00:00Z" }),

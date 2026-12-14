@@ -38,7 +38,7 @@ server {
     include /etc/letsencrypt/options-ssl-nginx.conf;
     ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
 
-    # URLs carry secret tokens (/r/{token}, /invite/{token}, /reset-password/{token}):
+    # URLs carry secret tokens (/r/{token}, /s/{token}, /invite/{token}, /reset-password/{token}):
     # no access log, and the error log only at `crit` because entries at `error`
     # level (e.g. "upstream timed out") embed the request line.
     access_log off;
