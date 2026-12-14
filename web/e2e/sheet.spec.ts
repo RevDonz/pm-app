@@ -643,3 +643,79 @@ test("axe: each kind of editor, light and dark", async ({ a, project }) => {
     }
   }
 });
+
+test("the selected cell: dragging over its text selects it, a click or a double click edits; the pencil says so", async ({ a, project }) => {
+  await seed(a, project, [{ title: "Teks yang bisa disalin" }, { title: "Dua" }]);
+  await open(a, project);
+  const title = cell(a, "Teks yang", "title");
+  const pencil = title.locator("svg.lucide-pencil");
+  await expect(pencil).toBeHidden();
+  await title.hover();
+  await expect(pencil).toBeVisible();
+  await title.click();
+  await cell(a, "Dua", "due").hover();
+  await expect(pencil).toBeVisible(); // it has the focus
+  const b = (await title.boundingBox())!;
+  const y = b.y + b.height / 2;
+  await a.mouse.move(b.x + 14, y);
+  await a.mouse.down();
+  await a.mouse.move(b.x + 90, y, { steps: 5 });
+  await a.mouse.up();
+  expect((await a.evaluate(() => getSelection()!.toString())).length).toBeGreaterThan(3);
+  await expect(editor(a)).toHaveCount(0);
+  // A plain click on the text just selected.
+  await a.mouse.click(b.x + 40, y);
+  await expect(editor(a).getByRole("textbox", { name: "Judul" })).toBeFocused();
+  await a.keyboard.press("Escape");
+  await cell(a, "Dua", "title").dblclick();
+  await expect(editor(a).getByRole("textbox", { name: "Judul" })).toHaveValue("Dua");
+});
+
+test("768 px: Judul gets a wide editor, the fade at the edge steps aside; Estimasi's error does not move its box", async ({ a, project }) => {
+  await seed(a, project, [{ title: "Satu" }]);
+  await a.setViewportSize({ width: 768, height: 900 });
+  await open(a, project);
+  const fade = a.locator("[data-sheet-more]");
+  await expect(fade).toBeVisible();
+  await cell(a, "Satu", "title").focus();
+  await a.keyboard.press("Enter");
+  await expect(editor(a)).toBeVisible();
+  expect((await editor(a).boundingBox())!.width).toBeGreaterThanOrEqual(360);
+  await expect(editor(a)).toBeInViewport({ ratio: 1 });
+  await expect(fade).toBeHidden();
+  await a.keyboard.press("Escape");
+  for (const width of [768, 1280]) {
+    await a.setViewportSize({ width, height: 900 });
+    await cell(a, "Satu", "estimate").focus();
+    await a.keyboard.press("Enter");
+    await expect(editor(a).getByRole("textbox", { name: "Estimasi" })).toBeFocused();
+    const before = (await editor(a).boundingBox())!;
+    expect(Math.abs(before.width - (await cell(a, "Satu", "estimate").boundingBox())!.width)).toBeLessThanOrEqual(1);
+    await a.keyboard.type("500");
+    await a.keyboard.press("Enter");
+    await expect(editor(a).getByRole("alert")).toBeVisible();
+    const after = (await editor(a).boundingBox())!;
+    expect([after.x, after.y, after.width], String(width)).toEqual([before.x, before.y, before.width]);
+    await a.keyboard.press("Escape");
+  }
+});
+
+test("a half-typed date in an empty cell is not lost: Enter says so, a change by someone else does not replace it", async ({ a, project }) => {
+  const [it] = await seed(a, project, [{ title: "Satu" }]);
+  await open(a, project);
+  await cell(a, "Satu", "due").focus();
+  await a.keyboard.press("Enter");
+  const input = editor(a).getByLabel("Tenggat", { exact: true });
+  await expect(input).toBeFocused();
+  const half = () => input.evaluate((el: HTMLInputElement) => el.validity.badInput);
+  await a.keyboard.type("12");
+  expect(await half()).toBe(true);
+  expect((await a.request.patch(`/api/items/${it.id}`, { headers: H, data: { due_date: "2026-12-30" } })).status()).toBe(200);
+  await expect(cell(a, "Satu", "due")).toHaveText("30 Des");
+  await expect(editor(a).getByText(/baru saja mengubah isian ini/)).toBeVisible();
+  expect(await half()).toBe(true);
+  await a.keyboard.press("Enter");
+  await expect(editor(a).getByRole("alert")).toHaveText("Tanggal belum lengkap.");
+  await a.keyboard.press("Escape");
+  await expect(cell(a, "Satu", "due")).toHaveText("30 Des");
+});

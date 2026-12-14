@@ -57,8 +57,16 @@ type ListColumn = keyof typeof LIST_FIELD;
 const isListColumn = (col: SheetColumnId): col is ListColumn => col in LIST_FIELD;
 
 const DATE_INCOMPLETE = "Tanggal belum lengkap.";
-const NOTE_OVERWRITE = "Simpan untuk menimpanya, atau Esc untuk memakai nilai baru.";
-const NOTE_MERGED = "Pilihan Anda digabung dengan perubahannya.";
+/** What the user can do about someone else's change of the field under edit: the phone sheet has Batal, or just its close button, instead of Esc. */
+function noteText(who: string, col: SheetColumnId, phone: boolean): string {
+  const start = `${who} baru saja mengubah isian ini.`;
+  const kind = editorKind(col);
+  if (kind === "list") return `${start} Pilihan Anda akan digabung dengan perubahannya.`;
+  if (!phone) return `${start} Simpan untuk menimpanya, atau Esc untuk memakai nilai baru.`;
+  if (kind === "choice") return `${start} Pilih untuk menimpanya, atau tutup untuk memakai nilai baru.`;
+  return `${start} Simpan untuk menimpanya, atau Batal untuk memakai nilai baru.`;
+}
+
 /** The snackbar closes onto the grid's tab stop, not <main>. */
 const GRID_STOP = '[role="grid"] [data-sheet-cell][tabindex="0"]';
 
@@ -76,8 +84,8 @@ export function listValue(it: Item, col: ListColumn, st: Pick<SyncState, "module
   return col === "modules" ? ids.filter((id) => st.modules.has(id)) : ids;
 }
 
-/** A cell's value as text, to tell whether someone changed it. */
-function valueOf(it: Item, col: SheetColumnId): string {
+/** A cell's value as text: to tell whether someone changed it, and which choice is the saved one. */
+export function valueOf(it: Item, col: SheetColumnId): string {
   if (isListColumn(col)) return [...(it[LIST_FIELD[col]] ?? [])].sort().join(" ");
   switch (col) {
     case "title":
@@ -111,6 +119,9 @@ function firstDraft(it: Item, col: SheetColumnId): unknown {
       return valueOf(it, col);
   }
 }
+
+/** Saves that wait for each other: one field's, and both dates of a task, which the api checks against each other. */
+const laneOf = (itemId: string, col: SheetColumnId) => `${itemId} ${col === "start" ? "due" : col}`;
 
 type Write = { error: string } | { patch: ItemPatch | null } | { statusId: string };
 
@@ -175,17 +186,22 @@ function savedText(it: Item, col: SheetColumnId, patch: ItemPatch | null): strin
 }
 
 interface Open extends EditedCell {
+  /** Each opening has its own number: a save that waited must not act on a later one of the same cell. */
+  session: number;
   /** Its code and title stay known when the task is gone. */
   itemKey: string;
   draft: unknown;
-  /** The user changed the draft (an untouched one is dropped by a click elsewhere). */
+  /** The user changed the draft. An untouched one follows the live value and is never sent. */
   touched: boolean;
   /** The value last seen in the store. */
   seen: string;
-  note: string | null;
+  /** Who changed the field since the user did. */
+  changedBy: string | null;
   error: string | null;
-  /** Waits for the previous save of the same cell. */
+  /** Waits for an earlier save (laneOf). */
   busy: boolean;
+  /** The user clicked elsewhere while it waited: the focus stays there. */
+  left: boolean;
 }
 
 export interface CellEditOptions {
@@ -194,6 +210,8 @@ export interface CellEditOptions {
   move: MoveItem;
   /** The project is archived. */
   readOnly: boolean;
+  /** The editor shows in the phone sheet, which has buttons instead of keys. */
+  phone: boolean;
   /** The editor just closed: place the focus, or open the next editor. Runs before the save is sent (the rows are still in the order on screen). */
   onClose: (cell: EditedCell, then: CommitThen) => void;
   /** A status move is over, saved or not: its workflow dialog, if any, gives the focus back to nobody. */
@@ -226,7 +244,7 @@ export interface CellEdit {
  * meanwhile. Saves go through useItemPatcher, a status through useMoveItem and its workflow dialogs. The
  * draft belongs to the task, not to the row: a re-sort, a filter or scrolling never touches it.
  */
-export function useCellEdit({ sync, patch, move, readOnly, onClose, onMoved }: CellEditOptions): CellEdit {
+export function useCellEdit({ sync, patch, move, readOnly, phone, onClose, onMoved }: CellEditOptions): CellEdit {
   const [shown, setShown] = useState<Open | null>(null);
   // The same, readable at once: a click sets the draft and saves it in one go.
   const cur = useRef<Open | null>(null);
@@ -245,10 +263,11 @@ export function useCellEdit({ sync, patch, move, readOnly, onClose, onMoved }: C
   useLayoutEffect(() => {
     latest.current = { patch, move, readOnly, onClose, onMoved };
   });
-  /** Saves not answered yet, per cell: the api does not order two PATCHes of one field, and a second move is refused. */
+  /** Saves not answered yet, per lane (laneOf): the api does not order two PATCHes of one field, and a second move is refused. */
   const saving = useRef(new Map<string, Promise<unknown>>());
   /** The status move on its way goes through the awaiting dialog, which shows its own error. */
   const dialogTells = useRef(false);
+  const sessions = useRef(0);
 
   const close = useCallback(
     (then: CommitThen) => {
@@ -263,7 +282,7 @@ export function useCellEdit({ sync, patch, move, readOnly, onClose, onMoved }: C
   /** Sends `w`; nothing here touches the editor, which is closed (or gone with the page). */
   const send = useCallback(
     (it: Item, col: SheetColumnId, w: Exclude<Write, { error: string }>) => {
-      const key = `${it.id} ${col}`;
+      const key = laneOf(it.id, col);
       const track = (save: Promise<void>) => {
         const done = save.finally(() => {
           if (saving.current.get(key) === done) saving.current.delete(key);
@@ -299,13 +318,15 @@ export function useCellEdit({ sync, patch, move, readOnly, onClose, onMoved }: C
     async (then: CommitThen) => {
       const o = cur.current;
       if (!o || o.busy) return;
-      const earlier = saving.current.get(`${o.itemId} ${o.col}`);
+      if (!o.touched) return close(then);
+      const earlier = saving.current.get(laneOf(o.itemId, o.col));
       if (earlier) {
-        set({ ...o, busy: true });
+        set({ ...o, busy: true, left: false });
         await earlier;
         const now = cur.current as Open | null;
-        // Esc meanwhile, or the task went away.
-        if (!now || now.itemId !== o.itemId || now.col !== o.col) return;
+        // Esc meanwhile (the same cell may be open again), or the task went away.
+        if (!now || now.session !== o.session) return;
+        if (now.left) then = "none";
         set({ ...now, busy: false });
       }
       const st = sync.getState();
@@ -333,17 +354,30 @@ export function useCellEdit({ sync, patch, move, readOnly, onClose, onMoved }: C
   const leave = useCallback(() => {
     const o = cur.current;
     if (!o) return;
-    if (!o.touched || editorKind(o.col) === "choice") close("none");
+    if (o.busy) set({ ...o, left: true }); // already on its way
+    else if (!o.touched || editorKind(o.col) === "choice") close("none");
     else void commit("none");
-  }, [close, commit]);
+  }, [close, commit, set]);
 
   const open = useCallback(
     (id: string, col: SheetColumnId): boolean => {
       if (cur.current) leave();
-      if (cur.current) return false; // it has something to fix first
+      if (cur.current) return false; // it has something to fix first, or waits
       const it = sync.getState().items.get(id);
       if (!it || !SHEET_COLUMN[col].editable || isTempItem(it) || itemReadOnly(it, latest.current.readOnly)) return false;
-      set({ itemId: id, col, itemKey: it.key, draft: firstDraft(it, col), touched: false, seen: valueOf(it, col), note: null, error: null, busy: false });
+      set({
+        itemId: id,
+        col,
+        session: ++sessions.current,
+        itemKey: it.key,
+        draft: firstDraft(it, col),
+        touched: false,
+        seen: valueOf(it, col),
+        changedBy: null,
+        error: null,
+        busy: false,
+        left: false,
+      });
       return true;
     },
     [leave, set, sync],
@@ -363,7 +397,7 @@ export function useCellEdit({ sync, patch, move, readOnly, onClose, onMoved }: C
     const o = cur.current;
     if (!gone || !o) return;
     if (o.touched && editorKind(o.col) !== "choice") notSaved(readOnly ? "proyek ini sudah diarsipkan." : `${o.itemKey} sudah dihapus atau diarsipkan.`);
-    close("stay");
+    close(o.left ? "none" : "stay");
   }, [gone, readOnly, close]);
 
   // Who changed the task last, as the events say it (null: a reload, nobody in particular).
@@ -376,16 +410,20 @@ export function useCellEdit({ sync, patch, move, readOnly, onClose, onMoved }: C
       else if (e.type === "item.updated" && e.entity_id === itemId) changedBy.current = e.actor_user_id;
     });
   }, [sync, itemId]);
-  const value = item && shown ? valueOf(item, shown.col) : null;
+  // With every change of the task, also one of another field: the name is for this change only.
   useLayoutEffect(() => {
-    const o = cur.current;
-    if (!o || value === null || value === o.seen) return;
     const by = changedBy.current;
+    changedBy.current = undefined;
+    const o = cur.current;
+    if (!o || !item) return;
+    const value = valueOf(item, o.col);
+    if (value === o.seen) return;
+    if (!o.touched) return set({ ...o, seen: value, draft: firstDraft(item, o.col) });
     // No event behind it: this tab's own earlier save was undone.
     if (by === undefined) return set({ ...o, seen: value });
     const who = by === sync.myUserId ? "Anda (di tab lain)" : (sync.getState().members.find((m) => m.id === by)?.name ?? "Seseorang");
-    set({ ...o, seen: value, note: `${who} baru saja mengubah isian ini. ${isListColumn(o.col) ? NOTE_MERGED : NOTE_OVERWRITE}` });
-  }, [value, set, sync]);
+    set({ ...o, seen: value, changedBy: who });
+  }, [item, set, sync]);
 
   // A failed status move (useMoveItem keeps the message for the board's alert).
   const { error: moveError, clearError } = move;
@@ -399,12 +437,20 @@ export function useCellEdit({ sync, patch, move, readOnly, onClose, onMoved }: C
   useEffect(
     () => () => {
       const o = cur.current;
-      const st = sync.getState();
-      const it = o && st.items.get(o.itemId);
-      if (!o || !it || !o.touched || editorKind(o.col) === "choice") return;
-      const w = writeOf(it, o.col, o.draft, st);
-      if ("error" in w) notSaved(w.error);
-      else send(it, o.col, w);
+      // A choice only when Enter was pressed and it still waits; that wait ends here.
+      if (!o || !o.touched || (editorKind(o.col) === "choice" && !o.busy)) return;
+      cur.current = null;
+      const save = () => {
+        const st = sync.getState();
+        const it = st.items.get(o.itemId);
+        if (!it) return;
+        const w = writeOf(it, o.col, o.draft, st);
+        if ("error" in w) notSaved(w.error);
+        else send(it, o.col, w);
+      };
+      const earlier = saving.current.get(laneOf(o.itemId, o.col));
+      if (earlier) void earlier.then(save);
+      else save();
     },
     [sync, send],
   );
@@ -415,7 +461,7 @@ export function useCellEdit({ sync, patch, move, readOnly, onClose, onMoved }: C
       item,
       itemKey: shown?.itemKey ?? "",
       draft: shown?.draft,
-      remoteNote: shown?.note ?? null,
+      remoteNote: shown?.changedBy ? noteText(shown.changedBy, shown.col, phone) : null,
       error: shown?.error ?? null,
       busy: shown?.busy ?? false,
       announcement,
@@ -425,6 +471,6 @@ export function useCellEdit({ sync, patch, move, readOnly, onClose, onMoved }: C
       cancel,
       leave,
     }),
-    [shown, item, announcement, open, setDraft, commit, cancel, leave],
+    [shown, item, phone, announcement, open, setDraft, commit, cancel, leave],
   );
 }

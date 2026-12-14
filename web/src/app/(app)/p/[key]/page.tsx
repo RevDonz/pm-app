@@ -6,7 +6,10 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Board } from "@/components/board/Board";
 import { BoardSkeleton } from "@/components/board/BoardSkeleton";
-import { useCreateItem } from "@/components/board/useCreateItem";
+import { useCreateItem, type CreateExtra } from "@/components/board/useCreateItem";
+import { CalendarSkeleton } from "@/components/calendar/CalendarSkeleton";
+import { CalendarView } from "@/components/calendar/CalendarView";
+import type { MonthChange } from "@/components/calendar/MonthNav";
 import { ItemPanel } from "@/components/item/ItemPanel";
 import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
 import { LayoutSwitcher } from "@/components/board/LayoutSwitcher";
@@ -35,8 +38,9 @@ import {
   type FilterUpdate,
   type MatchCtx,
 } from "@/lib/filter";
+import { calMonthOf } from "@/lib/calendar";
 import { ganttZoomOf, type GanttZoom } from "@/lib/gantt";
-import { GZ_PARAM, offeredLayouts, type EnabledLayout, type Layout } from "@/lib/layouts";
+import { CAL_PARAM, ENABLED_LAYOUTS, GZ_PARAM, type EnabledLayout, type Layout } from "@/lib/layouts";
 import { shownLayout } from "@/lib/views";
 import { useLookupInvalidation } from "@/lib/lookup";
 import { flashRemote } from "@/lib/remoteFlash";
@@ -154,9 +158,9 @@ function ProjectScreen() {
   );
   const create = useCreateItem(project, sync, onCreated);
   const createItem = useCallback(
-    (text: string, statusId: string | null) => {
+    (text: string, statusId: string | null, extra?: CreateExtra) => {
       setHiddenCreated(null);
-      return create(text, statusId);
+      return create(text, statusId, extra);
     },
     [create],
   );
@@ -193,6 +197,17 @@ function ProjectScreen() {
     },
     [pathname],
   );
+  // Kalender's month (cal=, spec §5.1): composed on the URL like the filter; "Hari ini" takes the param away.
+  const setCalMonth = useCallback<MonthChange>(
+    (update) => {
+      const q = new URLSearchParams(window.location.search);
+      if (update) q.set(CAL_PARAM, update(calMonthOf(q, today)));
+      else q.delete(CAL_PARAM);
+      const qs = searchString(q);
+      window.history.replaceState(null, "", qs ? `${pathname}?${qs}` : pathname);
+    },
+    [pathname, today],
+  );
   const noMatches = <NoFilterMatches onClear={clearFilter} />;
   // A filter that leaves nothing out of a project that has tasks: "no match", not "no task yet".
   const filtered = filterActive && state.items.size > 0;
@@ -222,12 +237,13 @@ function ProjectScreen() {
     },
     [pathname],
   );
-  // Card links leave out the search text, so typing in the search box does not
-  // change every card's href (and re-render it). A plain click opens the card from
+  // Card links leave out the search text and the open task, so typing in the search box or opening
+  // a task does not change every card's href (and re-render it). A plain click opens the card from
   // the live URL instead (openItem), which keeps the whole filter.
   const linkKey = useMemo(() => {
     const q = new URLSearchParams(searchKey);
     q.delete("q");
+    q.delete("item");
     return searchString(q);
   }, [searchKey]);
   const itemHref = useCallback(
@@ -304,7 +320,7 @@ function ProjectScreen() {
   const fills = view === "board" || view === "spreadsheet" || view === "gantt";
   const loaded = state.project !== null;
   // The toolbar's last control (spec §5.1): the layout switcher, offering the layouts built so far.
-  const viewToggle = <LayoutSwitcher layout={view} hrefFor={(v) => hrefWith({ view: v })} onPick={pickView} enabled={offeredLayouts()} phoneReadOnlyGantt />;
+  const viewToggle = <LayoutSwitcher layout={view} hrefFor={(v) => hrefWith({ view: v })} onPick={pickView} enabled={ENABLED_LAYOUTS} phoneReadOnlyGantt />;
 
   // The layout's own toolbar controls (spec §5.1); on phones Daftar has its sort above the cards and Tabel "Kolom…" under ⋯.
   const controls =
@@ -381,6 +397,27 @@ function ProjectScreen() {
         noMatches={noMatches}
         createdNotice={createdNotice?.node}
         meta={meta}
+      />
+    ),
+    calendar: () => (
+      <CalendarView
+        project={project}
+        sync={sync}
+        resyncing={state.resyncing}
+        statuses={state.statuses}
+        items={visible}
+        members={state.members}
+        month={calMonthOf(search, today)}
+        today={today}
+        onMonthChange={setCalMonth}
+        hrefFor={itemHref}
+        onOpen={openItem}
+        onQuickAdd={createItem}
+        quickAddDisabled={state.resyncing}
+        readOnly={archived}
+        filtered={filtered}
+        noMatches={noMatches}
+        createdNotice={createdNotice?.node}
       />
     ),
     gantt: () => (
@@ -476,6 +513,8 @@ function ProjectScreen() {
           <LoadFailed className="mx-auto w-full max-w-md" title={TASKS_LOAD_FAILED} hint={TASKS_LOAD_FAILED_HINT} onRetry={() => retryProject(project.id)} />
         ) : view === "spreadsheet" ? (
           <SheetSkeleton columns={sheetColumns.columns} readOnly={archived} />
+        ) : view === "calendar" ? (
+          <CalendarSkeleton readOnly={archived} />
         ) : view === "gantt" ? (
           <GanttSkeleton readOnly={archived} />
         ) : (

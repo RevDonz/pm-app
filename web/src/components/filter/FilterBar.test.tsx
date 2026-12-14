@@ -346,6 +346,28 @@ test("FilterBar: below 1280 the count shows '12 dari 340' and still reads the wh
   expect(countEl().textContent).toBe("Menampilkan 12 dari 340 task");
 });
 
+test("FilterBar: the count has a thousands separator; countNoun names what it counts, also below 1280", () => {
+  const countEl = () => host.querySelector('[data-testid="filter-count"]')!;
+  const draw = (isWide: boolean, countNoun?: string) => {
+    act(() => root.unmount());
+    root = createRoot(host);
+    wide = isWide;
+    act(() => root.render(<FilterBar spec={EMPTY_FILTER} onChange={() => {}} members={[]} labels={LABELS} meId="me-id" shown={1017} total={12040} countNoun={countNoun} />));
+  };
+  const seen = () => [...countEl().childNodes].filter((n) => !(n instanceof Element && n.classList.contains("sr-only"))).map((n) => n.textContent).join("");
+  draw(true);
+  expect(seen()).toBe("Menampilkan 1.017 dari 12.040 task");
+  draw(false);
+  expect(seen()).toBe("1.017 dari 12.040");
+  draw(true, "task di papan");
+  expect(seen()).toBe("Menampilkan 1.017 dari 12.040 task di papan");
+  draw(false, "task di papan");
+  expect(seen()).toBe("1.017 dari 12.040 task di papan");
+  expect(countEl().textContent).toBe("Menampilkan 1.017 dari 12.040 task di papan");
+  // Only the count: the search box still looks for tasks.
+  expect(host.querySelector('input[aria-label="Cari task"]')).not.toBeNull();
+});
+
 test("FilterBar: the right-hand group is [layout controls] [count] [switcher], also without a switcher", () => {
   const draw = (trailing?: React.ReactNode) =>
     act(() =>

@@ -22,7 +22,7 @@ export interface LayoutSwitcherProps {
   hrefFor: (l: Layout) => string;
   /** A plain click calls this instead of navigating (the page writes the URL at once, so a filter typed right after keeps it). */
   onPick?: (l: Layout) => void;
-  /** The layouts to offer, in order (the page passes offeredLayouts()). */
+  /** The layouts to offer, in order (the page passes ENABLED_LAYOUTS). */
   enabled: readonly Layout[];
   /** Phones: Gantt reads "Gantt (hanya lihat)". */
   phoneReadOnlyGantt?: boolean;

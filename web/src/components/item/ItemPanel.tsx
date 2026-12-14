@@ -253,8 +253,8 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
           const card = itemId ? document.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(itemId)}"] a`) : null;
           // The card left the board (archived, deleted): its column's heading instead.
           const heading = statusId ? document.querySelector<HTMLElement>(`[data-column-heading="${CSS.escape(statusId)}"]`) : null;
-          // In Tabel and Gantt: the grid's tab stop, which moved on to the neighbouring task.
-          const cell = document.querySelector<HTMLElement>('[role="grid"] :is([data-sheet-cell], [data-gantt-bar])[tabindex="0"]');
+          // In Tabel, Kalender and Gantt: the grid's tab stop, which moved on to the neighbouring task or stays on the day.
+          const cell = document.querySelector<HTMLElement>('[role="grid"] :is([data-sheet-cell], [data-cal-day], [data-gantt-bar])[tabindex="0"]');
           const target = opener instanceof HTMLElement && opener.isConnected && opener !== document.body ? opener : (card ?? heading ?? cell);
           // Nothing left to return to (archived from the List view): the main region.
           if (target) target.focus();
@@ -476,7 +476,7 @@ function PanelBody({
   const create = useCreateItem(projectRef, sync);
   // Same default status as the List's quick add: the first "unstarted" one.
   const firstUnstarted = useMemo(() => sortedStatuses(statuses).find((st) => st.category === "unstarted")?.id ?? null, [statuses]);
-  const createSubtask = useCallback((text: string) => create(text, firstUnstarted, item.id), [create, firstUnstarted, item.id]);
+  const createSubtask = useCallback((text: string) => create(text, firstUnstarted, { parent_id: item.id }), [create, firstUnstarted, item.id]);
 
   // Attachments (spec §5.6): an image pasted anywhere in the panel, or files dropped on it, become attachments of
   // this task; never on a read-only task or before the api speaks protocol 3.

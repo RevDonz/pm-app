@@ -233,6 +233,8 @@ test("keyboard: space lifts, arrows move, space drops", async ({ page }) => {
   await card.focus();
   const moved = page.waitForResponse((r) => /\/api\/items\/[^/]+\/move$/.test(r.url()) && r.request().method() === "POST");
   await page.keyboard.press("Space");
+  // dnd-kit listens for the arrows only from the task after the lift: wait for it, as a person does.
+  await expect(page.getByText(/Dengan keyboard di kolom To Do, posisi 1 dari 1/)).toBeAttached();
   await page.keyboard.press("ArrowRight");
   await expect(page.getByText(/Dengan keyboard di kolom In Progress, posisi 1 dari 1/)).toBeAttached();
   await page.keyboard.press("Space");

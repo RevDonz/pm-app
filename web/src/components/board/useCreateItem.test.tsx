@@ -39,7 +39,7 @@ function setup(items: Item[] = [], extra: Partial<Snapshot> = {}) {
 
 let host: HTMLDivElement;
 let root: Root;
-let create: (raw: string, statusId: string | null, parentId?: string, cycleId?: string, moduleId?: string) => Promise<string | null>;
+let create: ReturnType<typeof useCreateItem>;
 
 function mount(sync: ProjectSync, onCreated?: (item: Item) => void) {
   function Probe() {
@@ -75,14 +75,14 @@ describe("quick-add create", () => {
       temp = [...sync.getState().items.values()].find((i) => i.id.startsWith("tmp-"));
       throw new ApiError(422, "invalid_parent", "Sub-task tidak bisa punya sub-task.");
     });
-    expect(await create("Anak", "s-todo", "parent")).toBe("Sub-task tidak bisa punya sub-task.");
+    expect(await create("Anak", "s-todo", { parent_id: "parent" })).toBe("Sub-task tidak bisa punya sub-task.");
     const body = mocks.apiFetch.mock.calls[0][1].json;
     expect(body.parent_id).toBe("parent");
     expect("cycle_id" in body).toBe(false); // the server copies the parent's cycle (ruling B3)
     expect(temp?.parent_id).toBe("parent");
     expect(temp?.cycle_id).toBe("c-open");
 
-    await create("Anak lama", "s-todo", "old");
+    await create("Anak lama", "s-todo", { parent_id: "old" });
     expect(temp?.parent_id).toBe("old");
     expect(temp?.cycle_id).toBeUndefined(); // an ended cycle is not inherited (F31)
   });
@@ -95,9 +95,33 @@ describe("quick-add create", () => {
       temp = [...sync.getState().items.values()].find((i) => i.id.startsWith("tmp-"));
       throw new ApiError(422, "invalid_cycle", "Siklus tidak valid.");
     });
-    expect(await create("Di sprint", "s-todo", undefined, "c-1")).toBe("Siklus tidak valid.");
+    expect(await create("Di sprint", "s-todo", { cycle_id: "c-1" })).toBe("Siklus tidak valid.");
     expect(mocks.apiFetch.mock.calls[0][1].json.cycle_id).toBe("c-1");
     expect(temp?.cycle_id).toBe("c-1");
+  });
+
+  test("a Kalender day's quick add sends due_date; the temporary chip is on that day at once; the same text on another day is another task", async () => {
+    const sync = setup();
+    mount(sync);
+    let temp: Item | undefined;
+    mocks.apiFetch.mockImplementation(async () => {
+      temp = [...sync.getState().items.values()].find((i) => i.id.startsWith("tmp-"));
+      throw new ApiError(0, "timeout", "Tidak dapat terhubung ke server");
+    });
+    await create("Rapat", "s-todo", { due_date: "2026-12-22" });
+    expect(mocks.apiFetch.mock.calls[0][1].json.due_date).toBe("2026-12-22");
+    expect(temp?.due_date).toBe("2026-12-22");
+    // Its outcome is unknown: the same day reuses the mutation id, another day does not.
+    await create("Rapat", "s-todo", { due_date: "2026-12-23" });
+    await create("Rapat", "s-todo", { due_date: "2026-12-22" });
+    const sent = mocks.apiFetch.mock.calls.map((c) => [c[1].json.due_date, c[1].mutationId]);
+    const id = (due: string) => [...new Set(sent.filter((x) => x[0] === due).map((x) => x[1]))];
+    expect(id("2026-12-22")).toHaveLength(1);
+    expect(id("2026-12-23")).toHaveLength(1);
+    expect(id("2026-12-22")).not.toEqual(id("2026-12-23"));
+
+    await create("Tanpa tenggat", "s-todo");
+    expect("due_date" in mocks.apiFetch.mock.calls.at(-1)![1].json).toBe(false);
   });
 
   test("the quick add on a module's page sends module_ids; the temporary card is in the module at once", async () => {
@@ -108,7 +132,7 @@ describe("quick-add create", () => {
       temp = [...sync.getState().items.values()].find((i) => i.id.startsWith("tmp-"));
       throw new ApiError(422, "invalid_module", "Modul tidak valid.");
     });
-    expect(await create("Di modul", "s-todo", undefined, undefined, "m-1")).toBe("Modul tidak valid.");
+    expect(await create("Di modul", "s-todo", { module_id: "m-1" })).toBe("Modul tidak valid.");
     expect(mocks.apiFetch.mock.calls[0][1].json.module_ids).toEqual(["m-1"]);
     expect(temp?.module_ids).toEqual(["m-1"]);
     // Without a module: no module_ids key at all.

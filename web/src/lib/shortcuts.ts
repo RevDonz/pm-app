@@ -97,6 +97,7 @@ export const CHORDS: Readonly<Record<string, CommandId>> = {
   "g c": "go-cycles",
   "g m": "go-modules",
   "g t": "go-intake",
+  "g r": "go-analytics",
   "g a": "go-archive",
   "g i": "go-inbox",
 };

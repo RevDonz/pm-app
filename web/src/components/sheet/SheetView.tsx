@@ -196,12 +196,12 @@ export function SheetView({
     } else if (at !== undefined) setActive({ row: cell.itemId, at, col: cell.col, colAt });
     // Its row is filtered away or gone: the tab stop already moved on to the neighbour.
   };
-  const edit = useCellEdit({ sync, patch: useItemPatcher(sync), move: useMoveItem(project, sync, dropInterceptor), readOnly, onClose: onEditorClose, onMoved: focusIfLost });
+  const edit = useCellEdit({ sync, patch: useItemPatcher(sync), move: useMoveItem(project, sync, dropInterceptor), readOnly, phone: narrow, onClose: onEditorClose, onMoved: focusIfLost });
   const editing = edit.editing !== null;
   function openCell(itemId: string, col: SheetColumnId) {
     if (!edit.open(itemId, col)) {
       // The open editor has something to fix first: back to it.
-      if (edit.editing) document.querySelector<HTMLElement>("[data-sheet-editor] input")?.focus();
+      if (edit.editing && !edit.busy) document.querySelector<HTMLElement>("[data-sheet-editor] input")?.focus();
       return;
     }
     showCell.current = true;
@@ -248,13 +248,16 @@ export function SheetView({
     if (!e.currentTarget.contains(e.relatedTarget) && document.hasFocus()) focusInside.current = false;
   }
 
-  /** The cell was already selected when the pointer went down on it: this click edits it. */
-  const again = useRef(false);
+  /** Where the pointer went down, and whether that cell was selected already: then this click edits it. */
+  const down = useRef({ again: false, x: 0, y: 0 });
   function onClick(e: MouseEvent<HTMLDivElement>) {
     const cell = (e.target as HTMLElement).closest<HTMLElement>("[data-sheet-cell]");
     const row = cell?.closest<HTMLElement>("[data-sheet-row]")?.dataset.sheetRow;
     if (!cell || !row || row === HEADER) return;
-    if (narrow || again.current || window.matchMedia("(hover: none)").matches) openCell(row, cell.dataset.sheetCell as SheetColumnId);
+    const { again, x, y } = down.current;
+    // Dragged over the text to select it (a double click selects a word too, but without moving).
+    const selecting = Math.hypot(e.clientX - x, e.clientY - y) > 3 && window.getSelection()?.isCollapsed === false;
+    if (narrow || (again && !selecting) || window.matchMedia("(hover: none)").matches) openCell(row, cell.dataset.sheetCell as SheetColumnId);
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
@@ -341,7 +344,7 @@ export function SheetView({
               // The edited cell keeps its ring while the editor has the focus (globals.css).
               data-editing={editing || undefined}
               onPointerDown={(e) => {
-                again.current = (e.target as HTMLElement).closest("[data-sheet-cell]") === document.activeElement;
+                down.current = { again: (e.target as HTMLElement).closest("[data-sheet-cell]") === document.activeElement, x: e.clientX, y: e.clientY };
               }}
               onClick={onClick}
               onFocus={onFocus}
@@ -417,11 +420,11 @@ export function SheetView({
           </div>
         </div>
         {/* More columns to the right: a fade over the edge, clear of the scrollbars (watchSideways). At 768–1023 px one
-            column fills the room beside the frozen ones, so it steps aside for the focus ring. */}
+            column fills the room beside the frozen ones, so it steps aside for the focus ring and an open editor. */}
         <div
           aria-hidden
           data-sheet-more=""
-          className="pointer-events-none absolute bottom-[calc(1px+var(--sheet-bar-y,0px))] right-[calc(1px+var(--sheet-bar-x,0px))] top-px hidden w-6 rounded-r-card bg-linear-to-l from-overlay/40 to-transparent peer-data-[more-x]:block md:max-lg:peer-has-[[data-sheet-cell]:focus]:hidden"
+          className="pointer-events-none absolute bottom-[calc(1px+var(--sheet-bar-y,0px))] right-[calc(1px+var(--sheet-bar-x,0px))] top-px hidden w-6 rounded-r-card bg-linear-to-l from-overlay/40 to-transparent peer-data-[more-x]:block md:max-lg:peer-has-[[data-sheet-cell]:focus]:hidden md:max-lg:peer-has-[[data-editing]]:hidden [[data-theme=dark]_&]:from-overlay"
         />
       </div>
       <CellEditor edit={edit} lookup={lookup} phone={narrow} anchor={anchor} bounds={bounds} returnFocus={focusStop} />

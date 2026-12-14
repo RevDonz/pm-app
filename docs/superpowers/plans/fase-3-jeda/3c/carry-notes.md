@@ -1,0 +1,39 @@
+# Carry-over notes for later 3c tasks (controller)
+- T14+ (T13 AppSec): pm_can_view_project doesn't check deactivated_at → check the owner is active too, or a deactivated user's webhook on a public project keeps sending.
+- T14+ (T13 AppSec L1): a failed CHECK makes Postgres log the whole row (DETAIL) incl. `whsec_…` → validate every CHECK in Go first; truncate last_error/error per rune.
+- T14+: dbq.Webhook has a JSON tag for `secret` → never serialise or log the row; own DTO. Clear prev_secret once expired.
+- T15: the stored event payload CONTAINS the requester e-mail (items/dto.go:115) → explicit key allow-list, never forward raw.
+- T16: Go's url.Error contains the full URL (may hold a token) → fixed texts only in last_error/error; never log the raw error.
+- T14+: error_kind: only the spec's five values.
+- T20 (web): projects[].id may be null and repeated ("Privat"); not a React key.
+- T22 (web): 503 project_busy (also on the requester page), 400 upload_timeout, 422 too_many_labels; never "Impor {n} task" from preview issues alone.
+- T24: 0029 rows in TestFase3MigrationsOnLiveData; velocity assertion for import item 15; RequireEntityWrite 55P03 → 503 page-write test.
+- T26 (README): never deploy while a backup/pg_dump runs; revoke-tokens without --email = everyone, no confirmation; sessions not revoked → reset-password.
+- T21 (web, from T14): take_over dialog shows the URL and warns that data flows there; after a URL change suggest "putar rahasia sekarang" (immediate); say that rotating twice in 24 h ends the first overlap early and that a token inside the URL is visible to other project admins; pending 1000 = "1000+"; codes webhook_owner_lost, invalid_description, invalid_state, invalid_resume_from; paused_reason owner_reset copy.
+- T18 (OpenAPI): the same new codes.
+- T16: the worker re-checks owner active + visibility itself; clears expired prev_secret.
+- T16 (from T14 CR): a resume `now`/URL change during a delivery makes `UPDATE … WHERE last_seq = $prev` hit 0 rows → tell an admin change (`version` moved) from a lost leadership; `gap_notified = true` only if gap_to_seq/version is unchanged, or an extended gap is lost.
+- T21: a `failing` webhook whose owner lost access never becomes owner_lost → a plain resume answers 409 webhook_owner_lost → the resume dialog needs the take-over path there too.
+- T16 (from T14 re-review): re-check the webhook's state/version before EACH POST of a round, or a pause (reset, admin) is only effective after up to 20 events/15 s.
+- T16: a delivery result must never overwrite `paused`: UPDATE requires state = 'active' and the same version.
+- T17: after-restore pauses webhooks (not done yet in T14).
+- T26 (README): a password reset done by a Fase 2 image doesn't pause webhooks → check webhooks after a rollback.
+- T24: re-record api/internal/webhooks/testdata/page_events.json against the merged pages emitter (page.created, updated title/parent/order/content-only, deleted, restored).
+- T16: Build: send == false advances the cursor, a returned err must not; use SigningSecrets for the rotation overlap.
+- T16: `err` from Build may also mean the project row is gone → re-read the webhook before scheduling a retry. A malformed event/panic is skipped with only a log line: count it and show it (e.g. deliveries row without POST) if cheap.
+- T18: document that an event queued while a task was in Intake is sent if the task is accepted first (its comments can arrive before item.created); receivers must check the timestamp against replay.
+- T18 (supersedes the earlier note): events from the Intake period are never sent. Document: verify the signature first, then dedupe on the signed body `id` (X-PM-Delivery is outside the MAC) and route on the body `type`.
+- T18/T21: say in the create dialog and the OpenAPI Webhook tag that titles, internal comments, file names, cycle goals and module descriptions are sent as written and may contain a requester's name.
+- T16: Build's err comes together with Skip → check err first; Unreadable → error_kind NULL + fixed text.
+- T18: receivers must ignore ids they don't know (comment.deleted/attachment.deleted of Intake content go out with ids only).
+- T17 (from T16): anything that moves last_seq (housekeeping, after-restore) must bump `version`, or the leader thinks it lost leadership and steps down 5 s; owners are checked only when there is something to send → housekeeping may set owner_lost earlier.
+- T18/T21 (from T16): deliveries with `attempt: 0` = "event tidak terbaca, dilewati, tidak dikirim".
+- T21: show last_error also when attempt is 0 and state is active (the 'gangguan di server' text).
+- T26 (README): stop the api while after-restore runs; re-running a half-failed after-restore repairs everything. Merge 3b+L: jobs js[4] page, [5] token, [6] webhook, [7] sweep; in runAfterRestore the webhook step right after the seq jump, then 3b's, then the token list.
+- T26 (README): never start the api after after-restore exits with an error; before resuming a webhook after a restore: check URL and owner, rotate the secret immediately (a later rotation was undone).
+- T26 (README): a restore done with a Fase 2 image on a Fase 3 dump leaves webhooks active → run after-restore again with the Fase 3 image before serving.
+- 3b merge (from the integration report): collab saves get 503 page_busy during a CSV import (store's own 3 s lock timeout) → test that no edit is lost; 12 text conflicts listed there.
+- T12: add "views" to tokenPackages (analytics reaches views.SpecForUse by token); reword the comment views/service.go:10 or the scan fails.
+- T12/T25: re-run make bench-analytics after the principal change; also a forced generic plan (plan_cache_mode) for the overview query.
+- T26 (3c) docs: ONE upgrade path Fase 2 → Fase 3 in README (0024–0030 in one go), building on T18's section; the heap limit must be measured on Node 22 in the rehearsal.
+- T26: web on an isolated internal network with caddy (no runtime egress found); check with the rehearsal. README for production hygiene: ufw allow rules reviewed by the owner.

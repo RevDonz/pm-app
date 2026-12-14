@@ -35,24 +35,11 @@ export const LAYOUT_META: Record<Layout, LayoutMeta> = {
  * the task page's `layouts` map (tsc fails without it, the map is keyed by EnabledLayout). A URL or saved view
  * asking for another one shows the default layout.
  */
-export const ENABLED_LAYOUTS = ["board", "list", "spreadsheet", "gantt"] as const satisfies readonly Layout[];
+export const ENABLED_LAYOUTS = ["board", "list", "spreadsheet", "calendar", "gantt"] as const satisfies readonly Layout[];
 export type EnabledLayout = (typeof ENABLED_LAYOUTS)[number];
 
 export function isEnabledLayout(l: Layout): l is EnabledLayout {
   return (ENABLED_LAYOUTS as readonly Layout[]).includes(l);
-}
-
-declare global {
-  interface Window {
-    /** E2E only (`next dev`): the switcher offers these layouts, to measure the toolbar with all five. */
-    __pmOfferedLayouts?: Layout[];
-  }
-}
-
-/** What the switcher offers: the enabled layouts. The override is compiled out of the production build. */
-export function offeredLayouts(): readonly Layout[] {
-  if (process.env.NODE_ENV === "development" && typeof window !== "undefined" && window.__pmOfferedLayouts) return window.__pmOfferedLayouts;
-  return ENABLED_LAYOUTS;
 }
 
 /** Kalender's month (YYYY-MM) and Gantt's zoom (day|week|month): layout-only, never saved in a view or compared. */

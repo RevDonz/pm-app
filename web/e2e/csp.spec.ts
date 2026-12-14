@@ -131,6 +131,7 @@ test("every Fase 1–2 screen loads without a CSP violation", async ({ browser, 
     await visit(a, `/p/${project.key}?view=list`, a.getByRole("link", { name: /Tugas CSP kedua/ }).first());
     // Tabel: its virtualised rows are placed with inline style attributes (style-src 'unsafe-inline').
     await visit(a, `/p/${project.key}?view=spreadsheet`, a.getByRole("grid", { name: "Tabel task" }).getByRole("link", { name: task.key }));
+    await visit(a, `/p/${project.key}?view=calendar`, a.getByRole("grid", { name: /^Kalender / }));
     // Gantt: inline style attributes and a decorative SVG.
     await visit(a, `/p/${project.key}?view=gantt`, a.getByRole("button", { name: /^Belum dijadwalkan/ }));
     await visit(a, `/p/${project.key}?item=${task.key}`, a.getByRole("dialog").getByRole("heading", { name: task.key, exact: true }));

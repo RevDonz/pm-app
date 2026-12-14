@@ -1,0 +1,43 @@
+# Carry-over notes for later 3b tasks (controller)
+- T8: page notifications: recipient visibility checked at enqueue (§5.6.6); snippet ≤ 200 chars from content_text; only the subject may contain title + actor name; live frames use the same DTO; email Subject built from the capped title; template wording for pages (not "Buka task"); the web inbox must handle target:"page" (grouping/link) — coordinate with T20.
+- T7 (Go store endpoint): accept nullable last_editor_id; 403 no_grant semantics as the collab client expects (see T15 review results).
+- T18: collab compose BIND = fixed ipv4_address on collab_edge (not wildcard) + NODE_ENV=production; Dockerfile `npm ci --omit=dev --ignore-scripts`; README: no lock holders on notifications during migrate + pg_stat_activity pre-check; web provider sessionAwareness off.
+- T7 (from T15 backend review): always send state_b64 as a string (empty allowed); sha-equal 200 returns the CURRENT content_rev; content > 2 MiB → 413 page_too_large; bind the tx to r.Context() + statement_timeout so an abandoned store rolls back; T6 emits lowercase UUIDs (X-Page-Project compared case-sensitively).
+- T16: recheck flushes the project's dirty savers (≤ 3 s) BEFORE calling check; the memory budget counts each retained copy's encoded state size; check 300 docs × 2 MiB × heap factor vs mem_limit.
+- T18: compose `depends_on: [api]` for collab (stop collab before api).
+- Accepted: logout deletes grants in the same tx → the last unsaved text after logout can be lost (documented).
+- T7 (Go store): base_rev check is exact equality (`content_rev = base_rev`, else 409 with DB state) — C1 depends on it; a missing/purged page answers 404 (collab maps 404 → gone); 403 no_grant when the grant is gone (collab keeps the doc and retries ≤ 15 min).
+- T16: "≤ 300 documents" counts retained docs (registry.size), not only hocuspocus.documents.size.
+- T18: set NODE_OPTIONS=--max-old-space-size=256 (mem_limit 512m → V8 heap limit ≈ 448 MiB, gate ≈ 314 MiB; 384 is too close to mem_limit per T16 measurements).
+- T9: refuse issuing a grant and refuse load/store when pages.deleted_at IS NOT NULL; evict push after page.deleted; tests.
+- T19/T21 (web): treat collab close/page_full as a resync (refused updates near 2 MiB leave pending Yjs structs).
+- T6/T9 (Go): delete the user's grants BEFORE calling collab's recheck (collab's Go-triggered recheck closes first; the revoked writer's unsaved edits are only kept retained).
+- T19/T21 (web): distinguish page_busy (retry shortly) from page_full (stop editing).
+- E2E (T17+): everything connects from 127.0.0.1 → per-IP pre-auth cap 5 concurrent; watch for 4429 (raise via env in E2E only if needed).
+- T21 (web editor): only the 14 nodes/5 marks of the schema (no Table/Underline/TextAlign/Highlight); TipTap Link with defaultProtocol 'https' (relative hrefs are stripped by SafePageHref); Mention stores id as a canonical UUID.
+- T7 (Go store): mentionLabel resolves ONLY project members (else "Anggota tidak dikenal") — no UUID→name oracle via content_text/snippets/tokens; ExtractMentions notifications filtered to project viewers (like comments' mentionedViewers); use richtext.PlainTextWith (spec §5.6.4 step 5 still says PlainText).
+- T21 (web): the TipTap schema/renderer is the PRIMARY XSS gate for live editing (raw Yjs updates reach other editors without passing Go; ydoc_state is replayed on load). Strict schema, isAllowedUri, fixed addAttributes, mention from id. Pass criterion: the H1 E2E — a raw Yjs client injects javascript: links / extra attrs; the second browser's DOM contains none.
+- T7/T21: stored page JSON is no longer HTML-escaped — never inline it into HTML (e.g. a <script> tag / RSC payload by string concatenation); only jsonb + React/strict renderer.
+- T9: delete sessions BEFORE grants on logout/reset/deactivation/member removal; collab must not be enabled in any deployment before T9 lands.
+- T9: code deleting several grants locks them in id order first (SELECT … ORDER BY id FOR UPDATE).
+- T7: store uses the same authorised-grant predicate as load (live session, active user, can view) + write mode, and its own LimitBody(MaxInternalBody) — the router has no global limit any more.
+- T7: separate in-flight caps — store ≤ 8, slots reserved for check/load; test: all store slots blocked → check still 200 (revocation must not exceed 65 s); pool budget for the public API (prod pool 20).
+- T18 (from T7): set pool_max_conns explicitly in the deploy DATABASE_URL/config (pgx default = max(4, CPUs)); in-flight caps 8 stores / 4 load+check scale with the pool.
+- T8 (from T7 AppSec H1): ExtractMentions must not re-parse the document under the project lock; reuse the decoded tree from prepare, inside the same semaphore; filter recipients to project viewers.
+- T17/E2E (from T7 CR): type → archive project → recheck → the text is stored (through the real collab server).
+- T8 (from T7 fix round): the mention hook may hold ONLY the page lock → it must not take the project lock or emit project events; new mention ids come in MentionContext.Added. If T8 needs a project event, make that save 'due' (project → page) up front.
+- T21 (web editor, from T16b): a page deleted before the connect closes 4403 (not 4410/4404) → on 4403 the client asks GET /api/pages/{id} before deciding what to show; provider flushDelay ~200 ms (ruling) so typing during a slow check doesn't hit the 8-message pre-admission limit (4429).
+- T20/T23: after a restore, a page may stay hidden until its page.restored event even after confirm(cmid,{page}); not an error.
+- T22 (from T11 CR): keep the cleanup that sends presence without the page on page.deleted (pages/[id]/page.tsx:33-37 of T20), also while the 'page deleted' dialog is open.
+- T22 (from T20 CR): the replaced [id]/page.tsx keeps the error state with Coba lagi on every width and gets a unit test of the presence cleanup. T22 must not ship without T23's delete dialog (one click would evict typists and lose their last seconds).
+- T23: Urungkan handles moved_to_top (usePageActions.ts:173 ignores it).
+- T22 (from T21): catch y-tiptap throwing on hostile Yjs content (text at the fragment root, ~3,000 nested nodes): destroy the editor, show the read-only copy; load PageContent/editor dynamically (~160 KB gz); item and comment editors: TipTap's click handler opens links via window.open without noopener → reuse the page handler (existing gap, also in production).
+- T22 (from T21 CR): collab's refuse() sends the reason AND closes with the same code → handle one refusal once (no double access check); 4403 followed by GET 200 in write mode keeps the reconnect backoff (no fast loop); redraw mentions in the open editor when members change; pass a memoised members map to PageContent.
+- T18: consider wal_compression = lz4 in the deploy Postgres config; README: up to ~60 MiB (measured 37) of revisions for one busy 128 KiB page.
+- T22: check getAttributes("link").href with isAllowedPageHref before showing/opening it.
+- T22 (from T21 fix): 1009 is `too-large` with its own banner; `onMisfit` is a required option; `connected` is now `inSync`.
+- T22 (from T20 fix): the echo of a delete made in this tab can arrive just before the navigation: it must not open the 'dipindah ke Sampah' dialog.
+- T22 (from T21 re-review): debounce pageFits (~80 ms at 2 MB); pageFits prunes first (pageSchema.ts:298) so a locked tab unlocks; correct the pageGuard.ts:5-7 comment (deletions DO go out at the next reconnect).
+- T22 (from T21 AppSec re-review): refuse LOCAL edits that would nest beyond the limit (filterTransaction, a few levels below 64) so a colleague's text can't land where a prune deletes it; keep the catch around the editor. T22 must not ship before T16c.
+- T22 (from the T16c Realtime review): treat an empty root (no child) as FITTING (collab inserts a paragraph); the depth filter also covers paste; new close reason `schema` (newer tab after a rollback): stop reconnecting, offer the text to copy, reload; a resync close → reconnect normally.
+- T25: E2E with two people typing in the same empty line and in an empty page.

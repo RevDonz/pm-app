@@ -64,14 +64,6 @@ test("the switcher keeps the filter and writes view=", async ({ a, project }) =>
   expect(param(a, "type")).toBe("bug");
   await expect(count(a)).toHaveText("Menampilkan 2 dari 3 task");
 
-  // A layout that is not built yet shows the default one; the URL keeps what it asked for.
-  const missing = LAYOUTS.find((l) => !(ENABLED_LAYOUTS as readonly string[]).includes(l));
-  if (missing) {
-    await a.goto(`/p/${project.key}?view=${missing}&type=bug`);
-    await expect(switcher(a).getByRole("link", { name: "Papan" })).toHaveAttribute("aria-current", "page");
-    await expect(a.getByRole("region", { name: /To Do/ }).first()).toBeVisible();
-    await expect(count(a)).toHaveText("Menampilkan 2 dari 3 task");
-  }
 });
 
 test("a saved view keeps its layout and reopening it restores it", async ({ a, project }) => {
@@ -110,15 +102,12 @@ test("a saved view keeps its layout and reopening it restores it", async ({ a, p
 });
 
 test("768 and 1280 px: the toolbar has no extra row", async ({ a, project }) => {
-  // Spec §5.1 "Toolbar per tata letak", with all five layouts in the switcher (window.__pmOfferedLayouts,
-  // lib/layouts.ts; `next dev` only): never a fourth line at 768–1279, two lines at 1280. Every line of
+  // Spec §5.1 "Toolbar per tata letak": never a fourth line at 768–1279, two lines at 1280. Every line of
   // controls counts, also the ones the chips wrap onto inside their own list.
-  test.skip(!!process.env.E2E_PROD_BUILD, "the five-layout override exists under next dev only");
-  await a.addInitScript((all) => (window.__pmOfferedLayouts = all), [...LAYOUTS]);
   const maxRows: Record<number, number> = { 768: 3, 1024: 3, 1280: 2 };
   for (const width of [768, 1024, 1280]) {
     await a.setViewportSize({ width, height: 900 });
-    for (const view of ["board", "list", "spreadsheet", "gantt"]) {
+    for (const view of ["board", "list", "spreadsheet", "calendar", "gantt"]) {
       await a.goto(`/p/${project.key}?view=${view}&type=bug&due=overdue${view === "board" ? "" : "&sort=-due"}`);
       await expect(toolbar(a).getByRole("button", { name: "Hapus filter", exact: true })).toBeVisible();
       await expect(switcher(a).getByRole("link")).toHaveCount(LAYOUTS.length);
@@ -145,6 +134,11 @@ test("768 and 1280 px: the toolbar has no extra row", async ({ a, project }) => 
       const s = (await switcher(a).boundingBox())!;
       expect(Math.abs(c.y + c.height / 2 - (s.y + s.height / 2)), `${width}px ${view}: count and switcher on one line`).toBeLessThan(8);
       expect(c.x + c.width).toBeLessThanOrEqual(s.x + 1);
+      if (view === "calendar") {
+        // The month is navigated in its own header (spec §5.1): one line, and none of it in the toolbar.
+        await expect(toolbar(a).getByRole("button", { name: /^Bulan / })).toHaveCount(0);
+        expect((await a.locator("[data-month-nav]").boundingBox())!.height, `${width}px: month header`).toBeLessThanOrEqual(40);
+      }
       await expectNoPageOverflow(a);
       if (view !== "gantt") continue;
       // Gantt adds nothing to the toolbar: "Hari ini" and Skala share the quick add's line above the timeline (§5.1).

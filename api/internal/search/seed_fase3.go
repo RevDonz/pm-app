@@ -49,13 +49,15 @@ const (
 	f3Projects      = 10
 	f3Private       = 3
 	f3Cycles        = 12
+	f3Assignees     = 8 // seed1..seed8@fase3.test, members of every bulk project
 )
 
 // SeedFase3 writes the Fase 3 seed: Board (a public project of 1 200 open
 // items with dates, blocks relations, sub-tasks, labels and assignees),
 // Overview (10 projects with 10 000 items and 60 000 status-history rows over
 // 12 months, 12 ended cycles in O1) and Heavy (one project of 10 000 items,
-// 60 000 history rows and 12 ended cycles). Everything is bulk INSERT ...
+// 60 000 history rows and 12 ended cycles), both with labels and assignees
+// (about 13 000 and 7 000 rows per 10 000 items). Everything is bulk INSERT ...
 // SELECT over generate_series with a pseudo-random drawn from the row number
 // (deterministic), one transaction per part. It refuses, before writing
 // anything, a key that exists (ErrSeedKeyExists). Scale multiplies the item,
@@ -397,6 +399,40 @@ func (s *seeder) bulk(ids []uuid.UUID, pkeys []string, priv []bool, name string,
 			ids, int32(items), int32(P), s.creator, s.o.Now, keys, seedVerbs, seedNouns, seedModifiers, ids[0],
 			s.today.Format(time.DateOnly), int32(f3Cycles)); err != nil {
 			return err
+		}
+		// Children, so reads of a bulk project carry what a team's project
+		// does: 5 labels per project (1 or 2 on an item, 4/3 on average) and one
+		// of 8 members assigned to 3 of 4 items; pending intake requests have
+		// neither.
+		for _, st := range []struct {
+			name, sql string
+			args      []any
+		}{
+			{"users", `INSERT INTO users (id, email, name, handle, password_hash, role, avatar_color)
+				SELECT gen_random_uuid(), 'seed' || n || '@fase3.test', 'Seed ' || n, 'seed' || n, 'x', 'member', '#64748b'
+				FROM generate_series(1, $1::int) AS n ON CONFLICT DO NOTHING`, []any{int32(f3Assignees)}},
+			{"members", `INSERT INTO project_members (project_id, user_id)
+				SELECT p, u.id FROM unnest($1::uuid[]) AS p CROSS JOIN users u
+				WHERE u.email IN (SELECT 'seed' || n || '@fase3.test' FROM generate_series(1, $2::int) AS n)
+				ON CONFLICT DO NOTHING`, []any{ids, int32(f3Assignees)}},
+			{"labels", `INSERT INTO labels (id, project_id, name, color)
+				SELECT gen_random_uuid(), p, l.name, l.color FROM unnest($1::uuid[]) AS p
+				CROSS JOIN (VALUES ('Frontend','#3b82f6'), ('Backend','#10b981'), ('Desain','#f59e0b'),
+				                   ('Mendesak','#ef4444'), ('Riset','#8b5cf6')) AS l(name, color)`, []any{ids}},
+			{"item labels", `INSERT INTO work_item_labels (item_id, label_id)
+				SELECT w.id, l.id FROM work_items w
+				JOIN (SELECT id, project_id, row_number() OVER (PARTITION BY project_id ORDER BY name) - 1 AS i
+				      FROM labels WHERE project_id = ANY($1::uuid[])) l
+				  ON l.project_id = w.project_id AND (l.i = w.number % 5 OR (w.number % 3 = 0 AND l.i = (w.number + 2) % 5))
+				WHERE w.project_id = ANY($1::uuid[]) AND w.intake_state IS NULL`, []any{ids}},
+			{"assignees", `INSERT INTO work_item_assignees (item_id, user_id)
+				SELECT w.id, u.id FROM work_items w
+				JOIN users u ON u.email = 'seed' || (1 + (w.number / 4) % $2::int) || '@fase3.test'
+				WHERE w.project_id = ANY($1::uuid[]) AND w.intake_state IS NULL AND w.number % 4 < 3`, []any{ids, int32(f3Assignees)}},
+		} {
+			if err := exec(ctx, tx, st.name, st.sql, st.args...); err != nil {
+				return err
+			}
 		}
 		// Scope rows: one create row per item in a cycle, and a removed row for the deleted ones.
 		if err := exec(ctx, tx, "scope", `INSERT INTO item_scope_history (id, project_id, item_id, cycle_id, estimate_points, removed, actor_user_id, source, at)

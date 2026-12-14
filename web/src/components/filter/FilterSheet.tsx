@@ -4,6 +4,7 @@ import * as Menu from "@radix-ui/react-dropdown-menu";
 import { MoreHorizontal, Search, SlidersHorizontal } from "lucide-react";
 import { Fragment, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { activeFilterCount, filterChips, isFilterActive, removeChip, type FilterSpecV1, type FilterUpdate } from "@/lib/filter";
+import { formatNumber } from "@/lib/number";
 import type { Label, Member } from "@/lib/types";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
@@ -133,7 +134,7 @@ export function FilterSheet({
           }}
           className="min-w-0 flex-1"
         >
-          Lihat {shown} {noun}
+          Lihat {formatNumber(shown)} {noun}
         </Button>
       </div>
     </Dialog>

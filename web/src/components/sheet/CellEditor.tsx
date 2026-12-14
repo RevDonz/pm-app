@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/components/ui/cn";
 import { Dialog } from "@/components/ui/Dialog";
-import { SHEET_COLUMN } from "./columns";
+import { SHEET_COLUMN, type SheetColumnId } from "./columns";
 import { EditorControl } from "./editors";
 import type { SheetLookup } from "./SheetRow";
 import { editorKind, type CellEdit } from "./useCellEdit";
@@ -62,8 +62,9 @@ function Messages({ edit, errorId, noteId, className }: { edit: CellEdit; errorI
 }
 
 const MARGIN = 8;
-/** The narrowest an editor gets, and with a message under it. */
-const MIN_WIDTH = { text: 96, date: 160, choice: 208, list: 264 } as const;
+/** The narrowest an editor gets: Judul shows a whole title. */
+const minWidth = (col: SheetColumnId) => (col === "title" ? 360 : { text: 96, date: 160, choice: 208, list: 264 }[editorKind(col)]);
+/** With someone's change or an error under it. Estimasi's short error wraps instead, so the number box does not move. */
 const MESSAGE_WIDTH = 256;
 const MAX_LIST_HEIGHT = 320;
 
@@ -97,7 +98,8 @@ function EditBox({ edit, lookup, anchor, bounds }: CellEditorProps) {
     const at = cell ?? last.current;
     if (!limit || !at) return;
     const adrift = !cell || cell.bottom <= limit.top + 1 || cell.top >= limit.bottom - 1 || cell.right <= limit.left + 1 || cell.left >= limit.right - 1;
-    const width = Math.max(edit.error || edit.remoteNote ? Math.max(MESSAGE_WIDTH, MIN_WIDTH[kind]) : MIN_WIDTH[kind], Math.min(at.width, limit.right - limit.left));
+    const wide = edit.remoteNote || (edit.error && col !== "estimate");
+    const width = Math.max(minWidth(col), wide ? MESSAGE_WIDTH : 0, Math.min(at.width, limit.right - limit.left));
     const left = Math.max(MARGIN, Math.min(Math.max(at.left, limit.left), Math.min(limit.right, window.innerWidth - MARGIN) - width));
     // Kept on the table's edge while its row is out of sight.
     const rowTop = Math.max(limit.top, Math.min(at.top, limit.bottom - at.height));

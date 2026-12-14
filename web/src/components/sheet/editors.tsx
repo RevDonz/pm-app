@@ -12,7 +12,7 @@ import type { Item, ItemType, Priority } from "@/lib/types";
 import { useTodayWIB } from "@/lib/useNow";
 import type { SheetColumnId } from "./columns";
 import type { SheetLookup } from "./SheetRow";
-import { editorKind, listValue, withListDraft, type CellEdit, type DateDraft, type ListDraft } from "./useCellEdit";
+import { editorKind, listValue, valueOf, withListDraft, type CellEdit, type DateDraft, type ListDraft } from "./useCellEdit";
 
 interface EditorProps {
   edit: CellEdit;
@@ -46,9 +46,18 @@ function InputEditor({ edit, col, label, describedBy, large }: EditorProps) {
   useLayoutEffect(() => {
     const el = ref.current!;
     el.focus({ preventScroll: true });
-    if (col === "estimate") el.select();
-    else if (!date) el.setSelectionRange(el.value.length, el.value.length);
+    if (!date) el.setSelectionRange(el.value.length, el.value.length);
   }, [col, date]);
+  const value = date ? (edit.draft as DateDraft).text : (edit.draft as string);
+  /** Nothing typed yet: the value follows what others save (useCellEdit), and stays selected for the next key to replace. */
+  const typed = useRef(false);
+  useLayoutEffect(() => {
+    if (col === "estimate" && !typed.current) ref.current!.select();
+  }, [col, value]);
+  /** Chromium fires no change event while a date is half typed in an empty input: its value stays "". */
+  const readHalfTyped = (el: HTMLInputElement) => {
+    if (date && el.validity.badInput !== (edit.draft as DateDraft).bad) edit.setDraft({ text: el.value, bad: el.validity.badInput } satisfies DateDraft);
+  };
   return (
     <input
       ref={ref}
@@ -61,10 +70,17 @@ function InputEditor({ edit, col, label, describedBy, large }: EditorProps) {
       aria-describedby={describedBy}
       readOnly={edit.busy}
       maxLength={col === "title" ? 400 : undefined}
-      value={date ? (edit.draft as DateDraft).text : (edit.draft as string)}
-      onChange={(e) => edit.setDraft(date ? ({ text: e.target.value, bad: e.target.validity.badInput } satisfies DateDraft) : e.target.value)}
+      value={value}
+      onChange={(e) => {
+        typed.current = true;
+        edit.setDraft(date ? ({ text: e.target.value, bad: e.target.validity.badInput } satisfies DateDraft) : e.target.value);
+      }}
+      // Before CellEditor sees Enter or Tab, and after every key.
+      onKeyDown={(e) => readHalfTyped(e.currentTarget)}
+      onKeyUp={(e) => readHalfTyped(e.currentTarget)}
       className={cn(
         "w-full rounded-control border bg-surface text-text outline-none",
+        col === "title" && "font-semibold",
         large ? "min-h-11 border-border-strong px-3 text-base focus:border-accent" : "h-full border-transparent px-2 text-sm md:px-2.5",
         edit.error && "border-danger",
       )}
@@ -130,13 +146,14 @@ function useChoices(col: SheetColumnId, item: Item, lookup: SheetLookup): Option
   }, [col, item.cycle_id, lookup, today]);
 }
 
-/** One of a list: the arrows (or a letter) highlight, Enter and Tab save the highlighted one, a click saves at once. */
+/** One of a list: the arrows (or a letter) highlight, Enter and Tab save the highlighted one, a click saves at once. The check mark is the saved one's. */
 function ChoiceEditor({ edit, item, col, lookup, label, describedBy, large }: EditorProps) {
   const id = useId();
   const options = useChoices(col, item, lookup);
   const list = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => list.current!.focus({ preventScroll: true }), []);
   const at = options.findIndex((o) => o.value === edit.draft);
+  const saved = valueOf(item, col);
   const activeId = at >= 0 ? `${id}-${at}` : undefined;
   useOptionInView(list, activeId);
 
@@ -172,7 +189,7 @@ function ChoiceEditor({ edit, item, col, lookup, label, describedBy, large }: Ed
           key={o.value}
           id={`${id}-${i}`}
           role="option"
-          aria-selected={i === at}
+          aria-selected={o.value === saved}
           aria-disabled={o.disabled || undefined}
           onClick={() => {
             if (o.disabled) return;
@@ -182,7 +199,7 @@ function ChoiceEditor({ edit, item, col, lookup, label, describedBy, large }: Ed
           className={optionClass(large, i === at, o.disabled)}
         >
           <span className="flex min-w-0 flex-1 items-center gap-2">{o.node}</span>
-          {i === at && <Check aria-hidden className="size-4 shrink-0" />}
+          {o.value === saved && <Check aria-hidden className="size-4 shrink-0" />}
         </div>
       ))}
     </div>
