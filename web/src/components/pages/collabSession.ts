@@ -371,7 +371,7 @@ export class CollabSession implements KeptPage {
 
   /** States in which another connect would change nothing. */
   private halted(): boolean {
-    return this.ended !== null || this.sessionEnded || this.collabDisabled || this.flags.tooLarge || this.flags.schema;
+    return this.ended !== null || this.sessionEnded || this.collabDisabled || this.flags.tooLarge || this.flags.schema || this.flags.refused;
   }
 
   /** Ends the connection; nothing opens another one until connect(). */
@@ -403,7 +403,8 @@ export class CollabSession implements KeptPage {
         return this.pageDeleted(action.actorUserId, action.actorUserId === this.userId && this.use?.deletedHere?.());
       case "too-large":
       case "schema":
-        this.flags = { ...this.flags, [action.kind === "schema" ? "schema" : "tooLarge"]: true };
+      case "refused":
+        this.flags = { ...this.flags, [action.kind === "too-large" ? "tooLarge" : action.kind]: true };
         this.disconnect();
         return this.changed();
       case "check-access":

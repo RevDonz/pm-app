@@ -89,7 +89,7 @@ export default function CollabEditor({ pageId, projectId, projectHref, title, me
   const [crashed, setCrashed] = useState(false);
 
   const live = input.syncedOnce && provider !== null && misfit === "no" && !crashed;
-  const editable = live && input.mode === "write" && !input.collabDisabled && !input.sessionEnded && !flags.full && !flags.tooLarge && !flags.schema && !ended;
+  const editable = live && input.mode === "write" && !input.collabDisabled && !input.sessionEnded && !flags.full && !flags.tooLarge && !flags.schema && !flags.refused && !ended;
   const text = useCallback(() => (input.syncedOnce ? copyAsText(doc, members) : pageText(rest.data?.content ?? null, members)), [input.syncedOnce, doc, members, rest.data]);
 
   const [editor, setEditor] = useState<Editor | null>(null);

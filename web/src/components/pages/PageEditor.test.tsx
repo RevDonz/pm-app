@@ -775,3 +775,19 @@ test("copying that the browser refuses keeps the notice", async () => {
   expect(getSnackbar()!.action!.label).toBe("Salin isi");
   expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
 });
+
+test("the server refuses what was typed: the page stops being editable, says why, and offers the copy and a reload", async () => {
+  const texts = clipboard();
+  await opened();
+  server.deaf = true;
+  write("ditolak");
+  await later(300);
+  act(() => server.closeAll(4400, "refused"));
+  await later(60_000);
+  expect(banner()!.textContent).toContain("Server menolak perubahan terakhir Anda");
+  expect(button("Muat ulang")).toBeDefined();
+  expect(box()!.getAttribute("contenteditable")).toBe("false");
+  expect(server.sockets).toHaveLength(1);
+  await act(async () => button("Salin isi sebagai teks").click());
+  expect(texts).toEqual(["ditolak"]);
+});

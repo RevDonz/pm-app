@@ -187,6 +187,16 @@ describe.skipIf(!existsSync(COLLAB))(`the collab server's own lists (skipped wit
     });
   });
 
+  // Absent before 3b T16d.
+  test("every close that an update causes has its action", () => {
+    const limits = read("limits.ts");
+    const codes = Object.fromEntries([...limits.matchAll(/^  ([A-Z_]+): (\d+),/gm)].map((m) => [m[1], Number(m[2])]));
+    const table = limits.match(/export const CLOSE_UPDATE = Object\.freeze\(\{([\s\S]*?)\n\}\);/)?.[1];
+    if (table === undefined) return;
+    const actions = [...table.matchAll(/code: (?:CLOSE\.(\w+)|(\d+)), reason: "(\w+)"/g)].map(([, name, code, reason]) => [reason, closeAction(name ? codes[name] : Number(code), reason).kind]);
+    expect(Object.fromEntries(actions)).toEqual({ malformed: "reconnect", refused: "refused", schema: "schema", resync: "reconnect", work: "reconnect" });
+  });
+
   test("every stateless message is known here", () => {
     const union = read("stateless.ts").match(/export type StatelessMsg =([\s\S]*?);\n\n/)?.[1] ?? "";
     const names = [...union.matchAll(/type: "(\w+)"/g)].map((m) => m[1]);
@@ -217,4 +227,14 @@ test("never 'Tersimpan' while the server says that it cannot store, or refused t
   expect(chipFor({ ...i, flags: { ...NO_FLAGS, failing: true } })).toBeNull();
   expect(chipFor({ ...i, flags: { ...NO_FLAGS, rejected: true } })).toBeNull();
   expect(chipFor({ ...i, unsynced: true, flags: { ...NO_FLAGS, failing: true } })?.kind).toBe("saving");
+});
+
+test("close reason `refused`: the server does not take what this tab sends; no reconnect, its own banner", () => {
+  expect(closeAction(4400, "refused")).toEqual({ kind: "refused" });
+  expect(closeAction(1000, "refused")).toEqual({ kind: "refused" }); // the CLOSE message carries only the reason
+  expect(closeAction(4406, "")).toEqual({ kind: "schema" });
+  expect(closeAction(4409, "resync")).toEqual({ kind: "reconnect" });
+  const flags = { ...NO_FLAGS, refused: true };
+  expect(bannerFor({ flags, mode: "write", collabDisabled: false, unsynced: true })).toEqual({ kind: "refused", text: "Server menolak perubahan terakhir Anda, jadi tidak disimpan. Salin isi Anda, lalu muat ulang.", tone: "danger" });
+  expect(chipFor({ opened: true, syncedOnce: true, msSinceOpen: 0, inSync: false, msOutOfSync: 0, online: true, unsynced: true, mode: "write", collabDisabled: false, busy: false, sessionEnded: false, flags })).toBeNull();
 });

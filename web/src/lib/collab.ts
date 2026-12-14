@@ -13,8 +13,10 @@ export interface EditorFlags {
   tooLarge: boolean;
   /** Close reason `schema`: this tab's document has nodes that the server does not know. Nothing reconnects. */
   schema: boolean;
+  /** Close reason `refused`: the server does not take what this tab sends. Nothing reconnects. */
+  refused: boolean;
 }
-export const NO_FLAGS: EditorFlags = { failing: false, rejected: false, full: false, tooLarge: false, schema: false };
+export const NO_FLAGS: EditorFlags = { failing: false, rejected: false, full: false, tooLarge: false, schema: false, refused: false };
 
 export interface CollabInput {
   /** The editor has started: it asks for a token or is connected. Before that there is nothing to say. */
@@ -83,7 +85,7 @@ export function chipFor(i: CollabInput): EditorChip | null {
   const opening = !i.syncedOnce && i.msSinceOpen <= CONNECT_GRACE_MS;
   if (i.mode === "read") return opening ? null : chip("read", "Hanya baca");
   if (i.flags.rejected) return null; // never "Tersimpan" after the server said no
-  if (i.flags.full || i.flags.tooLarge || i.flags.schema) return i.inSync && i.online && !i.unsynced ? SAVED : null;
+  if (i.flags.full || i.flags.tooLarge || i.flags.schema || i.flags.refused) return i.inSync && i.online && !i.unsynced ? SAVED : null;
   if (!i.online) return chip("offline", "Anda sedang offline. Jangan tutup tab ini sampai tersimpan.");
   if (i.syncedOnce && !i.inSync && i.msOutOfSync > DISCONNECTED_WARN_MS) {
     return chip("disconnected", "Belum tersambung. Perubahan Anda belum tersimpan; jangan tutup tab ini.", "warning");
@@ -97,7 +99,7 @@ export function chipFor(i: CollabInput): EditorChip | null {
 }
 
 export interface EditorBanner {
-  kind: "full" | "too-large" | "schema" | "rejected" | "failing";
+  kind: "full" | "too-large" | "schema" | "refused" | "rejected" | "failing";
   text: string;
   tone: "warning" | "danger";
 }
@@ -112,6 +114,7 @@ export function bannerFor(i: Pick<CollabInput, "flags" | "mode" | "collabDisable
   if (i.flags.full) return { kind: "full", text: "Halaman mencapai batas 2 MB. Pecah isinya ke halaman lain.", tone: "warning" };
   if (i.flags.tooLarge) return { kind: "too-large", text: "Perubahan terakhir terlalu besar untuk disimpan. Salin isi Anda, lalu muat ulang.", tone: "danger" };
   if (i.flags.schema) return { kind: "schema", text: "Halaman ini dibuka dengan versi aplikasi yang berbeda. Salin isi Anda, lalu muat ulang.", tone: "danger" };
+  if (i.flags.refused) return { kind: "refused", text: "Server menolak perubahan terakhir Anda, jadi tidak disimpan. Salin isi Anda, lalu muat ulang.", tone: "danger" };
   if (i.flags.rejected || stranded) return { kind: "rejected", text: "Perubahan terakhir tidak bisa disimpan.", tone: "danger" };
   if (i.flags.failing) return { kind: "failing", text: "Halaman ini belum bisa disimpan. Salin isi Anda untuk berjaga-jaga.", tone: "warning" };
   return null;
@@ -123,10 +126,11 @@ export function bannerFor(i: Pick<CollabInput, "flags" | "mode" | "collabDisable
  * - deleted: the page went to the trash (by actorUserId, when known);
  * - too-large: no automatic reconnect, the sync would send the same message and be refused again;
  * - schema: the same, for a document that the server's version does not know (a newer tab after a rollback);
+ * - refused: the same, for a change that no editor of the server's version makes;
  * - busy: reconnect, with the busy chip.
  */
 export interface CloseAction {
-  kind: "reconnect" | "check-access" | "deleted" | "too-large" | "schema" | "busy";
+  kind: "reconnect" | "check-access" | "deleted" | "too-large" | "schema" | "refused" | "busy";
   actorUserId?: string;
 }
 
@@ -135,11 +139,12 @@ const CLOSE_CODES: Record<number, CloseAction["kind"]> = {
   1009: "too-large",
   4403: "check-access",
   4404: "check-access",
+  4406: "schema",
   4410: "deleted",
   4503: "busy",
 };
 /** Reasons that count more than the code. */
-const CLOSE_REASONS: Record<string, CloseAction["kind"]> = { schema: "schema" };
+const CLOSE_REASONS: Record<string, CloseAction["kind"]> = { schema: "schema", refused: "refused" };
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 

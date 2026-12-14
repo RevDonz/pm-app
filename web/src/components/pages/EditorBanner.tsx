@@ -6,7 +6,7 @@ import type { EditorBanner as Banner } from "@/lib/collab";
 import { CopyTextButton } from "./CopyTextButton";
 
 /** Where a reload can help: the server has the last good state, this tab's document is the problem. */
-const RELOAD: Partial<Record<Banner["kind"], true>> = { rejected: true, "too-large": true, schema: true };
+const RELOAD: Partial<Record<Banner["kind"], true>> = { rejected: true, "too-large": true, schema: true, refused: true };
 
 /** Why the text is not being stored, and what to do: copy it, and reload where that helps. */
 export function EditorBanner({ banner, text }: { banner: Banner; text: () => string }) {

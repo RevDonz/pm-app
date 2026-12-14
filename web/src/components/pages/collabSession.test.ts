@@ -478,6 +478,67 @@ describe("refusals", () => {
     expect(server.sockets).toHaveLength(1);
   });
 
+  test.each([
+    ["a close", () => server.closeAll(4400, "refused")],
+    [
+      "the CLOSE message first",
+      () => {
+        server.sockets[0].sendClose("refused");
+        setTimeout(() => server.sockets[0].serverClose(4400, "refused"), 5);
+      },
+    ],
+  ])("the server refuses this tab's change (%s): no reconnect sends it again, the text stays, its banner says so", async (_how, refuse) => {
+    const s = await connected();
+    server.deaf = true; // the change is not taken
+    type(s.doc, "ditolak");
+    await later(300);
+    refuse();
+    await later(100);
+    window.dispatchEvent(new Event("online"));
+    await later(120_000);
+    expect(server.sockets).toHaveLength(1);
+    expect(server.open).toEqual([]);
+    expect(banner(s)).toBe("refused");
+    expect(chip(s)).toBeNull();
+    expect(lines(s.doc)).toEqual(["ditolak"]);
+    expect(asksOnClose()).toBe(true);
+  });
+
+  test("refused after the page was left: told that it cannot be stored, and opening it again shows the text", async () => {
+    const x = screen();
+    await later(50);
+    server.deaf = true;
+    type(x.s.doc, "ditolak");
+    x.leave();
+    server.closeAll(4400, "refused");
+    await later(5_000);
+    expect(x.unsent.mock.calls).toEqual([[true]]);
+    const again = open();
+    expect(again.doc).toBe(x.s.doc);
+    expect(banner(again)).toBe("refused");
+  });
+
+  test("close 4406 schema: stops", async () => {
+    const s = await connected();
+    server.closeAll(4406, "schema");
+    await later(120_000);
+    expect(banner(s)).toBe("schema");
+    expect(server.sockets).toHaveLength(1);
+  });
+
+  test("close 4409 resync: connects again, which sends everything", async () => {
+    const s = await connected();
+    server.deaf = true;
+    type(s.doc, "belum sampai");
+    await later(300);
+    server.closeAll(4409, "resync");
+    server.deaf = false;
+    await later(2_000);
+    expect(server.sockets).toHaveLength(2);
+    expect(lines(server.doc)).toEqual(["belum sampai"]);
+    expect(banner(s)).toBeNull();
+  });
+
   test("4403 then GET 404: access revoked; the reason and the close of one refusal are one question", async () => {
     const s = await connected();
     answers.page = () => refused(404, "page_not_found");
