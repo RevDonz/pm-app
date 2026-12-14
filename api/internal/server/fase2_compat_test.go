@@ -468,6 +468,7 @@ func TestEveryEventTypeConstantUnique(t *testing.T) {
 			}
 		}
 	}
-	// 13 Fase 1 types + 17 Fase 2 types; a new type extends this count.
-	assert.Len(t, seen, 30, fmt.Sprint(slices.Sorted(maps.Keys(seen))))
+	// 13 Fase 1 types + 17 Fase 2 types + 4 Fase 3 page types; a new type
+	// extends this count.
+	assert.Len(t, seen, 34, fmt.Sprint(slices.Sorted(maps.Keys(seen))))
 }

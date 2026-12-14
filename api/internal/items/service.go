@@ -70,7 +70,7 @@ type InsertInput struct {
 }
 
 // importSources are the valid InsertInput.ImportSource values (the CHECK of
-// migration 0030).
+// migration 0032).
 var importSources = map[string]bool{"jira": true, "linear": true, "trello": true}
 
 // checkImport validates the import fields and returns the normalised ref.

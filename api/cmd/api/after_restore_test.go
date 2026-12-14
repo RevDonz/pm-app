@@ -107,7 +107,7 @@ func TestRevokeTokensCommand(t *testing.T) {
 	assert.Contains(t, out.String(), "1 API token(s) revoked")
 	assert.Zero(t, count(`SELECT count(*) FROM api_tokens WHERE revoked_at IS NULL`))
 
-	assert.Equal(t, 7, count(`SELECT event_seq::int FROM projects`), "the event seq is not advanced")
+	assert.Equal(t, 7, count(`SELECT event_seq::int FROM projects WHERE NOT is_system`), "the event seq is not advanced")
 	assert.Equal(t, 1, count(`SELECT count(*) FROM sessions`), "sessions are not touched")
 }
 
@@ -180,7 +180,7 @@ func TestAfterRestoreIsAllOrNothing(t *testing.T) {
 // the tables of Fase 3 may not exist yet.
 func TestAfterRestoreOnOlderDump(t *testing.T) {
 	ctx := context.Background()
-	for version, tokens := range map[uint]bool{23: false, 28: true} { // Fase 2; tokens without webhooks
+	for version, tokens := range map[uint]bool{23: false, 30: true} { // Fase 2; tokens without webhooks
 		url := testutil.NewEmptyDBURL(t)
 		require.NoError(t, db.MigrateTo(url, version))
 		pool, err := db.Open(ctx, url)
@@ -189,13 +189,15 @@ func TestAfterRestoreOnOlderDump(t *testing.T) {
 		owner := insertUser(t, pool, "a@x.test")
 		_, err = pool.Exec(ctx, `INSERT INTO projects (id, key, name, created_by, event_seq) VALUES (gen_random_uuid(), 'BIL', 'P', $1, 7)`, owner)
 		require.NoError(t, err)
+		// The project of the test, not the system project 0029 adds.
+		const seqSQL = `SELECT event_seq FROM projects WHERE key = 'BIL'`
 		if tokens {
 			testutil.InsertAPIToken(t, pool, owner, testutil.TokenOpts{})
 		}
 		var out bytes.Buffer
 		require.NoError(t, runAfterRestore(ctx, pool, &out, true), "version %d", version)
 		var seq int64
-		require.NoError(t, pool.QueryRow(ctx, `SELECT event_seq FROM projects`).Scan(&seq))
+		require.NoError(t, pool.QueryRow(ctx, seqSQL).Scan(&seq))
 		assert.EqualValues(t, 1_000_007, seq)
 		assert.Contains(t, out.String(), "this backup has no webhooks table")
 		if tokens {

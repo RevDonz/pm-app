@@ -8,9 +8,12 @@ import (
 
 // Exported for search_test (an external package: it drives the server, which
 // imports search).
-const (
-	SearchSQL = searchSQL
-	LookupSQL = lookupSQL
+var (
+	SearchSQL      = searchSQL
+	SearchPagesSQL = searchPagesSQL
+	PagesPlanner   = pagesPlanner
+	LookupSQL      = lookupSQL
+	AnyWord        = anyWord
 )
 
 // SearchArgs returns the arguments searchSQL runs with for q (trimmed and
@@ -22,6 +25,12 @@ func SearchArgs(user uuid.UUID, q string, projectID *uuid.UUID) []any {
 // SearchArgsFor is SearchArgs for any principal (a token too).
 func SearchArgsFor(p auth.User, q string, projectID *uuid.UUID) []any {
 	return newParams(q, projectID, ScopeActive, DefaultLimit).args(p)
+}
+
+// SearchPagesArgs returns the arguments searchPagesSQL runs with for q in the
+// active scope.
+func SearchPagesArgs(user uuid.UUID, q string, projectID *uuid.UUID) []any {
+	return pageArgs(user, newParams(q, projectID, ScopeActive, DefaultLimit))
 }
 
 // LookupArgs returns the arguments lookupSQL runs with for key, for a session.

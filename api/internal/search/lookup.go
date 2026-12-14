@@ -26,7 +26,7 @@ import (
 const lookupSQL = `
 SELECT w.id, p.id, p.key, p.name, p.emoji
 FROM work_items w
-JOIN projects p ON p.id = w.project_id
+JOIN projects p ON p.id = w.project_id AND NOT p.is_system
 JOIN pm_principal_project_ids($1::uuid, $4::uuid) v ON v.project_id = w.project_id
 WHERE p.key = $2::text AND w.number = $3::int AND w.deleted_at IS NULL`
 

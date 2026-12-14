@@ -58,8 +58,9 @@ http://{$DOMAIN} {
 		defer
 	}
 
-	# The requester page carries its token in the URL: never send a Referer.
-	@requester path /r/*
+	# The requester page (/r) and a shared page (/s) carry their token in the URL:
+	# never send a Referer.
+	@requester path /r/* /s/*
 	header @requester {
 		Referrer-Policy no-referrer
 		defer
@@ -74,6 +75,16 @@ http://{$DOMAIN} {
 	# WebSocket upgrade (reverse_proxy proxies it natively).
 	handle /ws {
 		reverse_proxy api:8781 {
+			flush_interval -1
+		}
+	}
+
+	# Page editing (WebSocket). The collab token travels in the first message, never in
+	# the URL. Open sockets have no timeout here (Caddy sets none after the upgrade).
+	# The internal listeners (api :8790, collab :1235) are never routed: `/internal/*`
+	# goes to web like any unknown path, and caddy is not on their network.
+	handle /collab* {
+		reverse_proxy collab:1234 {
 			flush_interval -1
 		}
 	}

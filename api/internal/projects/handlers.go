@@ -439,6 +439,10 @@ func (h *Handlers) removeMember(w http.ResponseWriter, r *http.Request) {
 		if err != nil || n == 0 {
 			return err
 		}
+		// With the membership, so before the event makes collab re-check.
+		if err := q.DeleteCollabGrantsOfRemovedMember(ctx, dbq.DeleteCollabGrantsOfRemovedMemberParams{ProjectID: id, UserID: uid}); err != nil {
+			return err
+		}
 		return h.emitMembersChanged(ctx, tx, r, user, id)
 	}) {
 		w.WriteHeader(http.StatusNoContent)

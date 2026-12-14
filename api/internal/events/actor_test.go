@@ -161,7 +161,7 @@ func TestEmitActorPrecedence(t *testing.T) {
 	}
 }
 
-// Rows written before 0029, or by a Fase 2 image after a rollback, have no
+// Rows written before 0031, or by a Fase 2 image after a rollback, have no
 // kind: they read as member when a user acted, else as system.
 func TestLegacyRowsReadAsDerived(t *testing.T) {
 	pool := testutil.NewTestDB(t)

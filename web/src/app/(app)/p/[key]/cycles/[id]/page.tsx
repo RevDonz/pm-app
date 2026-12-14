@@ -92,7 +92,6 @@ function CycleScreen() {
   const archivedNote = cs !== "ended" && counted.settled && counted.scope !== null ? archivedInCycleText(counted.scope, inCycle.size) : null;
 
   const create = useCreateItem(project, sync);
-  const quickAdd = useCallback((text: string, statusId: string | null, cid?: string) => create(text, statusId, undefined, cid), [create]);
 
   // The task panel, like the board's: ?item=KEY through the history API (no server round trip).
   const itemKey = search.get("item");
@@ -235,7 +234,7 @@ function CycleScreen() {
             members={state.members}
             hrefFor={hrefFor}
             onOpen={openItem}
-            onQuickAdd={quickAdd}
+            onQuickAdd={create}
             quickAddDisabled={state.resyncing}
             readOnly={archived}
             dropInterceptor={workflow.interceptor}

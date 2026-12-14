@@ -3,6 +3,8 @@ import path from "node:path";
 
 export default defineConfig({
   resolve: { alias: { "@": path.resolve(import.meta.dirname, "src") } },
+  // collabSession.server.test.ts starts the real collab server, the package next to this one.
+  server: { fs: { allow: [".", process.env.COLLAB_DIR ?? "../collab"] } },
   test: {
     environment: "jsdom",
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],

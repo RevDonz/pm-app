@@ -4,9 +4,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { INITIAL_PALETTE, paletteReducer } from "@/lib/palette";
 import { ENABLED_LAYOUTS, LAYOUT_META } from "@/lib/layouts";
+import type { PageSearchHit } from "@/lib/search";
 import type { Item, Project, SearchResult } from "@/lib/types";
 import { ARCHIVE_IN_INTAKE, ARCHIVE_NOT_CLOSED, ARCHIVE_OPEN_SUBTASKS } from "@/lib/archive";
-import { taskArchiveBlockReason, buildCommands, hideShortcutHints, keysText, levelOptions } from "./commands";
+import { CHORDS } from "@/lib/shortcuts";
+import { taskArchiveBlockReason, buildCommands, commandHref, hideShortcutHints, keysText, levelOptions } from "./commands";
 import { CommandPalette, LIVE_DELAY_MS, SEARCH_DEBOUNCE_MS, type CommandPaletteProps } from "./CommandPalette";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -75,6 +77,7 @@ function Harness(props: Partial<CommandPaletteProps>) {
       levelOptions={() => []}
       recent={[]}
       onOpenTask={() => {}}
+      onOpenPage={() => {}}
       onOpenProject={() => {}}
       onOpenView={() => {}}
       onCommand={() => {}}
@@ -180,7 +183,8 @@ test("comment snippet renders as text with <mark> segments, never HTML", async (
     ],
   };
   fetchMock.mockImplementation(async () => jsonResponse({ results: [r] }));
-  render();
+  const onOpenTask = vi.fn();
+  render({ onOpenTask });
   type("faktur");
   act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS));
   await flush();
@@ -191,6 +195,10 @@ test("comment snippet renders as text with <mark> segments, never HTML", async (
   expect(row.textContent).toContain("Bayar <b>vendor</b>");
   const marks = [...row.querySelectorAll("mark")].map((m) => m.textContent);
   expect(marks).toContain("faktur");
+  // A hit in a comment opens the task with its comments shown.
+  key("Enter");
+  act(() => vi.advanceTimersByTime(0));
+  expect(onOpenTask).toHaveBeenCalledWith(expect.anything(), expect.anything(), true);
 });
 
 test("focus returns to [data-panel-heading] after opening a task", async () => {
@@ -227,7 +235,7 @@ test("'>' shows only commands; Esc in a level goes up, Esc at the top closes and
   const opener = document.createElement("button");
   document.body.append(opener);
   opener.focus();
-  const commands = buildCommands({ projectKey: "BIL", fase2: true, task: null, shortcutsHelp: false });
+  const commands = buildCommands({ projectKey: "BIL", fase2: true, fase3: false, task: null, shortcutsHelp: false });
   render({ commands, localItems: [item(1, "Ganti tema laporan")], projects: [{ id: "p1", key: "TEMA", name: "Tema", emoji: "🎨" } as Project], opener: { current: opener }, onCommand, levelOptions: (l) => (l === "theme" ? [{ id: "dark", label: "Gelap" }] : []) });
   type("> tema");
   const groups = [...document.querySelectorAll('[role="group"]')].map((g) => document.getElementById(g.getAttribute("aria-labelledby")!)!.textContent);
@@ -248,7 +256,7 @@ test("'>' shows only commands; Esc in a level goes up, Esc at the top closes and
 });
 
 test("'>' with no matching command shows the visible no-match line, not an empty box", () => {
-  const commands = buildCommands({ projectKey: "BIL", fase2: true, task: null, shortcutsHelp: false });
+  const commands = buildCommands({ projectKey: "BIL", fase2: true, fase3: false, task: null, shortcutsHelp: false });
   render({ commands });
   type(">zzz");
   expect(document.querySelectorAll('[role="option"]')).toHaveLength(0);
@@ -260,7 +268,7 @@ test("'>' with no matching command shows the visible no-match line, not an empty
 });
 
 test("without a query: 'Terakhir dibuka' and 'Perintah'; a 429 shows the server's words", async () => {
-  const commands = buildCommands({ projectKey: null, fase2: true, task: null, shortcutsHelp: false });
+  const commands = buildCommands({ projectKey: null, fase2: true, fase3: false, task: null, shortcutsHelp: false });
   fetchMock.mockImplementation(async () => jsonResponse({ error: { code: "rate_limited", message: "Terlalu banyak permintaan. Coba lagi sebentar lagi." } }, 429));
   render({
     commands,
@@ -287,16 +295,16 @@ test("commands: task ones only with a panel open; 'Arsipkan task' only when arch
     { id: "done", name: "Done", category: "done", position: 2, color: "" },
   ] as const;
   const done = { ...item(1, "Selesai"), status_id: "done" };
-  const ids = (task: Parameters<typeof buildCommands>[0]["task"], fase2 = true) => buildCommands({ projectKey: "BIL", fase2, task, shortcutsHelp: false }).map((c) => c.id);
+  const ids = (task: Parameters<typeof buildCommands>[0]["task"], fase2 = true) => buildCommands({ projectKey: "BIL", fase2, fase3: false, task, shortcutsHelp: false }).map((c) => c.id);
 
   const goLayouts = ENABLED_LAYOUTS.map((l) => LAYOUT_META[l].command);
   expect(ids(null)).not.toContain("status");
-  expect(ids(null)).toEqual(["new-task", ...goLayouts, "go-cycles", "go-modules", "go-intake", "go-archive", "go-inbox", "theme"]);
+  expect(ids(null)).toEqual(["new-task", ...goLayouts, "go-cycles", "go-modules", "go-intake", "go-analytics", "go-archive", "go-inbox", "theme"]);
   expect(ids(null, false)).toEqual(["new-task", ...goLayouts, "go-inbox", "theme"]);
-  expect(buildCommands({ projectKey: null, fase2: true, task: null, shortcutsHelp: true }).map((c) => c.id)).toEqual(["go-inbox", "theme", "shortcuts"]);
+  expect(buildCommands({ projectKey: null, fase2: true, fase3: false, task: null, shortcutsHelp: true }).map((c) => c.id)).toEqual(["go-analytics", "go-inbox", "theme", "shortcuts"]);
   // An archived project has no quick add: no "Buat task baru" (N would close the panel for nothing).
-  expect(buildCommands({ projectKey: "BIL", fase2: true, task: null, shortcutsHelp: false, projectArchived: true }).map((c) => c.id)).toEqual([
-    ...goLayouts, "go-cycles", "go-modules", "go-intake", "go-archive", "go-inbox", "theme",
+  expect(buildCommands({ projectKey: "BIL", fase2: true, fase3: false, task: null, shortcutsHelp: false, projectArchived: true }).map((c) => c.id)).toEqual([
+    ...goLayouts, "go-cycles", "go-modules", "go-intake", "go-analytics", "go-archive", "go-inbox", "theme",
   ]);
 
   const withTask = ids({ item: done, statuses: [...statuses], items: [done] });
@@ -322,7 +330,7 @@ test("commands: task ones only with a panel open; 'Arsipkan task' only when arch
 });
 
 test("hideShortcutHints: with the one-key switch off no row shows a key, 'Pintasan keyboard' included (? is off too)", () => {
-  const all = buildCommands({ projectKey: "BIL", fase2: true, task: null, shortcutsHelp: true });
+  const all = buildCommands({ projectKey: "BIL", fase2: true, fase3: false, task: null, shortcutsHelp: true });
   const hidden = hideShortcutHints(all);
   expect(all.find((c) => c.id === "shortcuts")?.keys).toEqual(["?"]);
   expect(hidden.filter((c) => c.keys).map((c) => c.id)).toEqual([]);
@@ -415,7 +423,7 @@ test("IME: nothing is searched while composing; Esc during a composition neither
 });
 
 test("a nested level starts on the current value, says what it searches, and shows no second heading", () => {
-  const commands = buildCommands({ projectKey: "BIL", fase2: true, task: { item: item(1, "x"), statuses: [], items: [] }, shortcutsHelp: false });
+  const commands = buildCommands({ projectKey: "BIL", fase2: true, fase3: false, task: { item: item(1, "x"), statuses: [], items: [] }, shortcutsHelp: false });
   render({
     commands,
     levelOptions: (l) =>
@@ -436,8 +444,8 @@ test("a nested level starts on the current value, says what it searches, and sho
   expect(document.getElementById(group.getAttribute("aria-labelledby")!)!.className).toBe("sr-only");
   // A read-only task (archived, or of an archived project) offers no write command at all: only its link.
   const WRITES = ["status", "assign", "assign-me", "priority", "labels", "cycle", "archive", "delete"];
-  const ro = buildCommands({ projectKey: "BIL", fase2: true, task: { item: { ...item(1, "x"), archived_at: "2026-12-01T00:00:00Z" }, statuses: [], items: [], projectArchived: false }, shortcutsHelp: false }).map((c) => c.id);
-  const roProject = buildCommands({ projectKey: "BIL", fase2: true, task: { item: item(1, "x"), statuses: [], items: [], projectArchived: true }, shortcutsHelp: false }).map((c) => c.id);
+  const ro = buildCommands({ projectKey: "BIL", fase2: true, fase3: false, task: { item: { ...item(1, "x"), archived_at: "2026-12-01T00:00:00Z" }, statuses: [], items: [], projectArchived: false }, shortcutsHelp: false }).map((c) => c.id);
+  const roProject = buildCommands({ projectKey: "BIL", fase2: true, fase3: false, task: { item: item(1, "x"), statuses: [], items: [], projectArchived: true }, shortcutsHelp: false }).map((c) => c.id);
   for (const ids of [ro, roProject]) {
     for (const w of WRITES) expect(ids).not.toContain(w);
     expect(ids).toContain("copy-link");
@@ -474,4 +482,134 @@ test("local task search runs once per query, not on every re-render, and can rea
   render({ localItems: counted as never, onOpenView: () => {} });
   render({ localItems: counted as never, onOpenView: () => {} });
   expect(passes).toBe(after);
+});
+
+// --- pages (Fase 3, spec §5.6.5)
+
+/** A hit as the api sends it (search.PageHit, TestSearchPagesTitleAndContent). */
+const pageHit = (id: string, over: Partial<PageSearchHit> & { title?: string } = {}): PageSearchHit => ({
+  page: { id, title: over.title ?? `Notulen ${id}`, project_id: "p2" },
+  project: over.project ?? { id: "p2", key: "OPS", name: "Ops", emoji: "🛠" },
+  match: over.match ?? "title",
+  snippet: over.snippet ?? null,
+});
+const groupLabels = () => [...document.querySelectorAll('[role="group"]')].map((g) => (g.getAttribute("aria-labelledby") ? document.getElementById(g.getAttribute("aria-labelledby")!)!.textContent : g.getAttribute("aria-label")));
+const options = () => [...document.querySelectorAll('[role="option"]')];
+const activeOption = () => document.querySelector('[role="option"][aria-selected="true"]')!;
+async function search(text: string) {
+  type(text);
+  act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS));
+  await flush();
+  act(() => vi.advanceTimersByTime(LIVE_DELAY_MS));
+}
+
+test("palette shows a Halaman group with snippet segments as text, never HTML", async () => {
+  const onOpenPage = vi.fn();
+  const content = pageHit("pg1", {
+    title: "Rapat <b>tim</b>",
+    match: "content",
+    snippet: [{ text: '<img src=x onerror="alert(1)"> kirim ', hit: false }, { text: "faktur", hit: true }, { text: " besok", hit: false }],
+  });
+  const pages = [content, pageHit("pg2", { title: "" }), ...["pg3", "pg4", "pg5", "pg6"].map((id) => pageHit(id))];
+  fetchMock.mockImplementation(async () => jsonResponse({ results: [server(1)], pages }));
+  render({ onOpenPage });
+  await search("faktur");
+  expect(groupLabels()).toEqual(["Task", "Halaman", "Arsip"]);
+  const rows = [...document.querySelectorAll('[role="option"][data-kind="page"]')];
+  expect(rows).toHaveLength(5); // whatever the api sends
+  expect(rows[0].querySelector("img, b")).toBeNull();
+  expect(rows[0].querySelector("svg")).not.toBeNull();
+  expect(rows[0].textContent).toContain("Rapat <b>tim</b>");
+  expect(rows[0].textContent).toContain('<img src=x onerror="alert(1)"> kirim faktur besok');
+  expect([...rows[0].querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["faktur"]);
+  expect(rows[0].textContent).toContain("Ops");
+  expect(rows[1].textContent).toContain("Tanpa judul");
+  expect(live()).toBe("6 hasil");
+
+  // ↓ walks from the last task into the pages, ↑ back; Enter opens.
+  expect(activeOption()).toBe(options()[0]);
+  key("ArrowDown");
+  expect(activeOption()).toBe(rows[0]);
+  key("ArrowUp");
+  expect(activeOption().getAttribute("data-kind")).toBe("task");
+  key("ArrowDown");
+  key("Enter");
+  act(() => vi.advanceTimersByTime(0));
+  expect(onOpenPage).toHaveBeenCalledWith(content);
+  expect(document.querySelector("[data-palette]")).toBeNull();
+});
+
+test("no Halaman group: an api without pages, an api that skipped them ([]), a 429", async () => {
+  for (const body of [{ results: [server(1)] }, { results: [server(1)], pages: [] }, { results: [server(1)], pages: null }]) {
+    fetchMock.mockImplementation(async () => jsonResponse(body));
+    render();
+    await search("faktur");
+    expect(groupLabels()).toEqual(["Task", "Arsip"]);
+    expect(live()).toBe("1 hasil");
+    act(() => root.render(null));
+  }
+  fetchMock.mockImplementation(async () => jsonResponse({ error: { code: "rate_limited", message: "Terlalu banyak permintaan. Coba lagi sebentar lagi." } }, 429));
+  render();
+  await search("faktur");
+  expect(groupLabels()).toEqual(["Task", "Arsip"]);
+  expect(live()).toBe("Terlalu banyak permintaan. Coba lagi sebentar lagi.");
+});
+
+test("only pages found: no empty Task heading and no 'Tidak ada yang cocok'; the archive level has the pages too", async () => {
+  fetchMock.mockImplementation(async () => jsonResponse({ results: [], pages: [pageHit("pg1")] }));
+  render();
+  await search("notulen");
+  expect(groupLabels()).toEqual(["Halaman", "Arsip"]);
+  expect(document.body.textContent).not.toContain("Tidak ada yang cocok");
+  expect(activeOption().getAttribute("data-kind")).toBe("page");
+  key("ArrowDown");
+  key("Enter"); // Cari di arsip
+  act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS));
+  await flush();
+  act(() => vi.advanceTimersByTime(LIVE_DELAY_MS));
+  expect(String(fetchMock.mock.calls.at(-1)![0])).toContain("scope=archived");
+  expect(groupLabels()).toEqual(["Halaman"]);
+});
+
+test("the highlighted row stays the same when the answer puts pages above it", async () => {
+  const commands = buildCommands({ projectKey: null, fase2: true, fase3: true, task: null, shortcutsHelp: false });
+  fetchMock.mockImplementation(async () => jsonResponse({ results: [server(1)], pages: [pageHit("pg1")] }));
+  render({ commands });
+  type("tema");
+  key("ArrowDown");
+  const before = activeOption().textContent;
+  expect(before).toBe('Cari di arsip: "tema"');
+  act(() => vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS));
+  await flush();
+  expect(groupLabels()).toEqual(["Task", "Halaman", "Perintah", "Arsip"]);
+  expect(activeOption().textContent).toBe(before);
+});
+
+test("while typing on, pages that still match by title stay; content hits wait for the answer", async () => {
+  fetchMock.mockImplementationOnce(async () => jsonResponse({ results: [], pages: [pageHit("pg1", { title: "Faktur lama" }), pageHit("pg2", { title: "Rapat", match: "content", snippet: [{ text: "faktur", hit: true }] })] }));
+  render();
+  await search("faktur");
+  expect(document.querySelectorAll('[data-kind="page"]')).toHaveLength(2);
+  fetchMock.mockImplementation(() => new Promise<Response>(() => {}));
+  type("faktur l");
+  expect([...document.querySelectorAll('[data-kind="page"]')].map((r) => r.textContent)).toEqual([expect.stringContaining("Faktur lama")]);
+});
+
+test("'Ke Halaman' and G then H open /p/KEY/pages; 'Halaman baru' is absent in an archived project", () => {
+  const ctx = { projectKey: "BIL", fase2: true, fase3: true, task: null, shortcutsHelp: false };
+  const all = buildCommands(ctx);
+  const go = all.find((c) => c.id === "go-pages")!;
+  expect(go).toMatchObject({ label: "Ke Halaman", keys: ["G", "H"], keywords: "pages wiki dokumen catatan" });
+  expect(commandHref("go-pages", "BIL")).toBe("/p/BIL/pages");
+  expect(CHORDS["g h"]).toBe("go-pages");
+  // Tab order (G87): after Intake, before Arsip.
+  expect(all.map((c) => c.id).filter((id) => ["go-intake", "go-pages", "go-archive"].includes(id))).toEqual(["go-intake", "go-pages", "go-archive"]);
+  expect(all.find((c) => c.id === "new-page")?.label).toBe("Halaman baru");
+  const ids = (over: object) => buildCommands({ ...ctx, ...over }).map((c) => c.id);
+  expect(ids({ projectArchived: true })).toContain("go-pages");
+  expect(ids({ projectArchived: true })).not.toContain("new-page");
+  for (const over of [{ fase3: false }, { projectKey: null }]) {
+    expect(ids(over)).not.toContain("go-pages");
+    expect(ids(over)).not.toContain("new-page");
+  }
 });

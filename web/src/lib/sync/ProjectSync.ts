@@ -35,8 +35,15 @@
 // deleted for good (reason "deleted", intake.deleted), never on archive.
 // Optional Fase 2 item keys are absent when empty (ruling F3), so items are
 // always replaced whole, never merged.
+//
+// Protocol 4 (Fase 3, spec §5.0.3): pages, metadata only (a page's content
+// lives in the collab server, never here). page.* events are version-checked
+// and tombstoned like items (P30: deleting and restoring raise the version
+// too). Content saves raise a page's version without an event except once a
+// minute, so versions may skip: only their order counts, and content_rev here
+// can lag. An older api sends no pages: fase3 is false.
 
-import type { Activity, Comment, Cycle, Item, Label, Member, Module, Project, Relation, SavedView, Snapshot, Status } from "@/lib/types";
+import type { Activity, Comment, Cycle, Item, Label, Member, Module, PageMeta, Project, Relation, SavedView, Snapshot, Status } from "@/lib/types";
 
 /** The "event" field of a server {"type":"event"} frame. */
 export interface SyncEvent {
@@ -74,6 +81,14 @@ export interface SyncState {
   views: Map<string, SavedView>;
   /** The api speaks protocol 3 or later (snapshot.protocol): Fase 2 UI may show. False against a 1.1 api (rollback). */
   fase2: boolean;
+  /**
+   * Live pages, metadata only, in no particular order (sort by sort_key, then
+   * id). The same Map object until a page changes, and unchanged pages keep
+   * their object, so it is safe as a memo dependency.
+   */
+  pages: Map<string, PageMeta>;
+  /** The api speaks protocol 4 or later: the Halaman UI may show. False against a Fase 2 api (rollback). */
+  fase3: boolean;
 }
 
 /** item.deleted reasons (events.ReasonArchived / events.ReasonDeleted in the api). */
@@ -95,8 +110,10 @@ function inIntakeList(it: Item): boolean {
  * The server's answer to a successful mutation, for confirm(). `removed`: an
  * action that took an item off this store's lists and answered {id, version}
  * (archive, intake decline); never a DTO, which would put it back on the board.
+ * `removedPage`: a page deleted with its sub-pages (a 204 without a version);
+ * `version` is pageVersion(id) just before the request.
  */
-export type ConfirmedDTO = { item: Item } | { comment: Comment } | { removed: { id: string; version: number } };
+export type ConfirmedDTO = { item: Item } | { comment: Comment } | { page: PageMeta } | { removed: { id: string; version: number } } | { removedPage: { id: string; version: number } };
 
 /** A pure state transformer. Must not mutate entities it did not create. */
 export type Patch = (st: SyncState) => SyncState;
@@ -174,6 +191,19 @@ export function removeComment(id: string): Patch {
   };
 }
 
+/** Patch helper: shallow-merge fields into one page, if it exists. */
+export function patchPage(id: string, fields: Partial<PageMeta>): Patch {
+  return (st) => {
+    const p = st.pages.get(id);
+    return p ? { ...st, pages: new Map(st.pages).set(id, { ...p, ...fields }) } : st;
+  };
+}
+
+/** Patch helper: hides a page and its sub-pages (optimistic delete: the server deletes them together). */
+export function removePage(id: string): Patch {
+  return (st) => ({ ...st, pages: new Map([...st.pages].filter(([pid, p]) => pid !== id && p.parent_id !== id)) });
+}
+
 interface Pending {
   cmid: string;
   patch: Patch;
@@ -197,6 +227,8 @@ function emptyBase(): Base {
     modules: new Map(),
     views: new Map(),
     fase2: false,
+    pages: new Map(),
+    fase3: false,
   };
 }
 
@@ -209,6 +241,44 @@ function putVersioned<T extends { id: string; version: number }>(m: Map<string, 
   if ((m.get(x.id)?.version ?? 0) >= x.version) return false;
   m.set(x.id, x);
   return true;
+}
+
+/** Tombstone of an entity that a snapshot no longer had: the version at which it left is unknown, so it is above every version. */
+const GONE = Number.MAX_SAFE_INTEGER;
+
+/**
+ * An event after the snapshot puts the entity on a list (again): its GONE
+ * tombstone ends. A tombstone with a real version stays and is compared.
+ */
+function returned(tombstones: Map<string, number>, id: string): void {
+  if (tombstones.get(id) === GONE) tombstones.delete(id);
+}
+
+/** A page without the "fields" list that page.updated adds to the metadata. */
+function pageMeta(p: PageMeta & { fields?: string[] }): PageMeta {
+  const { fields: _drop, ...meta } = p;
+  void _drop;
+  return meta;
+}
+
+/** Equal metadata: every value of a PageMeta is a primitive. */
+function samePage(a: PageMeta, b: PageMeta): boolean {
+  if (a === b) return true;
+  const keys = Object.keys(a) as (keyof PageMeta)[];
+  return keys.length === Object.keys(b).length && keys.every((k) => a[k] === b[k]);
+}
+
+/** `next` as a Map that is safe to publish: `prev` itself when nothing changed, else a copy that keeps the objects of unchanged pages. */
+function publishPages(prev: Map<string, PageMeta>, next: Map<string, PageMeta>): Map<string, PageMeta> {
+  let changed = prev.size !== next.size;
+  const out = new Map<string, PageMeta>();
+  for (const [id, p] of next) {
+    const old = prev.get(id);
+    const same = old !== undefined && samePage(old, p);
+    if (!same) changed = true;
+    out.set(id, same ? old : p);
+  }
+  return changed ? out : prev;
 }
 
 export class ProjectSync {
@@ -227,11 +297,17 @@ export class ProjectSync {
   private subscribedSeq: number | null = null;
   private buffer: SyncEvent[] = [];
   private pending: Pending[] = [];
-  // Highest version at which an entity was deleted (items: also those a reload
-  // found missing, at the version last known). Kept across reloads so a late
-  // HTTP response cannot bring a deleted item back.
+  // Highest version at which an entity was deleted (items and pages: GONE for
+  // those a reload found missing). Kept across reloads so a late HTTP response
+  // cannot bring a deleted item back.
   private deletedItems = new Map<string, number>();
   private deletedComments = new Map<string, number>();
+  /** Like deletedItems, for pages. */
+  private deletedPages = new Map<string, number>();
+  /** The protocol of the api that sent the snapshot in place. */
+  private protocol: number | undefined;
+  /** state.pages as last published (see publishPages). */
+  private publishedPages = new Map<string, PageMeta>();
   private listeners = new Set<() => void>();
   private remoteListeners = new Set<(e: SyncEvent) => void>();
   private appliedListeners = new Set<(e: SyncEvent | null) => void>();
@@ -277,7 +353,7 @@ export class ProjectSync {
     };
   };
 
-  /** Called for each applied item/comment event made by someone else. */
+  /** Called for each applied item/comment/page event made by someone else. */
   onRemoteChange(listener: (e: SyncEvent) => void): () => void {
     this.remoteListeners.add(listener);
     return () => {
@@ -297,7 +373,8 @@ export class ProjectSync {
     };
   }
 
-  onSubscribed(seq: number): void {
+  /** `protocol`: what the subscribed frame reports (undefined: an api that sends none). */
+  onSubscribed(seq: number, protocol?: number): void {
     if (this._status === "forbidden") return;
     if (!this.hasSnapshot) {
       this.subscribedSeq = seq;
@@ -306,6 +383,9 @@ export class ProjectSync {
     // A resume (since=lastSeq) replays the backlog before "subscribed", so
     // both must agree; anything else means events were missed.
     if (seq !== this._lastSeq) this.markNeedsReload();
+    // The api was deployed or rolled back while this tab was open: what the
+    // snapshot holds (pages, fase3) follows the protocol, so take a new one.
+    if (protocol !== undefined && protocol !== this.protocol) this.markNeedsReload();
   }
 
   onEvent(e: SyncEvent): void {
@@ -319,22 +399,36 @@ export class ProjectSync {
 
   setSnapshot(s: Snapshot): void {
     if (this._status === "forbidden") return;
-    // Items we knew that the snapshot no longer has were deleted meanwhile:
-    // remember the version we knew, so only a strictly newer response revives one.
+    // Ruling R22: the layout perf gates count from here to pm:layout-ready:{layout}. Only the last one is kept.
+    performance.clearMarks("pm:snapshot");
+    performance.mark("pm:snapshot");
+    // Items we knew that the snapshot no longer has left meanwhile, at a version
+    // we do not know: no HTTP response may bring one back (GONE). Or the item is
+    // newer than the snapshot (our own create, whose response came first). Both
+    // are settled by the event that puts it on a list, see returned().
     // Known residual gap: an item created and deleted elsewhere before this
     // snapshot, which this client never held, leaves no tombstone, so a late
     // create response can add it back until the next reload.
     // The same for intake requests (declined, deleted, or accepted and then
-    // archived meanwhile): every move bumps the version, so a later return passes.
+    // archived meanwhile).
     const intake = s.intake ?? [];
     const inSnapshot = new Set([...s.items, ...intake].map((it) => it.id));
-    for (const [id, it] of [...this.base.items, ...this.base.intake]) {
-      if (!inSnapshot.has(id)) this.deletedItems.set(id, Math.max(it.version, this.deletedItems.get(id) ?? 0));
+    for (const id of [...this.base.items.keys(), ...this.base.intake.keys()]) {
+      if (!inSnapshot.has(id)) this.deletedItems.set(id, GONE);
     }
     // The snapshot is the truth for the items it holds: an item it has is not
     // deleted, even at a version below its tombstone (after a DB restore from
     // backup). Keeping the tombstone would drop its next real updates.
     for (const id of inSnapshot) this.deletedItems.delete(id);
+    // Pages likewise. An api without pages (rolled back to Fase 2) deleted none of them.
+    if (s.pages) {
+      const live = new Set(s.pages.map((p) => p.id));
+      for (const id of this.base.pages.keys()) {
+        if (!live.has(id)) this.deletedPages.set(id, GONE);
+      }
+      for (const id of live) this.deletedPages.delete(id);
+    }
+    this.protocol = s.protocol;
     this.base = {
       project: s.project,
       statuses: s.statuses,
@@ -352,6 +446,8 @@ export class ProjectSync {
       modules: byId(s.modules),
       views: byId(s.views),
       fase2: (s.protocol ?? 0) >= 3,
+      pages: byId(s.pages),
+      fase3: (s.protocol ?? 0) >= 4,
     };
     // Comments are not in the snapshot and were just dropped: their tombstones
     // go too, so re-seeded comments (seedItemDetail) are taken as they are.
@@ -434,6 +530,11 @@ export class ProjectSync {
     this.publish();
   }
 
+  /** The version of the page as the server last sent it, whatever the pending patches show; 0 when not held. */
+  pageVersion(id: string): number {
+    return this.base.pages.get(id)?.version ?? 0;
+  }
+
   applyOptimistic(cmid: string, patch: Patch): void {
     this.pending.push({ cmid, patch, graceTimer: null });
     this.publish();
@@ -445,9 +546,14 @@ export class ProjectSync {
    * the patch stays until the echo replaces it, bounded by ECHO_GRACE_MS.
    */
   confirm(cmid: string, dto?: ConfirmedDTO): void {
+    // Newer than when the delete was sent: restored since (its echo dropped the patch), or saved just before the
+    // delete (the patch waits for the echo). Either way the events decide.
+    if (dto && "removedPage" in dto && this.pageVersion(dto.removedPage.id) > dto.removedPage.version) dto = undefined;
     if (dto) {
       if ("item" in dto) this.putByPlace(dto.item);
       else if ("removed" in dto) this.dropItem(dto.removed.id, dto.removed.version);
+      else if ("page" in dto) this.putPage(dto.page);
+      else if ("removedPage" in dto) this.dropDeletedPage(dto.removedPage.id);
       else this.putComment(dto.comment);
       if (!this.removePending(cmid)) this.publish();
       return;
@@ -559,6 +665,27 @@ export class ProjectSync {
     return false;
   }
 
+  /**
+   * Our own delete was answered. It made a version of its own, so the tombstone
+   * sits one above what we held: an older answer stays out, a restore passes.
+   * Its sub-pages go without one, as for page.deleted: one that was moved out
+   * just before shows again with the event of that move.
+   */
+  private dropDeletedPage(id: string): void {
+    const held = this.base.pages.get(id);
+    if (!held) return; // its echo came first
+    this.base.pages.delete(id);
+    for (const [pid, p] of this.base.pages) if (p.parent_id === id) this.base.pages.delete(pid);
+    this.deletedPages.set(id, Math.max(held.version + 1, this.deletedPages.get(id) ?? 0));
+  }
+
+  private putPage(p: PageMeta): boolean {
+    const local = this.base.pages.get(p.id)?.version ?? 0;
+    if (p.version <= Math.max(local, this.deletedPages.get(p.id) ?? 0)) return false;
+    this.base.pages.set(p.id, pageMeta(p));
+    return true;
+  }
+
   private putComment(c: Comment): boolean {
     const local = this.base.comments.get(c.id)?.version ?? 0;
     if (c.version <= Math.max(local, this.deletedComments.get(c.id) ?? 0)) return false;
@@ -593,7 +720,7 @@ export class ProjectSync {
     if (e.client_mutation_id) this.removePending(e.client_mutation_id);
     const applied = this.applyToBase(e);
     for (const l of this.appliedListeners) l(e);
-    if (applied && !this.flushing && e.actor_user_id !== this.myUserId && (e.type.startsWith("item.") || e.type.startsWith("comment."))) {
+    if (applied && !this.flushing && e.actor_user_id !== this.myUserId && /^(item|comment|page)\./.test(e.type)) {
       for (const l of this.remoteListeners) l(e);
     }
     // Even a dropped event may have confirmed a pending patch; publish anyway.
@@ -603,8 +730,10 @@ export class ProjectSync {
   private applyToBase(e: SyncEvent): boolean {
     const b = this.base;
     switch (e.type) {
-      case "item.created":
-      case "item.updated":
+      case "item.created": // new, unarchived, or an accepted request
+        returned(this.deletedItems, (e.payload as Item).id);
+        return this.putItem(e.payload as Item);
+      case "item.updated": // was on the board already: never brings an item back
         return this.putItem(e.payload as Item);
       case "item.deleted": {
         // Archived: off the board, relations stay (an archived task can still block or be linked).
@@ -620,7 +749,8 @@ export class ProjectSync {
         return true;
       }
       case "intake.created":
-      case "intake.updated":
+      case "intake.updated": // also a declined request (on no list) that is reopened
+        returned(this.deletedItems, (e.payload as Item).id);
         return this.putIntake(e.payload as Item);
       case "intake.deleted": {
         const id = (e.payload as { id: string }).id;
@@ -671,6 +801,25 @@ export class ProjectSync {
         return putVersioned(b.views, e.payload as SavedView);
       case "view.deleted":
         return b.views.delete((e.payload as { id: string }).id);
+      case "page.created":
+      case "page.restored":
+        returned(this.deletedPages, (e.payload as PageMeta).id);
+        return this.putPage(e.payload as PageMeta);
+      case "page.updated":
+        return this.putPage(e.payload as PageMeta);
+      case "page.deleted": {
+        // Its sub-pages go with it. Each has its own event right behind this one
+        // (with the version for its tombstone); taking them out now keeps them
+        // from showing at the top level in between.
+        const id = (e.payload as { id: string }).id;
+        const v = e.version ?? 0;
+        const held = b.pages.get(id);
+        if (held && v <= held.version) return false;
+        b.pages.delete(id);
+        for (const [pid, p] of b.pages) if (p.parent_id === id) b.pages.delete(pid);
+        this.deletedPages.set(id, Math.max(v, this.deletedPages.get(id) ?? 0));
+        return true;
+      }
       case "comment.created":
       case "comment.updated":
         return this.putComment(e.payload as Comment);
@@ -740,9 +889,12 @@ export class ProjectSync {
       modules: new Map(b.modules),
       views: new Map(b.views),
       fase2: b.fase2,
+      pages: b.pages, // publishPages copies it below
+      fase3: b.fase3,
     };
     for (const p of this.pending) st = p.patch(st);
-    return st;
+    this.publishedPages = publishPages(this.publishedPages, st.pages);
+    return { ...st, pages: this.publishedPages };
   }
 
   private publish(): void {

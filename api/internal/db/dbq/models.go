@@ -62,6 +62,17 @@ type Attachment struct {
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 }
 
+type CollabGrant struct {
+	ID        uuid.UUID          `json:"id"`
+	PageID    uuid.UUID          `json:"page_id"`
+	ProjectID uuid.UUID          `json:"project_id"`
+	UserID    uuid.UUID          `json:"user_id"`
+	SessionID uuid.UUID          `json:"session_id"`
+	Mode      string             `json:"mode"`
+	IssuedAt  pgtype.Timestamptz `json:"issued_at"`
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+}
+
 type Comment struct {
 	ID                    uuid.UUID          `json:"id"`
 	ItemID                uuid.UUID          `json:"item_id"`
@@ -203,12 +214,65 @@ type Module struct {
 type Notification struct {
 	ID          uuid.UUID          `json:"id"`
 	UserID      uuid.UUID          `json:"user_id"`
-	ItemID      uuid.UUID          `json:"item_id"`
+	ItemID      *uuid.UUID         `json:"item_id"`
 	Kind        string             `json:"kind"`
 	ActorUserID *uuid.UUID         `json:"actor_user_id"`
 	ActorLabel  *string            `json:"actor_label"`
 	Data        []byte             `json:"data"`
 	ReadAt      pgtype.Timestamptz `json:"read_at"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	PageID      *uuid.UUID         `json:"page_id"`
+	EditorIds   []uuid.UUID        `json:"editor_ids"`
+}
+
+type Page struct {
+	ID                   uuid.UUID          `json:"id"`
+	ProjectID            uuid.UUID          `json:"project_id"`
+	ParentID             *uuid.UUID         `json:"parent_id"`
+	Title                string             `json:"title"`
+	SortKey              string             `json:"sort_key"`
+	YdocState            []byte             `json:"ydoc_state"`
+	ContentSha256        []byte             `json:"content_sha256"`
+	Content              []byte             `json:"content"`
+	ContentText          string             `json:"content_text"`
+	ContentBytes         int32              `json:"content_bytes"`
+	Version              int64              `json:"version"`
+	ContentRev           int64              `json:"content_rev"`
+	EditorsSinceRevision []uuid.UUID        `json:"editors_since_revision"`
+	CreatedBy            *uuid.UUID         `json:"created_by"`
+	UpdatedBy            *uuid.UUID         `json:"updated_by"`
+	ContentUpdatedBy     *uuid.UUID         `json:"content_updated_by"`
+	CreatedAt            pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt            pgtype.Timestamptz `json:"updated_at"`
+	ContentUpdatedAt     pgtype.Timestamptz `json:"content_updated_at"`
+	LastContentEventAt   pgtype.Timestamptz `json:"last_content_event_at"`
+	LastHourlyRevisionAt pgtype.Timestamptz `json:"last_hourly_revision_at"`
+	LastShrinkRevisionAt pgtype.Timestamptz `json:"last_shrink_revision_at"`
+	DeletedAt            pgtype.Timestamptz `json:"deleted_at"`
+	DeletedBy            *uuid.UUID         `json:"deleted_by"`
+	DeleteBatch          *uuid.UUID         `json:"delete_batch"`
+	SearchVec            interface{}        `json:"search_vec"`
+	ShareToken           *string            `json:"share_token"`
+	ShareTokenHash       []byte             `json:"share_token_hash"`
+	SharedBy             *uuid.UUID         `json:"shared_by"`
+	SharedAt             pgtype.Timestamptz `json:"shared_at"`
+}
+
+type PageMentionLog struct {
+	PageID     uuid.UUID          `json:"page_id"`
+	UserID     uuid.UUID          `json:"user_id"`
+	NotifiedAt pgtype.Timestamptz `json:"notified_at"`
+	EmailedAt  pgtype.Timestamptz `json:"emailed_at"`
+}
+
+type PageRevision struct {
+	ID          uuid.UUID          `json:"id"`
+	PageID      uuid.UUID          `json:"page_id"`
+	ProjectID   uuid.UUID          `json:"project_id"`
+	Content     []byte             `json:"content"`
+	ContentText string             `json:"content_text"`
+	EditorIds   []uuid.UUID        `json:"editor_ids"`
+	Shrink      bool               `json:"shrink"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 }
 
@@ -229,10 +293,11 @@ type Project struct {
 	IsPrivate       bool               `json:"is_private"`
 	EventSeq        int64              `json:"event_seq"`
 	ItemSeq         int64              `json:"item_seq"`
-	CreatedBy       uuid.UUID          `json:"created_by"`
+	CreatedBy       *uuid.UUID         `json:"created_by"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	ArchivedAt      pgtype.Timestamptz `json:"archived_at"`
 	AutoArchiveDays *int16             `json:"auto_archive_days"`
+	IsSystem        bool               `json:"is_system"`
 }
 
 type ProjectEvent struct {

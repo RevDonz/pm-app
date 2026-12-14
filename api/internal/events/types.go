@@ -18,8 +18,9 @@ import (
 // expected_description_rev. 3 (Fase 2): items leave and re-enter the board
 // (archive, intake; item.deleted carries a reason), the intake.*, status,
 // relation, attachment, cycle, module and view events, and the snapshot's
-// intake/relations/cycles/modules/views arrays.
-const ProtocolVersion = 3
+// intake/relations/cycles/modules/views arrays. 4 (Fase 3): snapshot pages,
+// page.* events.
+const ProtocolVersion = 4
 
 // Event types.
 const (
@@ -57,6 +58,16 @@ const (
 	IntakeCreated     = "intake.created"
 	IntakeUpdated     = "intake.updated"
 	IntakeDeleted     = "intake.deleted"
+
+	// Fase 3 (protocol 4). A protocol-3 tab ignores them. page.created and
+	// page.restored carry the page metadata (pages.Meta, never the content);
+	// page.updated carries Meta plus "fields" ⊆ title, parent, order,
+	// content, share; page.deleted carries {"id"}. Every one carries the page's new
+	// version in the event's version.
+	PageCreated  = "page.created"
+	PageUpdated  = "page.updated"
+	PageDeleted  = "page.deleted"
+	PageRestored = "page.restored"
 )
 
 // The reason of an item.deleted payload {"id","reason"}. Since Fase 2 every

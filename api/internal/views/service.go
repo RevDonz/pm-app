@@ -51,6 +51,7 @@ import (
 	"pmapp/internal/events"
 	"pmapp/internal/filter"
 	"pmapp/internal/httpx"
+	"pmapp/internal/mutation"
 )
 
 // Scopes.
@@ -337,6 +338,13 @@ func CreatePersonal(ctx context.Context, tx pgx.Tx, pub UserPublisher, projectID
 	}
 	if !ok {
 		return DTO{}, errProjectNotFound()
+	}
+	system, err := q.IsSystemProject(ctx, projectID)
+	if err != nil {
+		return DTO{}, fmt.Errorf("views: system project: %w", err)
+	}
+	if system {
+		return DTO{}, mutation.ErrSystemProject()
 	}
 	if err := q.LockPersonalViews(ctx, dbq.LockPersonalViewsParams{Class: lockPersonalViews, ProjectID: projectID, OwnerUserID: owner}); err != nil {
 		return DTO{}, fmt.Errorf("views: lock personal: %w", err)

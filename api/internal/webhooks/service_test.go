@@ -310,7 +310,7 @@ func TestWebhookURLValidation(t *testing.T) {
 	assert.Equal(t, 1, e.Count(`SELECT count(*) FROM webhooks`))
 }
 
-// Everything a CHECK of 0029 looks at is refused before the database sees it.
+// Everything a CHECK of 0031 looks at is refused before the database sees it.
 func TestWebhookFieldValidation(t *testing.T) {
 	e := newHookEnv(t)
 	id := e.defaultHook().Webhook.ID
@@ -524,7 +524,7 @@ func TestResumeRefusesLostOwner(t *testing.T) {
 	const msg = "Pemilik webhook tidak lagi punya akses ke proyek ini. Ambil alih webhook untuk melanjutkan."
 	for name, lose := range map[string]string{
 		"deactivated": `UPDATE users SET deactivated_at = now() WHERE id = $1`,
-		"not a member": `WITH p AS (UPDATE projects SET is_private = true RETURNING id)
+		"not a member": `WITH p AS (UPDATE projects SET is_private = true WHERE NOT is_system RETURNING id)
 			DELETE FROM project_members WHERE user_id = $1`,
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -13,14 +13,14 @@ import (
 	"pmapp/internal/testutil"
 )
 
-// TestWebhooksMigrationOnLiveData applies 0029 over an existing event log:
+// TestWebhooksMigrationOnLiveData applies 0031 over an existing event log:
 // no row is changed or rewritten (old events keep actor_kind NULL), the Fase
 // 2 image's INSERT keeps working on the new schema, down drops both tables
-// and both columns without touching an event, and up runs again. 0029 is
+// and both columns without touching an event, and up runs again. 0031 is
 // also one step of TestFase3MigrationsOnLiveData.
 func TestWebhooksMigrationOnLiveData(t *testing.T) {
 	url := testutil.NewEmptyDBURL(t)
-	before := versionBefore(t, 29)
+	before := versionBefore(t, 31)
 	require.NoError(t, db.MigrateTo(url, before))
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, url)

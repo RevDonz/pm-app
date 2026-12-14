@@ -107,3 +107,16 @@ test("ViewsMenu (sheet): the first row reads 'Tampilan: Semua task'", () => {
   act(() => root.render(<ViewsMenu views={fake()} variant="sheet" />));
   expect(host.querySelector('button[aria-label="Tampilan: Semua task"]')?.textContent).toContain("Tampilan: Semua task");
 });
+
+test("ViewsMenu canSave={false} (Analitik): picks a view, offers no save, rename, share or delete", async () => {
+  const active = v("p1", "Punya saya", "personal");
+  const views = fake({ shared: [v("s1", "Tim", "shared")], personal: [active], active, modified: true });
+  act(() => root.render(<ViewsMenu views={views} canSave={false} />));
+  expect(host.querySelector('button[aria-label="Tampilan Punya saya diubah"]')).toBeNull();
+  expect(host.textContent).toContain("diubah");
+  const menu = await openMenu();
+  expect(menu.textContent).not.toContain("Simpan tampilan");
+  expect(menu.querySelector('[aria-label^="Pilihan untuk"]')).toBeNull();
+  act(() => [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent === "Tim")!.click());
+  expect(views.pick).toHaveBeenCalledWith(views.shared[0]);
+});

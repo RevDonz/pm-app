@@ -8,6 +8,7 @@ import { ApiError, apiFetch, newMutationId } from "@/lib/api";
 import { resetUploads } from "@/lib/attachments";
 import { clearAllDrafts } from "@/lib/descriptionDraft";
 import { clearAllRecent } from "@/lib/recentItems";
+import { unsentPages } from "@/lib/unsentPages";
 import { useUser } from "@/lib/user-context";
 import { Avatar } from "@/components/ui/Avatar";
 
@@ -26,6 +27,7 @@ export function UserMenu() {
     }
     clearAllDrafts();
     resetUploads(); // Task 29: uploads in flight of this session
+    unsentPages.dropAll(); // page text that never reached the server: not for whoever uses this tab next
     clearAllRecent(); // Task 36: the palette's recent task keys
     // Navigate without touching the cache: clearing it here would refetch /api/me under the
     // still-mounted layout and race its 401 redirect. The login page empties the cache on mount.

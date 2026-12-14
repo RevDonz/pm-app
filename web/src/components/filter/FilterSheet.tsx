@@ -2,8 +2,9 @@
 
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { MoreHorizontal, Search, SlidersHorizontal } from "lucide-react";
-import { Fragment, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { activeFilterCount, filterChips, isFilterActive, removeChip, type FilterSpecV1, type FilterUpdate } from "@/lib/filter";
+import { formatNumber } from "@/lib/number";
 import type { Label, Member } from "@/lib/types";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
@@ -133,7 +134,7 @@ export function FilterSheet({
           }}
           className="min-w-0 flex-1"
         >
-          Lihat {shown} {noun}
+          Lihat {formatNumber(shown)} {noun}
         </Button>
       </div>
     </Dialog>
@@ -157,12 +158,14 @@ export interface PhoneFilterBarProps extends FilterSources {
    * 44 px "⋯" button sits before `trailing`.
    */
   more?: ReactNode;
+  /** The "⋯" button, for a dialog opened from its menu to give the focus back to. */
+  moreRef?: Ref<HTMLButtonElement>;
   /** Passed to the sheet's first row. */
   views?: ReactNode;
 }
 
 /** Phones (< 768 px): one row above the column tabs, the search box and "Filter · N", which opens FilterSheet. */
-export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown, noun = "task", fase2, statuses, cycles, modules, today, trailing, views, more }: PhoneFilterBarProps) {
+export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown, noun = "task", fase2, statuses, cycles, modules, today, trailing, views, more, moreRef }: PhoneFilterBarProps) {
   const { draft, typed, update, clear } = useSearchDraft(spec, onChange);
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -192,11 +195,12 @@ export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown, n
           count ? "border-accent bg-accent/10 text-accent-text" : "border-border-strong bg-surface text-text",
         )}
       >
-        <SlidersHorizontal aria-hidden className="size-4" />
-        Filter
+        <SlidersHorizontal aria-hidden className={cn("size-4", !!more && "max-[430px]:size-5")} />
+        {/* With the ⋯ button beside it a small phone has no room for the word: the search box keeps it. */}
+        <span className={cn(!!more && "max-[430px]:sr-only")}>Filter</span>
         {count > 0 && (
           <>
-            {" · "}
+            <span className={cn(!!more && "max-[430px]:hidden")}>{" · "}</span>
             <span className="rounded-chip bg-accent-text px-1.5 text-xs leading-5 text-on-accent">{count}</span>
           </>
         )}
@@ -223,6 +227,7 @@ export function PhoneFilterBar({ spec, onChange, members, labels, meId, shown, n
       {more && (
         <Menu.Root modal={false}>
           <Menu.Trigger
+            ref={moreRef}
             aria-label="Lainnya"
             className="inline-flex size-11 shrink-0 items-center justify-center rounded-control border border-border-strong bg-surface text-text outline-none data-[state=open]:border-accent"
           >

@@ -10,7 +10,7 @@ import (
 )
 
 // MaxImportRefRunes is the longest import_ref, in characters: the
-// work_items_import_ref_len_check of migration 0030 (char_length 1..200).
+// work_items_import_ref_len_check of migration 0032 (char_length 1..200).
 const MaxImportRefRunes = 200
 
 // ErrInvalidImportRef is NormalizeImportRef's refusal. An importer reports it

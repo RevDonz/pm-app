@@ -2,6 +2,7 @@ package search
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -48,6 +49,28 @@ func searchTSQuery(q string) string {
 		tsq = strings.TrimSuffix(tsq, ":*")
 	}
 	return tsq
+}
+
+// maxHeadlineWords bounds the query ts_headline gets.
+const maxHeadlineWords = 8
+
+// anyWord turns the AND query tsq of searchTSQuery into an OR of its first
+// maxHeadlineWords distinct words, for ts_headline. A word that also occurs
+// as the prefix being typed counts as that prefix ("a & a:*" → "a:*").
+func anyWord(tsq string) string {
+	if tsq == "" {
+		return ""
+	}
+	var words []string
+	for _, w := range strings.Split(tsq, " & ") {
+		bare := strings.TrimSuffix(w, ":*")
+		if i := slices.Index(words, bare); i >= 0 {
+			words[i] = w
+		} else if len(words) < maxHeadlineWords {
+			words = append(words, w)
+		}
+	}
+	return strings.Join(words, " | ")
 }
 
 // escapeLike makes s a literal inside an ILIKE pattern whose escape

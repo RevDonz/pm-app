@@ -12,6 +12,7 @@ import { focusMain } from "@/lib/focusMain";
 import { presenceText } from "@/lib/itemFields";
 import { sortedStatuses } from "@/lib/board";
 import { NOT_FOUND, useItemLookup } from "@/lib/lookup";
+import { defaultSections, readSectionChoices, saveSectionChoice, sectionFromHash, type SectionKey } from "@/lib/panelSections";
 import { inIntake, itemReadOnly, relationsWritable } from "@/lib/readOnly";
 import { intakeChip } from "@/lib/intake"; // --- T31
 import { showSnackbar } from "@/lib/snackbar";
@@ -253,7 +254,9 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
           const card = itemId ? document.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(itemId)}"] a`) : null;
           // The card left the board (archived, deleted): its column's heading instead.
           const heading = statusId ? document.querySelector<HTMLElement>(`[data-column-heading="${CSS.escape(statusId)}"]`) : null;
-          const target = opener instanceof HTMLElement && opener.isConnected && opener !== document.body ? opener : (card ?? heading);
+          // In Tabel, Kalender and Gantt: the grid's tab stop, which moved on to the neighbouring task or stays on the day.
+          const cell = document.querySelector<HTMLElement>('[role="grid"] :is([data-sheet-cell], [data-cal-day], [data-gantt-bar])[tabindex="0"]');
+          const target = opener instanceof HTMLElement && opener.isConnected && opener !== document.body ? opener : (card ?? heading ?? cell);
           // Nothing left to return to (archived from the List view): the main region.
           if (target) target.focus();
           else focusMain();
@@ -363,9 +366,6 @@ function useSeedDetail(project: ProjectState, itemId: string) {
   return { seeded, failed, retry: useCallback(() => setAttempt((n) => n + 1), []) };
 }
 
-/** Sections below the description; on a phone they all start folded (spec §7, this plan's choice). */
-type SectionKey = "subtasks" | "relations" | "attachments" | "requester" | "comments" | "activity";
-
 const OFFLINE_COMMENTS = "Anda sedang offline. Komentar akan dimuat saat koneksi kembali.";
 const OFFLINE_ACTIVITY = "Anda sedang offline. Aktivitas akan dimuat saat koneksi kembali.";
 const FAILED_COMMENTS = "Komentar belum bisa dimuat.";
@@ -452,11 +452,20 @@ function PanelBody({
   // no Status, Siklus, Modul, Sub-task or Relasi controls (the api answers 409 item_in_intake anyway).
   const request = inIntake(item);
 
+  // Folding of the sections below the description (lib/panelSections). The panel is never server-rendered (the task
+  // comes from the client's store), so storage is read right here and the first paint already has the user's choice.
+  // A link into a section ("#komentar") shows it for this visit; the sheet's portal mounts its content after the
+  // commit, so on a client navigation the URL is already written when this runs.
+  const [linked] = useState(() => (typeof window === "undefined" ? null : sectionFromHash(window.location.hash)));
   const [open, setOpen] = useState<Record<SectionKey, boolean>>(() => {
     const phone = typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches;
-    return { subtasks: !phone, relations: !phone, attachments: !phone, requester: !phone, comments: !phone, activity: !phone };
+    return { ...defaultSections(phone), ...readSectionChoices(), ...(linked && { [linked]: true }) };
   });
-  const toggle = (k: SectionKey) => setOpen((o) => ({ ...o, [k]: !o[k] }));
+  // Only a press on a section's header is a choice to remember; opening one for an action (below) is not.
+  const toggle = (k: SectionKey) => {
+    saveSectionChoice(k, !open[k]);
+    setOpen((o) => ({ ...o, [k]: !open[k] }));
+  };
   const [addingSub, setAddingSub] = useState(false);
   const [makingSubtask, setMakingSubtask] = useState(false);
 
@@ -474,7 +483,7 @@ function PanelBody({
   const create = useCreateItem(projectRef, sync);
   // Same default status as the List's quick add: the first "unstarted" one.
   const firstUnstarted = useMemo(() => sortedStatuses(statuses).find((st) => st.category === "unstarted")?.id ?? null, [statuses]);
-  const createSubtask = useCallback((text: string) => create(text, firstUnstarted, item.id), [create, firstUnstarted, item.id]);
+  const createSubtask = useCallback((text: string) => create(text, firstUnstarted, { parent_id: item.id }), [create, firstUnstarted, item.id]);
 
   // Attachments (spec §5.6): an image pasted anywhere in the panel, or files dropped on it, become attachments of
   // this task; never on a read-only task or before the api speaks protocol 3.
@@ -490,6 +499,16 @@ function PanelBody({
       el.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
     });
   }, []);
+
+  // The linked section is brought into view once comments and activity are in (before that it is near-empty).
+  useEffect(() => {
+    if (!linked || !seed.seeded) return;
+    const frame = requestAnimationFrame(() => {
+      const title = linked === "comments" ? "Komentar" : "Aktivitas";
+      bodyRef.current?.querySelector(`[data-panel-section="${title}"]`)?.scrollIntoView({ block: "start" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [linked, seed.seeded]);
 
   // Arsipkan (spec §5.3): offered on a writable task that is not an intake request; disabled with the reason.
   // The panel's onArchive changes every render; the menu gets one stable callback that calls the latest.

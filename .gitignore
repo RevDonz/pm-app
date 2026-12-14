@@ -7,7 +7,16 @@ node_modules/
 .e2e-api.log
 .e2e-api.pid
 .e2e-api.stop
+.e2e-api.hold
 .e2e-uploads/
 .dev-uploads/
+.dev-secrets
+.dev-secrets.*
+.e2e-collab
+.e2e-collab.log
+.e2e-collab.pid
+.e2e-collab.stop
+collab/node_modules/
+collab/dist/
 web/e2e/.auth/
 backups/

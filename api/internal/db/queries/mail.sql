@@ -69,13 +69,21 @@ WHERE id IN (
 
 -- name: NotificationEmailBlock :one
 -- Send-time re-check for a notification email: why it must not go out now, or ''.
--- No row = the notification is gone (user or item deleted, cascade). Plain
--- reads, no locks (the worker already holds the outbox row).
+-- A notification targets an item or a page (0027), so both are LEFT JOINs:
+-- an inner join on work_items would return no row for a page notification
+-- and cancel every page email as "notifikasi tidak ada". No row = the
+-- notification is gone (user, item or page deleted, cascade). Plain reads,
+-- no locks (the worker already holds the outbox row). page_mentioned follows
+-- the 'mentioned' preference (notify.EmailPreferenceKind). Visibility fails
+-- closed when no project resolves.
 SELECT (CASE
     WHEN i.deleted_at IS NOT NULL THEN 'task dihapus'
+    WHEN pg.deleted_at IS NOT NULL THEN 'halaman dihapus'
     WHEN u.deactivated_at IS NOT NULL THEN 'penerima nonaktif'
-    WHEN NOT pm_can_view_project(i.project_id, u.id) THEN 'penerima tidak lagi bisa melihat proyek'
-    WHEN NOT (n.kind = ANY(u.email_notify_kinds)) THEN 'jenis email dimatikan'
+    WHEN NOT COALESCE(pm_can_view_project(COALESCE(i.project_id, pg.project_id), u.id), false)
+        THEN 'penerima tidak lagi bisa melihat proyek'
+    WHEN NOT ((CASE n.kind WHEN 'page_mentioned' THEN 'mentioned' ELSE n.kind END) = ANY(u.email_notify_kinds))
+        THEN 'jenis email dimatikan'
     -- The body was rendered at enqueue: a comment deleted since must not go out.
     -- The CASE guards the cast (AND does not promise evaluation order).
     WHEN n.data->>'comment_id' ~ '^[0-9a-f-]{36}$' AND NOT EXISTS (
@@ -87,7 +95,8 @@ SELECT (CASE
 END)::text AS reason
 FROM notifications n
 JOIN users u ON u.id = n.user_id
-JOIN work_items i ON i.id = n.item_id
+LEFT JOIN work_items i ON i.id = n.item_id
+LEFT JOIN pages pg ON pg.id = n.page_id
 WHERE n.id = sqlc.arg(notification_id)::uuid;
 
 -- name: CancelClaimedEmail :execrows

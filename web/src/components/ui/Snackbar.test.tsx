@@ -285,3 +285,18 @@ test("in a sheet the snackbar takes the sheet's own width class (one constant wi
   expect(toastBottom(false)).not.toBe(toastBottom(true));
   expect(toastBottom(true).split(" ")).toHaveLength(toastBottom(false).split(" ").length);
 });
+
+test("a sticky one stays until its action: no clock, no close button, and it comes back after another", () => {
+  const run = vi.fn();
+  act(() => showSnackbar({ text: "Ketikan Anda tidak bisa disimpan.", action: { label: "Salin isi", run }, sticky: true }));
+  act(() => vi.advanceTimersByTime(SNACKBAR_MS * 3));
+  expect(document.body.textContent).toContain("Ketikan Anda tidak bisa disimpan.");
+  expect(document.querySelector('[aria-label="Tutup"]')).toBeNull();
+  act(() => showSnackbar({ text: "Task dipindah." }));
+  expect(document.body.textContent).not.toContain("Ketikan Anda");
+  act(() => vi.advanceTimersByTime(SNACKBAR_MS + 1));
+  expect(document.body.textContent).toContain("Ketikan Anda tidak bisa disimpan.");
+  act(() => [...document.querySelectorAll("button")].find((b) => b.textContent === "Salin isi")!.click());
+  expect(run).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).not.toContain("Ketikan Anda");
+});

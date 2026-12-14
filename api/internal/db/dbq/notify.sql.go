@@ -14,12 +14,17 @@ import (
 
 const countUnreadNotifications = `-- name: CountUnreadNotifications :one
 SELECT count(*) FROM notifications n
-JOIN work_items w ON w.id = n.item_id AND w.deleted_at IS NULL
-JOIN projects p ON p.id = w.project_id
+LEFT JOIN work_items w ON w.id = n.item_id
+LEFT JOIN pages pg ON pg.id = n.page_id
+JOIN projects p ON p.id = COALESCE(w.project_id, pg.project_id)
 JOIN pm_visible_project_ids($1) v ON v.project_id = p.id
 WHERE n.user_id = $1 AND n.read_at IS NULL
+  AND NOT (p.is_system AND w.id IS NOT NULL)
+  AND ((w.id IS NOT NULL AND w.deleted_at IS NULL) OR (pg.id IS NOT NULL AND pg.deleted_at IS NULL))
 `
 
+// The same rows as ListNotifications with unread_only: the badge always
+// equals the unread rows the list shows.
 func (q *Queries) CountUnreadNotifications(ctx context.Context, pUserID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countUnreadNotifications, pUserID)
 	var count int64
@@ -55,30 +60,36 @@ func (q *Queries) GetNotifyItem(ctx context.Context, id uuid.UUID) (GetNotifyIte
 }
 
 const insertNotification = `-- name: InsertNotification :one
-INSERT INTO notifications (id, user_id, item_id, kind, actor_user_id, actor_label, data)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO notifications (id, user_id, item_id, page_id, kind, actor_user_id, actor_label, data, editor_ids)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING created_at
 `
 
 type InsertNotificationParams struct {
-	ID          uuid.UUID  `json:"id"`
-	UserID      uuid.UUID  `json:"user_id"`
-	ItemID      uuid.UUID  `json:"item_id"`
-	Kind        string     `json:"kind"`
-	ActorUserID *uuid.UUID `json:"actor_user_id"`
-	ActorLabel  *string    `json:"actor_label"`
-	Data        []byte     `json:"data"`
+	ID          uuid.UUID   `json:"id"`
+	UserID      uuid.UUID   `json:"user_id"`
+	ItemID      *uuid.UUID  `json:"item_id"`
+	PageID      *uuid.UUID  `json:"page_id"`
+	Kind        string      `json:"kind"`
+	ActorUserID *uuid.UUID  `json:"actor_user_id"`
+	ActorLabel  *string     `json:"actor_label"`
+	Data        []byte      `json:"data"`
+	EditorIds   []uuid.UUID `json:"editor_ids"`
 }
 
+// Exactly one of item_id and page_id is set (notifications_target_check).
+// editor_ids is for page mentions only (the limit counts by it).
 func (q *Queries) InsertNotification(ctx context.Context, arg InsertNotificationParams) (pgtype.Timestamptz, error) {
 	row := q.db.QueryRow(ctx, insertNotification,
 		arg.ID,
 		arg.UserID,
 		arg.ItemID,
+		arg.PageID,
 		arg.Kind,
 		arg.ActorUserID,
 		arg.ActorLabel,
 		arg.Data,
+		arg.EditorIds,
 	)
 	var created_at pgtype.Timestamptz
 	err := row.Scan(&created_at)
@@ -117,16 +128,20 @@ func (q *Queries) ListActiveRecipients(ctx context.Context, userIds []uuid.UUID)
 }
 
 const listNotifications = `-- name: ListNotifications :many
-SELECT n.id, n.item_id, w.number AS item_number, w.title AS item_title, p.key AS project_key,
+SELECT n.id, n.item_id, w.number AS item_number, w.title AS item_title,
+       n.page_id, pg.title AS page_title, (CASE WHEN p.is_system THEN '' ELSE p.key END)::text AS project_key,
        n.kind, n.actor_label, n.data, n.created_at, n.read_at,
        COALESCE(left(c.body_text, 200), '')::text AS excerpt
 FROM notifications n
-JOIN work_items w ON w.id = n.item_id AND w.deleted_at IS NULL
-JOIN projects p ON p.id = w.project_id
+LEFT JOIN work_items w ON w.id = n.item_id
+LEFT JOIN pages pg ON pg.id = n.page_id
+JOIN projects p ON p.id = COALESCE(w.project_id, pg.project_id)
 JOIN pm_visible_project_ids($1) v ON v.project_id = p.id
 LEFT JOIN comments c ON c.id = CASE WHEN n.data->>'comment_id' ~ '^[0-9a-f-]{36}$' THEN (n.data->>'comment_id')::uuid END
                     AND c.deleted_at IS NULL
 WHERE n.user_id = $1
+  AND NOT (p.is_system AND w.id IS NOT NULL)
+  AND ((w.id IS NOT NULL AND w.deleted_at IS NULL) OR (pg.id IS NOT NULL AND pg.deleted_at IS NULL))
   AND (NOT $2::boolean OR n.read_at IS NULL)
   AND ($3::timestamptz IS NULL OR n.created_at < $3::timestamptz)
   AND ($4::timestamptz IS NULL
@@ -146,9 +161,11 @@ type ListNotificationsParams struct {
 
 type ListNotificationsRow struct {
 	ID         uuid.UUID          `json:"id"`
-	ItemID     uuid.UUID          `json:"item_id"`
-	ItemNumber int32              `json:"item_number"`
-	ItemTitle  string             `json:"item_title"`
+	ItemID     *uuid.UUID         `json:"item_id"`
+	ItemNumber *int32             `json:"item_number"`
+	ItemTitle  *string            `json:"item_title"`
+	PageID     *uuid.UUID         `json:"page_id"`
+	PageTitle  *string            `json:"page_title"`
 	ProjectKey string             `json:"project_key"`
 	Kind       string             `json:"kind"`
 	ActorLabel *string            `json:"actor_label"`
@@ -158,7 +175,8 @@ type ListNotificationsRow struct {
 	Excerpt    string             `json:"excerpt"`
 }
 
-// Own rows only; rows of deleted items or of projects the user can no longer view are hidden.
+// Own rows only. A notification targets an item or a page (0027); rows whose
+// target is deleted, or whose project the user can no longer view, are hidden.
 func (q *Queries) ListNotifications(ctx context.Context, arg ListNotificationsParams) ([]ListNotificationsRow, error) {
 	rows, err := q.db.Query(ctx, listNotifications,
 		arg.UserID,
@@ -180,6 +198,8 @@ func (q *Queries) ListNotifications(ctx context.Context, arg ListNotificationsPa
 			&i.ItemID,
 			&i.ItemNumber,
 			&i.ItemTitle,
+			&i.PageID,
+			&i.PageTitle,
 			&i.ProjectKey,
 			&i.Kind,
 			&i.ActorLabel,

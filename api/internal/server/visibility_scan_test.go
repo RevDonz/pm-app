@@ -31,8 +31,9 @@ var visibilityTerms = []string{"CanViewProject(", "pm_visible_project_ids", "pm_
 // token packages may still call, and why. CanViewProject is not here: only
 // package access (not a token package) calls it.
 var sessionQueryAllowlist = map[string]string{
-	"FilterProjectViewers": "recipients, not the principal: who may receive a notification or event",
-	"ValidAssignees":       "assignee candidates: who may be assigned, not who is asking",
+	"FilterProjectViewers":              "recipients, not the principal: who may receive a notification or event",
+	"ValidAssignees":                    "assignee candidates: who may be assigned, not who is asking",
+	"DeleteCollabGrantsOfRemovedMember": "the removed member, not the principal (session-only admin route)",
 }
 
 var sqlcName = regexp.MustCompile(`(?m)^--\s*name:\s*(\w+)`)

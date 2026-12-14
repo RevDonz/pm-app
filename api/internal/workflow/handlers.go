@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -130,6 +131,23 @@ func (h *Handlers) move(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
+// requireResend is mutation.RequireWriteAllowArchived, refusing the hidden
+// system project: a task made there by the previous image sends nothing.
+func requireResend(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) *httpx.Error {
+	if e := mutation.RequireWriteAllowArchived(ctx, tx, user, projectID); e != nil {
+		return e
+	}
+	system, err := dbq.New(tx).IsSystemProject(ctx, projectID)
+	if err != nil {
+		slog.Error("resend: system project check", "project_id", projectID, "err", err)
+		return &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan pada server"}
+	}
+	if system {
+		return mutation.ErrSystemProject()
+	}
+	return nil
+}
+
 // resend requeues the item's requester.last_email when it failed and went to
 // the current requester address; anything else is 409 nothing_to_resend. It
 // is allowed on an archived item (F21b) and in an archived project (F32b):
@@ -142,7 +160,7 @@ func (h *Handlers) resend(w http.ResponseWriter, r *http.Request) {
 	}
 	var out items.DTO
 	if !h.mut.Run(w, r, func(ctx context.Context, tx pgx.Tx) error {
-		if err := beginWith(ctx, tx, user, itemID, mutation.RequireWriteAllowArchived); err != nil {
+		if err := beginWith(ctx, tx, user, itemID, requireResend); err != nil {
 			return err
 		}
 		q := dbq.New(tx)

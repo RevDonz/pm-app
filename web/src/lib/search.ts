@@ -3,7 +3,7 @@
 // decided in the api's SQL, never here.
 
 import { apiFetch } from "./api";
-import type { ItemFull, SearchProjectRef, SearchResult } from "./types";
+import type { ItemFull, SearchProjectRef, SearchResult, Segment } from "./types";
 
 export type SearchScope = "active" | "archived" | "intake";
 export type ProjectRef = SearchProjectRef;
@@ -14,6 +14,25 @@ export const MAX_QUERY_CHARS = 200;
 export const SEARCH_LIMIT = 20;
 /** Give up on a search after this long (the api itself stops at 3 s with 503 search_timeout). */
 export const SEARCH_TIMEOUT_MS = 8_000;
+
+/** The api's cap on pages (search.PageLimit); `limit` is for tasks only. */
+export const PAGE_SEARCH_LIMIT = 5;
+
+/** search.PageHit: a page found by its title or its content. */
+export interface PageSearchHit {
+  /** title "" is shown as "Tanpa judul". */
+  page: { id: string; title: string; project_id: string };
+  project: ProjectRef;
+  match: "title" | "content";
+  /** null for a title match. */
+  snippet: Segment[] | null;
+}
+
+export interface SearchAnswer {
+  results: SearchResult[];
+  /** Empty when nothing matches, when the api skipped them (too slow), and from an api without pages. */
+  pages: PageSearchHit[];
+}
 
 /**
  * GET /api/search. q is trimmed here as on the server; an empty q never
@@ -26,15 +45,15 @@ export async function searchItems(o: {
   scope?: SearchScope;
   limit?: number;
   signal?: AbortSignal;
-}): Promise<SearchResult[]> {
+}): Promise<SearchAnswer> {
   const q = o.q.trim();
-  if (q === "") return [];
+  if (q === "") return { results: [], pages: [] };
   const params = new URLSearchParams({ q });
   if (o.projectId) params.set("project_id", o.projectId);
   if (o.scope && o.scope !== "active") params.set("scope", o.scope);
   if (o.limit !== undefined) params.set("limit", String(o.limit));
-  const body = await apiFetch<{ results: SearchResult[] | null }>(`/api/search?${params}`, { signal: o.signal, timeoutMs: SEARCH_TIMEOUT_MS });
-  return body.results ?? [];
+  const body = await apiFetch<{ results: SearchResult[] | null; pages?: PageSearchHit[] | null }>(`/api/search?${params}`, { signal: o.signal, timeoutMs: SEARCH_TIMEOUT_MS });
+  return { results: body.results ?? [], pages: (body.pages ?? []).slice(0, PAGE_SEARCH_LIMIT) };
 }
 
 /** What GET /api/items/lookup answers for a visible key. */

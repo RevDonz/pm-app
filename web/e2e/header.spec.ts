@@ -47,8 +47,8 @@ test("one settings icon; the view toggle is the last toolbar control", async ({ 
     await expect(a.getByRole("heading", { level: 1 })).toContainText(project.name);
     await expect(a.getByRole("link", { name: "Pengaturan proyek" })).toHaveCount(1);
 
-    // Row 2: the five tabs, underlined, 40 px high; Task is current.
-    await expect(tabs(a).getByRole("link")).toHaveText(["Task", "Siklus", "Modul", "Intake", "Arsip"]);
+    // Row 2: the seven tabs, underlined, 40 px high; Task is current.
+    await expect(tabs(a).getByRole("link")).toHaveText(["Task", "Siklus", "Modul", "Intake", "Halaman", "Analitik", "Arsip"]);
     await expect(tabs(a).getByRole("link", { name: "Task" })).toHaveAttribute("aria-current", "page");
     expect((await tabs(a).getByRole("list").boundingBox())!.height).toBe(40);
 
@@ -83,6 +83,21 @@ test("one settings icon; the view toggle is the last toolbar control", async ({ 
   await expect(a.getByRole("search", { name: "Filter task" })).toBeVisible();
 });
 
+test("768 px: all seven tabs fit, the Intake badge included", async ({ a, project }) => {
+  for (let i = 0; i < 12; i++) {
+    const res = await a.request.post(`/api/projects/${project.id}/items`, { headers: { Origin: ORIGIN }, data: { title: `Permintaan ${i}`, intake: true } });
+    expect(res.status()).toBe(201);
+  }
+  await a.setViewportSize({ width: 768, height: 900 });
+  await a.goto(`/p/${project.key}/pages`);
+  await expect(tabs(a).getByRole("link", { name: "Intake, 12 menunggu" })).toBeVisible();
+  await expect(tabs(a).getByRole("link")).toHaveCount(7);
+  await a.evaluate(() => document.fonts.ready);
+  const m = await tabs(a).getByRole("list").evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth, right: el.lastElementChild!.getBoundingClientRect().right, edge: el.getBoundingClientRect().right }));
+  expect(m.sw).toBeLessThanOrEqual(m.cw);
+  expect(m.right).toBeLessThanOrEqual(m.edge);
+});
+
 test.describe("phone", () => {
   test("390px: tabs scroll sideways and are 44 px high", async ({ browser, project }) => {
     const ctx = await browser.newContext({ baseURL: ORIGIN, storageState: adminState, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
@@ -90,7 +105,7 @@ test.describe("phone", () => {
     try {
       await p.goto(`/p/${project.key}`);
       const list = tabs(p).getByRole("list");
-      await expect(tabs(p).getByRole("link")).toHaveCount(5);
+      await expect(tabs(p).getByRole("link")).toHaveCount(7);
       expect((await list.boundingBox())!.height).toBe(44);
       for (const link of await tabs(p).getByRole("link").all()) expect((await link.boundingBox())!.height).toBe(44);
 

@@ -19,6 +19,18 @@ const CREATE_TIMEOUT_MS = WRITE_TIMEOUT_MS;
 const REUSE_WINDOW_MS = 2 * 60_000;
 const isLost = (err: unknown) => err instanceof ApiError && (err.code === "timeout" || err.code === "network");
 
+/** What a quick add knows about its place besides the status: sent with the text, never typed. */
+export interface CreateExtra {
+  /** The panel's sub-task quick add. */
+  parent_id?: string;
+  /** The quick add on a cycle's page. */
+  cycle_id?: string;
+  /** The quick add on a module's page. */
+  module_id?: string;
+  /** Kalender's "+" on a day, YYYY-MM-DD. */
+  due_date?: string;
+}
+
 /**
  * Quick-add: parse the line, show a temporary card at once (applyOptimistic),
  * POST with a mutation id, then swap in the server's DTO (confirm; a 200 replay
@@ -29,11 +41,12 @@ const isLost = (err: unknown) => err instanceof ApiError && (err.code === "timeo
  * on failure the temporary card is rolled back. `onCreated` gets the confirmed
  * DTO once per created task (the page uses it to say when a filter hides it).
  *
- * `parentId` (the panel's sub-task quick add) creates a sub-task: the request
+ * `extra.parent_id` (the panel's sub-task quick add) creates a sub-task: the request
  * sends parent_id and no cycle_id, so the server copies the parent's cycle
  * unless it has ended (ruling B3, F31); the temporary card guesses the same.
- * `cycleId` (the quick add on a cycle's page, spec §5.2 ruling "token input cepat") sends cycle_id;
- * `moduleId` (the quick add on a module's page, spec §5.8) sends module_ids [moduleId].
+ * `extra.cycle_id` (the quick add on a cycle's page, spec §5.2 ruling "token input cepat") sends cycle_id;
+ * `extra.module_id` (the quick add on a module's page, spec §5.8) sends module_ids [module_id];
+ * `extra.due_date` (the "+" on a Kalender day, spec §5.3) sends due_date.
  *
  * `opts.intake` (the Intake page's "Catat permintaan…", spec §5.5) records a
  * request instead: `intake: true`, no status or sort key (the api puts it in
@@ -54,7 +67,8 @@ export function useCreateItem(
   // The mutation id of a submission whose outcome is unknown, per column + text: resubmitting the identical text reuses it.
   const unsure = useRef(new Map<string, { cmid: string; at: number }>());
   return useCallback(
-    async (raw: string, statusId: string | null, parentId?: string, cycleId?: string, moduleId?: string): Promise<string | null> => {
+    async (raw: string, statusId: string | null, extra: CreateExtra = {}): Promise<string | null> => {
+      const { parent_id: parentId, cycle_id: cycleId, module_id: moduleId, due_date: dueDate } = extra;
       const st = sync.getState();
       const parsed = parseQuickAdd(raw, { members: st.members });
       if (parsed.error) return "Format email pemohon tidak valid";
@@ -75,7 +89,7 @@ export function useCreateItem(
         }
       }
 
-      const retryKey = `${statusId ?? ""}\n${parentId ?? ""}\n${cycleId ?? ""}\n${moduleId ?? ""}\n${raw.trim()}`;
+      const retryKey = `${statusId ?? ""}\n${parentId ?? ""}\n${cycleId ?? ""}\n${moduleId ?? ""}\n${dueDate ?? ""}\n${raw.trim()}`;
       const parentCycle = parentId ? st.items.get(parentId)?.cycle_id : null;
       const cycle = parentCycle ? st.cycles.get(parentCycle) : undefined;
       const inherited = cycleId ?? (cycle && cycle.end_date >= todayWIB() ? cycle.id : null);
@@ -94,7 +108,7 @@ export function useCreateItem(
         status_id: status?.id ?? statusId ?? "",
         priority: parsed.priority ?? "none",
         sort_key: sortKey ?? "",
-        due_date: null,
+        due_date: dueDate ?? null,
         assignee_ids: parsed.assigneeIds,
         label_ids: [],
         created_by: me.id,
@@ -130,6 +144,7 @@ export function useCreateItem(
             parent_id: parentId,
             ...(cycleId ? { cycle_id: cycleId } : {}),
             ...(moduleId ? { module_ids: [moduleId] } : {}),
+            ...(dueDate ? { due_date: dueDate } : {}),
             ...(intake ? { intake: true } : {}), // --- T31
           },
         });

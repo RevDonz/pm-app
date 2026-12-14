@@ -28,10 +28,10 @@ func TestWebhookHousekeepingPlans(t *testing.T) {
 	_, err = pool.Exec(ctx, `
 		INSERT INTO project_events (project_id, seq, type, payload, created_at)
 		SELECT p.id, g, 'item.updated', '{"id":"x"}', now() - CASE WHEN g <= 500 THEN interval '31 days' ELSE interval '1 day' END
-		FROM projects p, generate_series(1, 20000) g`)
+		FROM projects p, generate_series(1, 20000) g WHERE NOT p.is_system`)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO webhooks (id, project_id, owner_user_id, url, secret, state, last_seq)
-		SELECT $1, id, created_by, 'https://x.example.com', 's', 'active', 100 FROM projects LIMIT 1`, hook)
+		SELECT $1, id, created_by, 'https://x.example.com', 's', 'active', 100 FROM projects WHERE NOT is_system LIMIT 1`, hook)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO webhook_deliveries (id, webhook_id, delivery_id, event_type, attempt, duration_ms, at)
 		SELECT gen_random_uuid(), $1, 'd', 'item.updated', 1, 5, now() + g * interval '1 second' FROM generate_series(1, 20000) g`, hook)

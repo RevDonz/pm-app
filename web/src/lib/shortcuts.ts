@@ -21,6 +21,9 @@ const DIALOGS = '[role="dialog"], [role="alertdialog"]';
 /** The task panel marks itself (ItemPanel: the sheet's dialog, or the Intake page's inline section). */
 const PANEL = "[data-item-panel]";
 
+/** A widget whose own keys these are: a letter typed on a Tabel cell does nothing (spec §5.2). */
+const KEY_OWNER = "[data-shortcut-block]";
+
 /** The task panel: marked data-item-panel; a dialog holding the panel heading still counts (fallback). */
 export function isTaskPanel(el: Element): boolean {
   return el.matches(PANEL) || (el.matches(DIALOGS) && el.querySelector("[data-panel-heading]") !== null);
@@ -47,7 +50,8 @@ function typingIn(el: unknown): boolean {
 /**
  * True when a single-key shortcut must not fire: during an IME composition,
  * while typing (focus in a text input, textarea, select or contenteditable,
- * e.g. TipTap), with a menu open, or with a dialog open other than the task
+ * e.g. TipTap), on an element inside `[data-shortcut-block]` (the Tabel's grid),
+ * with a menu open, or with a dialog open other than the task
  * panel (`[role=dialog]:not([data-item-panel])`; the panel never blocks: its
  * task is what S, A, I, P and L act on).
  */
@@ -55,6 +59,8 @@ export function isShortcutBlocked(e: KeyboardEvent): boolean {
   if (e.isComposing || e.keyCode === 229) return true;
   const doc = e.target instanceof Node && e.target.ownerDocument ? e.target.ownerDocument : document;
   if (typingIn(e.target) || typingIn(doc.activeElement)) return true;
+  // The key's target, not the focus: the palette's "Buat task baru" sends its N to the document while a cell has the focus.
+  if (e.target instanceof Element && e.target.closest(KEY_OWNER)) return true;
   // A menu's letters are its own type-ahead.
   if (doc.querySelector('[role="menu"]') || (doc.activeElement instanceof Element && doc.activeElement.closest('[role="menu"], [role="menubar"]'))) return true;
   return otherDialogs(doc).length > 0;
@@ -91,6 +97,8 @@ export const CHORDS: Readonly<Record<string, CommandId>> = {
   "g c": "go-cycles",
   "g m": "go-modules",
   "g t": "go-intake",
+  "g h": "go-pages",
+  "g r": "go-analytics",
   "g a": "go-archive",
   "g i": "go-inbox",
 };

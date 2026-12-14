@@ -8,6 +8,7 @@
 # `log` below redacts the URI, Cookie, Authorization and Referer from every entry:
 #   /r/{token}  /api/r/{token}...  /invite/{token}  /api/invites/{token}...
 #   /reset-password/{token}  /api/auth/password-reset/{token}
+#   /s/{token}  /api/share/{token}...   (public page links)
 # Keep this filter if you ever add an access `log` to the site block.
 
 {
@@ -42,10 +43,11 @@
 		defer
 	}
 
-	# The requester page carries its token in the URL: never send a Referer.
-	# Next also sets Cache-Control: no-store, CSP and X-Frame-Options on /r/*;
-	# they pass through untouched because Caddy only sets Referrer-Policy here.
-	@requester path /r/*
+	# The requester page (/r) and a shared page (/s) carry their token in the URL:
+	# never send a Referer. Next also sets Cache-Control: no-store, X-Robots-Tag,
+	# CSP and X-Frame-Options on both; they pass through untouched because Caddy
+	# only sets Referrer-Policy here.
+	@requester path /r/* /s/*
 	header @requester {
 		Referrer-Policy no-referrer
 		defer
@@ -60,6 +62,16 @@
 	# WebSocket upgrade (reverse_proxy proxies it natively).
 	handle /ws {
 		reverse_proxy api:8781 {
+			flush_interval -1
+		}
+	}
+
+	# Page editing (WebSocket). The collab token travels in the first message, never in
+	# the URL. Open sockets have no timeout here (Caddy sets none after the upgrade).
+	# The internal listeners (api :8790, collab :1235) are never routed: `/internal/*`
+	# goes to web like any unknown path, and caddy is not on their network.
+	handle /collab* {
+		reverse_proxy collab:1234 {
 			flush_interval -1
 		}
 	}

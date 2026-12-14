@@ -1,0 +1,8 @@
+# 3b Task 10 — fix round 1 (CR Approved, DB approve, AppSec APPROVE + pre-existing Medium)
+Worktree f3b-p @2312379; paths under api/internal/search/.
+1. (AppSec M1, in production since Fase 2; CR gives the places) ts_headline for items and comments: query.go:151 and :153 get the distinct-words OR query; args() (:209) appends anyWord(p.tsq) as $11, documented. One helper builds the headline expression from (text column, parameter number); headlineTSQ is fixed to $8, don't reuse it as is. anyWord moves next to searchTSQuery and keeps at most 8 distinct words. Every other tsq stays. Tests: hostile query ("a" ×100) over five planted descriptions and, separately, five planted comments → 200, well under 3 s; two far-apart words are both highlighted; an item with only one of two words is still not found; unit test of anyWord (duplicates, `a & a:*`, empty, > 8).
+2. (AppSec M1) At most 2 searches in flight per user: a third waits briefly (≤ 1 s), then 429/503 in the style of the existing limits; the web palette must handle it like its other search errors (check what it shows; api-only change here, note for T24 if copy is needed). Test.
+3. (CR 2 = DB, ruling) The pages query runs in a savepoint with statement_timeout 1 s; on 57014 → pages [] + a log line without the query text; item results kept. Test.
+4. (CR 1, ruling) Exact title (ILIKE $2 ESCAPE '\', no wildcard) first, in the title branch, `top` and the final order. Test: "Rapat" + six newer "Rapat bagian N".
+5. (CR 3) Title hits outside the 100 get their real ts_rank (at most 5 more), or the comment says so.
+6. (CR A3) notifier.go:30: the urgent queue holds 1024 (> MaxPagesPerProject), so deleting a large tree can't drop a logout push.

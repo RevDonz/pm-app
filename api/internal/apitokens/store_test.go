@@ -163,7 +163,7 @@ func TestFingerprintMatchesSQL(t *testing.T) {
 	assert.Len(t, apitokens.Fingerprint(hash), 32)
 }
 
-// Schema integrity of 0028 (Task 1 fix round 1).
+// Schema integrity of 0030 (Task 1 fix round 1).
 func TestAPITokensSchemaIntegrity(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()

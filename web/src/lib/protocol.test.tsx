@@ -15,13 +15,13 @@ import {
 afterEach(() => _resetProtocolForTests());
 
 describe("protocol", () => {
-  test("PROTOCOL_VERSION is 3; a server reporting 4 marks the app outdated, 3 and 2 do not", () => {
-    expect(PROTOCOL_VERSION).toBe(3);
-    for (const v of [3, 2, 1, undefined]) {
+  test("PROTOCOL_VERSION is 4; a server reporting 5 marks the app outdated, 4 and 3 do not", () => {
+    expect(PROTOCOL_VERSION).toBe(4);
+    for (const v of [4, 3, 2, 1, undefined]) {
       setServerProtocol(v);
       expect(isAppOutdated()).toBe(false);
     }
-    setServerProtocol(4);
+    setServerProtocol(5);
     expect(isAppOutdated()).toBe(true);
   });
 

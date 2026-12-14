@@ -1,0 +1,11 @@
+node_modules
+dist
+test
+vitest.config.ts
+*.md
+*.log
+.env*
+.git
+.gitignore
+Dockerfile
+.dockerignore

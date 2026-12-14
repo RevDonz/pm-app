@@ -15,6 +15,7 @@ import (
 	"pmapp/internal/events"
 	"pmapp/internal/intake"
 	"pmapp/internal/mail"
+	"pmapp/internal/pages"
 	"pmapp/internal/storage"
 	"pmapp/internal/webhooks"
 	"pmapp/internal/workflow"
@@ -37,6 +38,7 @@ type PruneFunc func(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time
 //	0x706d_0003 auto-archive, hourly (below; Fase 2)
 //	0x706d_0004 unsnooze-intake, every 10 min (below; Fase 2)
 //	0x706d_0005 attachment-sweep, every 6 h (below; Fase 2)
+//	0x706d_0006 page-housekeeping, every 6 h (below; Fase 3)
 //	0x706d_0007 webhook-worker leader (Fase 3c; session lock on a dedicated
 //	            pool connection)
 //	0x706d_0008 webhook-housekeeping, every 10 min (below; Fase 3c)
@@ -55,16 +57,20 @@ type PruneFunc func(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time
 //	0x706d_0015 one user's API token creation, for the 20-active limit
 //	            (apitokens.lockUserTokens, api/internal/apitokens/service.go;
 //	            two-key form)
+//	0x706d_0016 one editor's page mentions per rolling hour
+//	            (pages.lockPageMentions, api/internal/pages/mentions.go;
+//	            two-key form)
 //
 // Pick a new key here before adding one elsewhere.
 const (
-	lockExpire          int64 = 0x706d_0001
-	lockPrune           int64 = 0x706d_0002
-	lockAutoArchive     int64 = 0x706d_0003
-	lockUnsnooze        int64 = 0x706d_0004
-	lockAttachmentSweep int64 = 0x706d_0005
-	lockWebhooks        int64 = 0x706d_0008
-	lockTokens          int64 = 0x706d_0009
+	lockExpire           int64 = 0x706d_0001
+	lockPrune            int64 = 0x706d_0002
+	lockAutoArchive      int64 = 0x706d_0003
+	lockUnsnooze         int64 = 0x706d_0004
+	lockAttachmentSweep  int64 = 0x706d_0005
+	lockPageHousekeeping int64 = 0x706d_0006
+	lockWebhooks         int64 = 0x706d_0008
+	lockTokens           int64 = 0x706d_0009
 )
 
 // Deps are what the jobs need.
@@ -84,11 +90,11 @@ type Deps struct {
 
 // DefaultJobs is the production schedule: auto-close every minute, unsnooze
 // intake requests every 10 minutes, reconcile and auto-archive every hour,
-// event and sent-email pruning every 6 hours, ended API tokens deleted every
-// day, webhook housekeeping every 10 minutes, and, when d.Store is set, the
-// attachment sweep every 6 hours (last in the list). New jobs go after the
-// existing ones and before the sweep (tests address the existing ones by
-// index).
+// event and sent-email pruning every 6 hours, page housekeeping every 6
+// hours, ended API tokens deleted every day, webhook housekeeping every 10
+// minutes, and, when d.Store is set, the attachment sweep every 6 hours (last
+// in the list). New jobs go after the existing ones and before the sweep
+// (tests address the existing ones by index; X-4).
 func DefaultJobs(d Deps) []Job {
 	pool, wf, prune := d.Pool, d.Workflow, d.Prune
 	if prune == nil {
@@ -161,6 +167,14 @@ func DefaultJobs(d Deps) []Job {
 				err = fmt.Errorf("auto-archive: %w", err)
 			}
 			return errors.Join(rerr, err)
+		}},
+		{Name: "page-housekeeping", LockID: lockPageHousekeeping, Interval: 6 * time.Hour, Run: func(ctx context.Context) error {
+			res, err := pages.Housekeep(ctx, pool)
+			if res != (pages.HousekeepResult{}) {
+				slog.Info("jobs: page housekeeping", "purged", res.Purged, "revisions", res.Revisions,
+					"mention_log", res.MentionLog, "grants", res.Grants)
+			}
+			return err
 		}},
 		{Name: "token-housekeeping", LockID: lockTokens, Interval: 24 * time.Hour, Run: func(ctx context.Context) error {
 			n, err := apitokens.Housekeep(ctx, pool, time.Now())

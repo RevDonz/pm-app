@@ -189,9 +189,13 @@ export interface Activity {
   created_at: string;
 }
 
-/** notify.Notification */
+/** notify.Notification. A page notification has item_id, item_key and item_title "" (and the other way round). */
 export interface Notification {
   id: string;
+  /** Fase 3: what it is about; absent from a Fase 2 api (an item). */
+  target?: "item" | "page";
+  page_id?: string;
+  page_title?: string;
   item_id: string;
   item_key: string;
   item_title: string;
@@ -243,6 +247,39 @@ export interface Module {
   target_date: string | null;
   version: number;
   created_at: string;
+}
+
+/**
+ * pages.Meta: a page without its content (snapshot, page.* events, REST).
+ * `content_rev` and `content_updated_at` can lag in the store: content saves
+ * reach it at most once a minute.
+ */
+export interface PageMeta {
+  id: string;
+  project_id: string;
+  /** null: top level. One level of sub-pages only. */
+  parent_id: string | null;
+  /** "" is shown as "Tanpa judul". */
+  title: string;
+  /** Order among the pages with the same parent; computed by the server. */
+  sort_key: string;
+  version: number;
+  content_rev: number;
+  has_content: boolean;
+  /** It has a public link of its own. Absent from an api before sharing. */
+  is_public?: boolean;
+  created_by: string | null;
+  created_at: string;
+  updated_by: string | null;
+  updated_at: string;
+  content_updated_by: string | null;
+  content_updated_at: string | null;
+}
+
+/** pages.TrashedMeta (GET /api/projects/{id}/pages/trash) */
+export interface TrashedPage extends PageMeta {
+  deleted_at: string;
+  deleted_by: string | null;
 }
 
 export type ViewScope = "personal" | "shared";
@@ -323,6 +360,8 @@ export interface Snapshot {
   modules?: Module[];
   /** Shared views only. */
   views?: SavedView[];
+  /** Fase 3 (protocol 4): live pages, metadata only; absent from a Fase 2 api. */
+  pages?: PageMeta[];
   seq: number;
   /** events.ProtocolVersion of the api; absent on an api older than protocol 2. */
   protocol?: number;

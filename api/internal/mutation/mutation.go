@@ -189,6 +189,11 @@ func (m *Runner) WriteError(w http.ResponseWriter, r *http.Request, err error) {
 // project 404, so a missing and a hidden project answer byte for byte alike.
 var notFoundErr = access.ErrProjectNotFound
 
+// ErrProjectNotFound is 404 project_not_found, byte-identical to what
+// RequireWrite answers for a missing or hidden project, for handlers that
+// refuse before the transaction (an unparsable project id).
+func ErrProjectNotFound() *httpx.Error { return notFoundErr() }
+
 func internalErr() *httpx.Error {
 	return &httpx.Error{Status: http.StatusInternalServerError, Code: "internal", Message: "Terjadi kesalahan pada server"}
 }
@@ -228,15 +233,39 @@ func forbiddenErr() *httpx.Error {
 // which the web relies on ("only a personal view can be saved" there);
 // final review M5. The auto-archive and unsnooze jobs skip archived
 // projects.
+//
+// The hidden system project of the general pages is no project: 403
+// system_project. Only page writes go through RequirePagesWrite.
 func RequireWrite(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) *httpx.Error {
-	archived, e := lockVisible(ctx, tx, user, projectID)
+	p, e := lockVisible(ctx, tx, user, projectID)
 	if e != nil {
 		return e
 	}
-	if archived {
+	if p.IsSystem {
+		return ErrSystemProject()
+	}
+	if p.ArchivedAt.Valid {
 		return ErrProjectArchived()
 	}
 	return nil
+}
+
+// RequirePagesWrite is RequireWrite for the pages of a project, the system
+// project's included.
+func RequirePagesWrite(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) *httpx.Error {
+	p, e := lockVisible(ctx, tx, user, projectID)
+	if e != nil {
+		return e
+	}
+	if p.ArchivedAt.Valid {
+		return ErrProjectArchived()
+	}
+	return nil
+}
+
+// ErrSystemProject answers anything but pages in the system project.
+func ErrSystemProject() *httpx.Error {
+	return &httpx.Error{Status: http.StatusForbidden, Code: "system_project", Message: "Halaman umum bukan proyek: hanya halaman yang bisa dibuat di sana."}
 }
 
 // ErrItemNotFound is 404 item_not_found: the answer for a missing item and
@@ -256,16 +285,31 @@ func ErrItemNotFound() *httpx.Error {
 // the item's project id.
 func RequireItemWrite(ctx context.Context, tx pgx.Tx, user auth.User, itemID uuid.UUID,
 	require func(context.Context, pgx.Tx, auth.User, uuid.UUID) *httpx.Error) (uuid.UUID, error) {
-	pid, err := dbq.New(tx).GetItemProjectID(ctx, itemID)
+	return RequireEntityWrite(ctx, tx, user, func(q *dbq.Queries) (uuid.UUID, error) {
+		return q.GetItemProjectID(ctx, itemID)
+	}, ErrItemNotFound, require)
+}
+
+// RequireEntityWrite is the write prologue of one project-owned entity
+// (item, page, ...): resolve reads the entity's project with a plain read
+// (pgx.ErrNoRows = the entity is missing; project_id must be immutable so
+// the read cannot go stale), then require (RequireWrite or a variant) takes
+// the project lock and authorises. A missing entity and a hidden project
+// both answer notFound(), so an entity of a private project reads like an
+// unknown one; other refusals (409 project_archived) pass through; a DB
+// error is returned as is. The caller locks the entity row afterwards.
+func RequireEntityWrite(ctx context.Context, tx pgx.Tx, user auth.User, resolve func(*dbq.Queries) (uuid.UUID, error),
+	notFound func() *httpx.Error, require func(context.Context, pgx.Tx, auth.User, uuid.UUID) *httpx.Error) (uuid.UUID, error) {
+	pid, err := resolve(dbq.New(tx))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, ErrItemNotFound()
+		return uuid.Nil, notFound()
 	}
 	if err != nil {
 		return uuid.Nil, err
 	}
 	if e := require(ctx, tx, user, pid); e != nil {
 		if e.Status == http.StatusNotFound {
-			return uuid.Nil, ErrItemNotFound()
+			return uuid.Nil, notFound()
 		}
 		return uuid.Nil, e
 	}
@@ -294,8 +338,12 @@ func RequireAdminProject(ctx context.Context, tx pgx.Tx, user auth.User, project
 	if user.Token != nil {
 		return auth.TokenNotAllowed("")
 	}
-	if _, e := lockVisible(ctx, tx, user, projectID); e != nil {
+	p, e := lockVisible(ctx, tx, user, projectID)
+	if e != nil {
 		return e
+	}
+	if p.IsSystem {
+		return ErrSystemProject()
 	}
 	if user.Role != "admin" {
 		return forbiddenErr()
@@ -304,25 +352,25 @@ func RequireAdminProject(ctx context.Context, tx pgx.Tx, user auth.User, project
 }
 
 // lockVisible locks the project row and checks the principal may read it
-// (access.Check); it reports whether the project is archived.
-func lockVisible(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) (bool, *httpx.Error) {
+// (access.Check); it returns that row.
+func lockVisible(ctx context.Context, tx pgx.Tx, user auth.User, projectID uuid.UUID) (dbq.LockProjectRow, *httpx.Error) {
 	q := dbq.New(tx)
 	p, err := q.LockProject(ctx, projectID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return false, notFoundErr()
+			return dbq.LockProjectRow{}, notFoundErr()
 		}
 		if IsLockTimeout(err) {
-			return false, ErrProjectBusy()
+			return dbq.LockProjectRow{}, ErrProjectBusy()
 		}
 		// Returned as *httpx.Error, so WriteError's log line never sees it.
 		slog.Error("require write: lock project", "project_id", projectID, "err", err)
-		return false, internalErr()
+		return dbq.LockProjectRow{}, internalErr()
 	}
 	// Owner visibility (404, as for a missing project), then the token's
 	// project boundary (403 token_project_forbidden): spec §5.8.4 steps 2–3.
 	if e := access.Check(ctx, q, user, projectID); e != nil {
-		return false, e
+		return dbq.LockProjectRow{}, e
 	}
-	return p.ArchivedAt.Valid, nil
+	return p, nil
 }

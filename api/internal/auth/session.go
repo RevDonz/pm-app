@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/token"
 )
@@ -63,6 +64,11 @@ type User struct {
 	// Token is set only for a request authenticated by a personal API token
 	// (Role is then always "member", G80); nil for a session. Never serialised.
 	Token *TokenGrant `json:"-"`
+	// SessionID is the session the request authenticated with: set only by
+	// RequireUser, never serialised. uuid.Nil for a principal without a
+	// session (P8, a token principal too): collab tokens are bound to a
+	// session and refuse it.
+	SessionID uuid.UUID `json:"-"`
 }
 
 // ActorLabel is the label of the user's actions in activities and events:
@@ -174,10 +180,18 @@ func (s *Sessions) SessionID(ctx context.Context, raw string) (uuid.UUID, error)
 	return row.SessionID, nil
 }
 
-// Revoke deletes the session for raw and returns its id (uuid.Nil when no row
-// matched; an unknown token is not an error).
+// Revoke deletes the session for raw, with its collab grants, and returns its
+// id (uuid.Nil when no row matched; an unknown token is not an error).
 func (s *Sessions) Revoke(ctx context.Context, raw string) (uuid.UUID, error) {
-	id, err := dbq.New(s.pool).DeleteSessionByHash(ctx, token.Hash(raw))
+	var id uuid.UUID
+	err := db.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		q := dbq.New(tx)
+		var err error
+		if id, err = q.DeleteSessionByHash(ctx, token.Hash(raw)); err != nil {
+			return err
+		}
+		return q.DeleteCollabGrantsForSession(ctx, id)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, nil
 	}
@@ -195,13 +209,19 @@ const (
 )
 
 // RevokeAllForUser ends everything that authenticates as the user, inside
-// the caller's transaction: every session is deleted and every active API
-// token is revoked with reason (RevokedPassword, RevokedDeactivated). Call
-// it after the statement that changed the users row: token creation locks
-// that row, so a token being created is either seen here or never inserted.
+// the caller's transaction (password change, deactivation): every session is
+// deleted, then their collab grants, and every active API token is revoked
+// with reason (RevokedPassword, RevokedDeactivated). The caller tells the
+// live connections (DisconnectUser) after the commit. Sessions come first:
+// issuing a collab token locks its session before it writes a grant. Call it
+// after the statement that changed the users row: token creation locks that
+// row, so a token being created is either seen here or never inserted.
 func (s *Sessions) RevokeAllForUser(ctx context.Context, tx pgx.Tx, userID uuid.UUID, reason string) error {
 	q := dbq.New(tx)
 	if err := q.DeleteSessionsForUser(ctx, userID); err != nil {
+		return err
+	}
+	if err := q.DeleteCollabGrantsForUser(ctx, userID); err != nil {
 		return err
 	}
 	_, err := q.RevokeUserTokens(ctx, dbq.RevokeUserTokensParams{UserID: userID, Reason: reason})

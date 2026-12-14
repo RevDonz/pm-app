@@ -95,9 +95,9 @@
   --cat-cancelled: #c48d98;
   --chart-1: #a99bff;
   --chart-2: #5fd08f;
-  --chart-3: #ff9b6a;
+  --chart-3: #ff8f1f;
   --chart-grid: var(--border);
-  --surface-muted: #181925;
+  --surface-muted: #13141c; /* darker than --bg: a weekend must stand out on --surface */
 }
 
 @theme inline {

@@ -33,6 +33,7 @@ import (
 	"pmapp/internal/members"
 	"pmapp/internal/modules"
 	"pmapp/internal/notify"
+	"pmapp/internal/pages"
 	"pmapp/internal/projects"
 	"pmapp/internal/realtime"
 	"pmapp/internal/relations"
@@ -52,7 +53,7 @@ type Deps struct {
 	CookieSecure   bool
 	TrustedProxies []netip.Prefix
 	Mail           *mail.Renderer       // nil: a renderer with the default app name is built
-	Disconnector   members.Disconnector // nil: no-op; main wires the realtime hub
+	Disconnector   members.Disconnector // nil: no-op; main wires collab.Fanout
 	// SessionDisconnector closes one session's sockets on logout (nil: no-op).
 	SessionDisconnector auth.SessionDisconnector
 	Dispatcher          *events.Dispatcher   // nil: events are stored but not pushed; main wires it
@@ -78,6 +79,9 @@ type Deps struct {
 	WebhookGuard    *webhooks.Guard
 	WebhookNotifier *webhooks.Notifier
 	WebhookWorker   *webhooks.Worker
+	// Collab enables collaborative page editing (collab tokens); the zero
+	// value keeps pages in read mode (G50).
+	Collab pages.CollabConfig
 }
 
 func New(deps Deps) http.Handler {
@@ -105,7 +109,7 @@ func New(deps Deps) http.Handler {
 		WithWebhooksChanged(deps.WebhookNotifier.RefreshSoon) // nil-safe
 	projectsH := projects.NewHandlers(deps.Pool, sessions, deps.Dispatcher, deps.Broadcaster).
 		WithLoaders(projects.Loaders{Items: items.LoadProjectAny, Intake: items.LoadProjectIntakeAny, Relations: relations.LoadProjectAny,
-			Cycles: cycles.LoadProjectAny, Modules: modules.LoadProjectAny, Views: views.LoadProjectAny})
+			Cycles: cycles.LoadProjectAny, Modules: modules.LoadProjectAny, Views: views.LoadProjectAny, Pages: pages.LoadProjectAny})
 	notifySvc := deps.Notify
 	if notifySvc == nil {
 		var pub notify.UserPublisher // stays a nil interface without a hub
@@ -173,7 +177,7 @@ func New(deps Deps) http.Handler {
 		// RequireUser. Later routes mount here and inherit it.
 		// requester.Headers first: the public page's no-referrer/no-store
 		// headers must be on its 403s too.
-		r.Use(requester.Headers, auth.Principal(tokens, deps.BaseURL, deps.TrustedProxies))
+		r.Use(requester.Headers, pages.ShareHeaders, auth.Principal(tokens, deps.BaseURL, deps.TrustedProxies))
 		r.With(auth.NoToken).Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 			httpx.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		})
@@ -193,6 +197,7 @@ func New(deps Deps) http.Handler {
 		cyclesH.Mount(r)
 		analyticsH.Mount(r)
 		modules.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
+		pages.NewHandlers(deps.Pool, sessions, deps.Dispatcher).WithCollab(deps.Collab).WithBaseURL(deps.BaseURL).Mount(r)
 		views.NewHandlers(deps.Pool, sessions, deps.Dispatcher, viewsPub).Mount(r)
 		attachmentsH.Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
@@ -204,7 +209,8 @@ func New(deps Deps) http.Handler {
 			csvimport.Source{Name: csvimport.SourceLinear, Parse: linear.Parse, ErrNot: linear.ErrNotLinear,
 				NotCode: "not_linear_csv", NotMessage: linear.MsgNotLinear},
 		).Mount(r)
-		requesterH.Mount(r) // public: no session
+		requesterH.Mount(r)                                             // public: no session
+		pages.NewShareHandlers(deps.Pool, deps.TrustedProxies).Mount(r) // public: no session
 	})
 	return r
 }

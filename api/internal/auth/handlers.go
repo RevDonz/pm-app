@@ -1,12 +1,14 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/netip"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -21,6 +23,7 @@ const (
 	loginsPerMinute      = 10 // per IP+email
 	loginsPerMinutePerIP = 30 // per IP, any email
 	maxEmailLen          = 254
+	logoutTimeout        = 5 * time.Second
 )
 
 // dummyHash is verified when the email does not exist, so a miss costs the same as a
@@ -42,7 +45,9 @@ type Handlers struct {
 	disconnect  SessionDisconnector
 }
 
-// SessionDisconnector closes the live connections (websockets) of one session.
+// SessionDisconnector closes the live connections of one session (websockets
+// and, through collab.Fanout, its collab connections). It must not block: the
+// logout request calls it.
 type SessionDisconnector interface{ DisconnectSession(sessionID uuid.UUID) }
 
 // WithSessionDisconnector makes logout close the logged-out session's sockets.
@@ -133,7 +138,10 @@ func (h *Handlers) login(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handlers) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(CookieName); err == nil {
-		id, err := h.sessions.Revoke(r.Context(), c.Value)
+		// Not bound to the request: closing the tab must not undo a logout.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), logoutTimeout)
+		defer cancel()
+		id, err := h.sessions.Revoke(ctx, c.Value)
 		if err != nil {
 			slog.Error("logout: revoke failed", "err", err)
 		} else if id != uuid.Nil && h.disconnect != nil {

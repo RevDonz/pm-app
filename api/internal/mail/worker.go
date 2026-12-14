@@ -62,8 +62,9 @@ func (w *Worker) SetSendTimeout(d time.Duration) *Worker {
 // (” = send). ok=false means the check itself failed: the caller must neither
 // send nor record anything, so the row is retried when its lease expires.
 // Other kinds and keys that are not notif:<uuid> send as before. A well-formed
-// key whose notification row is gone means its user or item was deleted (the
-// FKs cascade), so the email is cancelled.
+// key whose notification row is gone means its user, item or page was deleted
+// (the FKs cascade), so the email is cancelled. Page notifications (0027) are
+// re-checked like item ones; a soft-deleted page cancels with "halaman dihapus".
 func (w *Worker) blockReason(ctx context.Context, row dbq.ClaimEmailsRow) (reason string, ok bool) {
 	if row.Kind != "notification" || !strings.HasPrefix(row.DedupeKey, notifKeyPrefix) {
 		return "", true

@@ -127,7 +127,7 @@ func ctxString(ctx context.Context, key any) string {
 }
 
 // derivedActorKind is the kind of an event that names none, also for rows
-// stored without one (before 0029, or by a Fase 2 image).
+// stored without one (before 0031, or by a Fase 2 image).
 func derivedActorKind(actor *uuid.UUID) string {
 	if actor != nil {
 		return ActorMember

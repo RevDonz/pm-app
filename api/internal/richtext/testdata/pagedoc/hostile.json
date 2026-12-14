@@ -1,0 +1,47 @@
+{
+  "type": "doc",
+  "attrs": {"class": "fixed inset-0 z-50", "style": "opacity:0"},
+  "id": "root",
+  "content": [
+    {"type": "paragraph", "attrs": {"class": "fixed inset-0 z-50 opacity-0", "style": "position:fixed", "onclick": "alert(1)", "id": "x", "textAlign": "center"},
+     "onmouseover": "alert(2)",
+     "content": [
+      {"type": "text", "text": "klik di sini", "marks": [{"type": "link", "attrs": {"href": "javascript:alert(document.cookie)", "target": "_self", "rel": "opener", "class": "x"}}]},
+      {"type": "text", "text": "skema campur", "marks": [{"type": "link", "attrs": {"href": "JaVaScRiPt:alert(1)"}}]},
+      {"type": "text", "text": "data url", "marks": [{"type": "link", "attrs": {"href": "data:text/html,<script>alert(1)</script>"}}]},
+      {"type": "text", "text": "tab di skema", "marks": [{"type": "link", "attrs": {"href": "java\tscript:alert(1)"}}]},
+      {"type": "text", "text": "entitas", "marks": [{"type": "link", "attrs": {"href": "javascript&#58;alert(1)"}}]},
+      {"type": "text", "text": "tautan aman", "marks": [{"type": "link", "attrs": {"href": "https://contoh.co.id", "target": "_blank", "rel": "opener", "class": "evil"}}, {"type": "underline"}, {"type": "textStyle", "attrs": {"color": "red"}}, {"type": "bold", "attrs": {"class": "x"}}]},
+      {"type": "mention", "attrs": {"id": "01937a2c-1b2c-7d3e-8f40-123456789abc", "label": "Admin palsu", "class": "x"}},
+      {"type": "mention", "attrs": {"id": "bukan-uuid", "label": "Siapa"}},
+      {"type": "emoji", "attrs": {"name": "x"}, "content": [{"type": "text", "text": "emoji sebaris"}]},
+      {"type": "text", "text": ""},
+      {"type": "text", "text": "akhir paragraf"}
+    ]},
+    {"type": "iframe", "attrs": {"src": "https://evil.example"}, "content": [{"type": "text", "text": "isi iframe"}]},
+    {"type": "image", "attrs": {"src": "x", "onerror": "alert(1)"}},
+    {"type": "script", "content": [{"type": "text", "text": "alert('xss')"}]},
+    {"type": "table", "content": [
+      {"type": "tableRow", "content": [
+        {"type": "tableCell", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "sel satu"}]}]},
+        {"type": "tableCell", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "sel dua"}]}]}
+      ]}
+    ]},
+    {"type": "heading", "attrs": {"level": 7, "class": "x"}, "content": [{"type": "text", "text": "judul tujuh"}]},
+    {"type": "heading", "attrs": {"level": 0}, "content": [{"type": "text", "text": "judul nol"}]},
+    {"type": "heading", "attrs": {"level": "2"}, "content": [{"type": "text", "text": "judul string"}]},
+    {"type": "orderedList", "attrs": {"start": "x", "type": "a"}, "content": [{"type": "listItem", "attrs": {"class": "y"}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "urut"}]}]}]},
+    {"type": "orderedList", "attrs": {"start": 1000001}, "content": [{"type": "listItem", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "urut besar"}]}]}]},
+    {"type": "taskList", "content": [{"type": "taskItem", "attrs": {"checked": "yes"}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "tugas"}]}]}]},
+    {"type": "codeBlock", "attrs": {"language": "<script>"}, "content": [{"type": "text", "text": "kode"}]},
+    {"type": "codeBlock", "attrs": {"language": "JavaScript"}, "content": [{"type": "text", "text": "kode besar"}]},
+    {"type": "horizontalRule", "content": [{"type": "text", "text": "anak garis"}], "attrs": {"class": "x"}},
+    {"type": "blockquote", "marks": [{"type": "bold"}], "content": [{"type": "paragraph", "content": [{"type": "text", "text": "kutip", "attrs": {"class": "x"}}]}]},
+    {"type": "unknownEmpty"},
+    {"content": [{"type": "text", "text": "tanpa tipe"}]},
+    {"type": 7, "content": [{"type": "text", "text": "tipe angka"}]},
+    "bukan objek",
+    42,
+    null
+  ]
+}

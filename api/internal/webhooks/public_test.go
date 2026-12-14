@@ -886,7 +886,7 @@ func TestActorFromKindAndVia(t *testing.T) {
 	ev.ActorKind = events.ActorSystem
 	assert.Equal(t, map[string]any{"type": "system"}, actor(ev))
 
-	// Rows of before 0029, as LoadSince reads them.
+	// Rows of before 0031, as LoadSince reads them.
 	e.Exec(`UPDATE project_events SET actor_kind = NULL, actor_via = NULL`)
 	upd = apienv.OfType(e.Events(), events.ItemUpdated)
 	assert.Equal(t, member, actor(upd[0]))

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"pmapp/internal/db"
+	"pmapp/internal/projects"
 	"pmapp/internal/testutil"
 )
 
@@ -31,10 +32,15 @@ import (
 //     seed asked for it; the index exists iff the up file creates it, and
 //     down drops it.
 //   - 0027 (3b, Pages) adds its rows here when it merges.
-//   - 0028 (tokens) and 0029 (webhooks, who acted on an event) add tables and
+//   - 0028 (public page links) and 0029 (the system project of the general
+//     pages) have their own tests (page_share_, system_project_migration).
+//   - 0030 (tokens) and 0031 (webhooks, who acted on an event) add tables and
 //     nullable columns: down drops them with their rows and keeps every Fase
 //     2 row, events written with a kind included.
-//   - 0030 adds the import source and ref; down keeps the imported tasks.
+//   - 0032 adds the import source and ref; down keeps the imported tasks.
+//
+// The step from a database at 0029 (what production runs) to 0030+ and back
+// is TestIntegrationMigrationsOverProduction.
 func TestFase3MigrationsOnLiveData(t *testing.T) {
 	url := testutil.NewEmptyDBURL(t)
 	fase2 := versionBefore(t, 24)
@@ -58,7 +64,15 @@ func TestFase3MigrationsOnLiveData(t *testing.T) {
 		t.Helper()
 		out := map[string]int{}
 		for _, tbl := range tables {
-			out[tbl] = one(`SELECT count(*) FROM ` + tbl)
+			// Without what 0029 adds itself: the system project and its statuses.
+			where := ""
+			switch tbl {
+			case "projects":
+				where = ` WHERE id <> '` + projects.SystemID.String() + `'`
+			case "statuses":
+				where = ` WHERE project_id <> '` + projects.SystemID.String() + `'`
+			}
+			out[tbl] = one(`SELECT count(*) FROM ` + tbl + where)
 		}
 		return out
 	}
@@ -114,7 +128,7 @@ func TestFase3MigrationsOnLiveData(t *testing.T) {
 	assert.Equal(t, "23514", pgErr.Code, "check_violation")
 	assert.Equal(t, "saved_views_layout_check", pgErr.ConstraintName)
 
-	// 0028-0030: one row of everything Fase 3 stores.
+	// 0030-0032: one row of everything Fase 3 stores.
 	tok, hook, imported := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
 	require.NoError(t, exec(`INSERT INTO api_tokens (id, user_id, name, token_hash, token_prefix, pw_fingerprint, scope, all_projects, expires_at)
 		VALUES ($1, $2, 'skrip', sha256('t'), 'pm_abcdef', sha256('x'), 'read', false, now() + interval '30 days')`, tok, on))
@@ -131,8 +145,8 @@ func TestFase3MigrationsOnLiveData(t *testing.T) {
 	assert.Equal(t, before["saved_views"]+3, after["saved_views"])
 	assert.Equal(t, before["work_items"]+1, after["work_items"])
 	assert.Equal(t, before["project_events"]+1, after["project_events"])
-	// content is every Fase 2 column of the tasks and events that 0029 and
-	// 0030 alter.
+	// content is every Fase 2 column of the tasks and events that 0031 and
+	// 0032 alter.
 	content := func() string {
 		t.Helper()
 		var h string
@@ -161,7 +175,7 @@ func TestFase3MigrationsOnLiveData(t *testing.T) {
 	require.NoError(t, db.MigrateTo(url, fase2))
 	assert.Equal(t, after, counts(), "down keeps every row")
 	assert.Equal(t, fase3Content, content(), "down changes no task and no event")
-	assert.Equal(t, []int{0, 0, 0}, []int{fase3Tables(), fase3Columns(), principalFn()}, "0028-0030 down leave nothing")
+	assert.Equal(t, []int{0, 0, 0}, []int{fase3Tables(), fase3Columns(), principalFn()}, "0030-0032 down leave nothing")
 	layoutOf := func(id uuid.UUID) string {
 		t.Helper()
 		var l string

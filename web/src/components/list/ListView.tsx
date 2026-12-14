@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDown, ArrowUp, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, X } from "lucide-react";
 import Link from "next/link";
 import { useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { compareInstant } from "@/lib/instant";
@@ -15,7 +15,7 @@ import { QuickAdd, useNewTaskHotkey } from "@/components/board/QuickAdd";
 import { AttachmentsChip, BlockedChip, DueChip, ParentLine, PointsChip, SubtasksChip } from "@/components/board/MetaChips";
 import { MoveMenu } from "@/components/board/MoveMenu";
 import { PriorityChip } from "@/components/board/PriorityChip";
-import { isTempItem } from "@/components/board/useCreateItem";
+import { isTempItem, type CreateExtra } from "@/components/board/useCreateItem";
 import { defaultInterceptor, useMoveItem, type DropInterceptor } from "@/components/board/useMoveItem";
 import { EmptyProject } from "@/components/board/EmptyProject";
 import { useMediaQuery } from "@/lib/useMediaQuery";
@@ -94,8 +94,8 @@ export interface ListViewProps {
   hrefFor: (item: Item) => string;
   /** Opens a row on a plain click instead of following `href` (see Card's onOpen). */
   onOpen?: (item: Item) => void;
-  /** `cycleId` / `moduleId`: the `cycle` / `module` prop's id, sent by the quick add on that page. */
-  onQuickAdd: (text: string, statusId: string | null, cycleId?: string, moduleId?: string) => Promise<string | null>;
+  /** `extra`: the `cycle` / `module` prop's id, sent by the quick add on that page. */
+  onQuickAdd: (text: string, statusId: string | null, extra?: CreateExtra) => Promise<string | null>;
   quickAddDisabled: boolean;
   /** An archived project: no quick add, no first-task button, no moves. */
   readOnly?: boolean;
@@ -132,19 +132,23 @@ export function ListSortControl({ sort, onSortChange, compact = false }: { sort:
       <label htmlFor={id} className={cn("text-sm font-semibold text-muted", compact && "max-xl:sr-only")}>
         Urutkan
       </label>
-      <select
-        id={id}
-        value={sort?.key ?? ""}
-        onChange={(e) => onSortChange(e.target.value ? { key: e.target.value as SortKey, dir: "asc" } : null)}
-        className={cn("rounded-control border border-border bg-surface px-3", compact ? "min-h-9 text-sm" : "min-h-11 text-base")}
-      >
-        <option value="">Urutan papan</option>
-        {options.map((o) => (
-          <option key={o.key} value={o.key}>
-            {o.label}
-          </option>
-        ))}
-      </select>
+      <span className="relative inline-flex">
+        {/* Without the visible word "Urutkan" (below 1280 px) the icon says what the select is. */}
+        {compact && <ArrowUpDown aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted xl:hidden" />}
+        <select
+          id={id}
+          value={sort?.key ?? ""}
+          onChange={(e) => onSortChange(e.target.value ? { key: e.target.value as SortKey, dir: "asc" } : null)}
+          className={cn("rounded-control border border-border bg-surface px-3", compact ? "min-h-9 text-sm max-xl:pl-8 max-xl:pr-2" : "min-h-11 text-base")}
+        >
+          <option value="">Urutan papan</option>
+          {options.map((o) => (
+            <option key={o.key} value={o.key}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </span>
       {sort && (
         <button
           type="button"
@@ -293,7 +297,7 @@ export function ListView({
                 members={members}
                 disabled={quickAddDisabled}
                 inputRef={input}
-                onSubmit={(text) => onQuickAdd(text, target?.id ?? null, cycle?.id, module?.id)}
+                onSubmit={(text) => onQuickAdd(text, target?.id ?? null, { cycle_id: cycle?.id, module_id: module?.id })}
               />
               {target && (
                 <p className="mt-1 text-xs text-muted">

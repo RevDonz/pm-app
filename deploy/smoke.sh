@@ -1,16 +1,25 @@
 #!/usr/bin/env bash
 # Post-deploy smoke check.
-#   deploy/smoke.sh [-k] BASE        e.g. deploy/smoke.sh https://pm.example.co.id
+#   deploy/smoke.sh [-k] [--no-collab] BASE      e.g. deploy/smoke.sh https://pm.example.co.id
 #   deploy/smoke.sh -k https://localhost:18443     (local test, self-signed CA)
 # BASE may also come from the BASE_URL env var. -k skips TLS verification.
+# --no-collab: collab is stopped on purpose (pages are read-only); /collab must then be dead.
 set -uo pipefail
 
 CURL_OPTS=(-sS --max-time 15)
-if [[ "${1:-}" == "-k" ]]; then CURL_OPTS+=(-k); shift; fi
+COLLAB=1
+while [[ "${1:-}" == -* ]]; do
+  case "$1" in
+    -k) CURL_OPTS+=(-k) ;;
+    --no-collab) COLLAB=0 ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
 BASE="${1:-${BASE_URL:-}}"
 BASE="${BASE%/}"
 if [[ -z "$BASE" ]]; then
-  echo "usage: $0 [-k] BASE_URL" >&2
+  echo "usage: $0 [-k] [--no-collab] BASE_URL" >&2
   exit 2
 fi
 
@@ -58,6 +67,59 @@ for path in "api/search?q=a" "api/attachments/00000000-0000-7000-8000-0000000000
   label="GET /${path%%\?*}"
   if [[ "$code" == "401" ]]; then ok "$label without session -> 401"; else fail "$label without session -> $code, expected 401"; fi
 done
+
+# 7. Page editing: the proxy routes /collab to the collab server, which opens the WebSocket and closes it by
+#    itself after 5 s without a token. --http1.1: over HTTP/2 curl would send a plain GET, not an upgrade.
+rc=0
+code=$(curl "${CURL_OPTS[@]}" --http1.1 -o /dev/null -w '%{http_code}' \
+  -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
+  -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H "Origin: $BASE" "$BASE/collab" 2>/dev/null) || rc=$?
+code=${code:-000}
+label="/collab upgrade without token"
+if ((COLLAB)); then
+  case "$code" in
+    101) if ((rc == 28)); then fail "$label stays open, expected collab to close it after 5 s"; else ok "$label is closed (not 502)"; fi ;;
+    403) fail "$label -> 403, expected 101 (is BASE the BASE_URL of collab?)" ;;
+    502 | 503) fail "$label -> $code: collab is not running (docker compose ps collab); if that is on purpose, use --no-collab" ;;
+    *) fail "$label -> $code, expected 101 (the proxy does not route /collab to collab, or drops the upgrade)" ;;
+  esac
+else
+  case "$code" in
+    502 | 503 | 404) ok "/collab is off, as --no-collab says (-> $code)" ;;
+    *) fail "$label -> $code although --no-collab was given: collab is running" ;;
+  esac
+fi
+
+# 8. The internal listeners (api and collab, answers 401 without a secret) are not reachable from outside.
+code=$(curl "${CURL_OPTS[@]}" -o /dev/null -w '%{http_code}' "$BASE/api/internal/collab/load" 2>/dev/null) || true
+code=${code:-000}
+if [[ "$code" == "404" ]]; then ok "GET /api/internal/collab/load -> 404"; else fail "GET /api/internal/collab/load -> $code, expected 404"; fi
+code=$(curl "${CURL_OPTS[@]}" -o /dev/null -w '%{http_code}' "$BASE/internal/collab/load" 2>/dev/null) || true
+code=${code:-000}
+case "$code" in
+  2?? | 401 | 5?? | 000) fail "GET /internal/collab/load -> $code, expected a page that does not exist (is an internal listener routed?)" ;;
+  *) ok "GET /internal/collab/load is not routed (-> $code)" ;;
+esac
+
+# 9. Public page links (/s/{token}): reachable without a session, kept out of caches, Referer and search
+#    engines; a link that does not exist is 404 share_not_found. Switching one on or off needs a session.
+token=$(printf 'A%.0s' {1..43})
+for path in "s/$token" "api/share/$token"; do
+  label="GET /${path%/*}/<no such link>"
+  out=$(curl "${CURL_OPTS[@]}" -D - -w '\n%{http_code}' "$BASE/$path" 2>/dev/null | tr -d "\r") || out=""
+  code="${out##*$'\n'}"
+  if [[ "$path" == api/* ]]; then
+    if [[ "$code" == "404" && "$out" == *share_not_found* ]]; then ok "$label -> 404 share_not_found"; else fail "$label -> ${code:-000}, expected 404 share_not_found"; fi
+  else
+    if [[ "$code" == "200" ]]; then ok "$label without session -> 200"; else fail "$label without session -> ${code:-000}, expected 200"; fi
+  fi
+  for h in '^referrer-policy: no-referrer$' '^cache-control:.*no-store' '^x-robots-tag:.*noindex'; do
+    if grep -qi "$h" <<<"$out"; then ok "$label has ${h#^}"; else fail "$label lacks ${h#^}"; fi
+  done
+done
+code=$(curl "${CURL_OPTS[@]}" -o /dev/null -w '%{http_code}' "$BASE/api/pages/00000000-0000-7000-8000-000000000000/share" 2>/dev/null) || true
+code=${code:-000}
+if [[ "$code" == "401" ]]; then ok "GET /api/pages/<id>/share without session -> 401"; else fail "GET /api/pages/<id>/share without session -> $code, expected 401"; fi
 
 if ((fails > 0)); then echo "$fails check(s) failed" >&2; exit 1; fi
 echo "all checks passed"

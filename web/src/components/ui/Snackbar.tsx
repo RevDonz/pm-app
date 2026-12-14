@@ -58,7 +58,7 @@ function returnFocus(e: Pick<SnackbarEntry, "statusId" | "focusFallback">, host:
 /**
  * The action snackbar (lib/snackbar.ts): bottom centre, above the phone's
  * system bar (--sysbar-h), 10 s, the clock stopped while it is hovered or
- * focused. Only its text is the live region (role="status", always in the DOM
+ * focused (a sticky one has no clock and no close button). Only its text is the live region (role="status", always in the DOM
  * so it is announced); the buttons sit beside it. When it closes with focus
  * inside it, or with focus nowhere (the archived card's panel just closed),
  * focus goes to the heading of the column the action came from (or the
@@ -124,7 +124,7 @@ export function Snackbar() {
   }, [id]);
   useEffect(() => {
     const e = getSnackbar();
-    if (id === null || paused || !e || e.id !== id) return;
+    if (id === null || paused || !e || e.id !== id || e.sticky) return;
     const start = Date.now();
     const t = setTimeout(() => closeRef.current(e), Math.max(0, left.current));
     return () => {
@@ -174,7 +174,7 @@ export function Snackbar() {
             {shown.action.label}
           </button>
         )}
-        {shown && (
+        {shown && !shown.sticky && (
           <button
             type="button"
             aria-label="Tutup"

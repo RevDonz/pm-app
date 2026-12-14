@@ -27,7 +27,8 @@ const (
 	inviteInvalidMsg = "Undangan tidak berlaku atau sudah kedaluwarsa"
 )
 
-// Disconnector drops a user's live realtime connections (wired to the hub in a later task).
+// Disconnector drops a user's live connections (the realtime hub and, through
+// collab.Fanout, collab). It must not block: it runs right after the commit.
 type Disconnector interface{ DisconnectUser(userID uuid.UUID) }
 
 type Handlers struct {

@@ -27,7 +27,10 @@ type (
 	}
 	DeveloperReplyData struct{ Key, Title, RequesterName, ReplyText, Link string }
 	CancelledData      struct{ Key, Title, RequesterName string }
-	NotificationData   struct{ Key, Title, Summary, Text, Link string }
+	// NotificationData: a non-empty Subject is the whole email subject (a page
+	// notification has no item key); empty keeps "[Key] Summary". LinkLabel is
+	// the button; empty is "Buka task".
+	NotificationData struct{ Key, Title, Summary, Text, Link, Subject, LinkLabel string }
 	// TokenCreatedData tells an owner that an API token was made. Scope is
 	// "read" or "write"; Projects is "Semua proyek" or the comma-joined keys.
 	// It never carries the token.
@@ -134,7 +137,7 @@ Buka dan balas:
 {{if .D.Text}}
 {{.D.Text}}
 {{end}}
-Buka task:
+{{or .D.LinkLabel "Buka task"}}:
 {{.D.Link}}
 `,
 	"api_token_created": `Token API baru dibuat untuk akun Anda: {{.D.Name}}, {{if eq .D.Scope "write"}}Baca dan tulis{{else}}Baca saja{{end}}, {{.D.Projects}}, dari IP {{.D.IP}} pada {{jakarta .D.At}}. Bila bukan Anda, cabut token di Pengaturan dan reset password.
@@ -180,6 +183,11 @@ func NewRenderer(appName, baseURL string) *Renderer {
 			return fmt.Sprintf("[%s] Permintaan dibatalkan: %s", d.Key, d.Title)
 		}),
 		"notification": subjectFn(func(_ string, d NotificationData) string {
+			// A whitespace-only override would yield an empty subject after
+			// oneLine: fall back to the item form instead.
+			if oneLine(d.Subject) != "" {
+				return d.Subject
+			}
 			return fmt.Sprintf("[%s] %s", d.Key, d.Summary)
 		}),
 		"api_token_created": subjectFn(func(app string, _ TokenCreatedData) string {

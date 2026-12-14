@@ -40,7 +40,28 @@ type Config struct {
 	// WebhookTestLoopback (WEBHOOK_TEST_LOOPBACK=1) lets webhooks reach
 	// loopback, for dev and E2E only: refused unless BASE_URL is local.
 	WebhookTestLoopback bool
+
+	// Collaborative pages (§5.6.4, G73). All five set: the collab server is
+	// on; all empty: pages run in read mode (G50). InternalHTTPAddr is the
+	// api's internal listener (collab → Go, never routed by Caddy);
+	// CollabInternalURL is collab's internal listener (Go → collab). Each
+	// direction and the token signer has its own secret.
+	InternalHTTPAddr  string
+	CollabInternalURL string
+	CollabTokenSecret string
+	CollabToAPISecret string
+	APIToCollabSecret string
+	// CollabNotifyOff (COLLAB_NOTIFY=off) stops the Go → collab pushes, so a
+	// test can show that collab's 60 s re-check works alone (P23). Dev only.
+	CollabNotifyOff bool
 }
+
+// minCollabSecret is the shortest accepted collab secret, in bytes.
+const minCollabSecret = 32
+
+// CollabEnabled reports whether the collab variables are set (Load accepts
+// only all five or none).
+func (c Config) CollabEnabled() bool { return c.InternalHTTPAddr != "" }
 
 // Load reads configuration from the environment. DATABASE_URL and BASE_URL are required.
 func Load() (Config, error) {
@@ -54,6 +75,12 @@ func Load() (Config, error) {
 		SMTPPassword: os.Getenv("SMTP_PASSWORD"),
 		SMTPFrom:     os.Getenv("SMTP_FROM"),
 		UploadDir:    os.Getenv("UPLOAD_DIR"),
+
+		InternalHTTPAddr:  os.Getenv("INTERNAL_HTTP_ADDR"),
+		CollabInternalURL: os.Getenv("COLLAB_INTERNAL_URL"),
+		CollabTokenSecret: os.Getenv("COLLAB_TOKEN_SECRET"),
+		CollabToAPISecret: os.Getenv("COLLAB_TO_API_SECRET"),
+		APIToCollabSecret: os.Getenv("API_TO_COLLAB_SECRET"),
 	}
 	var errs []error
 	if c.DatabaseURL == "" {
@@ -129,6 +156,17 @@ func Load() (Config, error) {
 	default:
 		errs = append(errs, fmt.Errorf("WEBHOOK_TEST_LOOPBACK %q must be 1 or unset", v))
 	}
+	errs = append(errs, c.checkCollab()...)
+	switch os.Getenv("COLLAB_NOTIFY") {
+	case "":
+	case "off":
+		if !localBaseURL(c) {
+			errs = append(errs, errors.New("COLLAB_NOTIFY=off is for tests: it needs a BASE_URL on http://localhost or http://127.0.0.1"))
+		}
+		c.CollabNotifyOff = true
+	default:
+		errs = append(errs, errors.New("COLLAB_NOTIFY must be empty or off"))
+	}
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
 	}
@@ -172,6 +210,15 @@ func normalizeBaseURL(raw string) (string, error) {
 	return scheme + "://" + host, nil
 }
 
+// localBaseURL reports a dev/E2E deployment: BASE_URL (already normalised)
+// is http://localhost or http://127.0.0.1, with any port. Switches that
+// weaken a guard for tests (WEBHOOK_TEST_LOOPBACK, COLLAB_NOTIFY=off)
+// require it.
+func localBaseURL(c Config) bool {
+	u, err := url.Parse(c.BaseURL)
+	return err == nil && u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1")
+}
+
 func getenv(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -193,18 +240,6 @@ func parseCIDRs(s string) ([]netip.Prefix, error) {
 		out = append(out, p)
 	}
 	return out, nil
-}
-
-// localBaseURL reports a dev/E2E deployment: BASE_URL (already normalised)
-// is http://localhost or http://127.0.0.1, with any port. Switches that
-// weaken a guard for tests (WEBHOOK_TEST_LOOPBACK) require it.
-func localBaseURL(c Config) bool {
-	u, err := url.Parse(c.BaseURL)
-	if err != nil || u.Scheme != "http" {
-		return false
-	}
-	h := u.Hostname()
-	return h == "localhost" || h == "127.0.0.1"
 }
 
 // Allowlist CIDRs wider than these need WEBHOOK_ALLOW_BROAD=1.
@@ -305,4 +340,84 @@ func ValidHostname(h string) bool {
 		}
 	}
 	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
+}
+
+// checkCollab applies the collab rules (3b Global Constraints): all five
+// variables or none; each secret at least 32 bytes, not a ganti- placeholder,
+// and pairwise different; INTERNAL_HTTP_ADDR per checkInternalAddr;
+// COLLAB_INTERNAL_URL an origin like BASE_URL (normalizeBaseURL), stored
+// normalised.
+func (c *Config) checkCollab() []error {
+	vars := []struct{ name, val string }{
+		{"INTERNAL_HTTP_ADDR", c.InternalHTTPAddr}, {"COLLAB_INTERNAL_URL", c.CollabInternalURL},
+		{"COLLAB_TOKEN_SECRET", c.CollabTokenSecret}, {"COLLAB_TO_API_SECRET", c.CollabToAPISecret},
+		{"API_TO_COLLAB_SECRET", c.APIToCollabSecret},
+	}
+	var set, missing []string
+	for _, v := range vars {
+		if v.val == "" {
+			missing = append(missing, v.name)
+		} else {
+			set = append(set, v.name)
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	if len(missing) > 0 {
+		return []error{fmt.Errorf("collab: %s set but %s missing: set all five or none (none = pages in read mode)",
+			strings.Join(set, ", "), strings.Join(missing, ", "))}
+	}
+	var errs []error
+	if err := checkInternalAddr(c.InternalHTTPAddr); err != nil {
+		errs = append(errs, fmt.Errorf("INTERNAL_HTTP_ADDR %q: %w", c.InternalHTTPAddr, err))
+	}
+	// The value is not echoed: it may carry userinfo.
+	if u, err := normalizeBaseURL(c.CollabInternalURL); err != nil {
+		errs = append(errs, fmt.Errorf("COLLAB_INTERNAL_URL: %w", err))
+	} else {
+		c.CollabInternalURL = u
+	}
+	secrets := vars[2:]
+	for i, s := range secrets {
+		switch {
+		case strings.HasPrefix(s.val, placeholderPrefix):
+			errs = append(errs, fmt.Errorf("%s is still the .env.example placeholder (ganti-...): set a real secret", s.name))
+		case len(s.val) < minCollabSecret:
+			errs = append(errs, fmt.Errorf("%s must be at least %d bytes", s.name, minCollabSecret))
+		}
+		for _, o := range secrets[i+1:] {
+			if s.val == o.val {
+				errs = append(errs, fmt.Errorf("%s and %s must be different secrets", s.name, o.name))
+			}
+		}
+	}
+	return errs
+}
+
+// checkInternalAddr requires an IP literal and a port from 1 to 65535, and
+// accepts only loopback and private addresses: the internal listener must
+// not be reachable from outside, so wildcards (also IPv4-mapped or zoned)
+// and public addresses are refused, and so are host names (they could
+// resolve to anything).
+func checkInternalAddr(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return errors.New("must be ip:port")
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return errors.New("must have a port from 1 to 65535")
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return errors.New("must name an IP address (127.0.0.1 in dev), not a host name or every interface")
+	}
+	ip = ip.WithZone("").Unmap()
+	if ip.IsUnspecified() {
+		return errors.New("must not listen on every interface: name the address (127.0.0.1 in dev)")
+	}
+	if !ip.IsLoopback() && !ip.IsPrivate() {
+		return errors.New("must be a loopback or private address")
+	}
+	return nil
 }

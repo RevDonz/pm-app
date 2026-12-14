@@ -4,6 +4,10 @@
 # "Hapus filter" must show no long task over 100 ms and an interaction (press to next frame) under 100 ms.
 #
 #   make perf-board
+#   make perf-board LAYOUT=spreadsheet|calendar|gantt|analytics
+#
+# With LAYOUT (--layout) the run is web/e2e/layouts.perf.spec.ts instead: the gates of that layout (or of the
+# Analitik page) on the seeded fase3-board project.
 #
 # It uses ports 8781 (api) and 8782 (web) behind the dev Caddy on 8780, like `make e2e`: run it alone (on the
 # shared dev host: inside the same lock as `make e2e`). It creates and drops the database pm_perf_board, builds
@@ -11,6 +15,16 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 DB=pm_perf_board
+LAYOUT=""
+if [ $# -gt 0 ]; then
+  case "$1 ${2:-}" in
+    "--layout spreadsheet" | "--layout calendar" | "--layout gantt" | "--layout analytics") LAYOUT=$2 ;;
+    *)
+      echo "usage: $0 [--layout spreadsheet|calendar|gantt|analytics]" >&2
+      exit 2
+      ;;
+  esac
+fi
 COMPOSE=(docker compose -f "$ROOT/compose.dev.yml")
 TMP=$(mktemp -d)
 API_PID=""
@@ -42,12 +56,12 @@ cp -r "$ROOT/web/.next/static" "$STANDALONE/.next/static"
 
 "${COMPOSE[@]}" exec -T postgres psql -U pm -d postgres -v ON_ERROR_STOP=1 -qc "DROP DATABASE IF EXISTS $DB WITH (FORCE)" -c "CREATE DATABASE $DB" >/dev/null
 export DATABASE_URL="postgres://pm:pm@localhost:55432/$DB?sslmode=disable" BASE_URL=http://localhost:8780 \
-  SMTP_HOST=localhost SMTP_PORT=1785 SMTP_FROM=pm-app@localhost HTTP_ADDR=:8781
+  SMTP_HOST=localhost SMTP_PORT=1785 SMTP_FROM=pm-app@localhost HTTP_ADDR=127.0.0.1:8781
 "$TMP/api" migrate >/dev/null
 "$TMP/api" admin create --email admin@e2e.test --name "Admin E2E" --password rahasia123 >/dev/null
 "$TMP/api" serve >"$TMP/api.log" 2>&1 &
 API_PID=$!
-(cd "$STANDALONE" && PORT=8782 HOSTNAME=0.0.0.0 exec node server.js) >"$TMP/web.log" 2>&1 &
+(cd "$STANDALONE" && PORT=8782 HOSTNAME=127.0.0.1 exec node server.js) >"$TMP/web.log" 2>&1 &
 WEB_PID=$!
 for _ in $(seq 1 60); do
   curl -fsS http://localhost:8780/api/healthz >/dev/null 2>&1 && curl -fsS -o /dev/null http://localhost:8780/login 2>/dev/null && break
@@ -56,4 +70,8 @@ done
 curl -fsS http://localhost:8780/api/healthz >/dev/null || { echo "api not healthy via :8780"; cat "$TMP/api.log"; exit 1; }
 
 cd "$ROOT/web"
-E2E_PERF_PROD=1 npx playwright test e2e/board.perf.spec.ts
+if [ -n "$LAYOUT" ]; then
+  E2E_PERF_PROD=1 E2E_PERF_LAYOUT="$LAYOUT" npx playwright test e2e/layouts.perf.spec.ts
+else
+  E2E_PERF_PROD=1 npx playwright test e2e/board.perf.spec.ts
+fi

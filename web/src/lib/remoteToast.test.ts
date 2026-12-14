@@ -32,6 +32,23 @@ describe("remoteToastText", () => {
     }
   });
 
+  test("remoteToastText: content-only page.updated → null; title change and page.created → the P31 texts", () => {
+    const page = { id: "pg1", title: "Notulen rapat", version: 2 };
+    expect(remoteToastText(ev("page.created", page), "Budi", undefined)).toBe('Budi membuat halaman "Notulen rapat".');
+    expect(remoteToastText(ev("page.updated", { ...page, fields: ["title"] }), "Budi", undefined)).toBe('Budi mengubah judul halaman menjadi "Notulen rapat".');
+    expect(remoteToastText(ev("page.updated", { ...page, fields: ["title", "parent", "order"] }), "Budi", undefined)).toBe('Budi mengubah judul halaman menjadi "Notulen rapat".');
+    // A page without a title reads "Tanpa judul", as everywhere.
+    expect(remoteToastText(ev("page.created", { ...page, title: "" }), "Budi", undefined)).toBe('Budi membuat halaman "Tanpa judul".');
+    expect(remoteToastText(ev("page.updated", { ...page, title: "", fields: ["title"] }), "Budi", undefined)).toBe('Budi mengubah judul halaman menjadi "Tanpa judul".');
+    // Content saves, moves, deletes and restores stay quiet (P30, P31); so does a system actor.
+    for (const fields of [["content"], ["parent", "order"], ["order"], [], undefined]) {
+      expect(remoteToastText(ev("page.updated", { ...page, fields }), "Budi", undefined), String(fields)).toBeNull();
+    }
+    expect(remoteToastText(ev("page.deleted", { id: "pg1" }), "Budi", undefined)).toBeNull();
+    expect(remoteToastText(ev("page.restored", page), "Budi", undefined)).toBeNull();
+    expect(remoteToastText(ev("page.created", page, { actor_user_id: null }), "Seseorang", undefined)).toBeNull();
+  });
+
   test("null for every other type", () => {
     for (const t of ["intake.created", "intake.updated", "intake.deleted", "relation.created", "attachment.created", "status.updated", "cycle.updated", "module.deleted", "view.created", "label.created", "project.updated", "activity.created"]) {
       expect(remoteToastText(ev(t), "Ani", "T-3"), t).toBeNull();

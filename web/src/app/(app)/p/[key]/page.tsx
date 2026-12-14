@@ -1,11 +1,15 @@
 "use client";
 
-import { X } from "lucide-react";
+import * as Menu from "@radix-ui/react-dropdown-menu";
+import { Columns3, X } from "lucide-react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Board } from "@/components/board/Board";
 import { BoardSkeleton } from "@/components/board/BoardSkeleton";
-import { useCreateItem } from "@/components/board/useCreateItem";
+import { useCreateItem, type CreateExtra } from "@/components/board/useCreateItem";
+import { CalendarSkeleton } from "@/components/calendar/CalendarSkeleton";
+import { CalendarView } from "@/components/calendar/CalendarView";
+import type { MonthChange } from "@/components/calendar/MonthNav";
 import { ItemPanel } from "@/components/item/ItemPanel";
 import { useWorkflowDialogs } from "@/components/item/useWorkflowDialogs";
 import { LayoutSwitcher } from "@/components/board/LayoutSwitcher";
@@ -13,7 +17,13 @@ import { HiddenCreatedNotice, hiddenCreatedText } from "@/components/board/Hidde
 import { FilterBar, NoFilterMatches } from "@/components/filter/FilterBar";
 import { PhoneFilterBar } from "@/components/filter/FilterSheet";
 import { listSortFromSearch, ListSortControl, ListView, nextSortSearch, type ListSortUpdate } from "@/components/list/ListView";
+import { GanttSkeleton } from "@/components/gantt/GanttSkeleton";
+import { GanttView } from "@/components/gantt/GanttView";
 import { useRouteArchived, useRouteProject } from "@/components/project/routeProject";
+import { ColumnsMenu, ColumnsSheet } from "@/components/sheet/ColumnsMenu";
+import { SheetSkeleton } from "@/components/sheet/SheetSkeleton";
+import { SheetView } from "@/components/sheet/SheetView";
+import { useSheetColumns } from "@/components/sheet/useSheetColumns";
 import { cn } from "@/components/ui/cn";
 import { LoadFailed } from "@/components/ui/LoadFailed";
 import {
@@ -24,12 +34,13 @@ import {
   matches,
   nextFilterSearch,
   runningCycleId,
-  sameEntries,
   searchString,
   type FilterUpdate,
   type MatchCtx,
 } from "@/lib/filter";
-import { offeredLayouts, type EnabledLayout, type Layout } from "@/lib/layouts";
+import { calMonthOf } from "@/lib/calendar";
+import { ganttZoomOf, type GanttZoom } from "@/lib/gantt";
+import { CAL_PARAM, ENABLED_LAYOUTS, GZ_PARAM, type EnabledLayout, type Layout } from "@/lib/layouts";
 import { shownLayout } from "@/lib/views";
 import { useLookupInvalidation } from "@/lib/lookup";
 import { flashRemote } from "@/lib/remoteFlash";
@@ -41,6 +52,7 @@ import { toastQueue } from "@/lib/toasts";
 import type { Item } from "@/lib/types";
 import { useCardMeta } from "@/lib/subtasks";
 import { useMediaQuery } from "@/lib/useMediaQuery";
+import { useSameMap } from "@/lib/useSameMap";
 import { useTodayWIB } from "@/lib/useNow";
 import { useSavedViews } from "@/components/views/useSavedViews";
 import { ViewsMenu } from "@/components/views/ViewsMenu";
@@ -77,6 +89,10 @@ function ProjectScreen() {
   const workflow = useWorkflowDialogs(sync, state.statuses);
   const content = useRef<HTMLDivElement>(null);
   const me = useUser();
+  // Tabel's columns (Kolom): chosen in the toolbar, on phones in a sheet opened from the toolbar's ⋯ menu.
+  const sheetColumns = useSheetColumns(me.id, project.id);
+  const [columnsOpen, setColumnsOpen] = useState(false);
+  const moreButton = useRef<HTMLButtonElement>(null);
   // Diblokir, sub-task progress and parent keys come from the whole project, not the filtered view.
   const meta = useCardMeta(state.items, state.relations, state.statuses);
 
@@ -142,18 +158,15 @@ function ProjectScreen() {
   );
   const create = useCreateItem(project, sync, onCreated);
   const createItem = useCallback(
-    (text: string, statusId: string | null) => {
+    (text: string, statusId: string | null, extra?: CreateExtra) => {
       setHiddenCreated(null);
-      return create(text, statusId);
+      return create(text, statusId, extra);
     },
     [create],
   );
   const fresh = useMemo(() => filterItems(state.items, spec, matchCtx), [state.items, spec, matchCtx]);
   // A keystroke that leaves the result as it was keeps the previous Map, so the columns and cards do not re-render.
-  const [kept, setKept] = useState(fresh);
-  const keep = fresh === kept || sameEntries(fresh, kept);
-  if (!keep) setKept(fresh);
-  const visible = keep ? kept : fresh;
+  const visible = useSameMap(fresh);
   // Every write composes on the filter last written to the URL, not on the rendered `spec`: useSearchParams
   // answers a write in a transition, and a change built on the rendered spec would drop one made in between.
   const setFilter = useCallback(
@@ -173,6 +186,27 @@ function ProjectScreen() {
       window.history.replaceState(null, "", `${pathname}?${searchString(q)}`);
     },
     [pathname],
+  );
+  // Gantt's scale (gz=), written like the view.
+  const zoom = ganttZoomOf(search);
+  const pickZoom = useCallback(
+    (z: GanttZoom) => {
+      const q = new URLSearchParams(window.location.search);
+      q.set(GZ_PARAM, z);
+      window.history.replaceState(null, "", `${pathname}?${searchString(q)}`);
+    },
+    [pathname],
+  );
+  // Kalender's month (cal=, spec §5.1): composed on the URL like the filter; "Hari ini" takes the param away.
+  const setCalMonth = useCallback<MonthChange>(
+    (update) => {
+      const q = new URLSearchParams(window.location.search);
+      if (update) q.set(CAL_PARAM, update(calMonthOf(q, today)));
+      else q.delete(CAL_PARAM);
+      const qs = searchString(q);
+      window.history.replaceState(null, "", qs ? `${pathname}?${qs}` : pathname);
+    },
+    [pathname, today],
   );
   const noMatches = <NoFilterMatches onClear={clearFilter} />;
   // A filter that leaves nothing out of a project that has tasks: "no match", not "no task yet".
@@ -203,12 +237,13 @@ function ProjectScreen() {
     },
     [pathname],
   );
-  // Card links leave out the search text, so typing in the search box does not
-  // change every card's href (and re-render it). A plain click opens the card from
+  // Card links leave out the search text and the open task, so typing in the search box or opening
+  // a task does not change every card's href (and re-render it). A plain click opens the card from
   // the live URL instead (openItem), which keeps the whole filter.
   const linkKey = useMemo(() => {
     const q = new URLSearchParams(searchKey);
     q.delete("q");
+    q.delete("item");
     return searchString(q);
   }, [searchKey]);
   const itemHref = useCallback(
@@ -279,13 +314,17 @@ function ProjectScreen() {
       </p>
     );
   }
-  // Board view: from md up the page takes the rest of one viewport (the layout sizes itself to it when a child
-  // is data-fills), so the row scrolls sideways at the window bottom and columns scroll inside. Below md the
-  // board is the single-column tab view and scrolls normally.
-  const boardFills = view === "board";
+  // Board, Tabel and Gantt: from md up the page takes the rest of one viewport (the layout sizes itself to it when a
+  // child is data-fills), so the row scrolls sideways at the window bottom and columns (Tabel, Gantt: the rows) scroll
+  // inside. Below md the board is the single-column tab view and scrolls normally; Tabel limits its own height.
+  const fills = view === "board" || view === "spreadsheet" || view === "gantt";
   const loaded = state.project !== null;
   // The toolbar's last control (spec §5.1): the layout switcher, offering the layouts built so far.
-  const viewToggle = <LayoutSwitcher layout={view} hrefFor={(v) => hrefWith({ view: v })} onPick={pickView} enabled={offeredLayouts()} phoneReadOnlyGantt />;
+  const viewToggle = <LayoutSwitcher layout={view} hrefFor={(v) => hrefWith({ view: v })} onPick={pickView} enabled={ENABLED_LAYOUTS} phoneReadOnlyGantt />;
+
+  // The layout's own toolbar controls (spec §5.1); on phones Daftar has its sort above the cards and Tabel "Kolom…" under ⋯.
+  const controls =
+    view === "list" ? <ListSortControl sort={sort} onSortChange={setSort} compact /> : view === "spreadsheet" ? <ColumnsMenu {...sheetColumns} /> : undefined;
 
   // One branch per enabled layout: adding a value to ENABLED_LAYOUTS without its branch here fails tsc.
   const layouts: Record<EnabledLayout, () => ReactNode> = {
@@ -334,10 +373,79 @@ function ProjectScreen() {
         archiveFrom={state.fase2 ? state.items : undefined}
       />
     ),
+    spreadsheet: () => (
+      <SheetView
+        project={project}
+        sync={sync}
+        resyncing={state.resyncing}
+        userId={me.id}
+        statuses={state.statuses}
+        items={visible}
+        members={state.members}
+        labels={state.labels}
+        cycles={state.cycles}
+        modules={state.modules}
+        hrefFor={itemHref}
+        onOpen={openItem}
+        onQuickAdd={createItem}
+        quickAddDisabled={state.resyncing}
+        readOnly={archived}
+        dropInterceptor={workflow.interceptor}
+        sort={sort}
+        onSortChange={setSort}
+        filtered={filtered}
+        noMatches={noMatches}
+        createdNotice={createdNotice?.node}
+        meta={meta}
+      />
+    ),
+    calendar: () => (
+      <CalendarView
+        project={project}
+        sync={sync}
+        resyncing={state.resyncing}
+        statuses={state.statuses}
+        items={visible}
+        members={state.members}
+        month={calMonthOf(search, today)}
+        today={today}
+        onMonthChange={setCalMonth}
+        hrefFor={itemHref}
+        onOpen={openItem}
+        onQuickAdd={createItem}
+        quickAddDisabled={state.resyncing}
+        readOnly={archived}
+        filtered={filtered}
+        noMatches={noMatches}
+        createdNotice={createdNotice?.node}
+      />
+    ),
+    gantt: () => (
+      <GanttView
+        project={project}
+        sync={sync}
+        statuses={state.statuses}
+        items={visible}
+        allItems={state.items}
+        relations={state.relations}
+        members={state.members}
+        meta={meta}
+        zoom={zoom}
+        onZoomChange={pickZoom}
+        hrefFor={itemHref}
+        onOpen={openItem}
+        onQuickAdd={createItem}
+        quickAddDisabled={state.resyncing}
+        readOnly={archived}
+        filtered={filtered}
+        noMatches={noMatches}
+        createdNotice={createdNotice?.node}
+      />
+    ),
   };
 
   return (
-    <div data-fills={boardFills || undefined} className={cn("flex flex-col gap-4", boardFills && "md:min-h-0 md:flex-1")}>
+    <div data-fills={fills || undefined} className={cn("flex flex-col gap-4", fills && "md:min-h-0 md:flex-1")}>
       {loaded && !narrow && (
         <FilterBar
           spec={spec}
@@ -350,7 +458,7 @@ function ProjectScreen() {
           trailing={viewToggle}
           {...filterSources}
           leading={state.fase2 ? <ViewsMenu views={views} /> : undefined}
-          layoutControls={view === "list" ? <ListSortControl sort={sort} onSortChange={setSort} compact /> : undefined}
+          layoutControls={controls}
         />
       )}
       {loaded && narrow && (
@@ -364,8 +472,22 @@ function ProjectScreen() {
           trailing={viewToggle}
           {...filterSources}
           views={state.fase2 ? <ViewsMenu views={views} variant="sheet" /> : undefined}
+          moreRef={moreButton}
+          more={
+            view === "spreadsheet" ? (
+              <Menu.Item
+                // Once the menu is closing: its focus return would fight the sheet's.
+                onSelect={() => setTimeout(() => setColumnsOpen(true), 0)}
+                className="flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-3 text-base text-text outline-none data-[highlighted]:bg-bg"
+              >
+                <Columns3 aria-hidden className="size-4 text-muted" />
+                Kolom…
+              </Menu.Item>
+            ) : undefined
+          }
         />
       )}
+      {narrow && view === "spreadsheet" && <ColumnsSheet open={columnsOpen} onOpenChange={setColumnsOpen} returnFocus={moreButton} {...sheetColumns} />}
       {loaded && views.notice && (
         <p role="status" className="flex items-center gap-2 text-sm text-muted">
           {views.notice}
@@ -389,11 +511,17 @@ function ProjectScreen() {
       {!loaded ? (
         state.status === "error" ? (
           <LoadFailed className="mx-auto w-full max-w-md" title={TASKS_LOAD_FAILED} hint={TASKS_LOAD_FAILED_HINT} onRetry={() => retryProject(project.id)} />
+        ) : view === "spreadsheet" ? (
+          <SheetSkeleton columns={sheetColumns.columns} readOnly={archived} />
+        ) : view === "calendar" ? (
+          <CalendarSkeleton readOnly={archived} />
+        ) : view === "gantt" ? (
+          <GanttSkeleton readOnly={archived} />
         ) : (
           <BoardSkeleton />
         )
       ) : (
-        <div ref={content} aria-busy={state.resyncing || undefined} className={cn("transition-opacity duration-150 ease-out", boardFills && "md:flex md:min-h-0 md:flex-1 md:flex-col", state.resyncing && "opacity-60")}>
+        <div ref={content} aria-busy={state.resyncing || undefined} className={cn("transition-opacity duration-150 ease-out", fills && "md:flex md:min-h-0 md:flex-1 md:flex-col", state.resyncing && "opacity-60")}>
           {layouts[view]()}
         </div>
       )}

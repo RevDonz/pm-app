@@ -28,6 +28,7 @@ type Loaders struct {
 	Cycles    ItemLoader // every cycle of the project
 	Modules   ItemLoader
 	Views     ItemLoader // shared saved views only
+	Pages     ItemLoader // live pages, metadata only (protocol 4)
 }
 
 // Snapshot is what a board loads before applying realtime events. The arrays
@@ -44,6 +45,7 @@ type Snapshot struct {
 	Cycles    []any    `json:"cycles"`
 	Modules   []any    `json:"modules"`
 	Views     []any    `json:"views"`
+	Pages     []any    `json:"pages"`
 	Seq       int64    `json:"seq"`
 	Protocol  int      `json:"protocol"` // events.ProtocolVersion
 }
@@ -99,7 +101,7 @@ func LoadSnapshot(ctx context.Context, pool *pgxpool.Pool, user auth.User, proje
 			load ItemLoader
 		}{
 			{&s.Items, l.Items}, {&s.Intake, l.Intake}, {&s.Relations, l.Relations},
-			{&s.Cycles, l.Cycles}, {&s.Modules, l.Modules}, {&s.Views, l.Views},
+			{&s.Cycles, l.Cycles}, {&s.Modules, l.Modules}, {&s.Views, l.Views}, {&s.Pages, l.Pages},
 		} {
 			if *a.dst, err = a.load.load(ctx, q, projectID); err != nil {
 				return err

@@ -15,19 +15,29 @@ interface Key {
 interface Row {
   /** Keys pressed together; a sequence ("G lalu B") is a list of steps. */
   steps: Key[][];
+  /** The steps are alternatives ("Enter atau F2"), not a sequence. */
+  either?: boolean;
   what: string;
 }
 
 const k = (label: string, spoken?: string): Key => ({ label, spoken });
 const one = (label: string, spoken?: string): Key[][] => [[k(label, spoken)]];
+const LEFT = k("←", "Panah kiri");
+const RIGHT = k("→", "Panah kanan");
 const g = (key: string): Key[][] => [[k("G")], [k(key)]];
 
 function mod(mac: boolean): Key {
   return mac ? k("⌘", "Command") : k("Ctrl");
 }
 
-/** Desktop: two columns, Navigasi on the right (in reading order it stays second). */
-const PLACE = ["md:col-start-1 md:row-start-1", "md:col-start-2 md:row-span-2 md:row-start-1", "md:col-start-1 md:row-start-2"];
+/** Desktop: two columns, Navigasi and under it Tabel on the right (in reading order Navigasi stays second), Gantt last on the left. */
+const PLACE = [
+  "md:col-start-1 md:row-start-1",
+  "md:col-start-2 md:row-span-2 md:row-start-1",
+  "md:col-start-1 md:row-span-2 md:row-start-2",
+  "md:col-start-2 md:row-span-2 md:row-start-3",
+  "md:col-start-1 md:row-start-4",
+];
 
 function groups(mac: boolean): { title: string; hint?: string; rows: Row[] }[] {
   return [
@@ -42,13 +52,15 @@ function groups(mac: boolean): { title: string; hint?: string; rows: Row[] }[] {
       ],
     },
     {
-      // §5.1 order: the layouts (as they exist, R15), Siklus, Modul, Intake, (Halaman, Analitik,) Arsip, Inbox.
+      // §5.1 order: the layouts (as they exist, R15), Siklus, Modul, Intake, Halaman, Analitik, Arsip, Inbox.
       title: "Navigasi (G lalu …)",
       rows: [
         ...ENABLED_LAYOUTS.map((l) => ({ steps: g(LAYOUT_META[l].chordKey.toUpperCase()), what: `Ke ${LAYOUT_META[l].label}` })),
         { steps: g("C"), what: "Ke Siklus" },
         { steps: g("M"), what: "Ke Modul" },
         { steps: g("T"), what: "Ke Intake" },
+        { steps: g("H"), what: "Ke Halaman" },
+        { steps: g("R"), what: "Ke Analitik" },
         { steps: g("A"), what: "Ke Arsip" },
         { steps: g("I"), what: "Buka Inbox" },
       ],
@@ -62,6 +74,26 @@ function groups(mac: boolean): { title: string; hint?: string; rows: Row[] }[] {
         { steps: one("I"), what: "Tugaskan ke saya" },
         { steps: one("P"), what: "Ubah prioritas…" },
         { steps: one("L"), what: "Ubah label…" },
+      ],
+    },
+    {
+      title: "Tabel",
+      rows: [
+        { steps: one("Panah"), what: "Pindah sel" },
+        { steps: [[k("Enter")], [k("F2")]], either: true, what: "Ubah sel" },
+        { steps: one("Esc"), what: "Batal" },
+        { steps: [[k("Ctrl"), k("Home")], [k("Ctrl"), k("End")]], either: true, what: "Ke awal atau akhir tabel" },
+      ],
+    },
+    {
+      title: "Gantt",
+      hint: "Untuk bar yang sedang dipilih. Dependensi ditambah di panel task.",
+      rows: [
+        { steps: [[k("↑", "Panah atas")], [k("↓", "Panah bawah")]], either: true, what: "Pindah task" },
+        { steps: [[LEFT], [RIGHT]], either: true, what: "Geser satu hari" },
+        { steps: [[k("Shift"), LEFT], [k("Shift"), RIGHT]], either: true, what: "Ubah tenggat" },
+        { steps: [[k("[", "Kurung siku buka")], [k("]", "Kurung siku tutup")]], either: true, what: "Ubah tanggal mulai" },
+        { steps: one("Enter"), what: "Buka task" },
       ],
     },
   ];
@@ -82,13 +114,13 @@ function Kbd({ k: key }: { k: Key }) {
   );
 }
 
-function Keys({ steps }: { steps: Key[][] }) {
+function Keys({ steps, either = false }: Pick<Row, "steps" | "either">) {
   const out: ReactNode[] = [];
   steps.forEach((step, i) => {
     if (i > 0)
       out.push(
         <span key={`then-${i}`} className="text-xs text-muted">
-          lalu
+          {either ? "atau" : "lalu"}
         </span>,
       );
     out.push(
@@ -115,7 +147,7 @@ export interface ShortcutsHelpProps {
 export function ShortcutsHelp({ open, onOpenChange, enabled }: ShortcutsHelpProps) {
   const mac = useSyncExternalStore(noSubscribe, () => isMac(), () => false);
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title="Pintasan keyboard" className="md:max-w-2xl">
+    <Dialog open={open} onOpenChange={onOpenChange} title="Pintasan keyboard" className="md:max-h-[calc(100dvh-2rem)] md:max-w-2xl md:overflow-y-auto">
       <div data-shortcuts-help className="mt-4 flex flex-col gap-5">
         {!enabled && (
           <p className="rounded-control border border-border bg-bg px-3 py-2 text-sm text-text">
@@ -134,7 +166,7 @@ export function ShortcutsHelp({ open, onOpenChange, enabled }: ShortcutsHelpProp
                   <div key={r.what} className="flex min-h-9 items-center justify-between gap-3 border-b border-border py-1.5 last:border-b-0">
                     <dt className="text-sm text-text">{r.what}</dt>
                     <dd>
-                      <Keys steps={r.steps} />
+                      <Keys steps={r.steps} either={r.either} />
                     </dd>
                   </div>
                 ))}

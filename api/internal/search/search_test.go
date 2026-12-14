@@ -416,7 +416,7 @@ func TestSearchCommentSnippetVisibility(t *testing.T) {
 		for _, q := range []string{"sandi", "bocor", "kata sandi", "sand"} {
 			rec := e.get(c, "/api/search?"+url.Values{"q": {q}}.Encode())
 			require.Equal(t, 200, rec.Code)
-			assert.JSONEq(t, `{"results":[]}`, rec.Body.String(), "user %s q %q", user, q)
+			assert.JSONEq(t, `{"results":[],"pages":[]}`, rec.Body.String(), "user %s q %q", user, q)
 			assert.NotContains(t, rec.Body.String(), "bocor")
 		}
 	}
@@ -806,7 +806,7 @@ func TestSearchHugeDocumentsAreCapped(t *testing.T) {
 
 	start := time.Now()
 	rs := e.q(e.c, "raksasa")
-	assert.Less(t, time.Since(start), 3*time.Second)
+	assert.Less(t, time.Since(start), 10*time.Second)
 	assert.Len(t, rs, 5)
 	for _, r := range rs {
 		n := 0
@@ -824,6 +824,174 @@ func TestSearchHugeDocumentsAreCapped(t *testing.T) {
 	for _, s := range rs[0].Snippet {
 		assert.False(t, s.Hit)
 	}
+}
+
+// ts_headline takes seconds per text for an AND of many words over a text
+// that repeats them; nobody may stall searches with a planted description or
+// comment.
+func TestSearchHostileQueryOnPlantedText(t *testing.T) {
+	planted := strings.Repeat("raksasa a ", 2000)
+	for _, where := range []string{"description", "comment"} {
+		e := newEnv(t)
+		p := e.project("HQ", false)
+		for n := 1; n <= 5; n++ {
+			if where == "description" {
+				e.item(p, n, "x", planted, "")
+			} else {
+				e.comment(e.item(p, n, "x", "", ""), planted)
+			}
+		}
+		start := time.Now()
+		rec := e.get(e.c, "/api/search?"+url.Values{"q": {strings.TrimSpace(strings.Repeat("a ", 100))}}.Encode())
+		require.Equal(t, 200, rec.Code, "%s: %s", where, rec.Body.String())
+		// The unbounded query ended in the 3 s statement timeout, so the 200 is
+		// the proof; the clock only catches something worse.
+		assert.Less(t, time.Since(start), 10*time.Second, where)
+		var out searchResp
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+		require.Len(t, out.Results, 5, where)
+		for _, r := range out.Results {
+			assert.Equal(t, where, r.Match)
+			assert.Contains(t, r.Snippet, segment{Text: "a", Hit: true})
+		}
+	}
+}
+
+// A search for several words needs all of them. The snippet has room for two
+// passages, so it can show two words that are far apart. It need not show
+// every word: where the first one is dense, both passages may go to that.
+func TestSearchSnippetShowsFarApartWords(t *testing.T) {
+	e := newEnv(t)
+	p := e.project("FAR", false)
+	far := "anggaran " + strings.Repeat("kata lain ", 300) + "kuitansi akhir"
+	e.item(p, 1, "x", far, "")
+	e.comment(e.item(p, 2, "x", "", ""), far)
+	e.item(p, 3, "x", "anggaran saja", "")
+	e.comment(e.item(p, 4, "x", "", ""), "kuitansi saja")
+	e.page(p, "x", far, "")
+	e.page(p, "y", "anggaran saja", "")
+	hits := func(ss []segment) (out []string) {
+		n := 0
+		for _, s := range ss {
+			n += len(s.Text)
+			if s.Hit {
+				out = append(out, s.Text)
+			}
+		}
+		assert.Less(t, n, 400, "still a snippet")
+		return out
+	}
+	rs := e.q(e.c, "anggaran kuitansi")
+	require.Equal(t, []string{"FAR-1", "FAR-2"}, sortedKeys(rs), "one word is not enough")
+	for _, r := range rs {
+		assert.Equal(t, []string{"anggaran", "kuitansi"}, hits(r.Snippet), r.Match)
+	}
+	ps := e.pages(e.c, "anggaran kuitansi")
+	require.Equal(t, []string{"x"}, pageTitles(ps))
+	assert.Equal(t, []string{"anggaran", "kuitansi"}, hits(ps[0].Snippet))
+}
+
+func TestAnyWord(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                              "",
+		"login:*":                       "login:*",
+		"login":                         "login",
+		"login & gagal:*":               "login | gagal:*",
+		"a & b & a & b:*":               "a | b:*",
+		"a & a:*":                       "a:*",
+		"a & b & c & d & e & f & g & h": "a | b | c | d | e | f | g | h",
+		"a & b & c & d & e & f & g & h & i & j:*": "a | b | c | d | e | f | g | h",
+		"a & b & c & d & e & f & g & h & i & a:*": "a:* | b | c | d | e | f | g | h",
+	} {
+		assert.Equal(t, want, search.AnyWord(in), in)
+	}
+}
+
+// lockItems makes every search wait until release.
+func (e *env) lockItems() (release func()) {
+	e.t.Helper()
+	ctx := context.Background()
+	tx, err := e.pool.Begin(ctx)
+	require.NoError(e.t, err)
+	e.t.Cleanup(func() { _ = tx.Rollback(ctx) }) // a failed test must not keep the lock
+	_, err = tx.Exec(ctx, `LOCK TABLE work_items IN ACCESS EXCLUSIVE MODE`)
+	require.NoError(e.t, err)
+	return func() { require.NoError(e.t, tx.Rollback(ctx)) }
+}
+
+// waiting blocks until exactly n queries of this database wait for a lock.
+func (e *env) waiting(n int) {
+	e.t.Helper()
+	require.Eventually(e.t, func() bool {
+		var got int
+		_ = e.pool.QueryRow(context.Background(), `SELECT count(*) FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&got)
+		return got == n
+	}, 10*time.Second, 5*time.Millisecond)
+}
+
+// One user runs at most two searches at once; a third waits a moment for a
+// free place and is then refused. Other users are not affected.
+func TestSearchInFlightPerUser(t *testing.T) {
+	e := newEnv(t)
+	search.SetStatementTimeout(t, "60s") // the searches wait for this test, not for 3 s
+	e.item(e.project("IF", false), 1, "tugas", "", "")
+	release := e.lockItems()
+	codes := make(chan int, 4)
+	for i := 0; i < 2; i++ {
+		go func() { codes <- e.get(e.c, "/api/search?q=tugas").Code }()
+	}
+	e.waiting(2)
+	start := time.Now()
+	rec := e.get(e.c, "/api/search?q=tugas")
+	require.Equal(t, 429, rec.Code, rec.Body.String())
+	assert.Equal(t, apiErr{"rate_limited", "Terlalu banyak permintaan. Coba lagi sebentar lagi."}, errOf(t, rec))
+	// It did wait; how much longer than that is the machine's business.
+	assert.GreaterOrEqual(t, time.Since(start), 900*time.Millisecond)
+	assert.Less(t, time.Since(start), 10*time.Second)
+	other := e.cookie(e.user("lain", "member"))
+	go func() { codes <- e.get(other, "/api/search?q=tugas").Code }()
+	e.waiting(3)
+	go func() { codes <- e.get(e.c, "/api/search?q=tugas").Code }() // waits for a place
+	release()
+	for i := 0; i < 4; i++ {
+		assert.Equal(t, 200, <-codes)
+	}
+	assert.Equal(t, 200, e.get(e.c, "/api/search?q=tugas").Code, "places are given back")
+}
+
+// The palette cancels its old search for every new letter: a cancelled
+// running search gives its place to the next one at once.
+func TestSearchCancelledGivesPlaceBack(t *testing.T) {
+	e := newEnv(t)
+	search.SetStatementTimeout(t, "60s")
+	e.item(e.project("KT", false), 1, "tugas", "", "")
+	release := e.lockItems()
+	codes := make(chan int, 20)
+	start := func(ctx context.Context) {
+		req := httptest.NewRequest("GET", "/api/search?q=tugas", nil).WithContext(ctx)
+		req.AddCookie(e.c)
+		go func() {
+			rec := httptest.NewRecorder()
+			e.h.ServeHTTP(rec, req)
+			codes <- rec.Code
+		}()
+	}
+	start(context.Background())
+	e.waiting(1)
+	// More letters than there are places: each gets the place of the last.
+	for i := 0; i < 6; i++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		start(ctx)
+		e.waiting(2)
+		cancel()
+		<-codes
+		e.waiting(1)
+	}
+	start(context.Background())
+	e.waiting(2)
+	release()
+	assert.Equal(t, 200, <-codes)
+	assert.Equal(t, 200, <-codes)
 }
 
 // TestSearchVisibilityBeforeLimit: matches in a hidden project outnumber

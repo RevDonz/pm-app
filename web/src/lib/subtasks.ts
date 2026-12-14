@@ -56,7 +56,7 @@ export function childrenOf(items: Map<string, Item>, parentId: string): Item[] {
  * A blocker still in the way: a board task (not archived, not an intake request
  * short of accepted) that is not in Done/Dibatalkan. An archived one never counts (ruling F10).
  */
-function blocking(fromId: string, items: Map<string, Item>, categoryOf: CategoryOf): boolean {
+export function blocking(fromId: string, items: Map<string, Item>, categoryOf: CategoryOf): boolean {
   const from = items.get(fromId);
   if (!from || from.archived_at) return false;
   if (from.intake_state && from.intake_state !== "accepted") return false;

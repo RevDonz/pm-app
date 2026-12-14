@@ -1,0 +1,40 @@
+{
+  "type": "doc",
+  "content": [
+    {"type": "heading", "attrs": {"level": 1}, "content": [{"type": "text", "text": "Rapat Mingguan"}]},
+    {"type": "heading", "attrs": {"level": 3}, "content": [{"type": "text", "text": "Agenda"}]},
+    {"type": "paragraph", "content": [
+      {"type": "text", "text": "Halo "},
+      {"type": "mention", "attrs": {"id": "01937a2c-1b2c-7d3e-8f40-123456789abc"}},
+      {"type": "text", "text": ", lihat "},
+      {"type": "text", "marks": [{"type": "link", "attrs": {"href": "https://contoh.co.id/spec?a=1&b=2"}}], "text": "spesifikasi"},
+      {"type": "text", "text": " dan "},
+      {"type": "text", "marks": [{"type": "link", "attrs": {"href": "mailto:tim@contoh.co.id"}}, {"type": "bold"}], "text": "email"},
+      {"type": "hardBreak"},
+      {"type": "text", "marks": [{"type": "bold"}, {"type": "italic"}, {"type": "strike"}], "text": "penting"},
+      {"type": "text", "text": " "},
+      {"type": "text", "marks": [{"type": "code"}], "text": "make test"},
+      {"type": "text", "marks": [{"type": "link", "attrs": {"href": "HTTP://Contoh.co.id"}}], "text": "besar"}
+    ]},
+    {"type": "paragraph"},
+    {"type": "bulletList", "content": [
+      {"type": "listItem", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "satu"}]}]},
+      {"type": "listItem", "content": [
+        {"type": "paragraph", "content": [{"type": "text", "text": "dua"}]},
+        {"type": "bulletList", "content": [{"type": "listItem", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "dua a"}]}]}]}
+      ]}
+    ]},
+    {"type": "orderedList", "attrs": {"start": 3}, "content": [
+      {"type": "listItem", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "tiga"}]}]}
+    ]},
+    {"type": "taskList", "content": [
+      {"type": "taskItem", "attrs": {"checked": true}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "selesai"}]}]},
+      {"type": "taskItem", "attrs": {"checked": false}, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "belum"}]}]}
+    ]},
+    {"type": "blockquote", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "kutipan <b>&amp;</b>"}]}]},
+    {"type": "codeBlock", "attrs": {"language": "c++"}, "content": [{"type": "text", "text": "int main() {\n\treturn 0;\n}"}]},
+    {"type": "codeBlock", "content": [{"type": "text", "text": "tanpa bahasa"}]},
+    {"type": "horizontalRule"},
+    {"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": "Emoji 👩‍👩‍👧 dan ‌ZWNJ"}]}
+  ]
+}

@@ -1,4 +1,4 @@
-// Package search serves cross-project full-text search (GET /api/search)
+// Package search serves cross-project full-text search of items and pages (GET /api/search)
 // and key lookup (GET /api/items/lookup), spec §5.10. Visibility is decided
 // inside the SQL of both, through the principal's projects
 // (pm_principal_project_ids: a per-project token sees only its projects),
@@ -41,17 +41,17 @@ type Handlers struct {
 	sessions      *auth.Sessions
 	searchLimiter *httpx.RateLimiter
 	lookupLimiter *httpx.RateLimiter
+	inFlight      *inFlight
 }
 
 // NewHandlers returns the search handlers.
 func NewHandlers(pool *pgxpool.Pool, sessions *auth.Sessions) *Handlers {
 	return &Handlers{pool: pool, sessions: sessions,
-		searchLimiter: httpx.NewRateLimiter(PerMinute), lookupLimiter: httpx.NewRateLimiter(PerMinute)}
+		searchLimiter: httpx.NewRateLimiter(PerMinute), lookupLimiter: httpx.NewRateLimiter(PerMinute),
+		inFlight: &inFlight{users: map[uuid.UUID]*places{}}}
 }
 
-func errRateLimited() *httpx.Error {
-	return &httpx.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "Terlalu banyak permintaan. Coba lagi sebentar lagi."}
-}
+func errRateLimited() *httpx.Error { return httpx.ErrRateLimited() }
 
 func errTimeout() *httpx.Error {
 	return &httpx.Error{Status: http.StatusServiceUnavailable, Code: "search_timeout",
@@ -104,7 +104,8 @@ func (h *Handlers) fail(w http.ResponseWriter, r *http.Request, err error) {
 
 // searchResponse is the body of GET /api/search.
 type searchResponse struct {
-	Results []Result `json:"results"`
+	Results []Result  `json:"results"`
+	Pages   []PageHit `json:"pages"` // never null
 }
 
 // parseRequest validates the query string of GET /api/search.
@@ -146,7 +147,8 @@ func parseRequest(r *http.Request) (q string, projectID *uuid.UUID, scope Scope,
 
 // search serves GET /api/search?q=&project_id=&scope=&limit=: items of the
 // projects the user can see matching q by key, words, title substring or a
-// comment, ranked. project_id narrows; an invisible one yields no results.
+// comment, ranked, and at most PageLimit of their pages matching by title or
+// content. project_id narrows; an invisible one yields no results.
 func (h *Handlers) search(w http.ResponseWriter, r *http.Request) {
 	user, _ := auth.UserFrom(r.Context())
 	if !h.searchLimiter.Allow(user.ID.String()) {
@@ -158,11 +160,20 @@ func (h *Handlers) search(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, e)
 		return
 	}
+	leave, ok := h.inFlight.enter(r.Context(), user.ID)
+	if !ok {
+		httpx.WriteError(w, errRateLimited())
+		return
+	}
+	defer leave()
 	p := newParams(q, projectID, scope, limit)
 	var out searchResponse
 	err := h.readTx(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		out.Results, err = run(ctx, tx, user, p)
+		if out.Results, err = run(ctx, tx, user, p); err != nil {
+			return err
+		}
+		out.Pages, err = pagesOrNone(ctx, tx, user.ID, p)
 		return err
 	})
 	if err != nil {

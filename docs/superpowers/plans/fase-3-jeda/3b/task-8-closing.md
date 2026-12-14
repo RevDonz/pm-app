@@ -1,0 +1,7 @@
+# 3b Task 8 — closing commit (CR Approved, AppSec APPROVE)
+Base 616e834. Files: api/internal/pages/mentions.go, api/internal/notify/service.go + tests.
+1. (CR 1, ruling) The last editor is skipped as "self" only when OnlyEditor is true; CreatePage needs the same condition (mentions.go:69, notify/service.go:233). Test: Ani types "@Budi", Budi edits last in the same save → Budi is notified, sender "Seseorang".
+2. (AppSec L1) The 20/h limit counts against EVERY validated editor of the save, not only the last (mentions.go:79-84): no one may exceed their own limit through a co-editor. Take the per-actor advisory locks in a fixed order (sorted key) so two saves can't deadlock. Decide and document what happens when one of the editors is already at the limit (recommended: the save's mentions are capped by the smallest remaining allowance only if that editor is the sole one; otherwise by the largest — nobody's real mention is blocked by a colleague's quota, yet each notification is charged to all). If you find a simpler rule that keeps both properties, take it and say so.
+3. (AppSec L2) The excerpt goes through plainLine in the mail (notify/service.go:278): no line breaks or direction overrides in the text part. Test with a fake "Buka halaman:" block.
+4. (CR 2) Tests: store → 409 → store on the new rev = one notification; retry after a lost response = no second one.
+5. (CR 3) Test the exact 10-minute edge.

@@ -200,6 +200,25 @@ test("toast shown on B not on A", async ({ a, b, project }) => {
   await expect(a.getByText(new RegExp(`${ADMIN_NAME} (mengubah|membuat \\d+ perubahan)`))).toHaveCount(0);
 });
 
+test("a new page and a new title toast on B; a deleted page stays quiet", async ({ a, b, project }) => {
+  await seed(a, project, "Kartu");
+  await openBoth(a, b, project, "Kartu");
+  const created = await a.request.post(`/api/projects/${project.id}/pages`, { headers: { Origin: ORIGIN }, data: { title: "Notulen" } });
+  expect(created.status()).toBe(201);
+  const { page } = (await created.json()) as { page: { id: string } };
+  const first = b.getByText(`${ADMIN_NAME} membuat halaman "Notulen".`);
+  await expect(first).toBeVisible({ timeout: 2000 });
+  await expect(first).toHaveCount(0, { timeout: 8000 }); // gone: the next change gets its own toast instead of merging
+  expect((await a.request.patch(`/api/pages/${page.id}`, { headers: { Origin: ORIGIN }, data: { title: "Notulen rapat" } })).status()).toBe(200);
+  const second = b.getByText(`${ADMIN_NAME} mengubah judul halaman menjadi "Notulen rapat".`);
+  await expect(second).toBeVisible({ timeout: 2000 });
+  // The delete would merge into that toast ("membuat 2 perubahan"); a page created right after it proves B handled it.
+  expect((await a.request.delete(`/api/pages/${page.id}`, { headers: { Origin: ORIGIN } })).status()).toBe(204);
+  await expect(second).toHaveCount(0, { timeout: 8000 });
+  expect((await a.request.post(`/api/projects/${project.id}/pages`, { headers: { Origin: ORIGIN }, data: {} })).status()).toBe(201);
+  await expect(b.getByText(`${ADMIN_NAME} membuat halaman "Tanpa judul".`)).toBeVisible({ timeout: 2000 });
+});
+
 test("new project appears in B sidebar without reload", async ({ a, b }) => {
   await b.goto("/");
   await expect(b.getByRole("heading", { name: "Navigasi utama" })).toBeVisible();

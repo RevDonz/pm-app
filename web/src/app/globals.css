@@ -41,6 +41,11 @@ body {
   outline-offset: 2px;
 }
 
+/* The text of a page is one large text box: its caret shows where the focus is, not a frame around half the screen. */
+.page-text:focus-visible {
+  outline: none;
+}
+
 /* A card changed by someone else (lib/remoteFlash.ts): 1.5 s accent outline. */
 @keyframes remote-flash {
   0%,
@@ -77,4 +82,158 @@ body {
     transparent 0 3px,
     color-mix(in srgb, var(--surface) 55%, transparent) 3px 5px
   );
+}
+
+/* Tabel (components/sheet): cells touch, so the ring sits inside the focused one, after a click too (the arrows start there). */
+[data-sheet-cell]:focus,
+[data-editing] [data-sheet-cell][tabindex="0"] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* An editor laid over its cell is outlined as a whole, its message included: no second ring inside. */
+[data-sheet-editor="cell"] input:focus {
+  outline: none;
+}
+
+/* A row's own outline would lie under its neighbours and its frozen cells: the flash is drawn on top of the row. */
+[data-sheet-row].remote-flash {
+  outline: none;
+  animation: none;
+}
+
+[data-sheet-row].remote-flash::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  animation: remote-flash 1.5s cubic-bezier(0, 0, 0.2, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-sheet-row].remote-flash::after {
+    outline: none;
+    animation: none;
+  }
+}
+
+/* Gantt (components/gantt): a row is as wide as the whole timeline, so its flash is drawn inside the left cell, which is always in view. */
+[data-gantt-row].remote-flash {
+  outline: none;
+  animation: none;
+}
+
+[data-gantt-row].remote-flash > [data-gantt-cell],
+[data-gantt-cell].remote-flash {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  animation: remote-flash 1.5s cubic-bezier(0, 0, 0.2, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-gantt-row].remote-flash > [data-gantt-cell],
+  [data-gantt-cell].remote-flash {
+    outline: none;
+    animation: none;
+  }
+}
+
+/*
+ * Page text (components/pages/pageSchema.ts): from the eighth nested list or quote on, a block gives its own
+ * indentation back, so the text keeps a readable width on a phone.
+ */
+.page-indent .page-indent .page-indent .page-indent .page-indent .page-indent .page-indent .page-indent {
+  margin-left: calc(-1 * var(--page-indent));
+}
+
+/* The hint in an empty page (TipTap's Placeholder puts the text in the attribute). */
+.page-text p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+/* A finger needs more than the 16 px of a task's checkbox: 44 px wide, as tall as its line. */
+@media (pointer: coarse) {
+  [data-type="taskItem"] > label::after {
+    content: "";
+    position: absolute;
+    inset: -6px -8px -6px -20px;
+  }
+}
+
+/*
+ * "Cetak / Simpan PDF" of a page (components/pages/pagePrint.ts): with the print copy in <body>, only that copy is
+ * printed. Without it (every other screen) nothing changes.
+ */
+[data-print-root] {
+  display: none;
+}
+
+@media print {
+  @page {
+    margin: 16mm;
+  }
+
+  html:has(> body > [data-print-root]),
+  body:has(> [data-print-root]) {
+    color-scheme: light;
+    background: white;
+    height: auto;
+    min-height: 0;
+    overflow: visible !important; /* an open menu or dialog locks the scroll */
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body:has(> [data-print-root]) > :not([data-print-root]) {
+    display: none !important;
+  }
+
+  body > [data-print-root] {
+    display: block;
+    color: var(--text);
+    overflow-wrap: anywhere; /* a long word or address must not be cut off at the edge */
+  }
+
+  [data-print-root] h1,
+  [data-print-root] h2,
+  [data-print-root] h3 {
+    break-after: avoid;
+    break-inside: avoid;
+  }
+
+  [data-print-root] > h1 {
+    margin-bottom: 12px;
+    font-size: 24px;
+    line-height: 32px;
+    font-weight: 700;
+  }
+
+  [data-print-root] p,
+  [data-print-root] li,
+  [data-print-root] pre {
+    orphans: 3;
+    widows: 3;
+  }
+
+  /* Paper does not scroll: code wraps. A border, as backgrounds are often not printed. */
+  [data-print-root] pre {
+    overflow: visible;
+    white-space: pre-wrap;
+    border: 1px solid var(--border);
+  }
+
+  [data-print-root] a[data-print-href]::after {
+    content: " (" attr(data-print-href) ")";
+  }
+
+  [data-print-root] input[type="checkbox"] {
+    print-color-adjust: exact;
+  }
 }

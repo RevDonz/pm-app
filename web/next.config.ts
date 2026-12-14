@@ -6,7 +6,8 @@ import { REQUESTER_CSP } from "./src/lib/csp";
 // through the Referer header.
 const noReferrer = [{ key: "Referrer-Policy", value: "no-referrer" }];
 
-// The requester page carries its link token in the URL: never cache it, never index it.
+// The requester page (/r) and a shared page (/s) carry their link token in the URL: never cache them, never index
+// them.
 const requesterHeaders = [
   ...noReferrer,
   { key: "Cache-Control", value: "no-store" },
@@ -34,6 +35,7 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       { source: "/r/:path*", headers: requesterHeaders },
+      { source: "/s/:path*", headers: requesterHeaders },
       { source: "/invite/:path*", headers: noReferrer },
       { source: "/reset-password/:path*", headers: noReferrer },
     ];

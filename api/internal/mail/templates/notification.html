@@ -1,5 +1,5 @@
 {{define "content"}}<p style="margin:0 0 4px 0;font-size:12px;color:#6b6e8a;">{{.D.Key}} &middot; {{.D.Title}}</p>
 <h1 style="margin:0 0 12px 0;font-size:20px;color:#1f2140;">{{.D.Summary}}</h1>
 {{if .D.Text}}<div style="margin:0 0 16px 0;padding:12px 16px;background:#f7f7fb;border:1px solid #e6e6f0;border-radius:8px;white-space:pre-wrap;">{{.D.Text}}</div>{{end}}
-<p style="margin:0 0 16px 0;"><a href="{{.D.Link}}" style="display:inline-block;background:#5b4cf0;color:#ffffff;text-decoration:none;font-weight:600;padding:10px 20px;border-radius:8px;">Buka task</a></p>
+<p style="margin:0 0 16px 0;"><a href="{{.D.Link}}" style="display:inline-block;background:#5b4cf0;color:#ffffff;text-decoration:none;font-weight:600;padding:10px 20px;border-radius:8px;">{{or .D.LinkLabel "Buka task"}}</a></p>
 <p style="margin:0;font-size:12px;color:#6b6e8a;">Atau salin tautan ini ke browser: {{.D.Link}}</p>{{end}}

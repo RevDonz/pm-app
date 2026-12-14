@@ -24,9 +24,11 @@ export function routeKey(param: string): string | null {
  * archived ones (an archived project still opens, spec §5.3). Archiving or
  * restoring refetches both lists and one may answer before the other: while
  * either is fetching, the project found last for this key is kept, so the page
- * does not flash "Proyek tidak ditemukan" and lose its state.
+ * does not flash "Proyek tidak ditemukan" and lose its state. `keep`: the same
+ * for good, for a screen that may hold text which nobody else has (an open
+ * page whose project was taken away): it says itself what happened.
  */
-export function useProjectByKey(key: string | null): ProjectLookup {
+export function useProjectByKey(key: string | null, keep = false): ProjectLookup {
   const active = useProjects();
   const archived = useArchivedProjects();
   const found = key === null ? undefined : (active.data?.find((p) => p.key === key) ?? archived.data?.find((p) => p.key === key));
@@ -35,7 +37,7 @@ export function useProjectByKey(key: string | null): ProjectLookup {
 
   if (found) return { status: "found", project: found };
   if (key === null) return { status: "missing" };
-  if (last?.key === key && (active.isFetching || archived.isFetching)) return { status: "found", project: last };
+  if (last?.key === key && (keep || active.isFetching || archived.isFetching)) return { status: "found", project: last };
   for (const q of [active, archived]) {
     if (q.isPending) return { status: "pending" };
     if (q.isError) return { status: "error", retry: () => void q.refetch(), retrying: q.isFetching };

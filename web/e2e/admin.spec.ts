@@ -401,9 +401,13 @@ test("inbox shows a mention live, groups it, and marks it read on click", async 
   await expect(group.getByText("Belum dibaca")).toBeVisible();
   await expect(b.getByRole("link", { name: /^Inbox/ })).toContainText(`${before + 1} belum dibaca`);
 
-  // Opening the row goes to the item and marks only that row read.
+  // Opening the row goes to the item and marks only that row read. It is about a comment: the comments show even
+  // for a reader who keeps that section folded.
+  await b.evaluate(() => localStorage.setItem("pm-panel-sections", JSON.stringify({ comments: false })));
   await group.getByRole("link", { name: /menyebut Anda/ }).click();
-  await expect(b).toHaveURL(new RegExp(`/p/${project.key}\\?item=${item.key}`));
+  await expect(b).toHaveURL(new RegExp(`/p/${project.key}\\?item=${item.key}#komentar$`));
+  await expect(b.getByRole("dialog").locator('[data-panel-section="Komentar"] h3 button')).toHaveAttribute("aria-expanded", "true");
+  await expect(b.getByRole("dialog").locator('[data-panel-section="Komentar"] h3 button')).toBeInViewport();
   await expect.poll(async () => Number((await (await b.request.get("/api/notifications/unread-count")).json()).unread_count)).toBe(before);
 
   // "Tandai semua dibaca" clears the badge.

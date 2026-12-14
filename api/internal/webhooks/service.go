@@ -32,7 +32,7 @@ const (
 	maxPending = 1000
 )
 
-// Every value a CHECK of migration 0029 looks at is validated here before it
+// Every value a CHECK of migration 0031 looks at is validated here before it
 // is written: Postgres logs the whole failing row, the secret included, when
 // a CHECK refuses it.
 

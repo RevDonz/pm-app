@@ -2,7 +2,7 @@
 
 import * as RadixDialog from "@radix-ui/react-dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronRight, CornerDownLeft, RotateCw, Search, X } from "lucide-react";
+import { Check, ChevronRight, CornerDownLeft, FileText, RotateCw, Search, X } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
   breadcrumb,
@@ -24,7 +24,8 @@ import {
   type TaskRow,
 } from "@/lib/palette";
 import type { RecentEntry } from "@/lib/recentItems";
-import { MAX_QUERY_CHARS, SEARCH_LIMIT, searchItems, type ProjectRef, type SearchScope } from "@/lib/search";
+import { pageTitle } from "@/lib/pages";
+import { MAX_QUERY_CHARS, SEARCH_LIMIT, searchItems, type PageSearchHit, type ProjectRef, type SearchScope } from "@/lib/search";
 import { TYPE_NAME } from "@/lib/board";
 import type { Item, ItemType, Project, SavedView, SearchResult, Segment } from "@/lib/types";
 import { cn } from "@/components/ui/cn";
@@ -62,7 +63,9 @@ export interface CommandPaletteProps {
   levelOptions: (level: LevelId) => LevelOption[];
   /** "Terakhir dibuka", resolved; null while resolving. */
   recent: RecentEntry[] | null;
-  onOpenTask: (item: Item, project: ProjectRef) => void;
+  /** `inComments`: the hit is in a comment, so the panel should show that section. */
+  onOpenTask: (item: Item, project: ProjectRef, inComments?: boolean) => void;
+  onOpenPage: (hit: PageSearchHit) => void;
   onOpenProject: (p: Project) => void;
   onOpenView: (v: SavedView) => void;
   onCommand: (id: CommandId) => void;
@@ -196,12 +199,15 @@ function useServerSearch(text: string, scope: SearchScope, enabled: boolean, com
   const pending = want !== "" && (!current || q.isFetching);
   // While the text moves on, keep the previous answer's rows that still match it by key or title.
   let results: SearchResult[] = [];
+  let pages: PageSearchHit[] = [];
   if (q.data && want !== "" && asked.q !== "" && asked.scope === scope) {
-    results = current ? q.data : q.data.filter((r) => textMatches(`${r.item.key} ${r.item.title}`, want));
+    results = current ? q.data.results : q.data.results.filter((r) => textMatches(`${r.item.key} ${r.item.title}`, want));
+    pages = current ? q.data.pages : q.data.pages.filter((h) => textMatches(h.page.title, want));
   }
   const error = current && !q.isFetching && q.isError ? searchErrorText(q.error) : null;
   return {
     results,
+    pages,
     pending,
     error,
     retry: () => void q.refetch(),
@@ -232,7 +238,7 @@ function Marked({ segments }: { segments: Segment[] }) {
 
 interface Opt {
   id: string;
-  kind: "task" | "recent" | "project" | "view" | "command" | "level" | "archive" | "retry";
+  kind: "task" | "page" | "recent" | "project" | "view" | "command" | "level" | "archive" | "retry";
   node: ReactNode;
   select: () => void;
   /** Counts as a result for "{n} hasil". */
@@ -303,6 +309,34 @@ function TaskLine({ row, q, project, foreign, status }: { row: TaskRow; q: strin
           )}
         </span>
       )}
+    </span>
+  );
+}
+
+/** A page: its title, its project (always: a page has no key to tell), and where the words are in its content. */
+function PageLine({ hit, q }: { hit: PageSearchHit; q: string }) {
+  const snippet = hit.snippet && hit.snippet.length > 0 ? hit.snippet : null;
+  return (
+    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <span className="flex min-w-0 items-center gap-2">
+        <span className="flex w-5 shrink-0 justify-center">
+          <FileText aria-hidden className="size-4 text-muted" />
+        </span>
+        <span className="sr-only">Halaman </span>
+        <span className="min-w-0 flex-1 truncate text-text">
+          <Marked segments={highlight(pageTitle(hit.page), q)} />
+        </span>
+        <ProjectChip project={hit.project} className="hidden md:inline-flex" />
+      </span>
+      <span className={cn("flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 pl-7", !snippet && "md:hidden")}>
+        <ProjectChip project={hit.project} className="inline-flex md:hidden" />
+        {snippet && (
+          <span className="min-w-0 flex-1 truncate text-xs text-muted group-aria-selected:text-text max-md:basis-full">
+            <span className="sr-only">, </span>
+            di isi: …<Marked segments={snippet} />…
+          </span>
+        )}
+      </span>
     </span>
   );
 }
@@ -438,7 +472,7 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
   const [composing, setComposing] = useState(false);
   const server = useServerSearch(text, scope, searching, composing);
   // The local pass over the whole store: only when the query, the level or the items change.
-  const { localItems, commands, currentProject, levelOptions, onCommand, onOpenProject, onOpenTask, onOpenView, onOption, projects: projectList, recent: recentRows, statusName, views: viewList } = props;
+  const { localItems, commands, currentProject, levelOptions, onCommand, onOpenProject, onOpenPage, onOpenTask, onOpenView, onOption, projects: projectList, recent: recentRows, statusName, views: viewList } = props;
   const localMatches = useMemo(() => (searching && level === null ? localTaskMatches(localItems, text, SEARCH_LIMIT) : []), [searching, level, localItems, text]);
 
   const groups = useMemo<Group[]>(() => {
@@ -469,7 +503,9 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
         result: true,
         node: <TaskLine row={row} q={text} project={project} foreign={foreign} status={status} />,
         select: () => {
-          if (project) choose({ kind: "task", key: row.item.key }, () => onOpenTask(row.item, project));
+          if (!project) return;
+          const open = row.match === "comment" ? () => onOpenTask(row.item, project, true) : () => onOpenTask(row.item, project);
+          choose({ kind: "task", key: row.item.key }, open);
         },
       };
     };
@@ -537,6 +573,18 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
         });
       }
       out.push({ label: level === "archive" ? "Task arsip" : "Task", opts });
+      if (server.pages.length > 0) {
+        out.push({
+          label: "Halaman",
+          opts: server.pages.map((hit) => ({
+            id: `page-${hit.page.id}`,
+            kind: "page",
+            result: true,
+            node: <PageLine hit={hit} q={text} />,
+            select: () => choose({ kind: "none" }, () => onOpenPage(hit)),
+          })),
+        });
+      }
     }
     if (level === null) {
       if (!commandsOnly) {
@@ -607,12 +655,14 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
     searching,
     localMatches,
     server.results,
+    server.pages,
     server.error,
     server.retry,
     commands,
     currentProject,
     levelOptions,
     onCommand,
+    onOpenPage,
     onOpenProject,
     onOpenTask,
     onOpenView,
@@ -628,11 +678,13 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
   const flat = useMemo(() => groups.flatMap((g) => g.opts), [groups]);
   const count = flat.filter((o) => o.result).length;
 
-  // The highlighted option: back to the first whenever the query or the level changes.
+  // The highlighted option: back to the first whenever the query or the level changes. Once moved, it is the
+  // row itself: an answer that puts rows above it does not change what Enter does.
   const resetKey = `${level ?? ""}|${state.query}`;
-  const [active, setActive] = useState<{ key: string; index: number }>({ key: resetKey, index: 0 });
+  const [active, setActive] = useState<{ key: string; index: number; id?: string }>({ key: resetKey, index: 0 });
   const firstIndex = level !== null && level !== "archive" && text === "" ? Math.max(0, flat.findIndex((o) => o.checked)) : 0;
-  const index = active.key === resetKey ? Math.min(active.index, flat.length - 1) : Math.min(firstIndex, flat.length - 1);
+  const kept = active.key === resetKey && active.id !== undefined ? flat.findIndex((o) => o.id === active.id) : -1;
+  const index = kept >= 0 ? kept : Math.min(active.key === resetKey ? active.index : firstIndex, flat.length - 1);
   const activeOpt = index >= 0 ? flat[index] : undefined;
   const optId = (o: Opt) => `${uid}-${o.id}`;
 
@@ -650,7 +702,8 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
 
   const move = (delta: number) => {
     if (flat.length === 0) return;
-    setActive({ key: resetKey, index: (index + delta + flat.length) % flat.length });
+    const next = (index + delta + flat.length) % flat.length;
+    setActive({ key: resetKey, index: next, id: flat[next].id });
   };
 
   const crumb = breadcrumb(state);
@@ -718,8 +771,10 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
         {groups.map((g, gi) => {
           const headId = `${uid}-g${gi}`;
           const taskGroup = searching && gi === 0;
+          // Only other things were found: no heading over nothing.
+          if (taskGroup && g.opts.length === 0 && !server.pending && !nothing) return null;
           return (
-            <div key={gi} role="group" aria-labelledby={g.label ? headId : undefined} aria-label={g.label ? undefined : "Arsip"} className={cn(gi > 0 && "mt-2")}>
+            <div key={gi} role="group" aria-labelledby={g.label ? headId : undefined} aria-label={g.label ? undefined : "Arsip"} className="[&+&]:mt-2">
               {g.label && (
                 <div id={headId} className={g.hiddenLabel ? "sr-only" : "px-2 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-muted"}>
                   {g.label}
@@ -741,7 +796,7 @@ function PaletteBody(props: CommandPaletteProps & { choose: (intent: FocusIntent
                     aria-selected={on}
                     data-kind={o.kind}
                     onMouseDown={(e) => e.preventDefault()}
-                    onMouseMove={() => !on && setActive({ key: resetKey, index: i })}
+                    onMouseMove={() => !on && setActive({ key: resetKey, index: i, id: o.id })}
                     onClick={() => o.select()}
                     className={cn(
                       "group flex min-h-11 cursor-pointer items-center gap-2 rounded-control px-2 py-1.5 text-base md:min-h-9",

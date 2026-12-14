@@ -1,6 +1,14 @@
 // Pure helpers for the inbox page (spec §6.5 "Inbox notifikasi").
 
+import { pagesBase, pageTitle, projectBase } from "@/lib/pages";
+import { COMMENTS_HASH } from "@/lib/panelSections";
 import type { Notification } from "@/lib/types";
+
+/** The task a notification is about; one about a comment points into the comments. */
+export function notificationHref(n: Notification): string {
+  const comment = (n.data as { comment_id?: unknown } | null)?.comment_id;
+  return `/p/${encodeURIComponent(n.project_key)}?item=${encodeURIComponent(n.item_key)}${typeof comment === "string" ? COMMENTS_HASH : ""}`;
+}
 
 /** One Indonesian sentence per notification kind. The excerpt is shown separately. */
 export function notificationText(n: Notification): string {
@@ -9,6 +17,7 @@ export function notificationText(n: Notification): string {
     case "assigned":
       return `${who} menugaskan Anda`;
     case "mentioned":
+    case "page_mentioned":
       return `${who} menyebut Anda`;
     case "commented":
       return `${who} mengomentari`;
@@ -24,23 +33,33 @@ export function notificationText(n: Notification): string {
 }
 
 export interface NotificationGroup {
-  /** `${projectKey}/${itemKey}` */
+  /** `item:${projectKey}/${itemKey}` or `page:${pageId}` */
   id: string;
+  target: "item" | "page";
+  /** Where its rows lead: the board with the task open, or the page. */
+  href: string;
+  /** "" for a general page. */
   projectKey: string;
+  /** "" for a page. */
   itemKey: string;
   title: string;
   /** Newest first. */
   rows: Notification[];
 }
 
-/** Groups a newest-first list by item. Groups are ordered by their newest row. */
-export function groupByItem(list: Notification[]): NotificationGroup[] {
+/** Groups a newest-first list by task or page. Groups are ordered by their newest row. */
+export function groupByTarget(list: Notification[]): NotificationGroup[] {
   const byId = new Map<string, NotificationGroup>();
   for (const n of list) {
-    const id = `${n.project_key}/${n.item_key}`;
+    // Without target: a Fase 2 api, always a task.
+    const pageId = n.target === "page" ? n.page_id : undefined;
+    const id = pageId ? `page:${pageId}` : `item:${n.project_key}/${n.item_key}`;
     let g = byId.get(id);
     if (!g) {
-      g = { id, projectKey: n.project_key, itemKey: n.item_key, title: n.item_title, rows: [] };
+      const common = { id, projectKey: n.project_key, rows: [] };
+      g = pageId
+        ? { ...common, target: "page", href: `${pagesBase(n.project_key)}/${encodeURIComponent(pageId)}`, itemKey: "", title: pageTitle({ title: n.page_title ?? "" }) }
+        : { ...common, target: "item", href: `${projectBase(n.project_key)}?item=${encodeURIComponent(n.item_key)}`, itemKey: n.item_key, title: n.item_title };
       byId.set(id, g);
     }
     g.rows.push(n);

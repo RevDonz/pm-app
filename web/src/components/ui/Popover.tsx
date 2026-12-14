@@ -12,8 +12,10 @@ const FLIP_BELOW = 320;
 type Pos = { left: number; maxHeight: number } & ({ top: number; bottom?: undefined } | { bottom: number; top?: undefined });
 
 export interface PopoverProps {
-  /** The Radix trigger's child (a button, asChild). */
-  trigger: ReactNode;
+  /** The Radix trigger's child (a button, asChild). Without it the popover is controlled and placed by `anchorTo`. */
+  trigger?: ReactNode;
+  /** What the panel is placed under when there is no trigger (a stable function); null keeps the last place. */
+  anchorTo?: () => Element | null;
   /** The dialog's accessible name. */
   title: string;
   children: ReactNode;
@@ -25,6 +27,12 @@ export interface PopoverProps {
   alignEnd?: boolean;
   /** Called on Esc before the popover closes; `preventDefault()` keeps it open. */
   onEscapeKeyDown?: (event: KeyboardEvent) => void;
+  /** When the focus moves in; `preventDefault()` to place it yourself (Radix skips links and takes the panel itself). */
+  onOpenAutoFocus?: (event: Event) => void;
+  /** Where the focus goes after closing (without a trigger Radix leaves it on <body>). */
+  onCloseAutoFocus?: (event: Event) => void;
+  /** A press or focus outside, before it closes the popover; `preventDefault()` keeps it open. */
+  onInteractOutside?: (event: Event) => void;
   /** Classes of the wrapper the panel is placed under (default inline-flex; "flex" for a full-width row). */
   anchorClassName?: string;
 }
@@ -36,7 +44,7 @@ export interface PopoverProps {
  * a trigger near the right edge still shows the whole panel, and one near the
  * bottom opens it upwards.
  */
-export function Popover({ trigger, title, children, className, open: openProp, onOpenChange, alignEnd = false, onEscapeKeyDown, anchorClassName = "inline-flex" }: PopoverProps) {
+export function Popover({ trigger, title, children, className, open: openProp, onOpenChange, alignEnd = false, onEscapeKeyDown, anchorClassName = "inline-flex", anchorTo, onOpenAutoFocus, onCloseAutoFocus, onInteractOutside }: PopoverProps) {
   const [own, setOwn] = useState(false);
   const open = openProp ?? own;
   const setOpen = (o: boolean) => {
@@ -47,7 +55,7 @@ export function Popover({ trigger, title, children, className, open: openProp, o
   const panel = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState<Pos | null>(null);
   const place = useCallback(() => {
-    const a = anchor.current?.getBoundingClientRect();
+    const a = (anchorTo ? anchorTo() : anchor.current)?.getBoundingClientRect();
     const p = panel.current;
     if (!a || !p) return;
     const want = alignEnd ? a.right - p.offsetWidth : a.left;
@@ -58,7 +66,7 @@ export function Popover({ trigger, title, children, className, open: openProp, o
     // Near the bottom of the window (a section low in the item panel): open upwards, growing away from the trigger.
     if (below < FLIP_BELOW && above > below) setPos({ bottom: window.innerHeight - a.top + POPOVER_GAP, left, maxHeight: above });
     else setPos({ top, left, maxHeight: Math.max(160, below) });
-  }, [alignEnd]);
+  }, [alignEnd, anchorTo]);
   // The portal mounts the panel a render after the dialog opens: place it once it exists (its width is known then).
   const setPanel = useCallback(
     (el: HTMLDivElement | null) => {
@@ -78,14 +86,19 @@ export function Popover({ trigger, title, children, className, open: openProp, o
   }, [open, place]);
   return (
     <RadixDialog.Root open={open} onOpenChange={setOpen} modal={false}>
-      <span ref={anchor} className={anchorClassName}>
-        <RadixDialog.Trigger asChild>{trigger}</RadixDialog.Trigger>
-      </span>
+      {trigger && (
+        <span ref={anchor} className={anchorClassName}>
+          <RadixDialog.Trigger asChild>{trigger}</RadixDialog.Trigger>
+        </span>
+      )}
       <RadixDialog.Portal>
         <RadixDialog.Content
           ref={setPanel}
           aria-describedby={undefined}
           onEscapeKeyDown={onEscapeKeyDown}
+          onOpenAutoFocus={onOpenAutoFocus}
+          onCloseAutoFocus={onCloseAutoFocus}
+          onInteractOutside={onInteractOutside}
           style={pos ? { top: pos.top, bottom: pos.bottom, left: pos.left, maxHeight: pos.maxHeight } : { visibility: "hidden", top: 0, left: 0 }}
           className={cn("fixed z-[60] overflow-y-auto overscroll-contain rounded-card border border-border bg-surface p-4 text-text shadow-card", className)}
         >

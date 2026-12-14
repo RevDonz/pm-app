@@ -7,6 +7,7 @@ import {
   createProject,
   live,
   moveViaApi,
+  openSection,
   ORIGIN,
   snapshot,
   statusNamed,
@@ -167,6 +168,7 @@ test("make a task a sub-task through the menu, then detach it", async ({ a, proj
 
   const row = panel(a).locator("[data-parent-row]");
   await expect(row.getByRole("link", { name: `${parent.key} Migrasi data pelanggan` })).toBeVisible();
+  await openSection(panel(a), "Aktivitas");
   await expect(panel(a).getByRole("list", { name: "Daftar aktivitas" })).toContainText(`menjadikan task ini sub-task dari ${parent.key}`);
   await expect(chipBehind(cardBehind(a, parent.id), "subtasks", "Sub-task 0/1 selesai")).toBeAttached();
 
@@ -217,6 +219,7 @@ test("start date, estimate and Diblokir on the card", async ({ a, project }) => 
   const saved = a.waitForResponse((r) => r.url().endsWith(`/api/items/${item.id}`) && r.request().method() === "PATCH");
   await start.press("Enter");
   expect((await saved).status()).toBe(200);
+  await openSection(panel(a), "Aktivitas");
   await expect(panel(a).getByRole("list", { name: "Daftar aktivitas" })).toContainText("menetapkan tanggal mulai 14 Des 2026");
 
   // Estimate: a chip, then Lainnya…, then Kosongkan.

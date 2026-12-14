@@ -12,6 +12,7 @@ import { todayWIB } from "@/lib/wib";
 
 export type CommandId =
   | "new-task"
+  | "new-page"
   | "go-board"
   | "go-list"
   | "go-sheet"
@@ -20,6 +21,8 @@ export type CommandId =
   | "go-cycles"
   | "go-modules"
   | "go-intake"
+  | "go-pages"
+  | "go-analytics"
   | "go-archive"
   | "go-inbox"
   | "theme"
@@ -71,6 +74,8 @@ export interface CommandContext {
   projectKey: string | null;
   /** The project's api speaks protocol 3 (cycles, modules, intake, archive exist). */
   fase2: boolean;
+  /** The project's api speaks protocol 4 (pages exist). */
+  fase3: boolean;
   task: TaskContext | null;
   /** The shortcuts overlay registered itself (Task 37). */
   shortcutsHelp: boolean;
@@ -115,6 +120,7 @@ export function buildCommands(ctx: CommandContext): CommandSpec[] {
   if (ctx.projectKey) {
     // An archived project has no quick add (N there would only close the open panel).
     if (!ctx.projectArchived) out.push({ id: "new-task", label: "Buat task baru", keys: ["N"], keywords: "tambah" });
+    if (ctx.fase3 && !ctx.projectArchived) out.push({ id: "new-page", label: "Halaman baru", keywords: "tambah buat wiki dokumen catatan" });
     // "Ke {layout}" for each layout that exists so far (R15), in §5.1 order.
     for (const l of ENABLED_LAYOUTS) {
       const m = LAYOUT_META[l];
@@ -125,10 +131,18 @@ export function buildCommands(ctx: CommandContext): CommandSpec[] {
         { id: "go-cycles", label: "Ke Siklus", keys: ["G", "C"], keywords: "sprint" },
         { id: "go-modules", label: "Ke Modul", keys: ["G", "M"] },
         { id: "go-intake", label: "Ke Intake", keys: ["G", "T"], keywords: "permintaan" },
+      );
+    }
+    if (ctx.fase3) out.push({ id: "go-pages", label: "Ke Halaman", keys: ["G", "H"], keywords: "pages wiki dokumen catatan" });
+    if (ctx.fase2) {
+      out.push(
+        { id: "go-analytics", label: "Ke Analitik", keys: ["G", "R"], keywords: "laporan statistik grafik" },
         { id: "go-archive", label: "Ke Arsip", keys: ["G", "A"] },
       );
     }
   }
+  // Outside a project the same command (and G lalu R) goes to the page of every project.
+  if (!ctx.projectKey) out.push({ id: "go-analytics", label: "Ke Analitik semua proyek", keys: ["G", "R"], keywords: "laporan statistik grafik" });
   out.push({ id: "go-inbox", label: "Buka Inbox", keys: ["G", "I"], keywords: "notifikasi" });
   out.push({ id: "theme", label: "Ganti tema", level: "theme", keywords: "terang gelap sistem mode" });
   if (ctx.shortcutsHelp) out.push({ id: "shortcuts", label: "Pintasan keyboard", keys: ["?"], keywords: "bantuan shortcut" });
@@ -148,7 +162,7 @@ export function keysText(keys: string[]): string {
   return keys.join(" lalu ");
 }
 
-/** The route a navigation command goes to, for the project `key`. */
+/** The route a navigation command goes to, for the project `key` ("" outside a project). */
 export function commandHref(id: CommandId, key: string): string | null {
   const base = `/p/${encodeURIComponent(key)}`;
   const layout = layoutOfCommand(id);
@@ -160,6 +174,10 @@ export function commandHref(id: CommandId, key: string): string | null {
       return `${base}/modules`;
     case "go-intake":
       return `${base}/intake`;
+    case "go-pages":
+      return `${base}/pages`;
+    case "go-analytics":
+      return key ? `${base}/analytics` : "/analytics";
     case "go-archive":
       return `${base}/archive`;
     case "go-inbox":
