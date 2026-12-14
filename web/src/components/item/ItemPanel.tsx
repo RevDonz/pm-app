@@ -253,8 +253,8 @@ export function ItemPanel({ itemKey, project, onClose, onOpenKey, hrefFor, onOpe
           const card = itemId ? document.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(itemId)}"] a`) : null;
           // The card left the board (archived, deleted): its column's heading instead.
           const heading = statusId ? document.querySelector<HTMLElement>(`[data-column-heading="${CSS.escape(statusId)}"]`) : null;
-          // In Tabel and Kalender: the grid's tab stop, which moved on to the neighbouring task or stays on the day.
-          const cell = document.querySelector<HTMLElement>('[role="grid"] :is([data-sheet-cell], [data-cal-day])[tabindex="0"]');
+          // In Tabel, Kalender and Gantt: the grid's tab stop, which moved on to the neighbouring task or stays on the day.
+          const cell = document.querySelector<HTMLElement>('[role="grid"] :is([data-sheet-cell], [data-cal-day], [data-gantt-bar])[tabindex="0"]');
           const target = opener instanceof HTMLElement && opener.isConnected && opener !== document.body ? opener : (card ?? heading ?? cell);
           // Nothing left to return to (archived from the List view): the main region.
           if (target) target.focus();

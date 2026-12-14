@@ -141,3 +141,18 @@ test("the overlay's Tabel group (§5.1)", () => {
   const rows = [...sheet.querySelectorAll("dl > div")].map((r) => `${r.querySelector("dt")!.textContent}=${r.querySelector("dd")!.textContent}`);
   expect(rows).toEqual(["Pindah sel=Panah", "Ubah sel=EnteratauF2", "Batal=Esc", "Ke awal atau akhir tabel=CtrlHomeatauCtrlEnd"]);
 });
+
+test("the overlay's Gantt group (§5.4)", () => {
+  act(() => root.render(<ShortcutsProvider>{null}</ShortcutsProvider>));
+  act(() => void capture("?"));
+  const gantt = [...help()!.querySelectorAll("section")].find((s) => s.querySelector("h3")?.textContent === "Gantt")!;
+  const keys = (r: Element) => [...r.querySelectorAll("kbd")].map((x) => (x.querySelector("[aria-hidden]") ?? x).textContent);
+  const rows = [...gantt.querySelectorAll("dl > div")].map((r) => [r.querySelector("dt")!.textContent, keys(r)]);
+  expect(rows).toEqual([
+    ["Pindah task", ["↑", "↓"]],
+    ["Geser satu hari", ["←", "→"]],
+    ["Ubah tenggat", ["Shift", "←", "Shift", "→"]],
+    ["Ubah tanggal mulai", ["[", "]"]],
+    ["Buka task", ["Enter"]],
+  ]);
+});

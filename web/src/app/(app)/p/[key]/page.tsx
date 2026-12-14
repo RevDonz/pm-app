@@ -17,6 +17,8 @@ import { HiddenCreatedNotice, hiddenCreatedText } from "@/components/board/Hidde
 import { FilterBar, NoFilterMatches } from "@/components/filter/FilterBar";
 import { PhoneFilterBar } from "@/components/filter/FilterSheet";
 import { listSortFromSearch, ListSortControl, ListView, nextSortSearch, type ListSortUpdate } from "@/components/list/ListView";
+import { GanttSkeleton } from "@/components/gantt/GanttSkeleton";
+import { GanttView } from "@/components/gantt/GanttView";
 import { useRouteArchived, useRouteProject } from "@/components/project/routeProject";
 import { ColumnsMenu, ColumnsSheet } from "@/components/sheet/ColumnsMenu";
 import { SheetSkeleton } from "@/components/sheet/SheetSkeleton";
@@ -37,7 +39,8 @@ import {
   type MatchCtx,
 } from "@/lib/filter";
 import { calMonthOf } from "@/lib/calendar";
-import { CAL_PARAM, offeredLayouts, type EnabledLayout, type Layout } from "@/lib/layouts";
+import { ganttZoomOf, type GanttZoom } from "@/lib/gantt";
+import { CAL_PARAM, ENABLED_LAYOUTS, GZ_PARAM, type EnabledLayout, type Layout } from "@/lib/layouts";
 import { shownLayout } from "@/lib/views";
 import { useLookupInvalidation } from "@/lib/lookup";
 import { flashRemote } from "@/lib/remoteFlash";
@@ -184,6 +187,16 @@ function ProjectScreen() {
     },
     [pathname],
   );
+  // Gantt's scale (gz=), written like the view.
+  const zoom = ganttZoomOf(search);
+  const pickZoom = useCallback(
+    (z: GanttZoom) => {
+      const q = new URLSearchParams(window.location.search);
+      q.set(GZ_PARAM, z);
+      window.history.replaceState(null, "", `${pathname}?${searchString(q)}`);
+    },
+    [pathname],
+  );
   // Kalender's month (cal=, spec §5.1): composed on the URL like the filter; "Hari ini" takes the param away.
   const setCalMonth = useCallback<MonthChange>(
     (update) => {
@@ -301,13 +314,13 @@ function ProjectScreen() {
       </p>
     );
   }
-  // Board and Tabel: from md up the page takes the rest of one viewport (the layout sizes itself to it when a
-  // child is data-fills), so the row scrolls sideways at the window bottom and columns (Tabel: the rows) scroll
+  // Board, Tabel and Gantt: from md up the page takes the rest of one viewport (the layout sizes itself to it when a
+  // child is data-fills), so the row scrolls sideways at the window bottom and columns (Tabel, Gantt: the rows) scroll
   // inside. Below md the board is the single-column tab view and scrolls normally; Tabel limits its own height.
-  const fills = view === "board" || view === "spreadsheet";
+  const fills = view === "board" || view === "spreadsheet" || view === "gantt";
   const loaded = state.project !== null;
   // The toolbar's last control (spec §5.1): the layout switcher, offering the layouts built so far.
-  const viewToggle = <LayoutSwitcher layout={view} hrefFor={(v) => hrefWith({ view: v })} onPick={pickView} enabled={offeredLayouts()} phoneReadOnlyGantt />;
+  const viewToggle = <LayoutSwitcher layout={view} hrefFor={(v) => hrefWith({ view: v })} onPick={pickView} enabled={ENABLED_LAYOUTS} phoneReadOnlyGantt />;
 
   // The layout's own toolbar controls (spec §5.1); on phones Daftar has its sort above the cards and Tabel "Kolom…" under ⋯.
   const controls =
@@ -407,6 +420,28 @@ function ProjectScreen() {
         createdNotice={createdNotice?.node}
       />
     ),
+    gantt: () => (
+      <GanttView
+        project={project}
+        sync={sync}
+        statuses={state.statuses}
+        items={visible}
+        allItems={state.items}
+        relations={state.relations}
+        members={state.members}
+        meta={meta}
+        zoom={zoom}
+        onZoomChange={pickZoom}
+        hrefFor={itemHref}
+        onOpen={openItem}
+        onQuickAdd={createItem}
+        quickAddDisabled={state.resyncing}
+        readOnly={archived}
+        filtered={filtered}
+        noMatches={noMatches}
+        createdNotice={createdNotice?.node}
+      />
+    ),
   };
 
   return (
@@ -480,6 +515,8 @@ function ProjectScreen() {
           <SheetSkeleton columns={sheetColumns.columns} readOnly={archived} />
         ) : view === "calendar" ? (
           <CalendarSkeleton readOnly={archived} />
+        ) : view === "gantt" ? (
+          <GanttSkeleton readOnly={archived} />
         ) : (
           <BoardSkeleton />
         )
