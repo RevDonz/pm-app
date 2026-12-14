@@ -26,6 +26,8 @@ export interface SnackbarOptions {
    * the page's main region (AppShell's <main>).
    */
   focusFallback?: string;
+  /** Stays until its action or dismissSnackbar(id): no clock, no close button; another one only covers it. */
+  sticky?: boolean;
 }
 
 export interface SnackbarEntry extends SnackbarOptions {
@@ -35,18 +37,22 @@ export interface SnackbarEntry extends SnackbarOptions {
 
 let current: SnackbarEntry | null = null;
 let nextId = 1;
+/** Sticky ones that another snackbar covers, the latest last. */
+let held: SnackbarEntry[] = [];
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((l) => l());
 
 export function showSnackbar(opts: SnackbarOptions): void {
+  if (current?.sticky) held.push(current);
   current = { ...opts, id: nextId++ };
   notify();
 }
 
-/** Closes the shown snackbar (any, or only the one with `id`). */
+/** Closes the shown snackbar (any, or only the one with `id`, also a covered one). */
 export function dismissSnackbar(id?: number): void {
+  if (id !== undefined) held = held.filter((e) => e.id !== id);
   if (current === null || (id !== undefined && current.id !== id)) return;
-  current = null;
+  current = held.pop() ?? null;
   notify();
 }
 

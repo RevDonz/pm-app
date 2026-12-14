@@ -253,6 +253,8 @@ describe("opening", () => {
     expect(lines(server.doc)).toEqual(["a"]);
     act(() => root.render(null));
     await later(100);
+    act(() => server.save()); // until then the tab holds on to what was typed
+    await later(100);
     expect(server.open).toEqual([]);
     const n = calls.length;
     await later(60_000);
@@ -617,6 +619,8 @@ describe("what goes wrong", () => {
     server.down = false;
     await later(5_000);
     expect(lines(server.doc)).toEqual(["luring"]);
+    act(() => server.save());
+    await later(100);
     expect(server.open).toEqual([]);
   });
 });
@@ -723,4 +727,51 @@ test("⋯ copies the link; Riwayat and Hapus halaman come with T23", async () =>
   expect(texts).toEqual([`http://localhost:3000/p/BIL/pages/${PAGE}`]);
   expect(getSnackbar()?.text).toBe("Tautan halaman disalin.");
   window.history.replaceState(null, "", "/");
+});
+
+// The page is left with a line that collab never got, and a colleague deletes it meanwhile.
+async function leftThenDeleted() {
+  await opened();
+  server.down = true;
+  act(() => server.closeAll());
+  write("ketikan tertinggal");
+  act(() => root.render(null));
+  await later(2_000);
+  server.down = false;
+  server.refuse = 4410;
+  await later(10_000);
+}
+
+test("text that can no longer be stored after leaving the page: a lasting notice with 'Salin isi', only for its owner", async () => {
+  const texts = clipboard();
+  answers.GET = () => json({ user: { id: ME } });
+  await leftThenDeleted();
+  expect(getSnackbar()).toMatchObject({ text: 'Ketikan Anda di "Notulen" tidak bisa disimpan.', sticky: true, action: { label: "Salin isi" } });
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+
+  answers.GET = () => json({ user: { id: BUDI } });
+  await act(async () => getSnackbar()!.action!.run());
+  await later(50);
+  expect(texts).toEqual([]);
+  expect(getSnackbar()!.text).toBe("Ketikan itu hanya bisa disalin oleh penulisnya.");
+
+  answers.GET = () => json({ user: { id: ME } });
+  act(() => dismissSnackbar());
+  await act(async () => getSnackbar()!.action!.run());
+  await later(50);
+  expect(texts).toEqual(["ketikan tertinggal"]);
+  expect(getSnackbar()!.text).toBe("Isi disalin.");
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
+});
+
+test("copying that the browser refuses keeps the notice", async () => {
+  clipboard(false);
+  answers.GET = () => json({ user: { id: ME } });
+  await leftThenDeleted();
+  await act(async () => getSnackbar()!.action!.run());
+  await later(50);
+  expect(getSnackbar()!.text).toBe("Isi tidak bisa disalin. Coba lagi.");
+  act(() => dismissSnackbar());
+  expect(getSnackbar()!.action!.label).toBe("Salin isi");
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
 });

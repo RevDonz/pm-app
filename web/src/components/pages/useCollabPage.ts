@@ -5,7 +5,7 @@ import type * as Y from "yjs";
 import type { CollabInput, EditorFlags } from "@/lib/collab";
 import { deletedHere } from "@/lib/pages";
 import { openProject } from "@/lib/sync/socket";
-import { pageSession, type PageEnd } from "./collabSession";
+import { pageSession, type KeptText, type PageEnd } from "./collabSession";
 import type { PageProvider } from "./pageProvider";
 
 export interface CollabPage {
@@ -18,21 +18,30 @@ export interface CollabPage {
   ended: PageEnd | null;
 }
 
+export interface UseCollabPage {
+  pageId: string;
+  projectId: string;
+  myUserId: string;
+  onUnsent?: (stuck: boolean) => void;
+  onLost?: (kept: KeptText) => () => void;
+}
+
 /**
  * The open page: its document, its connection and what is known about both (collabSession.ts). It renders again
  * when one of those changes, not when somebody types. `onUnsent`: the screen has gone with text that the server
- * does not have yet; the tab keeps it and sends it when it can (`stuck`: it cannot).
+ * does not have yet; the tab keeps it and sends it when it can (`stuck`: it cannot). `onLost`: it has stopped
+ * trying, the text is only here (SessionUse).
  */
-export function useCollabPage({ pageId, projectId, myUserId, onUnsent }: { pageId: string; projectId: string; myUserId: string; onUnsent?: (stuck: boolean) => void }): CollabPage {
+export function useCollabPage({ pageId, projectId, myUserId, onUnsent, onLost }: UseCollabPage): CollabPage {
   const session = useMemo(() => pageSession(pageId, myUserId), [pageId, myUserId]);
   const { input, ended, provider } = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
 
   // Only `session` decides about connecting and leaving, whatever the caller passes.
-  const unsent = useRef(onUnsent);
+  const tell = useRef({ onUnsent, onLost });
   useEffect(() => {
-    unsent.current = onUnsent;
-  }, [onUnsent]);
-  useEffect(() => session.retain({ onUnsent: (stuck) => unsent.current?.(stuck), deletedHere }), [session]);
+    tell.current = { onUnsent, onLost };
+  }, [onUnsent, onLost]);
+  useEffect(() => session.retain({ onUnsent: (stuck) => tell.current.onUnsent?.(stuck), onLost: (kept) => tell.current.onLost?.(kept) ?? (() => {}), deletedHere }), [session]);
 
   // What the project's own event log says about the page; collab may say it too, earlier or later or not at all.
   useEffect(() => {

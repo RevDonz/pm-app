@@ -5,7 +5,7 @@ import { useId, useState } from "react";
 import { Button, type ButtonProps } from "@/components/ui/Button";
 
 /** Copies text; without the Clipboard API (a page over plain http) the old way, from a field of its own. */
-async function copy(text: string, near: HTMLElement): Promise<boolean> {
+export async function copyText(text: string, near: HTMLElement = document.body): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
     return true;
@@ -16,7 +16,8 @@ async function copy(text: string, near: HTMLElement): Promise<boolean> {
   field.value = text;
   field.readOnly = true;
   field.className = "fixed opacity-0";
-  near.after(field); // inside an open dialog, which keeps the focus to itself
+  if (near === document.body) near.append(field);
+  else near.after(field); // inside an open dialog, which keeps the focus to itself
   field.select();
   let done = false;
   try {
@@ -50,7 +51,7 @@ export function CopyTextButton({ text, ...rest }: { text: () => string } & Omit<
           } catch (err) {
             console.error(err);
           }
-          const ok = t !== null && (await copy(t, near));
+          const ok = t !== null && (await copyText(t, near));
           setResult((r) => ({ ok, text: t, n: (r?.n ?? 0) + 1 }));
         }}
       >

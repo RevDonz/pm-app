@@ -18,6 +18,8 @@ let answers: Record<string, () => Response | Promise<Response>>;
 let calls: string[];
 /** Who the browser's cookie belongs to when a token is asked for. */
 let signedIn: string;
+/** Who GET /api/me says is signed in; null: nobody (401). */
+let meIs: string | null;
 let releases: (() => void)[];
 
 beforeEach(() => {
@@ -28,10 +30,12 @@ beforeEach(() => {
   answers = {};
   calls = [];
   signedIn = ME;
+  meIs = ME;
   releases = [];
   let n = 0;
   vi.stubGlobal("WebSocket", server.WebSocket);
   vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+    if (url === "/api/me") return Promise.resolve(meIs === null ? refused(401, "unauthenticated") : json({ user: { id: meIs } }));
     const what = url.endsWith("/collab-token") ? "token" : "page";
     calls.push(what);
     const aborted = new Promise<Response>((_, no) => init.signal?.addEventListener("abort", () => no(new DOMException("", "AbortError"))));
@@ -654,6 +658,8 @@ describe("leaving the page", () => {
     s.away();
     await later(50);
     expect(lines(server.doc)).toEqual(["terakhir"]);
+    server.save();
+    await later(50);
     expect(server.open).toEqual([]);
     expect(asksOnClose()).toBe(false);
     await later(10_000);
@@ -675,6 +681,8 @@ describe("leaving the page", () => {
     server.down = false;
     await later(5_000);
     expect(lines(server.doc)).toEqual(["luring"]);
+    server.save();
+    await later(50);
     expect(asksOnClose()).toBe(false);
     expect(server.open).toEqual([]);
     expect(server.awareness.states.size).toBe(0); // nobody saw them on the page meanwhile
@@ -820,6 +828,165 @@ describe("another person signs in from another browser tab: the cookie is theirs
     await later(60_000);
     expect(server.sockets).toEqual([]);
     expect(input(s).sessionEnded).toBe(true);
+  });
+});
+
+/** A screen that hears what becomes of the text it left behind. */
+function screen() {
+  const unsent = vi.fn<(stuck: boolean) => void>();
+  const dismiss = vi.fn();
+  const lost = vi.fn(() => dismiss);
+  const s = pageSession(PAGE, ME);
+  const leave = s.retain({ onUnsent: unsent, onLost: lost });
+  releases.push(leave);
+  return { s, leave, unsent, lost, dismiss };
+}
+const held = (s: CollabSession) => unsentPages.get(PAGE, ME) === s;
+
+describe("left behind: collab has the text, the server has not stored it", () => {
+  async function leftUnsaved() {
+    const x = screen();
+    await later(50);
+    type(x.s.doc, "belum disimpan");
+    await later(500);
+    expect(x.s.getSnapshot().provider!.unsyncedChanges).toBe(0);
+    x.leave();
+    return x;
+  }
+
+  test("the tab keeps it until it is stored, without a word about a save that just takes its time", async () => {
+    const { s, unsent, lost } = await leftUnsaved();
+    await later(8_000);
+    expect(held(s)).toBe(true);
+    expect(asksOnClose()).toBe(true);
+    expect(unsent).not.toHaveBeenCalled();
+    server.save();
+    await later(50);
+    expect(held(s)).toBe(false);
+    expect(asksOnClose()).toBe(false);
+    expect(server.open).toEqual([]);
+    expect(lost).not.toHaveBeenCalled();
+  });
+
+  test("no 'saved' from collab: the stored page itself lets it go", async () => {
+    const { s } = await leftUnsaved();
+    content = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "belum disimpan" }] }] };
+    await later(20_000);
+    expect(held(s)).toBe(false);
+    expect(asksOnClose()).toBe(false);
+    expect(server.open).toEqual([]);
+  });
+
+  test.each([
+    ["save_failing", false],
+    ["save_rejected", true],
+  ])("%s after leaving: the person is told, and opening it again does not say 'Tersimpan'", async (said, stuck) => {
+    const { s, unsent } = await leftUnsaved();
+    await later(3_000);
+    server.broadcast({ type: said });
+    await later(50);
+    expect(unsent.mock.calls).toEqual([[stuck]]);
+    const again = open();
+    expect(again.doc).toBe(s.doc);
+    expect(chip(again)).not.toBe("Tersimpan");
+    expect(banner(again)).not.toBeNull();
+  });
+});
+
+describe("left behind: a session that ends with text nobody stored", () => {
+  async function leftOffline() {
+    const x = screen();
+    await later(50);
+    server.down = true;
+    server.closeAll();
+    type(x.s.doc, "luring");
+    x.leave();
+    await later(5_000);
+    return x;
+  }
+  async function back() {
+    server.down = false;
+    await later(10_000);
+  }
+  async function toldAndKept(x: Awaited<ReturnType<typeof leftOffline>>) {
+    expect(x.lost).toHaveBeenCalledTimes(1);
+    expect(asksOnClose()).toBe(true);
+    expect(lines(x.s.doc)).toEqual(["luring"]);
+    expect(await x.s.ownerHere()).toBe(true);
+    x.s.copied();
+    expect(asksOnClose()).toBe(false);
+  }
+
+  test("deleted by a colleague meanwhile: told, kept until copied, and the page is not opened on the old copy", async () => {
+    const x = await leftOffline();
+    server.refuse = 4410;
+    await back();
+    expect(pageSession(PAGE, ME)).not.toBe(x.s);
+    await toldAndKept(x);
+  });
+
+  test("access taken away meanwhile (4403, then 404): the same", async () => {
+    const x = await leftOffline();
+    server.refuse = 4403;
+    answers.page = () => refused(404, "page_not_found");
+    await back();
+    expect(x.s.getSnapshot().ended).toEqual({ kind: "revoked" });
+    await toldAndKept(x);
+  });
+
+  test("the session ends as the page is left: told at once, kept, and sent after signing in again", async () => {
+    const x = screen();
+    await later(50);
+    server.down = true;
+    server.closeAll();
+    type(x.s.doc, "luring");
+    answers.token = () => refused(401, "unauthenticated");
+    server.down = false;
+    await later(1_000);
+    x.leave();
+    await later(50);
+    expect(x.lost).toHaveBeenCalledTimes(1);
+    expect(asksOnClose()).toBe(true);
+    x.s.copied(); // it can still be stored: a copy does not end that
+    expect(asksOnClose()).toBe(true);
+    delete answers.token;
+    const again = open();
+    expect(again.doc).toBe(x.s.doc);
+    expect(x.dismiss).toHaveBeenCalled(); // on the screen again
+    await later(100);
+    expect(lines(server.doc)).toEqual(["luring"]);
+  });
+
+  test("the session ends after the page was left: told", async () => {
+    const x = await leftOffline();
+    answers.token = () => refused(401, "unauthenticated");
+    await back();
+    expect(x.lost).toHaveBeenCalledTimes(1);
+  });
+
+  test("only for its owner: not once someone else is signed in, and gone with logging out", async () => {
+    const x = await leftOffline();
+    server.refuse = 4410;
+    await back();
+    meIs = BUDI;
+    expect(await x.s.ownerHere()).toBe(false);
+    meIs = null; // nobody signed in: whoever is here is still the one who typed it
+    expect(await x.s.ownerHere()).toBe(true);
+    unsentPages.dropAll();
+    expect(x.dismiss).toHaveBeenCalled();
+    expect(asksOnClose()).toBe(false);
+    meIs = ME;
+    expect(await x.s.ownerHere()).toBe(false);
+  });
+
+  test("another person's page session drops it too", async () => {
+    const x = await leftOffline();
+    server.refuse = 4410;
+    await back();
+    pageSession(PAGE, BUDI);
+    expect(x.dismiss).toHaveBeenCalled();
+    expect(await x.s.ownerHere()).toBe(false);
+    expect(asksOnClose()).toBe(false);
   });
 });
 

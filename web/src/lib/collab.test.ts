@@ -210,3 +210,11 @@ test("tokenUserId reads the uid of a token as Go signs it (its golden vector)", 
   expect(tokenUserId(vector.token)).toBe(vector.claims.uid);
   for (const bad of ["", "t", "v1.%%%.mac", `v1.${btoa("null")}.mac`, `v1.${btoa('{"uid":1}')}.mac`]) expect(tokenUserId(bad)).toBeNull();
 });
+
+test("never 'Tersimpan' while the server says that it cannot store, or refused to", () => {
+  const i: CollabInput = { opened: true, syncedOnce: true, msSinceOpen: 0, inSync: true, msOutOfSync: 0, online: true, unsynced: false, mode: "write", collabDisabled: false, busy: false, sessionEnded: false, flags: NO_FLAGS };
+  expect(chipFor(i)?.text).toBe("Tersimpan");
+  expect(chipFor({ ...i, flags: { ...NO_FLAGS, failing: true } })).toBeNull();
+  expect(chipFor({ ...i, flags: { ...NO_FLAGS, rejected: true } })).toBeNull();
+  expect(chipFor({ ...i, unsynced: true, flags: { ...NO_FLAGS, failing: true } })?.kind).toBe("saving");
+});

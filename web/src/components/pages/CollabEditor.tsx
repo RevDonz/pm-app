@@ -15,7 +15,7 @@ import { showSnackbar } from "@/lib/snackbar";
 import type { Json, Member } from "@/lib/types";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import { AccessRevokedDialog } from "./AccessRevokedDialog";
-import type { PageEnd } from "./collabSession";
+import type { KeptText, PageEnd } from "./collabSession";
 import { copyAsText, pageText } from "./copyAsText";
 import { CopyTextButton } from "./CopyTextButton";
 import { EditorBoundary } from "./EditorBoundary";
@@ -24,6 +24,7 @@ import { EditorStatusChip } from "./EditorStatusChip";
 import { FormatToolbar, useKeyboardInset } from "./FormatToolbar";
 import { LinkDialog } from "./LinkDialog";
 import { LivePage } from "./LivePage";
+import { lostTextNotice } from "./lostTextNotice";
 import { PageAwareness } from "./PageAwareness";
 import { PageContent } from "./PageContent";
 import { PageDeletedDialog } from "./PageDeletedDialog";
@@ -65,7 +66,8 @@ export default function CollabEditor({ pageId, projectId, projectHref, title, me
       text: `Ketikan Anda di "${latestTitle.current}" ${stuck ? "tidak bisa disimpan. Buka halaman itu untuk menyalinnya." : "belum tersimpan. Jangan tutup tab ini sampai tersambung lagi."}`,
       action: { label: "Buka halaman", run: () => router.push(`${base}/${pageId}`) },
     });
-  const { doc, provider, input, flags, ended } = useCollabPage({ pageId, projectId, myUserId: me.id, onUnsent });
+  const onLost = (kept: KeptText) => lostTextNotice(latestTitle.current, kept, members);
+  const { doc, provider, input, flags, ended } = useCollabPage({ pageId, projectId, myUserId: me.id, onUnsent, onLost });
   const chip = chipFor(input);
   const banner = bannerFor(input);
 

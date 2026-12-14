@@ -82,7 +82,8 @@ export function chipFor(i: CollabInput): EditorChip | null {
   if (i.collabDisabled) return chip("collab-off", "Mode baca: edit bersama sedang tidak tersedia.");
   const opening = !i.syncedOnce && i.msSinceOpen <= CONNECT_GRACE_MS;
   if (i.mode === "read") return opening ? null : chip("read", "Hanya baca");
-  if (i.flags.full || i.flags.tooLarge || i.flags.schema || i.flags.rejected) return i.inSync && i.online && !i.unsynced ? SAVED : null;
+  if (i.flags.rejected) return null; // never "Tersimpan" after the server said no
+  if (i.flags.full || i.flags.tooLarge || i.flags.schema) return i.inSync && i.online && !i.unsynced ? SAVED : null;
   if (!i.online) return chip("offline", "Anda sedang offline. Jangan tutup tab ini sampai tersimpan.");
   if (i.syncedOnce && !i.inSync && i.msOutOfSync > DISCONNECTED_WARN_MS) {
     return chip("disconnected", "Belum tersambung. Perubahan Anda belum tersimpan; jangan tutup tab ini.", "warning");
@@ -91,7 +92,8 @@ export function chipFor(i: CollabInput): EditorChip | null {
   if (opening) return null;
   if (!i.syncedOnce) return chip("connecting", "Menyambungkan… Isi ditampilkan hanya baca sampai tersambung.");
   if (!i.inSync) return chip("reconnecting", "Menyambung ulang… Perubahan Anda aman di tab ini.");
-  return i.unsynced ? chip("saving", "Menyimpan…") : SAVED;
+  if (i.unsynced) return chip("saving", "Menyimpan…");
+  return i.flags.failing ? null : SAVED;
 }
 
 export interface EditorBanner {

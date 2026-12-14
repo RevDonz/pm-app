@@ -1,14 +1,15 @@
 // One open page: its Yjs document, its connection to the collab server, and what is known about the text in it
 // (stored or not). No React: useCollabPage shows it. The two rules it exists for (spec §5.6.9, G21):
 //   - nothing that was typed is lost while this tab lives: not by a dropped connection, a restarted server, a
-//     session that ended, or another screen in this tab;
+//     session that ended, or another screen in this tab. It is kept until the server has stored it; where that
+//     cannot happen, until its owner has copied it or logs out;
 //   - "Tersimpan" is only said when the server has stored everything that was typed here.
 // And what was typed only ever leaves on a token of the person who typed it (ownToken).
 //
 // Nothing from REST ever goes into `doc`: the same text typed by two authors would be there twice.
 
 import * as Y from "yjs";
-import { ApiError } from "@/lib/api";
+import { ApiError, apiFetch } from "@/lib/api";
 import {
   afterAccessCheck,
   authFailureAction,
@@ -62,9 +63,16 @@ export interface CollabSnapshot {
   provider: PageProvider | null;
 }
 
+export type KeptText = Pick<CollabSession, "doc" | "ownerHere" | "copied">;
+
 export interface SessionUse {
   /** The screen has gone, and text that was typed there has not reached the server. `stuck`: nor will it by itself. */
   onUnsent(stuck: boolean): void;
+  /**
+   * The screen has gone, and the connection ends with text that is not known to be stored. Offer the copy, to
+   * its owner (kept.ownerHere); the returned function takes the offer away again.
+   */
+  onLost?(kept: KeptText): () => void;
   /** Was the page deleted from this tab just now? */
   deletedHere?(): boolean;
 }
@@ -82,6 +90,11 @@ export class CollabSession implements KeptPage {
   private abort = new AbortController();
   private timers = new Map<TimerName, ReturnType<typeof setTimeout>>();
   private listeners = new Set<() => void>();
+  /** onUnsent was called for this absence. */
+  private warned = false;
+  /** Takes away what onLost showed. */
+  private notice: (() => void) | null = null;
+  private dropped = false;
 
   private attempt = 0;
   /** Counts connects and questions; an answer to an older one is ignored. */
@@ -130,6 +143,8 @@ export class CollabSession implements KeptPage {
   retain(use: SessionUse): () => void {
     this.uses++;
     this.use = use;
+    this.warned = false;
+    this.withdraw(); // the text is on a screen again
     this.clear("unsent");
     this.clear("unused");
     if (this.running) {
@@ -162,10 +177,32 @@ export class CollabSession implements KeptPage {
   }
 
   drop(): void {
+    this.dropped = true;
+    this.withdraw();
     this.stop();
     unsentPages.remove(this);
     this.unsynced = false;
     this.changed();
+  }
+
+  /** May the kept text go to whoever is at this tab now? Not once it was dropped, or someone else is signed in. */
+  async ownerHere(): Promise<boolean> {
+    try {
+      const { user } = await apiFetch<{ user: { id: string } }>("/api/me");
+      return !this.dropped && user.id === this.userId;
+    } catch {
+      return !this.dropped; // signed out or offline: nobody else has signed in
+    }
+  }
+
+  /** Its owner has the text now. Where it can still be stored (after signing in again) it stays for that. */
+  copied(): void {
+    if (this.ended) this.drop();
+  }
+
+  private withdraw(): void {
+    this.notice?.();
+    this.notice = null;
   }
 
   // --- life
@@ -187,23 +224,34 @@ export class CollabSession implements KeptPage {
     void this.connect();
   }
 
-  /** The last screen has gone. */
+  /** The last screen has gone. The connection stays until the server has stored what was typed. */
   private leave(): void {
-    if (!this.running || !this.undelivered()) return this.finish();
+    if (!this.running || !this.unsynced) return this.finish();
+    this.after("unsent", UNSENT_MS, () => this.warnAway()); // first: flushing calls changed()
     const provider = this.connection?.provider;
     provider?.awareness?.setLocalState(null);
     provider?.flushPendingUpdates();
-    this.after("unsent", UNSENT_MS, () => this.use?.onUnsent(this.halted() || this.flags.full || this.mode === "read"));
     this.changed();
   }
 
-  /** Nothing left to send (or nobody to send it for). Text that a later sign-in can still send stays. */
+  /** Nobody looks, and what was typed has not arrived or the server cannot store it. A save that only takes its time is no news. */
+  private warnAway(): void {
+    if (!this.running || this.uses > 0 || this.warned || this.timers.has("unsent")) return;
+    if (!this.undelivered() && !this.flags.failing && !this.flags.rejected) return;
+    this.warned = true;
+    this.use?.onUnsent(this.halted() || this.flags.full || this.flags.rejected || this.mode === "read");
+  }
+
+  /**
+   * The end of this connection. Text that is not known to be stored keeps the document: a later sign-in can still
+   * send it, or its owner copies it.
+   */
   private finish(): void {
-    const delivered = !this.undelivered();
     if (this.running) this.stop();
-    if (delivered || this.ended) {
-      unsentPages.remove(this);
-      this.unsynced = false; // collab has it and stores it
+    if (!this.unsynced) unsentPages.remove(this);
+    else if (!this.dropped) {
+      if (this.ended && !this.alone) unsentPages.strand(this);
+      this.notice ??= this.use?.onLost?.(this) ?? null;
     }
     this.changed();
   }
@@ -232,6 +280,8 @@ export class CollabSession implements KeptPage {
   }
 
   private end(ended: PageEnd): void {
+    // Deleted from this very tab, and collab has all of it: that was this person's choice, nothing to keep.
+    if (ended.kind === "deleted" && ended.own && !this.undelivered()) this.unsynced = false;
     this.ended = ended;
     this.disconnect();
     this.changed();
@@ -578,8 +628,9 @@ export class CollabSession implements KeptPage {
       for (const l of [...this.listeners]) l();
     }
     if (this.running) this.lookAgain();
-    // Left, and everything has arrived (or never will): the end.
-    if (this.running && this.uses === 0 && (this.ended || this.sessionEnded || !this.undelivered())) this.finish();
+    // Left, and everything is stored (or never will be): the end.
+    if (this.running && this.uses === 0 && (this.ended || this.sessionEnded || !this.unsynced)) this.finish();
+    else this.warnAway();
   }
 
   /** The state also changes by time alone. */
