@@ -36,7 +36,7 @@ const (
 	ContentEventInterval = 60 * time.Second
 	// RevisionInterval: a save keeps the old document as a revision when the
 	// last hourly revision was taken longer ago than this (§5.6.1).
-	RevisionInterval = time.Hour
+	RevisionInterval = 10 * time.Minute
 	// ShrinkRevisionInterval: a save that cuts the text by more than half
 	// keeps the old document too, but at most once per page in this interval.
 	ShrinkRevisionInterval = 5 * time.Minute

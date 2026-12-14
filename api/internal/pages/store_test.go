@@ -506,13 +506,13 @@ func TestStoreRevisionKeepsOldState(t *testing.T) {
 	budi := e.writer("Budi", "write")
 	e.storeAt(t0, e.req(0, "isi pertama"))
 	assert.Empty(t, e.revisions(), "nothing to keep yet")
-	e.storeAt(t0.Add(30*time.Minute), e.req(1, "isi kedua"))
-	assert.Empty(t, e.revisions(), "within the hour")
+	e.storeAt(t0.Add(5*time.Minute), e.req(1, "isi kedua"))
+	assert.Empty(t, e.revisions(), "within ten minutes")
 	old := e.row()
 
 	req := e.req(2, "isi ketiga")
 	req.EditorIDs, req.LastEditorID = []uuid.UUID{budi}, &budi
-	e.storeAt(t0.Add(61*time.Minute), req)
+	e.storeAt(t0.Add(11*time.Minute), req)
 	revs := e.revisions()
 	require.Len(t, revs, 1)
 	assert.JSONEq(t, string(old.content), string(revs[0].content))
@@ -521,17 +521,17 @@ func TestStoreRevisionKeepsOldState(t *testing.T) {
 	assert.True(t, revs[0].at.Equal(*old.at), "dated when the old state was saved")
 	assert.Equal(t, []uuid.UUID{budi}, e.row().editors, "reset to this save's editors")
 
-	e.storeAt(t0.Add(62*time.Minute), e.req(3, "isi keempat"))
-	e.storeAt(t0.Add(121*time.Minute), e.req(4, "isi kelima"))
-	assert.Len(t, e.revisions(), 1, "the last one was taken in minute 61, though it holds minute 30")
-	e.storeAt(t0.Add(122*time.Minute), e.req(5, "isi keenam"))
+	e.storeAt(t0.Add(12*time.Minute), e.req(3, "isi keempat"))
+	e.storeAt(t0.Add(21*time.Minute), e.req(4, "isi kelima"))
+	assert.Len(t, e.revisions(), 1, "the last one was taken in minute 11, though it holds minute 5")
+	e.storeAt(t0.Add(22*time.Minute), e.req(5, "isi keenam"))
 	revs = e.revisions()
 	require.Len(t, revs, 2)
 	assert.Equal(t, "isi kelima", revs[1].text)
 }
 
 // A session takes one revision when it starts, the last document of the
-// session before, and then one an hour.
+// session before, and then one every ten minutes.
 func TestStoreOneRevisionPerSessionStart(t *testing.T) {
 	e := newStoreEnv(t)
 	t0 := time.Now().Truncate(time.Microsecond)
@@ -556,9 +556,9 @@ func TestStoreOneRevisionPerSessionStart(t *testing.T) {
 		save(day2.Add(time.Duration(s) * 10 * time.Second))
 	}
 	assert.Equal(t, []string{"simpan 2"}, texts(), "one, not one per save of the first minutes")
-	save(day2.Add(time.Hour)) // simpan 10
-	assert.Len(t, texts(), 1, "not yet more than an hour")
-	save(day2.Add(time.Hour + 10*time.Second)) // simpan 11
+	save(day2.Add(10 * time.Minute)) // simpan 10
+	assert.Len(t, texts(), 1, "not yet more than ten minutes")
+	save(day2.Add(10*time.Minute + 10*time.Second)) // simpan 11
 	assert.Equal(t, []string{"simpan 2", "simpan 10"}, texts())
 	// A page edited once a day keeps one revision a day.
 	for d := 2; d <= 6; d++ {
@@ -1033,7 +1033,7 @@ func TestStoreShrinkToggles(t *testing.T) {
 			e := newStoreEnv(t)
 			t0 := time.Now()
 			e.exec(`INSERT INTO page_revisions (id, page_id, project_id, content_text, created_at)
-				SELECT gen_random_uuid(), $1, $2, 'jam ' || i, $3::timestamptz - i * interval '1 hour' - interval '1 minute' FROM generate_series(1, 100) i`, e.page.ID, e.pid, t0)
+				SELECT gen_random_uuid(), $1, $2, 'jam ' || i, $3::timestamptz - i * interval '1 hour' - interval '1 minute' FROM generate_series(1, 40) i`, e.page.ID, e.pid, t0)
 			e.exec(`INSERT INTO page_revisions (id, page_id, project_id, content_text, created_at) VALUES (gen_random_uuid(), $1, $2, 'baru', $3)`, e.page.ID, e.pid, t0)
 			e.storeAt(t0, e.req(0, "ASLI "+strings.Repeat("a", 1000)))
 			var taken []time.Time // every distinct last_shrink_revision_at
@@ -1054,10 +1054,10 @@ func TestStoreShrinkToggles(t *testing.T) {
 				assert.GreaterOrEqual(t, taken[i].Sub(taken[i-1]), 5*time.Minute)
 			}
 			assert.Greater(t, len(taken), 5)
-			assert.GreaterOrEqual(t, e.count(`SELECT count(*) FROM page_revisions WHERE page_id = $1 AND NOT shrink`, e.page.ID), 101+int(300*step/time.Hour), "hourly revisions go on meanwhile")
+			assert.GreaterOrEqual(t, e.count(`SELECT count(*) FROM page_revisions WHERE page_id = $1 AND NOT shrink`, e.page.ID), 41+int(300*step/(pages.RevisionInterval+step)), "hourly revisions go on meanwhile")
 			shrinks := e.count(`SELECT count(*) FROM page_revisions WHERE page_id = $1 AND shrink`, e.page.ID)
 			assert.LessOrEqual(t, shrinks, pages.MaxShrinkRevisions)
-			assert.Equal(t, 100, e.count(`SELECT count(*) FROM page_revisions WHERE page_id = $1 AND content_text LIKE 'jam %'`, e.page.ID), "hourly history untouched")
+			assert.Equal(t, 40, e.count(`SELECT count(*) FROM page_revisions WHERE page_id = $1 AND content_text LIKE 'jam %'`, e.page.ID), "hourly history untouched")
 			assert.Equal(t, 1, e.count(`SELECT count(*) FROM page_revisions WHERE page_id = $1 AND content_text LIKE 'ASLI%'`, e.page.ID), "the real text survives")
 			assert.LessOrEqual(t, e.count(`SELECT count(*) FROM page_revisions WHERE page_id = $1`, e.page.ID), pages.MaxRevisionsPerPage)
 			t.Logf("%d saves: %d shrink revisions taken, %d kept, %d in all", 301, len(taken), shrinks, e.count(`SELECT count(*) FROM page_revisions WHERE page_id = $1`, e.page.ID))

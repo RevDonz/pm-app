@@ -15,7 +15,7 @@ import { useNow } from "@/lib/useNow";
 import { RevisionPreview } from "./RevisionPreview";
 
 const NOTE =
-  "Riwayat menyimpan isi sebelum perubahan, paling sering sekali per jam dan setiap kali isi berkurang banyak, selama 30 hari. Untuk mengembalikan isi, salin bagian yang dibutuhkan.";
+  "Riwayat menyimpan isi sebelum perubahan, paling sering setiap 10 menit dan setiap kali isi berkurang banyak, selama 30 hari. Untuk mengembalikan isi, salin bagian yang dibutuhkan.";
 
 export interface PageHistorySheetProps {
   page: { id: string; title: string };
@@ -83,7 +83,7 @@ export function PageHistorySheet({ page, members, onClose, returnFocus }: PageHi
           <p className="text-sm text-muted">{NOTE}</p>
           {list.data ? (
             list.data.length === 0 ? (
-              <EmptyState icon={History} text="Belum ada riwayat. Riwayat pertama disimpan saat halaman diedit lagi setelah satu jam." role="status" />
+              <EmptyState icon={History} text="Belum ada riwayat. Riwayat pertama disimpan saat halaman diedit lagi setelah 10 menit." role="status" />
             ) : (
               <ul aria-label="Riwayat" className="rounded-card border border-border">
                 {list.data.map((r, i) => (

@@ -9,7 +9,7 @@ import { BUDI, expectSafeDom, goFile, members } from "./pageTestkit";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const NOTE =
-  "Riwayat menyimpan isi sebelum perubahan, paling sering sekali per jam dan setiap kali isi berkurang banyak, selama 30 hari. Untuk mengembalikan isi, salin bagian yang dibutuhkan.";
+  "Riwayat menyimpan isi sebelum perubahan, paling sering setiap 10 menit dan setiap kali isi berkurang banyak, selama 30 hari. Untuk mengembalikan isi, salin bagian yang dibutuhkan.";
 /** The shape of GET /api/pages/{id}/revisions (TestRevisionsListAndPreview). */
 const rev = (id: string, created_at: string, ...names: string[]): PageRevision => ({ id, created_at, editors: names.map((name, i) => ({ id: `${id}-${i}`, name })) });
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -110,7 +110,7 @@ test("empty and failed states of trash, history and preview use the spec copy", 
   revisions = () => json({ revisions: [] });
   act(() => button("Coba lagi").click());
   await settle();
-  expect(sheet().textContent).toContain("Belum ada riwayat. Riwayat pertama disimpan saat halaman diedit lagi setelah satu jam.");
+  expect(sheet().textContent).toContain("Belum ada riwayat. Riwayat pertama disimpan saat halaman diedit lagi setelah 10 menit.");
   expect(sheet().textContent).toContain(NOTE);
 });
 
