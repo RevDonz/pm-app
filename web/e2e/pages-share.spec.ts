@@ -145,7 +145,8 @@ test("share a page, read it without an account, switch it off and get a new link
 
   // Off: dead at once. On again: a new link, the old one stays dead.
   await a.getByRole("button", { name: "Bagikan", exact: true }).click();
-  await toggle(a).uncheck();
+  await toggle(a).click(); // it flips when the api has answered
+  await expect(toggle(a)).not.toBeChecked();
   await expect(publicLink(a)).toHaveCount(0);
   await s.reload();
   await expect(s.getByRole("heading", { name: "Halaman tidak tersedia." })).toBeVisible();

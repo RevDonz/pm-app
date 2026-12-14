@@ -67,6 +67,8 @@ export function PageEditor({ pageId }: { pageId: string }) {
     return () => setPagePresence(project.id, null);
   }, [project.id, pageId, known]);
 
+  // The title field is there only once the project has loaded: from the sidebar the new page can be known first.
+  const titled = known && loaded !== null;
   const root = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -74,11 +76,11 @@ export function PageEditor({ pageId }: { pageId: string }) {
     // is run twice, as in development, cancels the first frame.) A page just made gets the focus in its title; one
     // that opened where the list was (on a phone the followed link is gone) at its start, without a keyboard.
     const f = requestAnimationFrame(() => {
-      if (known && takeNewPage(pageId)) root.current?.querySelector<HTMLElement>("[data-page-title]")?.focus();
+      if (titled && takeNewPage(pageId)) root.current?.querySelector<HTMLElement>("[data-page-title]")?.focus();
       else if (!document.activeElement || document.activeElement === document.body) heading.current?.focus();
     });
     return () => cancelAnimationFrame(f);
-  }, [pageId, known]);
+  }, [pageId, titled]);
   const toText = useCallback(() => root.current?.querySelector<HTMLElement>('[contenteditable="true"]')?.focus(), []);
 
   if (loaded === null) {

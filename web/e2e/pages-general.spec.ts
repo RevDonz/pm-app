@@ -38,6 +38,7 @@ const sidebar = (p: Page) => p.getByRole("navigation", { name: "Navigasi utama" 
 const body = (p: Page) => p.getByRole("textbox", { name: "Isi halaman" });
 
 test("write from the sidebar, read it as another member, link and search lead to /pages", async ({ a, b }) => {
+  test.slow(); // two people, two editors and the palette, each a first load on the dev server
   const title = `Notulen rapat ${Date.now()}`;
   await a.goto("/inbox");
   await sidebar(a).getByRole("button", { name: "Halaman baru" }).click();
@@ -68,9 +69,14 @@ test("write from the sidebar, read it as another member, link and search lead to
 
   // The palette finds it and leads to the clean address.
   await b.goto("/inbox");
-  await b.keyboard.press("Control+k");
+  // Once the page listens: a press before hydration reaches the browser, not the app.
+  await expect(async () => {
+    if ((await b.getByRole("combobox").count()) === 0) await b.keyboard.press("Control+k");
+    await expect(b.getByRole("combobox")).toBeFocused({ timeout: 1_000 });
+  }).toPass({ timeout: 15_000 });
   await b.getByRole("combobox").fill(title);
-  await b.getByRole("option", { name: new RegExp(title) }).click();
+  // The page's own row: "cari di arsip" names the typed text too.
+  await b.locator('[role="option"][data-kind="page"]').filter({ hasText: title }).click();
   await expect(b).toHaveURL(`${ORIGIN}/pages/${id}`);
 
   // The hidden project is no project.

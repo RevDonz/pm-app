@@ -297,5 +297,5 @@ test("an archived project: the open page turns read-only and keeps what was just
   await expect(a.page.locator('[data-page-editor="read"]')).toBeVisible({ timeout: 20_000 });
   await expect.poll(() => stored(a, id), { timeout: 20_000 }).toEqual(["sebelum diarsipkan"]);
   await a.page.getByRole("button", { name: "Aksi halaman" }).click();
-  await expect(a.page.getByRole("menuitem")).toHaveText(["Riwayat", "Salin tautan"]);
+  await expect(a.page.getByRole("menuitem")).toHaveText(["Bagikan", "Riwayat", "Salin tautan"]); // Bagikan stays, to switch a link off
 });

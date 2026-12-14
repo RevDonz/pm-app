@@ -112,7 +112,8 @@ test("an archived project shows pages read-only: no 'Halaman baru', chip 'Hanya 
   await a.reload();
   await expect(a.locator('[data-page-editor="read"]')).toBeVisible({ timeout: 30_000 });
   await expect(a.locator('[data-editor-status="read"]')).toHaveText("Hanya baca");
-  await expect(a.getByRole("button", { name: "Halaman baru" })).toHaveCount(0);
+  // In the page, not in the sidebar: its "Halaman baru" writes a general page.
+  await expect(a.getByRole("main").getByRole("button", { name: "Halaman baru" })).toHaveCount(0);
   await expect(a.getByRole("toolbar", { name: "Format teks" })).toHaveCount(0);
   await expect(a.getByRole("textbox", { name: "Judul halaman" })).toHaveCount(0);
   await expect(pageBox(a)).toHaveAttribute("aria-readonly", "true");
