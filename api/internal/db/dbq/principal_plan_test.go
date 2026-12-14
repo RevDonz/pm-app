@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -156,6 +157,21 @@ func TestListViewableProjectsPlanInlinesPrincipal(t *testing.T) {
 		// the correlated form probed api_token_projects by project, per row
 		if strings.Contains(tok, "api_token_projects_project_idx") {
 			t.Fatalf("token branch correlated per project:\n%s", tok)
+		}
+	}
+}
+
+// The analytics overview runs on pm_principal_project_ids too.
+func TestAnalyticsOverviewPlanInlinesPrincipal(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	tokenID := uuid.Must(uuid.NewV7())
+	from, to := time.Now().Add(-30*24*time.Hour), time.Now()
+	require.Contains(t, analyticsOverview, "pm_principal_project_ids")
+	for _, tok := range []*uuid.UUID{nil, &tokenID} {
+		plan := testutil.Explain(t, pool, analyticsOverview, uuid.Must(uuid.NewV7()), tok, from, to, to)
+		testutil.RequireInlinedVisibility(t, plan)
+		if tok == nil && strings.Contains(plan, "api_tokens") {
+			t.Fatalf("session plan reads api_tokens:\n%s", plan)
 		}
 	}
 }

@@ -30,7 +30,12 @@ func SearchArgsFor(p auth.User, q string, projectID *uuid.UUID) []any {
 // SearchPagesArgs returns the arguments searchPagesSQL runs with for q in the
 // active scope.
 func SearchPagesArgs(user uuid.UUID, q string, projectID *uuid.UUID) []any {
-	return pageArgs(user, newParams(q, projectID, ScopeActive, DefaultLimit))
+	return SearchPagesArgsFor(auth.User{ID: user}, q, projectID)
+}
+
+// SearchPagesArgsFor is SearchPagesArgs for any principal.
+func SearchPagesArgsFor(p auth.User, q string, projectID *uuid.UUID) []any {
+	return pageArgs(p, newParams(q, projectID, ScopeActive, DefaultLimit))
 }
 
 // LookupArgs returns the arguments lookupSQL runs with for key, for a session.

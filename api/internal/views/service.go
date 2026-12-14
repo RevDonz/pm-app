@@ -7,7 +7,7 @@
 // (the DTO) and view.deleted {"id"}.
 //
 // A personal view belongs to its owner alone: only the owner reads or
-// changes it, and only while pm_can_view_project holds (else 404, the same
+// changes it, and only while the owner may view the project (else 404, the same
 // answer as an unknown id). It takes no project lock and never writes a
 // project_events row, so nobody else learns its name or filter; after commit
 // the owner's other tabs get the frame {"type":"views_changed","project_id"}

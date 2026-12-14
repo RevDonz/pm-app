@@ -8,8 +8,13 @@ import "pmapp/internal/auth"
 // entry against chi.Walk). Every other route, /ws, collab and every admin
 // endpoint answers a token with 403 token_not_allowed (auth.RequireUser,
 // auth.NoToken, auth.RequireAdmin, mutation.RequireAdminProject). Scopes are
-// written here and nowhere else. Later tasks add the pages and analytics
-// rows (T12) and GET /api/openapi.json (T18).
+// written here and nowhere else.
+//
+// Pages: a token only reads page metadata and content; page writes, history,
+// trash, sharing and collab are session only. The general pages (the hidden
+// system project) are public to every user, so an all-projects token reads
+// them too; a per-project token never does (the system project cannot be
+// chosen for a token).
 var TokenRoutes = []auth.TokenRoute{
 	// read
 	{Method: "GET", Pattern: "/api/projects", Scope: auth.ScopeRead},
@@ -23,6 +28,10 @@ var TokenRoutes = []auth.TokenRoute{
 	{Method: "GET", Pattern: "/api/cycles/{id}/burndown", Scope: auth.ScopeRead},
 	{Method: "GET", Pattern: "/api/projects/{id}/progress", Scope: auth.ScopeRead},
 	{Method: "GET", Pattern: "/api/projects/{id}/archived", Scope: auth.ScopeRead},
+	{Method: "GET", Pattern: "/api/projects/{id}/pages", Scope: auth.ScopeRead},
+	{Method: "GET", Pattern: "/api/pages/{id}", Scope: auth.ScopeRead},
+	{Method: "GET", Pattern: "/api/projects/{id}/analytics", Scope: auth.ScopeRead},
+	{Method: "GET", Pattern: "/api/analytics/overview", Scope: auth.ScopeRead},
 	// write (includes read)
 	{Method: "POST", Pattern: "/api/projects/{id}/items", Scope: auth.ScopeWrite},
 	{Method: "PATCH", Pattern: "/api/items/{id}", Scope: auth.ScopeWrite},

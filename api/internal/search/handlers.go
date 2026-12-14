@@ -173,7 +173,7 @@ func (h *Handlers) search(w http.ResponseWriter, r *http.Request) {
 		if out.Results, err = run(ctx, tx, user, p); err != nil {
 			return err
 		}
-		out.Pages, err = pagesOrNone(ctx, tx, user.ID, p)
+		out.Pages, err = pagesOrNone(ctx, tx, user, p)
 		return err
 	})
 	if err != nil {

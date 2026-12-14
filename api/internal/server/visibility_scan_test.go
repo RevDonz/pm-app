@@ -17,9 +17,8 @@ import (
 
 // tokenPackages are the packages with routes in server.TokenRoutes (checked by
 // TestTokenRoutePackagesAreScanned), plus mutation, which they share, and
-// analytics, whose reads already follow the principal (T12 adds its token
-// routes, and pages).
-var tokenPackages = []string{"items", "workflow", "comments", "relations", "projects", "search", "attachments", "cycles", "archive", "mutation", "analytics"}
+// views, whose SpecForUse analytics calls for a token.
+var tokenPackages = []string{"items", "workflow", "comments", "relations", "projects", "search", "attachments", "cycles", "archive", "mutation", "analytics", "pages", "views"}
 
 // visibilityTerms are the session-only visibility primitives. In a token
 // package every check must go through the principal (package access,
@@ -34,6 +33,12 @@ var sessionQueryAllowlist = map[string]string{
 	"FilterProjectViewers":              "recipients, not the principal: who may receive a notification or event",
 	"ValidAssignees":                    "assignee candidates: who may be assigned, not who is asking",
 	"DeleteCollabGrantsOfRemovedMember": "the removed member, not the principal (session-only admin route)",
+	// Collaborative editing: no token route reaches these (the internal
+	// listener, and the writers and mentions of a collab store).
+	"CheckCollabPairs":          "collab's internal check of a session's grant",
+	"GetPageForLoad":            "collab's internal load of a session's grant",
+	"ListAuthorisedPageWriters": "the authors of a collab store, not a request principal",
+	"ListMentionRecipients":     "recipients, not the principal: who may receive a mention",
 }
 
 var sqlcName = regexp.MustCompile(`(?m)^--\s*name:\s*(\w+)`)
@@ -85,6 +90,10 @@ func TestNoDirectVisibilityCallsInTokenPackages(t *testing.T) {
 				continue
 			}
 			rel, _ := filepath.Rel(root, f)
+			// The benchmark seed of pages picks authors; no request reaches it.
+			if filepath.ToSlash(rel) == "pages/seed.go" {
+				continue
+			}
 			b, err := os.ReadFile(f)
 			require.NoError(t, err)
 			src := string(b)

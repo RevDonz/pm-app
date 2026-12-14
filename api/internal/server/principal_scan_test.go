@@ -200,6 +200,7 @@ func goStringLiterals(src []byte) []string {
 var inlineAllowlist = map[string]string{
 	filepath.Join("search", "query.go"):  "search: one statement planned per call (DescribeExec)",
 	filepath.Join("search", "lookup.go"): "key lookup, same read transaction as search",
+	filepath.Join("search", "pages.go"):  "page hits of the same search (DescribeExec)",
 }
 
 var placeholder = regexp.MustCompile(`^\$([0-9]+)$`)

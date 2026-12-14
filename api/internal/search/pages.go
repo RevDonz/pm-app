@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"pmapp/internal/access"
+	"pmapp/internal/auth"
 	"pmapp/internal/db"
 )
 
@@ -23,12 +25,14 @@ const PageLimit = 5
 const pageCandidates = "100"
 
 // visiblePages is the FROM of both branches of searchPagesSQL, and the only
-// way a page reaches them: its project and the visibility join (inlined by
-// the planner, like visibleFrom's).
+// way a page reaches them: its project and the principal's projects (inlined
+// by the planner, like visibleFrom's). The general pages are in the system
+// project: public, so sessions and all-projects tokens find them; a
+// per-project token never does.
 const visiblePages = `
      FROM pages pg
      JOIN projects p ON p.id = pg.project_id
-     JOIN pm_visible_project_ids($1::uuid) v ON v.project_id = pg.project_id`
+     JOIN pm_principal_project_ids($1::uuid, $10::uuid) v ON v.project_id = pg.project_id`
 
 // pagesWhere filters pg and p by $5 (project_id, only narrows) and $6
 // (scope). A page has no archive of its own: it follows its project.
@@ -57,6 +61,7 @@ const pageTouched = `GREATEST(pg.updated_at, pg.content_updated_at)`
 //	$4 trigram branch on (q has ≥ 3 letters or digits)
 //	$8 anyWord of $3, for ts_headline only
 //	$9 the longest word of q, or "" when q is one word or all are short
+//	$10 token id (access.TokenID: NULL for a session)
 //
 // One branch per matcher, so each uses its index (pages_search_idx,
 // pages_title_trgm_idx), and each has its LIMIT after visibility and scope.
@@ -127,14 +132,14 @@ type PageHit struct {
 }
 
 // pageArgs are the arguments of searchPagesSQL.
-func pageArgs(user uuid.UUID, p params) []any {
+func pageArgs(user auth.User, p params) []any {
 	longest := ""
 	for _, w := range tokens(p.q) {
 		if w != p.q && wordRunes(w) >= trigramMinWordRunes && wordRunes(w) > wordRunes(longest) {
 			longest = w
 		}
 	}
-	return []any{user, p.esc, p.tsq, p.trigram, p.projectID, string(p.scope), PageLimit, anyWord(p.tsq), longest}
+	return []any{user.ID, p.esc, p.tsq, p.trigram, p.projectID, string(p.scope), PageLimit, anyWord(p.tsq), longest, access.TokenID(user)}
 }
 
 // pagesTimeout bounds the page query on its own: pages are an extra, tasks
@@ -144,7 +149,7 @@ const pagesTimeout = "1s"
 // pagesOrNone is runPages in a savepoint: when it takes longer than
 // pagesTimeout it is logged, without the query, and the search goes on
 // without pages.
-func pagesOrNone(ctx context.Context, tx pgx.Tx, user uuid.UUID, p params) ([]PageHit, error) {
+func pagesOrNone(ctx context.Context, tx pgx.Tx, user auth.User, p params) ([]PageHit, error) {
 	var out []PageHit
 	err := db.WithSavepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -161,7 +166,7 @@ func pagesOrNone(ctx context.Context, tx pgx.Tx, user uuid.UUID, p params) ([]Pa
 
 // runPages executes searchPagesSQL for user, in rank order. There are no
 // pages in the intake scope, and none without a word to match.
-func runPages(ctx context.Context, tx pgx.Tx, user uuid.UUID, p params) ([]PageHit, error) {
+func runPages(ctx context.Context, tx pgx.Tx, user auth.User, p params) ([]PageHit, error) {
 	out := []PageHit{}
 	if p.scope == ScopeIntake || (p.tsq == "" && !p.trigram) {
 		return out, nil
