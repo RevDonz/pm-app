@@ -32,6 +32,7 @@ var TokenRoutes = []auth.TokenRoute{
 	{Method: "GET", Pattern: "/api/pages/{id}", Scope: auth.ScopeRead},
 	{Method: "GET", Pattern: "/api/projects/{id}/analytics", Scope: auth.ScopeRead},
 	{Method: "GET", Pattern: "/api/analytics/overview", Scope: auth.ScopeRead},
+	{Method: "GET", Pattern: "/api/openapi.json", Scope: auth.ScopeRead},
 	// write (includes read)
 	{Method: "POST", Pattern: "/api/projects/{id}/items", Scope: auth.ScopeWrite},
 	{Method: "PATCH", Pattern: "/api/items/{id}", Scope: auth.ScopeWrite},

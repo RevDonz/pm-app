@@ -33,6 +33,7 @@ import (
 	"pmapp/internal/members"
 	"pmapp/internal/modules"
 	"pmapp/internal/notify"
+	"pmapp/internal/openapi"
 	"pmapp/internal/pages"
 	"pmapp/internal/projects"
 	"pmapp/internal/realtime"
@@ -209,6 +210,7 @@ func New(deps Deps) http.Handler {
 			csvimport.Source{Name: csvimport.SourceLinear, Parse: linear.Parse, ErrNot: linear.ErrNotLinear,
 				NotCode: "not_linear_csv", NotMessage: linear.MsgNotLinear},
 		).Mount(r)
+		openapi.Mount(r, auth.RequireUser(sessions))
 		requesterH.Mount(r)                                             // public: no session
 		pages.NewShareHandlers(deps.Pool, deps.TrustedProxies).Mount(r) // public: no session
 	})

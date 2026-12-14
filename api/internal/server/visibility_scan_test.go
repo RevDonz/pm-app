@@ -18,7 +18,7 @@ import (
 // tokenPackages are the packages with routes in server.TokenRoutes (checked by
 // TestTokenRoutePackagesAreScanned), plus mutation, which they share, and
 // views, whose SpecForUse analytics calls for a token.
-var tokenPackages = []string{"items", "workflow", "comments", "relations", "projects", "search", "attachments", "cycles", "archive", "mutation", "analytics", "pages", "views"}
+var tokenPackages = []string{"items", "workflow", "comments", "relations", "projects", "search", "attachments", "cycles", "archive", "mutation", "analytics", "pages", "views", "openapi"}
 
 // visibilityTerms are the session-only visibility primitives. In a token
 // package every check must go through the principal (package access,
