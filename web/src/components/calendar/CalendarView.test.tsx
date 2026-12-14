@@ -371,7 +371,8 @@ test("the bar for a month without due tasks, not with a filter; NoFilterMatches;
   rerender({ items: new Map() });
   expect(host.textContent).toContain("Belum ada task");
   expect(host.textContent).not.toContain(bar);
-  expect(grid()).not.toBeNull();
+  // Below the grid, which keeps its place.
+  expect(grid()!.compareDocumentPosition(host.querySelector("#empty-project-title")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 test("an archived project: no + and no quick add, the days still open", () => {

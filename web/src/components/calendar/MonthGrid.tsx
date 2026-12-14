@@ -81,8 +81,10 @@ export interface MonthGridProps {
   trayFixed: boolean;
   trayOpen: boolean;
   onTrayOpen: (open: boolean) => void;
-  /** Between the month header and the grid: the empty-month bar, NoFilterMatches, EmptyProject. */
+  /** Between the month header and the grid: the empty-month bar, NoFilterMatches. */
   notice?: ReactNode;
+  /** Below the grid: EmptyProject, so the grid stands where it always does. */
+  footer?: ReactNode;
 }
 
 /**
@@ -90,7 +92,7 @@ export interface MonthGridProps {
  * not a cell: the arrows, Home/End and PageUp/PageDown move it, also into another month, and it stays on that
  * date whatever changes in the cells.
  */
-export function MonthGrid({ month, today, onMonthChange, items, categoryOf, hrefFor, onOpen, members, onAdd, addDisabled, targetName, readOnly, notice, sync, resyncing, filtered, trayFixed, trayOpen, onTrayOpen }: MonthGridProps) {
+export function MonthGrid({ month, today, onMonthChange, items, categoryOf, hrefFor, onOpen, members, onAdd, addDisabled, targetName, readOnly, notice, footer, sync, resyncing, filtered, trayFixed, trayOpen, onTrayOpen }: MonthGridProps) {
   // How wide a day is: the window, less the tray beside the grid.
   const small = useMediaQuery("(max-width: 1023px)");
   const trayShown = !readOnly && (trayFixed || trayOpen);
@@ -355,6 +357,7 @@ export function MonthGrid({ month, today, onMonthChange, items, categoryOf, href
               />
             )}
           </div>
+          {footer}
           {open && !open.wait && (
             <DayPopover
               key={`${open.date} ${open.mode}`}
