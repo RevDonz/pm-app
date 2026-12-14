@@ -119,7 +119,8 @@ export const PageRow = memo(function PageRow({ page, sub, href, selected, change
           {title}
         </Link>
         <div className="flex items-center gap-2">
-          <p title={changed} className="min-w-0 flex-1 truncate text-xs text-muted">
+          {/* Muted text on the selected row's tint is under 4.5:1. */}
+          <p title={changed} className={cn("min-w-0 flex-1 truncate text-xs", selected ? "text-text" : "text-muted")}>
             {changed}
           </p>
           {openBy && <OpenBy people={openBy} />}
