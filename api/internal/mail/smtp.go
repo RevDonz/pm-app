@@ -6,6 +6,8 @@ import (
 	"crypto/x509"
 	"fmt"
 	"net"
+	"net/url"
+	"strings"
 	"time"
 
 	gomail "github.com/wneessen/go-mail"
@@ -26,15 +28,46 @@ type smtpSender struct {
 	// implicitTLS is true for port 465 (TLS from the first byte); rootCAs is test-only.
 	implicitTLS bool
 	rootCAs     *x509.CertPool
+	// helo is the name announced in EHLO; "" = go-mail's default, the OS host name.
+	helo string
+	// dialAddr, when set, is dialled instead of host:port. Test-only.
+	dialAddr string
 }
 
 // NewSMTPSender builds a Sender from config. Port 587 uses STARTTLS, 465
-// implicit TLS; with no username it sends plain and unauthenticated (Mailpit).
+// implicit TLS. With no username it sends unauthenticated: STARTTLS stays
+// mandatory (a relay that knows this server by its IP address, such as
+// smtp-relay.gmail.com), except to this machine itself (Mailpit), which gets plain SMTP.
 func NewSMTPSender(cfg config.Config) Sender { return NewSMTPSenderWithTimeout(cfg, SMTPTimeout) }
 
 // NewSMTPSenderWithTimeout is NewSMTPSender with a custom timeout (tests).
 func NewSMTPSenderWithTimeout(cfg config.Config, d time.Duration) Sender {
-	return &smtpSender{timeout: d, host: cfg.SMTPHost, port: cfg.SMTPPort, username: cfg.SMTPUsername, password: cfg.SMTPPassword, from: cfg.SMTPFrom, implicitTLS: cfg.SMTPPort == 465}
+	return &smtpSender{timeout: d, host: cfg.SMTPHost, port: cfg.SMTPPort, username: cfg.SMTPUsername, password: cfg.SMTPPassword, from: cfg.SMTPFrom, implicitTLS: cfg.SMTPPort == 465, helo: heloName(cfg.BaseURL)}
+}
+
+// heloName is the public host name of the app. The default, the container's
+// host name ("3f9c1c2a7b1e"), is no domain name, and relays such as Google's
+// may refuse it. "" when the app has no domain (dev, an IP address).
+func heloName(baseURL string) string {
+	u, err := url.Parse(baseURL)
+	if err != nil || !strings.Contains(u.Hostname(), ".") || net.ParseIP(u.Hostname()) != nil {
+		return ""
+	}
+	return u.Hostname()
+}
+
+// IsLocalHost reports whether an SMTP host is the local machine.
+func IsLocalHost(h string) bool {
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// tlsDial: TLS from the first byte (port 465), except for plain SMTP to this machine.
+func (s *smtpSender) tlsDial() bool {
+	return s.implicitTLS && (s.username != "" || !IsLocalHost(s.host))
 }
 
 func (s *smtpSender) Send(ctx context.Context, to, subject, html, text string) error {
@@ -48,9 +81,12 @@ func (s *smtpSender) Send(ctx context.Context, to, subject, html, text string) e
 		}
 	}()
 	dial := func(dctx context.Context, network, addr string) (net.Conn, error) {
+		if s.dialAddr != "" {
+			addr = s.dialAddr
+		}
 		var conn net.Conn
 		var err error
-		if s.username != "" && s.implicitTLS {
+		if s.tlsDial() {
 			conn, err = (&tls.Dialer{Config: &tls.Config{ServerName: s.host, MinVersion: tls.VersionTLS12, RootCAs: s.rootCAs}}).DialContext(dctx, network, addr)
 		} else {
 			conn, err = (&net.Dialer{}).DialContext(dctx, network, addr)
@@ -62,12 +98,18 @@ func (s *smtpSender) Send(ctx context.Context, to, subject, html, text string) e
 	}
 	opts := []gomail.Option{gomail.WithPort(s.port), gomail.WithTimeout(s.timeout), gomail.WithDialContextFunc(dial)}
 	switch {
-	case s.username == "":
+	case s.username == "" && IsLocalHost(s.host):
 		opts = append(opts, gomail.WithTLSPolicy(gomail.NoTLS))
 	case s.implicitTLS:
 		opts = append(opts, gomail.WithSSL())
 	default:
 		opts = append(opts, gomail.WithTLSPolicy(gomail.TLSMandatory))
+	}
+	if s.helo != "" {
+		opts = append(opts, gomail.WithHELO(s.helo))
+	}
+	if s.rootCAs != nil {
+		opts = append(opts, gomail.WithTLSConfig(&tls.Config{ServerName: s.host, MinVersion: tls.VersionTLS12, RootCAs: s.rootCAs}))
 	}
 	if s.username != "" {
 		auth := gomail.WithSMTPAuth(gomail.SMTPAuthAutoDiscover)

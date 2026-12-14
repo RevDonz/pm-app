@@ -232,8 +232,8 @@ func serve() error {
 	if cfg.SMTPHost == "" {
 		slog.Warn("SMTP_HOST is empty: email delivery is disabled, emails stay queued in the outbox")
 	} else {
-		if cfg.SMTPUsername == "" && !isLocalHost(cfg.SMTPHost) {
-			slog.Warn("SMTP_USERNAME is empty for a non-local SMTP host: mail is sent unauthenticated and in plaintext", "host", cfg.SMTPHost)
+		if cfg.SMTPUsername == "" && !mail.IsLocalHost(cfg.SMTPHost) {
+			slog.Info("SMTP_USERNAME is empty: mail is sent over TLS without a login, so the relay must accept this server's IP address", "host", cfg.SMTPHost)
 		}
 		mailWorker := mail.NewWorker(pool, mail.NewSMTPSender(cfg), wf.EmailStatusHook())
 		workers.Go(func() error {
@@ -308,11 +308,6 @@ func logRollForward(when string, res archive.RollForwardResult) {
 	if res.Memberships > 0 {
 		slog.Info(when+": module memberships of deleted items removed", "count", res.Memberships)
 	}
-}
-
-// isLocalHost reports whether an SMTP host is the local machine.
-func isLocalHost(h string) bool {
-	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
 func migrateCmd() error {

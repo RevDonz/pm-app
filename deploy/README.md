@@ -65,7 +65,7 @@ SMTP_FROM=pm-app@example.co.id
 
 - `SMTP_HOST` kosong = pengiriman email **dimatikan**; email menumpuk di antrean (outbox) dan terkirim nanti setelah SMTP diisi.
 - Bila `SMTP_HOST` diisi, `SMTP_FROM` **wajib** berupa alamat email yang valid (`pm-app@example.co.id` atau `PM App <pm-app@example.co.id>`); kalau tidak, api menolak start.
-- **`SMTP_USERNAME` kosong berarti email dikirim tanpa autentikasi dan dalam plaintext.** API mencatat peringatan di log untuk host non-lokal. Jangan dipakai untuk server SMTP di internet.
+- **`SMTP_USERNAME` kosong berarti email dikirim tanpa login**, untuk relay yang mengenali server ini dari alamat IP-nya (mis. relay Google Workspace: `SMTP_HOST=smtp-relay.gmail.com`, `SMTP_PORT=587`, `SMTP_FROM` beralamat di domain kantor). TLS tetap wajib: bila server tidak menawarkan STARTTLS, email tidak dikirim. Pengecualian hanya `localhost`/`127.0.0.1` (Mailpit), yang memakai SMTP biasa.
 - Setelah mengubah `.env`: `$DC up -d api`.
 - **Lupa password** mengirim paling banyak 3 email per alamat per jam, diam-diam (jawaban ke peminta selalu sama). Orang lain yang tahu alamat seseorang bisa menghabiskan kuota itu, sehingga permintaan pemiliknya sendiri dalam jam yang sama tidak menghasilkan email baru (tautan di email terakhir yang sudah masuk tetap berlaku). Ini disengaja untuk mencegah banjir email. Bila ada yang terkunci karena ini, tunggu satu jam atau pakai `admin reset-password` (lihat [Operator](#operator)).
 
