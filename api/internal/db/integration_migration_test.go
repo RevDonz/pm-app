@@ -70,6 +70,12 @@ func TestIntegrationMigrationsOverProduction(t *testing.T) {
 	assert.Equal(t, "32", str(`SELECT version::text FROM schema_migrations WHERE NOT dirty`))
 	assert.Equal(t, before, kept(), "up changes no row")
 
+	// Down with rows in the new tables: they go with them.
+	require.NoError(t, exec(`INSERT INTO api_tokens (id, user_id, name, token_hash, token_prefix, pw_fingerprint, scope, all_projects, expires_at)
+		VALUES (gen_random_uuid(), $1, 'skrip', sha256('t'), 'pm_abcdef', sha256('x'), 'read', true, now() + interval '30 days')`, u))
+	require.NoError(t, exec(`INSERT INTO webhooks (id, project_id, owner_user_id, url, secret, state, last_seq)
+		VALUES (gen_random_uuid(), $1, $2, 'https://x.example.com', 's', 'active', 1)`, p, u))
+
 	require.NoError(t, db.MigrateTo(url, productionVersion))
 	assert.Equal(t, "0/0/0", added(), "down leaves nothing")
 	assert.Equal(t, before, kept(), "down changes no row")

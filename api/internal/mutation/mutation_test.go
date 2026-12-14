@@ -359,6 +359,14 @@ func TestRunLockTimeoutIsProjectBusy(t *testing.T) {
 			}
 			return nil
 		},
+		// The prologue of a page write (and of items, comments, …): the busy
+		// answer passes through, it is not turned into the entity's 404.
+		"RequireEntityWrite": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := mutation.RequireEntityWrite(ctx, tx, user, func(*dbq.Queries) (uuid.UUID, error) { return pid, nil },
+				func() *httpx.Error { return &httpx.Error{Status: http.StatusNotFound, Code: "page_not_found"} },
+				mutation.RequirePagesWrite)
+			return err
+		},
 		"statement": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, `UPDATE projects SET name = 'x' WHERE id = $1`, pid)
 			return fmt.Errorf("rename: %w", err)
