@@ -1,7 +1,7 @@
-import { ApiError, apiFetch, newMutationId, RESYNC_MESSAGE } from "@/lib/api";
+import { ApiError, apiFetch, newMutationId, RESYNC_MESSAGE, WRITE_TIMEOUT_MS } from "@/lib/api";
 import { removeItem, type ProjectSync } from "@/lib/sync/ProjectSync";
 
-export const DELETE_TIMEOUT_MS = 15_000;
+export const DELETE_TIMEOUT_MS = WRITE_TIMEOUT_MS;
 export const DELETE_FAILED = "Gagal menghapus task";
 
 /**

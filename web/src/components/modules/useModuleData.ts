@@ -1,6 +1,6 @@
 "use client";
 
-import { ApiError, apiFetch, newMutationId } from "@/lib/api";
+import { ApiError, apiFetch, newMutationId, WRITE_TIMEOUT_MS } from "@/lib/api";
 import type { ModuleBody } from "@/lib/modules";
 import type { Module } from "@/lib/types";
 
@@ -10,7 +10,7 @@ import type { Module } from "@/lib/types";
 // of GET /progress (components/cycles/useCycleData useCycleProgress), which
 // goes stale with item.* and module.* events (useCycleInvalidation).
 
-const TIMEOUT_MS = 15_000;
+const TIMEOUT_MS = WRITE_TIMEOUT_MS;
 
 export function createModule(projectId: string, body: ModuleBody): Promise<Module> {
   return apiFetch<Module>(`/api/projects/${encodeURIComponent(projectId)}/modules`, { method: "POST", mutationId: newMutationId(), timeoutMs: TIMEOUT_MS, json: body });

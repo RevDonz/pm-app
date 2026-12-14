@@ -5,7 +5,7 @@ import { useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { FormError } from "@/components/ui/FormError";
-import { ApiError, newMutationId } from "@/lib/api";
+import { ApiError, newMutationId, isProjectBusy } from "@/lib/api";
 import type { Cycle } from "@/lib/types";
 import { useSheetProps } from "./CycleDialog";
 import { carryOver } from "./useCycleData";
@@ -99,7 +99,7 @@ function CarryOverForm({
       onOpenChange(false);
       onMoved(res.moved, target);
     } catch (err) {
-      setError(err instanceof ApiError && err.status >= 400 && err.status < 500 ? err.message : "Gagal memindahkan task. Coba lagi.");
+      setError(err instanceof ApiError && ((err.status >= 400 && err.status < 500) || isProjectBusy(err)) ? err.message : "Gagal memindahkan task. Coba lagi.");
     } finally {
       busyRef.current = false;
       setBusy(false);

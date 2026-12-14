@@ -109,6 +109,9 @@ describe("validateCycleDraft and cycleErrorText", () => {
     expect(cycleErrorText(new ApiError(422, "invalid_cycle", "Siklus harus 1–60 hari."))).toEqual({ dates: "Siklus harus 1–60 hari." });
     expect(cycleErrorText(new ApiError(422, "invalid_cycle_name", "Nama siklus 1–80 karakter."))).toEqual({ name: "Nama siklus 1–80 karakter." });
     expect(cycleErrorText(new ApiError(409, "project_archived", "Proyek ini diarsipkan."))).toEqual({ form: "Proyek ini diarsipkan." });
+    // A project held by an import: definite (nothing saved), so its own message shows.
+    expect(cycleErrorText(new ApiError(503, "project_busy", "Proyek sedang sibuk. Coba lagi sebentar."))).toEqual({ form: "Proyek sedang sibuk. Coba lagi sebentar." });
+    expect(cycleErrorText(new ApiError(500, "internal", "x"))).toEqual({ form: "Gagal menyimpan siklus. Coba lagi." });
     expect(cycleErrorText(new ApiError(0, "timeout", "x"))).toEqual({ form: "Gagal menyimpan siklus. Coba lagi." });
     expect(cycleErrorText(new Error("boom"))).toEqual({ form: "Gagal menyimpan siklus. Coba lagi." });
   });

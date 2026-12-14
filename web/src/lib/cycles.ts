@@ -3,7 +3,7 @@
 // checks. Dates are WIB calendar days "YYYY-MM-DD" (lib/wib.ts); "today" always
 // comes from todayWIB / useTodayWIB, never the machine's zone.
 
-import { ApiError } from "./api";
+import { ApiError, isProjectBusy } from "./api";
 import type { Cycle } from "./types";
 import { addDays, formatDayMonth } from "./wib";
 
@@ -189,6 +189,7 @@ export function validateCycleDraft(f: CycleForm): CycleFieldErrors {
 
 /** Where an api refusal shows: overlap and length under the dates, name and goal under theirs, the rest above the buttons. */
 export function cycleErrorText(err: unknown): CycleFieldErrors {
+  if (isProjectBusy(err)) return { form: err.message };
   if (!(err instanceof ApiError) || err.code === "timeout" || err.code === "network" || err.status >= 500) return { form: SAVE_FAILED };
   switch (err.code) {
     case "cycle_overlap":

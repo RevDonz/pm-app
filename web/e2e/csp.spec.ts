@@ -139,7 +139,7 @@ test("every Fase 1–2 screen loads without a CSP violation", async ({ browser, 
     await visit(a, `/p/${project.key}/archive`, a.getByRole("heading", { name: "Arsip" }));
     await expect(a.getByText("Tugas CSP diarsipkan")).toBeVisible();
     await visit(a, `/p/${project.key}/settings`, a.getByRole("heading", { name: "Pengaturan proyek", level: 2 }));
-    await visit(a, `/p/${project.key}/import`, a.getByRole("heading", { name: /Impor dari Trello/ }));
+    await visit(a, `/p/${project.key}/import`, a.getByRole("heading", { name: /^Impor task ke/ }));
     await visit(a, "/inbox", a.getByRole("heading", { name: "Inbox", exact: true }));
     await visit(a, "/admin/members", a.getByRole("heading", { name: "Anggota", exact: true }));
     await live(a);

@@ -4,7 +4,7 @@
 // cancelled tasks leave the denominator (the sub-task rule, spec §5.2).
 
 import { useCallback, useSyncExternalStore } from "react";
-import { ApiError } from "./api";
+import { ApiError, isProjectBusy } from "./api";
 import type { Item, Module, Status } from "./types";
 import { formatDayMonth } from "./wib";
 
@@ -168,6 +168,7 @@ export function validateModuleDraft(f: ModuleForm): ModuleFieldErrors {
 
 /** An api error next to the field it is about; the rest (and a lost answer) as a form error. */
 export function moduleErrorText(err: unknown): ModuleFieldErrors {
+  if (isProjectBusy(err)) return { form: err.message };
   if (!(err instanceof ApiError) || err.code === "timeout" || err.code === "network" || err.status >= 500) return { form: SAVE_FAILED };
   switch (err.code) {
     case "module_name_taken":

@@ -1,0 +1,14 @@
+ID,Team,Title,Description,Status,Estimate,Priority,Project ID,Project,Creator,Assignee,Labels,Cycle Number,Cycle Name,Cycle Start,Cycle End,Created,Updated,Started,Triaged,Completed,Canceled,Archived,Due Date,Parent issue,Initiatives,Project Milestone ID,Project Milestone,SLA Status,Roadmaps
+ENG-1,ENG,Rancang skema,"Skema **awal**.
+
+- tabel a
+- tabel b",Done,3,Urgent,p-1,Platform,Rina Contoh,budi@contoh.test,"backend, api",1,Sprint 1,2026-01-05T00:00:00.000Z,2026-01-19T00:00:00.000Z,2026-01-05T02:00:00.000Z,,,,2026-01-10T03:00:00.000Z,,,,,,,,,
+ENG-2,ENG,Endpoint login,,In Progress,,2,,Platform,,Rina Contoh,,2,Sprint 2,2026-12-07T00:00:00.000Z,2026-12-21T00:00:00.000Z,2026-12-08T01:00:00.000Z,,2026-12-08T02:00:00.000Z,,,,,,ENG-1,,,,,
+ENG-3,ENG,Validasi token,,Todo,,3,,,,,,2,Sprint 2,2026-12-07T00:00:00.000Z,2026-12-21T00:00:00.000Z,2026-12-09T01:00:00.000Z,,,,,,,,ENG-2,,,,,
+ENG-4,ENG,Laporan masuk,,Triage,,0,,,,,,,,,,2026-12-10T01:00:00.000Z,,,,,,,,,,,,,
+ENG-5,ENG,Fitur lama,,Canceled,,Low,,,,,,,,,,2026-01-20T01:00:00.000Z,,,,,2026-02-01T00:00:00.000Z,,,,,,,,
+ENG-6,ENG,Duplikat bug,,Duplicate,,No priority,,,,,,,,,,2026-01-21T01:00:00.000Z,,,,,2026-01-22T00:00:00.000Z,,,,,,,,
+ENG-7,ENG,Arsip selesai,,Done,,Medium,,,,,,1,Sprint 1,2026-01-05T00:00:00.000Z,2026-01-19T00:00:00.000Z,2026-01-06T01:00:00.000Z,,,,2026-02-15T00:00:00.000Z,,2026-03-01T00:00:00.000Z,,,,,,,
+ENG-8,ENG,Arsip terbuka,,Backlog,,4,,,,,,,,,,2026-01-07T01:00:00.000Z,,,,,,2026-03-02T00:00:00.000Z,,,,,,,
+ENG-9,ENG,Halaman profil,,In Review,2.5,High,,Aplikasi Web,sari@contoh.test,,,,,,,2026-12-01T01:00:00.000Z,,,,,,,2026-12-31,,,,,,
+ENG-10,ENG,Dokumentasi,,Todo,,1,,,,,docs,,,,,2026-12-02T01:00:00.000Z,,2026-12-02T00:00:00.000Z,,,,,,,,,,Breached,Q1

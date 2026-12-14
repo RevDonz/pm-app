@@ -100,6 +100,7 @@ describe("dialog", () => {
     expect(moduleErrorText(new ApiError(422, "invalid_module_date", "x"))).toEqual({ dates: "x" });
     expect(moduleErrorText(new ApiError(422, "invalid_module_description", "y"))).toEqual({ description: "y" });
     expect(moduleErrorText(new ApiError(422, "invalid_module", "Modul tidak valid."))).toEqual({ lead: "Penanggung jawab ini tidak bisa dipilih. Pilih anggota lain." });
+    expect(moduleErrorText(new ApiError(503, "project_busy", "Proyek sedang sibuk. Coba lagi sebentar."))).toEqual({ form: "Proyek sedang sibuk. Coba lagi sebentar." });
     expect(moduleErrorText(new ApiError(0, "network", "offline"))).toEqual({ form: "Gagal menyimpan modul. Coba lagi." });
     expect(moduleErrorText(new ApiError(409, "project_archived", "Proyek ini diarsipkan."))).toEqual({ form: "Proyek ini diarsipkan." });
   });
