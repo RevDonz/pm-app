@@ -87,3 +87,24 @@ test("a dead link says so", async () => {
   await show();
   expect(host.textContent).toContain("Tautan ini sudah dimatikan.");
 });
+
+test("a picture opens to be seen, with its name and a download; other files only download", async () => {
+  const second = "0199a000-0000-7000-8000-000000000003";
+  answer = { status: 200, body: { ...task, attachments: [...task.attachments, { id: second, file_name: "foto.jpg", size_bytes: 100, has_preview: true }] } };
+  await show();
+  const open = (name: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="Lihat ${name}"]`);
+  expect(open("catatan.pdf")).toBeNull();
+  await act(async () => open("layar.png")!.click());
+  const dialog = () => document.querySelector('[role="dialog"]')!;
+  const shown = () => dialog().querySelector("img")!.getAttribute("src");
+  const next = () => dialog().querySelector<HTMLButtonElement>('button[aria-label="Gambar berikutnya"]')!;
+  expect(shown()).toBe(`${files()}/${IMG}`);
+  expect(dialog().textContent).toContain("layar.png");
+  expect(dialog().querySelector("a[download]")!.getAttribute("href")).toBe(`${files()}/${IMG}`);
+  await act(async () => next().click());
+  expect(shown()).toBe(`${files()}/${second}`);
+  await act(async () => next().click()); // round to the first again
+  expect(shown()).toBe(`${files()}/${IMG}`);
+  await act(async () => void dialog().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })));
+  expect(shown()).toBe(`${files()}/${second}`);
+});

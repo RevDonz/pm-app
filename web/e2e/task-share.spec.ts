@@ -127,6 +127,13 @@ test("share a task, read it and its files without an account, switch it off and 
   const thumb = main.locator("img[src$='/thumb']");
   await expect.poll(() => thumb.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
   const download = s.waitForEvent("download");
+  // A click on the picture shows it large; Esc brings the task back.
+  const page = main.page();
+  await main.getByRole("button", { name: "Lihat tangkapan.png" }).click();
+  const viewer = page.getByRole("dialog", { name: "tangkapan.png" });
+  await expect.poll(() => viewer.locator("img").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+  await page.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0);
   await main.getByRole("link", { name: "Unduh tangkapan.png" }).click();
   expect((await download).suggestedFilename()).toBe("tangkapan.png");
   const file = (await main.getByRole("link", { name: "Unduh tangkapan.png" }).getAttribute("href"))!;
