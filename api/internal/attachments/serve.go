@@ -132,7 +132,7 @@ func (h *Handlers) serve(w http.ResponseWriter, r *http.Request, thumb bool) {
 			return
 		}
 		key, ctype, etag = *a.ThumbKey, "image/jpeg", `"`+hex.EncodeToString(a.Sha256)+`-t"`
-		name = thumbName(name)
+		name = ThumbName(name)
 	}
 	if h.store == nil {
 		slog.Error("attachments: serve with uploads disabled", "attachment", id)
@@ -151,11 +151,7 @@ func (h *Handlers) serve(w http.ResponseWriter, r *http.Request, thumb bool) {
 	}
 	defer f.Close()
 	hd := w.Header()
-	hd.Set("Content-Type", ctype)
-	hd.Set("Content-Disposition", ContentDisposition(name))
-	hd.Set("X-Content-Type-Options", "nosniff")
-	hd.Set("Content-Security-Policy", "sandbox; default-src 'none'")
-	hd.Set("Cross-Origin-Resource-Policy", "same-origin")
+	SetDownloadHeaders(hd, ctype, name)
 	hd.Set("Cache-Control", "private, no-cache")
 	hd.Set("Vary", "Cookie")
 	hd.Set("ETag", etag)
@@ -163,9 +159,20 @@ func (h *Handlers) serve(w http.ResponseWriter, r *http.Request, thumb bool) {
 	http.ServeContent(w, r, "", time.Time{}, f)
 }
 
-// thumbName is the download name of a thumbnail: it is a JPEG whatever the
+// SetDownloadHeaders is how every stored file leaves the api, to a member or
+// through a public link: its sniffed type, always as a download, never
+// sniffed again, sandboxed and not embeddable by another origin.
+func SetDownloadHeaders(hd http.Header, contentType, name string) {
+	hd.Set("Content-Type", contentType)
+	hd.Set("Content-Disposition", ContentDisposition(name))
+	hd.Set("X-Content-Type-Options", "nosniff")
+	hd.Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	hd.Set("Cross-Origin-Resource-Policy", "same-origin")
+}
+
+// ThumbName is the download name of a thumbnail: it is a JPEG whatever the
 // original was.
-func thumbName(name string) string {
+func ThumbName(name string) string {
 	if i := strings.LastIndexByte(name, '.'); i > 0 {
 		name = name[:i]
 	}

@@ -19,7 +19,7 @@ import { cn } from "@/components/ui/cn";
 import { openLinks } from "@/components/ui/openLinks";
 import { FILE_GUARD } from "./fileGuard";
 import { MentionEnv, MentionListbox, mentionPopup, type Popup } from "./mentionList";
-import { RichText } from "./RichText";
+import { docHasContent, RichText } from "./RichText";
 import type { ItemDescription } from "./useItemDescription";
 import { PATCH_TIMEOUT_MS } from "./useItemPatch";
 
@@ -67,20 +67,10 @@ export interface DescriptionEditorProps {
   readOnly?: boolean;
 }
 
+export { docHasContent };
+
 /** A read-only task without a description (none, or a document of empty paragraphs). */
 export const NO_DESCRIPTION = "Belum ada deskripsi.";
-
-/** Whether a description document holds anything to show: text that is not blank, or any node but paragraphs and breaks. */
-export function docHasContent(doc: Json): boolean {
-  const walk = (n: unknown): boolean => {
-    if (!n || typeof n !== "object") return false;
-    const node = n as { type?: string; text?: string; content?: unknown[] };
-    if (node.type === "text") return (node.text ?? "").trim() !== "";
-    if (node.type && !["doc", "paragraph", "hardBreak"].includes(node.type)) return true;
-    return (node.content ?? []).some(walk);
-  };
-  return walk(doc);
-}
 
 /** Unsaved edits reach sessionStorage this long after the last keystroke (and at once on pagehide/unmount). */
 export const DRAFT_DEBOUNCE_MS = 500;

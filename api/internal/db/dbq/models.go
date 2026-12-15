@@ -466,6 +466,10 @@ type WorkItem struct {
 	IntakeDeclinedAt   pgtype.Timestamptz `json:"intake_declined_at"`
 	ImportSource       *string            `json:"import_source"`
 	ImportRef          *string            `json:"import_ref"`
+	ShareToken         *string            `json:"share_token"`
+	ShareTokenHash     []byte             `json:"share_token_hash"`
+	SharedBy           *uuid.UUID         `json:"shared_by"`
+	SharedAt           pgtype.Timestamptz `json:"shared_at"`
 }
 
 type WorkItemAssignee struct {

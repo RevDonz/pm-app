@@ -12,7 +12,9 @@ import { LoadFailed } from "@/components/ui/LoadFailed";
 import { ApiError } from "@/lib/api";
 import { fetchSharedRoot, fetchSharedSub, type SharedPage, type SharedRoot } from "@/lib/pageShare";
 import { pageTitle } from "@/lib/pages";
+import type { SharedTask } from "@/lib/taskShare";
 import type { Member } from "@/lib/types";
+import { SharedTaskView } from "./SharedTaskView";
 
 // The page schema (TipTap) draws on the client only.
 const PageContent = dynamic(() => import("@/components/pages/PageContent").then((m) => m.PageContent), { ssr: false, loading: () => <PageTextSkeleton /> });
@@ -27,13 +29,14 @@ type Load =
   /** Too many are opening documents right now (503); the link is fine. */
   | { kind: "busy" }
   /** `page` null: this sub-page is not there (any more). */
-  | { kind: "ready"; root: SharedRoot; page: SharedPage | null };
+  | { kind: "ready"; root: SharedRoot; page: SharedPage | null }
+  | { kind: "task"; task: SharedTask };
 
 const isGone = (err: unknown) => err instanceof ApiError && err.status === 404;
 
 /**
- * A shared page (/s/{token}, `sub` = one of its sub-pages): title, text, and the way between them, for someone
- * without an account. Every view reads the link again, so one that was switched off shows nothing more.
+ * A public link (/s/{token}): a shared page (`sub` = one of its sub-pages) with title, text and the way between
+ * them, or a shared task (SharedTaskView), for someone without an account. Every view reads the link again, so one that was switched off shows nothing more.
  */
 export function SharedPageView({ token, sub }: { token: string; sub: string | null }) {
   const [attempt, setAttempt] = useState(0);
@@ -51,8 +54,11 @@ export function SharedPageView({ token, sub }: { token: string; sub: string | nu
       let next: Load;
       try {
         const root = await fetchSharedRoot(token, ctl.signal);
-        const page = sub === null ? root : await fetchSharedSub(token, sub, ctl.signal).catch((err) => (isGone(err) ? null : Promise.reject(err)));
-        next = { kind: "ready", root, page };
+        if ("kind" in root) next = { kind: "task", task: root };
+        else {
+          const page = sub === null ? root : await fetchSharedSub(token, sub, ctl.signal).catch((err) => (isGone(err) ? null : Promise.reject(err)));
+          next = { kind: "ready", root, page };
+        }
       } catch (err) {
         const busy = err instanceof ApiError && err.status === 503;
         next = { kind: isGone(err) ? "gone" : busy ? "busy" : "failed" };
@@ -62,7 +68,7 @@ export function SharedPageView({ token, sub }: { token: string; sub: string | nu
     return () => ctl.abort();
   }, [token, sub, key]);
 
-  const title = load.kind === "ready" && load.page ? pageTitle(load.page) : null;
+  const title = load.kind === "task" ? load.task.title : load.kind === "ready" && load.page ? pageTitle(load.page) : null;
   useEffect(() => {
     if (title) document.title = `${title} · ${appName}`;
   }, [title, appName]);
@@ -90,6 +96,14 @@ export function SharedPageView({ token, sub }: { token: string; sub: string | nu
     return (
       <Frame>
         <Unavailable />
+      </Frame>
+    );
+  }
+
+  if (load.kind === "task") {
+    return (
+      <Frame>
+        <SharedTaskView token={token} task={load.task} />
       </Frame>
     );
   }
@@ -158,7 +172,7 @@ function Frame({ children }: { children: React.ReactNode }) {
   );
 }
 
-function Unavailable({ title = "Halaman tidak tersedia.", hint = "Tautan ini sudah dimatikan, atau alamatnya salah." }: { title?: string; hint?: string }) {
+function Unavailable({ title = "Halaman tidak tersedia.", hint = "Tautan ini sudah dimatikan." }: { title?: string; hint?: string }) {
   return (
     <div>
       <h1 className="text-2xl font-bold">{title}</h1>

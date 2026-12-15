@@ -101,7 +101,7 @@ case "$code" in
   *) ok "GET /internal/collab/load is not routed (-> $code)" ;;
 esac
 
-# 9. Public page links (/s/{token}): reachable without a session, kept out of caches, Referer and search
+# 9. Public page and task links (/s/{token}): reachable without a session, kept out of caches, Referer and search
 #    engines; a link that does not exist is 404 share_not_found. Switching one on or off needs a session.
 token=$(printf 'A%.0s' {1..43})
 for path in "s/$token" "api/share/$token"; do
@@ -120,6 +120,20 @@ done
 code=$(curl "${CURL_OPTS[@]}" -o /dev/null -w '%{http_code}' "$BASE/api/pages/00000000-0000-7000-8000-000000000000/share" 2>/dev/null) || true
 code=${code:-000}
 if [[ "$code" == "401" ]]; then ok "GET /api/pages/<id>/share without session -> 401"; else fail "GET /api/pages/<id>/share without session -> $code, expected 401"; fi
+# A shared task uses the same /s and /api/share addresses; its files have their own routes, with the same
+# 404 and headers for a link that does not exist. Switching one on or off needs a session.
+for path in "files/00000000-0000-7000-8000-000000000000" "files/00000000-0000-7000-8000-000000000000/thumb"; do
+  label="GET /api/share/<no such link>/${path%%/*}/<id>${path##*-000000000000}"
+  out=$(curl "${CURL_OPTS[@]}" -D - -w '\n%{http_code}' "$BASE/api/share/$token/$path" 2>/dev/null | tr -d "\r") || out=""
+  code="${out##*$'\n'}"
+  if [[ "$code" == "404" && "$out" == *share_not_found* ]]; then ok "$label -> 404 share_not_found"; else fail "$label -> ${code:-000}, expected 404 share_not_found"; fi
+  for h in '^referrer-policy: no-referrer$' '^cache-control:.*no-store' '^x-robots-tag:.*noindex'; do
+    if grep -qi "$h" <<<"$out"; then ok "$label has ${h#^}"; else fail "$label lacks ${h#^}"; fi
+  done
+done
+code=$(curl "${CURL_OPTS[@]}" -o /dev/null -w '%{http_code}' "$BASE/api/items/00000000-0000-7000-8000-000000000000/share" 2>/dev/null) || true
+code=${code:-000}
+if [[ "$code" == "401" ]]; then ok "GET /api/items/<id>/share without session -> 401"; else fail "GET /api/items/<id>/share without session -> $code, expected 401"; fi
 
 # 10. API tokens (Fase 3c): the OpenAPI document needs a session or a token, a bad token is refused with its own
 #     code, and another Authorization scheme (a proxy's Basic auth) does not turn a request into a token request.

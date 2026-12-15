@@ -37,6 +37,7 @@ import (
 	"pmapp/internal/realtime"
 	"pmapp/internal/server"
 	"pmapp/internal/storage"
+	"pmapp/internal/taskshare"
 	"pmapp/internal/webhooks"
 	"pmapp/internal/workflow"
 )
@@ -239,6 +240,12 @@ func runAfterRestore(ctx context.Context, pool *pgxpool.Pool, out io.Writer, rev
 		return fmt.Errorf("after-restore did not finish; do not start the api, run this command again: %w", err)
 	}
 	fmt.Fprintf(out, "%d public page link(s) switched off; share those pages again where still wanted\n", links)
+	// The same for task links, 0 on a backup that predates them.
+	taskLinks, err := taskshare.EndAll(ctx, pool)
+	if err != nil {
+		return fmt.Errorf("after-restore did not finish; do not start the api, run this command again: %w", err)
+	}
+	fmt.Fprintf(out, "%d public task link(s) switched off; share those tasks again where still wanted\n", taskLinks)
 	if !hasTokens {
 		fmt.Fprintln(out, "this backup has no API tokens table (older version): no tokens to check")
 		return nil

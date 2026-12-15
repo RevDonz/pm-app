@@ -48,7 +48,9 @@ const (
 	publicMention = "Anggota"
 )
 
-func errShareNotFound() *httpx.Error {
+// ErrShareNotFound is the one answer of every dead or unknown public link, a
+// task's included.
+func ErrShareNotFound() *httpx.Error {
 	return &httpx.Error{Status: http.StatusNotFound, Code: "share_not_found", Message: "Halaman tidak tersedia."}
 }
 
@@ -280,6 +282,24 @@ type ShareHandlers struct {
 	wait   time.Duration
 	cache  *renderCache
 	render func(content []byte) ([]byte, error)
+	other  OtherLinks // nil: pages only
+}
+
+// OtherLinks are the public links under /api/share/{token} that are not a
+// page's (tasks). They share this handler's headers, rate limit, concurrency
+// bounds and 404.
+type OtherLinks interface {
+	// Has says whether hash is a live link of this kind.
+	Has(ctx context.Context, hash []byte) (bool, error)
+	// Answer is the whole public body; ErrShareNotFound when the link died
+	// meanwhile. It runs holding a render slot.
+	Answer(ctx context.Context, hash []byte) ([]byte, error)
+}
+
+// WithOtherLinks sets what answers a token that is no page's. It returns h.
+func (h *ShareHandlers) WithOtherLinks(o OtherLinks) *ShareHandlers {
+	h.other = o
+	return h
 }
 
 func NewShareHandlers(pool *pgxpool.Pool, trusted []netip.Prefix) *ShareHandlers {
@@ -323,9 +343,9 @@ func (h *ShareHandlers) rateLimit(next http.Handler) http.Handler {
 	})
 }
 
-// shareHash returns the hash to look a link up by, or false when raw does not
+// ShareHash returns the hash to look a link up by, or false when raw does not
 // have the shape token.New produces (never looked up).
-func shareHash(raw string) ([]byte, bool) {
+func ShareHash(raw string) ([]byte, bool) {
 	if len(raw) != 43 {
 		return nil, false
 	}
@@ -347,7 +367,7 @@ type sharedView struct {
 func look(ctx context.Context, q *dbq.Queries, hash []byte, sub *uuid.UUID) (sharedView, error) {
 	p, err := q.GetSharedPage(ctx, hash)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return sharedView{}, errShareNotFound()
+		return sharedView{}, ErrShareNotFound()
 	}
 	if err != nil {
 		return sharedView{}, fmt.Errorf("share: page: %w", err)
@@ -355,7 +375,7 @@ func look(ctx context.Context, q *dbq.Queries, hash []byte, sub *uuid.UUID) (sha
 	if sub != nil {
 		s, err := q.GetSharedSubPage(ctx, dbq.GetSharedSubPageParams{ID: *sub, ProjectID: p.ProjectID, ParentID: p.ID})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return sharedView{}, errShareNotFound()
+			return sharedView{}, ErrShareNotFound()
 		}
 		if err != nil {
 			return sharedView{}, fmt.Errorf("share: sub-page: %w", err)
@@ -401,7 +421,8 @@ func renderPublic(content []byte) ([]byte, error) {
 	return doc, nil
 }
 
-var errShareBusy = &httpx.Error{Status: http.StatusServiceUnavailable, Code: "share_busy", Message: "Halaman sedang ramai dibuka. Coba lagi sebentar lagi."}
+// ErrShareBusy answers a public request the server has no room for now.
+var ErrShareBusy = &httpx.Error{Status: http.StatusServiceUnavailable, Code: "share_busy", Message: "Halaman sedang ramai dibuka. Coba lagi sebentar lagi."}
 
 // document is the page asked for with its rendered document: from the cache,
 // else rendered in one of the slots, after checking the link once more (it may
@@ -415,16 +436,11 @@ func (h *ShareHandlers) document(ctx context.Context, hash []byte, sub *uuid.UUI
 	if doc, release, ok := h.cache.acquire(v.key); ok {
 		return v, doc, release, nil
 	}
-	timer := time.NewTimer(h.wait)
-	defer timer.Stop()
-	select {
-	case h.slots <- struct{}{}:
-		defer func() { <-h.slots }()
-	case <-timer.C:
-		return v, nil, nil, errShareBusy
-	case <-ctx.Done():
-		return v, nil, nil, ctx.Err()
+	free, err := h.slot(ctx)
+	if err != nil {
+		return v, nil, nil, err
 	}
+	defer free()
 	var content []byte
 	v, err = h.view(ctx, hash, sub, func(ctx context.Context, q *dbq.Queries, v sharedView) error {
 		var cached bool
@@ -452,9 +468,40 @@ func (h *ShareHandlers) document(ctx context.Context, hash []byte, sub *uuid.UUI
 	var ok bool
 	// Cloned: the cache counts bytes, not spare capacity.
 	if doc, release, ok = h.cache.add(v.key, bytes.Clone(doc)); !ok {
-		return v, nil, nil, errShareBusy
+		return v, nil, nil, ErrShareBusy
 	}
 	return v, doc, release, nil
+}
+
+// slot waits for one of the render slots; free gives it back.
+func (h *ShareHandlers) slot(ctx context.Context) (free func(), err error) {
+	timer := time.NewTimer(h.wait)
+	defer timer.Stop()
+	select {
+	case h.slots <- struct{}{}:
+		return func() { <-h.slots }, nil
+	case <-timer.C:
+		return nil, ErrShareBusy
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// otherBody is the answer for a token that is no page's.
+func (h *ShareHandlers) otherBody(ctx context.Context, hash []byte) ([]byte, error) {
+	ok, err := h.other.Has(ctx, hash)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, ErrShareNotFound()
+	}
+	free, err := h.slot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer free()
+	return h.other.Answer(ctx, hash)
 }
 
 func (h *ShareHandlers) root(w http.ResponseWriter, r *http.Request) { h.serve(w, r, nil) }
@@ -462,26 +509,35 @@ func (h *ShareHandlers) root(w http.ResponseWriter, r *http.Request) { h.serve(w
 func (h *ShareHandlers) sub(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
-		httpx.WriteError(w, errShareNotFound())
+		httpx.WriteError(w, ErrShareNotFound())
 		return
 	}
 	h.serve(w, r, &id)
 }
 
 func (h *ShareHandlers) serve(w http.ResponseWriter, r *http.Request, sub *uuid.UUID) {
-	hash, ok := shareHash(chi.URLParam(r, "token"))
+	hash, ok := ShareHash(chi.URLParam(r, "token"))
 	if !ok {
-		httpx.WriteError(w, errShareNotFound())
+		httpx.WriteError(w, ErrShareNotFound())
 		return
 	}
 	select {
 	case h.busy <- struct{}{}:
 		defer func() { <-h.busy }()
 	default:
-		h.fail(w, r, errShareBusy)
+		h.fail(w, r, ErrShareBusy)
 		return
 	}
-	v, doc, release, err := h.document(r.Context(), hash, sub)
+	var body []byte
+	release := func() {}
+	v, doc, done, err := h.document(r.Context(), hash, sub)
+	if done != nil {
+		release = done
+	}
+	var he *httpx.Error
+	if sub == nil && h.other != nil && errors.As(err, &he) && he.Code == ErrShareNotFound().Code {
+		body, err = h.otherBody(r.Context(), hash)
+	}
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -492,18 +548,45 @@ func (h *ShareHandlers) serve(w http.ResponseWriter, r *http.Request, sub *uuid.
 	// has no deadlines (tests).
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Now().Add(ShareWriteTimeout))
-	if writeShared(w, v, doc) && !errors.Is(rc.Flush(), os.ErrDeadlineExceeded) {
+	var sent bool
+	if body != nil {
+		sent = writeJSONBytes(w, body)
+	} else {
+		sent = writeShared(w, v, doc)
+	}
+	if sent && !errors.Is(rc.Flush(), os.ErrDeadlineExceeded) {
 		_ = rc.SetWriteDeadline(time.Time{})
 	}
 }
 
-func (h *ShareHandlers) fail(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, errShareBusy) {
+// WriteShareBusy sets Retry-After when err says the public routes are full.
+func WriteShareBusy(w http.ResponseWriter, err error) {
+	if errors.Is(err, ErrShareBusy) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(shareRenderWait/time.Second)))
 	}
+}
+
+func (h *ShareHandlers) fail(w http.ResponseWriter, r *http.Request, err error) {
+	WriteShareBusy(w, err)
 	if r.Context().Err() == nil { // else the reader has gone
 		h.mut.WriteError(w, r, err)
 	}
+}
+
+func writeJSONBytes(w http.ResponseWriter, parts ...[]byte) bool {
+	n := 0
+	for _, p := range parts {
+		n += len(p)
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(n))
+	w.WriteHeader(http.StatusOK)
+	for _, p := range parts {
+		if _, err := w.Write(p); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // writeShared writes the answer around the document without copying it: the
@@ -521,13 +604,5 @@ func writeShared(w http.ResponseWriter, v sharedView, doc []byte) bool {
 	if doc == nil {
 		doc = []byte("null")
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Content-Length", strconv.Itoa(len(head)+len(doc)+len(tail)))
-	w.WriteHeader(http.StatusOK)
-	for _, part := range [][]byte{head, doc, tail} {
-		if _, err := w.Write(part); err != nil {
-			return false
-		}
-	}
-	return true
+	return writeJSONBytes(w, head, doc, tail)
 }

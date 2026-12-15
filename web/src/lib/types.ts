@@ -148,6 +148,8 @@ export interface Item {
   cycle_id?: string | null;
   module_ids?: string[];
   attachment_count?: number;
+  /** The task has a public link ("Publik" on the panel). */
+  is_public?: boolean;
   /** null/absent for a board item; "accepted" items are on the board. */
   intake_state?: IntakeState | null;
   /** YYYY-MM-DD */

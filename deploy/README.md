@@ -522,6 +522,20 @@ Tombol **Bagikan** pada Halaman membuat tautan `/s/{token}`: siapa pun yang puny
   $DC exec -T db psql -U pm -d pm -c "SELECT p.title, pr.key, u.email AS dibagikan_oleh, p.shared_at FROM pages p JOIN projects pr ON pr.id = p.project_id LEFT JOIN users u ON u.id = p.shared_by WHERE p.share_token IS NOT NULL ORDER BY p.shared_at"
   ```
 
+### Tautan publik task
+
+Tombol **Bagikan** pada panel task membuat tautan `/s/{token}` untuk satu task. Yang terbaca tanpa login: kunci task, judul, deskripsi, kategori status, tenggat, progres subtask (hanya angka), dan **lampiran task itu** (nama, ukuran, unduhan; termasuk lampiran yang ditambahkan setelah dibagikan). Komentar, aktivitas, nama/id anggota, pemohon, label, nama proyek, dan relasi tidak ikut. Hanya pembuat task atau admin yang bisa menyalakan dan mematikannya. Tautan mati (404) bila dimatikan, task dihapus atau berstatus intake, atau proyek diarsipkan (hidup lagi saat proyek dipulihkan). Task yang diarsipkan tetap bisa dibuka. API token dan MCP tidak bisa membagikan.
+
+- Migrasi `0034` jalan otomatis saat api start: hanya kolom baru di `work_items`; tidak ada variabel `.env` baru. Pasang `api`, lalu `web`, lalu `deploy/smoke.sh`. Caddy tidak perlu di-restart (hanya komentar Caddyfile yang berubah).
+- Kembali ke image sebelumnya aman tanpa menurunkan database: selama versi lama berjalan semua tautan task mati, dan hidup lagi setelah maju lagi.
+- Lampiran diunduh apa adanya, termasuk metadata di dalam file (mis. lokasi GPS pada foto).
+- Batas pembaca anonim: task memakai batas yang sama dengan halaman. Unduhan file: 120 permintaan per menit per alamat, 32 transfer sekaligus (4 per alamat), 128 permintaan berjalan atau menunggu, dan pembaca punya 5 menit per file. Risiko yang diterima: beberapa alamat yang sengaja membaca sangat lambat bisa memenuhi slot unduhan, sehingga unduhan publik lain mendapat 503 sampai slot lepas (aplikasi anggota tidak terpengaruh).
+- Mematikan **semua** tautan task sekaligus, dan melihat task mana yang publik:
+  ```bash
+  $DC exec -T db psql -U pm -d pm -v ON_ERROR_STOP=1 -c "UPDATE work_items SET share_token = NULL, share_token_hash = NULL, shared_by = NULL, shared_at = NULL, version = version + 1 WHERE share_token IS NOT NULL"
+  $DC exec -T db psql -U pm -d pm -c "SELECT pr.key || '-' || w.number AS task, w.title, u.email AS dibagikan_oleh, w.shared_at FROM work_items w JOIN projects pr ON pr.id = w.project_id LEFT JOIN users u ON u.id = w.shared_by WHERE w.share_token IS NOT NULL ORDER BY w.shared_at"
+  ```
+
 ### Halaman umum
 
 Menu **Halaman** di sidebar berisi halaman di luar proyek (notulen, tutorial, pengumuman): semua akun yang login bisa membaca dan menulis; hapus dan tautan publik tetap hanya untuk pembuatnya atau admin. Di database, halaman itu milik satu proyek sistem tersembunyi (`projects.is_system`, nama "Halaman umum", kunci `HALUMUM` atau `HALUMUM2` dst. bila sudah dipakai). API tidak menampilkannya di daftar proyek mana pun dan menolak (403 `system_project`) semua selain halaman.
@@ -683,13 +697,13 @@ $DC up -d
 
 Nama volume `pm-app_uploads` mengikuti nama project compose (`pm-app`).
 
-**Tautan publik halaman:** `admin after-restore` juga mematikan semua tautan publik, karena tautan yang dimatikan sesudah backup dibuat akan hidup lagi. Bagikan ulang halaman yang masih perlu publik (tautannya baru).
+**Tautan publik halaman dan task:** `admin after-restore` juga mematikan semua tautan publik, karena tautan yang dimatikan sesudah backup dibuat akan hidup lagi. Bagikan ulang halaman dan task yang masih perlu publik (tautannya baru).
 
 **`admin after-restore` jangan dilewati.** Database hasil restore "mundur" dibanding browser yang masih terbuka: perubahan baru akan memakai nomor urut event yang sama dengan perubahan yang hilang, sehingga browser lama bisa diam-diam menampilkan papan yang basi. Perintah ini menaikkan nomor urut event setiap proyek sebesar 1.000.000, sehingga setiap browser yang terbuka menerima `resync_required` dan memuat ulang papan. Jalankan sekali per restore (menjalankannya dua kali tidak merusak apa pun).
 
 ### Bila .env atau dump bocor
 
-Dump berisi hash password, sesi, token undangan serta reset, dan token tautan publik halaman (apa adanya). Dump tidak memuat isi `.env`, tetapi siapa pun yang bisa membaca folder backup biasanya bisa membaca `.env`, jadi ganti semuanya. Saat restore karena insiden, kerjakan ini setelah `admin after-restore` dan **sebelum** `$DC up -d`.
+Dump berisi hash password, sesi, token undangan serta reset, dan token tautan publik halaman dan task (apa adanya). Dump tidak memuat isi `.env`, tetapi siapa pun yang bisa membaca folder backup biasanya bisa membaca `.env`, jadi ganti semuanya. Saat restore karena insiden, kerjakan ini setelah `admin after-restore` dan **sebelum** `$DC up -d`.
 
 ```bash
 # 1. Hentikan aplikasi; db tetap berjalan (collab lebih dulu menyimpan isi yang tertunda)
@@ -697,6 +711,8 @@ $DC stop web collab api
 # 2. Cabut semua sesi, tautan reset password, dan undangan yang belum dipakai: semua orang harus login lagi
 $DC exec -T db psql -U pm -d pm -v ON_ERROR_STOP=1 -c "DELETE FROM sessions" -c "DELETE FROM password_resets" -c "DELETE FROM invites WHERE accepted_at IS NULL"
 # 2b. Matikan semua tautan publik halaman (lewati bila database belum di 0028, atau sesudah `admin after-restore` yang sudah melakukannya)
+# dan task (lewati bila belum di 0034): lihat juga "Tautan publik task"
+$DC exec -T db psql -U pm -d pm -v ON_ERROR_STOP=1 -c "UPDATE work_items SET share_token = NULL, share_token_hash = NULL, shared_by = NULL, shared_at = NULL, version = version + 1 WHERE share_token IS NOT NULL"
 $DC exec -T db psql -U pm -d pm -v ON_ERROR_STOP=1 -c "UPDATE pages SET share_token = NULL, share_token_hash = NULL, shared_by = NULL, shared_at = NULL, version = version + 1 WHERE share_token IS NOT NULL"
 # 3. Password database: di Postgres dulu, baru di .env (bila Postgres menolak, .env tidak berubah)
 chmod 600 .env

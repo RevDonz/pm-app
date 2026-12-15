@@ -2,6 +2,7 @@
 // one public read behind /s/{token}, and the pure parts of both screens.
 
 import { ApiError, apiFetch, newMutationId } from "./api";
+import type { SharedTask } from "./taskShare";
 import type { Json } from "./types";
 
 export interface PageShare {
@@ -58,7 +59,8 @@ export function unconfirmed(err: unknown): ShareSubPage[] | null {
 
 const publicPath = (token: string) => `/api/share/${encodeURIComponent(token)}`;
 
-export function fetchSharedRoot(token: string, signal?: AbortSignal): Promise<SharedRoot> {
+/** What a link opens: a page with its sub-pages, or a task (which says `kind`). */
+export function fetchSharedRoot(token: string, signal?: AbortSignal): Promise<SharedRoot | SharedTask> {
   return apiFetch(publicPath(token), { signal, timeoutMs: TIMEOUT_MS });
 }
 

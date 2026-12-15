@@ -97,6 +97,10 @@ type DTO struct {
 	// CycleID is the item's cycle (spec §5.7); omitted when null (snapshot
 	// size, ruling F3): clients read a missing key as null.
 	CycleID *uuid.UUID `json:"cycle_id,omitempty"`
+	// IsPublic says the task has a public link (package taskshare), for the
+	// panel's "Publik" badge; omitted when false (snapshot size, ruling F3).
+	// The link itself is never part of an item.
+	IsPublic bool `json:"is_public,omitempty"`
 
 	removed bool `json:"-"` // set by Removed: the after of a soft delete (PlaceOf)
 }
@@ -418,6 +422,15 @@ func assemble(ctx context.Context, q *dbq.Queries, key string, rows []Row) ([]DT
 		attachments[a.ItemID] = int(a.N)
 	}
 
+	shared := map[uuid.UUID]bool{}
+	sids, err := q.ListSharedItemIDs(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("items: load shared: %w", err)
+	}
+	for _, id := range sids {
+		shared[id] = true
+	}
+
 	out := make([]DTO, len(rows))
 	for i, r := range rows {
 		d := DTO{
@@ -426,7 +439,7 @@ func assemble(ctx context.Context, q *dbq.Queries, key string, rows []Row) ([]DT
 			StatusID: r.StatusID, Priority: r.Priority, SortKey: r.SortKey,
 			AssigneeIDs: orEmpty(assignees[r.ID]), LabelIDs: orEmpty(labels[r.ID]), CreatedBy: r.CreatedBy,
 			Version: r.Version, CreatedAt: r.CreatedAt.Time, UpdatedAt: r.UpdatedAt.Time,
-			AttachmentCount: attachments[r.ID],
+			AttachmentCount: attachments[r.ID], IsPublic: shared[r.ID],
 		}
 		if r.DueDate.Valid {
 			s := r.DueDate.Time.Format(time.DateOnly)

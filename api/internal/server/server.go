@@ -44,6 +44,7 @@ import (
 	"pmapp/internal/stakeholders"
 	"pmapp/internal/statuses"
 	"pmapp/internal/storage"
+	"pmapp/internal/taskshare"
 	"pmapp/internal/views"
 	"pmapp/internal/webhooks"
 	"pmapp/internal/workflow"
@@ -194,6 +195,8 @@ func New(deps Deps) http.Handler {
 		tokensH.Mount(r) // token management: session only, not in TokenRoutes
 		projectsH.Mount(r)
 		itemsH.Mount(r)
+		// A task's public link: session only, not in TokenRoutes or MCPRoutes.
+		taskshare.NewHandlers(deps.Pool, sessions, deps.Dispatcher, deps.BaseURL).Mount(r)
 		workflowH.Mount(r)
 		commentsH.Mount(r)
 		notifyH.Mount(r)
@@ -220,8 +223,11 @@ func New(deps Deps) http.Handler {
 				NotCode: "not_linear_csv", NotMessage: linear.MsgNotLinear},
 		).Mount(r)
 		openapi.Mount(r, auth.RequireUser(sessions), renderer.AppName())
-		requesterH.Mount(r)                                             // public: no session
-		pages.NewShareHandlers(deps.Pool, deps.TrustedProxies).Mount(r) // public: no session
+		requesterH.Mount(r) // public: no session
+		// Public links (no session): pages, and tasks with their files.
+		taskPublic := taskshare.NewPublic(deps.Pool, deps.Store, deps.BaseURL, deps.TrustedProxies)
+		pages.NewShareHandlers(deps.Pool, deps.TrustedProxies).WithOtherLinks(taskPublic).Mount(r)
+		taskPublic.Mount(r)
 	})
 	return r
 }

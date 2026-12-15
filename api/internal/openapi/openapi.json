@@ -912,6 +912,10 @@
           "intake_state": {
             "type": "string"
           },
+          "is_public": {
+            "description": "Ada dan true bila task punya tautan publik; tautannya tidak disertakan.",
+            "type": "boolean"
+          },
           "key": {
             "example": "BIL-142",
             "type": "string"
@@ -1112,6 +1116,10 @@
           },
           "intake_state": {
             "type": "string"
+          },
+          "is_public": {
+            "description": "Ada dan true bila task punya tautan publik; tautannya tidak disertakan.",
+            "type": "boolean"
           },
           "key": {
             "example": "BIL-142",

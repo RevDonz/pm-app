@@ -109,7 +109,7 @@ type PageDoc struct {
 
 // ParsePageDoc is NormalizePageDoc keeping the tree.
 func ParsePageDoc(raw json.RawMessage) (*PageDoc, error) {
-	out, err := parsePageTree(raw)
+	out, err := parsePageTree(raw, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +121,7 @@ func ParsePageDoc(raw json.RawMessage) (*PageDoc, error) {
 }
 
 // parsePageTree reads raw and builds the normalised tree.
-func parsePageTree(raw json.RawMessage) (map[string]any, error) {
+func parsePageTree(raw json.RawMessage, image imageRule) (map[string]any, error) {
 	if len(raw) > MaxPageDocBytes {
 		return nil, ErrPageDocTooLarge
 	}
@@ -139,7 +139,7 @@ func parsePageTree(raw json.RawMessage) (map[string]any, error) {
 		return nil, ErrInvalidPageDoc
 	}
 	nodes := 0
-	out, err := normalizeNode(root, 1, false, &nodes)
+	out, err := normalizeNode(root, 1, false, &nodes, image)
 	if err != nil {
 		return nil, err
 	}
@@ -169,13 +169,47 @@ func encodePageDoc(root map[string]any) (json.RawMessage, error) {
 // and every mention replaced by the plain text mentionText, so no user id or
 // name leaves.
 func PublicPageDoc(raw json.RawMessage, mentionText string) (json.RawMessage, error) {
+	return publicDoc(raw, mentionText, nil)
+}
+
+// PublicTaskDoc is PublicPageDoc for a task description, which may hold image
+// nodes (written through the API; the editor has none). An image whose src
+// show accepts becomes {"type":"image","attrs":{"id":<attachment id>}}, with
+// nothing else of it; any other becomes the text placeholder. No src leaves.
+func PublicTaskDoc(raw json.RawMessage, mentionText, placeholder string, show func(src string) (string, bool)) (json.RawMessage, error) {
+	hidden := 0
+	return publicDoc(raw, mentionText, func(attrs map[string]any, inline bool) map[string]any {
+		src, _ := attrs["src"].(string)
+		if id, ok := show(src); ok {
+			return map[string]any{"type": "image", "attrs": map[string]any{"id": id}}
+		}
+		if hidden++; hidden > MaxImagePlaceholders {
+			return nil
+		}
+		t := map[string]any{"type": "text", "text": placeholder}
+		if inline {
+			return t
+		}
+		return map[string]any{"type": "paragraph", "content": []any{t}}
+	})
+}
+
+// MaxImagePlaceholders is how often a task description says that an image is
+// not shown: a placeholder is many times the size of the node it replaces.
+const MaxImagePlaceholders = 20
+
+// imageRule says what an image node becomes (nil: dropped); inline: it sits in
+// inline content.
+type imageRule func(attrs map[string]any, inline bool) map[string]any
+
+func publicDoc(raw json.RawMessage, mentionText string, image imageRule) (json.RawMessage, error) {
 	// Compacted first: jsonb comes back with spaces, which would push a stored
 	// document near MaxPageDocBytes over it.
 	var compact bytes.Buffer
 	if err := json.Compact(&compact, raw); err != nil {
 		return nil, ErrInvalidPageDoc
 	}
-	root, err := parsePageTree(compact.Bytes())
+	root, err := parsePageTree(compact.Bytes(), image)
 	if err != nil {
 		return nil, err
 	}
@@ -265,12 +299,16 @@ func (w *textWriter) inline(start int, s string) {
 
 // normalizeNode returns the normalised node, or nil when it is dropped.
 // inline reports whether n sits in inline content.
-func normalizeNode(n map[string]any, depth int, inline bool, nodes *int) (map[string]any, error) {
+func normalizeNode(n map[string]any, depth int, inline bool, nodes *int, image imageRule) (map[string]any, error) {
 	if *nodes++; depth > MaxPageDocDepth || *nodes > maxPageDocNodes {
 		return nil, ErrInvalidPageDoc
 	}
 	typ, _ := n["type"].(string)
 	inlineKids, container := containerNodes[typ]
+	if typ == "image" && image != nil {
+		attrs, _ := n["attrs"].(map[string]any)
+		return image(attrs, inline), nil
+	}
 	if !container && !leafNodes[typ] {
 		return unknownNode(n, depth, inline, nodes)
 	}
@@ -316,7 +354,7 @@ func normalizeNode(n map[string]any, depth int, inline bool, nodes *int) (map[st
 			if !ok {
 				continue
 			}
-			c, err := normalizeNode(km, depth+1, inlineKids, nodes)
+			c, err := normalizeNode(km, depth+1, inlineKids, nodes, image)
 			if err != nil {
 				return nil, err
 			}

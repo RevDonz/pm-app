@@ -67,7 +67,7 @@ func TestIntegrationMigrationsOverProduction(t *testing.T) {
 
 	require.NoError(t, db.Migrate(url))
 	assert.Equal(t, "5/4/1", added(), "no migration was skipped")
-	assert.Equal(t, "33", str(`SELECT version::text FROM schema_migrations WHERE NOT dirty`))
+	assert.Equal(t, "34", str(`SELECT version::text FROM schema_migrations WHERE NOT dirty`))
 	assert.Equal(t, before, kept(), "up changes no row")
 
 	// Down with rows in the new tables: they go with them.

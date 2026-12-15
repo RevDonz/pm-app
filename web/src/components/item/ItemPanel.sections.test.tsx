@@ -52,9 +52,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function open() {
+async function open(over: Partial<Item> = {}) {
   const sync = new ProjectSync("p1", "u-me");
-  sync.setSnapshot({ project, statuses, labels: [], members: [], items: [item], relations: [], seq: 1, protocol: 3 } as unknown as Snapshot);
+  sync.setSnapshot({ project, statuses, labels: [], members: [], items: [{ ...item, ...over }], relations: [], seq: 1, protocol: 3 } as unknown as Snapshot);
   const state = { ...sync.getState(), sync, presence: [], setOpenItem: () => {} } as unknown as ReturnType<typeof useProject>;
   act(() =>
     root.render(
@@ -158,4 +158,45 @@ test("a linked section is also scrolled into view, once its content has loaded; 
   await reopen();
   await frame();
   expect(scrolled).toEqual(["Komentar"]);
+});
+
+test("the header offers Bagikan, and shows Publik on a shared task", async () => {
+  const share = () => [...document.querySelectorAll("[data-item-panel] button")].find((b) => b.textContent === "Bagikan");
+  await open();
+  expect(share()).toBeDefined();
+  expect(document.querySelector("[data-task-public]")).toBeNull();
+  act(() => root.unmount());
+  document.body.innerHTML = "";
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  await open({ is_public: true });
+  expect(document.querySelector("[data-task-public]")!.textContent).toBe("Publik");
+});
+
+test("a file pasted into the share dialog does not become an attachment (which would be public)", async () => {
+  await open();
+  const uploads = vi.fn();
+  vi.stubGlobal(
+    "XMLHttpRequest",
+    class {
+      upload = {};
+      open = uploads;
+      setRequestHeader() {}
+      send() {}
+      abort() {}
+    },
+  );
+  const paste = async (target: Element) => {
+    const file = new File(["x"], "image.png", { type: "image/png" });
+    const ev = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, "clipboardData", { value: { files: [file], items: [], getData: () => "" } });
+    await act(async () => void target.dispatchEvent(ev));
+  };
+  act(() => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Bagikan")!.click());
+  await paste(document.querySelector('[role="switch"], [role="dialog"]:not([data-item-panel]) p')!);
+  expect(uploads).not.toHaveBeenCalled();
+  // The panel itself still takes it.
+  await paste(document.querySelector("[data-panel-heading]")!);
+  expect(uploads).toHaveBeenCalled();
 });

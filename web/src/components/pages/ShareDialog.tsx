@@ -1,7 +1,7 @@
 "use client";
 
-import { Copy } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
+import { PublicLink, PublicSwitch } from "@/components/share/PublicLink";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { FormError } from "@/components/ui/FormError";
@@ -10,7 +10,6 @@ import { apiErrorText } from "@/lib/api";
 import { fetchShare, setShare, shareWarning, unconfirmed, type PageShare, type ShareSubPage } from "@/lib/pageShare";
 import { pageTitle } from "@/lib/pages";
 import type { PageMeta } from "@/lib/types";
-import { copyText } from "./CopyTextButton";
 
 export interface ShareDialogProps {
   page: PageMeta;
@@ -50,7 +49,6 @@ export function ShareDialog({ page, parent, meId, subPages, canManage, archived,
   }, [asking, busy, share]);
   // Only the newest answer counts: a read that started before a switch must not undo it on screen.
   const newest = useRef(0);
-  const linkId = useId();
   const noteId = useId();
 
   // Again whenever the page changes: someone else may have switched it.
@@ -180,47 +178,13 @@ export function ShareDialog({ page, parent, meId, subPages, canManage, archived,
               </div>
             )
           ) : (
-            <label className={`flex min-h-11 items-center gap-3 ${locked ? "cursor-not-allowed opacity-70" : "cursor-pointer"}`}>
-              <input
-                type="checkbox"
-                role="switch"
-                ref={toggle}
-                checked={on}
-                disabled={locked || busy}
-                aria-describedby={noteId}
-                onChange={(e) => void flip(e.target.checked)}
-                className="size-5 accent-[var(--color-accent-text)]"
-              />
-              <span className="font-semibold">Bagikan ke publik</span>
-            </label>
+            <PublicSwitch ref={toggle} checked={on} locked={locked} busy={busy} describedBy={noteId} onChange={(v) => void flip(v)} />
           )}
           <p id={noteId} className="text-sm text-muted">
             {shareWarning(subPages, page.parent_id !== null)}
           </p>
           {archived && <p className="text-sm text-muted">Proyek ini diarsipkan: tautan publik tidak bisa dibuka selama diarsipkan.</p>}
-          {on && share.url && (
-            <div className="flex min-w-0 flex-col gap-2">
-              <label htmlFor={linkId} className="sr-only">
-                Tautan publik
-              </label>
-              <input
-                id={linkId}
-                readOnly
-                value={share.url}
-                onFocus={(e) => e.target.select()}
-                className="min-h-11 w-full min-w-0 rounded-control border border-border-strong bg-bg px-3 text-sm text-text md:min-h-9"
-              />
-              <div className="flex flex-wrap items-center gap-3">
-                <Button variant="secondary" onClick={(e) => void copyText(share.url!, e.currentTarget.parentElement!).then(setCopied)}>
-                  <Copy aria-hidden className="size-4" />
-                  Salin tautan
-                </Button>
-                <p role="status" className="text-sm text-muted">
-                  {copied === null ? "" : copied ? "Tautan disalin." : "Gagal menyalin tautan. Pilih teksnya lalu salin."}
-                </p>
-              </div>
-            </div>
-          )}
+          {on && share.url && <PublicLink url={share.url} copied={copied} onCopied={setCopied} />}
           {note && <p className="text-sm text-muted">{note}</p>}
           <FormError message={error ?? loadError} />
           {loadError && (

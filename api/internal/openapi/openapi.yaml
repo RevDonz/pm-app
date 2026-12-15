@@ -2278,6 +2278,9 @@ components:
         cycle_id:
           type: string
           format: uuid
+        is_public:
+          type: boolean
+          description: Ada dan true bila task punya tautan publik; tautannya tidak disertakan.
       required:
       - id
       - project_id
@@ -2406,6 +2409,9 @@ components:
         cycle_id:
           type: string
           format: uuid
+        is_public:
+          type: boolean
+          description: Ada dan true bila task punya tautan publik; tautannya tidak disertakan.
         description:
           type: object
           description: Dokumen teks kaya (ProseMirror JSON).

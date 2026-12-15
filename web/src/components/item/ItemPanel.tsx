@@ -1,6 +1,6 @@
 "use client";
 
-import { Upload as UploadIcon, X } from "lucide-react";
+import { Globe, Upload as UploadIcon, X } from "lucide-react";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError } from "@/lib/api";
 import { retryNow } from "@/lib/sync/socket";
@@ -41,6 +41,7 @@ import { Fields, TitleField } from "./Fields";
 import { ItemActionsMenu } from "./ItemActionsMenu";
 import { PanelSection } from "./PanelSection";
 import { MakeSubtaskDialog, ParentRow } from "./ParentRow";
+import { TaskShareDialog } from "./TaskShareDialog";
 import { RelationsSection } from "./RelationsSection";
 import { SubtasksSection } from "./SubtasksSection";
 import { RequesterSection } from "./RequesterSection";
@@ -531,10 +532,32 @@ function PanelBody({
   }, [copied]);
   const copyLink = () => void copyTaskLink(projectRef.key, item.key).then(setCopied);
 
+  // "Bagikan": the public link. The dialog's answer is newer than a looked-up (archived) copy, which no event
+  // refreshes; a live item's own flag wins again as soon as it changes.
+  const [sharing, setSharing] = useState(false);
+  const [shared, setShared] = useState<{ version: number; on: boolean } | null>(null);
+  const isPublic = shared && shared.version >= item.version ? shared.on : item.is_public === true;
+  const shareButton = useRef<HTMLButtonElement>(null);
+
   const commentsUnavailable = seed.seeded ? null : sysMsg === "offline" ? OFFLINE_COMMENTS : seed.failed ? FAILED_COMMENTS : null;
 
   return (
-    // Phone: the system bar covers the bottom of this full-screen sheet; keep the last rows scrollable past it.
+    <>
+    {/* Outside the body below: React events of a portal reach its ancestors, and a file pasted or dropped on
+        this dialog must not become an attachment of the task (and so public). */}
+    {sharing && (
+      <TaskShareDialog
+        item={item}
+        sync={sync}
+        canManage={me.role === "admin" || item.created_by === me.id}
+        archived={projectArchived}
+        onChange={(on) => setShared({ version: item.version, on })}
+        onClose={() => setSharing(false)}
+        returnFocus={() => shareButton.current?.focus()}
+      />
+    )}
+    {/* Phone: the system bar covers the bottom of this full-screen sheet; keep the last rows scrollable past it.
+        (The body is left at its old indentation on purpose: a small diff.) */}
     <div
       ref={bodyRef}
       className={cn(
@@ -571,7 +594,18 @@ function PanelBody({
             status && <Chip>{status.name}</Chip>
           )}
           {blocked && <BlockedChip />}
-          <div className="ml-auto">
+          {isPublic && (
+            <Chip tone="accent" data-task-public="" title="Siapa pun yang punya tautan bisa membaca">
+              <Globe aria-hidden className="size-3" />
+              Publik
+            </Chip>
+          )}
+          <div className="ml-auto flex items-center gap-1">
+            {!request && (
+              <Button ref={shareButton} variant="secondary" disabled={resyncing} onClick={() => setSharing(true)} className="text-sm">
+                Bagikan
+              </Button>
+            )}
             <ItemActionsMenu
               itemKey={item.key}
               disabled={resyncing}
@@ -759,5 +793,6 @@ function PanelBody({
         />
       )}
     </div>
+    </>
   );
 }
