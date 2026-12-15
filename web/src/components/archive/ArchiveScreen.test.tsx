@@ -133,3 +133,26 @@ test("archiveListStale: archives, reloads and events about listed tasks; never a
   expect(archiveListStale(ev("item.deleted", { id: "i9", reason: "deleted" }), listed)).toBe(false);
   expect(archiveListStale(ev("comment.created", { item_id: "i3" }), listed)).toBe(false);
 });
+
+test("coming back to the archive shows what was archived meanwhile, though the app keeps queries fresh for 30 s", async () => {
+  // The app's own default (app/providers.tsx): a list opened a moment ago is not asked for again by itself.
+  const qc = new QueryClient({ defaultOptions: { queries: { staleTime: 30_000 } } });
+  const sync = new ProjectSync("p1", "u-me");
+  const mount = () =>
+    act(() =>
+      root.render(
+        <QueryClientProvider client={qc}>
+          <ArchiveScreen projectId="p1" sync={sync} statuses={statuses} projectArchived={false} hrefFor={(it) => `?item=${it.key}`} />
+        </QueryClientProvider>,
+      ),
+    );
+  answer = () => json({ items: [item(1, "Lama")], next_cursor: null });
+  mount();
+  await settle();
+  expect(host.textContent).toContain("Lama");
+  act(() => root.render(null)); // the board's tab: the archive screen is gone
+  answer = () => json({ items: [item(2, "Baru diarsipkan"), item(1, "Lama")], next_cursor: null });
+  mount();
+  await settle();
+  expect(host.textContent).toContain("Baru diarsipkan");
+});

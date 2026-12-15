@@ -75,6 +75,9 @@ export function ArchiveScreen({ projectId, sync, statuses, projectArchived, href
     getNextPageParam: (last: ArchivedPage) => last.next_cursor ?? undefined,
     retry: (n, err) => !(err instanceof ApiError && err.status >= 400 && err.status < 500) && n < 1,
     refetchOnWindowFocus: false,
+    // Coming back to the tab asks again: a task archived meanwhile (from the board, by someone else, or by the
+    // automatic archive) is not told to this list while it is not on screen, and the app keeps queries fresh for 30 s.
+    staleTime: 0,
   });
 
   // The list goes stale when a task is archived (item.deleted "archived"), when a listed task changes (restored:
