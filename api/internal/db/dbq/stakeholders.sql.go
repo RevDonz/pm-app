@@ -11,6 +11,24 @@ import (
 	"github.com/google/uuid"
 )
 
+const addStakeholderIfNew = `-- name: AddStakeholderIfNew :execrows
+INSERT INTO stakeholders (id, name, email) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING
+`
+
+type AddStakeholderIfNewParams struct {
+	ID    uuid.UUID `json:"id"`
+	Name  string    `json:"name"`
+	Email string    `json:"email"`
+}
+
+func (q *Queries) AddStakeholderIfNew(ctx context.Context, arg AddStakeholderIfNewParams) (int64, error) {
+	result, err := q.db.Exec(ctx, addStakeholderIfNew, arg.ID, arg.Name, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const createStakeholder = `-- name: CreateStakeholder :one
 INSERT INTO stakeholders (id, name, email) VALUES ($1, $2, $3) RETURNING id, name, email
 `

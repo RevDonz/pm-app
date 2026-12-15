@@ -205,3 +205,36 @@ func TestPublicPagesNeverCarryTheList(t *testing.T) {
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	assert.NotContains(t, rec.Body.String(), "ahasiawan")
 }
+
+func TestImport(t *testing.T) {
+	e, member := setup(t)
+	add(t, e, "Sari", "sari@kantor.id")
+	body := `{"rows":[
+		{"name":"Budi","email":" BUDI@kantor.id "},
+		{"name":"Sari baru","email":"sari@kantor.id"},
+		{"name":"Budi lagi","email":"budi@kantor.id"},
+		{"name":"","email":"tanpa.nama@kantor.id"},
+		{"name":"Rusak","email":"bukan-email"}]}`
+
+	rec := e.Do("POST", "/api/stakeholders/import", body, member)
+	assert.Equal(t, 403, rec.Code, "only admins import")
+
+	rec = e.Do("POST", "/api/stakeholders/import", body, e.C)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var out struct {
+		Added    int   `json:"added"`
+		Existing int   `json:"existing"`
+		Invalid  []int `json:"invalid"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	assert.Equal(t, 2, out.Added)
+	assert.Equal(t, 2, out.Existing, "one already listed, one twice in the file")
+	assert.Equal(t, []int{5}, out.Invalid, "row numbers, from 1")
+	got := list(t, e, e.C)
+	require.Len(t, got, 3)
+	assert.Equal(t, []string{"Budi", "Sari", "tanpa.nama"}, []string{got[0].Name, got[1].Name, got[2].Name}, "an existing entry keeps its name")
+
+	many := `{"rows":[` + strings.Repeat(`{"name":"a","email":"a@b.id"},`, 1000) + `{"name":"a","email":"a@b.id"}]}`
+	rec = e.Do("POST", "/api/stakeholders/import", many, e.C)
+	assert.Equal(t, 422, rec.Code, "at most 1000 rows")
+}

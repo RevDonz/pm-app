@@ -27,6 +27,8 @@ import (
 
 const maxNameRunes = 100 // the requester name limit of a task
 
+const maxImportRows = 1000
+
 // Entry is one stakeholder.
 type Entry struct {
 	ID    uuid.UUID `json:"id"`
@@ -51,6 +53,7 @@ func (h *Handlers) Mount(r chi.Router) {
 		r.Group(func(r chi.Router) {
 			r.Use(auth.RequireAdmin)
 			r.Post("/stakeholders", h.create)
+			r.Post("/stakeholders/import", h.importRows)
 			r.Patch("/stakeholders/{id}", h.update)
 			r.Delete("/stakeholders/{id}", h.remove)
 		})
@@ -90,11 +93,16 @@ func decode(r *http.Request) (name, email string, e *httpx.Error) {
 	if e := httpx.DecodeJSON(r, &req); e != nil {
 		return "", "", e
 	}
-	name = strings.TrimSpace(req.Name)
+	return check(req.Name, req.Email)
+}
+
+// check is the rule for one entry, typed or imported.
+func check(rawName, rawEmail string) (name, email string, e *httpx.Error) {
+	name = strings.TrimSpace(rawName)
 	if n := utf8.RuneCountInString(name); n < 1 || n > maxNameRunes || strings.ContainsFunc(name, unicode.IsControl) {
 		return "", "", apiErr(http.StatusUnprocessableEntity, "invalid_name", "Nama harus 1 sampai 100 karakter")
 	}
-	email, err := items.NormalizeRequesterEmail(req.Email)
+	email, err := items.NormalizeRequesterEmail(rawEmail)
 	if err != nil || len(email) < 3 {
 		return "", "", apiErr(http.StatusUnprocessableEntity, "invalid_email", "Format email tidak valid")
 	}
@@ -166,6 +174,67 @@ func (h *Handlers) remove(w http.ResponseWriter, r *http.Request) {
 	}
 	logChange(r, "deleted", id)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// importRows adds many entries at once. A row without a name takes the email's
+// local part; an email already listed (or repeated in the file) is left as it
+// is; a row that is not valid is skipped and reported by its number.
+func (h *Handlers) importRows(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Rows []struct {
+			Name  string `json:"name"`
+			Email string `json:"email"`
+		} `json:"rows"`
+	}
+	if e := httpx.DecodeJSON(r, &req); e != nil {
+		httpx.WriteError(w, e)
+		return
+	}
+	if len(req.Rows) == 0 || len(req.Rows) > maxImportRows {
+		httpx.WriteError(w, apiErr(http.StatusUnprocessableEntity, "invalid_rows", "Impor berisi 1 sampai 1000 baris"))
+		return
+	}
+	out := struct {
+		Added    int   `json:"added"`
+		Existing int   `json:"existing"`
+		Invalid  []int `json:"invalid"`
+	}{Invalid: []int{}}
+	tx, err := h.pool.Begin(r.Context())
+	if err != nil {
+		fail(w, "import", err)
+		return
+	}
+	defer func() { _ = tx.Rollback(r.Context()) }()
+	q := dbq.New(tx)
+	for i, row := range req.Rows {
+		raw := row.Name
+		if strings.TrimSpace(raw) == "" {
+			local, _, _ := strings.Cut(strings.TrimSpace(row.Email), "@")
+			raw = strings.ToLower(local)
+		}
+		name, email, e := check(raw, row.Email)
+		if e != nil {
+			out.Invalid = append(out.Invalid, i+1)
+			continue
+		}
+		n, err := q.AddStakeholderIfNew(r.Context(), dbq.AddStakeholderIfNewParams{ID: uuid.Must(uuid.NewV7()), Name: name, Email: email})
+		if err != nil {
+			fail(w, "import", err)
+			return
+		}
+		if n == 0 {
+			out.Existing++
+		} else {
+			out.Added++
+		}
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		fail(w, "import", err)
+		return
+	}
+	u, _ := auth.UserFrom(r.Context())
+	slog.Info("stakeholders imported", "added", out.Added, "user_id", u.ID)
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 // logChange records who changed which entry (ids only).

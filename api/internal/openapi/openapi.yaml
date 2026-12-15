@@ -72,46 +72,129 @@ tags:
 - name: Analitik
 - name: Dokumen
 - name: Webhook
-  description: "Webhook dibuat admin proyek di Pengaturan proyek (bukan lewat token). Setiap event dikirim sebagai satu `POST`\n\
-    `application/json` ke URL HTTPS Anda, berbentuk `WebhookEnvelope`.\n\n**Header**\n\n| Header | Isi |\n| --- | --- |\n\
-    | `X-PM-Event` | jenis event |\n| `X-PM-Delivery` | identitas pengiriman, sama pada setiap percobaan ulang (di luar tanda\
-    \ tangan) |\n| `X-PM-Signature` | `t=<unix>,v1=<hex HMAC-SHA256(secret, \"<t>.<body>\")>`; dua `v1=` selama 24 jam sesudah\
-    \ rahasia diputar |\n\n**Urutan penerimaan**: (1) verifikasi tanda tangan atas body mentah; (2) tolak `t` yang berselisih\
-    \ lebih dari 5 menit;\n(3) deduplikasi memakai `id` di dalam body (ikut ditandatangani); (4) pilih penanganan dari `type`\
-    \ di body.\n\n**Pengiriman**: minimal sekali, berurutan per webhook. Jawab 2xx dalam 10 detik. Gagal diulang sesudah 10\
-    \ dtk, 30 dtk,\n2 mnt, 10 mnt, 30 mnt, 1 jam, lalu tiap 2 jam; gagal terus 24 jam membuat webhook berstatus gagal. Redirect\
-    \ tidak diikuti.\n\n**Jenis event dan `data`**\n\n| `type` | `data` |\n| --- | --- |\n| `item.created`, `item.updated`\
-    \ | `{ \"item\": WebhookItem }` |\n| `item.deleted` | `WebhookItemDeleted` |\n| `comment.created`, `comment.updated` |\
-    \ `{ \"comment\": WebhookComment }` |\n| `comment.deleted`, `attachment.deleted` | `{ \"id\", \"item_id\" }` |\n| `relation.created`\
-    \ | `{ \"id\", \"kind\", \"from_item_id\", \"to_item_id\" }` |\n| `relation.deleted`, `label.deleted`, `cycle.deleted`,\
-    \ `module.deleted`, `page.deleted` | `{ \"id\" }` |\n| `attachment.created` | `{ \"id\", \"item_id\", \"file_name\", \"\
-    content_type\", \"size_bytes\", \"url\" }` (url butuh token baca) |\n| `status.updated` | daftar status proyek |\n| `label.*`,\
-    \ `cycle.*`, `module.*` | objek yang berubah |\n| `page.created`, `page.updated`, `page.restored` | `{ \"page\": { \"\
-    id\", \"title\", \"parent_id\", \"url\" } }`; `page.updated` hanya bila judul atau induk berubah |\n| `project.updated`\
-    \ | `{ \"project\": { \"id\", \"key\", \"name\", \"archived\" } }` |\n| `project.resync` | `{ \"reason\" }`: baca ulang\
-    \ proyek lewat API |\n| `webhook.ping` | `{ \"message\": \"pong\" }`, `seq` null |\n| `webhook.gap` | `WebhookGap`: event\
-    \ dalam rentang itu tidak dikirim; baca ulang proyek |\n\n**Yang tidak pernah dikirim**: alamat email apa pun, nama pemohon,\
-    \ deskripsi task, isi komentar pemohon atau komentar ke\npemohon, event dari masa task masih di Intake, event tampilan\
-    \ dan keanggotaan, serta apa pun dari Halaman umum. Judul,\nkomentar internal, nama berkas, tujuan cycle, dan deskripsi\
-    \ modul dikirim apa adanya dan bisa memuat nama pemohon.\n\nAbaikan `id` yang tidak Anda kenal (mis. `comment.deleted`\
-    \ untuk konten Intake) dan field baru di `data`.\n\n**Verifikasi, Go**\n\n```go\nfunc verify(header string, body []byte,\
-    \ secret string, now time.Time) bool {\n\tvar t string\n\tvar sigs []string\n\tfor _, part := range strings.Split(header,\
-    \ \",\") {\n\t\tk, v, _ := strings.Cut(part, \"=\")\n\t\tswitch k {\n\t\tcase \"t\":\n\t\t\tt = v\n\t\tcase \"v1\":\n\t\
-    \t\tsigs = append(sigs, v)\n\t\t}\n\t}\n\tsec, err := strconv.ParseInt(t, 10, 64)\n\tif err != nil || now.Sub(time.Unix(sec,\
-    \ 0)).Abs() > 5*time.Minute {\n\t\treturn false\n\t}\n\tm := hmac.New(sha256.New, []byte(secret))\n\tm.Write([]byte(t\
-    \ + \".\"))\n\tm.Write(body)\n\twant := []byte(hex.EncodeToString(m.Sum(nil)))\n\tfor _, s := range sigs {\n\t\tif hmac.Equal(want,\
-    \ []byte(s)) {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}\n// lalu: lewati bila env.ID sudah pernah diproses (X-PM-Delivery\
-    \ yang sama).\n```\n\n**Verifikasi, Node**\n\n```js\nconst crypto = require(\"node:crypto\");\n\nfunction verify(header,\
-    \ rawBody, secret, now = Date.now()) {\n  const parts = header.split(\",\").map((p) => p.split(\"=\"));\n  const t = parts.find(([k])\
-    \ => k === \"t\")?.[1];\n  if (!t || Math.abs(now / 1000 - Number(t)) > 300) return false;\n  const want = Buffer.from(crypto.createHmac(\"\
-    sha256\", secret).update(`${t}.`).update(rawBody).digest(\"hex\"));\n  return parts.some(([k, v]) => k === \"v1\" && v.length\
-    \ === want.length && crypto.timingSafeEqual(want, Buffer.from(v)));\n}\n// lalu: lewati bila body.id sudah pernah diproses\
-    \ (X-PM-Delivery yang sama).\n```\n\n**Verifikasi, Python**\n\n```python\nimport hashlib, hmac, time\n\ndef verify(header:\
-    \ str, body: bytes, secret: str, now: float | None = None) -> bool:\n    parts = [p.split(\"=\", 1) for p in header.split(\"\
-    ,\")]\n    t = next((v for k, v in parts if k == \"t\"), \"\")\n    if not t.isdigit() or abs((now or time.time()) - int(t))\
-    \ > 300:\n        return False\n    want = hmac.new(secret.encode(), t.encode() + b\".\" + body, hashlib.sha256).hexdigest()\n\
-    \    return any(k == \"v1\" and hmac.compare_digest(want, v) for k, v in parts)\n# lalu: lewati bila body[\"id\"] sudah\
-    \ pernah diproses (X-PM-Delivery yang sama).\n```\n"
+  description: |
+    Flow mengirim setiap event ke URL Anda sebagai `POST` JSON berbentuk `WebhookEnvelope`. Webhook dibuat admin proyek di Pengaturan proyek.
+
+    **Header**
+
+    | Header | Isi |
+    | --- | --- |
+    | `X-PM-Event` | Jenis event |
+    | `X-PM-Delivery` | ID pengiriman, tetap sama saat dicoba ulang (tidak ikut ditandatangani) |
+    | `X-PM-Signature` | `t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`. Ada dua `v1=` selama 24 jam setelah rahasia diganti |
+
+    **Saat menerima**
+
+    | Urutan | Yang dilakukan |
+    | --- | --- |
+    | 1 | Verifikasi tanda tangan memakai body mentah |
+    | 2 | Tolak `t` yang selisihnya lebih dari 5 menit |
+    | 3 | Lewati `id` yang sudah pernah diproses (`id` ada di body dan ikut ditandatangani) |
+    | 4 | Tentukan penanganan dari `type` di body |
+
+    **Pengiriman**
+
+    | Aturan | Nilai |
+    | --- | --- |
+    | Jaminan | Minimal sekali, berurutan per webhook |
+    | Batas jawaban | 2xx dalam 10 detik. Redirect tidak diikuti |
+    | Coba ulang | 10 dtk, 30 dtk, 2 mnt, 10 mnt, 30 mnt, 1 jam, lalu tiap 2 jam |
+    | Dianggap gagal | Setelah gagal terus selama 24 jam |
+
+    **Jenis event dan isinya**
+
+    | `type` | `data` |
+    | --- | --- |
+    | `item.created`, `item.updated` | `{ "item": WebhookItem }` |
+    | `item.deleted` | `WebhookItemDeleted` |
+    | `comment.created`, `comment.updated` | `{ "comment": WebhookComment }` |
+    | `comment.deleted`, `attachment.deleted` | `{ "id", "item_id" }` |
+    | `relation.created` | `{ "id", "kind", "from_item_id", "to_item_id" }` |
+    | `relation.deleted`, `label.deleted`, `cycle.deleted`, `module.deleted`, `page.deleted` | `{ "id" }` |
+    | `attachment.created` | `{ "id", "item_id", "file_name", "content_type", "size_bytes", "url" }` (url butuh token baca) |
+    | `status.updated` | daftar status proyek |
+    | `label.*`, `cycle.*`, `module.*` | objek yang berubah |
+    | `page.created`, `page.updated`, `page.restored` | `{ "page": { "id", "title", "parent_id", "url" } }`; `page.updated` hanya bila judul atau induk berubah |
+    | `project.updated` | `{ "project": { "id", "key", "name", "archived" } }` |
+    | `project.resync` | `{ "reason" }`: baca ulang proyek lewat API |
+    | `webhook.ping` | `{ "message": "pong" }`, `seq` null |
+    | `webhook.gap` | `WebhookGap`: event dalam rentang itu tidak dikirim; baca ulang proyek |
+
+    **Yang tidak pernah dikirim**
+
+    | Data | Keterangan |
+    | --- | --- |
+    | Alamat email apa pun | Termasuk email anggota |
+    | Nama pemohon | Judul, komentar internal, nama berkas, tujuan cycle, dan deskripsi modul dikirim apa adanya, jadi teksnya bisa memuat nama pemohon |
+    | Deskripsi task | |
+    | Komentar dari atau ke pemohon | |
+    | Event task yang masih di Intake | Abaikan `id` yang tidak Anda kenal, misalnya `comment.deleted` untuk task Intake |
+    | Tampilan, keanggotaan, dan Halaman umum | Tidak ada event untuk ini |
+
+    Abaikan juga field baru di `data`.
+
+    **Verifikasi, Go**
+
+    ```go
+    func verify(header string, body []byte, secret string, now time.Time) bool {
+    	var t string
+    	var sigs []string
+    	for _, part := range strings.Split(header, ",") {
+    		k, v, _ := strings.Cut(part, "=")
+    		switch k {
+    		case "t":
+    			t = v
+    		case "v1":
+    			sigs = append(sigs, v)
+    		}
+    	}
+    	sec, err := strconv.ParseInt(t, 10, 64)
+    	if err != nil || now.Sub(time.Unix(sec, 0)).Abs() > 5*time.Minute {
+    		return false
+    	}
+    	m := hmac.New(sha256.New, []byte(secret))
+    	m.Write([]byte(t + "."))
+    	m.Write(body)
+    	want := []byte(hex.EncodeToString(m.Sum(nil)))
+    	for _, s := range sigs {
+    		if hmac.Equal(want, []byte(s)) {
+    			return true
+    		}
+    	}
+    	return false
+    }
+    // lalu: lewati bila env.ID sudah pernah diproses (X-PM-Delivery yang sama).
+    ```
+
+    **Verifikasi, Node**
+
+    ```js
+    const crypto = require("node:crypto");
+
+    function verify(header, rawBody, secret, now = Date.now()) {
+      const parts = header.split(",").map((p) => p.split("="));
+      const t = parts.find(([k]) => k === "t")?.[1];
+      if (!t || Math.abs(now / 1000 - Number(t)) > 300) return false;
+      const want = Buffer.from(crypto.createHmac("sha256", secret).update(`${t}.`).update(rawBody).digest("hex"));
+      return parts.some(([k, v]) => k === "v1" && v.length === want.length && crypto.timingSafeEqual(want, Buffer.from(v)));
+    }
+    // lalu: lewati bila body.id sudah pernah diproses (X-PM-Delivery yang sama).
+    ```
+
+    **Verifikasi, Python**
+
+    ```python
+    import hashlib, hmac, time
+
+    def verify(header: str, body: bytes, secret: str, now: float | None = None) -> bool:
+        parts = [p.split("=", 1) for p in header.split(",")]
+        t = next((v for k, v in parts if k == "t"), "")
+        if not t.isdigit() or abs((now or time.time()) - int(t)) > 300:
+            return False
+        want = hmac.new(secret.encode(), t.encode() + b"." + body, hashlib.sha256).hexdigest()
+        return any(k == "v1" and hmac.compare_digest(want, v) for k, v in parts)
+    # lalu: lewati bila body["id"] sudah pernah diproses (X-PM-Delivery yang sama).
+    ```
 paths:
   /api/projects:
     get:

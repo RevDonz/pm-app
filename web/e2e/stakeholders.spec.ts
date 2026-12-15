@@ -134,3 +134,26 @@ test("390px: every tab is reachable and nothing overflows", async ({ browser }) 
     await admin.close();
   }
 });
+
+test("an admin imports columns pasted from a spreadsheet; a second time adds nobody", async ({ browser }) => {
+  const id = uniq();
+  const admin = await browser.newContext({ baseURL: ORIGIN, storageState: adminState, viewport: PHONE });
+  try {
+    const a = await admin.newPage();
+    await a.goto("/settings?tab=stakeholder");
+    const pasted = `Nama\tEmail\nImpor Satu ${id}\tsatu-${id}@e2e.test\nImpor Dua ${id}\tdua-${id}@e2e.test`;
+    await a.getByRole("button", { name: "Impor", exact: true }).click();
+    const dialog = a.getByRole("dialog", { name: "Impor stakeholder" });
+    await dialog.getByRole("textbox", { name: "Daftar nama dan email" }).fill(pasted);
+    await expect(dialog).toContainText("2 siap diimpor");
+    await expectNoPageOverflow(a);
+    await dialog.getByRole("button", { name: "Impor 2" }).click();
+    await expect(dialog).toContainText("2 stakeholder ditambahkan.");
+    await dialog.getByRole("textbox", { name: "Daftar nama dan email" }).fill(pasted);
+    await expect(dialog).toContainText("0 siap diimpor · 2 sudah ada");
+    await dialog.getByRole("textbox", { name: "Daftar nama dan email" }).press("Escape");
+    await expect(a.getByRole("button", { name: `Ubah Impor Satu ${id}` })).toBeVisible();
+  } finally {
+    await admin.close();
+  }
+});

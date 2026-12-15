@@ -16,7 +16,7 @@ import { LoadFailed } from "@/components/ui/LoadFailed";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { EndpointDetail } from "./EndpointDetail";
 import { EndpointList, MethodBadge, WEBHOOK_ID } from "./EndpointList";
-import { Markdown } from "./Markdown";
+import { StartGuide } from "./StartGuide";
 import { WebhookGuide } from "./WebhookGuide";
 
 /** The URL's anchor without "#". pushState (not location.hash) keeps Next's router in step with Back. */
@@ -88,7 +88,7 @@ function Loaded({ doc }: { doc: ApiDoc }) {
   }
 
   const version = <p className="text-sm text-muted">Versi {doc.info.version}</p>;
-  const intro = <Markdown source={doc.info.description ?? ""} level={2} />; // right under the page's h1
+  const intro = <StartGuide origin={window.location.origin} level={2} />; // right under the page's h1
 
   if (phone) {
     return (
@@ -129,12 +129,27 @@ function Loaded({ doc }: { doc: ApiDoc }) {
     </div>
   );
 
+  const startLink = (
+    <button
+      type="button"
+      aria-current={selected === "" ? "page" : undefined}
+      onClick={() => {
+        setDrawer(false);
+        go("");
+      }}
+      className={cn("mb-2 flex min-h-11 w-full items-center rounded-control px-2 text-left text-sm font-semibold md:min-h-9", selected === "" ? "bg-accent/10 text-accent-text" : "hover:bg-bg")}
+    >
+      Mulai
+    </button>
+  );
+
   if (wide) {
     return (
       <>
         {version}
         <div className="flex items-start gap-4">
           <div className="sticky top-6 max-h-[calc(100dvh-3rem)] w-[280px] shrink-0 overflow-y-auto rounded-card border border-border bg-surface p-2">
+            {startLink}
             <EndpointList groups={groups} selected={selected} onSelect={pick} />
           </div>
           {detail}
@@ -180,6 +195,7 @@ function Loaded({ doc }: { doc: ApiDoc }) {
           </button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
+          {startLink}
           <EndpointList groups={groups} selected={selected} onSelect={pick} />
         </div>
       </Dialog>

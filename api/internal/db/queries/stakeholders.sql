@@ -9,3 +9,6 @@ UPDATE stakeholders SET name = $2, email = $3, updated_at = now() WHERE id = $1 
 
 -- name: DeleteStakeholder :execrows
 DELETE FROM stakeholders WHERE id = $1;
+
+-- name: AddStakeholderIfNew :execrows
+INSERT INTO stakeholders (id, name, email) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING;

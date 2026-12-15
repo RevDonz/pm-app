@@ -75,7 +75,7 @@ test("#webhook opens the guide: the three verification examples, a table, the sc
   expect(heading()).toBe("Webhook");
   expect(host.querySelector("#webhook")).not.toBeNull();
   for (const code of ["func verify(", "function verify(", "def verify("]) expect(host.textContent).toContain(code);
-  expect(host.querySelectorAll("table").length).toBe(2);
+  expect(host.querySelectorAll("table").length).toBe(5); // header, receiving, delivery, events, never sent
   expect(host.textContent).not.toContain("**");
   expect(host.textContent).not.toContain("```");
   const item = [...host.querySelectorAll("button")].find((b) => b.textContent === "WebhookItem")!;
@@ -115,4 +115,24 @@ test("a failed fetch shows LoadFailed", async () => {
   status = 403;
   await mount();
   expect(host.querySelector('[role="alert"]')?.textContent).toContain("Dokumentasi API tidak bisa dimuat.");
+});
+
+test("the start view: both addresses of this server, a way to make a token, one connect recipe at a time", async () => {
+  const copied: string[] = [];
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t: string) => void copied.push(t) } });
+  await mount();
+  const origin = window.location.origin;
+  const byName = (name: string) => [...host.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === name || b.textContent === name)!;
+  await act(async () => void click(byName("Salin alamat REST API")));
+  await act(async () => void click(byName("Salin alamat MCP")));
+  expect(copied).toEqual([`${origin}/api`, `${origin}/mcp`]);
+  expect(host.querySelector('a[href="/settings?tab=token"]')!.textContent).toContain("Buat token");
+  const recipe = () => host.querySelector('[role="tabpanel"]')!.textContent!;
+  expect(recipe()).toContain(`claude mcp add --transport http flow ${origin}/mcp`);
+  await click(byName("Claude Desktop"));
+  expect(recipe()).toContain("mcp-remote");
+  expect(recipe()).not.toContain("claude mcp add");
+  await click(byName("curl"));
+  expect(recipe()).toContain(`curl ${origin}/api/projects`);
+  expect(host.textContent).not.toContain("ALAMAT-FLOW");
 });
