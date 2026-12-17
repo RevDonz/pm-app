@@ -259,6 +259,9 @@ func ReconcileRequesters(ctx context.Context, tx pgx.Tx) (int, error) {
 			SELECT r.id, r.item_id, r.email FROM item_requesters r
 			JOIN work_items w ON w.id = r.item_id
 			WHERE r.position = 0 AND r.email IS DISTINCT FROM NULLIF(w.requester_email::text, '')::citext
+		), acks AS (
+			DELETE FROM confirmation_acks a USING confirmations c, stale s
+			WHERE c.item_id = s.item_id AND c.status = 'pending' AND a.confirmation_id = c.id AND a.email = s.email
 		), links AS (
 			UPDATE requester_links l SET revoked_at = now() FROM stale s
 			WHERE l.item_id = s.item_id AND l.email = s.email AND l.revoked_at IS NULL

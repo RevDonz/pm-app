@@ -415,3 +415,21 @@ func TestMultiTokenAndIntakeRules(t *testing.T) {
 	assert.Equal(t, 422, code)
 	assert.Equal(t, "intake_single_requester", ec)
 }
+
+func TestMultiRemoveThenAddAgainGetsAWorkingLink(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaitingMulti(sari, budi)
+	cid := d.Requester.Confirmation.ID
+	old := e.tokenOf(d.ID, budi)
+	code, _, _ := e.patch(d.ID, `{"requesters":`+reqList(sari)+`}`)
+	require.Equal(t, 200, code)
+	assert.Equal(t, 404, e.get(old).Code)
+	code, _, _ = e.patch(d.ID, `{"requesters":`+reqList(sari, budi)+`}`)
+	require.Equal(t, 200, code)
+	fresh := e.tokenOf(d.ID, budi)
+	assert.NotEqual(t, old, fresh, "a new mail with a new link")
+	assert.Equal(t, 2, e.mails(d.ID, "awaiting_confirmation")[budi])
+	assert.Equal(t, 200, e.get(fresh).Code)
+	e.confirm(e.tokenOf(d.ID, sari), cid)
+	assert.Equal(t, "done", e.confirm(fresh, cid).StatusCategory)
+}

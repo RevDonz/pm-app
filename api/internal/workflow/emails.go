@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -60,7 +61,7 @@ func (s *Service) SendAwaitingEmail(ctx context.Context, tx pgx.Tx, item items.D
 		return errNoRequester
 	}
 	for _, r := range rs {
-		if err := s.SendAwaitingTo(ctx, tx, item, confirmationID, r); err != nil {
+		if err := s.SendAwaitingTo(ctx, tx, item, confirmationID, r, false); err != nil {
 			return err
 		}
 	}
@@ -69,7 +70,7 @@ func (s *Service) SendAwaitingEmail(ctx context.Context, tx pgx.Tx, item items.D
 
 // SendAwaitingTo is SendAwaitingEmail for one requester: a requester added
 // while the round is pending gets the round's email with their own link.
-func (s *Service) SendAwaitingTo(ctx context.Context, tx pgx.Tx, item items.DTO, confirmationID uuid.UUID, r items.RequesterEntry) error {
+func (s *Service) SendAwaitingTo(ctx context.Context, tx pgx.Tx, item items.DTO, confirmationID uuid.UUID, r items.RequesterEntry, late bool) error {
 	q := dbq.New(tx)
 	conf, err := q.GetConfirmation(ctx, confirmationID)
 	if err != nil {
@@ -86,10 +87,17 @@ func (s *Service) SendAwaitingTo(ctx context.Context, tx pgx.Tx, item items.DTO,
 	if conf.Note != nil {
 		note = *conf.Note
 	}
+	key := fmt.Sprintf("confirmation:%s:awaiting:%s", confirmationID, r.Email)
+	if late {
+		// Joining a running round: the link is in the key, so a requester removed
+		// and added again in the same round (links revoked meanwhile) gets a mail
+		// with the new link.
+		key += ":" + shortHash(link)
+	}
 	return mail.Enqueue(ctx, tx, s.renderer, mail.Message{
 		Kind:      "awaiting_confirmation",
 		To:        r.Email,
-		DedupeKey: fmt.Sprintf("confirmation:%s:awaiting:%s", confirmationID, r.Email),
+		DedupeKey: key,
 		ItemID:    &item.ID,
 		Data: mail.AwaitingData{
 			Key: item.Key, Title: item.Title, RequesterName: r.Name, Note: note, Link: link,
@@ -117,7 +125,7 @@ func (s *Service) SendDeveloperReply(ctx context.Context, tx pgx.Tx, item items.
 	if err != nil {
 		return 0, 0, fmt.Errorf("workflow: load comment: %w", err)
 	}
-	for _, r := range rs {
+	for _, r := range inboxOrder(rs) {
 		ok, err := allowRequesterMail(ctx, q, kindDeveloperReply, item.Key, r.Email, c.AuthorUserID)
 		if err != nil {
 			return queued, skipped, err
@@ -161,7 +169,7 @@ func (s *Service) SendCancelled(ctx context.Context, tx pgx.Tx, item items.DTO, 
 		return errNoRequester
 	}
 	q := dbq.New(tx)
-	for _, r := range rs {
+	for _, r := range inboxOrder(rs) {
 		ok, err := allowRequesterMail(ctx, q, kindCancelled, item.Key, r.Email, actor)
 		if err != nil {
 			return err
@@ -272,4 +280,13 @@ func isLastEmail(item items.DTO, outboxID uuid.UUID) bool {
 		}
 	}
 	return false
+}
+
+// inboxOrder is rs ordered by inbox (MailKey). The throttle holds an advisory
+// lock per inbox until commit, so two transactions that each take several
+// must take them in the same order, or they can deadlock.
+func inboxOrder(rs []items.RequesterEntry) []items.RequesterEntry {
+	out := slices.Clone(rs)
+	slices.SortStableFunc(out, func(a, b items.RequesterEntry) int { return strings.Compare(MailKey(a.Email), MailKey(b.Email)) })
+	return out
 }

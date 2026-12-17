@@ -81,7 +81,7 @@ func (s *Service) OnRequestersChanged(ctx context.Context, tx pgx.Tx, item items
 		if !slices.ContainsFunc(ch.Added, func(a items.RequesterInput) bool { return a.Email == r.Email }) {
 			continue
 		}
-		if err := s.SendAwaitingTo(ctx, tx, item, conf.ID, r); err != nil {
+		if err := s.SendAwaitingTo(ctx, tx, item, conf.ID, r, true); err != nil {
 			return err
 		}
 	}
