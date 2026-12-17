@@ -209,7 +209,7 @@ function TargetCell({ e }: { e: AuditEvent }) {
   const href = targetHref(e.target);
   const text = targetText(e.target);
   return href ? (
-    <Link href={href} className="font-semibold text-accent-text underline wrap-anywhere">
+    <Link href={href} className="inline-flex min-h-11 items-center font-semibold text-accent-text underline wrap-anywhere md:min-h-0">
       {text}
     </Link>
   ) : (
@@ -226,7 +226,7 @@ function EventList({ rows }: { rows: AuditEvent[] }) {
           <li key={e.id} className="flex flex-col gap-1 rounded-card border border-border bg-surface p-4">
             <span className="font-semibold">{e.label}</span>
             {e.detail && <span className="text-sm text-muted wrap-anywhere">{e.detail}</span>}
-            <dl className="mt-1 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
+            <dl className="mt-1 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
               <dt className="text-muted">Waktu</dt>
               <dd>{formatJakarta(e.at)}</dd>
               <dt className="text-muted">Siapa</dt>
@@ -242,7 +242,7 @@ function EventList({ rows }: { rows: AuditEvent[] }) {
     );
   }
   return (
-    <div className="overflow-x-auto rounded-card border border-border bg-surface">
+    <div tabIndex={0} role="region" aria-label="Tabel aktivitas" className="overflow-x-auto rounded-card border border-border bg-surface">
       <table aria-label="Aktivitas" className="w-full">
         <thead className="border-b border-border">
           <tr>
@@ -335,7 +335,7 @@ function TaskCell({ e }: { e: AuditEmail }) {
   const href = emailTaskHref(e);
   if (!href) return <span className="text-muted">–</span>;
   return (
-    <Link href={href} className="font-semibold text-accent-text underline wrap-anywhere">
+    <Link href={href} className="inline-flex min-h-11 items-center font-semibold text-accent-text underline wrap-anywhere md:min-h-0">
       {e.task_key}
     </Link>
   );
@@ -349,7 +349,7 @@ function EmailList({ rows }: { rows: AuditEmail[] }) {
         {rows.map((e) => (
           <li key={e.id} className="flex flex-col gap-1 rounded-card border border-border bg-surface p-4">
             <span className="font-semibold wrap-anywhere">{e.subject}</span>
-            <dl className="mt-1 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
+            <dl className="mt-1 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
               <dt className="text-muted">Waktu</dt>
               <dd>{formatJakarta(e.at)}</dd>
               <dt className="text-muted">Jenis</dt>
@@ -371,7 +371,7 @@ function EmailList({ rows }: { rows: AuditEmail[] }) {
     );
   }
   return (
-    <div className="overflow-x-auto rounded-card border border-border bg-surface">
+    <div tabIndex={0} role="region" aria-label="Tabel email keluar" className="overflow-x-auto rounded-card border border-border bg-surface">
       <table aria-label="Email keluar" className="w-full">
         <thead className="border-b border-border">
           <tr>
