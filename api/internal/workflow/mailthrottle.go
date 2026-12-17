@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"pmapp/internal/db/dbq"
-	"pmapp/internal/items"
 )
 
 // The requester-mail throttle (AppSec L2 and its re-review). A member can
@@ -76,13 +75,13 @@ func shortHash(s string) string {
 // recipientHash is the log identity of an address (of its inbox).
 func recipientHash(email string) string { return shortHash(MailKey(email)) }
 
-// allowRequesterMail reports whether an email of kind to item's requester,
+// allowRequesterMail reports whether an email of kind to one requester of item,
 // triggered by actor (nil: the system, no per-actor cap), may be queued. It
 // takes the advisory locks, so the counts and the caller's insert are one
 // step for concurrent transactions. A refusal is logged here.
-func allowRequesterMail(ctx context.Context, q *dbq.Queries, kind string, item items.DTO, actor *uuid.UUID) (bool, error) {
+func allowRequesterMail(ctx context.Context, q *dbq.Queries, kind, itemKey, email string, actor *uuid.UUID) (bool, error) {
 	since := pgtype.Timestamptz{Time: time.Now().Add(-RequesterMailWindow), Valid: true}
-	key := MailKey(item.Requester.Email)
+	key := MailKey(email)
 	if actor != nil {
 		if err := q.LockRequesterMailActor(ctx, dbq.LockRequesterMailActorParams{Class: lockRequesterMailActor, ActorUserID: *actor}); err != nil {
 			return false, fmt.Errorf("workflow: lock requester mail actor: %w", err)
@@ -92,7 +91,7 @@ func allowRequesterMail(ctx context.Context, q *dbq.Queries, kind string, item i
 			return false, fmt.Errorf("workflow: count actor's requester mail: %w", err)
 		}
 		if n >= MaxRequesterMailPerActor {
-			slog.Warn("workflow: requester email skipped (per-actor limit)", "kind", kind, "item", item.Key,
+			slog.Warn("workflow: requester email skipped (per-actor limit)", "kind", kind, "item", itemKey,
 				"actor", *actor, "limit", MaxRequesterMailPerActor)
 			return false, nil
 		}
@@ -105,7 +104,7 @@ func allowRequesterMail(ctx context.Context, q *dbq.Queries, kind string, item i
 		return false, fmt.Errorf("workflow: count requester mail: %w", err)
 	}
 	if n >= MaxRequesterMailPerRecipient {
-		slog.Warn("workflow: requester email skipped (per-recipient limit)", "kind", kind, "item", item.Key,
+		slog.Warn("workflow: requester email skipped (per-recipient limit)", "kind", kind, "item", itemKey,
 			"recipient_hash", shortHash(key), "limit", MaxRequesterMailPerRecipient)
 		return false, nil
 	}

@@ -12,6 +12,36 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deleteConfirmationAcksOf = `-- name: DeleteConfirmationAcksOf :exec
+DELETE FROM confirmation_acks a USING confirmations c
+WHERE a.confirmation_id = c.id AND c.item_id = $1 AND c.status = 'pending' AND a.email = $2
+`
+
+type DeleteConfirmationAcksOfParams struct {
+	ItemID uuid.UUID `json:"item_id"`
+	Email  string    `json:"email"`
+}
+
+// A removed requester's answer in the item's pending round no longer counts.
+func (q *Queries) DeleteConfirmationAcksOf(ctx context.Context, arg DeleteConfirmationAcksOfParams) error {
+	_, err := q.db.Exec(ctx, deleteConfirmationAcksOf, arg.ItemID, arg.Email)
+	return err
+}
+
+const deleteItemRequester = `-- name: DeleteItemRequester :exec
+DELETE FROM item_requesters WHERE item_id = $1 AND email = $2
+`
+
+type DeleteItemRequesterParams struct {
+	ItemID uuid.UUID `json:"item_id"`
+	Email  string    `json:"email"`
+}
+
+func (q *Queries) DeleteItemRequester(ctx context.Context, arg DeleteItemRequesterParams) error {
+	_, err := q.db.Exec(ctx, deleteItemRequester, arg.ItemID, arg.Email)
+	return err
+}
+
 const getLatestConfirmation = `-- name: GetLatestConfirmation :one
 SELECT id, status, expires_at FROM confirmations WHERE item_id = $1 ORDER BY round DESC LIMIT 1
 `
@@ -61,6 +91,46 @@ func (q *Queries) GetRequesterView(ctx context.Context, id uuid.UUID) (GetReques
 	return i, err
 }
 
+const insertConfirmationAck = `-- name: InsertConfirmationAck :execrows
+INSERT INTO confirmation_acks (confirmation_id, email) VALUES ($1, $2) ON CONFLICT DO NOTHING
+`
+
+type InsertConfirmationAckParams struct {
+	ConfirmationID uuid.UUID `json:"confirmation_id"`
+	Email          string    `json:"email"`
+}
+
+func (q *Queries) InsertConfirmationAck(ctx context.Context, arg InsertConfirmationAckParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertConfirmationAck, arg.ConfirmationID, arg.Email)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const insertItemRequester = `-- name: InsertItemRequester :exec
+INSERT INTO item_requesters (id, item_id, name, email, position) VALUES ($1, $2, $3, $4, $5)
+`
+
+type InsertItemRequesterParams struct {
+	ID       uuid.UUID `json:"id"`
+	ItemID   uuid.UUID `json:"item_id"`
+	Name     string    `json:"name"`
+	Email    string    `json:"email"`
+	Position int16     `json:"position"`
+}
+
+func (q *Queries) InsertItemRequester(ctx context.Context, arg InsertItemRequesterParams) error {
+	_, err := q.db.Exec(ctx, insertItemRequester,
+		arg.ID,
+		arg.ItemID,
+		arg.Name,
+		arg.Email,
+		arg.Position,
+	)
+	return err
+}
+
 const listAssigneesAndFollowers = `-- name: ListAssigneesAndFollowers :many
 SELECT a.user_id FROM work_item_assignees a WHERE a.item_id = $1::uuid
 UNION
@@ -89,12 +159,191 @@ func (q *Queries) ListAssigneesAndFollowers(ctx context.Context, itemID uuid.UUI
 	return items, nil
 }
 
+const listConfirmationAcks = `-- name: ListConfirmationAcks :many
+SELECT email::text AS email FROM confirmation_acks WHERE confirmation_id = $1
+`
+
+func (q *Queries) ListConfirmationAcks(ctx context.Context, confirmationID uuid.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, listConfirmationAcks, confirmationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var email string
+		if err := rows.Scan(&email); err != nil {
+			return nil, err
+		}
+		items = append(items, email)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFailedLastEmails = `-- name: ListFailedLastEmails :many
+SELECT id, to_email::text AS to_email, html FROM (
+    SELECT DISTINCT ON (to_email) id, to_email, status, html, created_at FROM email_outbox
+    WHERE item_id = $1 AND kind IN ('awaiting_confirmation', 'developer_reply', 'cancelled')
+    ORDER BY to_email, created_at DESC, id DESC
+) t WHERE status = 'failed' ORDER BY created_at, id
+`
+
+type ListFailedLastEmailsRow struct {
+	ID      uuid.UUID `json:"id"`
+	ToEmail string    `json:"to_email"`
+	Html    string    `json:"html"`
+}
+
+// Per address, the latest requester-facing row, when it failed. Plain read.
+func (q *Queries) ListFailedLastEmails(ctx context.Context, itemID *uuid.UUID) ([]ListFailedLastEmailsRow, error) {
+	rows, err := q.db.Query(ctx, listFailedLastEmails, itemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListFailedLastEmailsRow
+	for rows.Next() {
+		var i ListFailedLastEmailsRow
+		if err := rows.Scan(&i.ID, &i.ToEmail, &i.Html); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listItemRequesters = `-- name: ListItemRequesters :many
+SELECT id, item_id, name, email::text AS email, position FROM item_requesters
+WHERE item_id = ANY($1::uuid[])
+ORDER BY item_id, position, created_at, id
+`
+
+type ListItemRequestersRow struct {
+	ID       uuid.UUID `json:"id"`
+	ItemID   uuid.UUID `json:"item_id"`
+	Name     string    `json:"name"`
+	Email    string    `json:"email"`
+	Position int16     `json:"position"`
+}
+
+// The requesters of the items, first one first.
+func (q *Queries) ListItemRequesters(ctx context.Context, itemIds []uuid.UUID) ([]ListItemRequestersRow, error) {
+	rows, err := q.db.Query(ctx, listItemRequesters, itemIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListItemRequestersRow
+	for rows.Next() {
+		var i ListItemRequestersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ItemID,
+			&i.Name,
+			&i.Email,
+			&i.Position,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLastEmailPerRequester = `-- name: ListLastEmailPerRequester :many
+SELECT DISTINCT ON (item_id, to_email) item_id, to_email::text AS to_email, id AS outbox_id, kind, status,
+       COALESCE(sent_at, created_at)::timestamptz AS updated_at
+FROM email_outbox
+WHERE item_id = ANY($1::uuid[])
+  AND kind IN ('awaiting_confirmation', 'developer_reply', 'cancelled')
+ORDER BY item_id, to_email, created_at DESC, id DESC
+`
+
+type ListLastEmailPerRequesterRow struct {
+	ItemID    *uuid.UUID         `json:"item_id"`
+	ToEmail   string             `json:"to_email"`
+	OutboxID  uuid.UUID          `json:"outbox_id"`
+	Kind      string             `json:"kind"`
+	Status    string             `json:"status"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+// The latest requester-facing outbox row for each address of the items.
+func (q *Queries) ListLastEmailPerRequester(ctx context.Context, itemIds []uuid.UUID) ([]ListLastEmailPerRequesterRow, error) {
+	rows, err := q.db.Query(ctx, listLastEmailPerRequester, itemIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLastEmailPerRequesterRow
+	for rows.Next() {
+		var i ListLastEmailPerRequesterRow
+		if err := rows.Scan(
+			&i.ItemID,
+			&i.ToEmail,
+			&i.OutboxID,
+			&i.Kind,
+			&i.Status,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLatestConfirmationAcks = `-- name: ListLatestConfirmationAcks :many
+SELECT l.item_id, a.email::text AS email FROM (
+    SELECT DISTINCT ON (item_id) id, item_id FROM confirmations
+    WHERE item_id = ANY($1::uuid[]) ORDER BY item_id, round DESC
+) l JOIN confirmation_acks a ON a.confirmation_id = l.id
+`
+
+type ListLatestConfirmationAcksRow struct {
+	ItemID uuid.UUID `json:"item_id"`
+	Email  string    `json:"email"`
+}
+
+// Who confirmed in each item's latest round (for the panel's progress).
+func (q *Queries) ListLatestConfirmationAcks(ctx context.Context, itemIds []uuid.UUID) ([]ListLatestConfirmationAcksRow, error) {
+	rows, err := q.db.Query(ctx, listLatestConfirmationAcks, itemIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLatestConfirmationAcksRow
+	for rows.Next() {
+		var i ListLatestConfirmationAcksRow
+		if err := rows.Scan(&i.ItemID, &i.Email); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRequesterThread = `-- name: ListRequesterThread :many
-SELECT c.kind, c.requester_name, c.body_text, c.created_at
+SELECT c.kind, c.requester_name, COALESCE(c.requester_email::text, '') AS author_email, c.body_text, c.created_at
 FROM comments c
-JOIN work_items w ON w.id = c.item_id
 WHERE c.item_id = $1 AND c.deleted_at IS NULL
-  AND ((c.kind = 'requester' AND c.requester_email = w.requester_email)
+  AND ((c.kind = 'requester' AND EXISTS (
+          SELECT 1 FROM item_requesters r WHERE r.item_id = c.item_id AND r.email = c.requester_email))
        OR (c.kind = 'member' AND c.to_requester))
 ORDER BY c.created_at, c.id
 `
@@ -102,13 +351,15 @@ ORDER BY c.created_at, c.id
 type ListRequesterThreadRow struct {
 	Kind          string             `json:"kind"`
 	RequesterName *string            `json:"requester_name"`
+	AuthorEmail   interface{}        `json:"author_email"`
 	BodyText      string             `json:"body_text"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 }
 
-// Comments of the item's current requester (citext match, so a previous
-// requester's name and text never show) and member comments sent to the
-// requester (they have no recipient column), oldest first.
+// The one shared thread: comments of any of the item's current requesters
+// (citext match, so a removed requester's name and text never show) and
+// member comments sent to the requesters (they have no recipient column),
+// oldest first. author_email is the requester's, for "mine" on the page only.
 func (q *Queries) ListRequesterThread(ctx context.Context, itemID uuid.UUID) ([]ListRequesterThreadRow, error) {
 	rows, err := q.db.Query(ctx, listRequesterThread, itemID)
 	if err != nil {
@@ -121,6 +372,7 @@ func (q *Queries) ListRequesterThread(ctx context.Context, itemID uuid.UUID) ([]
 		if err := rows.Scan(
 			&i.Kind,
 			&i.RequesterName,
+			&i.AuthorEmail,
 			&i.BodyText,
 			&i.CreatedAt,
 		); err != nil {
@@ -134,22 +386,101 @@ func (q *Queries) ListRequesterThread(ctx context.Context, itemID uuid.UUID) ([]
 	return items, nil
 }
 
+const listWaitingRequesters = `-- name: ListWaitingRequesters :many
+SELECT r.name, r.email::text AS email FROM item_requesters r
+WHERE r.item_id = $1
+  AND NOT EXISTS (SELECT 1 FROM confirmation_acks a WHERE a.confirmation_id = $2 AND a.email = r.email)
+ORDER BY r.position, r.created_at, r.id
+`
+
+type ListWaitingRequestersParams struct {
+	ItemID         uuid.UUID `json:"item_id"`
+	ConfirmationID uuid.UUID `json:"confirmation_id"`
+}
+
+type ListWaitingRequestersRow struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+// The requesters who have not confirmed in the round, in list order.
+func (q *Queries) ListWaitingRequesters(ctx context.Context, arg ListWaitingRequestersParams) ([]ListWaitingRequestersRow, error) {
+	rows, err := q.db.Query(ctx, listWaitingRequesters, arg.ItemID, arg.ConfirmationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWaitingRequestersRow
+	for rows.Next() {
+		var i ListWaitingRequestersRow
+		if err := rows.Scan(&i.Name, &i.Email); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const resolveRequesterLink = `-- name: ResolveRequesterLink :one
-SELECT l.item_id
+SELECT l.item_id, r.name AS requester_name, r.email::text AS requester_email
 FROM requester_links l
 JOIN work_items w ON w.id = l.item_id
+JOIN item_requesters r ON r.item_id = l.item_id AND r.email = l.email
 WHERE l.token_hash = $1
   AND l.revoked_at IS NULL
   AND w.deleted_at IS NULL
-  AND w.requester_email = l.email
 `
 
+type ResolveRequesterLinkRow struct {
+	ItemID         uuid.UUID `json:"item_id"`
+	RequesterName  string    `json:"requester_name"`
+	RequesterEmail string    `json:"requester_email"`
+}
+
 // A public link is valid only while it is not revoked, its item is not
-// deleted and its email is the item's current requester email (citext, so
+// deleted and its email is one of the item's current requesters (citext, so
 // case-insensitive). Plain read: POSTs call it again under the item lock.
-func (q *Queries) ResolveRequesterLink(ctx context.Context, tokenHash []byte) (uuid.UUID, error) {
+func (q *Queries) ResolveRequesterLink(ctx context.Context, tokenHash []byte) (ResolveRequesterLinkRow, error) {
 	row := q.db.QueryRow(ctx, resolveRequesterLink, tokenHash)
-	var item_id uuid.UUID
-	err := row.Scan(&item_id)
-	return item_id, err
+	var i ResolveRequesterLinkRow
+	err := row.Scan(&i.ItemID, &i.RequesterName, &i.RequesterEmail)
+	return i, err
+}
+
+const revokeRequesterLinksFor = `-- name: RevokeRequesterLinksFor :exec
+UPDATE requester_links SET revoked_at = now() WHERE item_id = $1 AND email = $2 AND revoked_at IS NULL
+`
+
+type RevokeRequesterLinksForParams struct {
+	ItemID uuid.UUID `json:"item_id"`
+	Email  string    `json:"email"`
+}
+
+func (q *Queries) RevokeRequesterLinksFor(ctx context.Context, arg RevokeRequesterLinksForParams) error {
+	_, err := q.db.Exec(ctx, revokeRequesterLinksFor, arg.ItemID, arg.Email)
+	return err
+}
+
+const updateItemRequester = `-- name: UpdateItemRequester :exec
+UPDATE item_requesters SET name = $3, position = $4 WHERE item_id = $1 AND email = $2
+`
+
+type UpdateItemRequesterParams struct {
+	ItemID   uuid.UUID `json:"item_id"`
+	Email    string    `json:"email"`
+	Name     string    `json:"name"`
+	Position int16     `json:"position"`
+}
+
+func (q *Queries) UpdateItemRequester(ctx context.Context, arg UpdateItemRequesterParams) error {
+	_, err := q.db.Exec(ctx, updateItemRequester,
+		arg.ItemID,
+		arg.Email,
+		arg.Name,
+		arg.Position,
+	)
+	return err
 }

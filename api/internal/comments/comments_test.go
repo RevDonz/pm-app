@@ -304,7 +304,7 @@ func TestToRequesterCommentEnqueuesDeveloperReply(t *testing.T) {
 
 	var kind, to string
 	require.NoError(t, e.pool.QueryRow(context.Background(),
-		`SELECT kind, to_email FROM email_outbox WHERE dedupe_key=$1`, "comment:"+cm.ID.String()).Scan(&kind, &to))
+		`SELECT kind, to_email FROM email_outbox WHERE dedupe_key=$1`, "comment:"+cm.ID.String()+":rina@x.test").Scan(&kind, &to))
 	assert.Equal(t, "developer_reply", kind)
 	assert.Equal(t, "rina@x.test", to)
 

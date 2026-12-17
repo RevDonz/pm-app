@@ -139,11 +139,11 @@ func checkBody(body json.RawMessage) (string, *httpx.Error) {
 // skipped.
 const EmailSkipped = "skipped"
 
-// DeveloperReplier queues the developer_reply email (workflow.Service). It
-// reports whether the email was queued: false with a nil error means the
-// requester-mail throttle skipped it.
+// DeveloperReplier queues the developer_reply email to every requester
+// (workflow.Service). It reports how many emails were queued and how many the
+// requester-mail throttle skipped (per recipient).
 type DeveloperReplier interface {
-	SendDeveloperReply(ctx context.Context, tx pgx.Tx, item items.DTO, commentID uuid.UUID) (bool, error)
+	SendDeveloperReply(ctx context.Context, tx pgx.Tx, item items.DTO, commentID uuid.UUID) (queued, skipped int, err error)
 }
 
 // Service creates, edits and deletes comments.
@@ -206,12 +206,12 @@ func (s *Service) Create(ctx context.Context, tx pgx.Tx, user auth.User, itemID 
 		}
 	}
 	if toRequester {
-		queued, err := s.replier.SendDeveloperReply(ctx, tx, item, id)
+		_, skipped, err := s.replier.SendDeveloperReply(ctx, tx, item, id)
 		if err != nil {
 			return Comment{}, err
 		}
-		if !queued {
-			// The comment stays; the team sees the email was not sent.
+		if skipped > 0 {
+			// The comment stays; the team sees an email was not sent.
 			if err := q.MarkCommentEmailSkipped(ctx, id); err != nil {
 				return Comment{}, fmt.Errorf("comments: mark email skipped: %w", err)
 			}

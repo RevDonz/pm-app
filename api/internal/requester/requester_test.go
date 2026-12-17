@@ -281,12 +281,13 @@ func TestRevokedOrMismatchedLink404(t *testing.T) {
 	t.Run("email differs from the item even when not revoked", func(t *testing.T) {
 		e := newEnv(t)
 		d, raw, cid := e.awaiting("")
-		e.exec(`UPDATE work_items SET requester_email='lain@kantor.id' WHERE id=$1`, d.ID)
+		// The requester list (item_requesters) decides who a link belongs to.
+		e.exec(`UPDATE item_requesters SET email='lain@kantor.id' WHERE item_id=$1`, d.ID)
 		check(t, e, raw, cid)
-		e.exec(`UPDATE work_items SET requester_email=NULL WHERE id=$1`, d.ID)
+		e.exec(`DELETE FROM item_requesters WHERE item_id=$1`, d.ID)
 		check(t, e, raw, cid)
 		// citext: a different case of the same address still matches.
-		e.exec(`UPDATE work_items SET requester_email='SARI@Kantor.ID' WHERE id=$1`, d.ID)
+		e.exec(`INSERT INTO item_requesters (id, item_id, name, email, position) VALUES (gen_random_uuid(), $1, 'Sari', 'SARI@Kantor.ID', 0)`, d.ID)
 		assert.Equal(t, 200, e.get(raw).Code)
 	})
 	t.Run("revoked directly", func(t *testing.T) {
@@ -364,7 +365,7 @@ func TestViewExcludesDescriptionAndInternalComments(t *testing.T) {
 	assert.Equal(t, "Sari", v.Thread[1].AuthorName)
 	assert.Equal(t, "Ini tangkapannya", v.Thread[1].BodyText)
 	for _, entry := range rawThread(t, rec.Body.Bytes()) {
-		assert.ElementsMatch(t, []string{"kind", "author_name", "body_text", "created_at"}, entry)
+		assert.ElementsMatch(t, []string{"kind", "mine", "author_name", "body_text", "created_at"}, entry)
 	}
 }
 

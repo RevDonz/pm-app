@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -72,17 +73,25 @@ type View struct {
 	CanReply       bool          `json:"can_reply"`
 }
 
-// Confirmation is the item's latest confirmation round.
+// Confirmation is the item's latest confirmation round. Every requester must
+// confirm: Confirmed of Total have (counts only, never who), YouConfirmed
+// says this link's person is one of them. Any rejection ends the round.
 type Confirmation struct {
 	ID     uuid.UUID `json:"id"`
 	Status string    `json:"status"`
 	// ExpiresAt is when an unanswered round closes the item on its own.
-	ExpiresAt time.Time `json:"expires_at"`
+	ExpiresAt    time.Time `json:"expires_at"`
+	Confirmed    int       `json:"confirmed"`
+	Total        int       `json:"total"`
+	YouConfirmed bool      `json:"you_confirmed"`
 }
 
-// ThreadEntry is a requester comment or a member comment sent to the requester.
+// ThreadEntry is a requester comment or a member comment sent to the
+// requesters: the one conversation all of them see. Mine marks this link's
+// own comments.
 type ThreadEntry struct {
 	Kind       string    `json:"kind"`
+	Mine       bool      `json:"mine"`
 	AuthorName string    `json:"author_name"`
 	BodyText   string    `json:"body_text"`
 	CreatedAt  time.Time `json:"created_at"`
@@ -140,30 +149,32 @@ func checkComment(c *string, requiredMsg string) (string, *httpx.Error) {
 	return text, nil
 }
 
-// resolve returns the item of a valid link (plain read), else errLinkInvalid.
-func resolve(ctx context.Context, q *dbq.Queries, hash []byte) (uuid.UUID, error) {
-	itemID, err := q.ResolveRequesterLink(ctx, hash)
+// resolve returns the item and the requester of a valid link (plain read),
+// else errLinkInvalid.
+func resolve(ctx context.Context, q *dbq.Queries, hash []byte) (dbq.ResolveRequesterLinkRow, error) {
+	r, err := q.ResolveRequesterLink(ctx, hash)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, errLinkInvalid
+		return r, errLinkInvalid
 	}
 	if err != nil {
-		return uuid.Nil, fmt.Errorf("requester: resolve link: %w", err)
+		return r, fmt.Errorf("requester: resolve link: %w", err)
 	}
-	return itemID, nil
+	return r, nil
 }
 
 // View builds the page for a valid link. It only reads; run it in a
 // RepeatableRead transaction for a consistent page.
 func (s *Service) View(ctx context.Context, tx pgx.Tx, hash []byte) (View, error) {
 	q := dbq.New(tx)
-	itemID, err := resolve(ctx, q, hash)
+	r, err := resolve(ctx, q, hash)
 	if err != nil {
 		return View{}, err
 	}
-	return s.view(ctx, q, itemID)
+	return s.view(ctx, q, r.ItemID, r.RequesterEmail)
 }
 
-func (s *Service) view(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) (View, error) {
+// view builds the page for the requester with address me.
+func (s *Service) view(ctx context.Context, q *dbq.Queries, itemID uuid.UUID, me string) (View, error) {
 	row, err := q.GetRequesterView(ctx, itemID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return View{}, errLinkInvalid
@@ -181,6 +192,23 @@ func (s *Service) view(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) (V
 	switch {
 	case err == nil:
 		v.Confirmation = &Confirmation{ID: conf.ID, Status: conf.Status, ExpiresAt: conf.ExpiresAt.Time}
+		reqs, err := q.ListItemRequesters(ctx, []uuid.UUID{itemID})
+		if err != nil {
+			return View{}, fmt.Errorf("requester: requesters: %w", err)
+		}
+		acks, err := q.ListConfirmationAcks(ctx, conf.ID)
+		if err != nil {
+			return View{}, fmt.Errorf("requester: acks: %w", err)
+		}
+		v.Confirmation.Total = len(reqs)
+		for _, r := range reqs {
+			if slices.Contains(acks, r.Email) {
+				v.Confirmation.Confirmed++
+				if r.Email == me {
+					v.Confirmation.YouConfirmed = true
+				}
+			}
+		}
 	case !errors.Is(err, pgx.ErrNoRows):
 		return View{}, fmt.Errorf("requester: latest confirmation: %w", err)
 	}
@@ -196,7 +224,8 @@ func (s *Service) view(ctx context.Context, q *dbq.Queries, itemID uuid.UUID) (V
 				author = *c.RequesterName
 			}
 		}
-		v.Thread = append(v.Thread, ThreadEntry{Kind: c.Kind, AuthorName: author, BodyText: c.BodyText, CreatedAt: c.CreatedAt.Time})
+		mine := c.Kind == "requester" && c.AuthorEmail == me
+		v.Thread = append(v.Thread, ThreadEntry{Kind: c.Kind, Mine: mine, AuthorName: author, BodyText: c.BodyText, CreatedAt: c.CreatedAt.Time})
 	}
 	return v, nil
 }
@@ -215,10 +244,11 @@ type locked struct {
 // meanwhile is seen here. The caller holds no other lock, as Move requires.
 func lock(ctx context.Context, tx pgx.Tx, hash []byte) (locked, error) {
 	q := dbq.New(tx)
-	itemID, err := resolve(ctx, q, hash)
+	first, err := resolve(ctx, q, hash)
 	if err != nil {
 		return locked{}, err
 	}
+	itemID := first.ItemID
 	cur, err := workflow.LockItem(ctx, tx, itemID)
 	if errors.Is(err, workflow.ErrNotFound) {
 		return locked{}, errLinkInvalid
@@ -230,15 +260,15 @@ func lock(ctx context.Context, tx pgx.Tx, hash []byte) (locked, error) {
 	if err != nil {
 		return locked{}, err
 	}
-	if again != itemID || cur.RequesterEmail == nil {
+	if again.ItemID != itemID || again.RequesterEmail != first.RequesterEmail {
 		return locked{}, errLinkInvalid
 	}
 	name := fallbackLabel
-	if cur.RequesterName != nil && strings.TrimSpace(*cur.RequesterName) != "" {
-		name = *cur.RequesterName
+	if strings.TrimSpace(again.RequesterName) != "" {
+		name = again.RequesterName
 	}
 	return locked{
-		item: cur, name: name, email: *cur.RequesterEmail,
+		item: cur, name: name, email: again.RequesterEmail,
 		actor: items.Actor{Kind: "requester", Label: name},
 	}, nil
 }
@@ -255,7 +285,7 @@ func (s *Service) Confirm(ctx context.Context, tx pgx.Tx, hash []byte, confirmat
 	if _, err := s.move(ctx, tx, l, catDone, confirmationID); err != nil {
 		return View{}, err
 	}
-	return s.view(ctx, dbq.New(tx), l.item.ID)
+	return s.view(ctx, dbq.New(tx), l.item.ID, l.email)
 }
 
 // Reject answers "Belum sesuai" with a comment: Move sends the item back
@@ -277,7 +307,7 @@ func (s *Service) Reject(ctx context.Context, tx pgx.Tx, hash []byte, confirmati
 			return View{}, err
 		}
 	}
-	return s.view(ctx, dbq.New(tx), l.item.ID)
+	return s.view(ctx, dbq.New(tx), l.item.ID, l.email)
 }
 
 // Reply adds a requester comment while the item is neither done nor
@@ -299,7 +329,7 @@ func (s *Service) Reply(ctx context.Context, tx pgx.Tx, hash []byte, comment str
 	if err := s.addComment(ctx, tx, l, comment); err != nil {
 		return View{}, err
 	}
-	return s.view(ctx, q, l.item.ID)
+	return s.view(ctx, q, l.item.ID, l.email)
 }
 
 // move runs the requester transition towards a status of category (Move picks
@@ -311,7 +341,7 @@ func (s *Service) move(ctx context.Context, tx pgx.Tx, l locked, category string
 		return false, fmt.Errorf("requester: %s status: %w", category, err)
 	}
 	_, err = s.wf.Move(ctx, tx, workflow.MoveInput{
-		ItemID: l.item.ID, ToStatusID: to.ID, Actor: l.actor, ExpectConfirmationID: &confirmationID,
+		ItemID: l.item.ID, ToStatusID: to.ID, Actor: l.actor, ExpectConfirmationID: &confirmationID, RequesterEmail: l.email,
 	})
 	switch {
 	case errors.Is(err, workflow.ErrStale):

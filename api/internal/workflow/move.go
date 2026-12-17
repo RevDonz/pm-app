@@ -93,7 +93,13 @@ type MoveInput struct {
 	CloseWithoutConfirmationReason *string
 	NotifyRequesterOnCancel        *bool // nil means true
 	ExpectConfirmationID           *uuid.UUID
-	ClientMutationID               string
+	// RequesterEmail is who answers, for a requester move: the address the
+	// link belongs to.
+	RequesterEmail string
+	// AllConfirmed (system moves only, with ExpectConfirmationID): the round
+	// resolves as confirmed because every requester left has confirmed.
+	AllConfirmed     bool
+	ClientMutationID string
 	// ViaToken marks a member move made through a personal API token: a
 	// move whose plan queues a requester email is refused (G61).
 	ViaToken bool
@@ -138,6 +144,9 @@ func (s *Service) Move(ctx context.Context, tx pgx.Tx, in MoveInput) (items.DTO,
 		return items.DTO{}, errTokenRequesterEmail()
 	}
 	db.OnCommit(ctx, s.dispatcher.Notify)
+	if pl.p.ackOnly {
+		return s.acknowledge(ctx, tx, pl.cur, pl.p, in)
+	}
 	if pl.p.target.ID == pl.cur.StatusID {
 		return s.reorder(ctx, tx, pl.cur, in)
 	}
@@ -311,6 +320,21 @@ func (s *Service) reorder(ctx context.Context, tx pgx.Tx, cur items.Row, in Move
 	return item, nil
 }
 
+// acknowledge records one requester's confirmation while others still have to
+// answer: the round stays pending and the item where it is. The version is
+// bumped and the item emitted so the panel's progress is live.
+func (s *Service) acknowledge(ctx context.Context, tx pgx.Tx, cur items.Row, p plan, in MoveInput) (items.DTO, error) {
+	q := dbq.New(tx)
+	if _, err := q.InsertConfirmationAck(ctx, dbq.InsertConfirmationAckParams{ConfirmationID: p.conf.ID, Email: p.ackEmail}); err != nil {
+		return items.DTO{}, fmt.Errorf("workflow: record confirmation: %w", err)
+	}
+	data := map[string]any{"confirmation_id": p.conf.ID, "round": p.conf.Round, "confirmed": p.confirmed, "total": p.total}
+	if err := items.LogActivity(ctx, tx, cur.ProjectID, &cur.ID, in.Actor.UserID, in.Actor.Label, "confirmation_acknowledged", data); err != nil {
+		return items.DTO{}, err
+	}
+	return bumpLoadEmit(ctx, tx, cur.ID, in.Actor.UserID, in.ClientMutationID)
+}
+
 // transition changes the status according to p.
 func (s *Service) transition(ctx context.Context, tx pgx.Tx, cur items.Row, from dbq.GetStatusRow, p plan, in MoveInput) (items.DTO, error) {
 	p.from = from // intake builds plan{target} itself; queuesRequesterEmail reads p.from
@@ -334,6 +358,11 @@ func (s *Service) transition(ctx context.Context, tx pgx.Tx, cur items.Row, from
 
 	switch {
 	case p.conf != nil:
+		if p.ackEmail != "" {
+			if _, err := q.InsertConfirmationAck(ctx, dbq.InsertConfirmationAckParams{ConfirmationID: p.conf.ID, Email: p.ackEmail}); err != nil {
+				return items.DTO{}, fmt.Errorf("workflow: record confirmation: %w", err)
+			}
+		}
 		n, err := q.ResolveConfirmation(ctx, dbq.ResolveConfirmationParams{ID: p.conf.ID, Status: p.resolve})
 		if err != nil {
 			return items.DTO{}, fmt.Errorf("workflow: resolve confirmation: %w", err)

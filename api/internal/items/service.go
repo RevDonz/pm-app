@@ -26,21 +26,25 @@ import (
 // handler and the Trello importer, and of ImportBatch.Insert, the same path
 // (prepareInsert) for many items of the CSV importers.
 type InsertInput struct {
-	ProjectID        uuid.UUID
-	Type, Title      string
-	StatusID         *uuid.UUID
-	Priority         string
-	AssigneeIDs      []uuid.UUID
-	LabelIDs         []uuid.UUID
-	ModuleIDs        []uuid.UUID // validated by the caller under the project lock (ModulesInProject)
-	DueDate          *time.Time
-	StartDate        *time.Time // <= DueDate when both are set (checked by the caller)
-	EstimatePoints   *int16     // 0-100
-	ParentID         *uuid.UUID // validated by the caller under the project lock (checkParent)
-	CycleID          *uuid.UUID // validated by the caller under the project lock (CheckCycle); never with Intake
-	Description      json.RawMessage
-	RequesterName    string
-	RequesterEmail   string
+	ProjectID      uuid.UUID
+	Type, Title    string
+	StatusID       *uuid.UUID
+	Priority       string
+	AssigneeIDs    []uuid.UUID
+	LabelIDs       []uuid.UUID
+	ModuleIDs      []uuid.UUID // validated by the caller under the project lock (ModulesInProject)
+	DueDate        *time.Time
+	StartDate      *time.Time // <= DueDate when both are set (checked by the caller)
+	EstimatePoints *int16     // 0-100
+	ParentID       *uuid.UUID // validated by the caller under the project lock (checkParent)
+	CycleID        *uuid.UUID // validated by the caller under the project lock (CheckCycle); never with Intake
+	Description    json.RawMessage
+	RequesterName  string
+	RequesterEmail string
+	// Requesters is the whole list (at most MaxRequesters, validated by
+	// NormalizeRequesters); when set it replaces RequesterName/RequesterEmail,
+	// which then must be empty. An intake request takes at most one.
+	Requesters       []RequesterInput
 	SortKey          string
 	CreatedBy        uuid.UUID
 	ActorLabel       string // label of the created activity (auth.User.ActorLabel); "" is the creator's name (importers)
@@ -194,6 +198,15 @@ func Insert(ctx context.Context, tx pgx.Tx, in InsertInput) (DTO, error) {
 			return DTO{}, err
 		}
 	}
+	for i, r := range p.requesters {
+		rid, err := uuid.NewV7()
+		if err != nil {
+			return DTO{}, err
+		}
+		if err := q.InsertItemRequester(ctx, dbq.InsertItemRequesterParams{ID: rid, ItemID: id, Name: r.Name, Email: r.Email, Position: int16(i)}); err != nil {
+			return DTO{}, fmt.Errorf("items: insert requester: %w", err)
+		}
+	}
 	for _, uid := range p.followers {
 		if err := Follow(ctx, tx, id, uid); err != nil {
 			return DTO{}, err
@@ -264,6 +277,7 @@ type preparedInsert struct {
 	history                               []StatusChange // in order; one or two rows
 	scope                                 *ScopeChange   // nil: not in a cycle
 	assignees, labels, modules, followers []uuid.UUID
+	requesters                            []RequesterInput // the first one is mirrored in row
 }
 
 // prepareInsert validates in and applies every rule of an insert (see
@@ -328,17 +342,34 @@ func prepareInsert(ctx context.Context, statuses statusSource, in InsertInput, n
 	}
 	var name *string
 	var emailPtr *string
-	if email != "" {
+	var list []RequesterInput
+	switch {
+	case len(in.Requesters) > 0:
+		if in.RequesterName != "" || in.RequesterEmail != "" {
+			return p, errors.New("items: requesters and requester_name/email together")
+		}
+		if in.Intake && len(in.Requesters) > 1 {
+			return p, ErrIntakeSingleRequester()
+		}
+		norm, err := NormalizeRequesters(in.Requesters)
+		if err != nil {
+			return p, err
+		}
+		list = fillNames(norm, nil)
+		name, emailPtr = mirror(list)
+	case email != "":
 		n := in.RequesterName
 		if n == "" {
 			n = localPart(email)
 		}
+		list = []RequesterInput{{Name: n, Email: email}}
 		name, emailPtr = &n, &email
-	} else if in.RequesterName != "" {
+	case in.RequesterName != "":
 		// A name alone is stored; the requester flow keys off the email.
 		n := in.RequesterName
 		name = &n
 	}
+	p.requesters = list
 	var createMutationID *string
 	if in.ClientMutationID != "" && !in.Imported {
 		createMutationID = &in.ClientMutationID
@@ -469,11 +500,14 @@ type patchReq struct {
 	ExpectedDescriptionRev *int32 `json:"expected_description_rev"`
 	// ExpectedVersion is still accepted (Fase-1 bundles send it) but no
 	// longer checked: the description conflict key is description_rev.
-	ExpectedVersion *int64          `json:"expected_version"`
-	RequesterName   Opt[string]     `json:"requester_name"`
-	RequesterEmail  Opt[string]     `json:"requester_email"`
-	Bug             Opt[bugInput]   `json:"bug"`
-	StatusID        json.RawMessage `json:"status_id"`
+	ExpectedVersion *int64      `json:"expected_version"`
+	RequesterName   Opt[string] `json:"requester_name"`
+	RequesterEmail  Opt[string] `json:"requester_email"`
+	// Requesters is the whole list (at most 10, unique by email); it excludes
+	// requester_name and requester_email.
+	Requesters Opt[[]RequesterInput] `json:"requesters"`
+	Bug        Opt[bugInput]         `json:"bug"`
+	StatusID   json.RawMessage       `json:"status_id"`
 	// Fase 2 fields (spec §5.2). Only the Fase 2 web sends them; an older
 	// bundle's PATCH leaves the stored values alone.
 	StartDate      Opt[string]    `json:"start_date"`
@@ -715,63 +749,133 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 		next.BugSeverity, next.BugAppVersion, next.BugEnvironment, next.BugSteps = nb.Severity, nb.AppVersion, nb.Environment, nb.Steps
 	}
 
-	// Requester.
-	oldEmail, oldName := strOr(cur.RequesterEmail), strOr(cur.RequesterName)
-	newEmail, newName := oldEmail, oldName
-	if req.RequesterEmail.Set {
-		newEmail = ""
-		if req.RequesterEmail.Val != nil {
-			n, err := NormalizeRequesterEmail(*req.RequesterEmail.Val)
-			if err != nil {
-				return DTO{}, err
-			}
-			newEmail = n
-		}
-	}
-	if req.RequesterName.Set {
-		newName = ""
-		if req.RequesterName.Val != nil {
-			n, e := normalizeRequesterName(*req.RequesterName.Val)
-			if e != nil {
-				return DTO{}, e
-			}
-			newName = n
-		}
-	}
+	// Requesters. The list is the truth (item_requesters); the old
+	// requester_name/requester_email fields act on the FIRST requester, and
+	// work_items keeps mirroring the first one.
 	st, err := q.GetStatusInfo(ctx, cur.StatusID)
 	if err != nil {
 		return DTO{}, err
 	}
-	if newEmail == "" && oldEmail != "" && st.Category == "awaiting_confirmation" {
-		return DTO{}, unprocessable("requester_required", MsgRequesterRequired)
+	haveList, err := Requesters(ctx, q, cur.ID)
+	if err != nil {
+		return DTO{}, err
 	}
-	emailChanged := newEmail != oldEmail
-	if emailChanged && newEmail != "" && !req.RequesterName.Set && oldName != "" {
-		// A name belongs to the address it came with: never greet a new address
-		// with the previous requester's name. A name-only requester keeps it.
-		stale, err := nameFromClearedEmail(ctx, q, cur.ID, oldEmail, oldName)
+	oldEmail, oldName := strOr(cur.RequesterEmail), strOr(cur.RequesterName)
+	wantList := haveList
+	nameOnly := ""
+	switch {
+	case req.Requesters.Set && (req.RequesterEmail.Set || req.RequesterName.Set):
+		return DTO{}, unprocessable("requester_conflict", "Kirim requesters, atau requester_name dan requester_email, jangan keduanya")
+	case req.Requesters.Set:
+		var in []RequesterInput
+		if req.Requesters.Val != nil {
+			in = *req.Requesters.Val
+		}
+		norm, err := NormalizeRequesters(in)
 		if err != nil {
 			return DTO{}, err
 		}
-		if stale {
+		wantList = fillNames(norm, haveList)
+	case req.RequesterEmail.Set || req.RequesterName.Set:
+		newEmail, newName := oldEmail, oldName
+		if req.RequesterEmail.Set {
+			newEmail = ""
+			if req.RequesterEmail.Val != nil {
+				n, err := NormalizeRequesterEmail(*req.RequesterEmail.Val)
+				if err != nil {
+					return DTO{}, err
+				}
+				newEmail = n
+			}
+		}
+		if req.RequesterName.Set {
 			newName = ""
+			if req.RequesterName.Val != nil {
+				n, e := normalizeRequesterName(*req.RequesterName.Val)
+				if e != nil {
+					return DTO{}, e
+				}
+				newName = n
+			}
 		}
-	}
-	if newEmail != "" && newName == "" {
-		newName = localPart(newEmail)
-	}
-	if emailChanged || newName != oldName {
-		next.RequesterEmail, next.RequesterName = nil, nil
+		if newEmail != oldEmail && newEmail != "" && !req.RequesterName.Set && oldName != "" {
+			// A name belongs to the address it came with: never greet a new address
+			// with the previous requester's name. A name-only requester keeps it.
+			stale, err := nameFromClearedEmail(ctx, q, cur.ID, oldEmail, oldName)
+			if err != nil {
+				return DTO{}, err
+			}
+			if stale {
+				newName = ""
+			}
+		}
+		if newEmail != "" && newName == "" {
+			newName = localPart(newEmail)
+		}
+		wantList = append([]RequesterInput(nil), haveList...)
+		switch {
+		case newEmail == "" && len(wantList) > 0:
+			wantList = wantList[1:] // clears the first requester
+			nameOnly = newName
+		case newEmail == "":
+			nameOnly = newName // a name without an email
+		case len(wantList) > 0:
+			wantList[0] = RequesterInput{Name: newName, Email: newEmail}
+		default:
+			wantList = []RequesterInput{{Name: newName, Email: newEmail}}
+		}
 		if newEmail != "" {
-			next.RequesterEmail = &newEmail
+			for i, w := range wantList {
+				if i > 0 && w.Email == newEmail {
+					return DTO{}, errDuplicateRequester()
+				}
+			}
 		}
-		if newName != "" {
-			next.RequesterName = &newName
+		if len(wantList) > 0 {
+			nameOnly = ""
 		}
-		log("requester_changed", map[string]any{
+	}
+	if len(wantList) == 0 && len(haveList) > 0 && st.Category == "awaiting_confirmation" {
+		return DTO{}, unprocessable("requester_required", MsgRequesterRequired)
+	}
+	if len(wantList) > 1 && InIntake(cur.IntakeState) {
+		return DTO{}, ErrIntakeSingleRequester()
+	}
+	listChanged := !sameList(haveList, wantList)
+	if len(wantList) > 0 {
+		n, e := mirror(wantList)
+		next.RequesterName, next.RequesterEmail = n, e
+	} else {
+		next.RequesterName, next.RequesterEmail = nil, nil
+		switch {
+		case req.Requesters.Set:
+		case nameOnly != "":
+			next.RequesterName = &nameOnly
+		case len(haveList) == 0 && !req.RequesterEmail.Set && !req.RequesterName.Set:
+			next.RequesterName = cur.RequesterName // a name-only requester stays
+		}
+	}
+	var reqChange RequestersChange
+	var reqActs []activityEntry
+	if listChanged && len(haveList) <= 1 && len(wantList) <= 1 {
+		// What the single requester API always logged (the previous web and
+		// nameFromClearedEmail read it): requester_changed, whose "to" keeps a
+		// name left behind when the address was cleared.
+		reqActs = []activityEntry{{"requester_changed", map[string]any{
 			"from": map[string]string{"name": oldName, "email": oldEmail},
-			"to":   map[string]string{"name": newName, "email": newEmail},
-		})
+			"to":   map[string]string{"name": strOr(next.RequesterName), "email": strOr(next.RequesterEmail)},
+		}}}
+	} else if listChanged {
+		reqActs = requesterActivities(haveList, wantList, diffRequesters(haveList, wantList))
+	} else if !ptrEq(next.RequesterName, cur.RequesterName) || !ptrEq(next.RequesterEmail, cur.RequesterEmail) {
+		// A name-only requester changed (no list entry).
+		reqActs = []activityEntry{{"requester_changed", map[string]any{
+			"from": map[string]string{"name": oldName, "email": oldEmail},
+			"to":   map[string]string{"name": strOr(next.RequesterName), "email": strOr(next.RequesterEmail)},
+		}}}
+	}
+	for _, a := range reqActs {
+		log(a.kind, a.data)
 	}
 
 	// Relations.
@@ -875,7 +979,7 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 
 	rowChanged := next.Title != cur.Title || next.Type != cur.Type || next.Priority != cur.Priority ||
 		next.DueDate.Valid != cur.DueDate.Valid || !next.DueDate.Time.Equal(cur.DueDate.Time) || !bytes.Equal(next.Description, cur.Description) ||
-		!ptrEq(next.RequesterEmail, cur.RequesterEmail) || !ptrEq(next.RequesterName, cur.RequesterName) ||
+		!ptrEq(next.RequesterEmail, cur.RequesterEmail) || !ptrEq(next.RequesterName, cur.RequesterName) || listChanged ||
 		!ptrEq(next.BugSeverity, cur.BugSeverity) || !ptrEq(next.BugAppVersion, cur.BugAppVersion) ||
 		!ptrEq(next.BugEnvironment, cur.BugEnvironment) || !ptrEq(next.BugSteps, cur.BugSteps) ||
 		next.StartDate.Valid != cur.StartDate.Valid || !next.StartDate.Time.Equal(cur.StartDate.Time) ||
@@ -947,8 +1051,9 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 	for _, mid := range removedModules {
 		log(KindModuleRemoved, map[string]any{"module_id": mid, "name": moduleNames[mid]})
 	}
-	if emailChanged {
-		if err := q.RevokeRequesterLinks(ctx, cur.ID); err != nil {
+	if listChanged {
+		var err error
+		if reqChange, err = writeRequesters(ctx, q, cur.ID, haveList, wantList); err != nil {
 			return DTO{}, err
 		}
 	}
@@ -970,9 +1075,9 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 			return DTO{}, err
 		}
 	}
-	if emailChanged && newEmail != "" && st.Category == "awaiting_confirmation" && h.hooks.OnRequesterEmailChanged != nil {
+	if reqChange.Changed() && st.Category == "awaiting_confirmation" && h.hooks.OnRequestersChanged != nil {
 		hookRan = true
-		if err := h.hooks.OnRequesterEmailChanged(ctx, tx, item); err != nil {
+		if err := h.hooks.OnRequestersChanged(ctx, tx, item, reqChange); err != nil {
 			return DTO{}, err
 		}
 	}

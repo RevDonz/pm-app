@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -47,6 +48,14 @@ type plan struct {
 	resolve         string // confirmed, rejected or expired
 	resolveActivity string
 	activityData    map[string]any
+	// ackEmail is the requester who confirms in this action (the round's
+	// answers are confirmation_acks). ackOnly: others still have to confirm,
+	// so the round stays pending and the item stays where it is.
+	ackEmail string
+	ackOnly  bool
+	// confirmed and total count the requesters who confirmed (this one
+	// included) of all of them.
+	confirmed, total int
 }
 
 // memberPlan applies rules 1–3 to a member move.
@@ -125,32 +134,90 @@ func actionPlan(ctx context.Context, q *dbq.Queries, cur items.Row, from, to dbq
 	}
 	p := plan{target: to, conf: &conf, activityData: map[string]any{"confirmation_id": conf.ID, "round": conf.Round}}
 
+	reqs, err := q.ListItemRequesters(ctx, []uuid.UUID{cur.ID})
+	if err != nil {
+		return plan{}, fmt.Errorf("workflow: list requesters: %w", err)
+	}
+	acks, err := q.ListConfirmationAcks(ctx, conf.ID)
+	if err != nil {
+		return plan{}, fmt.Errorf("workflow: list acks: %w", err)
+	}
+	acked := map[string]bool{}
+	for _, a := range acks {
+		acked[a] = true
+	}
+	p.total = len(reqs)
+	for _, r := range reqs {
+		if acked[r.Email] {
+			p.confirmed++
+		}
+	}
+
 	switch {
+	case in.Actor.Kind == kindSystem && in.AllConfirmed:
+		if to.Category != catDone {
+			return plan{}, items.ErrInvalidStatus()
+		}
+		p.resolve, p.resolveActivity = "confirmed", "confirmation_confirmed"
+		p.activityData["reason"] = "pemohon yang belum menjawab dihapus dari daftar"
+		p.activityData["total"] = p.total
 	case in.Actor.Kind == kindSystem:
 		if to.Category != catDone {
 			return plan{}, items.ErrInvalidStatus()
 		}
 		p.resolve, p.resolveActivity = "expired", "confirmation_expired"
 		p.activityData["reason"] = "ditutup otomatis, tidak ada respons pemohon"
-	case to.Category == catDone:
-		p.resolve, p.resolveActivity = "confirmed", "confirmation_confirmed"
-	case to.Category == catStarted || to.Category == catUnstarted:
-		assignees, err := q.ListItemAssignees(ctx, []uuid.UUID{cur.ID})
-		if err != nil {
-			return plan{}, err
+		if p.total > 1 {
+			p.activityData["reason"] = fmt.Sprintf("ditutup otomatis, tidak ada yang keberatan tetapi belum semua pemohon menjawab (%d dari %d sudah mengonfirmasi)", p.confirmed, p.total)
+			p.activityData["confirmed"], p.activityData["total"] = p.confirmed, p.total
 		}
-		cat := catUnstarted
-		if len(assignees) > 0 {
-			cat = catStarted
-		}
-		if p.target, err = statusByCategory(ctx, q, cur.ProjectID, cat); err != nil {
-			return plan{}, err
-		}
-		p.resolve, p.resolveActivity = "rejected", "confirmation_rejected"
 	default:
-		return plan{}, items.ErrInvalidStatus()
+		// A requester. One who is not (or no longer) on the list, or who
+		// already confirmed, changes nothing: the page just shows the state.
+		email := in.RequesterEmail
+		if email == "" {
+			email = strOr(cur.RequesterEmail)
+		}
+		if !slices.ContainsFunc(reqs, func(r dbq.ListItemRequestersRow) bool { return r.Email == email }) || acked[email] {
+			return plan{}, ErrStale
+		}
+		switch {
+		case to.Category == catDone:
+			p.ackEmail = email
+			p.confirmed++
+			p.resolve, p.resolveActivity = "confirmed", "confirmation_confirmed"
+			if p.total > 1 {
+				p.activityData["total"] = p.total
+			}
+			p.ackOnly = p.confirmed < p.total
+		case to.Category == catStarted || to.Category == catUnstarted:
+			assignees, err := q.ListItemAssignees(ctx, []uuid.UUID{cur.ID})
+			if err != nil {
+				return plan{}, err
+			}
+			cat := catUnstarted
+			if len(assignees) > 0 {
+				cat = catStarted
+			}
+			if p.target, err = statusByCategory(ctx, q, cur.ProjectID, cat); err != nil {
+				return plan{}, err
+			}
+			p.resolve, p.resolveActivity = "rejected", "confirmation_rejected"
+			if p.total > 1 {
+				p.activityData["confirmed"], p.activityData["total"] = p.confirmed, p.total
+			}
+		default:
+			return plan{}, items.ErrInvalidStatus()
+		}
 	}
 	return p, nil
+}
+
+func strOr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }
 
 func statusByCategory(ctx context.Context, q *dbq.Queries, projectID uuid.UUID, category string) (dbq.GetStatusRow, error) {

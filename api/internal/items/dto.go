@@ -33,9 +33,13 @@ type Actor struct {
 type Hooks struct {
 	// OnAssigned receives only the newly added assignee ids.
 	OnAssigned func(ctx context.Context, tx pgx.Tx, item DTO, userIDs []uuid.UUID, actor Actor) error
-	// OnRequesterEmailChanged runs when the email of an awaiting_confirmation
-	// item was changed to a new non-empty address.
-	OnRequesterEmailChanged func(ctx context.Context, tx pgx.Tx, item DTO) error
+	// OnRequestersChanged runs when the requesters of an awaiting_confirmation
+	// item changed (someone added or removed, an address replaced), after the
+	// list was written and the links of removed ones revoked; item has the new
+	// list. The workflow gives the newcomers the pending round's email, or
+	// starts a new round when nobody from the old list is left, or closes
+	// the round when the ones left have all confirmed.
+	OnRequestersChanged func(ctx context.Context, tx pgx.Tx, item DTO, ch RequestersChange) error
 	// OnDelete runs in DELETE /api/items/{id}, in order, after the soft delete
 	// and before item.deleted is emitted. item is the DTO as it was, marked
 	// Removed, with the version of the delete. An error rolls the delete back.
@@ -62,11 +66,15 @@ type DTO struct {
 	AssigneeIDs    []uuid.UUID `json:"assignee_ids"`
 	LabelIDs       []uuid.UUID `json:"label_ids"`
 	CreatedBy      uuid.UUID   `json:"created_by"`
-	Requester      *Requester  `json:"requester"`
-	Bug            *Bug        `json:"bug"`
-	Version        int64       `json:"version"`
-	CreatedAt      time.Time   `json:"created_at"`
-	UpdatedAt      time.Time   `json:"updated_at"`
+	// Requester is the first requester (the task's only one before several
+	// were allowed); Requesters is the whole list, first one first, omitted
+	// when empty (snapshot size, ruling F3): clients read a missing key as [].
+	Requester  *Requester       `json:"requester"`
+	Requesters []RequesterEntry `json:"requesters,omitempty"`
+	Bug        *Bug             `json:"bug"`
+	Version    int64            `json:"version"`
+	CreatedAt  time.Time        `json:"created_at"`
+	UpdatedAt  time.Time        `json:"updated_at"`
 	// ArchivedAt is set only on archived items, which reach clients through
 	// GET /api/items/{id}, the archive page and lookup, never the snapshot or
 	// item.created/updated; omitted when null (snapshot size, ruling F3).
@@ -123,6 +131,16 @@ type Requester struct {
 	LastEmail    *LastEmail    `json:"last_email"`
 }
 
+// RequesterEntry is one requester of the list. Confirmed is true when this
+// person confirmed in the item's latest confirmation round; LastEmail is the
+// latest requester-facing email to this address.
+type RequesterEntry struct {
+	Name      string     `json:"name"`
+	Email     string     `json:"email"`
+	Confirmed bool       `json:"confirmed"`
+	LastEmail *LastEmail `json:"last_email"`
+}
+
 // HasEmail reports whether r can be emailed. It is safe on a nil receiver.
 func (r *Requester) HasEmail() bool { return r != nil && r.Email != "" }
 
@@ -133,6 +151,10 @@ type Confirmation struct {
 	Status    string    `json:"status"`
 	ExpiresAt time.Time `json:"expires_at"`
 	Note      *string   `json:"note"`
+	// Confirmed of Total: how many of the item's current requesters confirmed
+	// in this round.
+	Confirmed int `json:"confirmed"`
+	Total     int `json:"total"`
 }
 
 // LastEmail is the latest requester-facing outbox row of the item. UpdatedAt is
@@ -397,6 +419,48 @@ func assemble(ctx context.Context, q *dbq.Queries, key string, rows []Row) ([]DT
 	for _, c := range cs {
 		confs[c.ItemID] = &Confirmation{ID: c.ID, Round: c.Round, Status: c.Status, ExpiresAt: c.ExpiresAt.Time, Note: c.Note}
 	}
+	reqRows, err := q.ListItemRequesters(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("items: load requesters: %w", err)
+	}
+	acked := map[uuid.UUID]map[string]bool{}
+	acks, err := q.ListLatestConfirmationAcks(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("items: load confirmation acks: %w", err)
+	}
+	for _, a := range acks {
+		if acked[a.ItemID] == nil {
+			acked[a.ItemID] = map[string]bool{}
+		}
+		acked[a.ItemID][a.Email] = true
+	}
+	perEmail := map[uuid.UUID]map[string]*LastEmail{}
+	pes, err := q.ListLastEmailPerRequester(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("items: load last emails per requester: %w", err)
+	}
+	for _, e := range pes {
+		if e.ItemID == nil {
+			continue
+		}
+		if perEmail[*e.ItemID] == nil {
+			perEmail[*e.ItemID] = map[string]*LastEmail{}
+		}
+		perEmail[*e.ItemID][e.ToEmail] = &LastEmail{OutboxID: e.OutboxID, Kind: e.Kind, Status: e.Status, UpdatedAt: e.UpdatedAt.Time}
+	}
+	requesters := map[uuid.UUID][]RequesterEntry{}
+	for _, r := range reqRows {
+		requesters[r.ItemID] = append(requesters[r.ItemID], RequesterEntry{
+			Name: r.Name, Email: r.Email, Confirmed: acked[r.ItemID][r.Email], LastEmail: perEmail[r.ItemID][r.Email]})
+	}
+	for id, c := range confs {
+		for _, r := range requesters[id] {
+			if r.Confirmed {
+				c.Confirmed++
+			}
+		}
+		c.Total = len(requesters[id])
+	}
 	emails := map[uuid.UUID]*LastEmail{}
 	es, err := q.ListLastRequesterEmails(ctx, ids)
 	if err != nil {
@@ -464,6 +528,7 @@ func assemble(ctx context.Context, q *dbq.Queries, key string, rows []Row) ([]DT
 		if r.ParentID != nil && parents[*r.ParentID] {
 			d.ParentID = r.ParentID
 		}
+		d.Requesters = requesters[r.ID]
 		if name, email := strOr(r.RequesterName), strOr(r.RequesterEmail); name != "" || email != "" {
 			d.Requester = &Requester{Name: name, Email: email, Confirmation: confs[r.ID], LastEmail: emails[r.ID]}
 		}

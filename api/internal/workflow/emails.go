@@ -22,29 +22,54 @@ var requesterKinds = []string{"awaiting_confirmation", "developer_reply", "cance
 
 var errNoRequester = errors.New("workflow: item has no requester email")
 
-// mintLink stores a new requester link for the item's current requester email
+// mintLink stores a new requester link for one requester email of the item
 // and returns {BaseURL}/r/{raw}. Only the hash is stored; the raw token lives
 // only in the email.
-func (s *Service) mintLink(ctx context.Context, q *dbq.Queries, item items.DTO) (string, error) {
+func (s *Service) mintLink(ctx context.Context, q *dbq.Queries, itemID uuid.UUID, email string) (string, error) {
 	raw, hash := token.New()
 	id, err := uuid.NewV7()
 	if err != nil {
 		return "", err
 	}
 	if err := q.InsertRequesterLink(ctx, dbq.InsertRequesterLinkParams{
-		ID: id, ItemID: item.ID, Email: item.Requester.Email, TokenHash: hash,
+		ID: id, ItemID: itemID, Email: email, TokenHash: hash,
 	}); err != nil {
 		return "", fmt.Errorf("workflow: insert requester link: %w", err)
 	}
 	return s.baseURL + "/r/" + raw, nil
 }
 
-// SendAwaitingEmail mints a new link and queues the awaiting_confirmation
-// email for the confirmation round.
+// recipients are the people the item's requester emails go to, first one
+// first. An item whose list is empty but has a first-requester email (a row
+// written by the previous image) falls back to that one.
+func recipients(item items.DTO) []items.RequesterEntry {
+	if len(item.Requesters) > 0 {
+		return item.Requesters
+	}
+	if item.Requester.HasEmail() {
+		return []items.RequesterEntry{{Name: item.Requester.Name, Email: item.Requester.Email}}
+	}
+	return nil
+}
+
+// SendAwaitingEmail mints a new link for each requester and queues their
+// awaiting_confirmation email for the confirmation round.
 func (s *Service) SendAwaitingEmail(ctx context.Context, tx pgx.Tx, item items.DTO, confirmationID uuid.UUID) error {
-	if !item.Requester.HasEmail() {
+	rs := recipients(item)
+	if len(rs) == 0 {
 		return errNoRequester
 	}
+	for _, r := range rs {
+		if err := s.SendAwaitingTo(ctx, tx, item, confirmationID, r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SendAwaitingTo is SendAwaitingEmail for one requester: a requester added
+// while the round is pending gets the round's email with their own link.
+func (s *Service) SendAwaitingTo(ctx context.Context, tx pgx.Tx, item items.DTO, confirmationID uuid.UUID, r items.RequesterEntry) error {
 	q := dbq.New(tx)
 	conf, err := q.GetConfirmation(ctx, confirmationID)
 	if err != nil {
@@ -53,7 +78,7 @@ func (s *Service) SendAwaitingEmail(ctx context.Context, tx pgx.Tx, item items.D
 	if conf.ItemID != item.ID {
 		return fmt.Errorf("workflow: confirmation %s belongs to another item", confirmationID)
 	}
-	link, err := s.mintLink(ctx, q, item)
+	link, err := s.mintLink(ctx, q, item.ID, r.Email)
 	if err != nil {
 		return err
 	}
@@ -63,79 +88,104 @@ func (s *Service) SendAwaitingEmail(ctx context.Context, tx pgx.Tx, item items.D
 	}
 	return mail.Enqueue(ctx, tx, s.renderer, mail.Message{
 		Kind:      "awaiting_confirmation",
-		To:        item.Requester.Email,
-		DedupeKey: fmt.Sprintf("confirmation:%s:awaiting:%s", confirmationID, item.Requester.Email),
+		To:        r.Email,
+		DedupeKey: fmt.Sprintf("confirmation:%s:awaiting:%s", confirmationID, r.Email),
 		ItemID:    &item.ID,
 		Data: mail.AwaitingData{
-			Key: item.Key, Title: item.Title, RequesterName: item.Requester.Name, Note: note, Link: link,
+			Key: item.Key, Title: item.Title, RequesterName: r.Name, Note: note, Link: link,
 			ExpiresAt: conf.ExpiresAt.Time,
 		},
 	})
 }
 
-// SendDeveloperReply mints a new link and queues the developer_reply email for
-// a comment marked "kirim ke pemohon". It works before any confirmation round.
-// It goes through the requester-mail throttle (mailthrottle.go, the comment's
-// author as the actor): when a cap is reached nothing is minted or queued,
-// the skip is logged and queued is false (the caller keeps the comment and
-// marks it requester_email_status "skipped").
-func (s *Service) SendDeveloperReply(ctx context.Context, tx pgx.Tx, item items.DTO, commentID uuid.UUID) (queued bool, err error) {
-	if !item.Requester.HasEmail() {
-		return false, errNoRequester
+// SendDeveloperReply mints a new link for each requester and queues the
+// developer_reply email for a comment marked "kirim ke pemohon" (one shared
+// conversation: everybody gets it, each with their own link). It works before
+// any confirmation round. Each recipient goes through the requester-mail
+// throttle (mailthrottle.go, the comment's author as the actor) on its own:
+// when a cap is reached for one address nothing is minted or queued for it,
+// the skip is logged and counted in skipped; the others still get the email.
+// The caller keeps the comment and marks it requester_email_status "skipped"
+// when skipped > 0.
+func (s *Service) SendDeveloperReply(ctx context.Context, tx pgx.Tx, item items.DTO, commentID uuid.UUID) (queued, skipped int, err error) {
+	rs := recipients(item)
+	if len(rs) == 0 {
+		return 0, 0, errNoRequester
 	}
 	q := dbq.New(tx)
 	c, err := q.GetCommentReplyText(ctx, dbq.GetCommentReplyTextParams{ID: commentID, ItemID: item.ID})
 	if err != nil {
-		return false, fmt.Errorf("workflow: load comment: %w", err)
+		return 0, 0, fmt.Errorf("workflow: load comment: %w", err)
 	}
-	if ok, err := allowRequesterMail(ctx, q, kindDeveloperReply, item, c.AuthorUserID); err != nil || !ok {
-		return false, err
+	for _, r := range rs {
+		ok, err := allowRequesterMail(ctx, q, kindDeveloperReply, item.Key, r.Email, c.AuthorUserID)
+		if err != nil {
+			return queued, skipped, err
+		}
+		if !ok {
+			skipped++
+			continue
+		}
+		link, err := s.mintLink(ctx, q, item.ID, r.Email)
+		if err != nil {
+			return queued, skipped, err
+		}
+		if err := mail.Enqueue(ctx, tx, s.renderer, mail.Message{
+			Kind:        kindDeveloperReply,
+			To:          r.Email,
+			DedupeKey:   "comment:" + commentID.String() + ":" + r.Email,
+			ItemID:      &item.ID,
+			ActorUserID: c.AuthorUserID,
+			Data: mail.DeveloperReplyData{
+				Key: item.Key, Title: item.Title, RequesterName: r.Name, ReplyText: c.BodyText, Link: link,
+			},
+		}); err != nil {
+			return queued, skipped, err
+		}
+		queued++
 	}
-	link, err := s.mintLink(ctx, q, item)
-	if err != nil {
-		return false, err
-	}
-	return true, mail.Enqueue(ctx, tx, s.renderer, mail.Message{
-		Kind:        kindDeveloperReply,
-		To:          item.Requester.Email,
-		DedupeKey:   "comment:" + commentID.String(),
-		ItemID:      &item.ID,
-		ActorUserID: c.AuthorUserID,
-		Data: mail.DeveloperReplyData{
-			Key: item.Key, Title: item.Title, RequesterName: item.Requester.Name, ReplyText: c.BodyText, Link: link,
-		},
-	})
+	return queued, skipped, nil
 }
 
-// SendCancelled queues the cancelled email for a cancel by actor (nil: the
-// system). It carries no link. item must be loaded after the move so its
-// version makes the dedupe key unique. It goes through the requester-mail
-// throttle (mailthrottle.go): when a cap is reached nothing is queued (the
-// move itself succeeds), the skip is logged and the item gets the activity
-// requester_email_skipped {"email_kind":"cancelled","reason":"daily_limit"}
-// as "Sistem".
+// SendCancelled queues the cancelled email to every requester for a cancel by
+// actor (nil: the system). It carries no link. item must be loaded after the
+// move so its version makes the dedupe key unique. Each recipient goes
+// through the requester-mail throttle (mailthrottle.go): when a cap is
+// reached for one address nothing is queued for it (the move itself
+// succeeds), the skip is logged and the item gets the activity
+// requester_email_skipped {"email_kind":"cancelled","reason":"daily_limit",
+// "requester": name} as "Sistem".
 func (s *Service) SendCancelled(ctx context.Context, tx pgx.Tx, item items.DTO, actor *uuid.UUID) error {
-	if !item.Requester.HasEmail() {
+	rs := recipients(item)
+	if len(rs) == 0 {
 		return errNoRequester
 	}
 	q := dbq.New(tx)
-	ok, err := allowRequesterMail(ctx, q, kindCancelled, item, actor)
-	if err != nil {
-		return err
+	for _, r := range rs {
+		ok, err := allowRequesterMail(ctx, q, kindCancelled, item.Key, r.Email, actor)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			// Visible to the team: one Sistem line in the item's activity.
+			if err := items.LogActivity(ctx, tx, item.ProjectID, &item.ID, nil, systemLabel, KindRequesterEmailSkipped,
+				map[string]any{"email_kind": kindCancelled, "reason": "daily_limit", "requester": r.Name}); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := mail.Enqueue(ctx, tx, s.renderer, mail.Message{
+			Kind:        kindCancelled,
+			To:          r.Email,
+			DedupeKey:   fmt.Sprintf("cancelled:%s:%d:%s", item.ID, item.Version, r.Email),
+			ItemID:      &item.ID,
+			ActorUserID: actor,
+			Data:        mail.CancelledData{Key: item.Key, Title: item.Title, RequesterName: r.Name},
+		}); err != nil {
+			return err
+		}
 	}
-	if !ok {
-		// Visible to the team: one Sistem line in the item's activity.
-		return items.LogActivity(ctx, tx, item.ProjectID, &item.ID, nil, systemLabel, KindRequesterEmailSkipped,
-			map[string]any{"email_kind": kindCancelled, "reason": "daily_limit"})
-	}
-	return mail.Enqueue(ctx, tx, s.renderer, mail.Message{
-		Kind:        kindCancelled,
-		To:          item.Requester.Email,
-		DedupeKey:   fmt.Sprintf("cancelled:%s:%d", item.ID, item.Version),
-		ItemID:      &item.ID,
-		ActorUserID: actor,
-		Data:        mail.CancelledData{Key: item.Key, Title: item.Title, RequesterName: item.Requester.Name},
-	})
+	return nil
 }
 
 // EmailStatusHook returns the mail worker's onStatus callback. It runs inside
@@ -185,7 +235,7 @@ func (s *Service) EmailStatusHook() mail.StatusFunc {
 		if err != nil {
 			return err
 		}
-		if item.Requester == nil || item.Requester.LastEmail == nil || item.Requester.LastEmail.OutboxID != outboxID {
+		if !isLastEmail(item, outboxID) {
 			return nil // an older email: the DTO does not change
 		}
 		_, err = bumpLoadEmit(ctx, tx, cur.ID, nil, "")
@@ -208,4 +258,18 @@ func bumpLoadEmit(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, actor *uuid.
 		return items.DTO{}, err
 	}
 	return item, nil
+}
+
+// isLastEmail reports whether outboxID is the item's requester.last_email or
+// the last_email of one of its requesters, i.e. whether the DTO shows it.
+func isLastEmail(item items.DTO, outboxID uuid.UUID) bool {
+	if item.Requester != nil && item.Requester.LastEmail != nil && item.Requester.LastEmail.OutboxID == outboxID {
+		return true
+	}
+	for _, r := range item.Requesters {
+		if r.LastEmail != nil && r.LastEmail.OutboxID == outboxID {
+			return true
+		}
+	}
+	return false
 }

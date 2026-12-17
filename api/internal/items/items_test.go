@@ -745,7 +745,7 @@ func TestRequesterEmailNormalizedAndValidated(t *testing.T) {
 
 func TestChangingRequesterEmailRevokesLinks(t *testing.T) {
 	var hookCalls []items.DTO
-	e := newEnv(t, items.Hooks{OnRequesterEmailChanged: func(_ context.Context, _ pgx.Tx, it items.DTO) error {
+	e := newEnv(t, items.Hooks{OnRequestersChanged: func(_ context.Context, _ pgx.Tx, it items.DTO, _ items.RequestersChange) error {
 		hookCalls = append(hookCalls, it)
 		return nil
 	}})
@@ -1162,7 +1162,9 @@ func addConfirmationHook(pool *pgxpool.Pool) items.Hooks {
 		OnAssigned: func(ctx context.Context, tx pgx.Tx, it items.DTO, _ []uuid.UUID, _ items.Actor) error {
 			return add(ctx, tx, it.ID)
 		},
-		OnRequesterEmailChanged: func(ctx context.Context, tx pgx.Tx, it items.DTO) error { return add(ctx, tx, it.ID) },
+		OnRequestersChanged: func(ctx context.Context, tx pgx.Tx, it items.DTO, _ items.RequestersChange) error {
+			return add(ctx, tx, it.ID)
+		},
 	}
 }
 

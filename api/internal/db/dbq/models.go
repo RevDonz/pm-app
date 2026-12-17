@@ -103,6 +103,12 @@ type Confirmation struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
+type ConfirmationAck struct {
+	ConfirmationID uuid.UUID          `json:"confirmation_id"`
+	Email          string             `json:"email"`
+	AckedAt        pgtype.Timestamptz `json:"acked_at"`
+}
+
 type Cycle struct {
 	ID        uuid.UUID          `json:"id"`
 	ProjectID uuid.UUID          `json:"project_id"`
@@ -163,6 +169,15 @@ type ItemRelation struct {
 	Kind       string             `json:"kind"`
 	CreatedBy  uuid.UUID          `json:"created_by"`
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+}
+
+type ItemRequester struct {
+	ID        uuid.UUID          `json:"id"`
+	ItemID    uuid.UUID          `json:"item_id"`
+	Name      string             `json:"name"`
+	Email     string             `json:"email"`
+	Position  int16              `json:"position"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
 type ItemScopeHistory struct {

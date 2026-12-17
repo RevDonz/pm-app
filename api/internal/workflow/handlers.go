@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -177,35 +178,44 @@ func (h *Handlers) resend(w http.ResponseWriter, r *http.Request) {
 		}
 		// Plain read first: the worker locks a queued/sending row before the
 		// project and item rows, so only a failed row may be locked here.
-		last, err := q.GetLastRequesterEmail(ctx, &itemID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nothing
-		}
+		// Per address, only the current last email counts: an older failed
+		// email was superseded (a later round, reply or cancellation) and must
+		// not be re-sent; so does one to an address that is no longer a requester.
+		failed, err := q.ListFailedLastEmails(ctx, &itemID)
 		if err != nil {
 			return err
 		}
-		// Only the current last_email: an older failed email was superseded
-		// (a later round, reply or cancellation) and must not be re-sent.
-		if last.Status != "failed" || last.ToEmail != *cur.RequesterEmail {
-			return nothing
-		}
-		// A body redacted after the failed-email retention cannot be re-sent.
-		if last.Html == mail.RedactedBody {
-			return nothing
-		}
-		locked, err := q.LockFailedEmail(ctx, last.ID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nothing
-		}
+		reqs, err := q.ListItemRequesters(ctx, []uuid.UUID{itemID})
 		if err != nil {
 			return err
 		}
-		// Re-checked under the lock: the redaction job may have run since the read above.
-		if locked.Html == mail.RedactedBody {
-			return nothing
+		resent := 0
+		for _, f := range failed {
+			if !slices.ContainsFunc(reqs, func(r dbq.ListItemRequestersRow) bool { return r.Email == f.ToEmail }) && f.ToEmail != *cur.RequesterEmail {
+				continue
+			}
+			// A body redacted after the failed-email retention cannot be re-sent.
+			if f.Html == mail.RedactedBody {
+				continue
+			}
+			locked, err := q.LockFailedEmail(ctx, f.ID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			// Re-checked under the lock: the redaction job may have run since the read above.
+			if locked.Html == mail.RedactedBody {
+				continue
+			}
+			if err := mail.Resend(ctx, tx, f.ID); err != nil {
+				return err
+			}
+			resent++
 		}
-		if err := mail.Resend(ctx, tx, last.ID); err != nil {
-			return err
+		if resent == 0 {
+			return nothing
 		}
 		out, err = bumpLoadEmit(ctx, tx, itemID, &user.ID, cmid)
 		return err

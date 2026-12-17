@@ -115,7 +115,7 @@ func (b *ImportBatch) Insert(ctx context.Context, ins []InsertInput) ([]uuid.UUI
 			return nil, errors.New("items: import batch: another project or creator")
 		case in.SortKey == "":
 			return nil, errors.New("items: import batch: no sort key")
-		case in.RequesterName != "" || in.RequesterEmail != "":
+		case in.RequesterName != "" || in.RequesterEmail != "" || len(in.Requesters) > 0:
 			return nil, errors.New("items: import batch: an import has no requester")
 		}
 		p, err := prepareInsert(ctx, b.statuses, in, now)

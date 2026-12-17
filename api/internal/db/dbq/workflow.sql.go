@@ -115,6 +115,33 @@ func (q *Queries) GetOutboxInfo(ctx context.Context, id uuid.UUID) (GetOutboxInf
 	return i, err
 }
 
+const getPendingConfirmation = `-- name: GetPendingConfirmation :one
+SELECT id, item_id, round, status, note, expires_at FROM confirmations WHERE item_id = $1 AND status = 'pending'
+`
+
+type GetPendingConfirmationRow struct {
+	ID        uuid.UUID          `json:"id"`
+	ItemID    uuid.UUID          `json:"item_id"`
+	Round     int32              `json:"round"`
+	Status    string             `json:"status"`
+	Note      *string            `json:"note"`
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+}
+
+func (q *Queries) GetPendingConfirmation(ctx context.Context, itemID uuid.UUID) (GetPendingConfirmationRow, error) {
+	row := q.db.QueryRow(ctx, getPendingConfirmation, itemID)
+	var i GetPendingConfirmationRow
+	err := row.Scan(
+		&i.ID,
+		&i.ItemID,
+		&i.Round,
+		&i.Status,
+		&i.Note,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
 const getStatus = `-- name: GetStatus :one
 SELECT id, project_id, name, category FROM statuses WHERE id = $1
 `
