@@ -66,7 +66,7 @@ func AdminResetPassword(ctx context.Context, pool *pgxpool.Pool, email, password
 		if err := auth.NewSessions(pool).RevokeAllForUser(ctx, tx, u.ID, auth.RevokedPassword); err != nil {
 			return err
 		}
-		if err := audit.Log(ctx, tx, audit.Event{Action: "auth.password_changed", ActorLabel: CLILabel, TargetType: "user", TargetID: u.ID,
+		if err := audit.LogIfAvailable(ctx, tx, audit.Event{Action: "auth.password_changed", ActorLabel: CLILabel, TargetType: "user", TargetID: u.ID,
 			Data: map[string]any{"source": "cli"}}); err != nil {
 			return err
 		}
@@ -96,7 +96,7 @@ func Reactivate(ctx context.Context, pool *pgxpool.Pool, email string) (bool, er
 		if err := auth.NewSessions(pool).RevokeAllForUser(ctx, tx, u.ID, auth.RevokedDeactivated); err != nil {
 			return err
 		}
-		if err := audit.Log(ctx, tx, audit.Event{Action: "member.reactivated", ActorLabel: CLILabel, TargetType: "user", TargetID: u.ID,
+		if err := audit.LogIfAvailable(ctx, tx, audit.Event{Action: "member.reactivated", ActorLabel: CLILabel, TargetType: "user", TargetID: u.ID,
 			Data: map[string]any{"source": "cli"}}); err != nil {
 			return err
 		}

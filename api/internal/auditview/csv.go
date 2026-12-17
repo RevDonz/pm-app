@@ -75,7 +75,8 @@ func (h *Handlers) export(w http.ResponseWriter, r *http.Request, tab, name stri
 		}
 		rows, last, err := page(r.Context(), f, n)
 		if err != nil {
-			break // the status is sent already; a file that stops early is the signal
+			_ = cw.Write([]string{"(EKSPOR TIDAK LENGKAP: terjadi kesalahan)"})
+			break
 		}
 		for _, row := range rows {
 			for i := range row {

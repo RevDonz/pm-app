@@ -150,6 +150,9 @@ func parseFilter(r *http.Request) (filter, *httpx.Error) {
 		f.to = &t
 	}
 	f.q = strings.TrimSpace(qs.Get("q"))
+	if !utf8.ValidString(f.q) || strings.ContainsRune(f.q, 0) {
+		return bad("Teks pencarian tidak valid")
+	}
 	if utf8.RuneCountInString(f.q) > maxQueryRunes {
 		return bad("Teks pencarian terlalu panjang")
 	}
@@ -200,14 +203,13 @@ func like(q string) string {
 // action per minute, in a transaction of its own. A failure is logged, not
 // shown: the viewer must not break because its own trace could not be written.
 func (h *Handlers) logAccess(ctx context.Context, user auth.User, action, tab string) {
-	key := user.SessionID.String() + "|" + action
+	key := user.SessionID.String() + "|" + action + "|" + tab
 	now := h.now()
 	h.mu.Lock()
 	if last, ok := h.logged[key]; ok && now.Sub(last) < accessEvery {
 		h.mu.Unlock()
 		return
 	}
-	h.logged[key] = now
 	for k, t := range h.logged { // forget what is old enough to be logged again anyway
 		if now.Sub(t) >= accessEvery {
 			delete(h.logged, k)
@@ -218,7 +220,11 @@ func (h *Handlers) logAccess(ctx context.Context, user auth.User, action, tab st
 		Action: action, ActorID: user.ID, TargetType: "audit", Data: map[string]any{"tab": tab},
 	}); err != nil {
 		slog.Error("audit: access not written", "err", err)
+		return
 	}
+	h.mu.Lock()
+	h.logged[key] = now
+	h.mu.Unlock()
 }
 
 func (h *Handlers) groups(w http.ResponseWriter, _ *http.Request) {
@@ -268,9 +274,7 @@ func (h *Handlers) events(w http.ResponseWriter, r *http.Request) {
 		last := rows[len(rows)-1]
 		next = encodeCursor(last.At, uuid.MustParse(last.ID))
 	}
-	if f.curAt == nil { // the first page is the view; paging on is not another view
-		h.logAccess(r.Context(), user, "audit.viewed", "aktivitas")
-	}
+	h.logAccess(r.Context(), user, "audit.viewed", "aktivitas") // every page, so a forged cursor hides nothing; the throttle limits the volume
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"events": rows, "next_cursor": nullable(next)})
 }
 
@@ -424,9 +428,7 @@ func (h *Handlers) emails(w http.ResponseWriter, r *http.Request) {
 		last := rows[len(rows)-1]
 		next = encodeCursor(last.At, uuid.MustParse(last.ID))
 	}
-	if f.curAt == nil {
-		h.logAccess(r.Context(), user, "audit.viewed", "email")
-	}
+	h.logAccess(r.Context(), user, "audit.viewed", "email")
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"emails": rows, "next_cursor": nullable(next)})
 }
 

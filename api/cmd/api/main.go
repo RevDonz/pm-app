@@ -222,8 +222,12 @@ func runAfterRestore(ctx context.Context, pool *pgxpool.Pool, out io.Writer, rev
 		if err := tx.QueryRow(ctx, `SELECT to_regclass('webhooks') IS NOT NULL, to_regclass('api_tokens') IS NOT NULL`).Scan(&hasHooks, &hasTokens); err != nil {
 			return err
 		}
-		if projects, err = events.BumpSeqAfterRestore(ctx, tx); err != nil || !hasHooks {
+		if projects, err = events.BumpSeqAfterRestore(ctx, tx); err != nil {
 			return err
+		}
+		if !hasHooks {
+			return audit.LogIfAvailable(ctx, tx, audit.Event{Action: "admin.after_restore", ActorLabel: members.CLILabel,
+				Data: map[string]any{"projects": projects, "reason": map[bool]string{true: "revoke_tokens", false: ""}[revoke]}})
 		}
 		if _, err = webhooks.AfterRestore(ctx, tx); err != nil {
 			return err

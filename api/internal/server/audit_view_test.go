@@ -174,16 +174,18 @@ func TestAuditViewerAccessIsLogged(t *testing.T) {
 	}
 	assert.Equal(t, 1, count("audit.viewed"), "five views in one minute are one row")
 	require.Equal(t, 200, e.Do("GET", "/api/admin/audit/emails", "", e.C).Code)
-	assert.Equal(t, 1, count("audit.viewed"), "the same minute, the same session")
+	assert.Equal(t, 2, count("audit.viewed"), "one per tab and minute")
 	require.Equal(t, 200, e.Do("GET", "/api/admin/audit/events.csv", "", e.C).Code)
 	require.Equal(t, 200, e.Do("GET", "/api/admin/audit/emails.csv", "", e.C).Code)
-	assert.Equal(t, 1, count("audit.exported"))
+	assert.Equal(t, 2, count("audit.exported"), "one per tab and minute")
 	*clock = clock.Add(61 * time.Second)
 	require.Equal(t, 200, e.Do("GET", "/api/admin/audit/events", "", e.C).Code)
-	assert.Equal(t, 2, count("audit.viewed"))
-	// A refused request writes nothing.
+	assert.Equal(t, 3, count("audit.viewed"))
+	// A refused request writes nothing; a forged cursor is a view too.
 	e.Do("GET", "/api/admin/audit/events", "", nil)
-	assert.Equal(t, 2, count("audit.viewed"))
+	*clock = clock.Add(61 * time.Second)
+	require.Equal(t, 200, e.Do("GET", "/api/admin/audit/events?cursor=OTk5OS0xMi0zMVQwMDowMDowMFp8ZmZmZmZmZmYtZmZmZi1mZmZmLWZmZmYtZmZmZmZmZmZmZmZm", "", e.C).Code)
+	assert.Equal(t, 4, count("audit.viewed"))
 }
 
 func TestAuditViewerEmails(t *testing.T) {

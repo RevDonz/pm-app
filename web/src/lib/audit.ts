@@ -156,6 +156,7 @@ export function useAuditEvents(filter: EventFilter) {
     // The log is read, not cached: coming back asks again.
     staleTime: 0,
     gcTime: 0,
+    refetchOnWindowFocus: false,
   });
 }
 
@@ -170,5 +171,6 @@ export function useAuditEmails(filter: EmailFilter) {
     getNextPageParam: (last) => last.next ?? undefined,
     staleTime: 0,
     gcTime: 0,
+    refetchOnWindowFocus: false,
   });
 }
