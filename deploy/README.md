@@ -653,6 +653,53 @@ deploy/smoke.sh https://pm.example.co.id
 - Halaman tidak tersedia (404), tetapi isinya tetap di database. Notifikasi halaman tersembunyi, dan email sebutan di halaman yang masih antre dibatalkan. Izin edit yang tersisa kedaluwarsa sendiri (≤ 12 jam).
 - Urutan web, collab, api di atas penting. Api Fase 2 tidak punya listener internal, jadi collab yang dihentikan belakangan tidak bisa menyimpan. Web lama terhadap api baru menampilkan "Versi baru…" terus-menerus; di sini keduanya berganti bersamaan sehingga jendela itu tidak ada. Bila Anda menggantinya satu per satu, jangan biarkan jendela itu lebih dari beberapa menit.
 
+## Update ke pemohon ganda dan audit log
+
+Migrasi `0035`-`0037` jalan otomatis saat api start (database `0034` sebelumnya). Tidak ada variabel `.env` baru, `collab` dan Caddy tidak berubah, tidak perlu `down`.
+
+| Migrasi | Isi |
+| --- | --- |
+| `0035` | Tabel `item_requesters` dan `confirmation_acks`, diisi dari pemohon yang sudah ada |
+| `0036` | Tabel `audit_events` (hanya bisa ditambah), fungsi `audit_prune`, indeks `activities_created_idx` |
+| `0037` | Dua indeks `email_outbox` untuk batas email |
+
+**Memasang** (urutan penting: api dulu, web belakangan):
+
+```bash
+BACKUP_DIR="backups/pra-pemohon-audit/$(date +%F-%H%M)" deploy/backup.sh
+T=pra-pemohon-audit
+docker tag "$(docker inspect -f '{{.Image}}' pm-app-api-1)" "pm-app-api:$T"
+docker tag "$(docker inspect -f '{{.Image}}' pm-app-web-1)" "pm-app-web:$T"
+git rev-parse HEAD > "../pm-app-$T.commit"
+git checkout <commit-rilis>
+$DC up -d --build --no-deps api
+$DC exec -T db psql -U pm -d pm -c "select version, dirty from schema_migrations"   # 37 | f
+$DC up -d --build --no-deps web
+deploy/smoke.sh https://<domain>
+```
+
+- Indeks `activities_created_idx` dibuat tanpa `CONCURRENTLY`: tulis ke `activities` tertahan sekitar 0,6 detik per 1 juta baris. Api sedang restart saat itu, jadi tidak terasa.
+- Jendela web lama dengan api baru aman: panel hanya menampilkan pemohon pertama. Web baru dengan api lama **tidak** aman (pemohon tampil kosong, tab Audit kosong). Karena itu api dulu, web belakangan.
+- Tidak ada email yang dikirim oleh upgrade. Minta tim memuat ulang tab.
+
+**Rollback** (database tidak diturunkan, api lama berjalan normal di `0037`). Urutan kebalikan: web dulu, lalu api.
+
+```bash
+T=pra-pemohon-audit
+git checkout "$(cat ../pm-app-$T.commit)"
+docker tag pm-app-web:$T pm-app-web:latest && $DC up -d --no-build --no-deps web
+docker tag pm-app-api:$T pm-app-api:latest && $DC up -d --no-build --no-deps api
+deploy/smoke.sh https://<domain>
+```
+
+Selama versi lama berjalan, putaran konfirmasi dengan banyak pemohon bekerja seperti dulu: hanya tautan pemohon **pertama** yang berlaku, dan satu konfirmasi darinya langsung menyelesaikan task. Hindari memulai putaran seperti itu pada masa rollback. Saat versi baru naik lagi, daftar pemohon disamakan otomatis; putaran yang dimulai versi lama tampil "Belum ada tautan" untuk pemohon lain, dan tombol **Kirim ulang** memperbaikinya.
+
+**Yang berubah bagi pengguna dan privasi**
+- **Pengaturan → Audit** (admin): kejadian penting dan email keluar, disimpan **12 bulan**, termasuk alamat IP untuk login dan email yang diketik saat login gagal. Tabel hanya bisa ditambah lewat aplikasi; superuser database tetap bisa mematikannya, jadi ini bukan perlindungan terhadap kredensial database yang bocor.
+- Email keluar (penerima, subjek, status) kini disimpan 12 bulan: yang terkirim dulu 30 hari, yang gagal dulu tanpa batas. Isi email tetap dibuang setelah terkirim.
+- Email konfirmasi untuk pemohon yang ditambahkan di tengah putaran dibatasi 5 per alamat per 24 jam. Yang terlewat tampil "Belum ada tautan", dan **Kirim ulang** dijawab 429 sampai batasnya lewat.
+- Restore database: log audit berhenti pada waktu backup.
+
 ## Backup harian
 
 `deploy/backup.sh` (umask 077; folder `backups/` mode 700, file 600, karena dump berisi hash password dan token) membuat `backups/pm-YYYY-MM-DD.dump` (pg_dump format custom) dan `backups/uploads-YYYY-MM-DD.tgz` (volume uploads), lalu menghapus file yang lebih tua dari 14 hari. Keluar dengan status non-nol bila ada langkah yang gagal. Backup yang sudah ada **tidak pernah ditimpa**: menjalankannya dua kali sehari ke folder yang sama gagal dengan `already exists`. Cron harian tidak terpengaruh selama backup manual memakai folder sendiri: `BACKUP_DIR="backups/manual/$(date +%F-%H%M)" deploy/backup.sh` (folder seperti ini tidak ikut dibersihkan setelah 14 hari; hapus sendiri). Env opsional: `COMPOSE_PROJECT` (default `pm-app`), `COMPOSE_FILE`, `ENV_FILE`, `BACKUP_DIR` (path relatif diubah jadi absolut), `RETENTION_DAYS`.
