@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"pmapp/internal/audit"
 	"pmapp/internal/auth"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/events"
@@ -69,6 +70,10 @@ func Delete(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID, cmid s
 	}
 	if err := q.DeleteCollabGrantsForPages(ctx, ids); err != nil {
 		return fmt.Errorf("pages: delete grants: %w", err)
+	}
+	if err := audit.Log(ctx, tx, audit.Event{Action: "page.deleted", ActorID: user.ID, ActorLabel: user.ActorLabel(), TargetType: "page", TargetID: id, ProjectID: cur.ProjectID,
+		Data: map[string]any{"title": cur.Title, "count": len(ids)}}); err != nil {
+		return err
 	}
 	for _, pid := range ids {
 		b, err := json.Marshal(map[string]uuid.UUID{"id": pid})
@@ -155,6 +160,10 @@ func Restore(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, user auth.
 		if p.ID == id {
 			out, movedToTop = m, moved
 		}
+	}
+	if err := audit.Log(ctx, tx, audit.Event{Action: "page.restored", ActorID: actor, ActorLabel: user.ActorLabel(), TargetType: "page", TargetID: id, ProjectID: pid,
+		Data: map[string]any{"title": out.Title, "count": len(batch)}}); err != nil {
+		return Meta{}, false, err
 	}
 	return out, movedToTop, nil
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/audit"
 	"pmapp/internal/auth"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/events"
@@ -174,6 +175,10 @@ func setShare(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID, on b
 	}
 	after, err := items.Load(ctx, q, id)
 	if err != nil {
+		return nil, err
+	}
+	if err := audit.Log(ctx, tx, audit.Event{Action: map[bool]string{true: "share.task_on", false: "share.task_off"}[on], ActorID: user.ID,
+		TargetType: "task", TargetID: id, ProjectID: after.ProjectID, Data: map[string]any{"title": after.Title, "item_key": after.Key}}); err != nil {
 		return nil, err
 	}
 	return params.ShareToken, items.EmitItemChange(ctx, tx, &after, after, &user.ID, cmid)

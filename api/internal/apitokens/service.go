@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"pmapp/internal/audit"
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
@@ -215,6 +216,14 @@ func (h *Handlers) create(ctx context.Context, userID uuid.UUID, email, verified
 				return fmt.Errorf("insert projects: %w", err)
 			}
 		}
+		scope := "semua proyek"
+		if in.projectIDs != nil {
+			scope = "proyek terpilih"
+		}
+		if err := audit.Log(ctx, tx, audit.Event{Action: "token.created", ActorID: userID, TargetType: "token", TargetID: id,
+			Data: map[string]any{"name": dto.Name, "scope": dto.Scope, "kind": scope, "expires_in_days": in.days}}); err != nil {
+			return err
+		}
 		// Always sent, whatever the owner's email preferences (G32).
 		return mail.Enqueue(ctx, tx, h.renderer, mail.Message{
 			Kind: "api_token_created", To: email, DedupeKey: "api_token_created:" + id.String(),
@@ -326,36 +335,36 @@ func listAll(ctx context.Context, q *dbq.Queries, viewer uuid.UUID) ([]AdminToke
 
 // revokeOwn revokes a token of userID. A token that already ended is fine
 // (idempotent); one that is missing or someone else's is 404 alike.
-func revokeOwn(ctx context.Context, q *dbq.Queries, userID, id uuid.UUID) error {
+func revokeOwn(ctx context.Context, q *dbq.Queries, userID, id uuid.UUID) (bool, error) {
 	n, err := q.RevokeOwnToken(ctx, dbq.RevokeOwnTokenParams{ID: id, UserID: userID})
 	if err != nil || n > 0 {
-		return err
+		return n > 0, err
 	}
 	ok, err := q.OwnTokenExists(ctx, dbq.OwnTokenExistsParams{ID: id, UserID: userID})
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !ok {
-		return errTokenNotFound()
+		return false, errTokenNotFound()
 	}
-	return nil
+	return false, nil
 }
 
 // revokeAsAdmin revokes any token, recording the admin. One that already
 // ended keeps its reason.
-func revokeAsAdmin(ctx context.Context, q *dbq.Queries, adminID, id uuid.UUID) error {
+func revokeAsAdmin(ctx context.Context, q *dbq.Queries, adminID, id uuid.UUID) (bool, error) {
 	n, err := q.RevokeTokenAsAdmin(ctx, dbq.RevokeTokenAsAdminParams{ID: id, AdminID: adminID})
 	if err != nil || n > 0 {
-		return err
+		return n > 0, err
 	}
 	ok, err := q.TokenExists(ctx, id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !ok {
-		return errTokenNotFound()
+		return false, errTokenNotFound()
 	}
-	return nil
+	return false, nil
 }
 
 // asHTTP returns err's *httpx.Error, nil when it is not one.

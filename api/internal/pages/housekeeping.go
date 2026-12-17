@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/audit"
+	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
 )
 
@@ -47,7 +50,14 @@ func Housekeep(ctx context.Context, pool *pgxpool.Pool) (HousekeepResult, error)
 	now := time.Now()
 	var res HousekeepResult
 	for {
-		n, err := q.PurgeDeletedPages(ctx, dbq.PurgeDeletedPagesParams{Cutoff: ts(now.Add(-TrashRetention)), BatchSize: purgeBatchSize})
+		var n int64
+		err := db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			if n, err = dbq.New(tx).PurgeDeletedPages(ctx, dbq.PurgeDeletedPagesParams{Cutoff: ts(now.Add(-TrashRetention)), BatchSize: purgeBatchSize}); err != nil || n == 0 {
+				return err
+			}
+			return audit.Log(ctx, tx, audit.Event{Action: "page.purged", ActorLabel: "sistem", TargetType: "page", Data: map[string]any{"count": n}})
+		})
 		res.Purged += n
 		if err != nil {
 			return res, fmt.Errorf("pages: purge: %w", err)

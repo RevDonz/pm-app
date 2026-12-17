@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"pmapp/internal/access"
+	"pmapp/internal/audit"
 	"pmapp/internal/auth"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
@@ -147,6 +149,24 @@ func readable(ctx context.Context, q *dbq.Queries, user auth.User, id uuid.UUID)
 	return row, nil
 }
 
+// logHook writes the audit row of a change of webhook id. data carries the host
+// of its URL, never the URL (it may hold a token in its path or query) or the secret.
+func logHook(ctx context.Context, tx pgx.Tx, c caller, action string, projectID, id uuid.UUID, rawURL string, extra map[string]any) error {
+	data := map[string]any{"name": hostOf(rawURL)}
+	for k, v := range extra {
+		data[k] = v
+	}
+	return audit.Log(ctx, tx, audit.Event{Action: action, ActorID: c.user.ID, TargetType: "webhook", TargetID: id, ProjectID: projectID, Data: data})
+}
+
+func hostOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
+}
+
 // caller is who changes a webhook: the user RequireUser resolved and the
 // hash of the session the request came with.
 type caller struct {
@@ -273,6 +293,9 @@ func create(ctx context.Context, tx pgx.Tx, r *mail.Renderer, c caller, projectI
 		Url: in.url, Description: in.description, Secret: secret, EventTypes: in.eventTypes}); err != nil {
 		return WebhookDTO{}, "", err
 	}
+	if err := logHook(ctx, tx, c, "webhook.created", projectID, id, in.url, nil); err != nil {
+		return WebhookDTO{}, "", err
+	}
 	if err := sendNotice(ctx, q, tx, r, c, projectID, nil, mail.WebhookCreated, in.url); err != nil {
 		return WebhookDTO{}, "", err
 	}
@@ -303,6 +326,25 @@ func update(ctx context.Context, tx pgx.Tx, r *mail.Renderer, c caller, id uuid.
 			return WebhookDTO{}, err
 		}
 	}
+	if p.url != nil || p.setDescription || p.setEventTypes {
+		var fields []string
+		if p.url != nil {
+			fields = append(fields, "url")
+		}
+		if p.setDescription {
+			fields = append(fields, "description")
+		}
+		if p.setEventTypes {
+			fields = append(fields, "event_types")
+		}
+		host := cur.Url
+		if p.url != nil {
+			host = *p.url
+		}
+		if err := logHook(ctx, tx, c, "webhook.updated", projectID, id, host, map[string]any{"fields": fields}); err != nil {
+			return WebhookDTO{}, err
+		}
+	}
 	owner := cur.OwnerUserID
 	if p.url != nil {
 		owner = c.user.ID
@@ -313,9 +355,13 @@ func update(ctx context.Context, tx pgx.Tx, r *mail.Renderer, c caller, id uuid.
 	switch {
 	case p.state == "" || p.state == cur.State: // keeps the reason of an existing pause
 	case p.state == statePaused:
-		err = q.PauseWebhook(ctx, id)
+		if err = q.PauseWebhook(ctx, id); err == nil {
+			err = logHook(ctx, tx, c, "webhook.paused", projectID, id, cur.Url, nil)
+		}
 	default:
-		err = resume(ctx, q, projectID, id, owner, nil, false)
+		if err = resume(ctx, q, projectID, id, owner, nil, false); err == nil {
+			err = logHook(ctx, tx, c, "webhook.resumed", projectID, id, cur.Url, nil)
+		}
 	}
 	if err != nil {
 		return WebhookDTO{}, err
@@ -336,6 +382,9 @@ func resumeFrom(ctx context.Context, tx pgx.Tx, r *mail.Renderer, c caller, id u
 	}
 	q := dbq.New(tx)
 	if err := resume(ctx, q, projectID, id, owner, newOwner, fromNow); err != nil {
+		return WebhookDTO{}, err
+	}
+	if err := logHook(ctx, tx, c, "webhook.resumed", projectID, id, cur.Url, nil); err != nil {
 		return WebhookDTO{}, err
 	}
 	if takeOver && cur.OwnerUserID != c.user.ID {
@@ -362,7 +411,8 @@ func resume(ctx context.Context, q *dbq.Queries, projectID, id, owner uuid.UUID,
 // rotate gives the webhook a new secret. The old one keeps signing until the
 // returned time, or stops at once (nil) when immediate.
 func rotate(ctx context.Context, tx pgx.Tx, c caller, id uuid.UUID, immediate bool) (string, *time.Time, error) {
-	if _, _, err := lock(ctx, tx, c, id); err != nil {
+	projectID, cur, err := lock(ctx, tx, c, id)
+	if err != nil {
 		return "", nil, err
 	}
 	secret := NewSecret()
@@ -370,15 +420,21 @@ func rotate(ctx context.Context, tx pgx.Tx, c caller, id uuid.UUID, immediate bo
 	if err != nil {
 		return "", nil, err
 	}
+	if err := logHook(ctx, tx, c, "webhook.secret_rotated", projectID, id, cur.Url, map[string]any{"kind": map[bool]string{true: "segera", false: "bertahap"}[immediate]}); err != nil {
+		return "", nil, err
+	}
 	return secret, timePtr(until), nil
 }
 
 func remove(ctx context.Context, tx pgx.Tx, c caller, id uuid.UUID) error {
-	if _, _, err := lock(ctx, tx, c, id); err != nil {
+	projectID, cur, err := lock(ctx, tx, c, id)
+	if err != nil {
 		return err
 	}
-	_, err := dbq.New(tx).DeleteWebhook(ctx, id)
-	return err
+	if _, err := dbq.New(tx).DeleteWebhook(ctx, id); err != nil {
+		return err
+	}
+	return logHook(ctx, tx, c, "webhook.deleted", projectID, id, cur.Url, nil)
 }
 
 func deliveries(ctx context.Context, q *dbq.Queries, id uuid.UUID) ([]DeliveryDTO, error) {

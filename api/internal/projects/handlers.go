@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"pmapp/internal/access"
+	"pmapp/internal/audit"
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
@@ -171,6 +172,10 @@ func (h *Handlers) setArchived(w http.ResponseWriter, r *http.Request, archived 
 			return err
 		}
 		out = toProject(dbq.GetProjectRow(row))
+		if err := audit.Log(ctx, tx, audit.Event{Action: map[bool]string{true: "project.archived", false: "project.unarchived"}[archived], ActorID: user.ID,
+			TargetType: "project", TargetID: id, ProjectID: id, Data: map[string]any{"name": out.Name, "key": out.Key}}); err != nil {
+			return err
+		}
 		h.broadcastOnCommit(ctx)
 		return h.emit(ctx, tx, r, user, id, events.ProjectUpdated, id, out)
 	}) {
@@ -215,6 +220,10 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 			return apiErr(http.StatusConflict, "project_key_taken", "Kode proyek sudah dipakai")
 		}
 		if err != nil {
+			return err
+		}
+		if err := audit.Log(ctx, tx, audit.Event{Action: "project.created", ActorID: user.ID, TargetType: "project", TargetID: p.ID, ProjectID: p.ID,
+			Data: map[string]any{"name": p.Name, "key": p.Key, "scope": map[bool]string{true: "privat", false: "publik"}[req.IsPrivate]}}); err != nil {
 			return err
 		}
 		h.broadcastOnCommit(ctx)
@@ -286,12 +295,19 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 		if e := mutation.RequireAdminProject(ctx, tx, user, id); e != nil {
 			return e
 		}
+		before, err := q.GetProject(ctx, id)
+		if err != nil {
+			return err
+		}
 		row, err := q.UpdateProject(ctx, dbq.UpdateProjectParams{ID: id, Name: req.Name, Emoji: req.Emoji, IsPrivate: req.IsPrivate,
 			SetAutoArchiveDays: req.AutoArchiveDays.Set, AutoArchiveDays: autoArchiveDays})
 		if err != nil {
 			return err
 		}
 		out = toProject(dbq.GetProjectRow(row))
+		if err := logPatch(ctx, tx, user, id, before.Name, out, req); err != nil {
+			return err
+		}
 		h.broadcastOnCommit(ctx)
 		if req.IsPrivate != nil && *req.IsPrivate {
 			// Turning private must never lock the acting admin out.
@@ -310,6 +326,32 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// logPatch writes project.renamed when the name changed and
+// project.settings_changed (with the names of the settings) for the rest.
+func logPatch(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID, oldName string, out Project, req patchReq) error {
+	if req.Name != nil && *req.Name != oldName {
+		if err := audit.Log(ctx, tx, audit.Event{Action: "project.renamed", ActorID: user.ID, TargetType: "project", TargetID: id, ProjectID: id,
+			Data: map[string]any{"from": oldName, "to": out.Name, "key": out.Key}}); err != nil {
+			return err
+		}
+	}
+	var fields []string
+	if req.Emoji != nil {
+		fields = append(fields, "emoji")
+	}
+	if req.IsPrivate != nil {
+		fields = append(fields, "is_private")
+	}
+	if req.AutoArchiveDays.Set {
+		fields = append(fields, "auto_archive_days")
+	}
+	if len(fields) == 0 {
+		return nil
+	}
+	return audit.Log(ctx, tx, audit.Event{Action: "project.settings_changed", ActorID: user.ID, TargetType: "project", TargetID: id, ProjectID: id,
+		Data: map[string]any{"name": out.Name, "key": out.Key, "fields": fields}})
 }
 
 func (h *Handlers) snapshot(w http.ResponseWriter, r *http.Request) {
@@ -405,6 +447,9 @@ func (h *Handlers) addMember(w http.ResponseWriter, r *http.Request) {
 		if err != nil || n == 0 {
 			return err // already a member: idempotent, no event
 		}
+		if err := audit.Log(ctx, tx, audit.Event{Action: "project.member_added", ActorID: user.ID, TargetType: "user", TargetID: req.UserID, ProjectID: id}); err != nil {
+			return err
+		}
 		return h.emitMembersChanged(ctx, tx, r, user, id)
 	}) {
 		w.WriteHeader(http.StatusNoContent)
@@ -449,6 +494,9 @@ func (h *Handlers) removeMember(w http.ResponseWriter, r *http.Request) {
 		}
 		// With the membership, so before the event makes collab re-check.
 		if err := q.DeleteCollabGrantsOfRemovedMember(ctx, dbq.DeleteCollabGrantsOfRemovedMemberParams{ProjectID: id, UserID: uid}); err != nil {
+			return err
+		}
+		if err := audit.Log(ctx, tx, audit.Event{Action: "project.member_removed", ActorID: user.ID, TargetType: "user", TargetID: uid, ProjectID: id}); err != nil {
 			return err
 		}
 		return h.emitMembersChanged(ctx, tx, r, user, id)

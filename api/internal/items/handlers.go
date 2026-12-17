@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"pmapp/internal/access"
+	"pmapp/internal/audit"
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
@@ -567,6 +568,10 @@ func (h *Handlers) delete(w http.ResponseWriter, r *http.Request) {
 			if err := hook(ctx, tx, after); err != nil {
 				return err
 			}
+		}
+		if err := audit.Log(ctx, tx, audit.Event{Action: "task.deleted", ActorID: user.ID, ActorLabel: user.ActorLabel(), TargetType: "task", TargetID: itemID, ProjectID: before.ProjectID,
+			Data: map[string]any{"title": before.Title, "item_key": before.Key}}); err != nil {
+			return err
 		}
 		return EmitItemChange(ctx, tx, &before, after, &user.ID, cmid)
 	}) {

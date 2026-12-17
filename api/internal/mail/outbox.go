@@ -91,6 +91,35 @@ func PruneSent(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time) (in
 	}
 }
 
+// PruneFailed deletes failed rows (their bodies are redacted by then) created
+// before olderThan, in short batches, except an item's latest requester email
+// (the same rule as PruneSent), and returns how many it deleted. Written as
+// plain SQL: the one statement is not worth a sqlc round trip.
+func PruneFailed(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time) (int64, error) {
+	var total int64
+	for {
+		tag, err := pool.Exec(ctx, `
+			DELETE FROM email_outbox WHERE id IN (
+				SELECT o.id FROM email_outbox o
+				WHERE o.status = 'failed' AND o.created_at < $1
+				  AND NOT (
+				    o.item_id IS NOT NULL
+				    AND o.kind IN ('awaiting_confirmation', 'developer_reply', 'cancelled')
+				    AND o.id = (
+				        SELECT l.id FROM email_outbox l
+				        WHERE l.item_id = o.item_id AND l.kind IN ('awaiting_confirmation', 'developer_reply', 'cancelled')
+				        ORDER BY l.created_at DESC, l.id DESC LIMIT 1))
+				LIMIT $2)`, olderThan, pruneBatchSize)
+		if err != nil {
+			return total, fmt.Errorf("mail: prune failed: %w", err)
+		}
+		total += tag.RowsAffected()
+		if tag.RowsAffected() < pruneBatchSize {
+			return total, nil
+		}
+	}
+}
+
 // FailedEmailRetention is how long a failed row keeps its body for Resend.
 const FailedEmailRetention = 30 * 24 * time.Hour
 

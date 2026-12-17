@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/audit"
+	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
 )
@@ -41,6 +43,7 @@ type Handlers struct {
 	sessions    *Sessions
 	pairLimiter *httpx.RateLimiter // per IP+email
 	ipLimiter   *httpx.RateLimiter // per IP across all emails
+	noteLimiter *httpx.RateLimiter // one audit row per IP and minute for "rate limited"
 	trusted     []netip.Prefix
 	disconnect  SessionDisconnector
 }
@@ -58,7 +61,7 @@ func (h *Handlers) WithSessionDisconnector(d SessionDisconnector) *Handlers {
 
 func NewHandlers(pool *pgxpool.Pool, sessions *Sessions, trusted []netip.Prefix) *Handlers {
 	dummyHash() // warm up outside the request path
-	return &Handlers{pool: pool, sessions: sessions, pairLimiter: httpx.NewRateLimiter(loginsPerMinute), ipLimiter: httpx.NewRateLimiter(loginsPerMinutePerIP), trusted: trusted}
+	return &Handlers{pool: pool, sessions: sessions, pairLimiter: httpx.NewRateLimiter(loginsPerMinute), ipLimiter: httpx.NewRateLimiter(loginsPerMinutePerIP), noteLimiter: httpx.NewRateLimiter(1), trusted: trusted}
 }
 
 // Mount registers POST /auth/login, POST /auth/logout and GET /me on r (the /api router).
@@ -89,11 +92,15 @@ func (h *Handlers) login(w http.ResponseWriter, r *http.Request) {
 	}
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 	if len(email) > maxEmailLen { // keeps rate-limit keys bounded
+		h.auditFailed(r, email, "bad_email", uuid.Nil)
 		httpx.WriteError(w, invalidCredentials())
 		return
 	}
 	ip := httpx.ClientIP(r, h.trusted)
 	if !h.ipLimiter.Allow(ip) || !h.pairLimiter.Allow(ip+"|"+email) {
+		if h.noteLimiter.Allow(httpx.RateKey(ip)) { // a flood must not become a flood of rows
+			h.auditFailed(r, email, "rate_limited", uuid.Nil)
+		}
 		httpx.WriteError(w, &httpx.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "Terlalu banyak percobaan. Coba lagi sebentar lagi."})
 		return
 	}
@@ -103,6 +110,7 @@ func (h *Handlers) login(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, serverBusy())
 			return
 		}
+		h.auditFailed(r, email, "unknown_user", uuid.Nil)
 		httpx.WriteError(w, invalidCredentials())
 		return
 	}
@@ -120,10 +128,22 @@ func (h *Handlers) login(w http.ResponseWriter, r *http.Request) {
 		slog.Error("login: stored hash unreadable", "user_id", row.ID, "err", verr)
 	}
 	if !ok || row.DeactivatedAt.Valid {
+		reason := "bad_password"
+		if ok {
+			reason = "deactivated"
+		}
+		h.auditFailed(r, email, reason, row.ID)
 		httpx.WriteError(w, invalidCredentials())
 		return
 	}
-	raw, err := h.sessions.Create(r.Context(), row.ID)
+	var raw string
+	err = db.WithTx(r.Context(), h.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if raw, err = h.sessions.CreateTx(ctx, tx, row.ID); err != nil {
+			return err
+		}
+		return audit.Log(ctx, tx, audit.Event{Action: "auth.login_ok", ActorID: row.ID, IP: ip, TargetType: "user", TargetID: row.ID})
+	})
 	if err != nil {
 		slog.Error("login: create session failed", "err", err)
 		httpx.WriteError(w, internalError())
@@ -136,12 +156,28 @@ func (h *Handlers) login(w http.ResponseWriter, r *http.Request) {
 	}})
 }
 
+// auditFailed records a refused sign-in: the email that was tried (only when it
+// is an address, so a password typed into the wrong box is never stored), the
+// reason and the client IP, never the password.
+func (h *Handlers) auditFailed(r *http.Request, email, reason string, user uuid.UUID) {
+	if !ValidEmail(email) {
+		email = "(bukan email)"
+	}
+	err := audit.LogPool(r.Context(), h.pool, audit.Event{
+		Action: "auth.login_failed", ActorLabel: email, IP: httpx.ClientIP(r, h.trusted),
+		TargetType: "user", TargetID: user, Data: map[string]any{"email": email, "reason": reason},
+	})
+	if err != nil {
+		slog.Error("audit: login_failed not written", "err", err)
+	}
+}
+
 func (h *Handlers) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(CookieName); err == nil {
 		// Not bound to the request: closing the tab must not undo a logout.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), logoutTimeout)
 		defer cancel()
-		id, err := h.sessions.Revoke(ctx, c.Value)
+		id, err := h.sessions.RevokeAudited(ctx, c.Value, httpx.ClientIP(r, h.trusted))
 		if err != nil {
 			slog.Error("logout: revoke failed", "err", err)
 		} else if id != uuid.Nil && h.disconnect != nil {

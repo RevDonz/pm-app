@@ -24,6 +24,7 @@ import (
 
 	"pmapp/internal/apitokens"
 	"pmapp/internal/archive"
+	"pmapp/internal/audit"
 	"pmapp/internal/auth"
 	"pmapp/internal/collab"
 	"pmapp/internal/config"
@@ -222,14 +223,21 @@ func runAfterRestore(ctx context.Context, pool *pgxpool.Pool, out io.Writer, rev
 		if err := tx.QueryRow(ctx, `SELECT to_regclass('webhooks') IS NOT NULL, to_regclass('api_tokens') IS NOT NULL`).Scan(&hasHooks, &hasTokens); err != nil {
 			return err
 		}
-		if projects, err = events.BumpSeqAfterRestore(ctx, tx); err != nil || !hasHooks {
+		if projects, err = events.BumpSeqAfterRestore(ctx, tx); err != nil {
 			return err
+		}
+		if !hasHooks {
+			return audit.LogIfAvailable(ctx, tx, audit.Event{Action: "admin.after_restore", ActorLabel: members.CLILabel,
+				Data: map[string]any{"projects": projects, "reason": map[bool]string{true: "revoke_tokens", false: ""}[revoke]}})
 		}
 		if _, err = webhooks.AfterRestore(ctx, tx); err != nil {
 			return err
 		}
-		hooks, err = webhooks.ListRestored(ctx, tx)
-		return err
+		if hooks, err = webhooks.ListRestored(ctx, tx); err != nil {
+			return err
+		}
+		return audit.LogIfAvailable(ctx, tx, audit.Event{Action: "admin.after_restore", ActorLabel: members.CLILabel,
+			Data: map[string]any{"projects": projects, "paused": int64(len(hooks)), "reason": map[bool]string{true: "revoke_tokens", false: ""}[revoke]}})
 	}); err != nil {
 		return fmt.Errorf("after-restore did not finish; do not start the api, run this command again: %w", err)
 	}
@@ -651,7 +659,11 @@ func adminCreate(args []string, stdin io.Reader) error {
 	err = db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		id, err = auth.CreateUser(ctx, tx, auth.NewUser{Email: *email, Name: *name, Password: password, Role: "admin"})
-		return err
+		if err != nil {
+			return err
+		}
+		return audit.LogIfAvailable(ctx, tx, audit.Event{Action: "member.admin_created", ActorLabel: members.CLILabel, TargetType: "user", TargetID: id,
+			Data: map[string]any{"email": strings.ToLower(strings.TrimSpace(*email)), "role": "admin", "source": "cli"}})
 	})
 	if err != nil {
 		return err

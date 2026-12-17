@@ -17,6 +17,7 @@ import (
 	"pmapp/internal/apitokens"
 	"pmapp/internal/archive"
 	"pmapp/internal/attachments"
+	"pmapp/internal/auditview"
 	"pmapp/internal/auth"
 	"pmapp/internal/comments"
 	"pmapp/internal/cycles"
@@ -214,6 +215,12 @@ func New(deps Deps) http.Handler {
 		// The requester picker's list: session only, not in TokenRoutes.
 		stakeholders.NewHandlers(deps.Pool, sessions).Mount(r)
 		trello.NewHandlers(deps.Pool, sessions, deps.Dispatcher).Mount(r)
+		// The audit viewer: admin and session only, in no token table.
+		auditH := auditview.NewHandlers(deps.Pool, sessions)
+		if deps.Now != nil {
+			auditH.WithClock(deps.Now)
+		}
+		auditH.Mount(r)
 		// Webhook management: session only, not in TokenRoutes.
 		webhooks.NewHandlers(deps.Pool, sessions, renderer, deps.WebhookGuard, deps.WebhookNotifier, deps.WebhookWorker).Mount(r)
 		csvimport.NewHandlers(deps.Pool, sessions, deps.Dispatcher,

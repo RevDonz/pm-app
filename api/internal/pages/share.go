@@ -28,6 +28,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/audit"
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
@@ -252,6 +253,10 @@ func SetShare(ctx context.Context, tx pgx.Tx, user auth.User, id uuid.UUID, on b
 		return nil, fmt.Errorf("pages: set share: %w", err)
 	}
 	m := toMeta(row)
+	if err := audit.Log(ctx, tx, audit.Event{Action: map[bool]string{true: "share.page_on", false: "share.page_off"}[on], ActorID: user.ID,
+		TargetType: "page", TargetID: id, ProjectID: m.ProjectID, Data: map[string]any{"title": m.Title}}); err != nil {
+		return nil, err
+	}
 	return params.ShareToken, emit(ctx, tx, events.PageUpdated, m, UpdatedPayload{Meta: m, Fields: []string{FieldShare}}, user.ID, cmid)
 }
 

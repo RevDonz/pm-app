@@ -14,7 +14,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/audit"
 	"pmapp/internal/auth"
+	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
 	"pmapp/internal/mail"
@@ -164,18 +166,35 @@ func (h *Handlers) listAll(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"tokens": tokens})
 }
 
-func (h *Handlers) revokeMine(w http.ResponseWriter, r *http.Request) { h.revoke(w, r, revokeOwn) }
+func (h *Handlers) revokeMine(w http.ResponseWriter, r *http.Request) {
+	h.revoke(w, r, revokeOwn, false)
+}
 
-func (h *Handlers) revokeAny(w http.ResponseWriter, r *http.Request) { h.revoke(w, r, revokeAsAdmin) }
+func (h *Handlers) revokeAny(w http.ResponseWriter, r *http.Request) {
+	h.revoke(w, r, revokeAsAdmin, true)
+}
 
-func (h *Handlers) revoke(w http.ResponseWriter, r *http.Request, do func(ctx context.Context, q *dbq.Queries, actor, id uuid.UUID) error) {
+func (h *Handlers) revoke(w http.ResponseWriter, r *http.Request, do func(ctx context.Context, q *dbq.Queries, actor, id uuid.UUID) (bool, error), byAdmin bool) {
 	user, _ := auth.UserFrom(r.Context())
 	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		httpx.WriteError(w, errTokenNotFound())
 		return
 	}
-	if err := do(r.Context(), dbq.New(h.pool), user.ID, id); err != nil {
+	err = db.WithTx(r.Context(), h.pool, func(ctx context.Context, tx pgx.Tx) error {
+		changed, err := do(ctx, dbq.New(tx), user.ID, id)
+		if err != nil || !changed {
+			return err
+		}
+		var name string
+		var owner uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT name, user_id FROM api_tokens WHERE id = $1`, id).Scan(&name, &owner); err != nil {
+			return err
+		}
+		return audit.Log(ctx, tx, audit.Event{Action: "token.revoked", ActorID: user.ID, TargetType: "token", TargetID: id,
+			Data: map[string]any{"name": name, "user_id": owner, "kind": map[bool]string{true: "admin", false: "pemilik"}[byAdmin]}})
+	})
+	if err != nil {
 		fail(w, "revoke", err)
 		return
 	}

@@ -12,6 +12,7 @@ import (
 	"pmapp/internal/apitokens"
 	"pmapp/internal/archive"
 	"pmapp/internal/attachments"
+	"pmapp/internal/audit"
 	"pmapp/internal/events"
 	"pmapp/internal/intake"
 	"pmapp/internal/mail"
@@ -24,8 +25,11 @@ import (
 // EventRetention is how long sync events are kept.
 const EventRetention = 30 * 24 * time.Hour
 
-// SentEmailRetention is how long delivered outbox rows are kept.
-const SentEmailRetention = 30 * 24 * time.Hour
+// SentEmailRetention is how long outbox rows are kept once delivered (and, in
+// mail.PruneFailed, once failed). Their bodies are cleared at delivery (and 30
+// days after a failure): what stays is who, when, subject and status, which the
+// admin's "Email keluar" list shows (migration 0036 / docs/audit-log.md).
+const SentEmailRetention = 365 * 24 * time.Hour
 
 // PruneFunc deletes events older than the cutoff (events.Prune).
 type PruneFunc func(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time) (int64, error)
@@ -60,6 +64,7 @@ type PruneFunc func(ctx context.Context, pool *pgxpool.Pool, olderThan time.Time
 //	0x706d_0016 one editor's page mentions per rolling hour
 //	            (pages.lockPageMentions, api/internal/pages/mentions.go;
 //	            two-key form)
+//	0x706d_0017 audit-retention, daily (below; audit log, migration 0036)
 //
 // Pick a new key here before adding one elsewhere.
 const (
@@ -71,6 +76,7 @@ const (
 	lockPageHousekeeping int64 = 0x706d_0006
 	lockWebhooks         int64 = 0x706d_0008
 	lockTokens           int64 = 0x706d_0009
+	lockAuditRetention   int64 = 0x706d_0017
 )
 
 // Deps are what the jobs need.
@@ -90,7 +96,7 @@ type Deps struct {
 
 // DefaultJobs is the production schedule: auto-close every minute, unsnooze
 // intake requests every 10 minutes, reconcile and auto-archive every hour,
-// event and sent-email pruning every 6 hours, page housekeeping every 6
+// event and sent-email pruning every 6 hours, audit retention every day, page housekeeping every 6
 // hours, ended API tokens deleted every day, webhook housekeeping every 10
 // minutes, and, when d.Store is set, the attachment sweep every 6 hours (last
 // in the list). New jobs go after the existing ones and before the sweep
@@ -122,6 +128,13 @@ func DefaultJobs(d Deps) []Job {
 			}
 			if err != nil {
 				return fmt.Errorf("prune sent emails: %w", err)
+			}
+			n, err = mail.PruneFailed(ctx, pool, time.Now().Add(-SentEmailRetention))
+			if n > 0 {
+				slog.Info("jobs: old failed emails pruned", "count", n)
+			}
+			if err != nil {
+				return fmt.Errorf("prune failed emails: %w", err)
 			}
 			n, err = mail.RedactFailed(ctx, pool, time.Now().Add(-mail.FailedEmailRetention))
 			if n > 0 {
@@ -187,6 +200,15 @@ func DefaultJobs(d Deps) []Job {
 		// image pruned during a rollback without looking at the cursors.
 		{Name: "webhook-housekeeping", LockID: lockWebhooks, Interval: 10 * time.Minute, Run: func(ctx context.Context) error {
 			return webhooks.Housekeep(ctx, pool, time.Now())
+		}},
+		// The audit log keeps 12 months; audit_prune() is the one delete its
+		// append-only guard allows.
+		{Name: "audit-retention", LockID: lockAuditRetention, Interval: 24 * time.Hour, Run: func(ctx context.Context) error {
+			n, err := audit.Prune(ctx, pool)
+			if n > 0 {
+				slog.Info("jobs: audit events past retention deleted", "count", n)
+			}
+			return err
 		}},
 	}
 	if d.Store != nil {

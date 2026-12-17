@@ -6,6 +6,7 @@ import { useUser } from "@/lib/user-context";
 import { AdminTokens } from "@/components/admin/AdminTokens";
 import { Members } from "@/components/admin/Members";
 import { AccountSettings } from "@/components/settings/AccountSettings";
+import { AuditSettings } from "@/components/settings/AuditSettings";
 import { ApiTokens } from "@/components/settings/ApiTokens";
 import { StakeholderSettings } from "@/components/settings/StakeholderSettings";
 import { settingsTab, SettingsTabs, type SettingsTabId } from "@/components/settings/SettingsTabs";
@@ -31,6 +32,8 @@ function Panel({ tab }: { tab: SettingsTabId }) {
       return <StakeholderSettings />;
     case "semua-token":
       return <AdminTokens />;
+    case "audit":
+      return <AuditSettings />;
   }
 }
 

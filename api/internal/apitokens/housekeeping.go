@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/audit"
+	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
 )
 
@@ -47,9 +49,18 @@ func ListActive(ctx context.Context, pool *pgxpool.Pool) ([]ActiveToken, error) 
 }
 
 // RevokeAll revokes every active token with reason (api_tokens.revoke_reason)
-// and returns how many.
+// and returns how many. It writes token.revoked_all to the audit log in the same
+// transaction (an operator command: no user is the actor).
 func RevokeAll(ctx context.Context, pool *pgxpool.Pool, reason string) (int64, error) {
-	n, err := dbq.New(pool).RevokeAllTokens(ctx, reason)
+	var n int64
+	err := db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if n, err = dbq.New(tx).RevokeAllTokens(ctx, reason); err != nil {
+			return err
+		}
+		return audit.LogIfAvailable(ctx, tx, audit.Event{Action: "token.revoked_all", ActorLabel: "admin CLI", TargetType: "token",
+			Data: map[string]any{"count": n, "reason": reason, "scope": "all"}})
+	})
 	if err != nil {
 		return 0, fmt.Errorf("api tokens: revoke all: %w", err)
 	}
@@ -60,19 +71,29 @@ func RevokeAll(ctx context.Context, pool *pgxpool.Pool, reason string) (int64, e
 var ErrUserNotFound = errors.New("no user with that email")
 
 // RevokeAllOfUser revokes every active token of the user with that email,
-// active or deactivated, with reason and returns how many.
+// active or deactivated, with reason and returns how many. Logged like RevokeAll.
 func RevokeAllOfUser(ctx context.Context, pool *pgxpool.Pool, email, reason string) (int64, error) {
-	q := dbq.New(pool)
-	u, err := q.GetUserByEmailAny(ctx, email)
-	if errors.Is(err, pgx.ErrNoRows) {
+	var n int64
+	err := db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		q := dbq.New(tx)
+		u, err := q.GetUserByEmailAny(ctx, email)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrUserNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("user by email: %w", err)
+		}
+		if n, err = q.RevokeUserTokens(ctx, dbq.RevokeUserTokensParams{UserID: u.ID, Reason: reason}); err != nil {
+			return fmt.Errorf("revoke user: %w", err)
+		}
+		return audit.LogIfAvailable(ctx, tx, audit.Event{Action: "token.revoked_all", ActorLabel: "admin CLI", TargetType: "user", TargetID: u.ID,
+			Data: map[string]any{"count": n, "reason": reason, "scope": "user"}})
+	})
+	if errors.Is(err, ErrUserNotFound) {
 		return 0, ErrUserNotFound
 	}
 	if err != nil {
-		return 0, fmt.Errorf("api tokens: user by email: %w", err)
-	}
-	n, err := q.RevokeUserTokens(ctx, dbq.RevokeUserTokensParams{UserID: u.ID, Reason: reason})
-	if err != nil {
-		return 0, fmt.Errorf("api tokens: revoke user: %w", err)
+		return 0, fmt.Errorf("api tokens: %w", err)
 	}
 	return n, nil
 }
