@@ -94,3 +94,6 @@ FOR UPDATE;
 -- The soft-deleted rows of the status. Read after ListItemsInStatusForUpdate
 -- locked them, so deleted_at cannot change in between.
 SELECT id FROM work_items WHERE status_id = $1 AND deleted_at IS NOT NULL;
+
+-- name: GetPendingConfirmation :one
+SELECT id, item_id, round, status, note, expires_at FROM confirmations WHERE item_id = $1 AND status = 'pending';

@@ -8,8 +8,8 @@ const CATEGORY_TONE: Record<string, string> = {
   awaiting_confirmation: "bg-chip-high-bg text-chip-high-fg",
 };
 
-export function StatusPill({ category }: { category: string }) {
-  const label = statusLabel(category);
+export function StatusPill({ category, label: given }: { category: string; label?: string }) {
+  const label = given ?? statusLabel(category);
   return (
     <span
       aria-label={`Status permintaan: ${label}`}
@@ -33,6 +33,7 @@ const BANNER_TEXT: Record<Exclude<Banner, null | "answered">, string> = {
   thanks: "Terima kasih! Permintaan Anda ditandai selesai 🎉",
   rejected: MSG_REJECTED,
   replied: "Balasan Anda sudah terkirim. Terima kasih!",
+  recorded: "Terima kasih! Konfirmasi Anda sudah dicatat.",
 };
 
 /** The result of the visitor's last action. A polite live region that takes focus when it appears. */
@@ -78,7 +79,10 @@ export function Thread({ entries }: { entries: PublicView["thread"] }) {
           return (
             <li key={`${e.created_at}-${i}`} className={cn("rounded-card border bg-surface px-4 py-3", team ? "border-border" : "border-l-4 border-accent")}>
               <p className="flex flex-wrap items-baseline justify-between gap-x-3 text-base">
-                <span className="font-semibold">{team ? "Tim developer" : e.author_name}</span>
+                <span className="font-semibold">
+                  {team ? "Tim developer" : e.author_name}
+                  {!team && e.mine && <span className="font-normal text-muted"> (Anda)</span>}
+                </span>
                 <time dateTime={e.created_at} className="text-muted">
                   {fmt(e.created_at)}
                 </time>

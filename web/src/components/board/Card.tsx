@@ -4,6 +4,7 @@ import { NO_EMAIL_NOTE } from "@/lib/requester";
 import { useSortable } from "@dnd-kit/sortable";
 import Link from "next/link";
 import { memo, type ComponentProps } from "react";
+import { requesterLabel } from "@/lib/requesters";
 import { daysLeft, emailStatus, TYPE_LABEL } from "@/lib/board";
 import type { CardMeta } from "@/lib/subtasks";
 import type { Item, Member, Status, StatusCategory } from "@/lib/types";
@@ -83,7 +84,7 @@ function CardBody({ item, category, members, now, meta }: BodyProps) {
       {meta?.parentKey && <ParentLine parentKey={meta.parentKey} className="-mt-1" />}
       {req && (
         <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted">
-          {req.email ? <span>✉️ {req.name}</span> : <span>Pemohon: {req.name}</span>}
+          {req.email ? <span>✉️ {requesterLabel(item)}</span> : <span>Pemohon: {req.name}</span>}
           {!req.email && <span>{NO_EMAIL_NOTE}</span>}
           {expires && <span>sisa {daysLeft(expires, now)} hari</span>}
           {mail && <span className={mail.tone === "danger" ? "font-semibold text-danger" : undefined}>{mail.label}</span>}

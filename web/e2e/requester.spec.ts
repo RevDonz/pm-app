@@ -303,3 +303,100 @@ test("requester page is private: no referrer, no cache, no index, no session cal
   await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex/);
   expect(calls.filter((c) => c === "/api/me" || c.startsWith("ws ") && !c.includes("/_next/"))).toEqual([]);
 });
+
+// ---- several requesters: every one confirms, one rejection ends the round ----
+
+interface Group {
+  id: string;
+  key: string;
+  title: string;
+  people: { name: string; email: string }[];
+}
+
+/** A task in In Progress with `n` requesters (the list goes in whole), assigned to the admin, moved to Menunggu Konfirmasi. */
+async function seedGroup(dev: Page, project: TestProject, title: string, n: number): Promise<Group> {
+  const me = await (await dev.request.get("/api/me")).json();
+  const id = uniq();
+  const people = Array.from({ length: n }, (_, i) => ({ name: `Pemohon${i + 1}`, email: `grup${i + 1}-${id}@e2e.test` }));
+  const snap = await snapshot(dev.request, project.id);
+  const res = await dev.request.post(`/api/projects/${project.id}/items`, {
+    headers: { Origin: ORIGIN },
+    data: { title, status_id: statusNamed(snap, "In Progress").id, requesters: people, assignee_ids: [(me.user ?? me).id] },
+  });
+  expect(res.status(), await res.text()).toBe(201);
+  const item = await res.json();
+  await moveViaApi(dev.request, item.id, statusNamed(await snapshot(dev.request, project.id), "Menunggu Konfirmasi").id);
+  return { id: item.id, key: item.key, title, people };
+}
+
+async function statusName(dev: Page, project: TestProject, itemId: string) {
+  const snap = await snapshot(dev.request, project.id);
+  return snap.statuses.find((s) => s.id === snap.items.find((i) => i.id === itemId)?.status_id)?.name;
+}
+
+/** The public routes allow 30 requests a minute per IP and the tests above used the budget: let the window pass. */
+async function freshBudget() {
+  test.setTimeout(150_000);
+  await new Promise((r) => setTimeout(r, 62_000));
+}
+
+test("two requesters: the first confirms and the task keeps waiting; the second confirms and it is Done", async ({ dev, project, requesterCtx }) => {
+  await freshBudget();
+  const item = await seedGroup(dev, project, "Dua konfirmasi", 2);
+  const [first, second] = item.people;
+  const t1 = await linkToken(first.email, "Mohon konfirmasi");
+  const t2 = await linkToken(second.email, "Mohon konfirmasi");
+  expect(t1).not.toBe(t2);
+
+  const p1 = await requesterCtx.newPage();
+  await p1.goto(`/r/${t1}`);
+  await expect(p1.getByRole("heading", { level: 1 })).toContainText(item.title, { timeout: 20_000 });
+  await expect(p1.getByText("0 dari 2 pemohon sudah mengonfirmasi")).toBeVisible();
+  await p1.getByRole("button", { name: "Sudah sesuai" }).click();
+  await p1.getByRole("button", { name: "Ya, sudah sesuai" }).click();
+  await expect(p1.getByText("Anda sudah mengonfirmasi. Menunggu pemohon lain.")).toBeVisible();
+  await expect(p1.getByText("1 dari 2 pemohon sudah mengonfirmasi")).toBeVisible();
+  await expect(p1.getByRole("button", { name: "Sudah sesuai" })).toHaveCount(0);
+  await expect(p1.getByRole("button", { name: "Belum sesuai" })).toHaveCount(0);
+  // Opening the link again shows the same state, still no buttons.
+  await p1.reload();
+  await expect(p1.getByText("Anda sudah mengonfirmasi. Menunggu pemohon lain.")).toBeVisible();
+
+  // The task is still waiting, with the progress in the panel.
+  expect(await statusName(dev, project, item.id)).toBe("Menunggu Konfirmasi");
+  await dev.goto(`/p/${project.key}?item=${item.key}`);
+  const panel = dev.getByRole("dialog", { name: /^[A-Z0-9]+-\d+ / });
+  await expect(panel.getByText("1 dari 2 pemohon sudah mengonfirmasi")).toBeVisible();
+  await expect(panel.getByText("Menunggu: Pemohon2")).toBeVisible();
+
+  const p2 = await requesterCtx.newPage();
+  await p2.goto(`/r/${t2}`);
+  await expect(p2.getByText("1 dari 2 pemohon sudah mengonfirmasi")).toBeVisible({ timeout: 20_000 });
+  await p2.getByRole("button", { name: "Sudah sesuai" }).click();
+  await p2.getByRole("button", { name: "Ya, sudah sesuai" }).click();
+  await expect(p2.getByText("Terima kasih! Permintaan Anda ditandai selesai 🎉")).toBeVisible();
+  await expect.poll(() => statusName(dev, project, item.id)).toBe("Done");
+});
+
+test("two requesters: one rejects and the task goes back to work; a comment shows the commenter's name to the other", async ({ dev, project, requesterCtx }) => {
+  await freshBudget();
+  const item = await seedGroup(dev, project, "Satu menolak", 2);
+  const [first, second] = item.people;
+  const t1 = await linkToken(first.email, "Mohon konfirmasi");
+  const t2 = await linkToken(second.email, "Mohon konfirmasi");
+
+  const p1 = await requesterCtx.newPage();
+  await p1.goto(`/r/${t1}`);
+  await p1.getByRole("button", { name: "Belum sesuai" }).click();
+  await p1.getByLabel("Tulis apa yang belum sesuai").fill("Totalnya masih salah");
+  await p1.getByRole("button", { name: "Kirim masukan" }).click();
+  await expect(p1.getByText("Terima kasih, masukan Anda sudah kami terima", { exact: false })).toBeVisible();
+  await expect.poll(() => statusName(dev, project, item.id)).toMatch(/^(In Progress|To Do)$/);
+
+  // The other requester sees the same conversation, with the first one's name on the comment.
+  const p2 = await requesterCtx.newPage();
+  await p2.goto(`/r/${t2}`);
+  await expect(p2.getByRole("list").getByText(first.name)).toBeVisible({ timeout: 20_000 });
+  await expect(p2.getByText("Totalnya masih salah")).toBeVisible();
+  await expect(p2.getByRole("button", { name: "Sudah sesuai" })).toHaveCount(0); // the round is over
+});

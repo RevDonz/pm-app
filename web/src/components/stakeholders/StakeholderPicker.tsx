@@ -11,7 +11,7 @@ const MAX_SHOWN = 8;
  * nothing changes while arrowing through (a change of requester can send an email). The list sits in the flow, so a
  * scrolling dialog or panel never cuts it off.
  */
-export function StakeholderPicker({ onPick, disabled = false }: { onPick: (s: Stakeholder) => void; disabled?: boolean }) {
+export function StakeholderPicker({ onPick, disabled = false, selected, label = "Pilih dari stakeholder" }: { onPick: (s: Stakeholder) => void; disabled?: boolean; /** Emails already chosen (several can be picked, one after the other): shown ticked, not pickable again. */ selected?: readonly string[]; label?: string }) {
   const list = useStakeholders().data;
   const id = useId();
   const listId = `${id}-list`;
@@ -34,7 +34,9 @@ export function StakeholderPicker({ onPick, disabled = false }: { onPick: (s: St
     setActive(-1);
     setQuery("");
   };
+  const taken = (s: Stakeholder) => !!selected?.some((e) => e.toLowerCase() === s.email.toLowerCase());
   const pick = (s: Stakeholder) => {
+    if (taken(s)) return;
     close();
     onPick(s);
   };
@@ -60,7 +62,7 @@ export function StakeholderPicker({ onPick, disabled = false }: { onPick: (s: St
   return (
     <div className="flex flex-col gap-1">
       <label htmlFor={id} className="text-sm font-semibold text-text">
-        Pilih dari stakeholder
+        {label}
       </label>
       <input
         id={id}
@@ -95,12 +97,17 @@ export function StakeholderPicker({ onPick, disabled = false }: { onPick: (s: St
                 id={`${id}-opt-${i}`}
                 role="option"
                 aria-selected={i === activeIdx}
+                aria-disabled={taken(s) || undefined}
                 // Keeps the focus in the box: blur would close the list before the click.
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => pick(s)}
-                className={cn("flex min-h-11 cursor-pointer flex-col justify-center px-3 py-1", i === activeIdx ? "bg-accent/15 text-accent-text" : "hover:bg-bg")}
+                className={cn("flex min-h-11 flex-col justify-center px-3 py-1", taken(s) ? "cursor-not-allowed opacity-60" : "cursor-pointer", i === activeIdx ? "bg-accent/15 text-accent-text" : !taken(s) && "hover:bg-bg")}
               >
-                <span className="truncate text-base font-semibold">{s.name}</span>
+                <span className="truncate text-base font-semibold">
+                  {taken(s) && <span aria-hidden="true">✓ </span>}
+                  {s.name}
+                  {taken(s) && <span className="sr-only"> (sudah ditambahkan)</span>}
+                </span>
                 <span className="truncate text-sm text-muted">{s.email}</span>
               </li>
             ))}

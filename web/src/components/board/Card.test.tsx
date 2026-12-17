@@ -24,7 +24,7 @@ afterEach(() => {
 function item(over: Partial<Item> = {}): Item {
   return {
     id: "i1", project_id: "p1", number: 7, key: "BIL-7", type: "bug", title: "Tombol bayar", status_id: "s-todo", priority: "high", sort_key: "a0",
-    due_date: "2026-12-24", assignee_ids: ["u1"], label_ids: [], created_by: "u1", requester: null, bug: null, version: 1,
+    due_date: "2026-12-24", assignee_ids: ["u1"], label_ids: [], created_by: "u1", requester: null, requesters: [], bug: null, version: 1,
     created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z", estimate_points: 3, attachment_count: 4, ...over,
   };
 }
@@ -105,4 +105,14 @@ test("Diblokir only while a blocks relation comes from a task not in Done/Dibata
   expect(host.querySelector('[data-meta="blocked"]')).toBeNull();
   render(undefined);
   expect(host.querySelector('[data-meta="blocked"]')).toBeNull();
+});
+
+test("a card with several requesters shows the first and how many more", () => {
+  const e = (name: string) => ({ name, email: `${name.toLowerCase()}@contoh.id`, confirmed: false, last_email: null });
+  const many = item({ requester: { name: "Sari", email: "sari@contoh.id", confirmation: null, last_email: null }, requesters: [e("Sari"), e("Budi"), e("Ani")] });
+  act(() => root.render(<CardPreview item={many} category="unstarted" members={members} now={0} />));
+  expect(host.textContent).toContain("✉️ Sari +2");
+  act(() => root.render(<CardPreview item={{ ...many, requesters: [e("Sari")] }} category="unstarted" members={members} now={0} />));
+  expect(host.textContent).toContain("✉️ Sari");
+  expect(host.textContent).not.toContain("+");
 });

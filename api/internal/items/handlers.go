@@ -120,7 +120,10 @@ type createReq struct {
 	DueDate        *string     `json:"due_date"`
 	RequesterName  Opt[string] `json:"requester_name"`
 	RequesterEmail Opt[string] `json:"requester_email"`
-	SortKey        string      `json:"sort_key"`
+	// Requesters is the whole list (at most 10); it excludes requester_name
+	// and requester_email.
+	Requesters Opt[[]RequesterInput] `json:"requesters"`
+	SortKey    string                `json:"sort_key"`
 	// Intake creates a request in the intake queue instead of a board item
 	// (spec §5.5). It picks its own status: status_id with it is 422.
 	Intake bool `json:"intake"`
@@ -210,6 +213,17 @@ func prepareCreate(req createReq, user auth.User, pid uuid.UUID, cmid string) (I
 		return in, err
 	}
 	in.RequesterEmail = email
+	if req.Requesters.Set && req.Requesters.Val != nil && len(*req.Requesters.Val) > 0 {
+		if in.RequesterName != "" || email != "" {
+			return in, unprocessable("requester_conflict", "Kirim requesters, atau requester_name dan requester_email, jangan keduanya")
+		}
+		if in.Requesters, err = NormalizeRequesters(*req.Requesters.Val); err != nil {
+			return in, err
+		}
+		if req.Intake && len(in.Requesters) > 1 {
+			return in, ErrIntakeSingleRequester()
+		}
+	}
 	if in.AssigneeIDs, e = dedupeIDs(req.AssigneeIDs, "invalid_assignee", "Penerima tugas tidak valid"); e != nil {
 		return in, e
 	}
@@ -255,7 +269,7 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		if bodyErr != nil {
 			return bodyErr
 		}
-		if user.Token != nil && (req.RequesterName.Set || req.RequesterEmail.Set) {
+		if user.Token != nil && (req.RequesterName.Set || req.RequesterEmail.Set || req.Requesters.Set) {
 			return errTokenRequesterData() // G61, as in patch
 		}
 		if prepErr != nil {
@@ -478,7 +492,7 @@ func (h *Handlers) patch(w http.ResponseWriter, r *http.Request) {
 		}
 		// G61, from what the decoder populated (Opt.Set is true for any key
 		// it mapped onto the field, null included, whatever its spelling).
-		if user.Token != nil && (req.RequesterName.Set || req.RequesterEmail.Set) {
+		if user.Token != nil && (req.RequesterName.Set || req.RequesterEmail.Set || req.Requesters.Set) {
 			return errTokenRequesterData()
 		}
 		if req.StatusID != nil {

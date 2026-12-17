@@ -29,6 +29,7 @@ import (
 	"pmapp/internal/config"
 	"pmapp/internal/db"
 	"pmapp/internal/events"
+	"pmapp/internal/items"
 	"pmapp/internal/jobs"
 	"pmapp/internal/mail"
 	"pmapp/internal/members"
@@ -393,6 +394,17 @@ func serve() error {
 		return err
 	}
 	defer pool.Close()
+	// After a rollback window of the previous image: its single-requester
+	// writes are brought into the requester list (items.ReconcileRequesters).
+	if err := db.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		n, err := items.ReconcileRequesters(ctx, tx)
+		if n > 0 {
+			slog.Info("requesters reconciled with the single-requester columns", "tasks", n)
+		}
+		return err
+	}); err != nil {
+		return err
+	}
 
 	hub := realtime.NewHub(pool)
 	webhookNotifier := webhooks.NewNotifier(pool)

@@ -22,7 +22,7 @@ function item(over: Partial<Item> = {}): Item {
   return {
     id: "i1", project_id: "p1", number: 1, key: "BIL-1", type: "task", title: "T", has_description: false, description_rev: 0,
     status_id: "s1", priority: "none", sort_key: "a0", due_date: null, assignee_ids: [], label_ids: [], created_by: "u-me",
-    requester: null, bug: null, version: 1, created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z", ...over,
+    requester: null, requesters: [], bug: null, version: 1, created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z", ...over,
   };
 }
 const full = (it: Item, d: unknown): ItemFull => ({ ...it, has_description: d !== null, description: d });

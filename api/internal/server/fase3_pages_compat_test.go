@@ -119,9 +119,30 @@ func TestFase2BundleOnFase3Api(t *testing.T) {
 		// Exactly the additions of Fase 3 so far; a new one is fine for a Fase 2
 		// bundle and only has to be listed.
 		assert.Equal(t, []string{
-			"inbox, page two.notifications[].page_id", "inbox, page two.notifications[].page_title", "inbox, page two.notifications[].target",
-			"inbox.notifications[].page_id", "inbox.notifications[].page_title", "inbox.notifications[].target",
-			"search.pages", "snapshot.pages",
+			"event intake.created.payload.requesters",
+			"event item.updated.payload.requesters",
+			"inbox, page two.notifications[].page_id",
+			"inbox, page two.notifications[].page_title",
+			"inbox, page two.notifications[].target",
+			"inbox.notifications[].page_id",
+			"inbox.notifications[].page_title",
+			"inbox.notifications[].target",
+			"intake request.requesters",
+			"move.requesters",
+			"open task.item.requesters",
+			"patch 10 {\"description\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Halo\"}]}]},\"expected_description_rev\":0}.item.requesters",
+			"patch 12 {\"estimate_points\":null}.requesters",
+			"patch 13 {\"cycle_id\":null}.requesters",
+			"patch 14 {\"module_ids\":[]}.requesters",
+			"patch 15 {\"parent_id\":null}.requesters",
+			"patch 16 {\"cycle_id\":\"<id>\"}.requesters",
+			"patch 8 {\"requester_name\":\"Sari\",\"requester_email\":\"sari@kantor.id\"}.requesters",
+			"patch 9 {\"description\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Halo\"}]}]},\"expected_description_rev\":0}.requesters",
+			"search.pages",
+			"search.results[].item.requesters",
+			"snapshot.intake[].requesters",
+			"snapshot.items[].requesters",
+			"snapshot.pages",
 		}, keys)
 	})
 

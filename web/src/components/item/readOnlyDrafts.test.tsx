@@ -23,7 +23,7 @@ const me = { id: "u-me", email: "m@x.test", name: "Me", handle: "me", role: "mem
 const item: Item = {
   id: "i1", project_id: "p1", number: 7, key: "BIL-7", type: "task", title: "Perbaiki faktur", has_description: false, status_id: "s1",
   priority: "none", sort_key: "a0", due_date: null, assignee_ids: [], label_ids: [], created_by: "u-me",
-  requester: { name: "Sari", email: "sari@contoh.id", confirmation: null, last_email: null }, bug: null, version: 1,
+  requester: { name: "Sari", email: "sari@contoh.id", confirmation: null, last_email: null }, requesters: [{ name: "Sari", email: "sari@contoh.id", confirmed: false, last_email: null }], bug: null, version: 1,
   created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z",
 };
 
@@ -71,6 +71,7 @@ test("an unsaved requester name is dropped when the task turns read-only; no not
       ),
     );
   draw(false);
+  act(() => [...host.querySelectorAll("button")].find((b) => b.textContent === "Tambah manual")!.click());
   const label = [...host.querySelectorAll("label")].find((l) => l.textContent?.trim() === "Nama pemohon")!;
   const input = document.getElementById(label.getAttribute("for")!) as HTMLInputElement;
   act(() => {

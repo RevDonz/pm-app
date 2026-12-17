@@ -133,10 +133,10 @@ WHERE actor_user_id = sqlc.arg(actor_user_id)::uuid AND kind IN ('cancelled', 'd
 -- name: LockRequesterMail :exec
 -- Serialises the throttle check and the insert of one inbox's requester
 -- emails across projects (key: workflow.MailKey). Taken after the actor's
--- lock, after the project and item locks; nothing else takes it.
+-- lock, after the project and item locks; only workflow.allowRequesterMail takes it, one inbox at a time in MailKey order (emails.go inboxOrder).
 SELECT pg_advisory_xact_lock(sqlc.arg(class)::int, hashtext(sqlc.arg(mail_key)::text));
 
 -- name: LockRequesterMailActor :exec
 -- Serialises one member's throttled requester emails (the per-actor cap).
--- Taken before LockRequesterMail; nothing else takes it.
+-- Taken before LockRequesterMail; only workflow.allowRequesterMail takes it, one inbox at a time in MailKey order (emails.go inboxOrder).
 SELECT pg_advisory_xact_lock(sqlc.arg(class)::int, hashtext(sqlc.arg(actor_user_id)::uuid::text));

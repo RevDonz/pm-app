@@ -744,6 +744,10 @@
       },
       "Confirmation": {
         "properties": {
+          "confirmed": {
+            "description": "Berapa pemohon yang sudah mengonfirmasi di putaran ini.",
+            "type": "integer"
+          },
           "expires_at": {
             "format": "date-time",
             "type": "string"
@@ -761,6 +765,10 @@
           },
           "status": {
             "type": "string"
+          },
+          "total": {
+            "description": "Jumlah pemohon saat ini. Putaran selesai bila semuanya sudah mengonfirmasi; satu penolakan mengakhirinya.",
+            "type": "integer"
           }
         },
         "required": [
@@ -768,7 +776,9 @@
           "round",
           "status",
           "expires_at",
-          "note"
+          "note",
+          "confirmed",
+          "total"
         ],
         "type": "object"
       },
@@ -961,8 +971,16 @@
                 "$ref": "#/components/schemas/Requester"
               }
             ],
+            "description": "Pemohon pertama (sama dengan requesters[0]).",
             "nullable": true,
             "type": "object"
+          },
+          "requesters": {
+            "description": "Daftar pemohon, pemohon pertama lebih dulu; tidak ada bila kosong.",
+            "items": {
+              "$ref": "#/components/schemas/RequesterEntry"
+            },
+            "type": "array"
           },
           "sort_key": {
             "type": "string"
@@ -1166,8 +1184,16 @@
                 "$ref": "#/components/schemas/Requester"
               }
             ],
+            "description": "Pemohon pertama (sama dengan requesters[0]).",
             "nullable": true,
             "type": "object"
+          },
+          "requesters": {
+            "description": "Daftar pemohon, pemohon pertama lebih dulu; tidak ada bila kosong.",
+            "items": {
+              "$ref": "#/components/schemas/RequesterEntry"
+            },
+            "type": "array"
           },
           "sort_key": {
             "type": "string"
@@ -1228,7 +1254,7 @@
       },
       "ItemPatch": {
         "additionalProperties": false,
-        "description": "Hanya field yang dikirim yang berubah. description wajib disertai expected_description_rev. status_id ditolak (422 use_move): pakai move. requester_* tidak boleh lewat token.",
+        "description": "Hanya field yang dikirim yang berubah. description wajib disertai expected_description_rev. status_id ditolak (422 use_move): pakai move. requester_*, requesters tidak boleh lewat token (aplikasi mengirim requesters: [{name,email}], maksimal 10).",
         "properties": {
           "assignee_ids": {
             "items": {
@@ -1536,7 +1562,7 @@
       },
       "NewItem": {
         "additionalProperties": false,
-        "description": "requester_name dan requester_email tidak boleh dikirim lewat token (403 token_not_allowed).",
+        "description": "requester_name, requester_email dan requesters tidak boleh dikirim lewat token (403 token_not_allowed).",
         "properties": {
           "assignee_ids": {
             "items": {
@@ -2032,6 +2058,37 @@
           "name",
           "email",
           "confirmation",
+          "last_email"
+        ],
+        "type": "object"
+      },
+      "RequesterEntry": {
+        "description": "Satu pemohon dari daftar (maksimal 10, email unik tanpa membedakan huruf besar/kecil).",
+        "properties": {
+          "confirmed": {
+            "description": "Sudah mengonfirmasi di putaran terakhir.",
+            "type": "boolean"
+          },
+          "email": {
+            "type": "string"
+          },
+          "last_email": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LastEmail"
+              }
+            ],
+            "nullable": true,
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "email",
+          "confirmed",
           "last_email"
         ],
         "type": "object"

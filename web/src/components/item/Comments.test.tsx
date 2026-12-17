@@ -24,14 +24,14 @@ afterEach(() => {
 const me = { id: "u-me", email: "m@x.test", name: "Me", handle: "me", role: "member", avatar_color: "#000", theme: "system", email_notifications: true } as User;
 const item = {
   id: "i1", project_id: "p1", number: 1, key: "BIL-1", type: "task", title: "t", status_id: "s", priority: "none", sort_key: "a0", due_date: null,
-  assignee_ids: [], label_ids: [], created_by: "u-me", requester: null, bug: null, version: 1, created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z",
+  assignee_ids: [], label_ids: [], created_by: "u-me", requester: null, requesters: [], bug: null, version: 1, created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z",
 } as Item;
 
-function render(props: { loading: boolean; unavailable?: string | null; bare?: boolean }) {
+function render(props: { loading: boolean; unavailable?: string | null; bare?: boolean; item?: Item }) {
   act(() =>
     root.render(
       <UserProvider value={me}>
-        <Comments item={item} members={[]} sync={new ProjectSync("p1", "u-me")} comments={[]} disabled={false} onDirtyChange={() => {}} {...props} />
+        <Comments item={props.item ?? item} members={[]} sync={new ProjectSync("p1", "u-me")} comments={[]} disabled={false} onDirtyChange={() => {}} {...props} />
       </UserProvider>,
     ),
   );
@@ -83,4 +83,14 @@ test("a reply to the requester whose email was skipped (daily limit) says so ins
   expect(sent.textContent).toContain("dikirim ke pemohon");
   expect(skipped.textContent).toContain("email tidak dikirim (batas harian)");
   expect(skipped.textContent).not.toContain("dikirim ke pemohon");
+});
+
+test("the reply option says who gets it: one requester or all of them", () => {
+  const e = (n: string) => ({ name: n, email: `${n}@x.id`, confirmed: false, last_email: null });
+  const one = { ...item, requester: { name: "sari", email: "sari@x.id", confirmation: null, last_email: null }, requesters: [e("sari")] } as Item;
+  render({ loading: false, item: one });
+  expect(host.textContent).toContain("Kirim ke pemohon");
+  render({ loading: false, item: { ...one, requesters: [e("sari"), e("budi")] } });
+  expect(host.textContent).toContain("Kirim ke semua pemohon");
+  expect(host.textContent).not.toContain("Kirim ke pemohon");
 });

@@ -7,7 +7,7 @@ function item(id: string, over: Partial<Item> = {}): Item {
   return {
     id, project_id: "p1", number: Number(id.replace(/\D/g, "")) || 1, key: `T-${id.replace(/\D/g, "") || 1}`, type: "task", title: `Judul ${id}`,
     status_id: "s-todo", priority: "none", sort_key: "a0", due_date: null, assignee_ids: [], label_ids: [], created_by: "u",
-    requester: null, bug: null, version: 1, created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z", ...over,
+    requester: null, requesters: [], bug: null, version: 1, created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z", ...over,
   };
 }
 

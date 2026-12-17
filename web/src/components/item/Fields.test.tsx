@@ -21,7 +21,7 @@ afterEach(() => {
 function item(over: Partial<Item> = {}): Item {
   return {
     id: "i1", project_id: "p1", number: 7, key: "BIL-7", type: "task", title: "t", status_id: "s", priority: "none", sort_key: "a0",
-    due_date: "2026-12-20", assignee_ids: [], label_ids: [], created_by: "u", requester: null, bug: null, version: 1,
+    due_date: "2026-12-20", assignee_ids: [], label_ids: [], created_by: "u", requester: null, requesters: [], bug: null, version: 1,
     created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z", ...over,
   };
 }

@@ -23,7 +23,7 @@ import (
 // because neither filter.Match nor Compute reads them. (Requester is loaded
 // with its Email only; leanOf does that part.)
 var notLoaded = []string{"HasDescription", "DescriptionRev", "SortKey", "CreatedBy", "Bug", "Version", "UpdatedAt",
-	"IntakeState", "IntakeSnoozedUntil", "ParentID", "AttachmentCount", "IsPublic"}
+	"IntakeState", "IntakeSnoozedUntil", "ParentID", "AttachmentCount", "IsPublic", "Requesters"}
 
 // leanOf is d as LoadProjectForAnalytics would return it.
 func leanOf(d items.DTO) items.DTO {
@@ -46,6 +46,7 @@ func fullOf(t *testing.T, d items.DTO) items.DTO {
 	d.HasDescription, d.DescriptionRev, d.SortKey, d.CreatedBy, d.Version, d.UpdatedAt = true, 3, "a0", id, 7, now
 	d.IntakeState, d.IntakeSnoozedUntil, d.ParentID, d.AttachmentCount = &accepted, &day, &id, 2
 	d.IsPublic = true
+	d.Requesters = []items.RequesterEntry{{Name: "Rina", Email: "rina@x.test"}}
 	d.Bug = &items.Bug{Severity: &accepted}
 	if d.Requester == nil {
 		d.Requester = &items.Requester{}
@@ -75,6 +76,7 @@ func leanFixture(e *env) (p, plain, rich, nameOnly, arch, acc uuid.UUID) {
 	rich = e.item(p, "started", now.Add(-time.Hour), `type = 'bug', priority = 'high', description = '{"type":"doc"}', description_text = 'x',
 		description_rev = 3, due_date = '2026-12-20', start_date = '2026-12-10', estimate_points = 5, requester_name = 'Rina',
 		requester_email = 'rina@x.test', bug_severity = 'major', version = 7, parent_id = $2, cycle_id = $3, share_token = 'x', share_token_hash = sha256('x')`, plain, cy)
+	e.exec(`INSERT INTO item_requesters (id, item_id, name, email, position) VALUES ($1, $2, 'Rina', 'rina@x.test', 0)`, newID(), rich)
 	e.assign(rich, e.admin, u)
 	e.exec(`INSERT INTO work_item_labels (item_id, label_id) VALUES ($1, $2)`, rich, label)
 	e.exec(`INSERT INTO work_item_modules (item_id, module_id) VALUES ($1, $2)`, rich, mod)

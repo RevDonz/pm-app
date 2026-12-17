@@ -201,7 +201,7 @@ type LockRequesterMailParams struct {
 
 // Serialises the throttle check and the insert of one inbox's requester
 // emails across projects (key: workflow.MailKey). Taken after the actor's
-// lock, after the project and item locks; nothing else takes it.
+// lock, after the project and item locks; only workflow.allowRequesterMail takes it, one inbox at a time in MailKey order (emails.go inboxOrder).
 func (q *Queries) LockRequesterMail(ctx context.Context, arg LockRequesterMailParams) error {
 	_, err := q.db.Exec(ctx, lockRequesterMail, arg.Class, arg.MailKey)
 	return err
@@ -217,7 +217,7 @@ type LockRequesterMailActorParams struct {
 }
 
 // Serialises one member's throttled requester emails (the per-actor cap).
-// Taken before LockRequesterMail; nothing else takes it.
+// Taken before LockRequesterMail; only workflow.allowRequesterMail takes it, one inbox at a time in MailKey order (emails.go inboxOrder).
 func (q *Queries) LockRequesterMailActor(ctx context.Context, arg LockRequesterMailActorParams) error {
 	_, err := q.db.Exec(ctx, lockRequesterMailActor, arg.Class, arg.ActorUserID)
 	return err

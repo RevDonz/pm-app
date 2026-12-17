@@ -63,7 +63,7 @@ type Deps struct {
 	Dispatcher          *events.Dispatcher   // nil: events are stored but not pushed; main wires it
 	Broadcaster         projects.Broadcaster // nil: no-op; main wires the realtime hub
 	Hub                 *realtime.Hub        // nil: GET /ws is not mounted
-	ItemHooks           items.Hooks          // nil funcs are skipped; main wires notify. A nil OnRequesterEmailChanged gets Workflow's hook.
+	ItemHooks           items.Hooks          // nil funcs are skipped; main wires notify. A nil OnRequestersChanged gets Workflow's hook.
 	Workflow            *workflow.Service    // nil: built from Mail, BaseURL and Dispatcher; main passes its single instance
 	Notify              *notify.Service      // nil: built from Mail, BaseURL and Hub; main passes its single instance
 	Now                 func() time.Time     // nil: time.Now; tests set the clock the snooze date and the ended-cycle rule read
@@ -133,8 +133,8 @@ func New(deps Deps) http.Handler {
 			return notifySvc.Create(ctx, tx, notify.Input{UserIDs: userIDs, ItemID: item.ID, Kind: notify.KindAssigned, Actor: actor})
 		}
 	}
-	if hooks.OnRequesterEmailChanged == nil {
-		hooks.OnRequesterEmailChanged = wf.OnRequesterEmailChanged
+	if hooks.OnRequestersChanged == nil {
+		hooks.OnRequestersChanged = wf.OnRequestersChanged
 	}
 	// A deleted item (an intake request too) takes its relations in the same
 	// tx, without events; the clients drop them on item.deleted/intake.deleted.
