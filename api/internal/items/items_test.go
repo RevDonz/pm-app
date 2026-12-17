@@ -1672,7 +1672,7 @@ func TestSnapshotItemKeySet(t *testing.T) {
 		if rq := m["requester"]; jsonType(rq) == "object" {
 			requireKeyTypes(t, rq, map[string]string{"name": "string", "email": "string", "confirmation": "object", "last_email": "object"}, "requester")
 			rm := keysOf(t, rq)
-			requireKeyTypes(t, rm["confirmation"], map[string]string{"id": "string", "round": "number", "status": "string", "expires_at": "string", "note": "string"}, "confirmation")
+			requireKeyTypes(t, rm["confirmation"], map[string]string{"id": "string", "round": "number", "status": "string", "expires_at": "string", "note": "string", "confirmed": "number", "total": "number"}, "confirmation")
 			requireKeyTypes(t, rm["last_email"], map[string]string{"outbox_id": "string", "kind": "string", "status": "string", "updated_at": "string"}, "last_email")
 		}
 	}
