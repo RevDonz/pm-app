@@ -20,3 +20,4 @@ collab/node_modules/
 collab/dist/
 web/e2e/.auth/
 backups/
+api/api
