@@ -9,7 +9,7 @@ const params = (q: string) => new URLSearchParams(q);
 function item(n: number, over: Partial<Item> = {}): Item {
   return {
     id: `i${n}`, project_id: "p1", number: n, key: `BIL-${n}`, type: "task", title: `Task ${n}`, status_id: "unstarted", priority: "none",
-    sort_key: "a0", due_date: null, assignee_ids: [], label_ids: [], created_by: "u1", requester: null, bug: null,
+    sort_key: "a0", due_date: null, assignee_ids: [], label_ids: [], created_by: "u1", requester: null, requesters: [], bug: null,
     version: 1, created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z", ...over,
   };
 }

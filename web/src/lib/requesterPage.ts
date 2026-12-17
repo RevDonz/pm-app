@@ -7,8 +7,10 @@ export interface PublicView {
   title: string;
   status_category: string;
   note: string | null;
-  confirmation: { id: string; status: string; expires_at: string } | null;
-  thread: { kind: "member" | "requester"; author_name: string; body_text: string; created_at: string }[];
+  /** confirmed of total: the requesters who confirmed in this round; you_confirmed: this visitor is one of them. */
+  confirmation: { id: string; status: string; expires_at: string; confirmed?: number; total?: number; you_confirmed?: boolean } | null;
+  /** One conversation shared by every requester of the task; `mine` marks this visitor's own comments. */
+  thread: { kind: "member" | "requester"; author_name: string; mine?: boolean; body_text: string; created_at: string }[];
   can_reply: boolean;
 }
 
@@ -48,13 +50,23 @@ export type LastAction =
   | { kind: "reject"; confirmationId: string; text: string }
   | { kind: "reply" };
 
-export type Banner = null | "thanks" | "answered" | "rejected" | "replied";
+export type Banner = null | "thanks" | "answered" | "rejected" | "replied" | "recorded";
+
+export const MSG_YOU_CONFIRMED = "Anda sudah mengonfirmasi. Menunggu pemohon lain.";
+
+/** "2 dari 3 pemohon sudah mengonfirmasi" while several requesters have to answer; null otherwise. */
+export function progressLine(c: PublicView["confirmation"]): string | null {
+  const total = c?.total ?? 0;
+  return c?.status === "pending" && total > 1 ? `${c.confirmed ?? 0} dari ${total} pemohon sudah mengonfirmasi` : null;
+}
 
 export interface ViewModel {
   /** Result message shown above the details. */
   banner: Banner;
   /** The "Sudah sesuai" / "Belum sesuai" choice is open for this visitor. */
   showConfirmation: boolean;
+  /** This visitor confirmed; the round waits for the other requesters. */
+  waitingOthers: boolean;
   /** The reply box is shown. */
   showReply: boolean;
   /**
@@ -75,12 +87,16 @@ export const MSG_KEPT_CLOSED =
  * duplicate answer lands on "sudah dijawab" instead.
  */
 export function deriveView(r: PublicView, last: LastAction): ViewModel {
-  const pending = r.can_reply && r.confirmation?.status === "pending";
+  const open = r.can_reply && r.confirmation?.status === "pending";
+  const waitingOthers = open && r.confirmation?.you_confirmed === true;
+  const pending = open && !waitingOthers;
   let banner: Banner = null;
   if (last?.kind === "confirm" || last?.kind === "reject") {
     const mine = r.confirmation?.id === last.confirmationId;
     const want = last.kind === "confirm" ? "confirmed" : "rejected";
     banner = mine && r.confirmation?.status === want ? (last.kind === "confirm" ? "thanks" : "rejected") : "answered";
+    // Others still have to answer: the round stays pending, this visitor's answer is recorded.
+    if (last.kind === "confirm" && mine && waitingOthers) banner = "recorded";
   } else if (last?.kind === "reply") {
     banner = "replied";
   }
@@ -89,6 +105,7 @@ export function deriveView(r: PublicView, last: LastAction): ViewModel {
   return {
     banner,
     showConfirmation: pending,
+    waitingOthers,
     // While replies are open, the kept text goes into the reply box even next to a new round.
     showReply: r.can_reply && (!pending || keptText !== null),
     keptText,

@@ -12,6 +12,7 @@ import { useUser } from "@/lib/user-context";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { Chip } from "@/components/ui/Chip";
+import { requestersOf } from "@/lib/requesters";
 import { cn } from "@/components/ui/cn";
 import { Dialog } from "@/components/ui/Dialog";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -52,6 +53,7 @@ export function Comments({ item, members, sync, comments, loading, unavailable =
   const id = useId();
   const now = useNow(30_000);
   const hasRequester = !!item.requester?.email;
+  const toAll = requestersOf(item).length > 1;
   // Inside a PanelSection the section (and its header) is outside: no second region.
   const Wrap = bare ? "div" : "section";
 
@@ -173,7 +175,7 @@ export function Comments({ item, members, sync, comments, loading, unavailable =
                   className="size-5 accent-[var(--accent)] md:size-4"
                 />
                 <label htmlFor={`${id}-to-requester`} className="text-sm text-text">
-                  Kirim ke pemohon
+                  {toAll ? "Kirim ke semua pemohon" : "Kirim ke pemohon"}
                 </label>
               </div>
             )}

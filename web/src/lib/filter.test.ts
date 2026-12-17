@@ -48,7 +48,7 @@ function item(over: Partial<Item> = {}): Item {
     assignee_ids: [],
     label_ids: [],
     created_by: ME,
-    requester: null,
+    requester: null, requesters: [],
     bug: null,
     version: 1,
     created_at: "2026-12-01T00:00:00Z",

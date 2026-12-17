@@ -16,7 +16,7 @@ const statuses = [{ id: "s-todo", name: "To Do", category: "unstarted", color: "
 const me = { id: "u-me", email: "m@x.test", name: "Me", handle: "me", role: "member", avatar_color: "#000", theme: "system", email_notifications: true } as User;
 const item: Item = {
   id: "i7", project_id: "p1", number: 7, key: "TK-7", type: "task", title: "Laporan harian", status_id: "s-todo", priority: "none", sort_key: "a0",
-  due_date: null, assignee_ids: [], label_ids: [], created_by: "u", requester: null, bug: null, version: 1, has_description: false,
+  due_date: null, assignee_ids: [], label_ids: [], created_by: "u", requester: null, requesters: [], bug: null, version: 1, has_description: false,
   created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z",
 };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });

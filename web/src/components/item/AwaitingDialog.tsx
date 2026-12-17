@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/Input";
 import type { MoveExtras } from "@/components/board/useMoveItem";
 import { checkName, NO_EMAIL_NOTE, checkNote, checkRequesterEmail, noteLength, NOTE_MAX } from "@/lib/requester";
 import type { ProjectSync } from "@/lib/sync/ProjectSync";
+import { optimisticRequesters, requestersOf, sentToText } from "@/lib/requesters";
 import { isNewEmail, useRememberStakeholder, useStakeholders } from "@/lib/stakeholders";
 import { showSnackbar } from "@/lib/snackbar";
 import type { Item } from "@/lib/types";
@@ -50,6 +51,8 @@ export function AwaitingDialog({ item, sync, onResolve, onCloseWithout, busy: mo
   const [remember, setRemember] = useState(false);
   const offerRemember = admin && !known && !!stakeholders && isNewEmail(stakeholders, email);
 
+  const recipients = requestersOf(item).map((e) => e.email);
+  const several = sentToText(recipients.length);
   const recipient = known || email.trim().toLowerCase();
   const noteText = note.trim();
 
@@ -72,11 +75,8 @@ export function AwaitingDialog({ item, sync, onResolve, onCloseWithout, busy: mo
     if (!known && savedFor.current !== `${name.trim()}\n${cleanEmail}`) {
       setSaving(true);
       const cleanName = name.trim();
-      const saved = await patch.save(
-        "requester",
-        { requester_name: cleanName, requester_email: cleanEmail },
-        { requester: { name: cleanName || cleanEmail.split("@")[0], email: cleanEmail, confirmation: null, last_email: null } },
-      );
+      const only = { name: cleanName || cleanEmail.split("@")[0], email: cleanEmail };
+      const saved = await patch.save("requester", { requesters: [{ name: cleanName, email: cleanEmail }] }, optimisticRequesters(item, [only]));
       setSaving(false);
       if (!saved) return; // the server's message is in patch.errors.requester
       savedFor.current = `${cleanName}\n${cleanEmail}`;
@@ -176,12 +176,13 @@ export function AwaitingDialog({ item, sync, onResolve, onCloseWithout, busy: mo
           <p className="text-xs font-semibold uppercase tracking-wide text-muted">Pratinjau email</p>
           <p>
             <span className="text-muted">Kepada: </span>
-            <span className="break-all">{recipient}</span>
+            <span className="break-all">{recipients.length > 1 ? recipients.join(", ") : recipient}</span>
           </p>
           <p>
             <span className="text-muted">Subjek: </span>
             <span className="break-words font-semibold">{`[${item.key}] Mohon konfirmasi: ${item.title}`}</span>
           </p>
+          {several && <p className="font-semibold text-text">{several}. Semua harus mengonfirmasi.</p>}
           <p className="text-muted">Isi email: tombol untuk membuka halaman konfirmasi, batas 7 hari.</p>
           {noteText && (
             <p className="whitespace-pre-wrap break-words border-l-4 border-border pl-3">

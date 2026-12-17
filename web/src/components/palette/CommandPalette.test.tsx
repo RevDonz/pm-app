@@ -48,7 +48,7 @@ const item = (n: number, title: string): Item =>
     assignee_ids: [],
     label_ids: [],
     created_by: "u",
-    requester: null,
+    requester: null, requesters: [],
     bug: null,
     version: 1,
     created_at: "2026-12-01T00:00:00Z",

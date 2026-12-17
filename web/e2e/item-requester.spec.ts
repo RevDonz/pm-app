@@ -154,7 +154,7 @@ test("a typed comment is not lost when the panel closes", async ({ a, project })
   await expect(panel(a)).toBeHidden();
 });
 
-test("an unsaved requester email (blur commits a valid one, so use an invalid one) asks before the panel closes", async ({ a, project }) => {
+test("an unsaved requester email (typed under Tambah manual, not added yet) asks before the panel closes", async ({ a, project }) => {
   const item = await seed(a, project, "Draf pemohon");
   await a.goto(`/p/${project.key}?item=${item.key}`);
   await expect(panel(a)).toBeVisible();
@@ -204,7 +204,7 @@ test("awaiting dialog requires requester email then sends", async ({ a, project 
 
   // The panel shows the requester, the pending confirmation and its countdown.
   await a.goto(`/p/${project.key}?item=${item.key}`);
-  await expect(panel(a).getByLabel("Email pemohon")).toHaveValue(requester);
+  await expect(panel(a).getByRole("list", { name: "Daftar pemohon" })).toContainText(requester);
   await expect(panel(a).getByText(/Menunggu · sisa \d+ hari/)).toBeVisible();
 });
 
@@ -294,9 +294,7 @@ test("a reply to the requester is marked and emailed, and the checkbox goes with
   await expectMail(requester, `[${item.key}] Balasan dari tim developer: Balas pemohon`);
 
   // The panel no longer offers the checkbox once the requester is gone.
-  const email = panel(a).getByLabel("Email pemohon");
-  await email.fill("");
-  await email.press("Enter");
+  await panel(a).getByRole("button", { name: "Hapus Sari Pemohon" }).click();
   await expect(panel(a).getByLabel("Kirim ke pemohon")).toHaveCount(0);
 });
 
@@ -349,19 +347,126 @@ test("an untouched comment edit box does not block closing, a changed one does",
   await expect(a.getByRole("dialog", { name: "Buang komentar yang belum dikirim?" })).toBeVisible();
 });
 
-test("a requester name without email is kept and explained", async ({ a, project }) => {
-  const item = await seed(a, project, "Pemohon tanpa email");
+test("a requester name without email (from before the list) is kept and explained", async ({ a, project }) => {
+  // The panel adds requesters with an email; a name-only one can still come from the api.
+  const snap = await snapshot(a.request, project.id);
+  const res = await a.request.post(`/api/projects/${project.id}/items`, {
+    headers: { Origin: ORIGIN },
+    data: { title: "Pemohon tanpa email", status_id: statusNamed(snap, "To Do").id, requester_name: "Budi" },
+  });
+  expect(res.status(), await res.text()).toBe(201);
+  const item = (await res.json()) as { key: string };
   await a.goto(`/p/${project.key}?item=${item.key}`);
   await expect(panel(a)).toBeVisible();
   await live(a);
-  const name = panel(a).getByLabel("Nama pemohon");
-  await name.fill("Budi");
-  await name.press("Enter");
-  await expect(panel(a).getByText("Tanpa email — pemohon tidak menerima email konfirmasi.")).toBeVisible();
-  await expect.poll(async () => ((await snapshot(a.request, project.id)).items.find((i) => i.id === item.id) as { requester?: { name: string } | null } | undefined)?.requester?.name).toBe("Budi");
+  await expect(panel(a).getByRole("list", { name: "Daftar pemohon" })).toContainText("Budi");
+  await expect(panel(a).getByRole("list", { name: "Daftar pemohon" })).toContainText("Tanpa email");
 
   await a.goto(`/p/${project.key}`);
   const card = cardIn(a, "To Do", "Pemohon tanpa email");
   await expect(card).toContainText("Pemohon: Budi");
   await expect(card).toContainText("Tanpa email — pemohon tidak menerima email konfirmasi.");
+});
+
+// ---- several requesters (up to 10) ----
+
+const API = { headers: { Origin: ORIGIN } };
+
+/** Stakeholders the admin keeps, so the panel can pick them. Emails are unique so Mailpit can be filtered by them. */
+async function keepStakeholders(a: Page, count: number) {
+  const id = uniq();
+  const made: { name: string; email: string }[] = [];
+  for (let i = 1; i <= count; i++) {
+    const s = { name: `Pemohon ${i} ${id}`, email: `p${i}-${id}@e2e.test` };
+    const res = await a.request.post("/api/stakeholders", { ...API, data: s });
+    expect(res.status(), await res.text()).toBe(201);
+    made.push(s);
+  }
+  return made;
+}
+
+/** Picks a stakeholder in the open panel's Pemohon section (the list closes after each pick). */
+async function pickRequester(a: Page, name: string) {
+  const box = panel(a).getByRole("combobox", { name: "Pilih dari stakeholder" });
+  await box.fill(name);
+  await box.press("Enter");
+  await expect(panel(a).getByRole("list", { name: "Daftar pemohon" })).toContainText(name);
+}
+
+test("two requesters picked from the list both get the confirmation email, each with their own link", async ({ a, project }) => {
+  const [one, two] = await keepStakeholders(a, 2);
+  const item = await seed(a, project, "Dua pemohon");
+  await a.goto(`/p/${project.key}?item=${item.key}`);
+  await expect(panel(a)).toBeVisible();
+  await live(a);
+  await pickRequester(a, one.name);
+  await pickRequester(a, two.name);
+  // The first picked stays first; a picked one is shown taken in the list.
+  await panel(a).getByRole("combobox", { name: "Pilih dari stakeholder" }).click();
+  await expect(panel(a).getByRole("option", { name: new RegExp(one.email) })).toHaveAttribute("aria-disabled", "true");
+  await a.keyboard.press("Escape");
+
+  await a.goto(`/p/${project.key}`);
+  await dragCard(a, cardIn(a, "To Do", "Dua pemohon"), column(a, "Done"));
+  const dialog = a.getByRole("dialog", { name: "Kirim konfirmasi ke pemohon" });
+  await expect(dialog.getByText("Email konfirmasi dikirim ke 2 pemohon")).toBeVisible();
+  await dialog.getByRole("button", { name: "Kirim", exact: true }).click();
+  await expect(cardIn(a, "Menunggu Konfirmasi", "Dua pemohon")).toBeVisible();
+
+  const subject = `[${item.key}] Mohon konfirmasi: Dua pemohon`;
+  await expectMail(one.email, subject);
+  await expectMail(two.email, subject);
+  expect(await requesterToken(one.email)).not.toBe(await requesterToken(two.email));
+
+  await a.goto(`/p/${project.key}?item=${item.key}`);
+  await expect(panel(a).getByText("0 dari 2 pemohon sudah mengonfirmasi")).toBeVisible();
+  await expect(panel(a).getByText(`Menunggu: ${one.name}, ${two.name}`)).toBeVisible();
+});
+
+test("a reply 'Kirim ke semua pemohon' reaches every requester's inbox", async ({ a, project }) => {
+  const [one, two] = await keepStakeholders(a, 2);
+  const item = await seed(a, project, "Balas semua");
+  const patch = await a.request.patch(`/api/items/${item.id}`, { ...API, data: { requesters: [one, two] } });
+  expect(patch.status(), await patch.text()).toBe(200);
+  await a.goto(`/p/${project.key}?item=${item.key}`);
+  await expect(panel(a)).toBeVisible();
+  await live(a);
+
+  await panel(a).getByRole("textbox", { name: "Komentar baru" }).click();
+  await a.keyboard.type("Sedang kami periksa");
+  await panel(a).getByLabel("Kirim ke semua pemohon").check();
+  await panel(a).getByRole("button", { name: "Kirim komentar" }).click();
+  const subject = `[${item.key}] Balasan dari tim developer: Balas semua`;
+  await expectMail(one.email, subject);
+  await expectMail(two.email, subject);
+});
+
+test("the 11th requester is refused: the panel closes adding at 10 and the api says why", async ({ a, project }) => {
+  const item = await seed(a, project, "Sepuluh pemohon");
+  const id = uniq();
+  const ten = Array.from({ length: 10 }, (_, i) => ({ name: `P${i + 1}`, email: `cap${i + 1}-${id}@e2e.test` }));
+  const ok = await a.request.patch(`/api/items/${item.id}`, { ...API, data: { requesters: ten } });
+  expect(ok.status(), await ok.text()).toBe(200);
+  const over = await a.request.patch(`/api/items/${item.id}`, { ...API, data: { requesters: [...ten, { name: "P11", email: `cap11-${id}@e2e.test` }] } });
+  expect(over.status()).toBe(422);
+  expect((await over.json()).error.code).toBe("too_many_requesters");
+
+  await a.goto(`/p/${project.key}?item=${item.key}`);
+  await expect(panel(a)).toBeVisible();
+  await live(a);
+  await expect(panel(a).getByRole("list", { name: "Daftar pemohon" }).getByRole("listitem")).toHaveCount(10);
+  await expect(panel(a).getByText("Maksimal 10 pemohon.")).toBeVisible();
+  await expect(panel(a).getByRole("button", { name: "Tambah manual" })).toHaveCount(0);
+});
+
+test("the last requester cannot be removed while the task awaits confirmation", async ({ a, project }) => {
+  const requester = `pemohon-${uniq()}@e2e.test`;
+  const item = await seed(a, project, "Satu pemohon menunggu", requester);
+  await moveViaApi(a.request, item.id, statusNamed(await snapshot(a.request, project.id), "Menunggu Konfirmasi").id);
+  await a.goto(`/p/${project.key}?item=${item.key}`);
+  await expect(panel(a)).toBeVisible();
+  await live(a);
+  await panel(a).getByRole("button", { name: "Hapus Sari Pemohon" }).click();
+  await expect(panel(a).getByText("Task ini perlu email pemohon. Isi email pemohon dulu.")).toBeVisible();
+  await expect(panel(a).getByRole("list", { name: "Daftar pemohon" })).toContainText(requester);
 });

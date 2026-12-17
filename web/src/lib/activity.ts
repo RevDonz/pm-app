@@ -47,6 +47,11 @@ function requesterPart(v: unknown): { name: string; email: string } {
   return { name: str(r.name), email: str(r.email) };
 }
 
+/** The "confirmed of total" counts of a confirmation row, when it carries them. */
+function progress(d: Data): { confirmed: number; total: number } | null {
+  return typeof d.confirmed === "number" && typeof d.total === "number" ? { confirmed: d.confirmed, total: d.total } : null;
+}
+
 /** One activity row as a sentence, e.g. "Andi memindahkan ke In Progress". */
 export function activityText(row: Activity, ctx: ActivityCtx): string {
   const who = actorName(row, ctx);
@@ -111,6 +116,14 @@ export function activityText(row: Activity, ctx: ActivityCtx): string {
       if (!from.email) return `${who} menetapkan pemohon ${to.name} (${to.email})`;
       return `${who} mengubah pemohon dari ${from.name} menjadi ${to.name}`;
     }
+    case "requester_added": {
+      const r = requesterPart(d);
+      return `${who} menambahkan pemohon ${r.name || r.email}${r.name && r.email ? ` (${r.email})` : ""}`;
+    }
+    case "requester_removed": {
+      const r = requesterPart(d);
+      return `${who} menghapus pemohon ${r.name || r.email}${r.name && r.email ? ` (${r.email})` : ""}`;
+    }
     case "type_changed":
       return `${who} mengubah tipe dari ${type(d.from)} menjadi ${type(d.to)}`;
     case "comment_added":
@@ -119,12 +132,24 @@ export function activityText(row: Activity, ctx: ActivityCtx): string {
       return d.requester_email_status === "skipped" ? `${who} berkomentar untuk pemohon; emailnya tidak dikirim (batas harian)` : `${who} berkomentar dan mengirimnya ke pemohon`;
     case "confirmation_sent": {
       const round = typeof d.round === "number" && d.round > 1 ? ` (putaran ${d.round})` : "";
+      const count = typeof d.count === "number" ? d.count : 1;
+      if (count > 1) return `Email konfirmasi dikirim ke ${count} pemohon${round}`;
       return `${who} meminta konfirmasi dari ${str(d.to)}${round}`;
     }
-    case "confirmation_confirmed":
-      return `${who} mengonfirmasi pekerjaan selesai`;
-    case "confirmation_rejected":
-      return `${who} menolak konfirmasi dan meminta perbaikan`;
+    case "confirmation_acknowledged": {
+      const n = progress(d);
+      return n ? `${who} mengonfirmasi (${n.confirmed} dari ${n.total})` : `${who} mengonfirmasi`;
+    }
+    case "confirmation_confirmed": {
+      const reason = str(d.reason);
+      if (reason) return `${who}: ${reason}`;
+      const total = typeof d.total === "number" ? d.total : 0;
+      return total > 1 ? `${who} mengonfirmasi pekerjaan selesai (semua ${total} pemohon sudah mengonfirmasi)` : `${who} mengonfirmasi pekerjaan selesai`;
+    }
+    case "confirmation_rejected": {
+      const n = progress(d);
+      return `${who} menolak konfirmasi dan meminta perbaikan${n && n.total > 1 ? ` (${n.confirmed} dari ${n.total} sudah mengonfirmasi)` : ""}`;
+    }
     case "confirmation_expired":
       return `${who}: ${str(d.reason) || "konfirmasi kedaluwarsa"}`;
     case "closed_without_confirmation": {
@@ -152,8 +177,10 @@ export function activityText(row: Activity, ctx: ActivityCtx): string {
     case "email_failed":
       return `${who}: email ke ${str(d.to)} gagal terkirim`;
     // A cancel or decline email the api skipped (daily limit per inbox or per member); actor "Sistem".
-    case "requester_email_skipped":
-      return "Email ke pemohon tidak dikirim: batas harian tercapai.";
+    case "requester_email_skipped": {
+      const name = str(d.requester);
+      return `Email ke ${name ? `pemohon ${name}` : "pemohon"} tidak dikirim: batas harian tercapai.`;
+    }
     default:
       return `${who} mengubah task ini`;
   }

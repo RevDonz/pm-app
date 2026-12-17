@@ -83,6 +83,9 @@ export interface Confirmation {
   status: string;
   expires_at: string;
   note: string | null;
+  /** How many of the current requesters confirmed in this round, of how many. */
+  confirmed: number;
+  total: number;
 }
 
 /** items.LastEmail: latest requester-facing outbox row. */
@@ -98,6 +101,14 @@ export interface Requester {
   name: string;
   email: string;
   confirmation: Confirmation | null;
+  last_email: LastEmail | null;
+}
+
+/** items.RequesterEntry: one of the task's requesters (up to 10); `confirmed` is for the latest round. */
+export interface RequesterEntry {
+  name: string;
+  email: string;
+  confirmed: boolean;
   last_email: LastEmail | null;
 }
 
@@ -132,6 +143,8 @@ export interface Item {
   label_ids: string[];
   created_by: string;
   requester: Requester | null;
+  /** All requesters, first one first, never null. Empty for a name-only (legacy) requester. */
+  requesters: RequesterEntry[];
   bug: Bug | null;
   version: number;
   created_at: string;

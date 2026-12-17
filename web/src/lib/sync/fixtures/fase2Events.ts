@@ -30,7 +30,7 @@ export function fxItem(id: string, n: number, over: Partial<Item> = {}): Item {
     assignee_ids: [],
     label_ids: [],
     created_by: FX_ACTOR,
-    requester: null,
+    requester: null, requesters: [],
     bug: null,
     version: 1,
     created_at: T,

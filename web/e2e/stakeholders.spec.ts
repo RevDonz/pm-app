@@ -68,7 +68,7 @@ test("admin keeps the list; a member picks from it, and the task keeps its copy"
     await expect(panel).toBeVisible();
     await box.fill(id);
     await box.press("Enter");
-    await expect(panel.getByLabel("Email pemohon")).toHaveValue(email);
+    await expect(panel.getByRole("list", { name: "Daftar pemohon" })).toContainText(email);
     await expect.poll(() => requester(b, item.id)).toMatchObject({ name, email });
 
     // Deleting the entry leaves the task as it is.
@@ -97,12 +97,19 @@ test("an admin's typed requester is kept only when asked", async ({ browser }) =
     await panel.getByLabel("Email pemohon").fill(email);
     const keep = panel.getByRole("checkbox", { name: "Simpan ke daftar stakeholder" });
     await expect(keep).not.toBeChecked();
-    await panel.getByLabel("Email pemohon").press("Enter");
+    await panel.getByRole("button", { name: "Tambah pemohon" }).click();
     await expect.poll(() => requester(a, item.id)).toMatchObject({ email });
     expect(await listed()).not.toContain(email);
-    await keep.click(); // saved at once here, and the box gives way to the confirmation
+
+    // A second typed requester, this time with the box ticked: the list gets it once the requester is added.
+    const second = `baru2-${id}@e2e.test`;
+    await panel.getByRole("button", { name: "Tambah manual" }).click();
+    await panel.getByLabel("Email pemohon").fill(second);
+    await panel.getByRole("checkbox", { name: "Simpan ke daftar stakeholder" }).check();
+    await panel.getByRole("button", { name: "Tambah pemohon" }).click();
     await expect(panel.getByText("Tersimpan di daftar stakeholder.")).toBeVisible();
-    expect(await listed()).toContain(email);
+    expect(await listed()).toContain(second);
+    expect(await listed()).not.toContain(email);
   } finally {
     await admin.close();
   }

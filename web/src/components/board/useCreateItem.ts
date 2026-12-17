@@ -120,6 +120,7 @@ export function useCreateItem(
         requester: parsed.requesterEmail
           ? { name: requesterName ?? parsed.requesterEmail.split("@")[0], email: parsed.requesterEmail, confirmation: null, last_email: null }
           : null,
+        requesters: parsed.requesterEmail ? [{ name: requesterName ?? parsed.requesterEmail.split("@")[0], email: parsed.requesterEmail, confirmed: false, last_email: null }] : [],
         bug: null,
         version: 0,
         created_at: now,
@@ -144,8 +145,7 @@ export function useCreateItem(
             status_id: intake ? undefined : (statusId ?? undefined),
             priority: parsed.priority,
             assignee_ids: parsed.assigneeIds.length ? parsed.assigneeIds : undefined,
-            requester_email: parsed.requesterEmail,
-            requester_name: requesterName,
+            requesters: parsed.requesterEmail ? [{ name: requesterName ?? "", email: parsed.requesterEmail }] : undefined,
             sort_key: sortKey,
             parent_id: parentId,
             ...(cycleId ? { cycle_id: cycleId } : {}),

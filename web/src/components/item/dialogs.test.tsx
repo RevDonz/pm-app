@@ -21,7 +21,7 @@ const status: Status = { id: "s-await", name: "Menunggu Konfirmasi", category: "
 const base: Item = {
   id: "i1", project_id: "p1", number: 7, key: "BIL-7", type: "task", title: "Perbaiki faktur", has_description: false, description_rev: 0, status_id: "s1",
   priority: "none", sort_key: "a0", due_date: null, assignee_ids: [], label_ids: [], created_by: "u-me",
-  requester: null, bug: null, version: 1, created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z",
+  requester: null, requesters: [], bug: null, version: 1, created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z",
 };
 const withRequester: Item = { ...base, requester: { name: "Sari", email: "sari@contoh.id", confirmation: null, last_email: null } };
 
@@ -77,6 +77,14 @@ describe("AwaitingDialog", () => {
     expect(field("Email pemohon")).toBeNull(); // known requester: nothing to ask
   });
 
+  test("with several requesters it says how many get an email and lists them", () => {
+    const three = { ...withRequester, requesters: ["sari", "budi", "ani"].map((n) => ({ name: n, email: `${n}@contoh.id`, confirmed: false, last_email: null })) };
+    mount(three);
+    expect(text()).toContain("Email konfirmasi dikirim ke 3 pemohon");
+    expect(text()).toContain("budi@contoh.id");
+    expect(text()).toContain("ani@contoh.id");
+  });
+
   test("AwaitingDialog without a known or typed email shows 'Tanpa email — pemohon tidak menerima email konfirmasi.' instead of the preview", () => {
     mount(base);
     const note = "Tanpa email — pemohon tidak menerima email konfirmasi.";
@@ -122,7 +130,7 @@ describe("AwaitingDialog", () => {
     await act(async () => click(button("Kirim")));
     expect(mocks.apiFetch).toHaveBeenCalledTimes(1);
     expect(mocks.apiFetch.mock.calls[0][0]).toBe("/api/items/i1");
-    expect(mocks.apiFetch.mock.calls[0][1]).toMatchObject({ method: "PATCH", json: { requester_name: "Sari", requester_email: "sari@contoh.id" } });
+    expect(mocks.apiFetch.mock.calls[0][1]).toMatchObject({ method: "PATCH", json: { requesters: [{ name: "Sari", email: "sari@contoh.id" }] } });
     expect(onResolve).toHaveBeenCalledWith({ completion_note: "Silakan dicek" });
   });
 
@@ -212,6 +220,13 @@ describe("CancelDialog", () => {
     click(box);
     click(button("Batalkan task"));
     expect(onResolve).toHaveBeenLastCalledWith({ notify_requester: false });
+  });
+
+  test("with several requesters it speaks of all of them", () => {
+    const two = { ...withRequester, requesters: ["sari", "budi"].map((n) => ({ name: n, email: `${n}@contoh.id`, confirmed: false, last_email: null })) };
+    act(() => root.render(<CancelDialog item={two} onResolve={vi.fn()} />));
+    expect(field("Beri tahu semua pemohon")).not.toBeNull();
+    expect(text()).toContain("punya 2 pemohon");
   });
 
   test("Kembali cancels the move", () => {

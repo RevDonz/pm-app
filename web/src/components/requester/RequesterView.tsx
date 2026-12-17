@@ -12,6 +12,8 @@ import {
   MSG_KEPT_CLOSED,
   MSG_KEPT_REPLY,
   MSG_NETWORK,
+  MSG_YOU_CONFIRMED,
+  progressLine,
   MSG_REJECT_REQUIRED,
   MSG_REPLY_REQUIRED,
   sendConfirm,
@@ -124,6 +126,7 @@ export function RequesterView({ token }: { token: string }) {
   const r = load.view;
   const vm = deriveView(r, last);
   const confirmationId = r.confirmation?.id ?? "";
+  const progress = progressLine(r.confirmation);
   const deadline = r.confirmation?.status === "pending" ? formatDeadline(r.confirmation.expires_at) : "";
   // After a stored reject the reply box waits behind "Tambah pesan"; a kept text opens it.
   const replyCollapsed = vm.banner === "rejected" && !replyOpen;
@@ -145,7 +148,7 @@ export function RequesterView({ token }: { token: string }) {
         <p className="text-base font-semibold text-muted">{r.key}</p>
         <h1 className="text-2xl font-bold leading-8">{r.title}</h1>
         <div>
-          <StatusPill category={r.status_category} />
+          <StatusPill category={r.status_category} label={vm.waitingOthers ? "Menunggu pemohon lain" : undefined} />
         </div>
       </header>
 
@@ -169,6 +172,7 @@ export function RequesterView({ token }: { token: string }) {
             Apakah hasilnya sudah sesuai?
           </h2>
           <p>Tim developer sudah selesai mengerjakan permintaan ini. Mohon periksa, lalu beri tahu kami hasilnya.</p>
+          {progress && <p className="font-semibold">{progress}</p>}
           {deadline && <p className="text-base text-muted">Bila tidak dijawab sampai {deadline}, permintaan ini otomatis ditandai selesai.</p>}
           {step === "choose" && (
             <>
@@ -206,6 +210,16 @@ export function RequesterView({ token }: { token: string }) {
             />
           )}
           {step !== "reject" && error && errorBox(error)}
+        </section>
+      )}
+
+      {vm.waitingOthers && (
+        <section aria-labelledby="wait-h" className="flex flex-col gap-2 rounded-card border border-border bg-surface px-4 py-3">
+          <h2 id="wait-h" className="text-xl font-bold">
+            {MSG_YOU_CONFIRMED}
+          </h2>
+          {progress && <p>{progress}</p>}
+          {deadline && <p className="text-base text-muted">Bila ada yang belum menjawab sampai {deadline}, permintaan ini otomatis ditandai selesai.</p>}
         </section>
       )}
 

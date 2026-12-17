@@ -22,7 +22,7 @@ const LIST = [
 ];
 const item: Item = {
   id: "i1", project_id: "p1", number: 7, key: "BIL-7", type: "task", title: "Perbaiki faktur", has_description: false, description_rev: 0, status_id: "s1",
-  priority: "none", sort_key: "a0", due_date: null, assignee_ids: [], label_ids: [], created_by: "u-me", requester: null, bug: null, version: 1,
+  priority: "none", sort_key: "a0", due_date: null, assignee_ids: [], label_ids: [], created_by: "u-me", requester: null, requesters: [], bug: null, version: 1,
   created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z",
 };
 
@@ -96,7 +96,7 @@ describe("Pemohon in the task panel", () => {
     type(box, "sari");
     await key(box, "Enter");
     expect(save).toHaveBeenCalledTimes(1);
-    expect(save.mock.calls[0][1]).toEqual({ requester_name: "Sari Dewi", requester_email: "sari@kantor.id" });
+    expect(save.mock.calls[0][1]).toEqual({ requesters: [{ name: "Sari Dewi", email: "sari@kantor.id" }] });
     expect(checkbox()).toBeNull();
   });
 
@@ -124,6 +124,10 @@ describe("Pemohon in the task panel", () => {
     expect(writes()).toEqual([]);
     type(input("Nama pemohon"), "Orang Baru");
     await click(checkbox()!);
+    expect(writes()).toEqual([]); // kept only once the requester is added
+    await click([...document.querySelectorAll("button")].find((b) => b.textContent === "Tambah pemohon")!);
+    await settle();
+    expect(save).toHaveBeenCalledTimes(1);
     expect(writes()).toEqual([["POST", "/api/stakeholders", { name: "Orang Baru", email: "baru@kantor.id" }]]);
     expect(host.textContent).toContain("Tersimpan di daftar stakeholder.");
   });

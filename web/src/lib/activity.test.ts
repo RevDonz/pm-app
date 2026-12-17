@@ -90,6 +90,18 @@ describe("activityText", () => {
       row("confirmation_expired", { reason: "ditutup otomatis, tidak ada respons pemohon" }, sys),
       "Sistem: ditutup otomatis, tidak ada respons pemohon",
     ],
+    ["confirmation_sent several", row("confirmation_sent", { round: 1, to: "sari@x.id", count: 3 }), "Email konfirmasi dikirim ke 3 pemohon"],
+    ["confirmation_sent several round 2", row("confirmation_sent", { round: 2, to: "sari@x.id", count: 2 }), "Email konfirmasi dikirim ke 2 pemohon (putaran 2)"],
+    ["confirmation_sent count 1", row("confirmation_sent", { round: 1, to: "sari@x.id", count: 1 }), "Andi meminta konfirmasi dari sari@x.id"],
+    ["confirmation_acknowledged", row("confirmation_acknowledged", { confirmed: 2, total: 3 }, { actor_user_id: null, actor_label: "Sari" }), "Sari mengonfirmasi (2 dari 3)"],
+    ["confirmation_acknowledged without counts", row("confirmation_acknowledged", {}, { actor_user_id: null, actor_label: "Sari" }), "Sari mengonfirmasi"],
+    ["confirmation_confirmed last of several", row("confirmation_confirmed", { total: 3 }, { actor_user_id: null, actor_label: "Budi" }), "Budi mengonfirmasi pekerjaan selesai (semua 3 pemohon sudah mengonfirmasi)"],
+    ["confirmation_confirmed with reason", row("confirmation_confirmed", { reason: "pemohon yang belum menjawab dihapus dari daftar", total: 2 }, sys), "Sistem: pemohon yang belum menjawab dihapus dari daftar"],
+    ["confirmation_rejected of several", row("confirmation_rejected", { confirmed: 1, total: 3 }, { actor_user_id: null, actor_label: "Budi" }), "Budi menolak konfirmasi dan meminta perbaikan (1 dari 3 sudah mengonfirmasi)"],
+    ["confirmation_expired of several", row("confirmation_expired", { reason: "ditutup otomatis (1 dari 2 sudah mengonfirmasi)", confirmed: 1, total: 2 }, sys), "Sistem: ditutup otomatis (1 dari 2 sudah mengonfirmasi)"],
+    ["requester_added", row("requester_added", { name: "Budi", email: "budi@x.id" }), "Andi menambahkan pemohon Budi (budi@x.id)"],
+    ["requester_removed", row("requester_removed", { name: "Budi", email: "budi@x.id" }), "Andi menghapus pemohon Budi (budi@x.id)"],
+    ["requester_email_skipped with name", row("requester_email_skipped", { requester: "Budi" }, sys), "Email ke pemohon Budi tidak dikirim: batas harian tercapai."],
     ["confirmation_expired without reason", row("confirmation_expired", {}, sys), "Sistem: konfirmasi kedaluwarsa"],
     ["closed_without_confirmation", row("closed_without_confirmation", { reason: "Pemohon tidak bisa dihubungi" }), "Andi menutup tanpa konfirmasi pemohon: Pemohon tidak bisa dihubungi"],
     ["closed_without_confirmation without reason", row("closed_without_confirmation", {}), "Andi menutup tanpa konfirmasi pemohon"],
@@ -107,7 +119,7 @@ describe("activityText", () => {
       "label_added", "label_removed", "due_changed", "requester_changed", "type_changed", "comment_added",
       "confirmation_sent", "confirmation_confirmed", "confirmation_rejected", "confirmation_expired",
       "closed_without_confirmation", "email_failed", "imported", "start_changed", "estimate_changed", "parent_changed",
-      "requester_email_skipped",
+      "requester_email_skipped", "requester_added", "requester_removed", "confirmation_acknowledged",
     ]) {
       expect(kinds.has(k), k).toBe(true);
     }

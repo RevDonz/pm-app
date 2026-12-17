@@ -20,7 +20,7 @@ function item(id: string, over: Partial<Item> = {}): Item {
   return {
     id, project_id: "p1", number: 1, key: "BIL-1", type: "task", title: "t", has_description: false, description_rev: 0, status_id: "s-todo",
     priority: "none", sort_key: "a0", due_date: null, assignee_ids: [], label_ids: [], created_by: "u-me",
-    requester: null, bug: null, version: 1, created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z", ...over,
+    requester: null, requesters: [], bug: null, version: 1, created_at: "2026-12-10T00:00:00Z", updated_at: "2026-12-10T00:00:00Z", ...over,
   };
 }
 
@@ -80,10 +80,11 @@ describe("quick-add create", () => {
       throw new ApiError(422, "x", "x");
     });
     await create("Cetak req:BS01@kantor.id", "s-todo");
-    expect(mocks.apiFetch.mock.calls[0][1].json).toMatchObject({ requester_email: "bs01@kantor.id", requester_name: "Budi Santoso" });
+    expect(mocks.apiFetch.mock.calls[0][1].json).toMatchObject({ requesters: [{ name: "Budi Santoso", email: "bs01@kantor.id" }] });
+    expect(mocks.apiFetch.mock.calls[0][1].json).not.toHaveProperty("requester_email");
     expect(temp?.requester?.name).toBe("Budi Santoso");
     await create("Cetak req:lain@kantor.id", "s-todo");
-    expect("requester_name" in mocks.apiFetch.mock.calls[1][1].json && mocks.apiFetch.mock.calls[1][1].json.requester_name !== undefined).toBe(false);
+    expect(mocks.apiFetch.mock.calls[1][1].json.requesters).toEqual([{ name: "", email: "lain@kantor.id" }]);
   });
 
   test("a sub-task sends parent_id and no cycle_id; the temporary card guesses the parent's open cycle only", async () => {
@@ -417,7 +418,7 @@ describe("quick-add create, intake", () => {
     expect(temp).toMatchObject({ title: "Minta akses", intake_state: "pending", requester: { email: "sari@contoh.id" } });
     expect(ids(sync)).toEqual(["a"]);
     const body = mocks.apiFetch.mock.calls[0][1].json;
-    expect(body).toMatchObject({ intake: true, title: "Minta akses", requester_email: "sari@contoh.id" });
+    expect(body).toMatchObject({ intake: true, title: "Minta akses", requesters: [{ name: "", email: "sari@contoh.id" }] });
     expect(body.status_id).toBeUndefined();
     expect(body.sort_key).toBeUndefined();
     await act(async () => {
