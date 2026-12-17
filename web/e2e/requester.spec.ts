@@ -334,7 +334,14 @@ async function statusName(dev: Page, project: TestProject, itemId: string) {
   return snap.statuses.find((s) => s.id === snap.items.find((i) => i.id === itemId)?.status_id)?.name;
 }
 
+/** The public routes allow 30 requests a minute per IP and the tests above used the budget: let the window pass. */
+async function freshBudget() {
+  test.setTimeout(150_000);
+  await new Promise((r) => setTimeout(r, 62_000));
+}
+
 test("two requesters: the first confirms and the task keeps waiting; the second confirms and it is Done", async ({ dev, project, requesterCtx }) => {
+  await freshBudget();
   const item = await seedGroup(dev, project, "Dua konfirmasi", 2);
   const [first, second] = item.people;
   const t1 = await linkToken(first.email, "Mohon konfirmasi");
@@ -372,6 +379,7 @@ test("two requesters: the first confirms and the task keeps waiting; the second 
 });
 
 test("two requesters: one rejects and the task goes back to work; a comment shows the commenter's name to the other", async ({ dev, project, requesterCtx }) => {
+  await freshBudget();
   const item = await seedGroup(dev, project, "Satu menolak", 2);
   const [first, second] = item.people;
   const t1 = await linkToken(first.email, "Mohon konfirmasi");
