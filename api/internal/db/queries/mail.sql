@@ -140,3 +140,21 @@ SELECT pg_advisory_xact_lock(sqlc.arg(class)::int, hashtext(sqlc.arg(mail_key)::
 -- Serialises one member's throttled requester emails (the per-actor cap).
 -- Taken before LockRequesterMail; only workflow.allowRequesterMail takes it, one inbox at a time in MailKey order (emails.go inboxOrder).
 SELECT pg_advisory_xact_lock(sqlc.arg(class)::int, hashtext(sqlc.arg(actor_user_id)::uuid::text));
+
+-- name: CountRecentAwaitingTo :one
+-- The awaiting_confirmation emails (a normal round's and the ones that join
+-- a requester to a pending round) queued since sqlc.arg(since) to one inbox,
+-- matched by its key as in CountRecentRequesterMailTo. The expression and
+-- the kind match email_outbox_awaiting_key_idx.
+SELECT count(*)::int AS n FROM email_outbox
+WHERE kind = 'awaiting_confirmation'
+  AND lower(regexp_replace(to_email::text, '\+[^@]*@', '@')) = sqlc.arg(mail_key)::text
+  AND created_at > sqlc.arg(since)::timestamptz;
+
+-- name: CountRecentAwaitingBy :one
+-- The awaiting_confirmation emails one member triggered by adding requesters
+-- to a pending round since sqlc.arg(since) (only those rows carry
+-- actor_user_id; a normal round's do not; email_outbox_awaiting_actor_idx).
+SELECT count(*)::int AS n FROM email_outbox
+WHERE actor_user_id = sqlc.arg(actor_user_id)::uuid AND kind = 'awaiting_confirmation'
+  AND created_at > sqlc.arg(since)::timestamptz;

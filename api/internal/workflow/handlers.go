@@ -214,6 +214,35 @@ func (h *Handlers) resend(w http.ResponseWriter, r *http.Request) {
 			}
 			resent++
 		}
+		// A requester the late-join throttle skipped has no email at all: in a
+		// pending round, whoever has not confirmed and has no requester email
+		// yet gets the round's email now (through the same throttle).
+		limited := false
+		if conf, err := q.GetPendingConfirmation(ctx, itemID); err == nil {
+			item, err := items.Load(ctx, q, itemID)
+			if err != nil {
+				return err
+			}
+			for _, r := range inboxOrder(item.Requesters) {
+				if r.Confirmed || r.LastEmail != nil {
+					continue
+				}
+				sent, err := h.svc.SendAwaitingTo(ctx, tx, item, conf.ID, r, &LateJoin{Actor: &user.ID})
+				if err != nil {
+					return err
+				}
+				if sent {
+					resent++
+				} else {
+					limited = true
+				}
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if resent == 0 && limited {
+			return &httpx.Error{Status: http.StatusTooManyRequests, Code: "mail_limit", Message: "Batas email harian ke pemohon ini tercapai. Coba lagi besok."}
+		}
 		if resent == 0 {
 			return nothing
 		}

@@ -61,27 +61,47 @@ func (s *Service) SendAwaitingEmail(ctx context.Context, tx pgx.Tx, item items.D
 		return errNoRequester
 	}
 	for _, r := range rs {
-		if err := s.SendAwaitingTo(ctx, tx, item, confirmationID, r, false); err != nil {
+		if _, err := s.SendAwaitingTo(ctx, tx, item, confirmationID, r, nil); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// SendAwaitingTo is SendAwaitingEmail for one requester: a requester added
-// while the round is pending gets the round's email with their own link.
-func (s *Service) SendAwaitingTo(ctx context.Context, tx pgx.Tx, item items.DTO, confirmationID uuid.UUID, r items.RequesterEntry, late bool) error {
+// SendAwaitingTo is SendAwaitingEmail for one requester. With join nil it is
+// a normal round's email: never throttled. With join set, the requester was
+// added while the round is pending: the email goes through the late-join
+// throttle (mailthrottle.go, join.Actor as the actor, who is also recorded on
+// the outbox row so the per-actor count finds it). When a cap is reached
+// nothing is minted or queued, the skip is logged as the activity
+// requester_email_skipped (email_kind awaiting_confirmation, requester name)
+// as "Sistem", and sent is false; the caller carries on. The panel then shows
+// the requester without a link and the existing resend sends it later.
+func (s *Service) SendAwaitingTo(ctx context.Context, tx pgx.Tx, item items.DTO, confirmationID uuid.UUID, r items.RequesterEntry, join *LateJoin) (sent bool, err error) {
 	q := dbq.New(tx)
 	conf, err := q.GetConfirmation(ctx, confirmationID)
 	if err != nil {
-		return fmt.Errorf("workflow: load confirmation: %w", err)
+		return false, fmt.Errorf("workflow: load confirmation: %w", err)
 	}
 	if conf.ItemID != item.ID {
-		return fmt.Errorf("workflow: confirmation %s belongs to another item", confirmationID)
+		return false, fmt.Errorf("workflow: confirmation %s belongs to another item", confirmationID)
+	}
+	late := join != nil
+	var actor *uuid.UUID
+	if late {
+		actor = join.Actor
+		ok, err := allowLateAwaiting(ctx, q, item.Key, r.Email, actor)
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			return false, items.LogActivity(ctx, tx, item.ProjectID, &item.ID, nil, systemLabel, KindRequesterEmailSkipped,
+				map[string]any{"email_kind": kindAwaiting, "reason": "daily_limit", "requester": r.Name})
+		}
 	}
 	link, err := s.mintLink(ctx, q, item.ID, r.Email)
 	if err != nil {
-		return err
+		return false, err
 	}
 	note := ""
 	if conf.Note != nil {
@@ -94,17 +114,25 @@ func (s *Service) SendAwaitingTo(ctx context.Context, tx pgx.Tx, item items.DTO,
 		// with the new link.
 		key += ":" + shortHash(link)
 	}
-	return mail.Enqueue(ctx, tx, s.renderer, mail.Message{
-		Kind:      "awaiting_confirmation",
-		To:        r.Email,
-		DedupeKey: key,
-		ItemID:    &item.ID,
+	if err := mail.Enqueue(ctx, tx, s.renderer, mail.Message{
+		Kind:        kindAwaiting,
+		To:          r.Email,
+		DedupeKey:   key,
+		ItemID:      &item.ID,
+		ActorUserID: actor,
 		Data: mail.AwaitingData{
 			Key: item.Key, Title: item.Title, RequesterName: r.Name, Note: note, Link: link,
 			ExpiresAt: conf.ExpiresAt.Time,
 		},
-	})
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
 }
+
+// LateJoin marks the awaiting_confirmation email of a requester added to a
+// pending round; Actor is the member who added them (nil: no per-actor cap).
+type LateJoin struct{ Actor *uuid.UUID }
 
 // SendDeveloperReply mints a new link for each requester and queues the
 // developer_reply email for a comment marked "kirim ke pemohon" (one shared

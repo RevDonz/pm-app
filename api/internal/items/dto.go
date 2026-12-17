@@ -38,8 +38,9 @@ type Hooks struct {
 	// list was written and the links of removed ones revoked; item has the new
 	// list. The workflow gives the newcomers the pending round's email, or
 	// starts a new round when nobody from the old list is left, or closes
-	// the round when the ones left have all confirmed.
-	OnRequestersChanged func(ctx context.Context, tx pgx.Tx, item DTO, ch RequestersChange) error
+	// the round when the ones left have all confirmed. actor is the member who
+	// edited the list (the late-join email throttle counts it).
+	OnRequestersChanged func(ctx context.Context, tx pgx.Tx, item DTO, ch RequestersChange, actor Actor) error
 	// OnDelete runs in DELETE /api/items/{id}, in order, after the soft delete
 	// and before item.deleted is emitted. item is the DTO as it was, marked
 	// Removed, with the version of the delete. An error rolls the delete back.

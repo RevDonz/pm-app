@@ -1077,7 +1077,7 @@ func applyPatch(ctx context.Context, tx pgx.Tx, h *Handlers, user auth.User, cur
 	}
 	if reqChange.Changed() && st.Category == "awaiting_confirmation" && h.hooks.OnRequestersChanged != nil {
 		hookRan = true
-		if err := h.hooks.OnRequestersChanged(ctx, tx, item, reqChange); err != nil {
+		if err := h.hooks.OnRequestersChanged(ctx, tx, item, reqChange, actor); err != nil {
 			return DTO{}, err
 		}
 	}

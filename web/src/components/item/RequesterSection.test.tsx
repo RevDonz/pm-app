@@ -185,6 +185,13 @@ test("a failed email shows on its row with one resend button; a server error sho
   expect(host.querySelector("[role=alert]")?.textContent).toBe("Maksimal 10 pemohon.");
 });
 
+test("in a pending round a requester with no email yet shows no link and the resend", () => {
+  draw(awaiting([entry("Sari", "sari@contoh.id", true), entry("Budi", "budi@contoh.id")]));
+  expect(host.textContent).toContain("Belum ada tautan");
+  expect(host.textContent).toContain("batas harian");
+  expect(button("Kirim ulang")).toBeTruthy();
+});
+
 test("a name-only requester shows as a row without email", () => {
   draw(make([], { requester: { name: "Pak Dedi", email: "", confirmation: null, last_email: null } }));
   expect(host.textContent).toContain("Pak Dedi");

@@ -22,8 +22,15 @@ import (
 // loop) and "developer_reply" (a comment marked "kirim ke pemohon"). Both
 // are capped; when a cap is reached the action itself still succeeds, the
 // email is skipped and the skip logged (item key and hashes, no address).
-// Emails that belong to the normal flow (awaiting_confirmation, the
-// confirmation link) are not throttled. All values live here.
+// A third email is throttled apart: the awaiting_confirmation email that
+// joins a requester ADDED to a round already pending (OnRequestersChanged;
+// emails.go SendAwaitingTo with late). It has its own caps below, the
+// "late join" caps. The awaiting_confirmation email of a normal round
+// (everybody, when the task enters Menunggu Konfirmasi) is never skipped: the
+// round cannot start without it and a silent gap would leave a requester who
+// can never answer. It still counts toward the per-recipient figure, so a
+// recipient mailed by many rounds cannot also be joined to more. All values
+// live here.
 const (
 	// MaxRequesterMailPerRecipient emails of one kind reach one inbox in
 	// any RequesterMailWindow (any item, any project; the inbox is
@@ -35,6 +42,15 @@ const (
 	MaxRequesterMailPerActor = 100
 	RequesterMailWindow      = 24 * time.Hour
 
+	// Late join (a requester added to a pending round): at most
+	// MaxLateAwaitingPerRecipient awaiting_confirmation emails (normal rounds
+	// and late joins together) reach one inbox in any RequesterMailWindow, and
+	// one member may trigger at most MaxLateAwaitingPerActor late joins in it.
+	// One PATCH can add 10 requesters, so 30 allows three full lists a day;
+	// add, remove, add again makes a new row each time and is counted.
+	MaxLateAwaitingPerRecipient = 5
+	MaxLateAwaitingPerActor     = 30
+
 	// The int4 classes of the two advisory locks (registered in
 	// api/internal/jobs/prune.go). The actor's is taken first, then the
 	// inbox's, both after the project and item locks; nothing else takes
@@ -43,13 +59,15 @@ const (
 	lockRequesterMailActor int32 = 0x706d_0014
 )
 
-// KindRequesterEmailSkipped is the activity of a "cancelled" email the
+// KindRequesterEmailSkipped is the activity of a "cancelled" or late-join
+// "awaiting_confirmation" email the
 // throttle skipped (data {"email_kind","reason":"daily_limit"}); a skipped
 // reply shows on its comment instead (requester_email_status "skipped").
 const KindRequesterEmailSkipped = "requester_email_skipped"
 
 // The throttled kinds.
 const (
+	kindAwaiting       = "awaiting_confirmation"
 	kindCancelled      = "cancelled"
 	kindDeveloperReply = "developer_reply"
 )
@@ -106,6 +124,42 @@ func allowRequesterMail(ctx context.Context, q *dbq.Queries, kind, itemKey, emai
 	if n >= MaxRequesterMailPerRecipient {
 		slog.Warn("workflow: requester email skipped (per-recipient limit)", "kind", kind, "item", itemKey,
 			"recipient_hash", shortHash(key), "limit", MaxRequesterMailPerRecipient)
+		return false, nil
+	}
+	return true, nil
+}
+
+// allowLateAwaiting reports whether the awaiting_confirmation email that joins
+// one requester to a pending round of item, triggered by actor (nil: no
+// per-actor cap), may be queued. Same locks and order as allowRequesterMail.
+// A refusal is logged here.
+func allowLateAwaiting(ctx context.Context, q *dbq.Queries, itemKey, email string, actor *uuid.UUID) (bool, error) {
+	since := pgtype.Timestamptz{Time: time.Now().Add(-RequesterMailWindow), Valid: true}
+	key := MailKey(email)
+	if actor != nil {
+		if err := q.LockRequesterMailActor(ctx, dbq.LockRequesterMailActorParams{Class: lockRequesterMailActor, ActorUserID: *actor}); err != nil {
+			return false, fmt.Errorf("workflow: lock requester mail actor: %w", err)
+		}
+		n, err := q.CountRecentAwaitingBy(ctx, dbq.CountRecentAwaitingByParams{ActorUserID: *actor, Since: since})
+		if err != nil {
+			return false, fmt.Errorf("workflow: count actor's late joins: %w", err)
+		}
+		if n >= MaxLateAwaitingPerActor {
+			slog.Warn("workflow: requester email skipped (per-actor limit)", "kind", kindAwaiting, "item", itemKey,
+				"actor", *actor, "limit", MaxLateAwaitingPerActor)
+			return false, nil
+		}
+	}
+	if err := q.LockRequesterMail(ctx, dbq.LockRequesterMailParams{Class: lockRequesterMail, MailKey: key}); err != nil {
+		return false, fmt.Errorf("workflow: lock requester mail: %w", err)
+	}
+	n, err := q.CountRecentAwaitingTo(ctx, dbq.CountRecentAwaitingToParams{MailKey: key, Since: since})
+	if err != nil {
+		return false, fmt.Errorf("workflow: count awaiting mail: %w", err)
+	}
+	if n >= MaxLateAwaitingPerRecipient {
+		slog.Warn("workflow: requester email skipped (per-recipient limit)", "kind", kindAwaiting, "item", itemKey,
+			"recipient_hash", shortHash(key), "limit", MaxLateAwaitingPerRecipient)
 		return false, nil
 	}
 	return true, nil

@@ -61,7 +61,7 @@ func (s *Service) startRound(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, n
 //     confirmed and the task moves to Done as "Sistem".
 //
 // The PATCH bumps the version and emits.
-func (s *Service) OnRequestersChanged(ctx context.Context, tx pgx.Tx, item items.DTO, ch items.RequestersChange) error {
+func (s *Service) OnRequestersChanged(ctx context.Context, tx pgx.Tx, item items.DTO, ch items.RequestersChange, actor items.Actor) error {
 	if len(item.Requesters) == 0 {
 		return nil
 	}
@@ -77,11 +77,14 @@ func (s *Service) OnRequestersChanged(ctx context.Context, tx pgx.Tx, item items
 	if ch.Survivors == 0 {
 		return s.startRound(ctx, tx, item.ID, conf.Note, nil, systemLabel)
 	}
-	for _, r := range item.Requesters {
+	// Newcomers in inbox order: the late-join throttle holds an advisory lock
+	// per inbox until commit (see inboxOrder). A skipped email does not stop
+	// the edit; the requester stays on the list and the round waits for them.
+	for _, r := range inboxOrder(item.Requesters) {
 		if !slices.ContainsFunc(ch.Added, func(a items.RequesterInput) bool { return a.Email == r.Email }) {
 			continue
 		}
-		if err := s.SendAwaitingTo(ctx, tx, item, conf.ID, r, true); err != nil {
+		if _, err := s.SendAwaitingTo(ctx, tx, item, conf.ID, r, &LateJoin{Actor: actor.UserID}); err != nil {
 			return err
 		}
 	}

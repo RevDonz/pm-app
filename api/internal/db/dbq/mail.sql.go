@@ -90,6 +90,50 @@ func (q *Queries) ClaimEmails(ctx context.Context, claimToken uuid.UUID) ([]Clai
 	return items, nil
 }
 
+const countRecentAwaitingBy = `-- name: CountRecentAwaitingBy :one
+SELECT count(*)::int AS n FROM email_outbox
+WHERE actor_user_id = $1::uuid AND kind = 'awaiting_confirmation'
+  AND created_at > $2::timestamptz
+`
+
+type CountRecentAwaitingByParams struct {
+	ActorUserID uuid.UUID          `json:"actor_user_id"`
+	Since       pgtype.Timestamptz `json:"since"`
+}
+
+// The awaiting_confirmation emails one member triggered by adding requesters
+// to a pending round since sqlc.arg(since) (only those rows carry
+// actor_user_id; a normal round's do not; email_outbox_awaiting_actor_idx).
+func (q *Queries) CountRecentAwaitingBy(ctx context.Context, arg CountRecentAwaitingByParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countRecentAwaitingBy, arg.ActorUserID, arg.Since)
+	var n int32
+	err := row.Scan(&n)
+	return n, err
+}
+
+const countRecentAwaitingTo = `-- name: CountRecentAwaitingTo :one
+SELECT count(*)::int AS n FROM email_outbox
+WHERE kind = 'awaiting_confirmation'
+  AND lower(regexp_replace(to_email::text, '\+[^@]*@', '@')) = $1::text
+  AND created_at > $2::timestamptz
+`
+
+type CountRecentAwaitingToParams struct {
+	MailKey string             `json:"mail_key"`
+	Since   pgtype.Timestamptz `json:"since"`
+}
+
+// The awaiting_confirmation emails (a normal round's and the ones that join
+// a requester to a pending round) queued since sqlc.arg(since) to one inbox,
+// matched by its key as in CountRecentRequesterMailTo. The expression and
+// the kind match email_outbox_awaiting_key_idx.
+func (q *Queries) CountRecentAwaitingTo(ctx context.Context, arg CountRecentAwaitingToParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countRecentAwaitingTo, arg.MailKey, arg.Since)
+	var n int32
+	err := row.Scan(&n)
+	return n, err
+}
+
 const countRecentRequesterMailBy = `-- name: CountRecentRequesterMailBy :one
 SELECT count(*)::int AS n FROM email_outbox
 WHERE actor_user_id = $1::uuid AND kind IN ('cancelled', 'developer_reply')
