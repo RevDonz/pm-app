@@ -9,10 +9,11 @@ import { RequesterSection, type RequesterSectionProps } from "./RequesterSection
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const entry = (name: string, email: string, confirmed = false, failed = false): RequesterEntry => ({
+const entry = (name: string, email: string, confirmed = false, failed = false, needsLink = false): RequesterEntry => ({
   name,
   email,
   confirmed,
+  ...(needsLink ? { needs_link: true } : {}),
   last_email: failed ? { outbox_id: "o1", kind: "awaiting_confirmation", status: "failed", updated_at: "2026-12-10T00:00:00Z" } : null,
 });
 
@@ -186,10 +187,16 @@ test("a failed email shows on its row with one resend button; a server error sho
 });
 
 test("in a pending round a requester with no email yet shows no link and the resend", () => {
-  draw(awaiting([entry("Sari", "sari@contoh.id", true), entry("Budi", "budi@contoh.id")]));
+  draw(awaiting([entry("Sari", "sari@contoh.id", true), entry("Budi", "budi@contoh.id", false, false, true)]));
   expect(host.textContent).toContain("Belum ada tautan");
   expect(host.textContent).toContain("batas harian");
   expect(button("Kirim ulang")).toBeTruthy();
+});
+
+test("without needs_link from the api nothing is guessed from last_email", () => {
+  draw(awaiting([entry("Sari", "sari@contoh.id", true), entry("Budi", "budi@contoh.id")]));
+  expect(host.textContent).not.toContain("Belum ada tautan");
+  expect(host.textContent).not.toContain("Kirim ulang");
 });
 
 test("a name-only requester shows as a row without email", () => {

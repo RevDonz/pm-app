@@ -215,8 +215,8 @@ func (h *Handlers) resend(w http.ResponseWriter, r *http.Request) {
 			resent++
 		}
 		// A requester the late-join throttle skipped has no email at all: in a
-		// pending round, whoever has not confirmed and has no requester email
-		// yet gets the round's email now (through the same throttle).
+		// pending round, whoever has not confirmed and holds no link made for
+		// the round (items.RequesterEntry.NeedsLink) gets the round's email now (through the same throttle).
 		limited := false
 		if conf, err := q.GetPendingConfirmation(ctx, itemID); err == nil {
 			item, err := items.Load(ctx, q, itemID)
@@ -224,7 +224,7 @@ func (h *Handlers) resend(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			for _, r := range inboxOrder(item.Requesters) {
-				if r.Confirmed || r.LastEmail != nil {
+				if !r.NeedsLink {
 					continue
 				}
 				sent, err := h.svc.SendAwaitingTo(ctx, tx, item, conf.ID, r, &LateJoin{Actor: &user.ID})

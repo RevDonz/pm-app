@@ -58,7 +58,7 @@ export function optimisticRequesters(item: Pick<Item, "requester" | "requesters"
   const have = new Map(requestersOf(item).map((e) => [key(e.email), e]));
   const requesters: RequesterEntry[] = list.map((w) => {
     const old = have.get(key(w.email));
-    return { name: w.name, email: w.email, confirmed: old?.confirmed ?? false, last_email: old?.last_email ?? null };
+    return { name: w.name, email: w.email, confirmed: old?.confirmed ?? false, last_email: old?.last_email ?? null, ...(old?.needs_link ? { needs_link: true } : {}) };
   });
   const first = requesters[0];
   const r = item.requester;

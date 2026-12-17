@@ -2083,13 +2083,18 @@
           },
           "name": {
             "type": "string"
+          },
+          "needs_link": {
+            "description": "Putaran sedang menunggu, pemohon ini belum mengonfirmasi dan belum punya tautan untuk putaran ini (email ditambahnya dilewati batas harian). Tombol Kirim ulang mengirimkannya.",
+            "type": "boolean"
           }
         },
         "required": [
           "name",
           "email",
           "confirmed",
-          "last_email"
+          "last_email",
+          "needs_link"
         ],
         "type": "object"
       },

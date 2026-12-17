@@ -174,10 +174,11 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
   const last = r?.last_email ?? null;
   const emailText = emailStatusText(last?.status);
   const anyFailed = list.some((e) => e.last_email?.status === "failed") || (list.length === 0 && last?.status === "failed");
-  // In a pending round, a requester who has not confirmed and has no email at
-  // all was skipped by the api's daily limit when added: no link yet. The
-  // existing resend sends it (or says the limit still holds).
-  const noLink = pending && list.some((e) => !e.confirmed && !e.last_email);
+  // needs_link is decided by the api from the round's links (a requester whose
+  // email the daily limit skipped, or whose link was revoked): the web does
+  // not guess it from last_email. The existing resend sends it (or says the
+  // limit still holds).
+  const noLink = list.some((e) => e.needs_link);
   // An intake request keeps one requester until it is accepted.
   const single = !!item.intake_state && item.intake_state !== "accepted";
   const full = count >= MAX_REQUESTERS || (single && count >= 1);
@@ -192,7 +193,7 @@ export function RequesterSection({ item, sync, save, error, clearError, disabled
       <span className="flex flex-wrap items-center gap-x-2 text-xs">
         {pending && <span className={e.confirmed ? "font-semibold text-success" : "text-muted"}>{e.confirmed ? "Sudah konfirmasi" : "Menunggu"}</span>}
         {failedRow && <span className="font-semibold text-danger">Email gagal terkirim</span>}
-        {pending && !e.confirmed && !e.last_email && <span className="font-semibold text-danger">Belum ada tautan</span>}
+        {e.needs_link && <span className="font-semibold text-danger">Belum ada tautan</span>}
       </span>
     );
   };

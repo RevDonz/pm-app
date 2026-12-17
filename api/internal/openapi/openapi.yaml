@@ -2136,11 +2136,15 @@ components:
           nullable: true
           allOf:
           - $ref: '#/components/schemas/LastEmail'
+        needs_link:
+          type: boolean
+          description: Putaran sedang menunggu, pemohon ini belum mengonfirmasi dan belum punya tautan untuk putaran ini (email ditambahnya dilewati batas harian). Tombol Kirim ulang mengirimkannya.
       required:
       - name
       - email
       - confirmed
       - last_email
+      - needs_link
     LastEmail:
       type: object
       properties:

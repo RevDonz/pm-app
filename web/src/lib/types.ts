@@ -110,6 +110,8 @@ export interface RequesterEntry {
   email: string;
   confirmed: boolean;
   last_email: LastEmail | null;
+  /** Server-computed: the round is pending, this person has not confirmed and holds no link for it (their email was skipped by the daily limit). Absent on an older api. */
+  needs_link?: boolean;
 }
 
 /** items.Bug: null unless the item is a bug. */

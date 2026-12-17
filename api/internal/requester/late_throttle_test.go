@@ -122,3 +122,97 @@ func TestSkippedRequesterCanBeResentAfterTheWindow(t *testing.T) {
 	assert.Equal(t, 1, e.mails(d.ID, "awaiting_confirmation")[sari], "nobody else is mailed again")
 	assert.Equal(t, 200, e.get(e.tokenOf(d.ID, dewi)).Code)
 }
+
+// needsLink is the server's flag of the requester at address in the item's DTO.
+func (e *env) needsLink(itemID uuid.UUID, address string) bool {
+	e.t.Helper()
+	for _, r := range e.item(itemID).Requesters {
+		if r.Email == address {
+			return r.NeedsLink
+		}
+	}
+	e.t.Fatalf("%s is not a requester of %s", address, itemID)
+	return false
+}
+
+func (e *env) resend(itemID uuid.UUID) int {
+	return e.do("POST", "/api/items/"+itemID.String()+"/requester/resend", `{}`, e.c).Code
+}
+
+func TestNeedsLinkAfterAddRemoveAddHitsTheCap(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaitingMulti(sari)
+	for range workflow.MaxLateAwaitingPerRecipient {
+		code, _, _ := e.patch(d.ID, `{"requesters":`+reqList(sari, dewi)+`}`)
+		require.Equal(t, 200, code)
+		code, _, _ = e.patch(d.ID, `{"requesters":`+reqList(sari)+`}`)
+		require.Equal(t, 200, code)
+	}
+	code, got, _ := e.patch(d.ID, `{"requesters":`+reqList(sari, dewi)+`}`)
+	require.Equal(t, 200, code)
+	require.Equal(t, 1, e.skippedActivities(d.ID))
+	var dewiEntry, sariEntry bool
+	for _, r := range got.Requesters {
+		if r.Email == dewi {
+			dewiEntry = r.NeedsLink
+			assert.NotNil(t, r.LastEmail, "older emails of this address are still on record")
+		}
+		if r.Email == sari {
+			sariEntry = r.NeedsLink
+		}
+	}
+	assert.True(t, dewiEntry, "no link for this round, whatever the older emails")
+	assert.False(t, sariEntry)
+	assert.Equal(t, 429, e.resend(d.ID), "still capped")
+	e.exec(`UPDATE email_outbox SET created_at = now() - interval '25 hours' WHERE to_email=$1`, dewi)
+	assert.Equal(t, 200, e.resend(d.ID))
+	assert.False(t, e.needsLink(d.ID, dewi))
+	assert.Equal(t, 200, e.get(e.tokenOf(d.ID, dewi)).Code)
+	assert.Equal(t, 409, e.resend(d.ID), "nothing left to send")
+}
+
+func TestNeedsLinkWithEarlierCancelledOrReplyMail(t *testing.T) {
+	for _, kind := range []string{"cancelled", "developer_reply"} {
+		t.Run(kind, func(t *testing.T) {
+			e := newEnv(t)
+			d := e.awaitingMulti(sari)
+			e.exec(`INSERT INTO email_outbox (id, kind, to_email, dedupe_key, subject, html, text, status, item_id)
+				VALUES ($1,$2,$3,$4,'s','h','t','sent',$5)`, uuid.New(), kind, dewi, "old:"+kind, d.ID)
+			e.seedAwaiting(dewi, workflow.MaxLateAwaitingPerRecipient, 1, nil)
+			code, _, _ := e.patch(d.ID, `{"requesters":`+reqList(sari, dewi)+`}`)
+			require.Equal(t, 200, code)
+			assert.True(t, e.needsLink(d.ID, dewi))
+			e.exec(`UPDATE email_outbox SET created_at = now() - interval '25 hours' WHERE to_email=$1`, dewi)
+			require.Equal(t, 200, e.resend(d.ID))
+			assert.False(t, e.needsLink(d.ID, dewi))
+			assert.Equal(t, 200, e.get(e.tokenOf(d.ID, dewi)).Code)
+		})
+	}
+}
+
+func TestNeedsLinkFalseForNormalRoundAndConfirmed(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaitingMulti(sari, budi)
+	assert.False(t, e.needsLink(d.ID, sari))
+	assert.False(t, e.needsLink(d.ID, budi))
+	assert.Equal(t, 409, e.resend(d.ID))
+	code, _, _ := e.patch(d.ID, `{"requesters":`+reqList(sari, budi, eka)+`}`)
+	require.Equal(t, 200, code)
+	assert.False(t, e.needsLink(d.ID, eka), "a late join that was mailed has its link")
+	e.confirm(e.tokenOf(d.ID, sari), d.Requester.Confirmation.ID)
+	assert.False(t, e.needsLink(d.ID, sari))
+}
+
+func TestNeedsLinkWhenOnlyAnOldRoundEmailAndLinkExist(t *testing.T) {
+	e := newEnv(t)
+	d := e.awaitingMulti(sari)
+	e.seedAwaiting(dewi, workflow.MaxLateAwaitingPerRecipient, 1, nil)
+	// An old round's email and link of Dewi on this very task, before the pending round began.
+	e.exec(`INSERT INTO email_outbox (id, kind, to_email, dedupe_key, subject, html, text, status, item_id, created_at)
+		VALUES ($1,'awaiting_confirmation',$2,'old-round','s','h','t','sent',$3, now() - interval '3 days')`, uuid.New(), dewi, d.ID)
+	e.exec(`INSERT INTO requester_links (id, item_id, email, token_hash, created_at) VALUES ($1,$2,$3,$4, now() - interval '3 days')`,
+		uuid.New(), d.ID, dewi, []byte(uuid.NewString()))
+	code, _, _ := e.patch(d.ID, `{"requesters":`+reqList(sari, dewi)+`}`)
+	require.Equal(t, 200, code)
+	assert.True(t, e.needsLink(d.ID, dewi))
+}

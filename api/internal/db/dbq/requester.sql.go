@@ -338,6 +338,44 @@ func (q *Queries) ListLatestConfirmationAcks(ctx context.Context, itemIds []uuid
 	return items, nil
 }
 
+const listRequestersNeedingLink = `-- name: ListRequestersNeedingLink :many
+SELECT r.item_id, r.email::text AS email FROM item_requesters r
+JOIN confirmations c ON c.item_id = r.item_id AND c.status = 'pending'
+WHERE r.item_id = ANY($1::uuid[])
+  AND NOT EXISTS (SELECT 1 FROM confirmation_acks a WHERE a.confirmation_id = c.id AND a.email = r.email)
+  AND NOT EXISTS (SELECT 1 FROM requester_links l
+                  WHERE l.item_id = r.item_id AND l.email = r.email AND l.revoked_at IS NULL AND l.created_at >= c.created_at)
+`
+
+type ListRequestersNeedingLinkRow struct {
+	ItemID uuid.UUID `json:"item_id"`
+	Email  string    `json:"email"`
+}
+
+// The requesters of the items' PENDING round who have not confirmed and hold
+// no live link made for it (not revoked, created at or after the round; the
+// round's emails mint their links in the transaction that creates it, or
+// later). Emails and links of earlier rounds or other kinds do not count.
+func (q *Queries) ListRequestersNeedingLink(ctx context.Context, itemIds []uuid.UUID) ([]ListRequestersNeedingLinkRow, error) {
+	rows, err := q.db.Query(ctx, listRequestersNeedingLink, itemIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRequestersNeedingLinkRow
+	for rows.Next() {
+		var i ListRequestersNeedingLinkRow
+		if err := rows.Scan(&i.ItemID, &i.Email); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRequesterThread = `-- name: ListRequesterThread :many
 SELECT c.kind, c.requester_name, COALESCE(c.requester_email::text, '') AS author_email, c.body_text, c.created_at
 FROM comments c

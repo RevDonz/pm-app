@@ -140,6 +140,11 @@ type RequesterEntry struct {
 	Email     string     `json:"email"`
 	Confirmed bool       `json:"confirmed"`
 	LastEmail *LastEmail `json:"last_email"`
+	// NeedsLink is true when the item's round is pending, this person has not
+	// confirmed and holds no live link made for this round (the late-join
+	// email was skipped by the throttle, or its link was revoked). Decided
+	// from the round's links, not from LastEmail. The resend sends them one.
+	NeedsLink bool `json:"needs_link"`
 }
 
 // HasEmail reports whether r can be emailed. It is safe on a nil receiver.
@@ -449,10 +454,21 @@ func assemble(ctx context.Context, q *dbq.Queries, key string, rows []Row) ([]DT
 		}
 		perEmail[*e.ItemID][e.ToEmail] = &LastEmail{OutboxID: e.OutboxID, Kind: e.Kind, Status: e.Status, UpdatedAt: e.UpdatedAt.Time}
 	}
+	noLink := map[uuid.UUID]map[string]bool{}
+	nl, err := q.ListRequestersNeedingLink(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("items: load requesters without a link: %w", err)
+	}
+	for _, n := range nl {
+		if noLink[n.ItemID] == nil {
+			noLink[n.ItemID] = map[string]bool{}
+		}
+		noLink[n.ItemID][n.Email] = true
+	}
 	requesters := map[uuid.UUID][]RequesterEntry{}
 	for _, r := range reqRows {
 		requesters[r.ItemID] = append(requesters[r.ItemID], RequesterEntry{
-			Name: r.Name, Email: r.Email, Confirmed: acked[r.ItemID][r.Email], LastEmail: perEmail[r.ItemID][r.Email]})
+			Name: r.Name, Email: r.Email, Confirmed: acked[r.ItemID][r.Email], LastEmail: perEmail[r.ItemID][r.Email], NeedsLink: noLink[r.ItemID][r.Email]})
 	}
 	for id, c := range confs {
 		for _, r := range requesters[id] {
