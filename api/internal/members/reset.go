@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"pmapp/internal/audit"
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
@@ -39,14 +40,14 @@ func (h *Handlers) requestReset(w http.ResponseWriter, r *http.Request) {
 	}
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 	if len(email) <= maxEmailLen && email != "" {
-		if err := h.issueReset(r.Context(), email); err != nil {
+		if err := h.issueReset(r.Context(), email, httpx.ClientIP(r, h.trusted)); err != nil {
 			slog.Error("password reset request failed", "err", err)
 		}
 	}
 	httpx.WriteJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
 }
 
-func (h *Handlers) issueReset(ctx context.Context, email string) error {
+func (h *Handlers) issueReset(ctx context.Context, email, ip string) error {
 	return db.WithTx(ctx, h.pool, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
 		u, err := q.GetActiveUserByEmail(ctx, email)
@@ -76,6 +77,9 @@ func (h *Handlers) issueReset(ctx context.Context, email string) error {
 		}
 		raw, hash := token.New()
 		if err := q.CreatePasswordReset(ctx, dbq.CreatePasswordResetParams{ID: id, UserID: u.ID, TokenHash: hash}); err != nil {
+			return err
+		}
+		if err := audit.Log(ctx, tx, audit.Event{Action: "auth.password_reset_requested", ActorID: u.ID, IP: ip, TargetType: "user", TargetID: u.ID}); err != nil {
 			return err
 		}
 		return mail.Enqueue(ctx, tx, h.mail, mail.Message{
@@ -129,6 +133,9 @@ func (h *Handlers) consumeReset(w http.ResponseWriter, r *http.Request) {
 			return errResetInvalid
 		}
 		if err := h.sessions.RevokeAllForUser(ctx, tx, uid, auth.RevokedPassword); err != nil {
+			return err
+		}
+		if err := audit.Log(ctx, tx, audit.Event{Action: "auth.password_reset_done", ActorID: uid, IP: httpx.ClientIP(r, h.trusted), TargetType: "user", TargetID: uid}); err != nil {
 			return err
 		}
 		if err := webhooks.PauseForReset(ctx, tx, uid); err != nil {

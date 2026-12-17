@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"pmapp/internal/audit"
 	"pmapp/internal/auth"
 	"pmapp/internal/comments"
 	"pmapp/internal/db/dbq"
@@ -169,6 +170,10 @@ func Import(ctx context.Context, tx pgx.Tx, d *events.Dispatcher, user auth.User
 		}
 	}
 
+	if err := audit.Log(ctx, tx, audit.Event{Action: "import.done", ActorID: user.ID, TargetType: "project", TargetID: projectID, ProjectID: projectID,
+		Data: map[string]any{"source": "Trello", "count": res.ImportedItems, "skipped": res.Skipped + res.Duplicates, "comments": res.ImportedComments}}); err != nil {
+		return Result{}, err
+	}
 	payload, err := json.Marshal(map[string]int{"imported_items": res.ImportedItems})
 	if err != nil {
 		return Result{}, err

@@ -461,6 +461,24 @@ func TestPruneSentDeletesOldSentRowsOnly(t *testing.T) {
 	require.ElementsMatch(t, []uuid.UUID{newSent, oldFailed, queued}, ids)
 }
 
+func TestPruneFailedKeepsALatestRequesterEmail(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	ctx := context.Background()
+	old, young, queued := enqueue(t, pool, "a"), enqueue(t, pool, "b"), enqueue(t, pool, "c")
+	_, err := pool.Exec(ctx, `UPDATE email_outbox SET status='failed', created_at = now() - interval '13 months' WHERE id=$1`, old)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE email_outbox SET status='failed', created_at = now() - interval '2 months' WHERE id=$1`, young)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE email_outbox SET created_at = now() - interval '13 months' WHERE id=$1`, queued)
+	require.NoError(t, err)
+	n, err := mail.PruneFailed(ctx, pool, time.Now().Add(-365*24*time.Hour))
+	require.NoError(t, err)
+	require.Equal(t, int64(1), n, "only the old failed row")
+	var left int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM email_outbox`).Scan(&left))
+	require.Equal(t, 2, left)
+}
+
 // A shutdown (ctx cancelled) while a mail is being sent must still record the
 // outcome: otherwise the row stays leased and is sent again after the lease.
 func TestOutcomeRecordedWhenCtxCancelledDuringSend(t *testing.T) {

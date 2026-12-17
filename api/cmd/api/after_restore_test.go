@@ -207,3 +207,36 @@ func TestAfterRestoreOnOlderDump(t *testing.T) {
 		}
 	}
 }
+
+// The operator commands that change access leave their rows in the audit log,
+// in the transaction of the change; a dump too old to have the table still works
+// (TestAfterRestoreOnOlderDump).
+func TestOperatorCommandsAreAudited(t *testing.T) {
+	pool := testutil.NewTestDB(t)
+	ctx := context.Background()
+	a := insertUser(t, pool, "a@x.test")
+	testutil.InsertAPIToken(t, pool, a, testutil.TokenOpts{})
+	testutil.InsertAPIToken(t, pool, insertUser(t, pool, "b@x.test"), testutil.TokenOpts{})
+	var out bytes.Buffer
+	email := "a@x.test"
+	require.NoError(t, runRevokeTokens(ctx, pool, &out, &email))
+	require.NoError(t, runRevokeTokens(ctx, pool, &out, nil))
+	require.NoError(t, runAfterRestore(ctx, pool, &out, false))
+
+	rows, err := pool.Query(ctx, `SELECT action, actor_label, actor_user_id IS NULL, data::text FROM audit_events ORDER BY at, id`)
+	require.NoError(t, err)
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var action, label, data string
+		var noUser bool
+		require.NoError(t, rows.Scan(&action, &label, &noUser, &data))
+		got = append(got, action)
+		assert.Equal(t, "admin CLI", label)
+		assert.True(t, noUser, "no user is the actor of a command run on the server")
+		if action == "token.revoked_all" {
+			assert.Contains(t, data, `"reason": "admin"`)
+		}
+	}
+	assert.Equal(t, []string{"token.revoked_all", "token.revoked_all", "admin.after_restore"}, got)
+}

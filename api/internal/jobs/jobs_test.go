@@ -317,7 +317,7 @@ func TestDefaultJobsPruneCutoffIs30Days(t *testing.T) {
 		return 0, nil
 	}
 	js := jobs.DefaultJobs(jobs.Deps{Pool: e.pool, Workflow: e.wf, Prune: prune})
-	require.Len(t, js, 7)
+	require.Len(t, js, 8)
 	require.Equal(t, time.Minute, js[0].Interval)
 	require.Equal(t, 6*time.Hour, js[1].Interval)
 	locks := map[int64]string{}
@@ -595,7 +595,7 @@ func TestDefaultJobsOrderKeepsIndexes(t *testing.T) {
 		return out
 	}
 	js := jobs.DefaultJobs(jobs.Deps{Pool: e.pool, Workflow: e.wf})
-	require.Equal(t, []string{"expire-confirmations", "prune-events", "unsnooze-intake", "auto-archive", "page-housekeeping", "token-housekeeping", "webhook-housekeeping"}, names(js))
+	require.Equal(t, []string{"expire-confirmations", "prune-events", "unsnooze-intake", "auto-archive", "page-housekeeping", "token-housekeeping", "webhook-housekeeping", "audit-retention"}, names(js))
 	ph := js[4]
 	assert.Equal(t, int64(0x706d_0006), ph.LockID)
 	assert.Equal(t, 6*time.Hour, ph.Interval)
@@ -604,7 +604,7 @@ func TestDefaultJobsOrderKeepsIndexes(t *testing.T) {
 	ds, err := storage.NewDiskStore(t.TempDir())
 	require.NoError(t, err)
 	js = jobs.DefaultJobs(jobs.Deps{Pool: e.pool, Workflow: e.wf, Store: ds})
-	require.Equal(t, []string{"expire-confirmations", "prune-events", "unsnooze-intake", "auto-archive", "page-housekeeping", "token-housekeeping", "webhook-housekeeping", "attachment-sweep"}, names(js))
+	require.Equal(t, []string{"expire-confirmations", "prune-events", "unsnooze-intake", "auto-archive", "page-housekeeping", "token-housekeeping", "webhook-housekeeping", "audit-retention", "attachment-sweep"}, names(js))
 	locks := map[int64]bool{}
 	for _, j := range js {
 		assert.False(t, locks[j.LockID], "lock %x reused", j.LockID)

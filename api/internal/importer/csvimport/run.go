@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"pmapp/internal/archive"
+	"pmapp/internal/audit"
 	"pmapp/internal/auth"
 	"pmapp/internal/comments"
 	"pmapp/internal/cycles"
@@ -295,6 +296,10 @@ func Run(ctx context.Context, tx pgx.Tx, d *events.Dispatcher, user auth.User, p
 		return Result{}, err
 	}
 
+	if err := audit.Log(ctx, tx, audit.Event{Action: "import.done", ActorID: user.ID, TargetType: "project", TargetID: projectID, ProjectID: projectID,
+		Data: map[string]any{"source": src, "count": res.ImportedItems, "skipped": res.Skipped + res.Duplicates, "comments": res.ImportedComments}}); err != nil {
+		return Result{}, err
+	}
 	payload, err := json.Marshal(map[string]int{"imported_items": res.ImportedItems})
 	if err != nil {
 		return Result{}, err

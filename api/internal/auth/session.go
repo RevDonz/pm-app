@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/audit"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/token"
@@ -129,6 +130,19 @@ func (s *Sessions) Create(ctx context.Context, userID uuid.UUID) (string, error)
 	return raw, nil
 }
 
+// CreateTx is Create inside the caller's transaction (sign-in writes its audit row with it).
+func (s *Sessions) CreateTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID) (string, error) {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return "", err
+	}
+	raw, hash := token.New()
+	if err := dbq.New(tx).CreateSession(ctx, dbq.CreateSessionParams{ID: id, UserID: userID, TokenHash: hash}); err != nil {
+		return "", err
+	}
+	return raw, nil
+}
+
 // Lookup resolves a raw token to its user. When the last slide is older than a day it
 // extends expires_at to 30 days from now and bumps last_seen_at (one write per day at most);
 // slid reports that, so the caller can re-issue the cookie with a fresh Max-Age.
@@ -183,14 +197,36 @@ func (s *Sessions) SessionID(ctx context.Context, raw string) (uuid.UUID, error)
 // Revoke deletes the session for raw, with its collab grants, and returns its
 // id (uuid.Nil when no row matched; an unknown token is not an error).
 func (s *Sessions) Revoke(ctx context.Context, raw string) (uuid.UUID, error) {
+	return s.revoke(ctx, raw, nil)
+}
+
+// RevokeAudited is Revoke for a logout: it also writes auth.logout (with the
+// client ip) in the same transaction when a session was ended.
+func (s *Sessions) RevokeAudited(ctx context.Context, raw, ip string) (uuid.UUID, error) {
+	return s.revoke(ctx, raw, &ip)
+}
+
+func (s *Sessions) revoke(ctx context.Context, raw string, ip *string) (uuid.UUID, error) {
 	var id uuid.UUID
 	err := db.WithTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		q := dbq.New(tx)
+		var user uuid.UUID
+		if ip != nil {
+			if err := tx.QueryRow(ctx, `SELECT user_id FROM sessions WHERE token_hash = $1`, token.Hash(raw)).Scan(&user); err != nil {
+				return err // pgx.ErrNoRows: nothing to revoke
+			}
+		}
 		var err error
 		if id, err = q.DeleteSessionByHash(ctx, token.Hash(raw)); err != nil {
 			return err
 		}
-		return q.DeleteCollabGrantsForSession(ctx, id)
+		if err := q.DeleteCollabGrantsForSession(ctx, id); err != nil {
+			return err
+		}
+		if ip != nil {
+			return audit.Log(ctx, tx, audit.Event{Action: "auth.logout", ActorID: user, IP: *ip, TargetType: "user", TargetID: user})
+		}
+		return nil
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return uuid.Nil, nil

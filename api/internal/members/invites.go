@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"pmapp/internal/audit"
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
@@ -65,6 +66,10 @@ func (h *Handlers) createInvite(w http.ResponseWriter, r *http.Request) {
 		}
 		raw, hash := token.New()
 		if err := q.CreateInvite(ctx, dbq.CreateInviteParams{ID: id, Email: email, Role: in.Role, TokenHash: hash, InvitedBy: admin.ID}); err != nil {
+			return err
+		}
+		if err := audit.Log(ctx, tx, audit.Event{Action: "member.invite_created", ActorID: admin.ID, TargetType: "invite", TargetID: id,
+			Data: map[string]any{"email": email, "role": in.Role}}); err != nil {
 			return err
 		}
 		return mail.Enqueue(ctx, tx, h.mail, mail.Message{
@@ -148,7 +153,12 @@ func (h *Handlers) acceptInvite(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if _, err := auth.CreateUser(ctx, tx, auth.NewUser{Email: inv.Email, Name: name, PasswordHash: pwHash, Role: inv.Role}); err != nil {
+		newID, err := auth.CreateUser(ctx, tx, auth.NewUser{Email: inv.Email, Name: name, PasswordHash: pwHash, Role: inv.Role})
+		if err != nil {
+			return err
+		}
+		if err := audit.Log(ctx, tx, audit.Event{Action: "member.invite_accepted", ActorID: newID, TargetType: "user", TargetID: newID,
+			Data: map[string]any{"email": inv.Email, "role": inv.Role}}); err != nil {
 			return err
 		}
 		row, err := q.GetUserByEmail(ctx, inv.Email)

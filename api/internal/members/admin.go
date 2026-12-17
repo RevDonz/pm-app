@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/audit"
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
@@ -21,6 +22,10 @@ var (
 	ErrUserDeactivated  = errors.New("user is deactivated: run `api admin reactivate --email ...` first")
 	ErrPasswordTooShort = errors.New("password must be at least 8 characters")
 )
+
+// CLILabel is the actor label of the operator commands (`api admin ...`): they
+// run on the server with no user logged in.
+const CLILabel = "admin CLI"
 
 func userByEmail(ctx context.Context, q *dbq.Queries, email string) (dbq.GetUserByEmailAnyRow, error) {
 	u, err := q.GetUserByEmailAny(ctx, strings.ToLower(strings.TrimSpace(email)))
@@ -61,6 +66,10 @@ func AdminResetPassword(ctx context.Context, pool *pgxpool.Pool, email, password
 		if err := auth.NewSessions(pool).RevokeAllForUser(ctx, tx, u.ID, auth.RevokedPassword); err != nil {
 			return err
 		}
+		if err := audit.Log(ctx, tx, audit.Event{Action: "auth.password_changed", ActorLabel: CLILabel, TargetType: "user", TargetID: u.ID,
+			Data: map[string]any{"source": "cli"}}); err != nil {
+			return err
+		}
 		return webhooks.PauseForReset(ctx, tx, u.ID)
 	})
 }
@@ -85,6 +94,10 @@ func Reactivate(ctx context.Context, pool *pgxpool.Pool, email string) (bool, er
 		}
 		changed = true
 		if err := auth.NewSessions(pool).RevokeAllForUser(ctx, tx, u.ID, auth.RevokedDeactivated); err != nil {
+			return err
+		}
+		if err := audit.Log(ctx, tx, audit.Event{Action: "member.reactivated", ActorLabel: CLILabel, TargetType: "user", TargetID: u.ID,
+			Data: map[string]any{"source": "cli"}}); err != nil {
 			return err
 		}
 		return webhooks.PauseForReset(ctx, tx, u.ID)

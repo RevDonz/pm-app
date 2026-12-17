@@ -6,6 +6,7 @@
 package stakeholders
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -19,7 +20,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"pmapp/internal/audit"
 	"pmapp/internal/auth"
+	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
 	"pmapp/internal/items"
@@ -129,7 +132,12 @@ func (h *Handlers) create(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, e)
 		return
 	}
-	row, err := dbq.New(h.pool).CreateStakeholder(r.Context(), dbq.CreateStakeholderParams{ID: uuid.Must(uuid.NewV7()), Name: name, Email: email})
+	var row dbq.CreateStakeholderRow
+	err := h.change(r, "stakeholder.added", func(ctx context.Context, tx pgx.Tx) (uuid.UUID, string, error) {
+		var err error
+		row, err = dbq.New(tx).CreateStakeholder(ctx, dbq.CreateStakeholderParams{ID: uuid.Must(uuid.NewV7()), Name: name, Email: email})
+		return row.ID, row.Name, err
+	})
 	if err != nil {
 		fail(w, "create", err)
 		return
@@ -149,7 +157,12 @@ func (h *Handlers) update(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, e)
 		return
 	}
-	row, err := dbq.New(h.pool).UpdateStakeholder(r.Context(), dbq.UpdateStakeholderParams{ID: id, Name: name, Email: email})
+	var row dbq.UpdateStakeholderRow
+	err = h.change(r, "stakeholder.changed", func(ctx context.Context, tx pgx.Tx) (uuid.UUID, string, error) {
+		var err error
+		row, err = dbq.New(tx).UpdateStakeholder(ctx, dbq.UpdateStakeholderParams{ID: id, Name: name, Email: email})
+		return id, row.Name, err
+	})
 	if err != nil {
 		fail(w, "update", err)
 		return
@@ -164,10 +177,17 @@ func (h *Handlers) remove(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, errNotFound())
 		return
 	}
-	n, err := dbq.New(h.pool).DeleteStakeholder(r.Context(), id)
-	if err == nil && n == 0 {
-		err = pgx.ErrNoRows
-	}
+	err = h.change(r, "stakeholder.deleted", func(ctx context.Context, tx pgx.Tx) (uuid.UUID, string, error) {
+		var name string
+		if err := tx.QueryRow(ctx, `SELECT name FROM stakeholders WHERE id = $1`, id).Scan(&name); err != nil {
+			return id, "", err // pgx.ErrNoRows: not found
+		}
+		n, err := dbq.New(tx).DeleteStakeholder(ctx, id)
+		if err == nil && n == 0 {
+			err = pgx.ErrNoRows
+		}
+		return id, name, err
+	})
 	if err != nil {
 		fail(w, "delete", err)
 		return
@@ -206,6 +226,7 @@ func (h *Handlers) importRows(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
 	q := dbq.New(tx)
+	u, _ := auth.UserFrom(r.Context())
 	for i, row := range req.Rows {
 		raw := row.Name
 		if strings.TrimSpace(raw) == "" {
@@ -228,13 +249,30 @@ func (h *Handlers) importRows(w http.ResponseWriter, r *http.Request) {
 			out.Added++
 		}
 	}
+	if err := audit.Log(r.Context(), tx, audit.Event{Action: "stakeholder.imported", ActorID: u.ID, TargetType: "stakeholder",
+		Data: map[string]any{"count": out.Added, "skipped": out.Existing + len(out.Invalid), "rows": len(req.Rows)}}); err != nil {
+		fail(w, "import", err)
+		return
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		fail(w, "import", err)
 		return
 	}
-	u, _ := auth.UserFrom(r.Context())
 	slog.Info("stakeholders imported", "added", out.Added, "user_id", u.ID)
 	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// change runs fn and writes the audit row (action, the entry's id and name) in
+// the same transaction.
+func (h *Handlers) change(r *http.Request, action string, fn func(ctx context.Context, tx pgx.Tx) (uuid.UUID, string, error)) error {
+	u, _ := auth.UserFrom(r.Context())
+	return db.WithTx(r.Context(), h.pool, func(ctx context.Context, tx pgx.Tx) error {
+		id, name, err := fn(ctx, tx)
+		if err != nil {
+			return err
+		}
+		return audit.Log(ctx, tx, audit.Event{Action: action, ActorID: u.ID, TargetType: "stakeholder", TargetID: id, Data: map[string]any{"name": name}})
+	})
 }
 
 // logChange records who changed which entry (ids only).

@@ -165,6 +165,16 @@ func (e *env) mustImport(p payload) result {
 	return r
 }
 
+// An import writes one audit row with the source and the counts, in its transaction.
+func TestImportIsAudited(t *testing.T) {
+	e := newEnv(t)
+	r := e.mustImport(e.std(t, e.user("ani@x.test", "Ani", "member")))
+	var action, data string
+	require.NoError(t, e.pool.QueryRow(context.Background(), `SELECT action, data::text FROM audit_events WHERE action = 'import.done'`).Scan(&action, &data))
+	assert.Contains(t, data, `"source": "Trello"`)
+	assert.Contains(t, data, fmt.Sprintf(`"count": %d`, r.ImportedItems))
+}
+
 func errCode(t *testing.T, rec *httptest.ResponseRecorder) string {
 	t.Helper()
 	var b struct {

@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"pmapp/internal/audit"
 	"pmapp/internal/db/dbq"
 	"pmapp/internal/httpx"
 	"pmapp/internal/items"
@@ -95,6 +96,16 @@ func ArchiveColumn(ctx context.Context, tx pgx.Tx, actor items.Actor, projectID,
 	n, err := archiveRows(ctx, tx, q, projectID, rows, actor, cmid, ResyncReasonArchiveClosed)
 	if err != nil {
 		return ColumnResult{}, err
+	}
+	if n > 0 {
+		var by uuid.UUID
+		if actor.UserID != nil {
+			by = *actor.UserID
+		}
+		if err := audit.Log(ctx, tx, audit.Event{Action: "task.bulk_archived", ActorID: by, TargetType: "status", TargetID: statusID, ProjectID: projectID,
+			Data: map[string]any{"kind": st.Category, "count": n, "skipped": skipped}}); err != nil {
+			return ColumnResult{}, err
+		}
 	}
 	return ColumnResult{Archived: n, Skipped: skipped}, nil
 }

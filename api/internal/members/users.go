@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"pmapp/internal/audit"
 	"pmapp/internal/auth"
 	"pmapp/internal/db"
 	"pmapp/internal/db/dbq"
@@ -66,6 +67,9 @@ func (h *Handlers) deactivateUser(w http.ResponseWriter, r *http.Request) {
 		}
 		// Pending invites from a deactivated admin must not stay usable.
 		if err := dbq.New(tx).ExpireInvitesBy(ctx, id); err != nil {
+			return err
+		}
+		if err := audit.Log(ctx, tx, audit.Event{Action: "member.deactivated", ActorID: me.ID, TargetType: "user", TargetID: id}); err != nil {
 			return err
 		}
 		if h.disconnector != nil {
@@ -288,6 +292,10 @@ func (h *Handlers) changeRole(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		row = dbq.GetActiveUserRoleRow(set)
+		if err := audit.Log(ctx, tx, audit.Event{Action: "member.role_changed", ActorID: me.ID, TargetType: "user", TargetID: id,
+			Data: map[string]any{"from": cur.Role, "to": in.Role}}); err != nil {
+			return err
+		}
 		// A demoted admin's pending invites must not stay usable (same as
 		// deactivation): an admin invite would hand the role straight back.
 		if cur.Role == "admin" && in.Role == "member" {
