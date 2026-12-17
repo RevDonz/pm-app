@@ -11,6 +11,7 @@ export const SETTINGS_TABS = [
   { id: "user", label: "User", admin: true },
   { id: "stakeholder", label: "Stakeholder", admin: true },
   { id: "semua-token", label: "Semua token", admin: true },
+  { id: "audit", label: "Audit", admin: true },
 ] as const;
 
 export type SettingsTab = (typeof SETTINGS_TABS)[number];

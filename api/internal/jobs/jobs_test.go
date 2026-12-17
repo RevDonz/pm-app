@@ -371,7 +371,7 @@ func TestExpireConcurrentRunnersBlockedOnItemLock(t *testing.T) {
 	require.Equal(t, "done", e.itemCategory(d.ID))
 }
 
-// The 6-hourly prune job also deletes sent outbox rows older than 30 days,
+// The 6-hourly prune job also deletes sent outbox rows older than 12 months,
 // keeping each item's latest requester email (it backs requester.last_email).
 func TestPruneJobDeletesOldSentEmails(t *testing.T) {
 	e := newEnv(t)
@@ -379,13 +379,13 @@ func TestPruneJobDeletesOldSentEmails(t *testing.T) {
 	// A second, older requester email for the same item, and an unrelated one.
 	_, err := e.pool.Exec(context.Background(), `
 		INSERT INTO email_outbox (id, kind, to_email, dedupe_key, subject, html, text, item_id, status, sent_at, created_at)
-		VALUES (gen_random_uuid(), 'awaiting_confirmation', 'p@x.test', 'older', 's', 'h', 't', $1, 'sent', now() - interval '40 days', now() - interval '40 days'),
-		       (gen_random_uuid(), 'invite', 'q@x.test', 'invite-old', 's', 'h', 't', NULL, 'sent', now() - interval '31 days', now() - interval '31 days'),
-		       (gen_random_uuid(), 'invite', 'r@x.test', 'invite-new', 's', 'h', 't', NULL, 'sent', now() - interval '29 days', now() - interval '29 days')`, d.ID)
+		VALUES (gen_random_uuid(), 'awaiting_confirmation', 'p@x.test', 'older', 's', 'h', 't', $1, 'sent', now() - interval '400 days', now() - interval '400 days'),
+		       (gen_random_uuid(), 'invite', 'q@x.test', 'invite-old', 's', 'h', 't', NULL, 'sent', now() - interval '370 days', now() - interval '370 days'),
+		       (gen_random_uuid(), 'invite', 'r@x.test', 'invite-new', 's', 'h', 't', NULL, 'sent', now() - interval '360 days', now() - interval '360 days')`, d.ID)
 	require.NoError(t, err)
 	// The item's latest requester email was sent long ago too.
 	_, err = e.pool.Exec(context.Background(),
-		`UPDATE email_outbox SET status='sent', sent_at = now() - interval '35 days' WHERE item_id=$1 AND dedupe_key <> 'older'`, d.ID)
+		`UPDATE email_outbox SET status='sent', sent_at = now() - interval '380 days' WHERE item_id=$1 AND dedupe_key <> 'older'`, d.ID)
 	require.NoError(t, err)
 
 	noop := func(context.Context, *pgxpool.Pool, time.Time) (int64, error) { return 0, nil }
@@ -539,8 +539,8 @@ func TestDefaultJobsTokenHousekeeping(t *testing.T) {
 	ds, err := storage.NewDiskStore(t.TempDir())
 	require.NoError(t, err)
 	js := jobs.DefaultJobs(jobs.Deps{Pool: e.pool, Workflow: e.wf, Store: ds})
-	require.Len(t, js, 8)
-	assert.Equal(t, "attachment-sweep", js[7].Name)
+	require.Len(t, js, 9)
+	assert.Equal(t, "attachment-sweep", js[8].Name)
 	j := js[5]
 	assert.Equal(t, "token-housekeeping", j.Name)
 	assert.Equal(t, 24*time.Hour, j.Interval)
