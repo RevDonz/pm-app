@@ -36,7 +36,7 @@ test("only admins see the Audit tab, and a member who opens its address is refus
   await page.goto("/settings");
   await expect(tabs(page).getByRole("link", { name: "Audit" })).toHaveCount(0);
   await page.goto("/settings?tab=audit");
-  await expect(page.getByRole("alert")).toHaveText("Anda tidak punya akses");
+  await expect(page.getByText("Anda tidak punya akses", { exact: true })).toBeVisible();
   // The api says no too, to a session and with no cache.
   for (const p of ["events", "emails", "events.csv", "emails.csv"]) {
     const res = await ctx.request.get(`/api/admin/audit/${p}`);
@@ -80,7 +80,7 @@ test("filters: a group, a text and a date range narrow the list, and Atur ulang 
   await expect(table.getByRole("row", { name: /Masuk/ }).first()).toBeVisible();
 
   await admin.getByRole("button", { name: "Atur ulang" }).click();
-  await admin.getByLabel("Cari").fill(project.name);
+  await admin.getByRole("searchbox", { name: "Cari", exact: true }).fill(project.name);
   await admin.getByRole("button", { name: "Terapkan" }).click();
   await expect(table.getByRole("row", { name: new RegExp(project.name) }).first()).toBeVisible();
 
@@ -98,7 +98,7 @@ test("a failed sign-in is logged with the email tried and never the password", a
 
   await admin.goto("/settings?tab=audit");
   await admin.getByLabel("Jenis aksi").selectOption("auth");
-  await admin.getByLabel("Cari").fill(member.email);
+  await admin.getByRole("searchbox", { name: "Cari", exact: true }).fill(member.email);
   await admin.getByRole("button", { name: "Terapkan" }).click();
   const row = admin.getByRole("table", { name: "Aktivitas" }).getByRole("row", { name: /Gagal masuk/ }).first();
   await expect(row).toBeVisible();
