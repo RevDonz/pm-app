@@ -62,6 +62,19 @@ type Attachment struct {
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 }
 
+type AuditEvent struct {
+	ID          uuid.UUID          `json:"id"`
+	At          pgtype.Timestamptz `json:"at"`
+	ActorUserID *uuid.UUID         `json:"actor_user_id"`
+	ActorLabel  string             `json:"actor_label"`
+	ActorIp     *netip.Addr        `json:"actor_ip"`
+	Action      string             `json:"action"`
+	TargetType  string             `json:"target_type"`
+	TargetID    *uuid.UUID         `json:"target_id"`
+	ProjectID   *uuid.UUID         `json:"project_id"`
+	Data        []byte             `json:"data"`
+}
+
 type CollabGrant struct {
 	ID        uuid.UUID          `json:"id"`
 	PageID    uuid.UUID          `json:"page_id"`
